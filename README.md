@@ -35,15 +35,15 @@
 
 ### 界面展示
 
-| Windows 11 · 浅色 240Hz 主工作区 | Windows 11 · 偏好设置与压感曲线 |
+| Windows 11 · 浅色主工作区 | Windows 11 · 偏好设置与压感曲线 |
 | :---: | :---: |
 | <img src="docs/screenshots/windows-light-workspace.png" alt="MisaRin2 Windows 11 Light Workspace" width="100%" /> | <img src="docs/screenshots/windows-preferences.png" alt="MisaRin2 Windows 11 Preferences" width="100%" /> |
 
 ### 核心亮点
 
 - **纯 Rust 内核 + [Bern](https://github.com/AimesSoft/Bern) 原生三端壳体**
-  - **macOS**：SwiftUI 原生界面 + Metal (`CAMetalLayer`) 硬件加速画布与 `NSEvent` 数位板压感/悬停/擦除端直连。
-  - **Windows**：WinUI 3 原生界面 + Direct2D / SwapChain 240Hz 独立渲染线程与 `WM_POINTER` 高精度压感输入。
+  - **macOS**：SwiftUI 原生界面 + Metal (`CAMetalLayer`) + `CADisplayLink` 原生刷新率自适应画布与 `NSEvent` 数位板压感/悬停/擦除端直连。
+  - **Windows**：WinUI 3 原生界面 + Direct2D / SwapChain 高刷新率自适应独立渲染线程与 `WM_POINTER` 高精度压感输入。
   - **Linux**：GTK4 / libadwaita 原生界面 + Cairo 高响应绘图管线。
 - **`64×64` 分块增量零拷贝 Undo**：按脏区域分块记录历史快照，大幅画布多步撤销/重做依然瞬时响应且低内存占用。
 - **Krita 风格三次贝塞尔笔触平滑**：结合压感曲线（模拟压感与硬件数位板）、防抖稳定器与喷枪粒子，线稿流畅锐利无折角。
@@ -126,15 +126,15 @@ While the first-generation MisaRin paired a Flutter UI with a Rust painting core
 
 ### Screenshots
 
-| Windows 11 · Light 240Hz Workspace | Windows 11 · Preferences & Pressure Curve |
+| Windows 11 · Light Workspace | Windows 11 · Preferences & Pressure Curve |
 | :---: | :---: |
 | <img src="docs/screenshots/windows-light-workspace.png" alt="MisaRin2 Windows 11 Light Workspace" width="100%" /> | <img src="docs/screenshots/windows-preferences.png" alt="MisaRin2 Windows 11 Preferences" width="100%" /> |
 
 ### Key Highlights
 
 - **Pure Rust Core + [Bern](https://github.com/AimesSoft/Bern) Native Desktop Shells**
-  - **macOS**: Native SwiftUI chrome + Metal (`CAMetalLayer`) canvas with direct `NSEvent` stylus pressure, hover, and eraser input.
-  - **Windows**: Native WinUI 3 chrome + Direct2D / SwapChain dedicated 240Hz render thread with `WM_POINTER` high-precision pen input.
+  - **macOS**: Native SwiftUI chrome + Metal (`CAMetalLayer`) + `CADisplayLink` display-adaptive canvas with direct `NSEvent` stylus pressure, hover, and eraser input.
+  - **Windows**: Native WinUI 3 chrome + Direct2D / SwapChain dedicated high-refresh-rate adaptive render thread with `WM_POINTER` high-precision pen input.
   - **Linux**: Native GTK4 / libadwaita chrome + Cairo responsive drawing pipeline.
 - **`64×64` Tile-Incremental Zero-Copy Undo**: Dirty-tile snapshot history delivers instant undo/redo with minimal memory overhead even on large canvases.
 - **Krita-Style Cubic Bézier Stroke Smoothing**: Smooth, crisp line work combining pressure curves, stabilizer filtering, and airbrush particle dynamics.

@@ -4,7 +4,6 @@
 //! C ABI Exports:
 //! - `misarin_bridge_canvas_dimensions(out_w, out_h) -> i32`
 //! - `misarin_bridge_render_composite_rgba(out_buf, buf_len, out_w, out_h, out_rev) -> i32`
-//! - `misarin_bridge_gpu_engine_handle() -> u64`
 //! - `misarin_bridge_pointer_event(kind, x, y, pressure, tilt_x, tilt_y, device_type, modifiers, timestamp_ms) -> i32`
 //! - `misarin_bridge_gesture(kind, scale, rotation_rad, dx, dy) -> i32`
 //! - `misarin_bridge_gesture_at(kind, scale, rotation_rad, dx, dy, focal_dx, focal_dy) -> i32`
@@ -1071,18 +1070,6 @@ pub extern "C" fn misarin_bridge_render_composite_rgba(
     let out_slice = unsafe { std::slice::from_raw_parts_mut(out_buf, required) };
     let written = doc.write_composite_rgba_into(out_slice, true);
     written.min(i32::MAX as usize) as i32
-}
-
-/// Return the underlying wgpu `misa-rin-engine` GPU canvas engine handle (0 when CPU-only/headless).
-#[unsafe(no_mangle)]
-pub extern "C" fn misarin_bridge_gpu_engine_handle() -> u64 {
-    let Some(core_arc) = active_core() else {
-        return 0;
-    };
-    let mut guard = core_arc
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    guard.ensure_gpu_engine_handle()
 }
 
 /// Dispatch a native pointer / stylus / touch event directly into the painting engine.

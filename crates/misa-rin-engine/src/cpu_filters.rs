@@ -805,7 +805,7 @@ fn apply_morphology(pixels: &mut [u8], width: usize, height: usize, radius: i32,
     let clamped_radius = radius.clamp(1, MORPHOLOGY_MAX_RADIUS) as usize;
     let luminance_mask = build_luminance_mask_if_fully_opaque(pixels, width, height);
     let preserve_alpha = luminance_mask.is_some();
-    let mut scratch = vec![0u8; pixels.len()];
+    let scratch = vec![0u8; pixels.len()];
     let mut src: Vec<u8> = pixels.to_vec();
     let mut dest: Vec<u8> = scratch;
 
@@ -1432,7 +1432,7 @@ pub extern "C" fn cpu_filters_apply_filter_rgba(
     param0: f32,
     param1: f32,
     param2: f32,
-    param3: f32,
+    _param3: f32,
 ) -> u8 {
     if pixels.is_null() || pixels_len == 0 {
         return 0;

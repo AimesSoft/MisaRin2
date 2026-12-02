@@ -1,5 +1,6 @@
 //! MisaRin2 文件格式编解码、项目管理、笔刷库、调色盘、导出/矢量化、色彩范围减色与偏好持久化。
 
+pub mod abr;
 pub mod blend;
 pub mod brush_library;
 pub mod color_range;
@@ -8,8 +9,12 @@ pub mod palette;
 pub mod preferences;
 pub mod project_store;
 pub mod psd_export;
+pub mod psd_import;
 pub mod rin;
 pub mod sai2;
+
+pub use abr::{abr_decode, AbrFile, AbrTip};
+pub use psd_import::{import_psd, PsdDocument, PsdLayer};
 
 use thiserror::Error;
 

@@ -43,9 +43,6 @@ private func misarin_bridge_render_composite_rgba(
     _ outRev: UnsafeMutablePointer<UInt64>?
 ) -> Int32
 
-@_silgen_name("misarin_bridge_gpu_engine_handle")
-private func misarin_bridge_gpu_engine_handle() -> UInt64
-
 @_silgen_name("misarin_bridge_pointer_event")
 private func misarin_bridge_pointer_event(
     _ kind: UInt32,

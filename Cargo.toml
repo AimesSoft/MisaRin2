@@ -45,3 +45,27 @@ opt-level = 3
 
 [profile.dev.package.png]
 opt-level = 3
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+[profile.release.package.misa-rin-engine]
+opt-level = 3
+
+[profile.release.package.misa-rin-core]
+opt-level = 3
+
+[profile.release.package.misa-rin-creative]
+opt-level = 3
+
+[profile.release.package.misa-rin-formats]
+opt-level = 3
+
+[profile.release.package.flate2]
+opt-level = 3
+
+[profile.release.package.image]
+opt-level = 3

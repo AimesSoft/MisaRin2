@@ -1,16 +1,22 @@
-//! Cube 3D Art Text host: manages bundled fonts, 18 material presets, TTF conversion,
-//! mesh generation (`misa_rin_engine::api::cube_text`), software Z-buffer preview/PNG
-//! rasterization (with 2×2 SSAA, transparent background, trim, and 8 highlight overlays),
-//! and GLB / glTF / OBJ / STL / workspace & material JSON export/import.
+//! Cube 3D Art Text host: manages bundled fonts, on-demand lazy system font conversion,
+//! 18 material presets, TTF conversion, mesh generation (`misa_rin_creative::cube_text`),
+//! software Z-buffer preview/PNG rasterization (with 2×2 SSAA, transparent background,
+//! trim, and 8 highlight overlays), and GLB / glTF / OBJ / STL / workspace & material JSON
+//! export/import.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
 
-use misa_rin_engine::api::cube_text::{
-    cube_text_build_scene, cube_text_convert_ttf_to_font_json, cube_text_export_scene,
-    CubeTextFontAsset, CubeTextMaterialOption, CubeTextMaterials, CubeTextObject, CubeTextOptions,
-    CubeTextScene,
+use misa_rin_creative::cube_text::{
+    cube_text_build_scene, cube_text_convert_ttf_face_to_font_json,
+    cube_text_convert_ttf_to_font_json, cube_text_export_scene,
+    cube_text_face_has_outline_for_char, CubeTextFontAsset, CubeTextMaterialOption,
+    CubeTextMaterials, CubeTextObject, CubeTextOptions, CubeTextScene,
+};
+use misa_rin_creative::text_engine::{
+    list_system_outline_fonts, read_system_font_face_bytes,
 };
 use misa_rin_formats::export::encode_png_rgba;
 use misa_rin_protocol::misarin::{
@@ -20,11 +26,33 @@ use misa_rin_protocol::misarin::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+pub const SYSTEM_FONT_SUFFIX: &str = " [系统]";
+const SMALL_NON_CJK_TTF_LIMIT_BYTES: usize = 512 * 1024;
+
+#[derive(Clone)]
+struct SystemFontEntry {
+    family: String,
+    path: Option<PathBuf>,
+    face_index: u32,
+    is_cjk_preferred: bool,
+}
+
+#[derive(Clone)]
+struct CachedFontAsset {
+    json: String,
+    /// `None` = 完整字体（内置 JSON 或完整转换的 TTF）；
+    /// `Some(chars)` = 按需懒转换的系统字体已覆盖的字符集。
+    covered_chars: Option<HashSet<char>>,
+}
+
 #[derive(Clone)]
 pub struct Cube3dHost {
     font_paths: HashMap<String, PathBuf>,
-    font_cache: HashMap<String, String>,
+    system_fonts: HashMap<String, SystemFontEntry>,
+    system_family_aliases: HashMap<String, String>,
+    font_cache: Arc<RwLock<HashMap<String, CachedFontAsset>>>,
     font_order: Vec<String>,
+    preferred_cjk_font_id: Option<String>,
     material_presets: HashMap<String, CubeMaterialsBundle>,
     material_preset_order: Vec<String>,
 }
@@ -137,6 +165,10 @@ impl CubeMaterialsBundle {
 
 impl Cube3dHost {
     pub fn load(assets_dir: &Path) -> Self {
+        Self::load_with_system_fonts(assets_dir, true)
+    }
+
+    pub fn load_with_system_fonts(assets_dir: &Path, include_system_fonts: bool) -> Self {
         let root = assets_dir.join("cube_3d_text");
         let font_dir = root.join("font");
         let mat_dir = root.join("materials");
@@ -172,6 +204,51 @@ impl Cube3dHost {
             font_order.insert(0, ascii);
         }
 
+        let mut system_fonts = HashMap::new();
+        let mut system_family_aliases = HashMap::new();
+        let mut preferred_cjk_font_id = None;
+
+        if include_system_fonts {
+            let mut cjk_candidates: Vec<(String, SystemFontEntry)> = Vec::new();
+            for info in list_system_outline_fonts() {
+                let id = format!("{}{}", info.family, SYSTEM_FONT_SUFFIX);
+                if font_paths.contains_key(&id) || system_fonts.contains_key(&id) {
+                    continue;
+                }
+                let entry = SystemFontEntry {
+                    family: info.family.clone(),
+                    path: info.path,
+                    face_index: info.face_index,
+                    is_cjk_preferred: info.is_cjk_preferred,
+                };
+                if entry.is_cjk_preferred {
+                    cjk_candidates.push((id.clone(), entry.clone()));
+                }
+                system_family_aliases.insert(info.family.to_ascii_lowercase(), id.clone());
+                system_fonts.insert(id.clone(), entry);
+                font_order.push(id);
+            }
+
+            // Probe only until the first parseable CJK outline system font is found (< 5ms).
+            for (id, entry) in cjk_candidates.iter().take(12) {
+                if let Some((bytes, face_idx)) = load_system_entry_bytes(entry) {
+                    if cube_text_face_has_outline_for_char(&bytes, face_idx, '中') {
+                        preferred_cjk_font_id = Some(id.clone());
+                        break;
+                    }
+                }
+            }
+
+            // Place the verified default CJK system font right after the lightweight fallback.
+            if let Some(ref cjk_id) = preferred_cjk_font_id {
+                if let Some(pos) = font_order.iter().position(|f| f == cjk_id) {
+                    let item = font_order.remove(pos);
+                    let target = usize::from(!font_order.is_empty());
+                    font_order.insert(target, item);
+                }
+            }
+        }
+
         let mut material_presets = HashMap::new();
         let mut material_preset_order = Vec::new();
         material_presets.insert("default".to_string(), CubeMaterialsBundle::default_preset());
@@ -194,8 +271,11 @@ impl Cube3dHost {
 
         Self {
             font_paths,
-            font_cache: HashMap::new(),
+            system_fonts,
+            system_family_aliases,
+            font_cache: Arc::new(RwLock::new(HashMap::new())),
             font_order,
+            preferred_cjk_font_id,
             material_presets,
             material_preset_order,
         }
@@ -209,11 +289,80 @@ impl Cube3dHost {
         self.material_preset_order.clone()
     }
 
+    pub fn preferred_cjk_font_id(&self) -> Option<&str> {
+        self.preferred_cjk_font_id.as_deref()
+    }
+
+    pub fn system_font_count(&self) -> usize {
+        self.system_fonts.len()
+    }
+
+    pub fn cached_font_count(&self) -> usize {
+        self.font_cache
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len()
+    }
+
+    pub fn is_font_cached(&self, id: &str) -> bool {
+        let canonical = self.canonicalize_font_id(id);
+        self.font_cache
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .contains_key(&canonical)
+    }
+
+    pub fn text_needs_cjk_font(text: &str) -> bool {
+        text.chars().any(|ch| !ch.is_ascii() && !ch.is_whitespace())
+    }
+
+    pub fn is_ascii_only_font(font_id: &str) -> bool {
+        let trimmed = font_id.trim();
+        trimmed.is_empty() || trimmed.to_ascii_lowercase().contains("ascii")
+    }
+
     pub fn default_font_id(&self) -> String {
         self.font_order
             .first()
             .cloned()
             .unwrap_or_else(|| "Unifont_ASCII_Regular".to_string())
+    }
+
+    pub fn default_font_id_for_text(&self, text: &str) -> String {
+        if Self::text_needs_cjk_font(text) {
+            if let Some(cjk) = &self.preferred_cjk_font_id {
+                return cjk.clone();
+            }
+        }
+        self.default_font_id()
+    }
+
+    pub fn resolve_font_for_text(&self, requested_font_id: &str, text: &str) -> String {
+        let canonical = self.canonicalize_font_id(requested_font_id);
+        if Self::text_needs_cjk_font(text) && Self::is_ascii_only_font(&canonical) {
+            if let Some(cjk) = &self.preferred_cjk_font_id {
+                return cjk.clone();
+            }
+        }
+        if canonical.is_empty() {
+            self.default_font_id_for_text(text)
+        } else {
+            canonical
+        }
+    }
+
+    fn canonicalize_font_id(&self, id: &str) -> String {
+        let trimmed = id.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        if self.font_paths.contains_key(trimmed) || self.system_fonts.contains_key(trimmed) {
+            return trimmed.to_string();
+        }
+        if let Some(mapped) = self.system_family_aliases.get(&trimmed.to_ascii_lowercase()) {
+            return mapped.clone();
+        }
+        trimmed.to_string()
     }
 
     pub fn get_material_preset(&self, name: &str) -> Option<&CubeMaterialsBundle> {
@@ -224,90 +373,258 @@ impl Cube3dHost {
         let bytes = fs::read(path).map_err(|e| format!("读取字体文件失败: {e}"))?;
         let converted = cube_text_convert_ttf_to_font_json(bytes)?;
         let id = converted.font_id.clone();
-        self.font_cache.insert(id.clone(), converted.json);
+        self.font_cache
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(
+                id.clone(),
+                CachedFontAsset {
+                    json: converted.json,
+                    covered_chars: None,
+                },
+            );
         if !self.font_order.contains(&id) {
             self.font_order.push(id.clone());
         }
         Ok(id)
     }
 
-    fn load_font_json(&mut self, id: &str) -> Option<String> {
-        if let Some(cached) = self.font_cache.get(id) {
-            return Some(cached.clone());
+    fn load_font_json_for_chars(
+        &mut self,
+        id: &str,
+        required_chars: &HashSet<char>,
+    ) -> Option<String> {
+        let canonical = self.canonicalize_font_id(id);
+        if canonical.is_empty() {
+            return None;
         }
-        let path = self.font_paths.get(id)?.clone();
-        let text = fs::read_to_string(&path).ok()?;
-        self.font_cache.insert(id.to_string(), text.clone());
-        Some(text)
+
+        let mut existing_covered: Option<HashSet<char>> = None;
+        {
+            let cache = self
+                .font_cache
+                .read()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if let Some(cached) = cache.get(&canonical) {
+                match &cached.covered_chars {
+                    None => return Some(cached.json.clone()),
+                    Some(covered) if required_chars.iter().all(|ch| covered.contains(ch)) => {
+                        return Some(cached.json.clone());
+                    }
+                    Some(covered) => {
+                        existing_covered = Some(covered.clone());
+                    }
+                }
+            }
+        }
+
+        if let Some(path) = self.font_paths.get(&canonical).cloned() {
+            let text = fs::read_to_string(&path).ok()?;
+            self.font_cache
+                .write()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .insert(
+                    canonical,
+                    CachedFontAsset {
+                        json: text.clone(),
+                        covered_chars: None,
+                    },
+                );
+            return Some(text);
+        }
+
+        let entry = self.system_fonts.get(&canonical)?.clone();
+        let (bytes, face_index) = load_system_entry_bytes(&entry)?;
+
+        let (json, covered_chars) = if !entry.is_cjk_preferred
+            && face_index == 0
+            && bytes.len() <= SMALL_NON_CJK_TTF_LIMIT_BYTES
+        {
+            let converted = cube_text_convert_ttf_to_font_json(bytes).ok()?;
+            (converted.json, None)
+        } else {
+            let mut target_chars = existing_covered.unwrap_or_default();
+            for ch in '!'..='~' {
+                target_chars.insert(ch);
+            }
+            for &ch in required_chars {
+                if !ch.is_whitespace() && ch != '\0' {
+                    target_chars.insert(ch);
+                }
+            }
+            let converted =
+                cube_text_convert_ttf_face_to_font_json(&bytes, face_index, Some(&target_chars))
+                    .ok()?;
+            (converted.json, Some(target_chars))
+        };
+
+        self.font_cache
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(
+                canonical,
+                CachedFontAsset {
+                    json: json.clone(),
+                    covered_chars,
+                },
+            );
+        Some(json)
     }
 
     fn collect_fonts_and_objects(
         &mut self,
         state: &Cube3dTextState,
-    ) -> Result<(Vec<CubeTextFontAsset>, Vec<CubeTextObject>), String> {
-        let mut needed_ids = Vec::new();
-        if !state.global_font_id.is_empty() {
-            needed_ids.push(state.global_font_id.clone());
-        }
-        for obj in &state.objects {
-            if !obj.font_id.is_empty() && !needed_ids.contains(&obj.font_id) {
-                needed_ids.push(obj.font_id.clone());
+    ) -> Result<(Vec<CubeTextFontAsset>, String, Vec<CubeTextObject>), String> {
+        let mut effective_global_font = self.canonicalize_font_id(&state.global_font_id);
+        let any_cjk = state
+            .objects
+            .iter()
+            .any(|o| Self::text_needs_cjk_font(&o.content));
+        if any_cjk && Self::is_ascii_only_font(&effective_global_font) {
+            if let Some(cjk) = &self.preferred_cjk_font_id {
+                effective_global_font = cjk.clone();
             }
         }
-        if needed_ids.is_empty() {
-            if let Some(first) = self.font_order.first() {
-                needed_ids.push(first.clone());
+        if effective_global_font.is_empty() {
+            effective_global_font = if any_cjk {
+                self.preferred_cjk_font_id
+                    .clone()
+                    .unwrap_or_else(|| self.default_font_id())
+            } else {
+                self.default_font_id()
+            };
+        }
+
+        let mut chars_by_font: HashMap<String, HashSet<char>> = HashMap::new();
+        let mut needed_ids: Vec<String> = Vec::new();
+        let mut push_needed = |id: &str| {
+            if !id.is_empty() && !needed_ids.iter().any(|existing| existing == id) {
+                needed_ids.push(id.to_string());
+            }
+        };
+
+        let mut resolved_object_fonts: Vec<String> = Vec::with_capacity(state.objects.len());
+        for obj in &state.objects {
+            let raw_font = if obj.font_id.trim().is_empty() {
+                effective_global_font.as_str()
+            } else {
+                obj.font_id.as_str()
+            };
+            let resolved = self.resolve_font_for_text(raw_font, &obj.content);
+            push_needed(&resolved);
+            let char_set = chars_by_font.entry(resolved.clone()).or_default();
+            for ch in obj.content.chars() {
+                if !ch.is_whitespace() && ch != '\0' {
+                    char_set.insert(ch);
+                }
+            }
+            resolved_object_fonts.push(resolved);
+        }
+        push_needed(&effective_global_font);
+
+        let mut loaded_map: HashMap<String, String> = HashMap::new();
+        for id in &needed_ids {
+            let chars = chars_by_font.get(id).cloned().unwrap_or_default();
+            if let Some(json) = self.load_font_json_for_chars(id, &chars) {
+                loaded_map.insert(id.clone(), json);
             }
         }
 
-        let mut fonts = Vec::new();
-        for id in needed_ids {
-            if let Some(json) = self.load_font_json(&id) {
-                fonts.push(CubeTextFontAsset { id, json });
+        // Graceful fallback if a requested system font failed to load or had no outline glyphs.
+        let mut fallback_id = None;
+        if loaded_map.is_empty() || needed_ids.iter().any(|id| !loaded_map.contains_key(id)) {
+            let all_chars: HashSet<char> = chars_by_font
+                .values()
+                .flat_map(|s| s.iter().copied())
+                .collect();
+            let candidates: Vec<String> = [
+                if any_cjk {
+                    self.preferred_cjk_font_id.clone()
+                } else {
+                    None
+                },
+                Some(self.default_font_id()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            for cand in candidates {
+                if loaded_map.contains_key(&cand) {
+                    fallback_id = Some(cand);
+                    break;
+                }
+                if let Some(json) = self.load_font_json_for_chars(&cand, &all_chars) {
+                    loaded_map.insert(cand.clone(), json);
+                    fallback_id = Some(cand);
+                    break;
+                }
             }
         }
-        if fonts.is_empty() {
+
+        if loaded_map.is_empty() {
             return Err("未加载任何 Cube 3D 字体".to_string());
         }
+
+        if !loaded_map.contains_key(&effective_global_font) {
+            if let Some(fb) = fallback_id.clone().or_else(|| loaded_map.keys().next().cloned()) {
+                effective_global_font = fb;
+            }
+        }
+
+        let fonts: Vec<CubeTextFontAsset> = loaded_map
+            .iter()
+            .map(|(id, json)| CubeTextFontAsset {
+                id: id.clone(),
+                json: json.clone(),
+            })
+            .collect();
 
         let objects: Vec<CubeTextObject> = state
             .objects
             .iter()
-            .map(|o| CubeTextObject {
-                content: o.content.clone(),
-                font_id: o.font_id.clone(),
-                opts: CubeTextOptions {
-                    size: o.size as f32,
-                    depth: o.depth as f32,
-                    x: o.x as f32,
-                    y: o.y as f32,
-                    z: o.z as f32,
-                    rot_y: o.rot_y as f32,
-                    rot_x: o.rot_x as f32,
-                    rot_z: o.rot_z as f32,
-                    outline_width: o.outline_width as f32,
-                    letter_spacing: o.letter_spacing as f32,
-                    spacing_width: o.spacing_width as f32,
-                    overlay: overlay_to_str(&o.overlay).to_string(),
-                    materials: CubeTextMaterials {
-                        front: slot_to_engine(&o.front),
-                        back: slot_to_engine(&o.back),
-                        up: slot_to_engine(&o.up),
-                        down: slot_to_engine(&o.down),
-                        left: slot_to_engine(&o.left),
-                        right: slot_to_engine(&o.right),
-                        outline: slot_to_engine(&o.outline),
+            .zip(resolved_object_fonts.into_iter())
+            .map(|(o, resolved_font)| {
+                let final_font = if loaded_map.contains_key(&resolved_font) {
+                    resolved_font
+                } else {
+                    effective_global_font.clone()
+                };
+                CubeTextObject {
+                    content: o.content.clone(),
+                    font_id: final_font,
+                    opts: CubeTextOptions {
+                        size: o.size as f32,
+                        depth: o.depth as f32,
+                        x: o.x as f32,
+                        y: o.y as f32,
+                        z: o.z as f32,
+                        rot_y: o.rot_y as f32,
+                        rot_x: o.rot_x as f32,
+                        rot_z: o.rot_z as f32,
+                        outline_width: o.outline_width as f32,
+                        letter_spacing: o.letter_spacing as f32,
+                        spacing_width: o.spacing_width as f32,
+                        overlay: overlay_to_str(&o.overlay).to_string(),
+                        materials: CubeTextMaterials {
+                            front: slot_to_engine(&o.front),
+                            back: slot_to_engine(&o.back),
+                            up: slot_to_engine(&o.up),
+                            down: slot_to_engine(&o.down),
+                            left: slot_to_engine(&o.left),
+                            right: slot_to_engine(&o.right),
+                            outline: slot_to_engine(&o.outline),
+                        },
                     },
-                },
+                }
             })
             .collect();
 
-        Ok((fonts, objects))
+        Ok((fonts, effective_global_font, objects))
     }
 
     pub fn build_scene(&mut self, state: &Cube3dTextState) -> Result<CubeTextScene, String> {
-        let (fonts, objects) = self.collect_fonts_and_objects(state)?;
-        cube_text_build_scene(fonts, state.global_font_id.clone(), objects)
+        let (fonts, global_font_id, objects) = self.collect_fonts_and_objects(state)?;
+        cube_text_build_scene(fonts, global_font_id, objects)
     }
 
     /// Software-rasterize the Cube 3D Text scene into Straight RGBA8 (supports 2×2 SSAA,
@@ -625,7 +942,7 @@ impl Cube3dHost {
             | CubeExportFormat::Gltf
             | CubeExportFormat::Obj
             | CubeExportFormat::Stl => {
-                let (fonts, objects) = self.collect_fonts_and_objects(state)?;
+                let (fonts, global_font_id, objects) = self.collect_fonts_and_objects(state)?;
                 let fmt = match format {
                     CubeExportFormat::Glb => "glb",
                     CubeExportFormat::Gltf => "gltf",
@@ -635,7 +952,7 @@ impl Cube3dHost {
                 };
                 let exported = cube_text_export_scene(
                     fonts,
-                    state.global_font_id.clone(),
+                    global_font_id,
                     objects,
                     fmt.to_string(),
                 )?;
@@ -830,6 +1147,15 @@ pub fn get_face_slot(obj: &CubeTextObjectState, face: &CubeMaterialFace) -> Cube
         CubeMaterialFace::Right => obj.right.clone(),
         CubeMaterialFace::Outline => obj.outline.clone(),
     }
+}
+
+fn load_system_entry_bytes(entry: &SystemFontEntry) -> Option<(Vec<u8>, u32)> {
+    if let Some(loaded) = read_system_font_face_bytes(&entry.family, Some(entry.face_index)) {
+        return Some(loaded);
+    }
+    let path = entry.path.as_ref()?;
+    let bytes = fs::read(path).ok()?;
+    Some((bytes, entry.face_index))
 }
 
 fn slot_to_json_value(s: &CubeMaterialSlotJson) -> Value {
@@ -1106,6 +1432,153 @@ mod tests {
             preview_img.get_pixel(0, 0).0,
             preview_img.get_pixel(12, 0).0,
             "preview checkerboard tiles must alternate"
+        );
+    }
+
+    #[test]
+    fn cube3d_system_font_lazy_conversion_and_cjk_rendering() {
+        let assets_dir = crate::core_state::discover_assets_dir();
+        let mut host = Cube3dHost::load(&assets_dir);
+
+        // Startup must NOT eagerly convert any font into cache.
+        assert_eq!(
+            host.cached_font_count(),
+            0,
+            "Cube3dHost::load must stay lazy and convert zero fonts at startup"
+        );
+        let fonts = host.available_fonts();
+        assert!(
+            fonts.iter().any(|f| f == "Unifont_ASCII_Regular"),
+            "bundled Unifont_ASCII_Regular fallback must always be present"
+        );
+        // Ensure deduplicated and no hidden dot-prefixed macOS private fonts leaked in.
+        let unique: HashSet<&String> = fonts.iter().collect();
+        assert_eq!(unique.len(), fonts.len(), "font list must be deduplicated");
+        assert!(
+            fonts.iter().all(|f| !f.starts_with('.')),
+            "hidden dot-prefixed system fonts must be filtered out"
+        );
+
+        // If the host OS provides a CJK system font, verify auto-selection + lazy conversion + zero tofu.
+        if let Some(cjk_font_id) = host.preferred_cjk_font_id().map(str::to_string) {
+            assert!(
+                cjk_font_id.ends_with(SYSTEM_FONT_SUFFIX),
+                "system font entries should carry clear system suffix: {cjk_font_id}"
+            );
+            assert_eq!(
+                host.default_font_id_for_text("中文艺术字"),
+                cjk_font_id,
+                "CJK text must automatically prefer a verified CJK system font"
+            );
+            assert!(
+                !host.is_font_cached(&cjk_font_id),
+                "CJK system font must remain uncached before first render"
+            );
+
+            // Simulate user typing Chinese while current font is still the bundled ASCII font.
+            let mut obj = default_cube_object("obj_1", "你好艺术字", "Unifont_ASCII_Regular");
+            obj.outline_width = 0.02;
+            let state = Cube3dTextState {
+                active_object: obj.clone(),
+                active_face: CubeMaterialFace::Front,
+                active_face_slot: get_face_slot(&obj, &CubeMaterialFace::Front),
+                objects: vec![obj],
+                selected_object_id: "obj_1".to_string(),
+                global_font_id: "Unifont_ASCII_Regular".to_string(),
+                available_fonts: fonts.clone(),
+                font_items: Vec::new(),
+                material_presets: host.material_preset_names(),
+                selected_material_preset: "default".to_string(),
+                camera_yaw_deg: 16.0,
+                camera_pitch_deg: 10.0,
+                camera_zoom: 1.0,
+                transparent_bg: true,
+                ssaa_2x: false,
+                trim_transparent: false,
+                preview_url: crate::mem_images::blank_placeholder(),
+            };
+
+            let scene = host
+                .build_scene(&state)
+                .expect("CJK scene must build via on-demand system font conversion");
+            assert!(
+                !scene.positions.is_empty() && !scene.indices.is_empty(),
+                "CJK 3D mesh must contain extruded geometry"
+            );
+            assert!(
+                !scene.warnings.iter().any(|w| w.contains("方块占位符")),
+                "CJK rendering must not produce tofu placeholders, got warnings: {:?}",
+                scene.warnings
+            );
+            assert!(
+                host.is_font_cached(&cjk_font_id),
+                "selected CJK system font must be cached in memory after lazy conversion"
+            );
+
+            // Render again with new Chinese characters to verify incremental cache extension & RGBA raster.
+            let mut state2 = state.clone();
+            state2.objects[0].content = "你好世界".to_string();
+            let scene2 = host
+                .build_scene(&state2)
+                .expect("incremental CJK extension must succeed");
+            assert!(
+                !scene2.warnings.iter().any(|w| w.contains("方块占位符")),
+                "extended CJK characters must not produce tofu placeholders: {:?}",
+                scene2.warnings
+            );
+            let (w, h, rgba) = host
+                .render_rgba(&state2, 160, 96)
+                .expect("CJK render_rgba must succeed");
+            assert_eq!((w, h), (160, 96));
+            assert!(
+                rgba.chunks_exact(4).any(|px| px[3] > 0),
+                "rendered CJK image must contain visible non-transparent pixels"
+            );
+        }
+    }
+
+    #[test]
+    fn cube3d_headless_fallback_to_bundled_ascii_font() {
+        let assets_dir = crate::core_state::discover_assets_dir();
+        let mut host = Cube3dHost::load_with_system_fonts(&assets_dir, false);
+
+        assert_eq!(host.system_font_count(), 0);
+        assert!(host.preferred_cjk_font_id().is_none());
+        assert_eq!(host.default_font_id(), "Unifont_ASCII_Regular");
+        assert_eq!(
+            host.default_font_id_for_text("无系统字体回退"),
+            "Unifont_ASCII_Regular",
+            "headless environment without system fonts must gracefully fall back to bundled ASCII font"
+        );
+
+        let obj = default_cube_object("obj_1", "MisaRin", "NonExistentSystemFont");
+        let state = Cube3dTextState {
+            active_object: obj.clone(),
+            active_face: CubeMaterialFace::Front,
+            active_face_slot: get_face_slot(&obj, &CubeMaterialFace::Front),
+            objects: vec![obj],
+            selected_object_id: "obj_1".to_string(),
+            global_font_id: "NonExistentSystemFont".to_string(),
+            available_fonts: host.available_fonts(),
+            font_items: Vec::new(),
+            material_presets: host.material_preset_names(),
+            selected_material_preset: "default".to_string(),
+            camera_yaw_deg: 18.0,
+            camera_pitch_deg: 12.0,
+            camera_zoom: 1.0,
+            transparent_bg: true,
+            ssaa_2x: false,
+            trim_transparent: false,
+            preview_url: crate::mem_images::blank_placeholder(),
+        };
+
+        let (w, h, rgba) = host
+            .render_rgba(&state, 160, 96)
+            .expect("missing system font must fall back to bundled Unifont_ASCII_Regular");
+        assert_eq!((w, h), (160, 96));
+        assert!(
+            rgba.chunks_exact(4).any(|px| px[3] > 0),
+            "fallback ASCII render must produce visible pixels"
         );
     }
 }

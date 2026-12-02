@@ -3,7 +3,7 @@
 //! - 导出器对照原 Dart `lib/app/psd/psd_exporter.dart`：
 //!   写出标准 8BPS v1 / 8-bit RGB / Raw 通道、`luni` UTF-16BE Unicode 图层名、
 //!   全 27 种混合模式 PSD 键、剪贴蒙版、不透明度、可见性及底部合成预览图。
-//! - 导入器统一封装 `misa_rin_engine::api::psd::import_psd`，并将图层顺序反转为自下而上构建 `ProjectDocument`。
+//! - 导入器统一封装 `crate::psd_import::import_psd`，并将图层顺序反转为自下而上构建 `ProjectDocument`。
 
 use std::fs;
 use std::path::Path;
@@ -66,7 +66,7 @@ pub fn export_psd_file(document: &ProjectDocument, path: impl AsRef<Path>) -> Re
     Ok(())
 }
 
-/// 通过 `misa_rin_engine::api::psd::import_psd` 解析 `.psd` 字节流并构建 `ProjectDocument`。
+/// 通过 `crate::psd_import::import_psd` 解析 `.psd` 字节流并构建 `ProjectDocument`。
 pub fn import_psd_bytes(bytes: &[u8], display_name: Option<&str>) -> Result<ProjectDocument> {
     let resolved_name = display_name
         .map(str::trim)
@@ -74,7 +74,7 @@ pub fn import_psd_bytes(bytes: &[u8], display_name: Option<&str>) -> Result<Proj
         .unwrap_or("PSD 项目")
         .to_string();
 
-    let psd_doc = misa_rin_engine::api::psd::import_psd(bytes.to_vec())
+    let psd_doc = crate::psd_import::import_psd(bytes.to_vec())
         .map_err(FormatError::InvalidData)?;
 
     let width = psd_doc.width.max(1) as u32;

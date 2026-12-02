@@ -6,14 +6,17 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-misa-rin-engine.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
 glam = "0.30"
-rayon = "1.12"
 image = { version = "0.25", default-features = false, features = ["png"] }
-png = "0.18"
 thiserror = "2.0"
 fontdb = "0.23"
 swash = "0.2"
+spade = "2.15.0"
+ttf-parser = "0.25.1"
+clipper2-rust = "1.0.3"
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rayon = "1.12"

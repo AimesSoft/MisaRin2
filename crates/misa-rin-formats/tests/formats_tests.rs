@@ -898,14 +898,24 @@ fn export_png_webp_resize_softening_svg_and_import() {
     assert_eq!(dec_png.width, 48);
     assert_eq!(dec_png.height, 48);
 
-    // WebP 有损 & 无损导出 + 回读
+    // WebP 纯 Rust 无损 + 有损导出及回读校验
     let webp_lossy = encode_webp_rgba(&bmp, w, h, false, 80).expect("encode lossy webp");
     assert_eq!(&webp_lossy[..4], b"RIFF");
+    assert_eq!(&webp_lossy[8..12], b"WEBP");
     let dec_lossy = decode_bitmap_image(&webp_lossy).expect("decode lossy webp");
     assert_eq!((dec_lossy.width, dec_lossy.height), (w, h));
+    assert_eq!(dec_lossy.rgba[3], 0, "透明外框应保持 alpha=0");
+    assert_eq!(
+        dec_lossy.rgba[((10 * w + 10) * 4 + 3) as usize],
+        255,
+        "不透明内部应保持 alpha=255"
+    );
 
     let webp_lossless = encode_webp_rgba(&bmp, w, h, true, 100).expect("encode lossless webp");
+    assert_eq!(&webp_lossless[..4], b"RIFF");
+    assert_eq!(&webp_lossless[8..12], b"WEBP");
     let dec_lossless = decode_bitmap_image(&webp_lossless).expect("decode lossless webp");
+    assert_eq!((dec_lossless.width, dec_lossless.height), (w, h));
     assert_eq!(dec_lossless.rgba, bmp);
 
     // 双线性缩放
@@ -941,6 +951,100 @@ fn export_png_webp_resize_softening_svg_and_import() {
 
     let raw_png = encode_png_rgba(&bmp, w, h).unwrap();
     assert_eq!(&raw_png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+}
+
+#[test]
+fn webp_lossless_and_lossy_alpha_and_quality_compression() {
+    // 默认导出配置恢复为有损 WebP q=85
+    let def = ExportOptions::default();
+    assert!(!def.webp_lossless);
+    assert_eq!(def.webp_quality, 85);
+
+    // 构造 128x128 连续色彩渐变 + 细粒度纹理图像（包含全透明、半透明、全不透明三类 Alpha 区域）
+    let (w, h) = (128u32, 128u32);
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            let noise = (((x * 37 + y * 91) ^ (x * y * 13)) & 0x1F) as u8;
+            let r = ((x * 2).min(255) as u8).saturating_add(noise / 2);
+            let g = ((y * 2).min(255) as u8).saturating_add((noise * 3) / 4);
+            let b = (((x + y) % 256) as u8).saturating_add(noise / 3);
+            let a = if x < 32 && y < 32 {
+                0
+            } else if (32..96).contains(&x) && (32..96).contains(&y) {
+                128
+            } else {
+                255
+            };
+            rgba[i..i + 4].copy_from_slice(&[r, g, b, a]);
+        }
+    }
+
+    // 1. 无损 WebP：100% 像素精确往返
+    let webp_ll = encode_webp_rgba(&rgba, w, h, true, 100).expect("encode lossless webp");
+    assert_eq!(&webp_ll[..4], b"RIFF");
+    assert_eq!(&webp_ll[8..12], b"WEBP");
+    let dec_ll = decode_bitmap_image(&webp_ll).expect("decode lossless webp");
+    assert_eq!((dec_ll.width, dec_ll.height), (w, h));
+    assert_eq!(dec_ll.rgba, rgba, "无损 WebP 应 100% 精确往返");
+
+    // 2. 有损 WebP (q=30 vs q=90)：解码正确、保留透明/半透明区域、体积梯度显著
+    let webp_q90 = encode_webp_rgba(&rgba, w, h, false, 90).expect("encode lossy webp q90");
+    let webp_q30 = encode_webp_rgba(&rgba, w, h, false, 30).expect("encode lossy webp q30");
+    assert_eq!(&webp_q90[..4], b"RIFF");
+    assert_eq!(&webp_q90[8..12], b"WEBP");
+    assert_eq!(&webp_q90[12..16], b"VP8X", "含透明通道时应写出 VP8X 扩展容器");
+    assert_eq!(&webp_q30[..4], b"RIFF");
+    assert_eq!(&webp_q30[8..12], b"WEBP");
+
+    for (label, bytes) in [("q90", &webp_q90), ("q30", &webp_q30)] {
+        let dec = decode_bitmap_image(bytes).expect("decode lossy webp");
+        assert_eq!((dec.width, dec.height), (w, h), "{label} 尺寸应一致");
+        // 检查透明区 (10,10)、半透明区 (64,64)、不透明区 (110,110) 的 Alpha 保留
+        let alpha_at = |x: u32, y: u32| dec.rgba[((y * w + x) * 4 + 3) as usize];
+        assert_eq!(alpha_at(10, 10), 0, "{label} 全透明区域 Alpha 应保持 0");
+        assert_eq!(alpha_at(64, 64), 128, "{label} 半透明区域 Alpha 应精确保留");
+        assert_eq!(alpha_at(110, 110), 255, "{label} 全不透明区域 Alpha 应保持 255");
+    }
+
+    assert!(
+        webp_q30.len() < webp_q90.len(),
+        "有损 q=30 ({} B) 应小于 q=90 ({} B)",
+        webp_q30.len(),
+        webp_q90.len()
+    );
+    assert!(
+        webp_q30.len() * 2 < webp_ll.len(),
+        "有损 q=30 ({} B) 应显著小于无损 ({} B)",
+        webp_q30.len(),
+        webp_ll.len()
+    );
+    assert!(
+        webp_q90.len() < webp_ll.len(),
+        "有损 q=90 ({} B) 应小于无损 ({} B)",
+        webp_q90.len(),
+        webp_ll.len()
+    );
+
+    // 3. 全不透明图像有损编码：应自动采用紧凑单块 VP8 容器（无多余 ALPH）
+    let mut opaque = rgba.clone();
+    for px in opaque.chunks_exact_mut(4) {
+        px[3] = 255;
+    }
+    let webp_opaque = encode_webp_rgba(&opaque, w, h, false, 75).expect("encode opaque lossy webp");
+    assert_eq!(&webp_opaque[12..16], b"VP8 ", "全不透明有损 WebP 应使用紧凑 VP8 布局");
+    let dec_opaque = decode_bitmap_image(&webp_opaque).expect("decode opaque lossy webp");
+    assert_eq!((dec_opaque.width, dec_opaque.height), (w, h));
+    assert!(dec_opaque.rgba.chunks_exact(4).all(|px| px[3] == 255));
+
+    println!(
+        "128x128 RGBA WebP sizes: lossless={} B, lossy(q=90)={} B, lossy(q=30)={} B, opaque(q=75)={} B",
+        webp_ll.len(),
+        webp_q90.len(),
+        webp_q30.len(),
+        webp_opaque.len(),
+    );
 }
 
 // =========================================================================

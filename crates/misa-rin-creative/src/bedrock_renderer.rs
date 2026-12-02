@@ -17,11 +17,12 @@ use crate::bedrock_model::{
     BedrockModelMesh,
 };
 use glam::{DMat4, DVec2, DVec3, Vec2, Vec3};
+use image::ImageEncoder;
+#[cfg(not(target_family = "wasm"))]
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::fs;
-use std::io::Cursor;
 use std::path::Path;
 use std::sync::OnceLock;
 use thiserror::Error;
@@ -171,17 +172,15 @@ pub struct RenderedFrame {
 impl RenderedFrame {
     pub fn encode_png(&self) -> Result<Vec<u8>, BedrockRenderError> {
         let mut buf = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(Cursor::new(&mut buf), self.width, self.height);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder
-                .write_header()
-                .map_err(|e| BedrockRenderError::PngEncode(e.to_string()))?;
-            writer
-                .write_image_data(&self.rgba)
-                .map_err(|e| BedrockRenderError::PngEncode(e.to_string()))?;
-        }
+        let encoder = image::codecs::png::PngEncoder::new(&mut buf);
+        encoder
+            .write_image(
+                &self.rgba,
+                self.width,
+                self.height,
+                image::ExtendedColorType::Rgba8,
+            )
+            .map_err(|e| BedrockRenderError::PngEncode(e.to_string()))?;
         Ok(buf)
     }
 
@@ -958,52 +957,53 @@ fn render_grid_views(
         }
     }
 
-    let rendered_cells: Vec<RenderedFrame> = views
-        .par_iter()
-        .map(|&(vyaw, vpitch)| {
-            render_single_view_buffers(
-                base_model,
-                mesh,
-                texture,
-                cell_w,
-                cell_h,
-                &SceneRenderParams {
-                    yaw: vyaw,
-                    pitch: vpitch,
-                    zoom,
-                    light_direction: options.light_direction,
-                    ambient: options.ambient,
-                    diffuse: options.diffuse,
-                    sun_color: Rgba8::WHITE,
-                    sky_color: Rgba8::from_hex(0xBFD9FF),
-                    ground_bounce_color: Rgba8::WHITE,
-                    specular_strength: 0.25,
-                    roughness: 0.55,
-                    exposure: 1.0,
-                    tone_map: false,
-                    light_follows_camera: options.light_follows_camera,
-                    show_ground: options.show_ground,
-                    ground_y: base_model.mesh.bounds_min.y,
-                    align_model_to_ground: false,
-                    ground_color: options.ground_color,
-                    show_ground_shadow: false,
-                    ground_shadow_strength: 0.0,
-                    ground_shadow_blur_radius: 0,
-                    ground_shadow_into_alpha: false,
-                    enable_self_shadow: false,
-                    self_shadow_strength: 0.0,
-                    self_shadow_map_size: 256,
-                    self_shadow_bias: 0.02,
-                    self_shadow_slope_bias: 0.03,
-                    self_shadow_pcf_radius: 0,
-                    enable_contact_shadow: false,
-                    contact_shadow_strength: 0.0,
-                    contact_shadow_blur_radius: 0,
-                    contact_shadow_depth_epsilon: 0.012,
-                },
-            )
-        })
-        .collect();
+    let render_cell = |&(vyaw, vpitch): &(f64, f64)| {
+        render_single_view_buffers(
+            base_model,
+            mesh,
+            texture,
+            cell_w,
+            cell_h,
+            &SceneRenderParams {
+                yaw: vyaw,
+                pitch: vpitch,
+                zoom,
+                light_direction: options.light_direction,
+                ambient: options.ambient,
+                diffuse: options.diffuse,
+                sun_color: Rgba8::WHITE,
+                sky_color: Rgba8::from_hex(0xBFD9FF),
+                ground_bounce_color: Rgba8::WHITE,
+                specular_strength: 0.25,
+                roughness: 0.55,
+                exposure: 1.0,
+                tone_map: false,
+                light_follows_camera: options.light_follows_camera,
+                show_ground: options.show_ground,
+                ground_y: base_model.mesh.bounds_min.y,
+                align_model_to_ground: false,
+                ground_color: options.ground_color,
+                show_ground_shadow: false,
+                ground_shadow_strength: 0.0,
+                ground_shadow_blur_radius: 0,
+                ground_shadow_into_alpha: false,
+                enable_self_shadow: false,
+                self_shadow_strength: 0.0,
+                self_shadow_map_size: 256,
+                self_shadow_bias: 0.02,
+                self_shadow_slope_bias: 0.03,
+                self_shadow_pcf_radius: 0,
+                enable_contact_shadow: false,
+                contact_shadow_strength: 0.0,
+                contact_shadow_blur_radius: 0,
+                contact_shadow_depth_epsilon: 0.012,
+            },
+        )
+    };
+    #[cfg(not(target_family = "wasm"))]
+    let rendered_cells: Vec<RenderedFrame> = views.par_iter().map(render_cell).collect();
+    #[cfg(target_family = "wasm")]
+    let rendered_cells: Vec<RenderedFrame> = views.iter().map(render_cell).collect();
 
     for (idx, cell) in rendered_cells.into_iter().enumerate() {
         let col = (idx as u32) % cols;
@@ -2470,36 +2470,42 @@ pub fn composite_volumetric_skybox_parallel(
     }
 
     let row_bytes = width * 4;
+    let process_row = |(y, row): (usize, &mut [u8])| {
+        let py = y as f32 + 0.5;
+        for x in 0..width {
+            let bi = x * 4;
+            let fg_a = row[bi + 3];
+            if fg_a == 255 {
+                continue;
+            }
+            let sky_col = eval_bake_clouds_pixel(x as f32 + 0.5, py, params, cloud_noise);
+            let bg_r = (sky_col.x.clamp(0.0, 1.0) * 255.0).round() as u32;
+            let bg_g = (sky_col.y.clamp(0.0, 1.0) * 255.0).round() as u32;
+            let bg_b = (sky_col.z.clamp(0.0, 1.0) * 255.0).round() as u32;
+
+            if fg_a == 0 {
+                row[bi] = bg_r as u8;
+                row[bi + 1] = bg_g as u8;
+                row[bi + 2] = bg_b as u8;
+                row[bi + 3] = 255;
+            } else {
+                let a = fg_a as u32;
+                let inv_a = 255 - a;
+                row[bi] = (row[bi] as u32 + (bg_r * inv_a + 127) / 255).min(255) as u8;
+                row[bi + 1] = (row[bi + 1] as u32 + (bg_g * inv_a + 127) / 255).min(255) as u8;
+                row[bi + 2] = (row[bi + 2] as u32 + (bg_b * inv_a + 127) / 255).min(255) as u8;
+                row[bi + 3] = 255;
+            }
+        }
+    };
+    #[cfg(not(target_family = "wasm"))]
     rgba.par_chunks_exact_mut(row_bytes)
         .enumerate()
-        .for_each(|(y, row)| {
-            let py = y as f32 + 0.5;
-            for x in 0..width {
-                let bi = x * 4;
-                let fg_a = row[bi + 3];
-                if fg_a == 255 {
-                    continue;
-                }
-                let sky_col = eval_bake_clouds_pixel(x as f32 + 0.5, py, params, cloud_noise);
-                let bg_r = (sky_col.x.clamp(0.0, 1.0) * 255.0).round() as u32;
-                let bg_g = (sky_col.y.clamp(0.0, 1.0) * 255.0).round() as u32;
-                let bg_b = (sky_col.z.clamp(0.0, 1.0) * 255.0).round() as u32;
-
-                if fg_a == 0 {
-                    row[bi] = bg_r as u8;
-                    row[bi + 1] = bg_g as u8;
-                    row[bi + 2] = bg_b as u8;
-                    row[bi + 3] = 255;
-                } else {
-                    let a = fg_a as u32;
-                    let inv_a = 255 - a;
-                    row[bi] = (row[bi] as u32 + (bg_r * inv_a + 127) / 255).min(255) as u8;
-                    row[bi + 1] = (row[bi + 1] as u32 + (bg_g * inv_a + 127) / 255).min(255) as u8;
-                    row[bi + 2] = (row[bi + 2] as u32 + (bg_b * inv_a + 127) / 255).min(255) as u8;
-                    row[bi + 3] = 255;
-                }
-            }
-        });
+        .for_each(process_row);
+    #[cfg(target_family = "wasm")]
+    rgba.chunks_exact_mut(row_bytes)
+        .enumerate()
+        .for_each(process_row);
 }
 
 #[inline]

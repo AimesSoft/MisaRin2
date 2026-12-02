@@ -15,7 +15,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::rin::{self, ProjectDocument, ProjectSummary};
-use crate::{FormatError, Result};
+#[cfg(not(target_family = "wasm"))]
+use crate::FormatError;
+use crate::Result;
 
 /// 默认应用目录名。
 pub const APP_FOLDER_NAME: &str = "MisaRin";
@@ -166,9 +168,12 @@ impl ProjectStore {
 
     /// 使用默认系统文档目录 `<Documents>/MisaRin` 初始化。
     pub fn default_location() -> Result<Self> {
+        #[cfg(not(target_family = "wasm"))]
         let base = dirs::document_dir()
             .or_else(dirs::data_local_dir)
             .ok_or_else(|| FormatError::NotFound("无法定位系统文档目录".into()))?;
+        #[cfg(target_family = "wasm")]
+        let base = PathBuf::from(".");
         Self::new(base.join(APP_FOLDER_NAME))
     }
 

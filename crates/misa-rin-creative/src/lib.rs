@@ -1,7 +1,8 @@
-//! MisaRin2 笔触动力学、工具几何、横竖排漫画文本排版与 Bedrock 3D 参考模型渲染烘焙引擎。
+//! MisaRin2 笔触动力学、工具几何、横竖排漫画文本排版、3D 艺术字几何引擎与 Bedrock 3D 参考模型渲染烘焙引擎。
 
 pub mod bedrock_model;
 pub mod bedrock_renderer;
+pub mod cube_text;
 pub mod geometry;
 pub mod stroke_dynamics;
 pub mod text_engine;
@@ -20,6 +21,13 @@ pub use bedrock_renderer::{
     Rgba8, SkyboxPalette, TextureView, VolumetricCloudParams, BAKE_MAX_SIDE_PX, CAMERA_ZOOM_MAX,
     CAMERA_ZOOM_MIN,
 };
+pub use cube_text::{
+    cube_text_build_scene, cube_text_convert_ttf_face_to_font_json,
+    cube_text_convert_ttf_to_font_json, cube_text_export_scene,
+    cube_text_face_has_outline_for_char, CubeTextExportResult, CubeTextFontAsset,
+    CubeTextFontConvertResult, CubeTextMaterialOption, CubeTextMaterials, CubeTextObject,
+    CubeTextOptions, CubeTextScene, CubeTextSceneMaterial,
+};
 pub use geometry::{
     Affine2D, CurveControlPoint, CurveInterpolationMode, CurvePenPath, CurveSampledPoint,
     FreeTransformHandle, FreeTransformParams, FreeTransformState, GuideLineSegment,
@@ -35,9 +43,10 @@ pub use stroke_dynamics::{
     STYLUS_PRESSURE_CURVE_MAX, STYLUS_PRESSURE_CURVE_MIN,
 };
 pub use text_engine::{
-    next_char_offset, next_word_offset, prev_char_offset, prev_word_offset, utf16_offset_to_utf8,
-    utf8_offset_to_utf16, word_bounds_at, CanvasTextAlign, CanvasTextData, CanvasTextOrientation,
-    RenderedTextBitmap, TextEngine, TextEngineError, TextHandleKind, TextLayoutCell,
+    list_system_outline_fonts, next_char_offset, next_word_offset, prev_char_offset,
+    prev_word_offset, read_system_font_face_bytes, utf16_offset_to_utf8, utf8_offset_to_utf16,
+    word_bounds_at, CanvasTextAlign, CanvasTextData, CanvasTextOrientation, RenderedTextBitmap,
+    SystemOutlineFontInfo, TextEngine, TextEngineError, TextHandleKind, TextLayoutCell,
     TextLayoutGeometry, TextLayoutLine, TextTransformHandle, TEXT_FONT_SIZE_MAX,
     TEXT_FONT_SIZE_MIN, TEXT_LETTER_SPACING_MAX, TEXT_LETTER_SPACING_MIN, TEXT_LINE_HEIGHT_MAX,
     TEXT_LINE_HEIGHT_MIN, TEXT_STROKE_WIDTH_MAX, TEXT_STROKE_WIDTH_MIN,

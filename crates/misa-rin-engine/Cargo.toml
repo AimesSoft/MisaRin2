@@ -1,38 +1,10 @@
 [package]
 name = "misa-rin-engine"
-description = "MisaRin pure Rust + WGPU + Bevy 3D painting engine (migrated from misa-rin without Flutter/FRB)"
+description = "MisaRin pure Rust CPU raster core (brush, filters, bucket fill, selection path)"
 version.workspace = true
 edition = "2021"
 license.workspace = true
 publish = false
 
-[dependencies]
-psd = { path = "../../third_party/psd" }
-wgpu = "27.0.1"
-pollster = "0.4.0"
-bytemuck = { version = "1.14", features = ["derive"] }
-bevy = { version = "0.18.1", default-features = false, features = ["bevy_asset", "bevy_render", "bevy_core_pipeline", "bevy_pbr", "png", "tonemapping_luts", "zstd_rust"] }
-log.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-spade = "2.15.0"
-ttf-parser = "0.25.1"
-clipper2-rust = "1.0.3"
-
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 rayon = "1.10"
-
-[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-wgpu-hal = { version = "27.0.4", features = ["metal"] }
-metal = "0.32.0"
-
-[target.'cfg(target_os = "windows")'.dependencies]
-wgpu-hal = { version = "27.0.4", features = ["dx12"] }
-d3d12 = { version = "0.20.0", features = ["libloading"] }
-winapi = { version = "0.3", features = ["d3d12", "dxgiformat", "dxgitype", "handleapi", "winnt"] }
-windows = { version = "0.58", features = ["Win32_Graphics_Direct3D12", "Win32_Graphics_Dxgi_Common", "Win32_Security"] }
-
-[target.'cfg(target_os = "android")'.dependencies]
-jni-sys = "0.4.1"
-ndk-sys = "0.6.0+11769913"
-raw-window-handle = "0.6"

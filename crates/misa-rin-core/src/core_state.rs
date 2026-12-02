@@ -1438,7 +1438,6 @@ pub struct CoreState {
     pub last_eyedropper_wake_ms: f64,
     pub last_stroke_latency_ms: f64,
     pub last_fps: f64,
-    pub gpu_engine_handle: u64,
     pub bridge_mutated: bool,
     /// Cached serialized runtime darkroom palette JSON (rebuilt only when `dark_brightness` changes).
     pub cached_runtime_palette_json: String,
@@ -1473,7 +1472,6 @@ impl Drop for CoreState {
 
 impl CoreState {
     pub fn initialize(user_root_override: Option<PathBuf>) -> Self {
-        misa_rin_engine::api::simple::init_app();
         mem_images::ensure_registered();
 
         let assets_dir = discover_assets_dir();
@@ -1559,8 +1557,10 @@ impl CoreState {
             },
         };
 
-        let cube_default_font = cube3d_host.default_font_id();
-        let mut initial_cube_obj = default_cube_object("obj_1", "MisaRin", &cube_default_font);
+        let initial_cube_text = "MisaRin";
+        let cube_default_font = cube3d_host.default_font_id_for_text(initial_cube_text);
+        let mut initial_cube_obj =
+            default_cube_object("obj_1", initial_cube_text, &cube_default_font);
         if let Some(preset) = cube3d_host.get_material_preset("gradient_blue") {
             preset.apply_to_object(&mut initial_cube_obj);
         }
@@ -1729,7 +1729,6 @@ impl CoreState {
             last_eyedropper_wake_ms: -1000.0,
             last_stroke_latency_ms: 0.0,
             last_fps: 0.0,
-            gpu_engine_handle: 0,
             bridge_mutated: false,
             cached_runtime_palette_json,
             cached_runtime_palette_brightness,
@@ -3817,17 +3816,6 @@ impl CoreState {
     /// Return `true` when `cube3d_state.preview_url` has not yet been rendered.
     pub fn cube3d_preview_needs_refresh(&self) -> bool {
         mem_images::is_blank_placeholder(&self.cube3d_state.preview_url)
-    }
-
-    pub fn ensure_gpu_engine_handle(&mut self) -> u64 {
-        if self.gpu_engine_handle == 0 {
-            let w = self.active_doc().width;
-            let h = self.active_doc().height;
-            // Lazily obtain native wgpu engine handle when available on this host.
-            let hdl = misa_rin_engine::canvas_engine::ffi::engine_create(w, h);
-            self.gpu_engine_handle = hdl;
-        }
-        self.gpu_engine_handle
     }
 
     // -------------------------------------------------------------------------

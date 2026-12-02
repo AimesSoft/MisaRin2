@@ -1754,7 +1754,7 @@ fn ensure_shape_for_package(
 }
 
 // ---------------------------------------------------------------------------
-// ABR -> MRB 转换器（调用 misa_rin_engine::api::abr::abr_decode）
+// ABR -> MRB 转换器（调用 crate::abr::abr_decode）
 // ---------------------------------------------------------------------------
 
 /// 转换后的单个原生 `.mrb` 笔刷包。
@@ -1775,14 +1775,14 @@ pub struct AbrNativeConversionResult {
     pub packages: Vec<AbrConvertedPackage>,
 }
 
-/// 调用 `misa_rin_engine::api::abr::abr_decode` 将 Photoshop `.abr` 字节流转换为一组原生 `.mrb` 笔刷包。
+/// 调用 `crate::abr::abr_decode` 将 Photoshop `.abr` 字节流转换为一组原生 `.mrb` 笔刷包。
 pub fn convert_abr_bytes_to_mrb(
     abr_bytes: &[u8],
     file_name: Option<&str>,
     used_ids: &mut HashSet<String>,
     used_names: &mut HashSet<String>,
 ) -> Result<AbrNativeConversionResult> {
-    let abr_data = misa_rin_engine::api::abr::abr_decode(
+    let abr_data = crate::abr::abr_decode(
         abr_bytes.to_vec(),
         file_name.map(ToString::to_string),
     )

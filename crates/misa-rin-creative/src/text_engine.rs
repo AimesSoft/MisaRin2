@@ -829,6 +829,49 @@ struct CachedFace {
 /// 进程级共享系统字体数据库（避免反复扫描系统目录）。
 static SYSTEM_FONT_DB: OnceLock<Arc<fontdb::Database>> = OnceLock::new();
 
+/// 中日韩优先字体家族名（覆盖 macOS / Windows / Linux 常见系统字体）。
+const PREFERRED_CJK_FAMILIES: &[&str] = &[
+    "PingFang SC",
+    "Hiragino Sans GB",
+    "Hiragino Sans",
+    "STHeiti",
+    "Heiti SC",
+    "Songti SC",
+    "Microsoft YaHei",
+    "SimHei",
+    "SimSun",
+    "Yu Gothic",
+    "Meiryo",
+    "Noto Sans CJK SC",
+    "Noto Sans SC",
+    "Noto Sans CJK JP",
+    "Source Han Sans SC",
+    "WenQuanYi Micro Hei",
+    "Arial Unicode MS",
+];
+
+/// 拉丁优先字体家族名。
+const PREFERRED_LATIN_FAMILIES: &[&str] = &[
+    "Helvetica Neue",
+    "SF Pro Text",
+    "Helvetica",
+    "Arial",
+    "Segoe UI",
+    "Roboto",
+    "DejaVu Sans",
+    "Liberation Sans",
+    "Noto Sans",
+];
+
+/// 系统已安装的可用矢量轮廓字体元数据（用于 3D 艺术字按需懒转换）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemOutlineFontInfo {
+    pub family: String,
+    pub path: Option<std::path::PathBuf>,
+    pub face_index: u32,
+    pub is_cjk_preferred: bool,
+}
+
 fn shared_system_font_db() -> Arc<fontdb::Database> {
     SYSTEM_FONT_DB
         .get_or_init(|| {
@@ -837,6 +880,215 @@ fn shared_system_font_db() -> Arc<fontdb::Database> {
             Arc::new(db)
         })
         .clone()
+}
+
+fn is_cjk_family_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if PREFERRED_CJK_FAMILIES
+        .iter()
+        .any(|f| f.eq_ignore_ascii_case(name))
+    {
+        return true;
+    }
+    const KEYWORDS: &[&str] = &[
+        "pingfang",
+        "songti",
+        "heiti",
+        "kaiti",
+        "fangsong",
+        "yahei",
+        "simsun",
+        "simhei",
+        "nsimsun",
+        "dengxian",
+        "youyuan",
+        "lishu",
+        "hiragino",
+        "noto sans cjk",
+        "noto serif cjk",
+        "noto sans sc",
+        "noto serif sc",
+        "source han",
+        "wenquanyi",
+        "yu gothic",
+        "meiryo",
+        "malgun",
+        "jhenghei",
+        "cjk",
+        "sc",
+    ];
+    if KEYWORDS.iter().any(|kw| {
+        if *kw == "sc" {
+            lower.ends_with(" sc")
+        } else {
+            lower.contains(kw)
+        }
+    }) {
+        return true;
+    }
+    // 包含中文/日文假名/韩文字母的家族名本身通常即 CJK 字体
+    name.chars().any(|ch| {
+        ('\u{4E00}'..='\u{9FFF}').contains(&ch)
+            || ('\u{3400}'..='\u{4DBF}').contains(&ch)
+            || ('\u{3040}'..='\u{30FF}').contains(&ch)
+            || ('\u{AC00}'..='\u{D7AF}').contains(&ch)
+    })
+}
+
+fn is_skipped_outline_font(name: &str, path: Option<&std::path::Path>) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.starts_with('.') {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const BLOCKED_SUBSTRINGS: &[&str] = &[
+        "emoji",
+        "lastresort",
+        "last resort",
+        "apple braille",
+        "keyboard",
+        "webdings",
+        "wingdings",
+        "zapf dingbats",
+    ];
+    if BLOCKED_SUBSTRINGS.iter().any(|s| lower.contains(s)) {
+        return true;
+    }
+    if let Some(p) = path {
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase());
+        match ext.as_deref() {
+            Some("ttf" | "otf" | "ttc" | "otc") => {}
+            _ => return true,
+        }
+    }
+    false
+}
+
+fn outline_face_preference_score(face: &fontdb::FaceInfo) -> i32 {
+    let mut score = 0i32;
+    if face.style == fontdb::Style::Normal {
+        score += 40;
+    }
+    if face.stretch == fontdb::Stretch::Normal {
+        score += 20;
+    }
+    let weight_diff = (i32::from(face.weight.0) - 400).abs();
+    score -= weight_diff / 25;
+    if let fontdb::Source::File(p) | fontdb::Source::SharedFile(p, _) = &face.source {
+        if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+            if ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf") {
+                score += 4;
+            }
+        }
+    }
+    score
+}
+
+/// 枚举系统已安装的可用矢量轮廓字体（去重、跳过隐藏/非轮廓字体，常用中文字体排在最前）。
+pub fn list_system_outline_fonts() -> Vec<SystemOutlineFontInfo> {
+    let db = shared_system_font_db();
+    let mut best_by_key: HashMap<String, (i32, SystemOutlineFontInfo)> = HashMap::new();
+
+    for face in db.faces() {
+        let path = match &face.source {
+            fontdb::Source::File(p) | fontdb::Source::SharedFile(p, _) => Some(p.clone()),
+            fontdb::Source::Binary(_) => None,
+        };
+        let Some(family) = face
+            .families
+            .iter()
+            .find(|(n, _)| !n.trim().is_empty() && n.is_ascii())
+            .or_else(|| face.families.iter().find(|(n, _)| !n.trim().is_empty()))
+            .map(|(n, _)| n.trim().to_string())
+        else {
+            continue;
+        };
+        if is_skipped_outline_font(&family, path.as_deref()) {
+            continue;
+        }
+        let key = family.to_ascii_lowercase();
+        let score = outline_face_preference_score(face);
+        let replace = best_by_key
+            .get(&key)
+            .map(|(prev_score, _)| score > *prev_score)
+            .unwrap_or(true);
+        if replace {
+            let is_cjk = is_cjk_family_name(&family);
+            best_by_key.insert(
+                key,
+                (
+                    score,
+                    SystemOutlineFontInfo {
+                        family,
+                        path,
+                        face_index: face.index,
+                        is_cjk_preferred: is_cjk,
+                    },
+                ),
+            );
+        }
+    }
+
+    let mut list: Vec<SystemOutlineFontInfo> = best_by_key
+        .into_values()
+        .map(|(_, info)| info)
+        .collect();
+
+    list.sort_by(|a, b| {
+        let rank = |info: &SystemOutlineFontInfo| -> (u8, usize, String) {
+            if let Some(pos) = PREFERRED_CJK_FAMILIES
+                .iter()
+                .position(|f| f.eq_ignore_ascii_case(&info.family))
+            {
+                (0, pos, info.family.to_ascii_lowercase())
+            } else if info.is_cjk_preferred {
+                (1, 0, info.family.to_ascii_lowercase())
+            } else if let Some(pos) = PREFERRED_LATIN_FAMILIES
+                .iter()
+                .position(|f| f.eq_ignore_ascii_case(&info.family))
+            {
+                (2, pos, info.family.to_ascii_lowercase())
+            } else {
+                (3, 0, info.family.to_ascii_lowercase())
+            }
+        };
+        rank(a).cmp(&rank(b))
+    });
+    list
+}
+
+/// 按家族名（及可选 `preferred_face_index`）从共享系统字体库读取原始 TTF/OTF/TTC 字节与面索引。
+pub fn read_system_font_face_bytes(
+    family: &str,
+    preferred_face_index: Option<u32>,
+) -> Option<(Vec<u8>, u32)> {
+    let trimmed = family.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let db = shared_system_font_db();
+    let mut best: Option<(i32, fontdb::ID)> = None;
+    for face in db.faces() {
+        let matches = face
+            .families
+            .iter()
+            .any(|(n, _)| n.trim().eq_ignore_ascii_case(trimmed));
+        if !matches {
+            continue;
+        }
+        let mut score = outline_face_preference_score(face);
+        if preferred_face_index == Some(face.index) {
+            score += 100;
+        }
+        if best.map(|(s, _)| score > s).unwrap_or(true) {
+            best = Some((score, face.id));
+        }
+    }
+    let (_, id) = best?;
+    db.with_face_data(id, |bytes, index| (bytes.to_vec(), index))
 }
 
 /// 漫画横竖排文本排版与栅格化引擎。
@@ -908,46 +1160,14 @@ impl TextEngine {
         self.preferred_latin_ids.clear();
         self.all_face_ids.clear();
 
-        // 中日韩优先字体家族名（覆盖 macOS / Windows / Linux 常见系统字体）
-        const CJK_FAMILIES: &[&str] = &[
-            "PingFang SC",
-            "Hiragino Sans GB",
-            "Hiragino Sans",
-            "STHeiti",
-            "Heiti SC",
-            "Songti SC",
-            "Microsoft YaHei",
-            "SimHei",
-            "SimSun",
-            "Yu Gothic",
-            "Meiryo",
-            "Noto Sans CJK SC",
-            "Noto Sans SC",
-            "Noto Sans CJK JP",
-            "Source Han Sans SC",
-            "WenQuanYi Micro Hei",
-            "Arial Unicode MS",
-        ];
-        const LATIN_FAMILIES: &[&str] = &[
-            "Helvetica Neue",
-            "SF Pro Text",
-            "Helvetica",
-            "Arial",
-            "Segoe UI",
-            "Roboto",
-            "DejaVu Sans",
-            "Liberation Sans",
-            "Noto Sans",
-        ];
-
-        for &family in CJK_FAMILIES {
+        for &family in PREFERRED_CJK_FAMILIES {
             if let Some(id) = self.query_family(family) {
                 if !self.preferred_cjk_ids.contains(&id) {
                     self.preferred_cjk_ids.push(id);
                 }
             }
         }
-        for &family in LATIN_FAMILIES {
+        for &family in PREFERRED_LATIN_FAMILIES {
             if let Some(id) = self.query_family(family) {
                 if !self.preferred_latin_ids.contains(&id) {
                     self.preferred_latin_ids.push(id);

@@ -15,7 +15,7 @@ pub use core_state::build_runtime_palette_json;
 pub use engine::MisaRinEngine;
 pub use native_bridge::{
     misarin_bridge_canvas_dimensions, misarin_bridge_dark_canvas_bg_rgb,
-    misarin_bridge_dark_ruler_bg_rgb, misarin_bridge_gesture, misarin_bridge_gpu_engine_handle,
+    misarin_bridge_dark_ruler_bg_rgb, misarin_bridge_gesture,
     misarin_bridge_overlay_json, misarin_bridge_pointer_event,
     misarin_bridge_render_composite_rgba, misarin_bridge_revision,
     misarin_bridge_text_clear_preedit, misarin_bridge_text_copy_selection,

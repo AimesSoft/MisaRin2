@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::brush_library::BrushShape;
-use crate::{FormatError, Result};
+#[cfg(not(target_family = "wasm"))]
+use crate::FormatError;
+use crate::Result;
 
 /// 偏好设置目录名。
 pub const PREFERENCES_FOLDER_NAME: &str = "MisaRin";
@@ -526,9 +528,12 @@ impl Default for AppPreferences {
 impl AppPreferences {
     /// 获取默认配置文件路径 `<Documents>/MisaRin/app_preferences.rinconfig`。
     pub fn default_file_path() -> Result<PathBuf> {
+        #[cfg(not(target_family = "wasm"))]
         let base = dirs::document_dir()
             .or_else(dirs::data_local_dir)
             .ok_or_else(|| FormatError::NotFound("无法定位系统文档目录".into()))?;
+        #[cfg(target_family = "wasm")]
+        let base = PathBuf::from(".");
         Ok(base.join(PREFERENCES_FOLDER_NAME).join(PREFERENCES_FILE_NAME))
     }
 

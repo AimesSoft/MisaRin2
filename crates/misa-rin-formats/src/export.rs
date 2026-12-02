@@ -252,7 +252,8 @@ pub fn encode_png_rgba(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>> 
     Ok(out)
 }
 
-/// 将 RGBA8888 编码为 WebP 字节流（支持无损与有损质量 1–100）。
+/// 将 RGBA8888 编码为 WebP 字节流（全平台纯 Rust 零 C 依赖：
+/// 无损走 `image-webp` VP8L，有损走 `webp-lossy` VP8 + VP8L 压缩 Alpha）。
 pub fn encode_webp_rgba(
     rgba: &[u8],
     width: u32,
@@ -267,14 +268,20 @@ pub fn encode_webp_rgba(
     if rgba.len() != expected {
         return Err(FormatError::InvalidData("WebP 源 RGBA 长度不匹配".into()));
     }
-    let encoder = webp::Encoder::from_rgba(rgba, width, height);
-    let mem = if lossless {
-        encoder.encode_lossless()
+    if lossless {
+        let mut out = Vec::new();
+        let encoder = image::codecs::webp::WebPEncoder::new_lossless(&mut out);
+        encoder
+            .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
+            .map_err(|e| FormatError::InvalidData(format!("WebP 无损编码失败: {e}")))?;
+        Ok(out)
     } else {
         let q = quality.clamp(1, 100) as f32;
-        encoder.encode(q)
-    };
-    Ok(mem.to_vec())
+        let encoder = webp_lossy::Encoder::new(webp_lossy::Config::new(q));
+        encoder
+            .encode_rgba(width, height, rgba)
+            .map_err(|e| FormatError::InvalidData(format!("WebP 有损编码失败: {e}")))
+    }
 }
 
 /// 根据 `ExportOptions` 统一导出画布（PNG / WebP / SVG）。

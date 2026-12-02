@@ -3,6 +3,7 @@ use std::f32::consts::{FRAC_1_SQRT_2, PI};
 #[cfg(not(target_family = "wasm"))]
 use rayon::prelude::*;
 
+#[cfg(not(target_family = "wasm"))]
 const PARALLEL_BBOX_PIXEL_THRESHOLD: usize = 8_192;
 
 const EPS: f32 = 1.0e-6;
@@ -1250,7 +1251,9 @@ fn draw_single_circle_stamp(
 
     let min_y = stamp.min_y as usize;
     let max_y = stamp.max_y as usize;
+    #[cfg(not(target_family = "wasm"))]
     let bbox_w = (stamp.max_x - stamp.min_x + 1).max(0) as usize;
+    #[cfg(not(target_family = "wasm"))]
     let bbox_h = max_y - min_y + 1;
     let slice = &mut pixels[min_y * width..(max_y + 1) * width];
 
@@ -1321,7 +1324,9 @@ fn draw_circle_stamps_multi(
 
     let min_y = union_min_y as usize;
     let max_y = union_max_y as usize;
+    #[cfg(not(target_family = "wasm"))]
     let bbox_w = (union_max_x - union_min_x + 1).max(0) as usize;
+    #[cfg(not(target_family = "wasm"))]
     let bbox_h = max_y - min_y + 1;
     let slice = &mut pixels[min_y * width..(max_y + 1) * width];
 
@@ -1685,7 +1690,9 @@ fn draw_points_sampled<'a>(
     let w_usize = width as usize;
     let min_y_u = union_min_y as usize;
     let max_y_u = union_max_y as usize;
+    #[cfg(not(target_family = "wasm"))]
     let bbox_w = (union_max_x - union_min_x + 1).max(0) as usize;
+    #[cfg(not(target_family = "wasm"))]
     let bbox_h = max_y_u - min_y_u + 1;
     let pixels = unsafe { std::slice::from_raw_parts_mut(pixels_ptr, pixel_count) };
     let slice = &mut pixels[min_y_u * w_usize..(max_y_u + 1) * w_usize];
@@ -2873,9 +2880,8 @@ pub extern "C" fn cpu_brush_fill_polygon(
                     continue;
                 }
             }
-            let mut coverage = 0.0;
-            if supersample <= 1 {
-                coverage = polygon_coverage_at_point(x as f32 + 0.5, py, &vertices, feather);
+            let coverage = if supersample <= 1 {
+                polygon_coverage_at_point(x as f32 + 0.5, py, &vertices, feather)
             } else {
                 let mut accumulated = 0.0;
                 for sy in 0..supersample {
@@ -2888,8 +2894,8 @@ pub extern "C" fn cpu_brush_fill_polygon(
                             polygon_coverage_at_point(sample_px, sample_py, &vertices, feather);
                     }
                 }
-                coverage = accumulated * inv_sample_count;
-            }
+                accumulated * inv_sample_count
+            };
             if coverage <= 0.0 {
                 continue;
             }
@@ -3303,4 +3309,20 @@ pub extern "C" fn cpu_brush_apply_streamline(
         slice[idx + 2] = smoothed[i].r;
     }
     1
+}
+
+pub struct CpuStreamlineResult {
+    pub ok: bool,
+    pub samples: Vec<f32>,
+}
+
+pub fn cpu_brush_apply_streamline_samples(
+    mut samples: Vec<f32>,
+    strength: f32,
+) -> CpuStreamlineResult {
+    let ok = cpu_brush_apply_streamline(samples.as_mut_ptr(), samples.len(), strength);
+    CpuStreamlineResult {
+        ok: ok != 0,
+        samples,
+    }
 }

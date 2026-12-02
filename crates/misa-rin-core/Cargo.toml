@@ -16,6 +16,8 @@ misa-rin-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
+
+[dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]

@@ -798,8 +798,21 @@ impl misarin::Commands for MisaRinEngine {
 
             let task = match dialog {
                 DialogKind::Cube3dText => {
+                    let mut auto_switched_cjk = false;
+                    for obj in &mut core.cube3d_state.objects {
+                        let resolved = core
+                            .cube3d_host
+                            .resolve_font_for_text(&obj.font_id, &obj.content);
+                        if resolved != obj.font_id {
+                            obj.font_id = resolved.clone();
+                            if Cube3dHost::is_ascii_only_font(&core.cube3d_state.global_font_id) {
+                                core.cube3d_state.global_font_id = resolved;
+                            }
+                            auto_switched_cjk = true;
+                        }
+                    }
                     let need_fonts = core.system_font_paths.is_empty();
-                    let need_preview = core.cube3d_preview_needs_refresh();
+                    let need_preview = auto_switched_cjk || core.cube3d_preview_needs_refresh();
                     if need_fonts || need_preview {
                         AsyncDialogTask::Cube3d {
                             need_fonts,
@@ -4102,7 +4115,15 @@ impl misarin::Commands for MisaRinEngine {
             } else {
                 content
             };
-            let mut obj = default_cube_object(&id, &text, &core.cube3d_state.global_font_id);
+            let resolved_font = core
+                .cube3d_host
+                .resolve_font_for_text(&core.cube3d_state.global_font_id, &text);
+            if Cube3dHost::is_ascii_only_font(&core.cube3d_state.global_font_id)
+                && resolved_font != core.cube3d_state.global_font_id
+            {
+                core.cube3d_state.global_font_id = resolved_font.clone();
+            }
+            let mut obj = default_cube_object(&id, &text, &resolved_font);
             if let Some(preset) = core
                 .cube3d_host
                 .get_material_preset(&core.cube3d_state.selected_material_preset)
@@ -4141,8 +4162,17 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
-    fn cube3d_update_object(&mut self, object: CubeTextObjectState) -> Result<(), CommandError> {
+    fn cube3d_update_object(&mut self, mut object: CubeTextObjectState) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            let resolved_font = core
+                .cube3d_host
+                .resolve_font_for_text(&object.font_id, &object.content);
+            if resolved_font != object.font_id {
+                object.font_id = resolved_font.clone();
+                if Cube3dHost::is_ascii_only_font(&core.cube3d_state.global_font_id) {
+                    core.cube3d_state.global_font_id = resolved_font;
+                }
+            }
             let slot = core
                 .cube3d_state
                 .objects
@@ -4187,15 +4217,31 @@ impl misarin::Commands for MisaRinEngine {
                 .iter()
                 .position(|o| o.id == sel)
                 .unwrap_or(0);
+            let current_font = if font_id.trim().is_empty() {
+                core.cube3d_state
+                    .objects
+                    .get(idx)
+                    .map(|o| o.font_id.clone())
+                    .unwrap_or_else(|| core.cube3d_state.global_font_id.clone())
+            } else {
+                font_id.clone()
+            };
+            let resolved_font = core
+                .cube3d_host
+                .resolve_font_for_text(&current_font, &content);
             let obj = core
                 .cube3d_state
                 .objects
                 .get_mut(idx)
                 .ok_or_else(|| CommandError::new("not_found", "未找到 3D 文本对象"))?;
             obj.content = content;
-            if !font_id.trim().is_empty() {
-                obj.font_id = font_id.clone();
-                core.cube3d_state.global_font_id = font_id;
+            if !resolved_font.trim().is_empty() {
+                obj.font_id = resolved_font.clone();
+                if !font_id.trim().is_empty()
+                    || Cube3dHost::is_ascii_only_font(&core.cube3d_state.global_font_id)
+                {
+                    core.cube3d_state.global_font_id = resolved_font;
+                }
             }
             core.schedule_cube3d_render();
             Ok(())

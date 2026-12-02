@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use clipper2_rust::{
-    area as clipper_area, boolean_op_64, boolean_op_tree_64, inflate_paths_64, simplify_path,
+    area as clipper_area, boolean_op_64, boolean_op_tree_64, inflate_paths_64,
     trim_collinear_64,
     ClipType, EndType, FillRule, JoinType, Path64, Paths64, Point64, PolyTree64,
 };
@@ -230,7 +230,31 @@ pub fn cube_text_export_scene(
 pub fn cube_text_convert_ttf_to_font_json(
     bytes: Vec<u8>,
 ) -> Result<CubeTextFontConvertResult, String> {
-    convert_ttf_to_font_json(&bytes)
+    convert_ttf_face_to_font_json(&bytes, 0, None)
+}
+
+/// 将指定面索引的 TTF/OTF/TTC 字节转换为 Cube 3D 字体 JSON。
+/// 当 `only_chars` 为 `Some(chars)` 时仅按需转换目标字符集（毫秒级），避免巨型 CJK 字体全量转换卡顿。
+pub fn cube_text_convert_ttf_face_to_font_json(
+    bytes: &[u8],
+    face_index: u32,
+    only_chars: Option<&HashSet<char>>,
+) -> Result<CubeTextFontConvertResult, String> {
+    convert_ttf_face_to_font_json(bytes, face_index, only_chars)
+}
+
+/// 快速检查给定 TTF/OTF/TTC 面是否能被 `ttf_parser` 解析且为指定字符提供非空矢量轮廓。
+pub fn cube_text_face_has_outline_for_char(bytes: &[u8], face_index: u32, ch: char) -> bool {
+    let Ok(face) = Face::parse(bytes, face_index) else {
+        return false;
+    };
+    let Some(glyph_id) = face.glyph_index(ch) else {
+        return false;
+    };
+    let units_per_em = f64::from(face.units_per_em()).max(1.0);
+    let scale = (1000.0 * 100.0) / (units_per_em * 72.0);
+    let mut builder = FaceTypeOutlineBuilder::new(scale);
+    face.outline_glyph(glyph_id, &mut builder).is_some() && !builder.commands.trim().is_empty()
 }
 
 fn build_scene(
@@ -301,32 +325,51 @@ fn build_scene(
     })
 }
 
-fn convert_ttf_to_font_json(bytes: &[u8]) -> Result<CubeTextFontConvertResult, String> {
-    let face = Face::parse(bytes, 0).map_err(|error| format!("TTF 字体解析失败: {error:?}"))?;
+fn convert_ttf_face_to_font_json(
+    bytes: &[u8],
+    face_index: u32,
+    only_chars: Option<&HashSet<char>>,
+) -> Result<CubeTextFontConvertResult, String> {
+    let face =
+        Face::parse(bytes, face_index).map_err(|error| format!("TTF 字体解析失败: {error:?}"))?;
     let units_per_em = f64::from(face.units_per_em()).max(1.0);
     let scale = (1000.0 * 100.0) / (units_per_em * 72.0);
     let family_name = font_name(&face).unwrap_or_else(|| "Custom Font".to_string());
     let mut glyphs: Map<String, Value> = Map::new();
-    let mut seen = HashSet::<u32>::new();
-    if let Some(cmap) = face.tables().cmap {
-        for subtable in cmap.subtables {
-            if !subtable.is_unicode() {
+    if let Some(target_chars) = only_chars {
+        for &ch in target_chars {
+            if ch == '\0' {
                 continue;
             }
-            subtable.codepoints(|codepoint| {
-                if codepoint == 0 || !seen.insert(codepoint) {
-                    return;
+            let Some(glyph_id) = face.glyph_index(ch) else {
+                continue;
+            };
+            if let Some(value) = glyph_json_for_ttf_glyph(&face, glyph_id, scale) {
+                glyphs.insert(ch.to_string(), value);
+            }
+        }
+    } else {
+        let mut seen = HashSet::<u32>::new();
+        if let Some(cmap) = face.tables().cmap {
+            for subtable in cmap.subtables {
+                if !subtable.is_unicode() {
+                    continue;
                 }
-                let Some(ch) = char::from_u32(codepoint) else {
-                    return;
-                };
-                let Some(glyph_id) = face.glyph_index(ch) else {
-                    return;
-                };
-                if let Some(value) = glyph_json_for_ttf_glyph(&face, glyph_id, scale) {
-                    glyphs.insert(ch.to_string(), value);
-                }
-            });
+                subtable.codepoints(|codepoint| {
+                    if codepoint == 0 || !seen.insert(codepoint) {
+                        return;
+                    }
+                    let Some(ch) = char::from_u32(codepoint) else {
+                        return;
+                    };
+                    let Some(glyph_id) = face.glyph_index(ch) else {
+                        return;
+                    };
+                    if let Some(value) = glyph_json_for_ttf_glyph(&face, glyph_id, scale) {
+                        glyphs.insert(ch.to_string(), value);
+                    }
+                });
+            }
         }
     }
     if glyphs.is_empty() {
@@ -1069,53 +1112,6 @@ fn loop_to_path64(points: &[P2]) -> Path64 {
             y: (p.y * CLIPPER_SCALE).round() as i64,
         })
         .collect()
-}
-
-fn offset_polygon_miter(points: &[P2], distance: f64) -> Vec<P2> {
-    if points.len() < 3 || distance <= EPSILON {
-        return points.to_vec();
-    }
-    let ccw = polygon_area(points) > 0.0;
-    let count = points.len();
-    let mut result = Vec::with_capacity(count);
-    for i in 0..count {
-        let prev = points[(i + count - 1) % count];
-        let curr = points[i];
-        let next = points[(i + 1) % count];
-        let e1 = normalize(P2 {
-            x: curr.x - prev.x,
-            y: curr.y - prev.y,
-        });
-        let e2 = normalize(P2 {
-            x: next.x - curr.x,
-            y: next.y - curr.y,
-        });
-        let n1 = outward_normal(e1, ccw);
-        let n2 = outward_normal(e2, ccw);
-        let p1 = P2 {
-            x: curr.x + n1.x * distance,
-            y: curr.y + n1.y * distance,
-        };
-        let p2 = P2 {
-            x: curr.x + n2.x * distance,
-            y: curr.y + n2.y * distance,
-        };
-        if let Some(intersection) = line_intersection(p1, e1, p2, e2) {
-            if distance2(intersection, curr) < distance * distance * 100.0 {
-                result.push(intersection);
-                continue;
-            }
-        }
-        let joined = normalize(P2 {
-            x: n1.x + n2.x,
-            y: n1.y + n2.y,
-        });
-        result.push(P2 {
-            x: curr.x + joined.x * distance,
-            y: curr.y + joined.y * distance,
-        });
-    }
-    result
 }
 
 fn extrude_shapes(
@@ -2004,34 +2000,6 @@ fn bounds_center(bounds: Bounds2D) -> P2 {
     }
 }
 
-fn triangle_in_shape(tri: [P2; 3], shape: &Shape2D) -> bool {
-    const SAMPLES: [(f64, f64, f64); 10] = [
-        (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0),
-        (0.5, 0.5, 0.0),
-        (0.5, 0.0, 0.5),
-        (0.0, 0.5, 0.5),
-        (0.6, 0.2, 0.2),
-        (0.2, 0.6, 0.2),
-        (0.2, 0.2, 0.6),
-        (0.2, 0.4, 0.4),
-        (0.4, 0.2, 0.4),
-        (0.4, 0.4, 0.2),
-    ];
-    SAMPLES
-        .iter()
-        .all(|&(a, b, c)| point_in_shape_or_boundary(barycentric_point(tri, a, b, c), shape))
-}
-
-fn point_in_shape_or_boundary(point: P2, shape: &Shape2D) -> bool {
-    if !point_in_polygon(point, &shape.outer) && !point_on_loop(point, &shape.outer) {
-        return false;
-    }
-    !shape
-        .holes
-        .iter()
-        .any(|hole| point_in_polygon(point, hole) && !point_on_loop(point, hole))
-}
-
 fn point_in_polygon(point: P2, polygon: &[P2]) -> bool {
     if polygon.len() < 3 {
         return false;
@@ -2051,38 +2019,6 @@ fn point_in_polygon(point: P2, polygon: &[P2]) -> bool {
         j = i;
     }
     inside
-}
-
-fn point_on_loop(point: P2, polygon: &[P2]) -> bool {
-    if polygon.len() < 2 {
-        return false;
-    }
-    for i in 0..polygon.len() {
-        if point_on_segment(point, polygon[i], polygon[(i + 1) % polygon.len()]) {
-            return true;
-        }
-    }
-    false
-}
-
-fn point_on_segment(point: P2, a: P2, b: P2) -> bool {
-    let length2 = distance2(a, b);
-    if length2 <= EPSILON * EPSILON {
-        return distance2(point, a) <= EPSILON * EPSILON;
-    }
-    let area = ((b.x - a.x) * (point.y - a.y) - (b.y - a.y) * (point.x - a.x)).abs();
-    if area > EPSILON * length2.sqrt().max(1.0) {
-        return false;
-    }
-    let dot = (point.x - a.x) * (point.x - b.x) + (point.y - a.y) * (point.y - b.y);
-    dot <= EPSILON
-}
-
-fn barycentric_point(tri: [P2; 3], a: f64, b: f64, c: f64) -> P2 {
-    P2 {
-        x: tri[0].x * a + tri[1].x * b + tri[2].x * c,
-        y: tri[0].y * a + tri[1].y * b + tri[2].y * c,
-    }
 }
 
 fn point_in_triangle(p: P2, a: P2, b: P2, c: P2) -> bool {
@@ -2201,18 +2137,6 @@ fn outward_normal(edge: P2, ccw: bool) -> P2 {
             y: edge.x,
         }
     }
-}
-
-fn line_intersection(a: P2, da: P2, b: P2, db: P2) -> Option<P2> {
-    let denom = da.x * db.y - da.y * db.x;
-    if denom.abs() <= EPSILON {
-        return None;
-    }
-    let t = ((b.x - a.x) * db.y - (b.y - a.y) * db.x) / denom;
-    Some(P2 {
-        x: a.x + da.x * t,
-        y: a.y + da.y * t,
-    })
 }
 
 fn distance2(a: P2, b: P2) -> f64 {

@@ -1128,7 +1128,7 @@ fn test_tile_undo_zero_copy_consecutive_strokes_and_thumb_suspend() {
                         delta.tiles.len()
                     );
                 }
-                HistoryEntry::Full(_) => panic!("纯画笔笔触应记录为 HistoryEntry::PixelTiles"),
+                _ => panic!("纯画笔笔触应记录为 HistoryEntry::PixelTiles"),
             }
         }
     }

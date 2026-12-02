@@ -25,7 +25,7 @@ use misa_rin_formats::{
         AppPreferences, AppearanceTuning,
     },
     psd_export::{export_psd_file, import_psd_file},
-    rin::{self, generate_project_id},
+    rin::{self, generate_project_id, now_micros},
     sai2::{export_sai2_file, import_sai2_file},
 };
 use misa_rin_protocol::misarin::{
@@ -46,10 +46,13 @@ use crate::{
         log_pos_to_zoom, make_layer_from_rgba, normalize_opaque_color_argb, parse_hex_argb,
         pct_to_ratio, pressure_profile_to_pref, project_lists_metadata_equal, scan_project_lists,
         slider_range_to_pref, spray_mode_to_pref, step_ratio_by_delta, swallow_mode_to_pref,
-        theme_to_pref, ClipboardPixels, CoreState,
+        theme_to_pref, ClipboardPixels, CoreState, PendingOpacityTransaction,
+        PendingPerspectiveTransaction, PendingTextDraftTransaction,
     },
     cube3d_host::{apply_face_slot, default_cube_object, get_face_slot, Cube3dHost},
-    document::{blend_to_rin, LiveDocument, LiveLayer},
+    document::{
+        blend_to_rin, perspective_guide_eq, sanitize_perspective_guide, LiveDocument, LiveLayer,
+    },
     mem_images, native_bridge,
 };
 
@@ -329,6 +332,13 @@ impl ViewportFingerprint {
 
 impl MisaRinEngine {
     fn with_core<T>(&mut self, bump_canvas: bool, f: impl FnOnce(&mut CoreState) -> Result<T, CommandError>) -> Result<T, CommandError> {
+        self.with_core_raw(bump_canvas, |core| {
+            core.flush_pending_property_transactions();
+            f(core)
+        })
+    }
+
+    fn with_core_raw<T>(&mut self, bump_canvas: bool, f: impl FnOnce(&mut CoreState) -> Result<T, CommandError>) -> Result<T, CommandError> {
         native_bridge::set_waker(bern::wake::waker());
         let mut pixels_changed = false;
         let mut overlay_changed = false;
@@ -346,6 +356,8 @@ impl MisaRinEngine {
             if res.is_ok() {
                 let doc_switched = guard.active_doc().id != prev_doc_id;
                 if doc_switched {
+                    guard.invalidate_filter_jobs();
+                    guard.requeue_active_filter_if_pending();
                     guard.active_doc_mut().mark_present_full_dirty();
                 }
                 pixels_changed = guard.active_doc().pixel_revision != prev_pixel_rev;
@@ -665,6 +677,7 @@ impl misarin::Commands for MisaRinEngine {
             let Some(pos) = core.documents.iter().position(|d| d.id == tab_id) else {
                 return Err(CommandError::new("not_found", "未找到目标标签页"));
             };
+            core.invalidate_filter_jobs();
             if core.documents.len() == 1 {
                 let w = u32::from(core.prefs.new_canvas_width).clamp(1, 16000);
                 let h = u32::from(core.prefs.new_canvas_height).clamp(1, 16000);
@@ -1001,7 +1014,7 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(false, |core| {
             if core.active_dialog == DialogKind::Filter && core.active_doc().filter_backup.is_some()
             {
-                core.active_doc_mut().cancel_filter();
+                core.cancel_active_filter();
             }
             core.active_dialog = DialogKind::None;
             Ok(())
@@ -1022,29 +1035,15 @@ impl misarin::Commands for MisaRinEngine {
     // =========================================================================
 
     fn undo(&mut self) -> Result<(), CommandError> {
-        self.with_core(true, |core| {
-            if core.text_tool.session_active {
-                core.cancel_text_session();
-            }
-            let limit = core.prefs.history_limit as usize;
-            if core.active_doc_mut().undo(limit) {
-                core.status_notice = "已撤销".to_string();
-                core.schedule_thumbnail_refresh();
-            }
+        self.with_core_raw(true, |core| {
+            let _ = core.perform_undo();
             Ok(())
         })
     }
 
     fn redo(&mut self) -> Result<(), CommandError> {
-        self.with_core(true, |core| {
-            if core.text_tool.session_active {
-                core.cancel_text_session();
-            }
-            let limit = core.prefs.history_limit as usize;
-            if core.active_doc_mut().redo(limit) {
-                core.status_notice = "已重做".to_string();
-                core.schedule_thumbnail_refresh();
-            }
+        self.with_core_raw(true, |core| {
+            let _ = core.perform_redo();
             Ok(())
         })
     }
@@ -1882,6 +1881,8 @@ impl misarin::Commands for MisaRinEngine {
                 *dst_px = blend_argb(*dst_px, eff_src, mode, i);
             }
             lower.text = None;
+            lower.text_box_size = None;
+            lower.overflow = None;
             lower.thumb_dirty = true;
             doc.selected_layer_id = lower.id.clone();
             doc.mark_changed(true);
@@ -1930,6 +1931,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn rename_layer(&mut self, layer_id: String, name: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
             let Some(idx) = doc.layer_index(&layer_id) else {
                 return Err(CommandError::new("not_found", "未找到图层"));
@@ -1938,8 +1940,14 @@ impl misarin::Commands for MisaRinEngine {
             if trimmed.is_empty() {
                 return Err(CommandError::invalid_params("layer name cannot be empty"));
             }
+            if doc.layers[idx].name == trimmed {
+                return Ok(());
+            }
+            let before = doc.layers[idx].meta_snapshot();
             doc.layers[idx].name = trimmed.to_string();
-            doc.dirty = true;
+            doc.push_layer_meta_undo(&layer_id, before, limit);
+            doc.revision = doc.revision.saturating_add(1);
+            doc.updated_at_micros = now_micros();
             Ok(())
         })
     }
@@ -1988,6 +1996,7 @@ impl misarin::Commands for MisaRinEngine {
             } else {
                 doc.layers[idx].pixels_mut().fill(0);
             }
+            doc.layers[idx].overflow = None;
             doc.layers[idx].text = None;
             doc.layers[idx].text_box_size = None;
             doc.layers[idx].thumb_dirty = true;
@@ -2019,6 +2028,9 @@ impl misarin::Commands for MisaRinEngine {
             } else {
                 doc.layers[idx].pixels_mut().fill(color);
             }
+            doc.layers[idx].overflow = None;
+            doc.layers[idx].text = None;
+            doc.layers[idx].text_box_size = None;
             doc.layers[idx].thumb_dirty = true;
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();
@@ -2032,29 +2044,57 @@ impl misarin::Commands for MisaRinEngine {
         visible: bool,
     ) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            let doc = core.active_doc_mut();
-            let Some(idx) = doc.layer_index(&layer_id) else {
-                return Err(CommandError::new("not_found", "未找到图层"));
+            let limit = core.prefs.history_limit as usize;
+            let changed = {
+                let doc = core.active_doc_mut();
+                let Some(idx) = doc.layer_index(&layer_id) else {
+                    return Err(CommandError::new("not_found", "未找到图层"));
+                };
+                if doc.layers[idx].visible == visible {
+                    false
+                } else {
+                    let before = doc.layers[idx].meta_snapshot();
+                    doc.layers[idx].visible = visible;
+                    doc.push_layer_meta_undo(&layer_id, before, limit);
+                    doc.mark_changed(true);
+                    doc.sync_dirty_from_revision();
+                    true
+                }
             };
-            doc.layers[idx].visible = visible;
-            doc.mark_changed(true);
-            core.schedule_thumbnail_refresh();
+            if changed {
+                core.schedule_thumbnail_refresh();
+            }
             Ok(())
         })
     }
 
     fn set_layer_opacity(&mut self, layer_id: String, opacity: f64) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            let clamped = opacity.clamp(0.0, 1.0);
-            {
+            let limit = core.prefs.history_limit as usize;
+            let clamped = if opacity.is_finite() {
+                opacity.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let changed = {
                 let doc = core.active_doc_mut();
                 let Some(idx) = doc.layer_index(&layer_id) else {
                     return Err(CommandError::new("not_found", "未找到图层"));
                 };
-                doc.layers[idx].opacity = clamped;
-                doc.mark_layer_opacity_changed(&layer_id, true);
+                if (doc.layers[idx].opacity - clamped).abs() <= 1e-6 {
+                    false
+                } else {
+                    let before = doc.layers[idx].meta_snapshot();
+                    doc.layers[idx].opacity = clamped;
+                    doc.push_layer_meta_undo(&layer_id, before, limit);
+                    doc.mark_layer_opacity_changed(&layer_id, true);
+                    doc.sync_dirty_from_revision();
+                    true
+                }
+            };
+            if changed {
+                core.schedule_thumbnail_refresh();
             }
-            core.schedule_thumbnail_refresh();
             Ok(())
         })
     }
@@ -2068,19 +2108,135 @@ impl misarin::Commands for MisaRinEngine {
         self.set_layer_opacity(layer_id, ratio)
     }
 
+    fn preview_layer_opacity_pct(
+        &mut self,
+        layer_id: String,
+        pct: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core_raw(true, |core| {
+            let _ = core.flush_pending_perspective_transaction();
+            let _ = core.flush_pending_text_draft_transaction();
+            let active_doc_id = core.active_doc().id.clone();
+            let same_tx = core
+                .pending_opacity_undo
+                .as_ref()
+                .is_some_and(|tx| tx.doc_id == active_doc_id && tx.layer_id == layer_id);
+            if !same_tx {
+                let _ = core.flush_pending_opacity_transaction();
+            }
+            let ratio = if pct.is_finite() {
+                (pct.clamp(0.0, 100.0) / 100.0).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let initial_meta = {
+                let doc = core.active_doc_mut();
+                let Some(idx) = doc.layer_index(&layer_id) else {
+                    return Err(CommandError::new("not_found", "未找到图层"));
+                };
+                let initial = if !same_tx {
+                    Some(doc.layers[idx].meta_snapshot())
+                } else {
+                    None
+                };
+                if (doc.layers[idx].opacity - ratio).abs() > 1e-6 {
+                    doc.layers[idx].opacity = ratio;
+                    doc.mark_layer_opacity_changed(&layer_id, false);
+                }
+                initial
+            };
+            if let Some(meta) = initial_meta {
+                core.pending_opacity_undo = Some(PendingOpacityTransaction {
+                    doc_id: active_doc_id,
+                    layer_id,
+                    initial_meta: meta,
+                });
+            }
+            Ok(())
+        })
+    }
+
+    fn commit_layer_opacity_pct(
+        &mut self,
+        layer_id: String,
+        pct: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core_raw(true, |core| {
+            let _ = core.flush_pending_perspective_transaction();
+            let _ = core.flush_pending_text_draft_transaction();
+            let active_doc_id = core.active_doc().id.clone();
+            let same_tx = core
+                .pending_opacity_undo
+                .as_ref()
+                .is_some_and(|tx| tx.doc_id == active_doc_id && tx.layer_id == layer_id);
+            let pending = if same_tx {
+                core.pending_opacity_undo.take()
+            } else {
+                let _ = core.flush_pending_opacity_transaction();
+                None
+            };
+            let ratio = if pct.is_finite() {
+                (pct.clamp(0.0, 100.0) / 100.0).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let limit = core.prefs.history_limit as usize;
+            let committed = {
+                let doc = core.active_doc_mut();
+                let Some(idx) = doc.layer_index(&layer_id) else {
+                    return Err(CommandError::new("not_found", "未找到图层"));
+                };
+                let before_meta = pending
+                    .map(|tx| tx.initial_meta)
+                    .unwrap_or_else(|| doc.layers[idx].meta_snapshot());
+                let prev_live = doc.layers[idx].opacity;
+                doc.layers[idx].opacity = ratio;
+                if (before_meta.opacity - ratio).abs() > 1e-6 {
+                    doc.push_layer_meta_undo(&layer_id, before_meta, limit);
+                    doc.mark_layer_opacity_changed(&layer_id, true);
+                    doc.sync_dirty_from_revision();
+                    true
+                } else {
+                    if (prev_live - ratio).abs() > 1e-6 {
+                        doc.mark_layer_opacity_changed(&layer_id, false);
+                    }
+                    doc.sync_dirty_from_revision();
+                    false
+                }
+            };
+            if committed {
+                core.schedule_thumbnail_refresh();
+            }
+            Ok(())
+        })
+    }
+
     fn set_layer_blend_mode(
         &mut self,
         layer_id: String,
         mode: BlendMode,
     ) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            let doc = core.active_doc_mut();
-            let Some(idx) = doc.layer_index(&layer_id) else {
-                return Err(CommandError::new("not_found", "未找到图层"));
+            let limit = core.prefs.history_limit as usize;
+            let changed = {
+                let doc = core.active_doc_mut();
+                let Some(idx) = doc.layer_index(&layer_id) else {
+                    return Err(CommandError::new("not_found", "未找到图层"));
+                };
+                if doc.layers[idx].blend_mode == mode {
+                    false
+                } else {
+                    let before = doc.layers[idx].meta_snapshot();
+                    doc.layers[idx].blend_mode = mode;
+                    doc.push_layer_meta_undo(&layer_id, before, limit);
+                    doc.mark_changed(true);
+                    doc.sync_dirty_from_revision();
+                    true
+                }
             };
-            doc.layers[idx].blend_mode = mode;
-            doc.mark_changed(true);
-            core.schedule_thumbnail_refresh();
+            if changed {
+                core.schedule_thumbnail_refresh();
+            }
             Ok(())
         })
     }
@@ -2091,25 +2247,45 @@ impl misarin::Commands for MisaRinEngine {
         clipping: bool,
     ) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            let doc = core.active_doc_mut();
-            let Some(idx) = doc.layer_index(&layer_id) else {
-                return Err(CommandError::new("not_found", "未找到图层"));
+            let limit = core.prefs.history_limit as usize;
+            let changed = {
+                let doc = core.active_doc_mut();
+                let Some(idx) = doc.layer_index(&layer_id) else {
+                    return Err(CommandError::new("not_found", "未找到图层"));
+                };
+                if doc.layers[idx].clipping_mask == clipping {
+                    false
+                } else {
+                    let before = doc.layers[idx].meta_snapshot();
+                    doc.layers[idx].clipping_mask = clipping;
+                    doc.push_layer_meta_undo(&layer_id, before, limit);
+                    doc.mark_changed(true);
+                    doc.sync_dirty_from_revision();
+                    true
+                }
             };
-            doc.layers[idx].clipping_mask = clipping;
-            doc.mark_changed(true);
-            core.schedule_thumbnail_refresh();
+            if changed {
+                core.schedule_thumbnail_refresh();
+            }
             Ok(())
         })
     }
 
     fn set_layer_locked(&mut self, layer_id: String, locked: bool) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
             let Some(idx) = doc.layer_index(&layer_id) else {
                 return Err(CommandError::new("not_found", "未找到图层"));
             };
+            if doc.layers[idx].locked == locked {
+                return Ok(());
+            }
+            let before = doc.layers[idx].meta_snapshot();
             doc.layers[idx].locked = locked;
-            doc.dirty = true;
+            doc.push_layer_meta_undo(&layer_id, before, limit);
+            doc.revision = doc.revision.saturating_add(1);
+            doc.updated_at_micros = now_micros();
             Ok(())
         })
     }
@@ -2120,8 +2296,21 @@ impl misarin::Commands for MisaRinEngine {
 
     fn select_all(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
             let len = (doc.width as usize) * (doc.height as usize);
+            if len == 0 {
+                return Ok(());
+            }
+            let already_all = doc
+                .selection_mask
+                .as_deref()
+                .is_some_and(|m| m.len() == len && m.iter().all(|&v| v != 0));
+            if already_all {
+                return Ok(());
+            }
+            let before = doc.selection_mask.clone();
+            doc.push_selection_undo(before, limit);
             doc.set_selection_mask_owned(Some(vec![1u8; len]));
             doc.mark_overlay_changed();
             Ok(())
@@ -2130,7 +2319,13 @@ impl misarin::Commands for MisaRinEngine {
 
     fn deselect(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
+            let had_mask = doc.selection_mask.is_some();
+            if had_mask {
+                let before = doc.selection_mask.clone();
+                doc.push_selection_undo(before, limit);
+            }
             doc.set_selection_mask_owned(None);
             doc.selection_preview = None;
             doc.polygon_selection_points.clear();
@@ -2143,8 +2338,13 @@ impl misarin::Commands for MisaRinEngine {
 
     fn invert_selection(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
             let len = (doc.width as usize) * (doc.height as usize);
+            if len == 0 {
+                return Ok(());
+            }
+            let before = doc.selection_mask.clone();
             let mut next = doc
                 .selection_mask
                 .as_deref()
@@ -2153,11 +2353,21 @@ impl misarin::Commands for MisaRinEngine {
             for v in &mut next {
                 *v = if *v == 0 { 1 } else { 0 };
             }
-            if next.iter().all(|&v| v == 0) {
-                doc.set_selection_mask_owned(None);
+            let next_opt = if next.iter().all(|&v| v == 0) {
+                None
             } else {
-                doc.set_selection_mask_owned(Some(next));
+                Some(next)
+            };
+            let unchanged = match (before.as_deref(), next_opt.as_deref()) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a == b,
+                _ => false,
+            };
+            if unchanged {
+                return Ok(());
             }
+            doc.push_selection_undo(before, limit);
+            doc.set_selection_mask_owned(next_opt);
             doc.mark_overlay_changed();
             Ok(())
         })
@@ -2445,13 +2655,16 @@ impl misarin::Commands for MisaRinEngine {
 
     fn cancel_free_transform(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            core.active_doc_mut().cancel_free_transform();
+            if core.active_doc_mut().cancel_free_transform() {
+                core.schedule_thumbnail_refresh();
+            }
             Ok(())
         })
     }
 
     fn rotate_canvas_90_cw(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            core.cancel_incompatible_canvas_previews();
             let limit = core.prefs.history_limit as usize;
             core.active_doc_mut().rotate_90(true, limit);
             let (w, h) = (core.active_doc().width as i64, core.active_doc().height as i64);
@@ -2463,6 +2676,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn rotate_canvas_90_ccw(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            core.cancel_incompatible_canvas_previews();
             let limit = core.prefs.history_limit as usize;
             core.active_doc_mut().rotate_90(false, limit);
             let (w, h) = (core.active_doc().width as i64, core.active_doc().height as i64);
@@ -2474,6 +2688,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn rotate_canvas_180(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            core.cancel_incompatible_canvas_previews();
             let limit = core.prefs.history_limit as usize;
             core.active_doc_mut().rotate_180(limit);
             Ok(())
@@ -2482,6 +2697,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn flip_canvas_horizontal(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            core.cancel_incompatible_canvas_previews();
             let limit = core.prefs.history_limit as usize;
             core.active_doc_mut().flip_horizontal(limit);
             Ok(())
@@ -2490,6 +2706,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn flip_canvas_vertical(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            core.cancel_incompatible_canvas_previews();
             let limit = core.prefs.history_limit as usize;
             core.active_doc_mut().flip_vertical(limit);
             Ok(())
@@ -2506,6 +2723,7 @@ impl misarin::Commands for MisaRinEngine {
             return Err(CommandError::invalid_params("dimensions must be in 1..=16000"));
         }
         self.with_core(true, |core| {
+            core.cancel_incompatible_canvas_previews();
             let limit = core.prefs.history_limit as usize;
             core.active_doc_mut()
                 .resize_image(width as u32, height as u32, resample, limit)
@@ -2527,6 +2745,7 @@ impl misarin::Commands for MisaRinEngine {
             return Err(CommandError::invalid_params("dimensions must be in 1..=16000"));
         }
         self.with_core(true, |core| {
+            core.cancel_incompatible_canvas_previews();
             let limit = core.prefs.history_limit as usize;
             core.active_doc_mut()
                 .resize_canvas(width as u32, height as u32, anchor, limit);
@@ -2545,19 +2764,18 @@ impl misarin::Commands for MisaRinEngine {
         if kind == FilterKind::Invert {
             return self.apply_invert_immediately();
         }
-        self.with_core(true, |core| {
-            core.active_doc_mut()
-                .begin_filter(kind)
+        self.with_core(false, |core| {
+            core.begin_filter_async(kind)
                 .map_err(|e| CommandError::new("filter_failed", e))?;
-            core.active_dialog = DialogKind::Filter;
+            // Live filter uses a non-modal floating canvas overlay instead of a blocking dialog.
+            core.active_dialog = DialogKind::None;
             Ok(())
         })
     }
 
     fn update_filter_params(&mut self, session: FilterSessionState) -> Result<(), CommandError> {
-        self.with_core(true, |core| {
-            core.active_doc_mut()
-                .preview_filter(&session)
+        self.with_core(false, |core| {
+            core.schedule_filter_preview(session)
                 .map_err(|e| CommandError::new("filter_failed", e))?;
             Ok(())
         })
@@ -2570,7 +2788,7 @@ impl misarin::Commands for MisaRinEngine {
         p3: f64,
         int_param: i64,
     ) -> Result<(), CommandError> {
-        self.with_core(true, |core| {
+        self.with_core(false, |core| {
             let mut session = core
                 .active_doc()
                 .filter_backup
@@ -2615,8 +2833,7 @@ impl misarin::Commands for MisaRinEngine {
                 }
                 FilterKind::ScanPaperDrawing | FilterKind::Invert => {}
             }
-            core.active_doc_mut()
-                .preview_filter(&session)
+            core.schedule_filter_preview(session)
                 .map_err(|e| CommandError::new("filter_failed", e))?;
             Ok(())
         })
@@ -2624,9 +2841,10 @@ impl misarin::Commands for MisaRinEngine {
 
     fn commit_filter(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            let limit = core.prefs.history_limit as usize;
-            core.active_doc_mut().commit_filter(limit);
-            core.active_dialog = DialogKind::None;
+            core.commit_active_filter();
+            if core.active_dialog == DialogKind::Filter {
+                core.active_dialog = DialogKind::None;
+            }
             core.status_notice = "已应用滤镜".to_string();
             Ok(())
         })
@@ -2634,19 +2852,24 @@ impl misarin::Commands for MisaRinEngine {
 
     fn cancel_filter(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            core.active_doc_mut().cancel_filter();
-            core.active_dialog = DialogKind::None;
+            core.cancel_active_filter();
+            if core.active_dialog == DialogKind::Filter {
+                core.active_dialog = DialogKind::None;
+            }
             Ok(())
         })
     }
 
     fn apply_invert_immediately(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            core.invalidate_filter_jobs();
             let limit = core.prefs.history_limit as usize;
             core.active_doc_mut()
                 .begin_filter(FilterKind::Invert)
                 .map_err(|e| CommandError::new("filter_failed", e))?;
-            core.active_doc_mut().commit_filter(limit);
+            if core.active_doc_mut().commit_filter(limit) {
+                core.schedule_thumbnail_refresh();
+            }
             core.status_notice = "已反相当前图层颜色".to_string();
             Ok(())
         })
@@ -2778,11 +3001,16 @@ impl misarin::Commands for MisaRinEngine {
                 PerspectiveMode::TwoPoint => CreativePerspectiveMode::TwoPoint,
                 PerspectiveMode::ThreePoint => CreativePerspectiveMode::ThreePoint,
             };
+            let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
+            let before = sanitize_perspective_guide(&doc.perspective);
             doc.perspective.set_mode(cm);
             if cm == CreativePerspectiveMode::Off {
                 doc.perspective_pen_preview = None;
                 doc.perspective.reset_lock();
+            }
+            if !perspective_guide_eq(&before, &doc.perspective) {
+                doc.push_perspective_undo(before, limit);
             }
             doc.mark_overlay_changed();
             Ok(())
@@ -2791,11 +3019,16 @@ impl misarin::Commands for MisaRinEngine {
 
     fn toggle_perspective_visible(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
+            let before = sanitize_perspective_guide(&doc.perspective);
             doc.perspective.toggle();
             if !doc.perspective.visible || doc.perspective.mode == CreativePerspectiveMode::Off {
                 doc.perspective_pen_preview = None;
                 doc.perspective.reset_lock();
+            }
+            if !perspective_guide_eq(&before, &doc.perspective) {
+                doc.push_perspective_undo(before, limit);
             }
             doc.mark_overlay_changed();
             Ok(())
@@ -2804,6 +3037,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn set_perspective_horizon(&mut self, horizon_y: f64) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
             let canvas_h = (doc.height.max(1)) as f64;
             let px_y = if horizon_y.is_finite() {
@@ -2811,7 +3045,89 @@ impl misarin::Commands for MisaRinEngine {
             } else {
                 doc.perspective.horizon_y
             };
+            let before = sanitize_perspective_guide(&doc.perspective);
             doc.perspective.set_horizon_y(px_y, true);
+            if !perspective_guide_eq(&before, &doc.perspective) {
+                doc.push_perspective_undo(before, limit);
+                doc.overlay_revision = doc.overlay_revision.saturating_add(1);
+            }
+            Ok(())
+        })
+    }
+
+    fn preview_perspective_horizon(&mut self, horizon_y: f64) -> Result<(), CommandError> {
+        self.with_core_raw(false, |core| {
+            let _ = core.flush_pending_opacity_transaction();
+            let _ = core.flush_pending_text_draft_transaction();
+            let active_doc_id = core.active_doc().id.clone();
+            let same_tx = core
+                .pending_perspective_undo
+                .as_ref()
+                .is_some_and(|tx| tx.doc_id == active_doc_id);
+            if !same_tx {
+                let _ = core.flush_pending_perspective_transaction();
+            }
+            let initial_guide = {
+                let doc = core.active_doc_mut();
+                let init = if !same_tx {
+                    Some(sanitize_perspective_guide(&doc.perspective))
+                } else {
+                    None
+                };
+                let canvas_h = (doc.height.max(1)) as f64;
+                let px_y = if horizon_y.is_finite() {
+                    horizon_y.clamp(0.0, 1.0) * canvas_h
+                } else {
+                    doc.perspective.horizon_y
+                };
+                if (doc.perspective.horizon_y - px_y).abs() > 1e-6 {
+                    doc.perspective.set_horizon_y(px_y, true);
+                    doc.overlay_revision = doc.overlay_revision.saturating_add(1);
+                }
+                init
+            };
+            if let Some(guide) = initial_guide {
+                core.pending_perspective_undo = Some(PendingPerspectiveTransaction {
+                    doc_id: active_doc_id,
+                    initial_guide: guide,
+                });
+            }
+            Ok(())
+        })
+    }
+
+    fn commit_perspective_horizon(&mut self, horizon_y: f64) -> Result<(), CommandError> {
+        self.with_core_raw(false, |core| {
+            let _ = core.flush_pending_opacity_transaction();
+            let _ = core.flush_pending_text_draft_transaction();
+            let active_doc_id = core.active_doc().id.clone();
+            let same_tx = core
+                .pending_perspective_undo
+                .as_ref()
+                .is_some_and(|tx| tx.doc_id == active_doc_id);
+            let pending = if same_tx {
+                core.pending_perspective_undo.take()
+            } else {
+                let _ = core.flush_pending_perspective_transaction();
+                None
+            };
+            let limit = core.prefs.history_limit as usize;
+            let doc = core.active_doc_mut();
+            let before = pending
+                .map(|tx| tx.initial_guide)
+                .unwrap_or_else(|| sanitize_perspective_guide(&doc.perspective));
+            let canvas_h = (doc.height.max(1)) as f64;
+            let px_y = if horizon_y.is_finite() {
+                horizon_y.clamp(0.0, 1.0) * canvas_h
+            } else {
+                doc.perspective.horizon_y
+            };
+            doc.perspective.set_horizon_y(px_y, true);
+            if !perspective_guide_eq(&before, &doc.perspective) {
+                doc.push_perspective_undo(before, limit);
+            } else {
+                doc.sync_dirty_from_revision();
+            }
             doc.overlay_revision = doc.overlay_revision.saturating_add(1);
             Ok(())
         })
@@ -2819,13 +3135,19 @@ impl misarin::Commands for MisaRinEngine {
 
     fn set_perspective_vp(&mut self, index: i64, x: f64, y: f64) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
             let pt = Point2::new(x, y);
-            let pg = &mut core.active_doc_mut().perspective;
+            let doc = core.active_doc_mut();
+            let before = sanitize_perspective_guide(&doc.perspective);
             match index {
-                1 => pg.vp1 = pt,
-                2 => pg.vp2 = Some(pt),
-                3 => pg.vp3 = Some(pt),
+                1 => doc.perspective.vp1 = pt,
+                2 => doc.perspective.vp2 = Some(pt),
+                3 => doc.perspective.vp3 = Some(pt),
                 _ => return Err(CommandError::invalid_params("vp index must be 1, 2, or 3")),
+            }
+            if !perspective_guide_eq(&before, &doc.perspective) {
+                doc.push_perspective_undo(before, limit);
+                doc.mark_overlay_changed();
             }
             Ok(())
         })
@@ -2833,10 +3155,17 @@ impl misarin::Commands for MisaRinEngine {
 
     fn reset_perspective(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            let (w, h) = (core.active_doc().width as f64, core.active_doc().height as f64);
-            let mode = core.active_doc().perspective.mode;
-            core.active_doc_mut().perspective = misa_rin_creative::PerspectiveGuide::defaults(w, h);
-            core.active_doc_mut().perspective.set_mode(mode);
+            let limit = core.prefs.history_limit as usize;
+            let doc = core.active_doc_mut();
+            let (w, h) = (doc.width as f64, doc.height as f64);
+            let mode = doc.perspective.mode;
+            let before = sanitize_perspective_guide(&doc.perspective);
+            doc.perspective = misa_rin_creative::PerspectiveGuide::defaults(w, h);
+            doc.perspective.set_mode(mode);
+            if !perspective_guide_eq(&before, &doc.perspective) {
+                doc.push_perspective_undo(before, limit);
+                doc.mark_overlay_changed();
+            }
             Ok(())
         })
     }
@@ -3007,6 +3336,10 @@ impl misarin::Commands for MisaRinEngine {
 
     fn update_text_tool(&mut self, draft: TextToolState) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let before = core
+                .text_tool
+                .session_active
+                .then(|| core.capture_text_draft_snapshot());
             let fonts = std::mem::take(&mut core.text_tool.available_fonts);
             let session_active = core.text_tool.session_active;
             let session_seq = core.text_tool.session_seq;
@@ -3016,7 +3349,14 @@ impl misarin::Commands for MisaRinEngine {
             core.text_tool.session_active = session_active;
             core.text_tool.session_seq = session_seq;
             if core.text_tool.session_active {
-                core.rebuild_active_text_preview();
+                core.text_editor.sync_bounds(&core.text_tool.text);
+                if let Some(prev) = before {
+                    let after = core.capture_text_draft_snapshot();
+                    if prev != after {
+                        core.text_editor.push_undo_snapshot(prev);
+                        core.rebuild_active_text_preview();
+                    }
+                }
             }
             Ok(())
         })
@@ -3028,12 +3368,28 @@ impl misarin::Commands for MisaRinEngine {
         font_family: String,
     ) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let next_font = if !font_family.trim().is_empty() {
+                Some(font_family)
+            } else {
+                None
+            };
+            let text_changed = core.text_tool.text != text;
+            let font_changed = next_font
+                .as_deref()
+                .is_some_and(|f| core.text_tool.font_family != f);
+            if !text_changed && !font_changed {
+                return Ok(());
+            }
+            if core.text_tool.session_active {
+                let snap = core.capture_text_draft_snapshot();
+                core.text_editor.push_undo_snapshot(snap);
+            }
             let old_len = core.text_tool.text.len();
             let caret_was_at_end = core.text_editor.cursor_byte == old_len
                 && core.text_editor.anchor_byte == old_len;
             core.text_tool.text = text;
-            if !font_family.trim().is_empty() {
-                core.text_tool.font_family = font_family;
+            if let Some(f) = next_font {
+                core.text_tool.font_family = f;
             }
             if core.text_tool.session_active {
                 core.text_editor.clear_preedit();
@@ -3065,15 +3421,36 @@ impl misarin::Commands for MisaRinEngine {
         stroke_width: f64,
     ) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            core.text_tool.font_size = font_size.clamp(6.0, 1000.0);
-            core.text_tool.line_height = line_height.clamp(0.5, 3.0);
-            core.text_tool.letter_spacing = letter_spacing.clamp(-100.0, 200.0);
+            let next_font_size = font_size.clamp(6.0, 1000.0);
+            let next_line_height = line_height.clamp(0.5, 3.0);
+            let next_letter_spacing = letter_spacing.clamp(-100.0, 200.0);
+            let next_stroke_color = normalize_opaque_color_argb(stroke_color_argb) as i64;
+            let next_stroke_width = stroke_width.clamp(0.5, 20.0);
+            let changed = (core.text_tool.font_size - next_font_size).abs() > 1e-6
+                || (core.text_tool.line_height - next_line_height).abs() > 1e-6
+                || (core.text_tool.letter_spacing - next_letter_spacing).abs() > 1e-6
+                || core.text_tool.align != align
+                || core.text_tool.orientation != orientation
+                || core.text_tool.antialias != antialias
+                || core.text_tool.stroke_enabled != stroke_enabled
+                || core.text_tool.stroke_color_argb != next_stroke_color
+                || (core.text_tool.stroke_width - next_stroke_width).abs() > 1e-6;
+            if !changed {
+                return Ok(());
+            }
+            if core.text_tool.session_active {
+                let snap = core.capture_text_draft_snapshot();
+                core.text_editor.push_undo_snapshot(snap);
+            }
+            core.text_tool.font_size = next_font_size;
+            core.text_tool.line_height = next_line_height;
+            core.text_tool.letter_spacing = next_letter_spacing;
             core.text_tool.align = align;
             core.text_tool.orientation = orientation;
             core.text_tool.antialias = antialias;
             core.text_tool.stroke_enabled = stroke_enabled;
-            core.text_tool.stroke_color_argb = normalize_opaque_color_argb(stroke_color_argb) as i64;
-            core.text_tool.stroke_width = stroke_width.clamp(0.5, 20.0);
+            core.text_tool.stroke_color_argb = next_stroke_color;
+            core.text_tool.stroke_width = next_stroke_width;
             if core.text_tool.session_active {
                 core.rebuild_active_text_preview();
             }
@@ -3081,8 +3458,129 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn preview_text_tool_style(
+        &mut self,
+        font_size: f64,
+        line_height: f64,
+        letter_spacing: f64,
+        align: TextAlign,
+        orientation: TextOrientation,
+        antialias: bool,
+        stroke_enabled: bool,
+        stroke_color_argb: i64,
+        stroke_width: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core_raw(true, |core| {
+            let _ = core.flush_pending_opacity_transaction();
+            let _ = core.flush_pending_perspective_transaction();
+            if core.text_tool.session_active && core.pending_text_draft_undo.is_none() {
+                core.pending_text_draft_undo = Some(PendingTextDraftTransaction {
+                    initial_snapshot: core.capture_text_draft_snapshot(),
+                });
+            }
+            let next_font_size = font_size.clamp(6.0, 1000.0);
+            let next_line_height = line_height.clamp(0.5, 3.0);
+            let next_letter_spacing = letter_spacing.clamp(-100.0, 200.0);
+            let next_stroke_color = normalize_opaque_color_argb(stroke_color_argb) as i64;
+            let next_stroke_width = stroke_width.clamp(0.5, 20.0);
+            let changed = (core.text_tool.font_size - next_font_size).abs() > 1e-6
+                || (core.text_tool.line_height - next_line_height).abs() > 1e-6
+                || (core.text_tool.letter_spacing - next_letter_spacing).abs() > 1e-6
+                || core.text_tool.align != align
+                || core.text_tool.orientation != orientation
+                || core.text_tool.antialias != antialias
+                || core.text_tool.stroke_enabled != stroke_enabled
+                || core.text_tool.stroke_color_argb != next_stroke_color
+                || (core.text_tool.stroke_width - next_stroke_width).abs() > 1e-6;
+            core.text_tool.font_size = next_font_size;
+            core.text_tool.line_height = next_line_height;
+            core.text_tool.letter_spacing = next_letter_spacing;
+            core.text_tool.align = align;
+            core.text_tool.orientation = orientation;
+            core.text_tool.antialias = antialias;
+            core.text_tool.stroke_enabled = stroke_enabled;
+            core.text_tool.stroke_color_argb = next_stroke_color;
+            core.text_tool.stroke_width = next_stroke_width;
+            if changed && core.text_tool.session_active {
+                core.rebuild_active_text_preview();
+            }
+            Ok(())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_text_tool_style(
+        &mut self,
+        font_size: f64,
+        line_height: f64,
+        letter_spacing: f64,
+        align: TextAlign,
+        orientation: TextOrientation,
+        antialias: bool,
+        stroke_enabled: bool,
+        stroke_color_argb: i64,
+        stroke_width: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core_raw(true, |core| {
+            let _ = core.flush_pending_opacity_transaction();
+            let _ = core.flush_pending_perspective_transaction();
+            let before = core
+                .pending_text_draft_undo
+                .take()
+                .map(|tx| tx.initial_snapshot)
+                .or_else(|| {
+                    core.text_tool
+                        .session_active
+                        .then(|| core.capture_text_draft_snapshot())
+                });
+            let next_font_size = font_size.clamp(6.0, 1000.0);
+            let next_line_height = line_height.clamp(0.5, 3.0);
+            let next_letter_spacing = letter_spacing.clamp(-100.0, 200.0);
+            let next_stroke_color = normalize_opaque_color_argb(stroke_color_argb) as i64;
+            let next_stroke_width = stroke_width.clamp(0.5, 20.0);
+            let live_changed = (core.text_tool.font_size - next_font_size).abs() > 1e-6
+                || (core.text_tool.line_height - next_line_height).abs() > 1e-6
+                || (core.text_tool.letter_spacing - next_letter_spacing).abs() > 1e-6
+                || core.text_tool.align != align
+                || core.text_tool.orientation != orientation
+                || core.text_tool.antialias != antialias
+                || core.text_tool.stroke_enabled != stroke_enabled
+                || core.text_tool.stroke_color_argb != next_stroke_color
+                || (core.text_tool.stroke_width - next_stroke_width).abs() > 1e-6;
+            core.text_tool.font_size = next_font_size;
+            core.text_tool.line_height = next_line_height;
+            core.text_tool.letter_spacing = next_letter_spacing;
+            core.text_tool.align = align;
+            core.text_tool.orientation = orientation;
+            core.text_tool.antialias = antialias;
+            core.text_tool.stroke_enabled = stroke_enabled;
+            core.text_tool.stroke_color_argb = next_stroke_color;
+            core.text_tool.stroke_width = next_stroke_width;
+            if core.text_tool.session_active {
+                if let Some(prev) = before {
+                    let after = core.capture_text_draft_snapshot();
+                    if prev != after {
+                        core.text_editor.push_undo_snapshot(prev);
+                    }
+                }
+                if live_changed {
+                    core.rebuild_active_text_preview();
+                }
+            }
+            Ok(())
+        })
+    }
+
     fn set_text_tool_font(&mut self, font_family: String) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            if core.text_tool.font_family == font_family {
+                return Ok(());
+            }
+            if core.text_tool.session_active {
+                let snap = core.capture_text_draft_snapshot();
+                core.text_editor.push_undo_snapshot(snap);
+            }
             core.text_tool.font_family = font_family;
             if core.text_tool.session_active {
                 core.rebuild_active_text_preview();
@@ -3099,6 +3597,13 @@ impl misarin::Commands for MisaRinEngine {
         strikethrough: bool,
     ) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            if core.text_tool.bold == bold
+                && core.text_tool.italic == italic
+                && core.text_tool.underline == underline
+                && core.text_tool.strikethrough == strikethrough
+            {
+                return Ok(());
+            }
             if core.text_tool.session_active {
                 let snap = core.capture_text_draft_snapshot();
                 core.text_editor.push_undo_snapshot(snap);
@@ -3116,11 +3621,15 @@ impl misarin::Commands for MisaRinEngine {
 
     fn set_text_tool_rotation(&mut self, rotation_deg: f64) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let next_rot = crate::text_editor::normalize_rotation_deg(rotation_deg);
+            if (core.text_tool.rotation_deg - next_rot).abs() <= 1e-6 {
+                return Ok(());
+            }
             if core.text_tool.session_active {
                 let snap = core.capture_text_draft_snapshot();
                 core.text_editor.push_undo_snapshot(snap);
             }
-            core.text_tool.rotation_deg = crate::text_editor::normalize_rotation_deg(rotation_deg);
+            core.text_tool.rotation_deg = next_rot;
             if core.text_tool.session_active {
                 core.rebuild_active_text_preview();
             }
@@ -3128,9 +3637,63 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn preview_text_tool_rotation(&mut self, rotation_deg: f64) -> Result<(), CommandError> {
+        self.with_core_raw(true, |core| {
+            let _ = core.flush_pending_opacity_transaction();
+            let _ = core.flush_pending_perspective_transaction();
+            if core.text_tool.session_active && core.pending_text_draft_undo.is_none() {
+                core.pending_text_draft_undo = Some(PendingTextDraftTransaction {
+                    initial_snapshot: core.capture_text_draft_snapshot(),
+                });
+            }
+            let next_rot = crate::text_editor::normalize_rotation_deg(rotation_deg);
+            let changed = (core.text_tool.rotation_deg - next_rot).abs() > 1e-6;
+            core.text_tool.rotation_deg = next_rot;
+            if changed && core.text_tool.session_active {
+                core.rebuild_active_text_preview();
+            }
+            Ok(())
+        })
+    }
+
+    fn commit_text_tool_rotation(&mut self, rotation_deg: f64) -> Result<(), CommandError> {
+        self.with_core_raw(true, |core| {
+            let _ = core.flush_pending_opacity_transaction();
+            let _ = core.flush_pending_perspective_transaction();
+            let before = core
+                .pending_text_draft_undo
+                .take()
+                .map(|tx| tx.initial_snapshot)
+                .or_else(|| {
+                    core.text_tool
+                        .session_active
+                        .then(|| core.capture_text_draft_snapshot())
+                });
+            let next_rot = crate::text_editor::normalize_rotation_deg(rotation_deg);
+            let live_changed = (core.text_tool.rotation_deg - next_rot).abs() > 1e-6;
+            core.text_tool.rotation_deg = next_rot;
+            if core.text_tool.session_active {
+                if let Some(prev) = before {
+                    let after = core.capture_text_draft_snapshot();
+                    if prev != after {
+                        core.text_editor.push_undo_snapshot(prev);
+                    }
+                }
+                if live_changed {
+                    core.rebuild_active_text_preview();
+                }
+            }
+            Ok(())
+        })
+    }
+
     fn set_text_tool_color(&mut self, argb: i64) -> Result<(), CommandError> {
         self.with_core(true, |core| {
-            core.set_primary_color(normalize_opaque_color_argb(argb));
+            let next = normalize_opaque_color_argb(argb);
+            if core.prefs.primary_color == next {
+                return Ok(());
+            }
+            core.set_primary_color(next);
             Ok(())
         })
     }
@@ -3421,6 +3984,7 @@ impl misarin::Commands for MisaRinEngine {
             core.bedrock_state.bake.custom_height = core.bedrock_state.bake.custom_height.clamp(64, 8192);
             core.bedrock_state.bake.last_baked_url = last_url;
             core.bedrock_state.bake.last_export_path = last_path;
+            core.schedule_bedrock_bake_preview();
             Ok(())
         })
     }
@@ -3455,6 +4019,7 @@ impl misarin::Commands for MisaRinEngine {
             b.resolution = resolution;
             b.custom_width = custom_width.clamp(64, 8192);
             b.custom_height = custom_height.clamp(64, 8192);
+            core.schedule_bedrock_bake_preview();
             Ok(())
         })
     }
@@ -3482,6 +4047,7 @@ impl misarin::Commands for MisaRinEngine {
                 )
                 .map_err(|e| CommandError::new("bedrock_bake_failed", e))?;
             core.bedrock_state.bake.last_baked_url = mem_images::put_png("bedrock/bake_preview", png);
+            core.bedrock_bake_preview_gen = core.bedrock_bake_preview_gen.wrapping_add(1);
             core.status_notice = "Bedrock 烘焙预览已完成".to_string();
             Ok(())
         })
@@ -3517,6 +4083,7 @@ impl misarin::Commands for MisaRinEngine {
             fs::write(&output_path, &png)
                 .map_err(|e| CommandError::new("io_error", e.to_string()))?;
             core.bedrock_state.bake.last_baked_url = mem_images::put_png("bedrock/bake_export", png);
+            core.bedrock_bake_preview_gen = core.bedrock_bake_preview_gen.wrapping_add(1);
             core.bedrock_state.bake.last_export_path = Some(output_path.clone());
             core.status_notice = format!("已导出 Bedrock 烘焙图: {output_path}");
             Ok(())
@@ -3545,7 +4112,7 @@ impl misarin::Commands for MisaRinEngine {
             obj.y = -(core.cube3d_state.objects.len() as f64) * 1.1;
             core.cube3d_state.objects.push(obj);
             core.cube3d_state.selected_object_id = id;
-            let _ = core.refresh_cube3d_preview();
+            core.schedule_cube3d_render();
             Ok(())
         })
     }
@@ -3559,7 +4126,7 @@ impl misarin::Commands for MisaRinEngine {
             if core.cube3d_state.selected_object_id == object_id {
                 core.cube3d_state.selected_object_id = core.cube3d_state.objects[0].id.clone();
             }
-            let _ = core.refresh_cube3d_preview();
+            core.schedule_cube3d_render();
             Ok(())
         })
     }
@@ -3583,7 +4150,7 @@ impl misarin::Commands for MisaRinEngine {
                 .find(|o| o.id == object.id)
                 .ok_or_else(|| CommandError::new("not_found", "未找到 3D 文本对象"))?;
             *slot = object;
-            let _ = core.refresh_cube3d_preview();
+            core.schedule_cube3d_render();
             Ok(())
         })
     }
@@ -3602,7 +4169,7 @@ impl misarin::Commands for MisaRinEngine {
                 .find(|o| o.id == object_id)
                 .ok_or_else(|| CommandError::new("not_found", "未找到 3D 文本对象"))?;
             apply_face_slot(obj, face, slot);
-            let _ = core.refresh_cube3d_preview();
+            core.schedule_cube3d_render();
             Ok(())
         })
     }
@@ -3630,7 +4197,7 @@ impl misarin::Commands for MisaRinEngine {
                 obj.font_id = font_id.clone();
                 core.cube3d_state.global_font_id = font_id;
             }
-            let _ = core.refresh_cube3d_preview();
+            core.schedule_cube3d_render();
             Ok(())
         })
     }
@@ -3663,7 +4230,7 @@ impl misarin::Commands for MisaRinEngine {
             obj.letter_spacing = letter_spacing.clamp(-0.5, 2.0);
             obj.spacing_width = spacing_width.clamp(0.1, 3.0);
             obj.overlay = overlay;
-            let _ = core.refresh_cube3d_preview();
+            core.schedule_cube3d_render();
             Ok(())
         })
     }
@@ -3696,7 +4263,7 @@ impl misarin::Commands for MisaRinEngine {
             obj.rot_x = rot_x.clamp(-180.0, 180.0);
             obj.rot_y = rot_y.clamp(-180.0, 180.0);
             obj.rot_z = rot_z.clamp(-180.0, 180.0);
-            let _ = core.refresh_cube3d_preview();
+            core.schedule_cube3d_render();
             Ok(())
         })
     }
@@ -3757,7 +4324,7 @@ impl misarin::Commands for MisaRinEngine {
             };
             apply_face_slot(obj, face, next_slot.clone());
             core.cube3d_state.active_face_slot = next_slot;
-            let _ = core.refresh_cube3d_preview();
+            core.schedule_cube3d_render();
             Ok(())
         })
     }
@@ -3774,7 +4341,7 @@ impl misarin::Commands for MisaRinEngine {
                 bundle.apply_to_object(obj);
             }
             core.cube3d_state.selected_material_preset = preset_name;
-            let _ = core.refresh_cube3d_preview();
+            core.schedule_cube3d_render();
             Ok(())
         })
     }
@@ -3789,7 +4356,7 @@ impl misarin::Commands for MisaRinEngine {
             core.cube3d_state.camera_yaw_deg = yaw_deg;
             core.cube3d_state.camera_pitch_deg = pitch_deg.clamp(-85.0, 85.0);
             core.cube3d_state.camera_zoom = zoom.clamp(0.25, 6.0);
-            core.schedule_cube3d_camera_render();
+            core.schedule_cube3d_render();
             Ok(())
         })
     }
@@ -3804,7 +4371,7 @@ impl misarin::Commands for MisaRinEngine {
             core.cube3d_state.transparent_bg = transparent_bg;
             core.cube3d_state.ssaa_2x = ssaa_2x;
             core.cube3d_state.trim_transparent = trim_transparent;
-            let _ = core.refresh_cube3d_preview();
+            core.schedule_cube3d_render();
             Ok(())
         })
     }
@@ -3824,7 +4391,7 @@ impl misarin::Commands for MisaRinEngine {
             if let Some(obj) = core.cube3d_state.objects.iter_mut().find(|o| o.id == sel) {
                 obj.font_id = font_id;
             }
-            let _ = core.refresh_cube3d_preview();
+            core.schedule_cube3d_render();
             Ok(())
         })
     }
@@ -3882,7 +4449,7 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(false, |core| {
             Cube3dHost::import_workspace_json(Path::new(&input_path), &mut core.cube3d_state)
                 .map_err(|e| CommandError::new("io_error", e))?;
-            let _ = core.refresh_cube3d_preview();
+            core.schedule_cube3d_render();
             Ok(())
         })
     }
@@ -3910,7 +4477,7 @@ impl misarin::Commands for MisaRinEngine {
             if let Some(obj) = core.cube3d_state.objects.iter_mut().find(|o| o.id == sel) {
                 bundle.apply_to_object(obj);
             }
-            let _ = core.refresh_cube3d_preview();
+            core.schedule_cube3d_render();
             Ok(())
         })
     }
@@ -3932,7 +4499,7 @@ impl misarin::Commands for MisaRinEngine {
             .map_err(|e| CommandError::new("save_failed", e.to_string()))?;
             let doc = core.active_doc_mut();
             doc.path = saved.path.clone();
-            doc.dirty = false;
+            doc.mark_saved();
             core.refresh_project_lists();
             core.status_notice = format!(
                 "已保存工程: {}",
@@ -3953,7 +4520,7 @@ impl misarin::Commands for MisaRinEngine {
                 .map_err(|e| CommandError::new("save_failed", e.to_string()))?;
             let doc = core.active_doc_mut();
             doc.path = saved.path.clone();
-            doc.dirty = false;
+            doc.mark_saved();
             core.refresh_project_lists();
             core.status_notice = format!("已另存工程: {path}");
             Ok(())
@@ -4215,7 +4782,11 @@ impl misarin::Commands for MisaRinEngine {
 
     fn set_history_limit(&mut self, limit: i64) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            core.prefs.history_limit = limit.clamp(5, 200) as u16;
+            let clamped = limit.clamp(5, 200) as u16;
+            core.prefs.history_limit = clamped;
+            for doc in &mut core.documents {
+                doc.trim_history(clamped as usize);
+            }
             core.save_preferences_best_effort();
             Ok(())
         })

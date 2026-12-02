@@ -1246,7 +1246,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                             val copied = MisaRinCanvasBridge.textCopySelection(cut = false)
                             if (!copied.isNullOrEmpty()) {
                                 runCatching {
-                                    clipboard?.setPrimaryClip(ClipData.newPlainText("text", copied))
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText(null, copied))
                                 }
                             }
                             syncAfterTextMutation(false)
@@ -1256,7 +1256,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                             val cutText = MisaRinCanvasBridge.textCopySelection(cut = true)
                             if (!cutText.isNullOrEmpty()) {
                                 runCatching {
-                                    clipboard?.setPrimaryClip(ClipData.newPlainText("text", cutText))
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText(null, cutText))
                                 }
                             }
                             syncAfterTextMutation(cutText != null)
@@ -1566,19 +1566,13 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                     val elapsed = System.currentTimeMillis() - multiStartMs
                                     if (elapsed < 280L && multiMoved < 24f) {
                                         if (multiMaxCount == 2) {
-                                            runCatching {
-                                                MisaRinCanvasBridge.nativeGesture(
-                                                    GESTURE_TWO_FINGER_TAP_UNDO, 1.0, 0.0, 0.0, 0.0,
-                                                )
-                                            }
+                                            // Route strictly through Bern's unified undo action (CoreState::perform_undo
+                                            // + Bern UI state sync) so a two-finger tap executes exactly once.
                                             latestActions.undo()
                                             if (holder.syncIfNeeded(force = false)) frameCounter++
                                         } else if (multiMaxCount >= 3) {
-                                            runCatching {
-                                                MisaRinCanvasBridge.nativeGesture(
-                                                    GESTURE_THREE_FINGER_TAP_REDO, 1.0, 0.0, 0.0, 0.0,
-                                                )
-                                            }
+                                            // Route strictly through Bern's unified redo action so a three-finger tap
+                                            // executes exactly once.
                                             latestActions.redo()
                                             if (holder.syncIfNeeded(force = false)) frameCounter++
                                         }

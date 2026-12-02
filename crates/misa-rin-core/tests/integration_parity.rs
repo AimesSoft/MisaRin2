@@ -337,6 +337,12 @@ fn test_layers_27_blend_modes_clipping_merge_and_all_filters() {
     assert!(cr.color_range_current_colors >= 4);
     cr.color_range_target_colors = 4;
     engine.update_filter_params(cr).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while engine.state().filter_session.is_preview_pending && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        engine.wake();
+    }
+    assert!(!engine.state().filter_session.is_preview_pending);
     assert!(engine.state().filter_session.color_range_current_colors <= 4);
     engine.commit_filter().unwrap();
 
@@ -600,6 +606,12 @@ fn test_scalar_dialog_bindings_roundtrip_for_all_six_panels() {
     engine.begin_filter(FilterKind::ColorRange).unwrap();
     engine.set_filter_params(0.0, 0.0, 0.0, 6).unwrap();
     assert_eq!(engine.state().filter_session.color_range_target_colors, 6);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while engine.state().filter_session.is_preview_pending && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        engine.wake();
+    }
+    assert!(!engine.state().filter_session.is_preview_pending);
     assert!(engine.state().filter_session.color_range_current_colors <= 6);
     engine.commit_filter().unwrap();
 

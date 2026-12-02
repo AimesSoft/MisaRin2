@@ -5156,7 +5156,9 @@ private final class MacCanvasSurfaceView: NSView {
 
     private func startIdleWakeTimer() {
         guard idleWakeTimer == nil, window != nil else { return }
-        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+        // 30Hz lightweight atomic revision poll (6 atomic loads, <0.01% CPU) so background
+        // async filter/pixel_rev updates wake CADisplayLink within <=33ms even after idle pause.
+        let timer = Timer(timeInterval: 0.033, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.window != nil else { return }
                 if self.pendingBridgeSync
@@ -5172,6 +5174,7 @@ private final class MacCanvasSurfaceView: NSView {
                 }
             }
         }
+        timer.tolerance = 0.005
         RunLoop.main.add(timer, forMode: .common)
         idleWakeTimer = timer
     }
@@ -6393,7 +6396,7 @@ private struct MacCanvasSurfaceRepresentable: NSViewRepresentable {
         // transaction — coalesce onto the next CADisplayLink VSync tick so sliders & RunLoop stay responsive.
         if change.viewportOrAppearanceChanged {
             view.markPropsAppearanceDirty()
-        } else if change.revisionChanged {
+        } else if change.revisionChanged || view.renderer.hasBridgeChanges() {
             view.markPendingSync()
         }
     }
@@ -6841,7 +6844,9 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
 
     private func startIdleWakeTimer() {
         guard idleWakeTimer == nil, window != nil else { return }
-        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+        // 30Hz lightweight atomic revision poll (6 atomic loads, <0.01% CPU) so background
+        // async filter/pixel_rev updates wake CADisplayLink within <=33ms even after idle pause.
+        let timer = Timer(timeInterval: 0.033, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.window != nil else { return }
                 if self.pendingBridgeSync
@@ -6857,6 +6862,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
                 }
             }
         }
+        timer.tolerance = 0.005
         RunLoop.main.add(timer, forMode: .common)
         idleWakeTimer = timer
     }
@@ -7379,15 +7385,21 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
 
             if duration < 0.28 && moved < 20.0 {
                 if count == 2 {
-                    _ = misarin_bridge_gesture(BridgeGestureKind.twoFingerTapUndo, 1.0, 0.0, 0.0, 0.0)
-                    onUndo?()
+                    if let onUndo {
+                        onUndo()
+                    } else {
+                        _ = misarin_bridge_gesture(BridgeGestureKind.twoFingerTapUndo, 1.0, 0.0, 0.0, 0.0)
+                    }
                     pendingBridgeSync = true
-                    requestRedraw(metal: true, overlay: false, ruler: false, cursor: true)
+                    requestRedraw(metal: true, overlay: true, ruler: false, cursor: true)
                 } else if count >= 3 {
-                    _ = misarin_bridge_gesture(BridgeGestureKind.threeFingerTapRedo, 1.0, 0.0, 0.0, 0.0)
-                    onRedo?()
+                    if let onRedo {
+                        onRedo()
+                    } else {
+                        _ = misarin_bridge_gesture(BridgeGestureKind.threeFingerTapRedo, 1.0, 0.0, 0.0, 0.0)
+                    }
                     pendingBridgeSync = true
-                    requestRedraw(metal: true, overlay: false, ruler: false, cursor: true)
+                    requestRedraw(metal: true, overlay: true, ruler: false, cursor: true)
                 }
             } else {
                 pendingGestureEndFlush = true
@@ -7450,7 +7462,7 @@ private struct IOSCanvasSurfaceRepresentable: UIViewRepresentable {
         // transaction — coalesce onto the next CADisplayLink frame.
         if change.viewportOrAppearanceChanged {
             view.markPropsAppearanceDirty()
-        } else if change.revisionChanged {
+        } else if change.revisionChanged || view.renderer.hasBridgeChanges() {
             view.markPendingSync()
         }
     }

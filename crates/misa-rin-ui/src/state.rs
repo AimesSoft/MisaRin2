@@ -230,6 +230,30 @@ pub struct StudioDraft {
     #[initial(2.0)]
     pub scrub_text_stroke_width: f64,
     pub scrub_text_stroke_width_active: bool,
+    #[initial(0.0)]
+    pub scrub_text_rotation: f64,
+    pub scrub_text_rotation_active: bool,
+    #[initial(0.5)]
+    pub scrub_perspective_horizon: f64,
+    pub scrub_perspective_horizon_active: bool,
+    #[initial(0.0)]
+    pub scrub_ft_tx: f64,
+    pub scrub_ft_tx_active: bool,
+    #[initial(0.0)]
+    pub scrub_ft_ty: f64,
+    pub scrub_ft_ty_active: bool,
+    #[initial(1.0)]
+    pub scrub_ft_sx: f64,
+    pub scrub_ft_sx_active: bool,
+    #[initial(1.0)]
+    pub scrub_ft_sy: f64,
+    pub scrub_ft_sy_active: bool,
+    #[initial(0.0)]
+    pub scrub_ft_rot: f64,
+    pub scrub_ft_rot_active: bool,
+
+    // --- Non-modal filter floating panel ---
+    pub filter_panel_collapsed: bool,
 
     // --- Top bar popovers & exact numeric inputs ---
     pub pen_size_pop_open: bool,
@@ -244,6 +268,7 @@ pub struct StudioDraft {
     pub text_size_pop_open: bool,
     #[initial(36.0)]
     pub text_size_input: f64,
+    pub text_typo_pop_open: bool,
     pub aa_pop_open: bool,
     pub bkt_aa_pop_open: bool,
     pub dynamics_pop_open: bool,

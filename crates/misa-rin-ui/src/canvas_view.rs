@@ -2,9 +2,10 @@
 //! conditional canvas overlays (free transform bar, real-time filter bar,
 //! manga text overlay bar, performance telemetry HUD, quick brush wheel).
 
+use crate::dialogs::{filter_params_controls, filter_params_controls_props};
 use crate::state::StudioDraft;
 use bern::prelude::*;
-use misa_rin_protocol::misarin::{self, CanvasTool, DialogKind};
+use misa_rin_protocol::misarin::{self, CanvasTool, FilterKind};
 
 /// Central drawing canvas stage combining the co-located platform-native GPU
 /// `canvas_surface` view with contextual HUD strips that appear only when active.
@@ -252,112 +253,10 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                     free_transform_bar(app: app)
                 }
 
-                // 3. Real-time Filter Preview strip
+                // 3. Non-modal Real-time Filter Floating Panel (all 12 filters, unobstructed canvas center)
+                Watch(value: app.filter_session.active) => draft.filter_panel_collapsed.set(false)
                 if app.filter_session.active {
-                    Stack(variant: hud_panel) {
-                        Row(gap: 10, padding_x: 10, padding_y: 6, align: center) {
-                            Text(
-                                content: tr! {
-                                    "zh-Hans" => "滤镜预览：{kind}",
-                                    "zh-Hant" => "濾鏡預覽：{kind}",
-                                    "en" => "Filter Preview: {kind}",
-                                    "ja" => "フィルタープレビュー：{kind}",
-                                    "ko" => "필터 미리보기: {kind}";
-                                    kind: app.filter_session.kind
-                                },
-                                style: caption,
-                                bold: true,
-                            )
-                            Spacer
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "调节滤镜参数",
-                                    "zh-Hant" => "調節濾鏡參數",
-                                    "en" => "Adjust Filter Parameters",
-                                    "ja" => "フィルターパラメータを調整",
-                                    "ko" => "필터 매개변수 조정"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "重新打开当前滤镜的参数对话框，微调强度、半径或色彩数值。",
-                                    "zh-Hant" => "重新開啟目前濾鏡的參數對話方塊，微調強度、半徑或色彩數值。",
-                                    "en" => "Reopen the active filter dialog to fine-tune strength, radius, or color values.",
-                                    "ja" => "現在のフィルター設定ダイアログを再度開き、強度・半径・色調を微調整します。",
-                                    "ko" => "현재 필터 설정 창을 다시 열어 강도, 반경 또는 색상 값을 미세 조정합니다."
-                                },
-                            ) {
-                                Button(
-                                    id: filter_hud_open,
-                                    label: tr! {
-                                        "zh-Hans" => "参数",
-                                        "zh-Hant" => "參數",
-                                        "en" => "Parameters",
-                                        "ja" => "パラメータ",
-                                        "ko" => "매개변수"
-                                    },
-                                    variant: sharp_btn,
-                                ) => app.open_dialog(DialogKind::Filter)
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "取消滤镜",
-                                    "zh-Hant" => "取消濾鏡",
-                                    "en" => "Cancel Filter",
-                                    "ja" => "フィルターをキャンセル",
-                                    "ko" => "필터 취소"
-                                },
-                                keys: "escape",
-                                detail: tr! {
-                                    "zh-Hans" => "放弃本次滤镜预览效果，将当前图层恢复为滤镜应用前的像素状态。",
-                                    "zh-Hant" => "放棄本次濾鏡預覽效果，將目前圖層恢復為濾鏡套用前的像素狀態。",
-                                    "en" => "Discard the live filter preview and restore the active layer to its original pixels.",
-                                    "ja" => "プレビューを破棄し、適用前の元のレイヤー状態へ戻します。",
-                                    "ko" => "현재 필터 미리보기를 취소하고 적용 전 원래 픽셀 상태로 되돌립니다."
-                                },
-                            ) {
-                                Button(
-                                    id: filter_hud_cancel,
-                                    label: tr! {
-                                        "zh-Hans" => "取消",
-                                        "zh-Hant" => "取消",
-                                        "en" => "Cancel",
-                                        "ja" => "キャンセル",
-                                        "ko" => "취소"
-                                    },
-                                    role: cancel,
-                                    variant: sharp_btn,
-                                ) => app.cancel_filter()
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "应用滤镜",
-                                    "zh-Hant" => "套用濾鏡",
-                                    "en" => "Apply Filter",
-                                    "ja" => "フィルターを適用",
-                                    "ko" => "필터 적용"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "将当前实时预览的滤镜效果正式写入当前图层像素并记入历史记录。",
-                                    "zh-Hant" => "將目前即時預覽的濾鏡效果正式寫入目前圖層像素並記入歷史記錄。",
-                                    "en" => "Commit the live filter preview directly to the active layer and record an undo step.",
-                                    "ja" => "現在のプレビュー結果をアクティブレイヤーへ確定書き込みし、履歴へ記録します。",
-                                    "ko" => "실시간 미리보기 결과를 현재 레이어 픽셀에 확정 적용하고 작업 기록에 저장합니다."
-                                },
-                            ) {
-                                Button(
-                                    id: filter_hud_apply,
-                                    label: tr! {
-                                        "zh-Hans" => "应用",
-                                        "zh-Hant" => "套用",
-                                        "en" => "Apply",
-                                        "ja" => "適用",
-                                        "ko" => "적용"
-                                    },
-                                    prominence: prominent,
-                                    variant: sharp_primary,
-                                ) => app.commit_filter()
-                            }
-                        }
-                    }
+                    filter_floating_panel(app: app)
                 }
 
                 // 4. Manga Horizontal / Vertical Text Tool lightweight WYSIWYG session strip
@@ -374,10 +273,162 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
     }
 }
 
+/// Compact non-modal floating filter panel docked to the top-right edge of the canvas
+/// so the center of the artwork remains completely unobstructed for live pan/zoom comparison.
 #[component]
-pub fn free_transform_bar(app: misarin::Client) -> impl View {
+pub fn filter_floating_panel(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Row(gap: 0, align: top) {
+            Spacer
+            Stack(variant: hud_panel, width: 344) {
+                Column(gap: 8, padding_x: 10, padding_y: 8) {
+                    Row(gap: 6, align: center) {
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "{kind}",
+                                "zh-Hant" => "{kind}",
+                                "en" => "{kind}",
+                                "ja" => "{kind}",
+                                "ko" => "{kind}";
+                                kind: app.filter_session.kind
+                            },
+                            style: caption,
+                            bold: true,
+                            lines: 1,
+                        )
+                        Stack(width: 6, height: 6) {
+                            if app.filter_session.is_preview_pending {
+                                Stack(variant: filter_pending_dot, width: 6, height: 6) {}
+                            }
+                        }
+                        Spacer
+                        if draft.filter_panel_collapsed {
+                            IconButton(
+                                id: filter_hud_expand,
+                                icon: "chevron.down",
+                                font_size: 10,
+                                height: 22,
+                                prominence: plain,
+                                variant: sharp_tool,
+                                label: tr! { "zh-Hans" => "展开参数", "zh-Hant" => "展開參數", "en" => "Expand", "ja" => "展開", "ko" => "펼치기" },
+                            ) => draft.filter_panel_collapsed.set(false)
+                        } else {
+                            IconButton(
+                                id: filter_hud_collapse,
+                                icon: "chevron.up",
+                                font_size: 10,
+                                height: 22,
+                                prominence: plain,
+                                variant: sharp_tool,
+                                label: tr! { "zh-Hans" => "折叠参数", "zh-Hant" => "摺疊參數", "en" => "Collapse", "ja" => "折りたたむ", "ko" => "접기" },
+                            ) => draft.filter_panel_collapsed.set(true)
+                        }
+                        if app.filter_session.kind != FilterKind::ScanPaperDrawing && app.filter_session.kind != FilterKind::Invert {
+                            Tooltip(
+                                content: tr! {
+                                    "zh-Hans" => "复位参数",
+                                    "zh-Hant" => "重設參數",
+                                    "en" => "Reset Parameters",
+                                    "ja" => "パラメータをリセット",
+                                    "ko" => "매개변수 초기화"
+                                },
+                                detail: tr! {
+                                    "zh-Hans" => "将当前滤镜所有参数恢复为初始默认值。",
+                                    "zh-Hant" => "將目前濾鏡所有參數恢復為初始預設值。",
+                                    "en" => "Restore all parameters of the active filter to their defaults.",
+                                    "ja" => "現在のフィルター設定を既定値へ戻します。",
+                                    "ko" => "현재 필터의 모든 매개변수를 기본값으로 되돌립니다."
+                                },
+                            ) {
+                                Button(
+                                    id: filter_hud_reset,
+                                    label: tr! { "zh-Hans" => "复位", "zh-Hant" => "重設", "en" => "Reset", "ja" => "リセット", "ko" => "초기화" },
+                                    height: 22,
+                                    variant: sharp_btn,
+                                ) => app.begin_filter(app.filter_session.kind)
+                            }
+                        }
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "取消滤镜",
+                                "zh-Hant" => "取消濾鏡",
+                                "en" => "Cancel Filter",
+                                "ja" => "フィルターをキャンセル",
+                                "ko" => "필터 취소"
+                            },
+                            keys: "escape",
+                            detail: tr! {
+                                "zh-Hans" => "放弃本次滤镜预览效果，将当前图层恢复为滤镜应用前的像素状态。",
+                                "zh-Hant" => "放棄本次濾鏡預覽效果，將目前圖層恢復為濾鏡套用前的像素狀態。",
+                                "en" => "Discard the live filter preview and restore the active layer to its original pixels.",
+                                "ja" => "プレビューを破棄し、適用前の元のレイヤー状態へ戻します。",
+                                "ko" => "현재 필터 미리보기를 취소하고 적용 전 원래 픽셀 상태로 되돌립니다."
+                            },
+                        ) {
+                            Button(
+                                id: filter_hud_cancel,
+                                label: tr! { "zh-Hans" => "取消", "zh-Hant" => "取消", "en" => "Cancel", "ja" => "キャンセル", "ko" => "취소" },
+                                height: 22,
+                                role: cancel,
+                                variant: sharp_btn,
+                            ) => app.cancel_filter()
+                        }
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "应用滤镜",
+                                "zh-Hant" => "套用濾鏡",
+                                "en" => "Apply Filter",
+                                "ja" => "フィルターを適用",
+                                "ko" => "필터 적용"
+                            },
+                            detail: tr! {
+                                "zh-Hans" => "将当前实时预览的滤镜效果正式写入当前图层像素并记入历史记录。",
+                                "zh-Hant" => "將目前即時預覽的濾鏡效果正式寫入目前圖層像素並記入歷史記錄。",
+                                "en" => "Commit the live filter preview directly to the active layer and record an undo step.",
+                                "ja" => "現在のプレビュー結果をアクティブレイヤーへ確定書き込みし、履歴へ記録します。",
+                                "ko" => "실시간 미리보기 결과를 현재 레이어 픽셀에 확정 적용하고 작업 기록에 저장합니다."
+                            },
+                        ) {
+                            Button(
+                                id: filter_hud_apply,
+                                label: tr! { "zh-Hans" => "应用", "zh-Hant" => "套用", "en" => "Apply", "ja" => "適用", "ko" => "적용" },
+                                height: 22,
+                                prominence: prominent,
+                                variant: sharp_primary,
+                            ) => app.commit_filter()
+                        }
+                    }
+
+                    if !draft.filter_panel_collapsed {
+                        Divider
+                        filter_params_controls(app: app)
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn free_transform_bar(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Stack(variant: hud_panel) {
+            if !draft.scrub_ft_tx_active {
+                Watch(value: app.free_transform.translate_x) => draft.scrub_ft_tx.set(app.free_transform.translate_x)
+            }
+            if !draft.scrub_ft_ty_active {
+                Watch(value: app.free_transform.translate_y) => draft.scrub_ft_ty.set(app.free_transform.translate_y)
+            }
+            if !draft.scrub_ft_sx_active {
+                Watch(value: app.free_transform.scale_x) => draft.scrub_ft_sx.set(app.free_transform.scale_x)
+            }
+            if !draft.scrub_ft_sy_active {
+                Watch(value: app.free_transform.scale_y) => draft.scrub_ft_sy.set(app.free_transform.scale_y)
+            }
+            if !draft.scrub_ft_rot_active {
+                Watch(value: app.free_transform.rotation_deg) => draft.scrub_ft_rot.set(app.free_transform.rotation_deg)
+            }
+
             Row(gap: 8, padding_x: 10, padding_y: 6, align: center) {
             Text(
                 content: tr! {
@@ -390,90 +441,171 @@ pub fn free_transform_bar(app: misarin::Client) -> impl View {
                 style: caption,
                 bold: true,
             )
-            Tooltip(
-                content: tr! {
-                    "zh-Hans" => "水平偏移 (X)",
-                    "zh-Hant" => "水平偏移 (X)",
-                    "en" => "Horizontal Offset (X)",
-                    "ja" => "水平オフセット (X)",
-                    "ko" => "가로 이동 (X)"
-                },
-                detail: tr! {
-                    "zh-Hans" => "输入精确像素值沿水平方向平移变换内容，正值向右、负值向左。",
-                    "zh-Hant" => "輸入精確像素值沿水平方向平移變形內容，正值向右、負值向左。",
-                    "en" => "Shift the transform horizontally in exact pixels (positive moves right, negative moves left).",
-                    "ja" => "変形対象を水平方向へピクセル単位で移動します（正で右、負で左）。",
-                    "ko" => "변형 대상을 가로 방향으로 픽셀 단위 이동합니다(양수는 오른쪽, 음수는 왼쪽)."
-                },
-            ) {
+            Row(gap: 3, align: center) {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "水平偏移 (X)",
+                        "zh-Hant" => "水平偏移 (X)",
+                        "en" => "Horizontal Offset (X)",
+                        "ja" => "水平オフセット (X)",
+                        "ko" => "가로 이동 (X)"
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "左右拖拽标签实时平移，或输入精确像素值沿水平方向平移变换内容。",
+                        "zh-Hant" => "左右拖曳標籤即時平移，或輸入精確像素值沿水平方向平移變形內容。",
+                        "en" => "Drag the label horizontally for live translation, or enter an exact pixel offset.",
+                        "ja" => "ラベルを左右ドラッグしてリアルタイム移動、または正確なピクセル値を入力します。",
+                        "ko" => "레이블을 좌우로 드래그해 실시간 이동하거나 정확한 픽셀 값을 입력하세요."
+                    },
+                ) {
+                    Swipe(
+                        id: scrub_ft_tx,
+                        label: tr! { "zh-Hans" => "X", "zh-Hant" => "X", "en" => "X", "ja" => "X", "ko" => "X" },
+                        value: draft.scrub_ft_tx,
+                        min: -16000,
+                        max: 16000,
+                        axis: horizontal,
+                        distance: 16000,
+                        continuous: true,
+                        active: draft.scrub_ft_tx_active,
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "X", "zh-Hant" => "X", "en" => "X", "ja" => "X", "ko" => "X" },
+                            style: caption,
+                            emphasis: secondary,
+                            lines: 1,
+                        )
+                    } => app.update_free_transform(
+                        draft.scrub_ft_tx,
+                        app.free_transform.translate_y,
+                        app.free_transform.scale_x,
+                        app.free_transform.scale_y,
+                        app.free_transform.rotation_deg,
+                    )
+                }
                 NumberInput(
                     id: ft_tx,
                     label: tr! { "zh-Hans" => "X", "zh-Hant" => "X", "en" => "X", "ja" => "X", "ko" => "X" },
-                    current: app.free_transform.translate_x,
+                    label_hidden: true,
+                    value: draft.scrub_ft_tx,
                     min: -16000,
                     max: 16000,
                     step: 1,
                     precision: 1,
                 ) => app.update_free_transform(
-                    app.free_transform.translate_x,
+                    draft.scrub_ft_tx,
                     app.free_transform.translate_y,
                     app.free_transform.scale_x,
                     app.free_transform.scale_y,
                     app.free_transform.rotation_deg,
                 )
             }
-            Tooltip(
-                content: tr! {
-                    "zh-Hans" => "垂直偏移 (Y)",
-                    "zh-Hant" => "垂直偏移 (Y)",
-                    "en" => "Vertical Offset (Y)",
-                    "ja" => "垂直オフセット (Y)",
-                    "ko" => "세로 이동 (Y)"
-                },
-                detail: tr! {
-                    "zh-Hans" => "输入精确像素值沿垂直方向平移变换内容，正值向下、负值向上。",
-                    "zh-Hant" => "輸入精確像素值沿垂直方向平移變形內容，正值向下、負值向上。",
-                    "en" => "Shift the transform vertically in exact pixels (positive moves down, negative moves up).",
-                    "ja" => "変形対象を垂直方向へピクセル単位で移動します（正で下、負で上）。",
-                    "ko" => "변형 대상을 세로 방향으로 픽셀 단위 이동합니다(양수는 아래, 음수는 위)."
-                },
-            ) {
+            Row(gap: 3, align: center) {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "垂直偏移 (Y)",
+                        "zh-Hant" => "垂直偏移 (Y)",
+                        "en" => "Vertical Offset (Y)",
+                        "ja" => "垂直オフセット (Y)",
+                        "ko" => "세로 이동 (Y)"
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "左右拖拽标签实时平移，或输入精确像素值沿垂直方向平移变换内容。",
+                        "zh-Hant" => "左右拖曳標籤即時平移，或輸入精確像素值沿垂直方向平移變形內容。",
+                        "en" => "Drag the label horizontally for live vertical translation, or enter an exact pixel offset.",
+                        "ja" => "ラベルを左右ドラッグしてリアルタイム移動、または正確なピクセル値を入力します。",
+                        "ko" => "레이블을 좌우로 드래그해 실시간 이동하거나 정확한 픽셀 값을 입력하세요."
+                    },
+                ) {
+                    Swipe(
+                        id: scrub_ft_ty,
+                        label: tr! { "zh-Hans" => "Y", "zh-Hant" => "Y", "en" => "Y", "ja" => "Y", "ko" => "Y" },
+                        value: draft.scrub_ft_ty,
+                        min: -16000,
+                        max: 16000,
+                        axis: horizontal,
+                        distance: 16000,
+                        continuous: true,
+                        active: draft.scrub_ft_ty_active,
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "Y", "zh-Hant" => "Y", "en" => "Y", "ja" => "Y", "ko" => "Y" },
+                            style: caption,
+                            emphasis: secondary,
+                            lines: 1,
+                        )
+                    } => app.update_free_transform(
+                        app.free_transform.translate_x,
+                        draft.scrub_ft_ty,
+                        app.free_transform.scale_x,
+                        app.free_transform.scale_y,
+                        app.free_transform.rotation_deg,
+                    )
+                }
                 NumberInput(
                     id: ft_ty,
                     label: tr! { "zh-Hans" => "Y", "zh-Hant" => "Y", "en" => "Y", "ja" => "Y", "ko" => "Y" },
-                    current: app.free_transform.translate_y,
+                    label_hidden: true,
+                    value: draft.scrub_ft_ty,
                     min: -16000,
                     max: 16000,
                     step: 1,
                     precision: 1,
                 ) => app.update_free_transform(
                     app.free_transform.translate_x,
-                    app.free_transform.translate_y,
+                    draft.scrub_ft_ty,
                     app.free_transform.scale_x,
                     app.free_transform.scale_y,
                     app.free_transform.rotation_deg,
                 )
             }
-            Tooltip(
-                content: tr! {
-                    "zh-Hans" => "宽度缩放倍率",
-                    "zh-Hant" => "寬度縮放倍率",
-                    "en" => "Width Scale Factor",
-                    "ja" => "幅の拡大倍率",
-                    "ko" => "가로 배율"
-                },
-                detail: tr! {
-                    "zh-Hans" => "设置水平方向的缩放倍数，1.00 为原始宽度，可拉宽或压缩画面。",
-                    "zh-Hant" => "設定水平方向的縮放倍數，1.00 為原始寬度，可拉寬或壓縮畫面。",
-                    "en" => "Set horizontal scaling multiplier where 1.00 preserves original width.",
-                    "ja" => "水平方向の拡大・縮小倍率を指定します（1.00 が元の幅です）。",
-                    "ko" => "가로 방향 확대/축소 배율을 설정합니다(1.00이 원본 너비)."
-                },
-            ) {
+            Row(gap: 3, align: center) {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "宽度缩放倍率",
+                        "zh-Hant" => "寬度縮放倍率",
+                        "en" => "Width Scale Factor",
+                        "ja" => "幅の拡大倍率",
+                        "ko" => "가로 배율"
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "左右拖拽标签实时缩放宽度，或输入精确倍率（1.00 为原始宽度）。",
+                        "zh-Hant" => "左右拖曳標籤即時縮放寬度，或輸入精確倍率（1.00 為原始寬度）。",
+                        "en" => "Drag the label horizontally for live width scaling, or enter an exact multiplier (1.00 = original).",
+                        "ja" => "ラベルを左右ドラッグしてリアルタイム拡大縮小、または正確な倍率を入力します。",
+                        "ko" => "레이블을 좌우로 드래그해 실시간 크기 조절하거나 정확한 배율을 입력하세요."
+                    },
+                ) {
+                    Swipe(
+                        id: scrub_ft_sx,
+                        label: tr! { "zh-Hans" => "宽倍率", "zh-Hant" => "寬倍率", "en" => "Scale X", "ja" => "幅倍率", "ko" => "가로 배율" },
+                        value: draft.scrub_ft_sx,
+                        min: 0.02,
+                        max: 64,
+                        axis: horizontal,
+                        distance: 6400,
+                        continuous: true,
+                        active: draft.scrub_ft_sx_active,
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "宽倍率", "zh-Hant" => "寬倍率", "en" => "Scale X", "ja" => "幅倍率", "ko" => "가로 배율" },
+                            style: caption,
+                            emphasis: secondary,
+                            lines: 1,
+                        )
+                    } => app.update_free_transform(
+                        app.free_transform.translate_x,
+                        app.free_transform.translate_y,
+                        draft.scrub_ft_sx,
+                        app.free_transform.scale_y,
+                        app.free_transform.rotation_deg,
+                    )
+                }
                 NumberInput(
                     id: ft_sx,
                     label: tr! { "zh-Hans" => "宽倍率", "zh-Hant" => "寬倍率", "en" => "Scale X", "ja" => "幅倍率", "ko" => "가로 배율" },
-                    current: app.free_transform.scale_x,
+                    label_hidden: true,
+                    value: draft.scrub_ft_sx,
                     min: 0.02,
                     max: 64,
                     step: 0.05,
@@ -481,31 +613,58 @@ pub fn free_transform_bar(app: misarin::Client) -> impl View {
                 ) => app.update_free_transform(
                     app.free_transform.translate_x,
                     app.free_transform.translate_y,
-                    app.free_transform.scale_x,
+                    draft.scrub_ft_sx,
                     app.free_transform.scale_y,
                     app.free_transform.rotation_deg,
                 )
             }
-            Tooltip(
-                content: tr! {
-                    "zh-Hans" => "高度缩放倍率",
-                    "zh-Hant" => "高度縮放倍率",
-                    "en" => "Height Scale Factor",
-                    "ja" => "高さの拡大倍率",
-                    "ko" => "세로 배율"
-                },
-                detail: tr! {
-                    "zh-Hans" => "设置垂直方向的缩放倍数，1.00 为原始高度，可拉高或压扁画面。",
-                    "zh-Hant" => "設定垂直方向的縮放倍數，1.00 為原始高度，可拉高或壓扁畫面。",
-                    "en" => "Set vertical scaling multiplier where 1.00 preserves original height.",
-                    "ja" => "垂直方向の拡大・縮小倍率を指定します（1.00 が元の高さです）。",
-                    "ko" => "세로 방향 확대/축소 배율을 설정합니다(1.00이 원본 높이)."
-                },
-            ) {
+            Row(gap: 3, align: center) {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "高度缩放倍率",
+                        "zh-Hant" => "高度縮放倍率",
+                        "en" => "Height Scale Factor",
+                        "ja" => "高さの拡大倍率",
+                        "ko" => "세로 배율"
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "左右拖拽标签实时缩放高度，或输入精确倍率（1.00 为原始高度）。",
+                        "zh-Hant" => "左右拖曳標籤即時縮放高度，或輸入精確倍率（1.00 為原始高度）。",
+                        "en" => "Drag the label horizontally for live height scaling, or enter an exact multiplier (1.00 = original).",
+                        "ja" => "ラベルを左右ドラッグしてリアルタイム拡大縮小、または正確な倍率を入力します。",
+                        "ko" => "레이블을 좌우로 드래그해 실시간 크기 조절하거나 정확한 배율을 입력하세요."
+                    },
+                ) {
+                    Swipe(
+                        id: scrub_ft_sy,
+                        label: tr! { "zh-Hans" => "高倍率", "zh-Hant" => "高倍率", "en" => "Scale Y", "ja" => "高倍率", "ko" => "세로 배율" },
+                        value: draft.scrub_ft_sy,
+                        min: 0.02,
+                        max: 64,
+                        axis: horizontal,
+                        distance: 6400,
+                        continuous: true,
+                        active: draft.scrub_ft_sy_active,
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "高倍率", "zh-Hant" => "高倍率", "en" => "Scale Y", "ja" => "高倍率", "ko" => "세로 배율" },
+                            style: caption,
+                            emphasis: secondary,
+                            lines: 1,
+                        )
+                    } => app.update_free_transform(
+                        app.free_transform.translate_x,
+                        app.free_transform.translate_y,
+                        app.free_transform.scale_x,
+                        draft.scrub_ft_sy,
+                        app.free_transform.rotation_deg,
+                    )
+                }
                 NumberInput(
                     id: ft_sy,
                     label: tr! { "zh-Hans" => "高倍率", "zh-Hant" => "高倍率", "en" => "Scale Y", "ja" => "高倍率", "ko" => "세로 배율" },
-                    current: app.free_transform.scale_y,
+                    label_hidden: true,
+                    value: draft.scrub_ft_sy,
                     min: 0.02,
                     max: 64,
                     step: 0.05,
@@ -514,30 +673,57 @@ pub fn free_transform_bar(app: misarin::Client) -> impl View {
                     app.free_transform.translate_x,
                     app.free_transform.translate_y,
                     app.free_transform.scale_x,
-                    app.free_transform.scale_y,
+                    draft.scrub_ft_sy,
                     app.free_transform.rotation_deg,
                 )
             }
-            Tooltip(
-                content: tr! {
-                    "zh-Hans" => "旋转角度 (°)",
-                    "zh-Hant" => "旋轉角度 (°)",
-                    "en" => "Rotation Angle (°)",
-                    "ja" => "回転角度 (°)",
-                    "ko" => "회전 각도 (°)"
-                },
-                detail: tr! {
-                    "zh-Hans" => "在 -180° 至 180° 间输入旋转度数，精确倾斜或旋转当前变换内容。",
-                    "zh-Hant" => "在 -180° 至 180° 間輸入旋轉度數，精確傾斜或旋轉目前變形內容。",
-                    "en" => "Enter a rotation angle from -180° to 180° to precisely rotate the selection or layer.",
-                    "ja" => "-180°〜180° の範囲で角度を入力し、変形対象を正確に回転させます。",
-                    "ko" => "-180°에서 180° 사이 각도를 입력해 변형 대상을 정밀하게 회전합니다."
-                },
-            ) {
+            Row(gap: 3, align: center) {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "旋转角度 (°)",
+                        "zh-Hant" => "旋轉角度 (°)",
+                        "en" => "Rotation Angle (°)",
+                        "ja" => "回転角度 (°)",
+                        "ko" => "회전 각도 (°)"
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "左右拖拽标签实时旋转（-180° 至 180°），或输入精确角度值。",
+                        "zh-Hant" => "左右拖曳標籤即時旋轉（-180° 至 180°），或輸入精確角度值。",
+                        "en" => "Drag the label horizontally for live rotation (-180° to 180°), or enter an exact angle.",
+                        "ja" => "ラベルを左右ドラッグしてリアルタイム回転（-180°〜180°）、または正確な角度を入力します。",
+                        "ko" => "레이블을 좌우로 드래그해 실시간 회전(-180°~180°)하거나 정확한 각도를 입력하세요."
+                    },
+                ) {
+                    Swipe(
+                        id: scrub_ft_rot,
+                        label: tr! { "zh-Hans" => "旋转°", "zh-Hant" => "旋轉°", "en" => "Rot°", "ja" => "回転°", "ko" => "회전°" },
+                        value: draft.scrub_ft_rot,
+                        min: -180,
+                        max: 180,
+                        axis: horizontal,
+                        distance: 180,
+                        continuous: true,
+                        active: draft.scrub_ft_rot_active,
+                    ) {
+                        Text(
+                            content: tr! { "zh-Hans" => "旋转°", "zh-Hant" => "旋轉°", "en" => "Rot°", "ja" => "回転°", "ko" => "회전°" },
+                            style: caption,
+                            emphasis: secondary,
+                            lines: 1,
+                        )
+                    } => app.update_free_transform(
+                        app.free_transform.translate_x,
+                        app.free_transform.translate_y,
+                        app.free_transform.scale_x,
+                        app.free_transform.scale_y,
+                        draft.scrub_ft_rot,
+                    )
+                }
                 NumberInput(
                     id: ft_rot,
                     label: tr! { "zh-Hans" => "旋转°", "zh-Hant" => "旋轉°", "en" => "Rot°", "ja" => "回転°", "ko" => "회전°" },
-                    current: app.free_transform.rotation_deg,
+                    label_hidden: true,
+                    value: draft.scrub_ft_rot,
                     min: -180,
                     max: 180,
                     step: 1,
@@ -547,7 +733,7 @@ pub fn free_transform_bar(app: misarin::Client) -> impl View {
                     app.free_transform.translate_y,
                     app.free_transform.scale_x,
                     app.free_transform.scale_y,
-                    app.free_transform.rotation_deg,
+                    draft.scrub_ft_rot,
                 )
             }
             Spacer

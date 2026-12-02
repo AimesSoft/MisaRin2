@@ -39,6 +39,10 @@ style! {
         border: control.border,
         corner: 2,
     }
+    Stack.filter_pending_dot {
+        background: accent,
+        corner: 3,
+    }
     Stack.modal_surface {
         background: surface.raised,
         border: control.border,
@@ -456,13 +460,13 @@ pub fn app(
                         id: mb_undo,
                         label: tr! { "zh-Hans" => "撤销", "zh-Hant" => "還原", "en" => "Undo", "ja" => "取り消す", "ko" => "실행 취소" },
                         shortcut: "cmd+z",
-                        enabled: app.can_undo && !app.text_tool.session_active,
+                        enabled: app.can_undo,
                     ) => app.undo()
                     CommandItem(
                         id: mb_redo,
                         label: tr! { "zh-Hans" => "重做", "zh-Hant" => "重做", "en" => "Redo", "ja" => "やり直す", "ko" => "다시 실행" },
                         shortcut: "cmd+shift+z",
-                        enabled: app.can_redo && !app.text_tool.session_active,
+                        enabled: app.can_redo,
                     ) => app.redo()
                     Divider
                     CommandItem(

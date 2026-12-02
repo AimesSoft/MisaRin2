@@ -248,6 +248,7 @@ fn test_parallel_per_pixel_filters_bit_exact_parity() {
         binarize_threshold: 128,
         color_range_current_colors: 0,
         color_range_target_colors: 16,
+        is_preview_pending: false,
     };
 
     let cases: &[(FilterKind, u32, f32, f32, f32, bool)] = &[

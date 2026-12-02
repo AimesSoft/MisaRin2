@@ -781,6 +781,7 @@ pub mod misarin {
         pub binarize_threshold: i64,
         pub color_range_current_colors: i64,
         pub color_range_target_colors: i64,
+        pub is_preview_pending: bool,
     }
 
     /// Canvas viewport transform & display proof toggles.
@@ -891,6 +892,9 @@ pub mod misarin {
         pub box_width: Option<f64>,
         pub box_height: Option<f64>,
         pub is_box_mode: bool,
+        pub can_undo: bool,
+        pub can_redo: bool,
+        pub has_preedit: bool,
         pub available_fonts: Vec<String>,
         pub font_items: Vec<NamedOption>,
     }
@@ -1507,6 +1511,19 @@ pub mod misarin {
             layer_id: String,
             pct: f64,
         ) -> Result<(), CommandError>;
+        /// Preview layer opacity percentage (`0.0..=100.0`) during continuous slider drag without pushing undo yet.
+        #[idempotent]
+        fn preview_layer_opacity_pct(
+            &mut self,
+            layer_id: String,
+            pct: f64,
+        ) -> Result<(), CommandError>;
+        /// Commit a layer opacity drag transaction as a single lightweight undo entry when changed.
+        fn commit_layer_opacity_pct(
+            &mut self,
+            layer_id: String,
+            pct: f64,
+        ) -> Result<(), CommandError>;
         /// Set one of the 27 blend modes on a layer.
         #[idempotent]
         fn set_layer_blend_mode(
@@ -1632,6 +1649,11 @@ pub mod misarin {
         fn toggle_perspective_visible(&mut self) -> Result<(), CommandError>;
         #[idempotent]
         fn set_perspective_horizon(&mut self, horizon_y: f64) -> Result<(), CommandError>;
+        /// Preview perspective horizon height (`0.0..=1.0`) during continuous slider drag without pushing undo yet.
+        #[idempotent]
+        fn preview_perspective_horizon(&mut self, horizon_y: f64) -> Result<(), CommandError>;
+        /// Commit a perspective horizon drag transaction as a single lightweight undo entry when changed.
+        fn commit_perspective_horizon(&mut self, horizon_y: f64) -> Result<(), CommandError>;
         /// Move vanishing point `index` (1, 2, or 3) to `(x, y)`.
         #[idempotent]
         fn set_perspective_vp(&mut self, index: i64, x: f64, y: f64) -> Result<(), CommandError>;
@@ -1702,6 +1724,33 @@ pub mod misarin {
             stroke_color_argb: i64,
             stroke_width: f64,
         ) -> Result<(), CommandError>;
+        /// Preview manga text style parameters during continuous slider drag without pushing duplicate local undo entries.
+        #[idempotent]
+        fn preview_text_tool_style(
+            &mut self,
+            font_size: f64,
+            line_height: f64,
+            letter_spacing: f64,
+            align: TextAlign,
+            orientation: TextOrientation,
+            antialias: bool,
+            stroke_enabled: bool,
+            stroke_color_argb: i64,
+            stroke_width: f64,
+        ) -> Result<(), CommandError>;
+        /// Commit a text tool style drag transaction as a single local undo entry when changed.
+        fn commit_text_tool_style(
+            &mut self,
+            font_size: f64,
+            line_height: f64,
+            letter_spacing: f64,
+            align: TextAlign,
+            orientation: TextOrientation,
+            antialias: bool,
+            stroke_enabled: bool,
+            stroke_color_argb: i64,
+            stroke_width: f64,
+        ) -> Result<(), CommandError>;
         /// Set active text tool font family.
         #[idempotent]
         fn set_text_tool_font(&mut self, font_family: String) -> Result<(), CommandError>;
@@ -1717,6 +1766,11 @@ pub mod misarin {
         /// Set active text tool rotation angle in degrees.
         #[idempotent]
         fn set_text_tool_rotation(&mut self, rotation_deg: f64) -> Result<(), CommandError>;
+        /// Preview active text tool rotation angle during continuous slider drag without pushing duplicate local undo entries.
+        #[idempotent]
+        fn preview_text_tool_rotation(&mut self, rotation_deg: f64) -> Result<(), CommandError>;
+        /// Commit an active text tool rotation drag transaction as a single local undo entry when changed.
+        fn commit_text_tool_rotation(&mut self, rotation_deg: f64) -> Result<(), CommandError>;
         /// Set active text tool color (synced with primary color) as ARGB.
         #[idempotent]
         fn set_text_tool_color(&mut self, argb: i64) -> Result<(), CommandError>;

@@ -120,6 +120,10 @@ impl BedrockHost {
         }
     }
 
+    pub fn has_model(&self, kind: BedrockModelKind) -> bool {
+        self.resolve_model(kind).is_some()
+    }
+
     fn resolve_model(&self, kind: BedrockModelKind) -> Option<&BedrockModelMesh> {
         match kind {
             BedrockModelKind::Steve => self.steve.as_deref(),

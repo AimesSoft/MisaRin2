@@ -5107,8 +5107,8 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         e.Handled(true);
     });
 
-    // Keyboard shortcuts on the focusable host (Ctrl+Z, Ctrl+Shift+Z, Ctrl+0),
-    // with canvas text-editing fallback so Ctrl+Z/Enter/Esc never leak to document-level undo.
+    // Keyboard shortcuts on the focusable host (Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y, Ctrl+0),
+    // with canvas text-editing fallback so Ctrl+Z/Ctrl+Y/Enter/Esc never leak to document-level undo/redo.
     state->host.KeyDown([state, actions](auto const&, xaml::Input::KeyRoutedEventArgs const& e) {
         if (misarin_bridge_text_is_editing() != 0 && !state->IsExternalTextControlFocused()) {
             if (state->HandleTextPreviewKeyDown(e)) {
@@ -5116,19 +5116,26 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
                 return;
             }
             if ((GetKeyState(VK_CONTROL) & 0x8000) != 0 &&
-                e.Key() == winrt::Windows::System::VirtualKey::Z) {
+                (e.Key() == winrt::Windows::System::VirtualKey::Z ||
+                 e.Key() == winrt::Windows::System::VirtualKey::Y)) {
                 e.Handled(true);
                 return;
             }
         }
-        if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+        bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        if (ctrl && !alt) {
             auto key = e.Key();
             if (key == winrt::Windows::System::VirtualKey::Z) {
-                if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) {
+                if (shift) {
                     if (actions.redo) actions.redo();
                 } else {
                     if (actions.undo) actions.undo();
                 }
+                e.Handled(true);
+            } else if (key == winrt::Windows::System::VirtualKey::Y && !shift) {
+                if (actions.redo) actions.redo();
                 e.Handled(true);
             } else if (key == winrt::Windows::System::VirtualKey::Number0) {
                 if (actions.reset_view) actions.reset_view();

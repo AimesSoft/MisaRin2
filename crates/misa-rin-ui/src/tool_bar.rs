@@ -567,7 +567,7 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                 Divider
 
                 // Center zone: tool-specific precision controls (all 17 tools)
-                ScrollView(axis: horizontal, indicators: hidden) {
+                ScrollView(axis: horizontal, indicators: mouse, wheel: cross, drag_scroll: true) {
                     Row(gap: 8, height: 34, align: center) {
                         match app.tools.active_tool {
                             CanvasTool::Pen => {
@@ -1809,6 +1809,7 @@ pub fn pen_aa_popover(app: misarin::Client) -> impl View {
                     label: tr! { "zh-Hans" => "抗锯齿级别", "zh-Hant" => "抗鋸齒級別", "en" => "Antialias Level", "ja" => "アンチエイリアス強度", "ko" => "안티앨리어싱 단계" },
                     label_hidden: true,
                     current: app.tools.pen_antialias_level,
+                    continuous: true,
                     min: 0,
                     max: 9,
                     step: 1,
@@ -3255,6 +3256,7 @@ pub fn bucket_aa_popover(app: misarin::Client) -> impl View {
                     label: tr! { "zh-Hans" => "抗锯齿级别", "zh-Hant" => "抗鋸齒級別", "en" => "Antialias Level", "ja" => "アンチエイリアス強度", "ko" => "안티앨리어싱 단계" },
                     label_hidden: true,
                     current: app.tools.bucket_antialias_level,
+                    continuous: true,
                     min: 0,
                     max: 9,
                     step: 1,
@@ -3385,6 +3387,9 @@ pub fn text_options_inline(app: misarin::Client, #[session] draft: StudioDraft) 
             }
             if !draft.scrub_text_stroke_width_active {
                 Watch(value: app.text_tool.stroke_width) => draft.scrub_text_stroke_width.set(app.text_tool.stroke_width)
+            }
+            if !draft.scrub_text_rotation_active {
+                Watch(value: app.text_tool.rotation_deg) => draft.scrub_text_rotation.set(app.text_tool.rotation_deg)
             }
 
             Row(gap: 6, align: center) {
@@ -3693,13 +3698,24 @@ pub fn text_options_inline(app: misarin::Client, #[session] draft: StudioDraft) 
                                 continuous: true,
                                 active: draft.scrub_text_font_size_active,
                             ) {
+                                OnCommit => app.commit_text_tool_style(
+                                    draft.scrub_text_font_size,
+                                    app.text_tool.line_height,
+                                    app.text_tool.letter_spacing,
+                                    app.text_tool.align,
+                                    app.text_tool.orientation,
+                                    app.text_tool.antialias,
+                                    app.text_tool.stroke_enabled,
+                                    app.text_tool.stroke_color_argb,
+                                    app.text_tool.stroke_width,
+                                )
                                 Text(
                                     content: tr! { "zh-Hans" => "字号", "zh-Hant" => "字號", "en" => "Size", "ja" => "サイズ", "ko" => "크기" },
                                     style: caption,
                                     emphasis: secondary,
                                     lines: 1,
                                 )
-                            } => app.set_text_tool_style(
+                            } => app.preview_text_tool_style(
                                 draft.scrub_text_font_size,
                                 app.text_tool.line_height,
                                 app.text_tool.letter_spacing,
@@ -3781,183 +3797,7 @@ pub fn text_options_inline(app: misarin::Client, #[session] draft: StudioDraft) 
                     }
                 }
 
-                // 4. Line Height (0.5..=3.0)
-                Stack(variant: topbar_ctrl_box, height: 28) {
-                    Row(gap: 4, padding_x: 6, padding_y: 0, height: 26, align: center) {
-                        Tooltip(
-                            content: tr! {
-                                "zh-Hans" => "行高倍率",
-                                "zh-Hant" => "行高倍率",
-                                "en" => "Line Height",
-                                "ja" => "行間倍率",
-                                "ko" => "줄 간격 배율",
-                            },
-                            detail: tr! {
-                                "zh-Hans" => "调整多行文本之间的行距比例（0.5–3.0），左右拖拽标签或直接输入。",
-                                "zh-Hant" => "調整多行文字之間的行距比例（0.5–3.0），左右拖曳標籤或直接輸入。",
-                                "en" => "Adjust line spacing multiplier (0.5–3.0). Drag the label horizontally or enter a value.",
-                                "ja" => "複数行テキストの行送り倍率（0.5–3.0）をドラッグまたは入力で調整します。",
-                                "ko" => "여러 줄 텍스트의 줄 간격 배율(0.5–3.0)을 드래그 또는 입력으로 조절합니다.",
-                            },
-                        ) {
-                            Swipe(
-                                id: scrub_txt_lh,
-                                label: tr! { "zh-Hans" => "行高", "zh-Hant" => "行高", "en" => "Line", "ja" => "行間", "ko" => "줄간격" },
-                                value: draft.scrub_text_line_height,
-                                min: 0.5,
-                                max: 3,
-                                axis: horizontal,
-                                distance: 120,
-                                continuous: true,
-                                active: draft.scrub_text_line_height_active,
-                            ) {
-                                Text(
-                                    content: tr! { "zh-Hans" => "行高", "zh-Hant" => "行高", "en" => "Line", "ja" => "行間", "ko" => "줄간격" },
-                                    style: caption,
-                                    emphasis: secondary,
-                                    lines: 1,
-                                )
-                            } => app.set_text_tool_style(
-                                app.text_tool.font_size,
-                                draft.scrub_text_line_height,
-                                app.text_tool.letter_spacing,
-                                app.text_tool.align,
-                                app.text_tool.orientation,
-                                app.text_tool.antialias,
-                                app.text_tool.stroke_enabled,
-                                app.text_tool.stroke_color_argb,
-                                app.text_tool.stroke_width,
-                            )
-                        }
-                        Tooltip(
-                            content: tr! {
-                                "zh-Hans" => "行高数值",
-                                "zh-Hant" => "行高數值",
-                                "en" => "Line Height Value",
-                                "ja" => "行間倍率数値",
-                                "ko" => "줄 간격 수치",
-                            },
-                            detail: tr! {
-                                "zh-Hans" => "精确输入或微调多行文本的行高倍率（0.50–3.00）。",
-                                "zh-Hant" => "精確輸入或微調多行文字的行高倍率（0.50–3.00）。",
-                                "en" => "Type or step the exact line height multiplier (0.50–3.00).",
-                                "ja" => "行間倍率（0.50–3.00）を直接入力または増減ボタンで調整します。",
-                                "ko" => "줄 간격 배율(0.50–3.00)을 직접 입력하거나 버튼으로 미세 조절합니다.",
-                            },
-                        ) {
-                            NumberInput(
-                                id: top_txt_lh,
-                                label: tr! { "zh-Hans" => "行高", "zh-Hant" => "行高", "en" => "Line", "ja" => "行間", "ko" => "줄간격" },
-                                label_hidden: true,
-                                value: draft.scrub_text_line_height,
-                                min: 0.5,
-                                max: 3,
-                                step: 0.05,
-                                precision: 2,
-                            ) => app.set_text_tool_style(
-                                app.text_tool.font_size,
-                                draft.scrub_text_line_height,
-                                app.text_tool.letter_spacing,
-                                app.text_tool.align,
-                                app.text_tool.orientation,
-                                app.text_tool.antialias,
-                                app.text_tool.stroke_enabled,
-                                app.text_tool.stroke_color_argb,
-                                app.text_tool.stroke_width,
-                            )
-                        }
-                    }
-                }
-
-                // 5. Letter Spacing (-100..=200)
-                Stack(variant: topbar_ctrl_box, height: 28) {
-                    Row(gap: 4, padding_x: 6, padding_y: 0, height: 26, align: center) {
-                        Tooltip(
-                            content: tr! {
-                                "zh-Hans" => "字距调整",
-                                "zh-Hant" => "字距調整",
-                                "en" => "Letter Spacing",
-                                "ja" => "字間調整",
-                                "ko" => "자간 조절",
-                            },
-                            detail: tr! {
-                                "zh-Hans" => "增减相邻字符间距（-100 至 200），左右拖拽标签或直接输入。",
-                                "zh-Hant" => "增減相鄰字元間距（-100 至 200），左右拖曳標籤或直接輸入。",
-                                "en" => "Tighten or widen spacing between characters (-100 to 200). Drag the label or type a value.",
-                                "ja" => "隣接文字の間隔（-100〜200）を左右ドラッグまたは入力で微調整します。",
-                                "ko" => "글자 사이 간격(-100에서 200)을 레이블 드래그 또는 직접 입력으로 조절합니다.",
-                            },
-                        ) {
-                            Swipe(
-                                id: scrub_txt_ls,
-                                label: tr! { "zh-Hans" => "字距", "zh-Hant" => "字距", "en" => "Tracking", "ja" => "字間", "ko" => "자간" },
-                                value: draft.scrub_text_letter_spacing,
-                                min: -100,
-                                max: 200,
-                                axis: horizontal,
-                                distance: 160,
-                                continuous: true,
-                                active: draft.scrub_text_letter_spacing_active,
-                            ) {
-                                Text(
-                                    content: tr! { "zh-Hans" => "字距", "zh-Hant" => "字距", "en" => "Tracking", "ja" => "字間", "ko" => "자간" },
-                                    style: caption,
-                                    emphasis: secondary,
-                                    lines: 1,
-                                )
-                            } => app.set_text_tool_style(
-                                app.text_tool.font_size,
-                                app.text_tool.line_height,
-                                draft.scrub_text_letter_spacing,
-                                app.text_tool.align,
-                                app.text_tool.orientation,
-                                app.text_tool.antialias,
-                                app.text_tool.stroke_enabled,
-                                app.text_tool.stroke_color_argb,
-                                app.text_tool.stroke_width,
-                            )
-                        }
-                        Tooltip(
-                            content: tr! {
-                                "zh-Hans" => "字距数值",
-                                "zh-Hant" => "字距數值",
-                                "en" => "Letter Spacing Value",
-                                "ja" => "字間数値",
-                                "ko" => "자간 수치",
-                            },
-                            detail: tr! {
-                                "zh-Hans" => "精确输入或步进调整字符间距（-100 至 200），控制嵌字疏密节奏。",
-                                "zh-Hant" => "精確輸入或步進調整字元間距（-100 至 200），控制嵌字疏密節奏。",
-                                "en" => "Type or step exact letter spacing (-100 to 200) for balanced lettering.",
-                                "ja" => "文字間隔（-100〜200）を数値入力または増減ボタンで正確に指定します。",
-                                "ko" => "자간(-100에서 200)을 직접 입력하거나 증감 버튼으로 세밀하게 맞춥니다.",
-                            },
-                        ) {
-                            NumberInput(
-                                id: top_txt_ls,
-                                label: tr! { "zh-Hans" => "字距", "zh-Hant" => "字距", "en" => "Tracking", "ja" => "字間", "ko" => "자간" },
-                                label_hidden: true,
-                                value: draft.scrub_text_letter_spacing,
-                                min: -100,
-                                max: 200,
-                                step: 1,
-                                precision: 0,
-                            ) => app.set_text_tool_style(
-                                app.text_tool.font_size,
-                                app.text_tool.line_height,
-                                draft.scrub_text_letter_spacing,
-                                app.text_tool.align,
-                                app.text_tool.orientation,
-                                app.text_tool.antialias,
-                                app.text_tool.stroke_enabled,
-                                app.text_tool.stroke_color_argb,
-                                app.text_tool.stroke_width,
-                            )
-                        }
-                    }
-                }
-
-                // 6. Text Fill Color swatch (synced with primary color)
+                // 4. Text Fill Color swatch (synced with primary color)
                 Tooltip(
                     content: tr! {
                         "zh-Hans" => "文字颜色",
@@ -3987,7 +3827,7 @@ pub fn text_options_inline(app: misarin::Client, #[session] draft: StudioDraft) 
 
                 Divider
 
-                // 7. Text Alignment (Left / Center / Right)
+                // 5. Text Alignment (Left / Center / Right)
                 Tooltip(
                     content: tr! {
                         "zh-Hans" => "文本对齐",
@@ -4023,7 +3863,7 @@ pub fn text_options_inline(app: misarin::Client, #[session] draft: StudioDraft) 
                     )
                 }
 
-                // 8. Writing Orientation (Horizontal / Vertical)
+                // 6. Writing Orientation (Horizontal / Vertical)
                 Tooltip(
                     content: tr! {
                         "zh-Hans" => "排版方向",
@@ -4061,28 +3901,286 @@ pub fn text_options_inline(app: misarin::Client, #[session] draft: StudioDraft) 
 
                 Divider
 
-                // 9. Antialias toggle
+                // 7. Character & Paragraph Typography Popover (Line Height, Tracking, Rotation, AA, Stroke, 3D Text)
                 Tooltip(
                     content: tr! {
-                        "zh-Hans" => "文字抗锯齿",
-                        "zh-Hant" => "文字抗鋸齒",
-                        "en" => "Text Antialiasing",
-                        "ja" => "文字アンチエイリアス",
-                        "ko" => "텍스트 안티앨리어싱",
+                        "zh-Hans" => "排版与描边",
+                        "zh-Hant" => "排版與描邊",
+                        "en" => "Typography & Stroke",
+                        "ja" => "文字組み・縁取り",
+                        "ko" => "조판 및 외곽선",
                     },
                     detail: tr! {
-                        "zh-Hans" => "开启边缘柔化使字形更平滑；关闭则保留锐利硬朗的像素边缘。",
-                        "zh-Hant" => "開啟邊緣柔化使字形更平滑；關閉則保留銳利硬朗的像素邊緣。",
-                        "en" => "Smooth glyph edges for clean lettering, or turn off for crisp pixel edges.",
-                        "ja" => "文字の輪郭を滑らかに描画します。オフにするとくっきりしたドット感を保ちます。",
-                        "ko" => "글자 윤곽을 부드럽게 처리하며, 끄면 선명한 픽셀 느낌을 유지합니다.",
+                        "zh-Hans" => "展开调节行高、字距、旋转角度、抗锯齿、文字描边与 3D 艺术字。",
+                        "zh-Hant" => "展開調節行高、字距、旋轉角度、抗鋸齒、文字描邊與 3D 藝術字。",
+                        "en" => "Adjust line height, tracking, rotation, antialiasing, stroke, and 3D text.",
+                        "ja" => "行間・字間・回転・アンチエイリアス・縁取り・3D テキストを設定します。",
+                        "ko" => "줄 간격, 자간, 회전, 안티앨리어싱, 외곽선 및 3D 아트를 조절합니다.",
                     },
                 ) {
-                    Switch(
-                        id: top_txt_aa,
-                        label: tr! { "zh-Hans" => "抗锯齿", "zh-Hant" => "抗鋸齒", "en" => "AA", "ja" => "AA", "ko" => "AA" },
-                        checked: app.text_tool.antialias,
-                        style: checkbox,
+                    Stack(variant: topbar_ctrl_box, height: 28) {
+                        Row(gap: 4, padding_x: 6, padding_y: 0, height: 26, align: center) {
+                            PopoverButton(
+                                id: txt_typo_pop_btn,
+                                label: tr! { "zh-Hans" => "排版", "zh-Hant" => "排版", "en" => "Type", "ja" => "文字組み", "ko" => "조판" },
+                                icon: "chevron.down",
+                                height: 26,
+                                prominence: plain,
+                                placement: below,
+                                presented: draft.text_typo_pop_open,
+                            ) {
+                                text_typography_popover(app: app)
+                            }
+                            if app.text_tool.stroke_enabled {
+                                Button(
+                                    id: txt_typo_badge_stroke,
+                                    label: tr! { "zh-Hans" => "描边", "zh-Hant" => "描邊", "en" => "Stroke", "ja" => "縁", "ko" => "외곽선" },
+                                    height: 20,
+                                    prominence: plain,
+                                    variant: sharp_toggle_on,
+                                ) => draft.text_typo_pop_open.toggle()
+                            }
+                            if app.text_tool.rotation_deg > 0.05 || app.text_tool.rotation_deg < -0.05 {
+                                Button(
+                                    id: txt_typo_badge_rot,
+                                    label: tr! { "zh-Hans" => "{deg}°", "zh-Hant" => "{deg}°", "en" => "{deg}°", "ja" => "{deg}°", "ko" => "{deg}°"; deg: app.text_tool.rotation_deg },
+                                    height: 20,
+                                    prominence: plain,
+                                    variant: sharp_toggle_on,
+                                ) => draft.text_typo_pop_open.toggle()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Photoshop-style Character & Paragraph popover: Line Height, Tracking, Rotation, Antialias, Stroke, and Cube 3D Text.
+#[component]
+pub fn text_typography_popover(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Column(gap: 10, padding: 12, width: 272) {
+            // Line Height (0.5..=3.0)
+            Row(gap: 8, align: center) {
+                Swipe(
+                    id: scrub_txt_lh,
+                    label: tr! { "zh-Hans" => "行高", "zh-Hant" => "行高", "en" => "Line Height", "ja" => "行間", "ko" => "줄 간격" },
+                    value: draft.scrub_text_line_height,
+                    min: 0.5,
+                    max: 3,
+                    axis: horizontal,
+                    distance: 120,
+                    continuous: true,
+                    active: draft.scrub_text_line_height_active,
+                ) {
+                    OnCommit => app.commit_text_tool_style(
+                        app.text_tool.font_size,
+                        draft.scrub_text_line_height,
+                        app.text_tool.letter_spacing,
+                        app.text_tool.align,
+                        app.text_tool.orientation,
+                        app.text_tool.antialias,
+                        app.text_tool.stroke_enabled,
+                        app.text_tool.stroke_color_argb,
+                        app.text_tool.stroke_width,
+                    )
+                    Text(
+                        content: tr! { "zh-Hans" => "行高", "zh-Hant" => "行高", "en" => "Line Height", "ja" => "行間", "ko" => "줄 간격" },
+                        style: caption,
+                        emphasis: secondary,
+                        lines: 1,
+                    )
+                } => app.preview_text_tool_style(
+                    app.text_tool.font_size,
+                    draft.scrub_text_line_height,
+                    app.text_tool.letter_spacing,
+                    app.text_tool.align,
+                    app.text_tool.orientation,
+                    app.text_tool.antialias,
+                    app.text_tool.stroke_enabled,
+                    app.text_tool.stroke_color_argb,
+                    app.text_tool.stroke_width,
+                )
+                Spacer
+                NumberInput(
+                    id: top_txt_lh,
+                    label: tr! { "zh-Hans" => "行高", "zh-Hant" => "行高", "en" => "Line Height", "ja" => "行間", "ko" => "줄 간격" },
+                    label_hidden: true,
+                    value: draft.scrub_text_line_height,
+                    min: 0.5,
+                    max: 3,
+                    step: 0.05,
+                    precision: 2,
+                ) => app.set_text_tool_style(
+                    app.text_tool.font_size,
+                    draft.scrub_text_line_height,
+                    app.text_tool.letter_spacing,
+                    app.text_tool.align,
+                    app.text_tool.orientation,
+                    app.text_tool.antialias,
+                    app.text_tool.stroke_enabled,
+                    app.text_tool.stroke_color_argb,
+                    app.text_tool.stroke_width,
+                )
+            }
+
+            // Letter Spacing (-100..=200)
+            Row(gap: 8, align: center) {
+                Swipe(
+                    id: scrub_txt_ls,
+                    label: tr! { "zh-Hans" => "字距", "zh-Hant" => "字距", "en" => "Tracking", "ja" => "字間", "ko" => "자간" },
+                    value: draft.scrub_text_letter_spacing,
+                    min: -100,
+                    max: 200,
+                    axis: horizontal,
+                    distance: 160,
+                    continuous: true,
+                    active: draft.scrub_text_letter_spacing_active,
+                ) {
+                    OnCommit => app.commit_text_tool_style(
+                        app.text_tool.font_size,
+                        app.text_tool.line_height,
+                        draft.scrub_text_letter_spacing,
+                        app.text_tool.align,
+                        app.text_tool.orientation,
+                        app.text_tool.antialias,
+                        app.text_tool.stroke_enabled,
+                        app.text_tool.stroke_color_argb,
+                        app.text_tool.stroke_width,
+                    )
+                    Text(
+                        content: tr! { "zh-Hans" => "字距", "zh-Hant" => "字距", "en" => "Tracking", "ja" => "字間", "ko" => "자간" },
+                        style: caption,
+                        emphasis: secondary,
+                        lines: 1,
+                    )
+                } => app.preview_text_tool_style(
+                    app.text_tool.font_size,
+                    app.text_tool.line_height,
+                    draft.scrub_text_letter_spacing,
+                    app.text_tool.align,
+                    app.text_tool.orientation,
+                    app.text_tool.antialias,
+                    app.text_tool.stroke_enabled,
+                    app.text_tool.stroke_color_argb,
+                    app.text_tool.stroke_width,
+                )
+                Spacer
+                NumberInput(
+                    id: top_txt_ls,
+                    label: tr! { "zh-Hans" => "字距", "zh-Hant" => "字距", "en" => "Tracking", "ja" => "字間", "ko" => "자간" },
+                    label_hidden: true,
+                    value: draft.scrub_text_letter_spacing,
+                    min: -100,
+                    max: 200,
+                    step: 1,
+                    precision: 0,
+                ) => app.set_text_tool_style(
+                    app.text_tool.font_size,
+                    app.text_tool.line_height,
+                    draft.scrub_text_letter_spacing,
+                    app.text_tool.align,
+                    app.text_tool.orientation,
+                    app.text_tool.antialias,
+                    app.text_tool.stroke_enabled,
+                    app.text_tool.stroke_color_argb,
+                    app.text_tool.stroke_width,
+                )
+            }
+
+            // Rotation Angle (-180..=180) + 0° reset
+            Row(gap: 6, align: center) {
+                Swipe(
+                    id: scrub_txt_rot,
+                    label: tr! { "zh-Hans" => "旋转", "zh-Hant" => "旋轉", "en" => "Rotation", "ja" => "回転", "ko" => "회전" },
+                    value: draft.scrub_text_rotation,
+                    min: -180,
+                    max: 180,
+                    axis: horizontal,
+                    distance: 180,
+                    continuous: true,
+                    active: draft.scrub_text_rotation_active,
+                ) {
+                    OnCommit => app.commit_text_tool_rotation(draft.scrub_text_rotation)
+                    Text(
+                        content: tr! { "zh-Hans" => "旋转", "zh-Hant" => "旋轉", "en" => "Rotation", "ja" => "回転", "ko" => "회전" },
+                        style: caption,
+                        emphasis: secondary,
+                        lines: 1,
+                    )
+                } => app.preview_text_tool_rotation(draft.scrub_text_rotation)
+                Spacer
+                NumberInput(
+                    id: top_txt_rot,
+                    label: tr! { "zh-Hans" => "旋转°", "zh-Hant" => "旋轉°", "en" => "Rot°", "ja" => "回転°", "ko" => "회전°" },
+                    label_hidden: true,
+                    value: draft.scrub_text_rotation,
+                    min: -180,
+                    max: 180,
+                    step: 1,
+                    precision: 1,
+                ) => app.set_text_tool_rotation(draft.scrub_text_rotation)
+                if app.text_tool.rotation_deg > 0.05 || app.text_tool.rotation_deg < -0.05 {
+                    Button(
+                        id: top_txt_rot_reset,
+                        label: tr! { "zh-Hans" => "0°", "zh-Hant" => "0°", "en" => "0°", "ja" => "0°", "ko" => "0°" },
+                        height: 24,
+                        variant: sharp_btn,
+                    ) => app.set_text_tool_rotation(0.0)
+                }
+            }
+
+            Divider
+
+            // Antialias & Stroke toggles
+            Row(gap: 12, align: center) {
+                Switch(
+                    id: top_txt_aa,
+                    label: tr! { "zh-Hans" => "抗锯齿", "zh-Hant" => "抗鋸齒", "en" => "Antialias", "ja" => "アンチエイリアス", "ko" => "안티앨리어싱" },
+                    checked: app.text_tool.antialias,
+                    style: checkbox,
+                ) => app.set_text_tool_style(
+                    app.text_tool.font_size,
+                    app.text_tool.line_height,
+                    app.text_tool.letter_spacing,
+                    app.text_tool.align,
+                    app.text_tool.orientation,
+                    app.text_tool.antialias,
+                    app.text_tool.stroke_enabled,
+                    app.text_tool.stroke_color_argb,
+                    app.text_tool.stroke_width,
+                )
+                Spacer
+                Switch(
+                    id: top_txt_stroke,
+                    label: tr! { "zh-Hans" => "描边", "zh-Hant" => "描邊", "en" => "Stroke", "ja" => "縁取り", "ko" => "외곽선" },
+                    checked: app.text_tool.stroke_enabled,
+                    style: checkbox,
+                ) => app.set_text_tool_style(
+                    app.text_tool.font_size,
+                    app.text_tool.line_height,
+                    app.text_tool.letter_spacing,
+                    app.text_tool.align,
+                    app.text_tool.orientation,
+                    app.text_tool.antialias,
+                    app.text_tool.stroke_enabled,
+                    app.text_tool.stroke_color_argb,
+                    app.text_tool.stroke_width,
+                )
+            }
+
+            if app.text_tool.stroke_enabled {
+                Row(gap: 8, align: center) {
+                    ColorPicker(
+                        id: top_txt_stroke_color,
+                        label: tr! { "zh-Hans" => "描边色", "zh-Hant" => "描邊色", "en" => "Stroke Color", "ja" => "縁色", "ko" => "외곽선 색" },
+                        label_hidden: true,
+                        width: 24,
+                        height: 24,
+                        corner: 2,
+                        current: app.text_tool.stroke_color_argb,
                     ) => app.set_text_tool_style(
                         app.text_tool.font_size,
                         app.text_tool.line_height,
@@ -4094,69 +4192,18 @@ pub fn text_options_inline(app: misarin::Client, #[session] draft: StudioDraft) 
                         app.text_tool.stroke_color_argb,
                         app.text_tool.stroke_width,
                     )
-                }
-
-                // 10. Stroke toggle + Stroke Color + Stroke Width (0.5..=20.0)
-                Tooltip(
-                    content: tr! {
-                        "zh-Hans" => "文字描边",
-                        "zh-Hant" => "文字描邊",
-                        "en" => "Text Stroke",
-                        "ja" => "文字の縁取り",
-                        "ko" => "텍스트 외곽선",
-                    },
-                    detail: tr! {
-                        "zh-Hans" => "为文字外轮廓添加独立描边，便于在复杂背景上突出漫画嵌字。",
-                        "zh-Hant" => "為文字外輪廓加入獨立描邊，便於在複雜背景上突出漫畫嵌字。",
-                        "en" => "Add an outer outline around glyphs to keep dialogue and SFX readable over busy art.",
-                        "ja" => "文字の外側に縁取りを追加し、複雑な背景上でも視認性を高めます。",
-                        "ko" => "글자 바깥에 외곽선을 둘러 복잡한 배경 위에서도 만화 글자를 돋보이게 합니다.",
-                    },
-                ) {
-                    Switch(
-                        id: top_txt_stroke,
-                        label: tr! { "zh-Hans" => "描边", "zh-Hant" => "描邊", "en" => "Stroke", "ja" => "縁取り", "ko" => "외곽선" },
-                        checked: app.text_tool.stroke_enabled,
-                        style: checkbox,
-                    ) => app.set_text_tool_style(
-                        app.text_tool.font_size,
-                        app.text_tool.line_height,
-                        app.text_tool.letter_spacing,
-                        app.text_tool.align,
-                        app.text_tool.orientation,
-                        app.text_tool.antialias,
-                        app.text_tool.stroke_enabled,
-                        app.text_tool.stroke_color_argb,
-                        app.text_tool.stroke_width,
-                    )
-                }
-
-                if app.text_tool.stroke_enabled {
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "描边颜色",
-                            "zh-Hant" => "描邊顏色",
-                            "en" => "Stroke Color",
-                            "ja" => "縁取りの色",
-                            "ko" => "외곽선 색상",
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "设定文字外轮廓描边的颜色，常与字色形成反差以增强可读性。",
-                            "zh-Hant" => "設定文字外輪廓描邊的顏色，常與字色形成反差以增強可讀性。",
-                            "en" => "Choose the outline color around the text, typically contrasting with the fill color.",
-                            "ja" => "文字の外側を囲む縁取り色を設定します。文字色と対比させると読みやすくなります。",
-                            "ko" => "텍스트 바깥 테두리 색상을 지정해 글자색과 대비되도록 맞춥니다.",
-                        },
+                    Swipe(
+                        id: scrub_txt_sw,
+                        label: tr! { "zh-Hans" => "描边宽", "zh-Hant" => "描邊寬", "en" => "Width", "ja" => "縁幅", "ko" => "두께" },
+                        value: draft.scrub_text_stroke_width,
+                        min: 0.5,
+                        max: 20,
+                        axis: horizontal,
+                        distance: 120,
+                        continuous: true,
+                        active: draft.scrub_text_stroke_width_active,
                     ) {
-                        ColorPicker(
-                            id: top_txt_stroke_color,
-                            label: tr! { "zh-Hans" => "描边色", "zh-Hant" => "描邊色", "en" => "Stroke Color", "ja" => "縁色", "ko" => "외곽선 색" },
-                            label_hidden: true,
-                            width: 22,
-                            height: 22,
-                            corner: 1,
-                            current: app.text_tool.stroke_color_argb,
-                        ) => app.set_text_tool_style(
+                        OnCommit => app.commit_text_tool_style(
                             app.text_tool.font_size,
                             app.text_tool.line_height,
                             app.text_tool.letter_spacing,
@@ -4165,190 +4212,58 @@ pub fn text_options_inline(app: misarin::Client, #[session] draft: StudioDraft) 
                             app.text_tool.antialias,
                             app.text_tool.stroke_enabled,
                             app.text_tool.stroke_color_argb,
-                            app.text_tool.stroke_width,
+                            draft.scrub_text_stroke_width,
                         )
-                    }
-                    Stack(variant: topbar_ctrl_box, height: 28) {
-                        Row(gap: 4, padding_x: 6, padding_y: 0, height: 26, align: center) {
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "描边宽度",
-                                    "zh-Hant" => "描邊寬度",
-                                    "en" => "Stroke Width",
-                                    "ja" => "縁取り幅",
-                                    "ko" => "외곽선 두께",
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "调整文字外描边像素粗细（0.5–20 px），左右拖拽标签或直接输入。",
-                                    "zh-Hant" => "調整文字外描邊像素粗細（0.5–20 px），左右拖曳標籤或直接輸入。",
-                                    "en" => "Adjust outer stroke thickness (0.5–20 px). Drag the label horizontally or enter a value.",
-                                    "ja" => "文字の縁取りの太さ（0.5–20 px）を左右ドラッグまたは入力で調整します。",
-                                    "ko" => "텍스트 외곽선 두께(0.5–20 px)를 레이블 드래그 또는 입력으로 조절합니다.",
-                                },
-                            ) {
-                                Swipe(
-                                    id: scrub_txt_sw,
-                                    label: tr! { "zh-Hans" => "描边宽", "zh-Hant" => "描邊寬", "en" => "Width", "ja" => "縁幅", "ko" => "두께" },
-                                    value: draft.scrub_text_stroke_width,
-                                    min: 0.5,
-                                    max: 20,
-                                    axis: horizontal,
-                                    distance: 120,
-                                    continuous: true,
-                                    active: draft.scrub_text_stroke_width_active,
-                                ) {
-                                    Text(
-                                        content: tr! { "zh-Hans" => "描边宽", "zh-Hant" => "描邊寬", "en" => "Width", "ja" => "縁幅", "ko" => "두께" },
-                                        style: caption,
-                                        emphasis: secondary,
-                                        lines: 1,
-                                    )
-                                } => app.set_text_tool_style(
-                                    app.text_tool.font_size,
-                                    app.text_tool.line_height,
-                                    app.text_tool.letter_spacing,
-                                    app.text_tool.align,
-                                    app.text_tool.orientation,
-                                    app.text_tool.antialias,
-                                    app.text_tool.stroke_enabled,
-                                    app.text_tool.stroke_color_argb,
-                                    draft.scrub_text_stroke_width,
-                                )
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "描边宽数值",
-                                    "zh-Hant" => "描邊寬數值",
-                                    "en" => "Stroke Width Value",
-                                    "ja" => "縁取り幅数値",
-                                    "ko" => "외곽선 두께 수치",
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "精确输入或步进调整描边粗细（0.5–20.0 px）。",
-                                    "zh-Hant" => "精確輸入或步進調整描邊粗細（0.5–20.0 px）。",
-                                    "en" => "Type or step the exact outline thickness (0.5–20.0 px).",
-                                    "ja" => "縁取りの太さ（0.5–20.0 px）を数値入力または増減ボタンで指定します。",
-                                    "ko" => "외곽선 두께(0.5–20.0 px)를 직접 입력하거나 버튼으로 조절합니다.",
-                                },
-                            ) {
-                                NumberInput(
-                                    id: top_txt_stroke_w,
-                                    label: tr! { "zh-Hans" => "描边宽", "zh-Hant" => "描邊寬", "en" => "Width", "ja" => "縁幅", "ko" => "두께" },
-                                    label_hidden: true,
-                                    value: draft.scrub_text_stroke_width,
-                                    min: 0.5,
-                                    max: 20,
-                                    step: 0.5,
-                                    precision: 1,
-                                ) => app.set_text_tool_style(
-                                    app.text_tool.font_size,
-                                    app.text_tool.line_height,
-                                    app.text_tool.letter_spacing,
-                                    app.text_tool.align,
-                                    app.text_tool.orientation,
-                                    app.text_tool.antialias,
-                                    app.text_tool.stroke_enabled,
-                                    app.text_tool.stroke_color_argb,
-                                    draft.scrub_text_stroke_width,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // 11. Text Rotation Angle (-180..=180) + inline 0° reset when rotated
-                Stack(variant: topbar_ctrl_box, height: 28) {
-                    Row(gap: 4, padding_x: 6, padding_y: 0, height: 26, align: center) {
                         Text(
-                            content: tr! { "zh-Hans" => "旋转", "zh-Hant" => "旋轉", "en" => "Rot", "ja" => "回転", "ko" => "회전" },
+                            content: tr! { "zh-Hans" => "描边宽", "zh-Hant" => "描邊寬", "en" => "Width", "ja" => "縁幅", "ko" => "두께" },
                             style: caption,
                             emphasis: secondary,
                             lines: 1,
                         )
-                        Tooltip(
-                            content: tr! {
-                                "zh-Hans" => "文字旋转角度 (°)",
-                                "zh-Hant" => "文字旋轉角度 (°)",
-                                "en" => "Text Rotation (°)",
-                                "ja" => "テキスト回転角度 (°)",
-                                "ko" => "텍스트 회전 각도 (°)",
-                            },
-                            detail: tr! {
-                                "zh-Hans" => "输入或微调文本旋转角度（-180° 至 180°）。",
-                                "zh-Hant" => "輸入或微調文字旋轉角度（-180° 至 180°）。",
-                                "en" => "Enter or step the text rotation angle (-180° to 180°).",
-                                "ja" => "テキストの回転角度（-180°〜180°）を指定します。",
-                                "ko" => "텍스트 회전 각도(-180°에서 180°)를 입력하거나 미세 조절합니다.",
-                            },
-                        ) {
-                            NumberInput(
-                                id: top_txt_rot,
-                                label: tr! { "zh-Hans" => "旋转°", "zh-Hant" => "旋轉°", "en" => "Rot°", "ja" => "回転°", "ko" => "회전°" },
-                                label_hidden: true,
-                                current: app.text_tool.rotation_deg,
-                                min: -180,
-                                max: 180,
-                                step: 1,
-                                precision: 1,
-                            ) => app.set_text_tool_rotation(app.text_tool.rotation_deg)
-                        }
-                        if app.text_tool.rotation_deg > 0.05 || app.text_tool.rotation_deg < -0.05 {
-                            Divider
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "重置旋转为 0°",
-                                    "zh-Hant" => "重設旋轉為 0°",
-                                    "en" => "Reset Rotation to 0°",
-                                    "ja" => "回転を 0° にリセット",
-                                    "ko" => "회전 각도 0° 초기화",
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "将文本旋转角度一键归零。",
-                                    "zh-Hant" => "將文字旋轉角度一鍵歸零。",
-                                    "en" => "Reset text rotation back to 0°.",
-                                    "ja" => "テキストの回転角度を 0° に戻します。",
-                                    "ko" => "텍스트 회전 각도를 즉시 0°로 되돌립니다.",
-                                },
-                            ) {
-                                Button(
-                                    id: top_txt_rot_reset,
-                                    label: tr! { "zh-Hans" => "0°", "zh-Hant" => "0°", "en" => "0°", "ja" => "0°", "ko" => "0°" },
-                                    height: 22,
-                                    prominence: plain,
-                                    variant: sharp_toggle_on,
-                                ) => app.set_text_tool_rotation(0.0)
-                            }
-                        }
-                    }
-                }
-
-                Divider
-
-                // 12. 3D Art Text launcher
-                Tooltip(
-                    content: tr! {
-                        "zh-Hans" => "3D 艺术字生成器",
-                        "zh-Hant" => "3D 藝術字產生器",
-                        "en" => "3D Art Text Generator",
-                        "ja" => "3D テキストジェネレーター",
-                        "ko" => "3D 아트 텍스트 생성기",
-                    },
-                    detail: tr! {
-                        "zh-Hans" => "打开立体艺术字工坊，自定义 3D 厚度、材质高光并插入画布。",
-                        "zh-Hant" => "開啟立體藝術字工坊，自訂 3D 厚度、材質高光並插入畫布。",
-                        "en" => "Open the 3D text studio to customize depth, materials, and highlights, then insert to canvas.",
-                        "ja" => "立体テキスト工房を開き、厚み・質感・ハイライトを設定してキャンバスへ挿入します。",
-                        "ko" => "입체 텍스트 스튜디오를 열어 두께·재질·광택을 설정해 캔버스에 삽입합니다.",
-                    },
-                ) {
-                    Button(
-                        id: txt_cube3d_btn,
-                        label: tr! { "zh-Hans" => "3D 艺术字…", "zh-Hant" => "3D 藝術字…", "en" => "Cube 3D Text…", "ja" => "3D テキスト…", "ko" => "3D 아트 텍스트…" },
-                        height: 26,
-                        variant: sharp_btn,
-                    ) => app.open_dialog(DialogKind::Cube3dText)
+                    } => app.preview_text_tool_style(
+                        app.text_tool.font_size,
+                        app.text_tool.line_height,
+                        app.text_tool.letter_spacing,
+                        app.text_tool.align,
+                        app.text_tool.orientation,
+                        app.text_tool.antialias,
+                        app.text_tool.stroke_enabled,
+                        app.text_tool.stroke_color_argb,
+                        draft.scrub_text_stroke_width,
+                    )
+                    Spacer
+                    NumberInput(
+                        id: top_txt_stroke_w,
+                        label: tr! { "zh-Hans" => "描边宽", "zh-Hant" => "描邊寬", "en" => "Width", "ja" => "縁幅", "ko" => "두께" },
+                        label_hidden: true,
+                        value: draft.scrub_text_stroke_width,
+                        min: 0.5,
+                        max: 20,
+                        step: 0.5,
+                        precision: 1,
+                    ) => app.set_text_tool_style(
+                        app.text_tool.font_size,
+                        app.text_tool.line_height,
+                        app.text_tool.letter_spacing,
+                        app.text_tool.align,
+                        app.text_tool.orientation,
+                        app.text_tool.antialias,
+                        app.text_tool.stroke_enabled,
+                        app.text_tool.stroke_color_argb,
+                        draft.scrub_text_stroke_width,
+                    )
                 }
             }
+
+            Divider
+
+            Button(
+                id: txt_cube3d_btn,
+                label: tr! { "zh-Hans" => "3D 艺术字…", "zh-Hant" => "3D 藝術字…", "en" => "Cube 3D Text…", "ja" => "3D テキスト…", "ko" => "3D 아트 텍스트…" },
+                width: fill,
+                height: 26,
+                variant: sharp_btn,
+            ) => app.open_dialog(DialogKind::Cube3dText)
         }
     }
 }

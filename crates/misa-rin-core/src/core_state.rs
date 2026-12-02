@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -12,8 +12,8 @@ use bern::CommandError;
 use misa_rin_creative::{
     apply_stylus_pressure_curve, next_char_offset, next_word_offset, prev_char_offset,
     prev_word_offset, utf16_offset_to_utf8, utf8_offset_to_utf16, word_bounds_at, CanvasBounds,
-    CurvePenPath, KritaSprayEngine, PerspectiveGuideMode as CreativePerspectiveMode, Point2,
-    Rect2D, RenderedTextBitmap, ShapeGenerator, ShapeToolVariant, SimulatedTailInstruction,
+    CurvePenPath, KritaSprayEngine, PerspectiveGuide, PerspectiveGuideMode as CreativePerspectiveMode,
+    Point2, Rect2D, RenderedTextBitmap, ShapeGenerator, ShapeToolVariant, SimulatedTailInstruction,
     StrokeDynamics, StrokePressureSimulator, StrokeStabilizer, TextEngine, TextHandleKind,
     TextLayoutGeometry,
 };
@@ -53,10 +53,12 @@ use crate::{
     bedrock_host::BedrockHost,
     cube3d_host::{default_cube_object, get_face_slot, Cube3dHost},
     document::{
-        default_spray_settings, finalize_sampled_rgba_thumbnail, pressure_profile_to_creative,
-        render_argb_thumbnail_rgba, sample_rgba_thumbnail_strided, text_align_from_rin,
-        text_align_to_rin, text_orientation_from_rin, text_orientation_to_rin,
-        ActiveStrokeSession, ActiveTextPreview, BrushDrawParams, CurvePenInteractiveState,
+        compute_filter_fast_preview, compute_filter_full_preview, default_spray_settings,
+        filter_fast_preview_dimensions, filter_is_identity, finalize_sampled_rgba_thumbnail,
+        perspective_guide_eq, pressure_profile_to_creative, render_argb_thumbnail_rgba,
+        sample_rgba_thumbnail_strided, sanitize_perspective_guide, text_align_from_rin,
+        text_align_to_rin, text_orientation_from_rin, text_orientation_to_rin, ActiveStrokeSession,
+        ActiveTextPreview, BrushDrawParams, CurvePenInteractiveState, LayerMetaSnapshot,
         LayerOverflowBuffer, LiveDocument, LiveLayer, LiveReferenceCard, PerspectivePenPreview,
         SelectionPreviewOverlay, ShapePreviewOverlay,
     },
@@ -312,6 +314,10 @@ impl ThumbDebouncer {
                         if worker.stroke_active.load(Ordering::Acquire)
                             || doc.active_stroke.is_some()
                             || doc.layer_adjust_preview.is_some()
+                            || doc
+                                .filter_backup
+                                .as_ref()
+                                .is_some_and(|b| b.session.is_preview_pending)
                         {
                             None
                         } else {
@@ -717,6 +723,366 @@ impl Cube3dAsyncWorker {
     }
 }
 
+struct BedrockBakeRenderJob {
+    host: BedrockHost,
+    model_kind: BedrockModelKind,
+    active_animation: String,
+    anim_time_sec: f64,
+    yaw_deg: f64,
+    pitch_deg: f64,
+    zoom: f64,
+    bake: BedrockBakeState,
+    skin_w: u32,
+    skin_h: u32,
+    skin_rgba: Arc<Vec<u8>>,
+    generation: u64,
+}
+
+struct BedrockBakeWorkerState {
+    latest: Option<BedrockBakeRenderJob>,
+    shutdown: bool,
+    core: Weak<Mutex<CoreState>>,
+}
+
+pub(crate) struct BedrockBakeAsyncWorker {
+    state: Mutex<BedrockBakeWorkerState>,
+    cv: Condvar,
+}
+
+impl BedrockBakeAsyncWorker {
+    fn new() -> Arc<Self> {
+        let worker = Arc::new(Self {
+            state: Mutex::new(BedrockBakeWorkerState {
+                latest: None,
+                shutdown: false,
+                core: Weak::new(),
+            }),
+            cv: Condvar::new(),
+        });
+        let bg = Arc::clone(&worker);
+        let _ = std::thread::Builder::new()
+            .name("misarin-bedrock-bake".into())
+            .spawn(move || loop {
+                let (job, core_arc) = {
+                    let mut guard = bg
+                        .state
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    loop {
+                        if guard.shutdown {
+                            return;
+                        }
+                        if let Some(job) = guard.latest.take() {
+                            break (job, guard.core.upgrade());
+                        }
+                        guard = bg
+                            .cv
+                            .wait(guard)
+                            .unwrap_or_else(|poison| poison.into_inner());
+                    }
+                };
+                let Some(core_arc) = core_arc else {
+                    continue;
+                };
+                let Ok(png) = job.host.render_bake_png(
+                    job.model_kind,
+                    &job.active_animation,
+                    job.anim_time_sec,
+                    job.yaw_deg,
+                    job.pitch_deg,
+                    job.zoom,
+                    &job.bake,
+                    &job.skin_rgba,
+                    job.skin_w,
+                    job.skin_h,
+                    Some(320),
+                ) else {
+                    continue;
+                };
+                let mut should_wake = false;
+                {
+                    let mut guard = core_arc
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    if guard.bedrock_bake_preview_gen == job.generation {
+                        guard.bedrock_state.bake.last_baked_url =
+                            mem_images::put_png("bedrock/bake_preview", png);
+                        guard.bridge_mutated = true;
+                        should_wake = true;
+                    }
+                }
+                if should_wake {
+                    crate::native_bridge::wake_ui();
+                }
+            });
+        worker
+    }
+
+    fn attach_core(&self, core: Weak<Mutex<CoreState>>) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.core = core;
+    }
+
+    fn enqueue(&self, job: BedrockBakeRenderJob) {
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.latest = Some(job);
+        }
+        self.cv.notify_one();
+    }
+
+    fn shutdown(&self) {
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.shutdown = true;
+        }
+        self.cv.notify_one();
+    }
+}
+
+struct FilterJob {
+    doc_id: String,
+    layer_id: String,
+    width: u32,
+    height: u32,
+    original_pixels: Arc<Vec<u32>>,
+    selection_mask: Option<Arc<Vec<u8>>>,
+    content_bbox: Option<(u32, u32, u32, u32)>,
+    session: FilterSessionState,
+    generation: u64,
+}
+
+struct FilterWorkerState {
+    latest: Option<FilterJob>,
+    shutdown: bool,
+    core: Weak<Mutex<CoreState>>,
+}
+
+pub(crate) struct FilterAsyncWorker {
+    state: Mutex<FilterWorkerState>,
+    cv: Condvar,
+    generation: Arc<AtomicU64>,
+}
+
+impl FilterAsyncWorker {
+    const TWO_STAGE_SETTLE_MS: u64 = 80;
+
+    fn new(generation: Arc<AtomicU64>) -> Arc<Self> {
+        let worker = Arc::new(Self {
+            state: Mutex::new(FilterWorkerState {
+                latest: None,
+                shutdown: false,
+                core: Weak::new(),
+            }),
+            cv: Condvar::new(),
+            generation,
+        });
+        let bg = Arc::clone(&worker);
+        let _ = std::thread::Builder::new()
+            .name("misarin-filter-worker".into())
+            .spawn(move || loop {
+                let (job, core_arc) = {
+                    let mut guard = bg
+                        .state
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    loop {
+                        if guard.shutdown {
+                            return;
+                        }
+                        if let Some(job) = guard.latest.take() {
+                            break (job, guard.core.upgrade());
+                        }
+                        guard = bg
+                            .cv
+                            .wait(guard)
+                            .unwrap_or_else(|poison| poison.into_inner());
+                    }
+                };
+                let Some(core_arc) = core_arc else {
+                    continue;
+                };
+                if bg.generation.load(Ordering::Acquire) != job.generation {
+                    continue;
+                }
+
+                // Stage 1 (heavy spatial/quantization filters on large canvases):
+                // fast downsampled preview written back immediately for Photoshop-grade responsiveness.
+                if let Some((pw, ph)) =
+                    filter_fast_preview_dimensions(job.width, job.height, &job.session)
+                {
+                    let (fast_pixels, fast_colors) = compute_filter_fast_preview(
+                        &job.original_pixels,
+                        job.width,
+                        job.height,
+                        pw,
+                        ph,
+                        &job.session,
+                        job.selection_mask.as_deref().map(Vec::as_slice),
+                    );
+                    if bg.generation.load(Ordering::Acquire) != job.generation {
+                        continue;
+                    }
+                    let mut applied = false;
+                    {
+                        let mut guard = core_arc
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        if bg.generation.load(Ordering::Acquire) == job.generation {
+                            if let Some(doc) =
+                                guard.documents.iter_mut().find(|d| d.id == job.doc_id)
+                            {
+                                if doc.apply_async_filter_preview(
+                                    &job.layer_id,
+                                    fast_pixels,
+                                    fast_colors,
+                                    job.generation,
+                                    false,
+                                ) {
+                                    guard.bridge_mutated = true;
+                                    applied = true;
+                                }
+                            }
+                        }
+                    }
+                    if applied {
+                        crate::native_bridge::bump_revision();
+                        crate::native_bridge::wake_ui();
+                    }
+
+                    // Brief settle delay before running the 100% full-resolution refinement pass.
+                    // Any newer drag event or cancel/commit wakes this wait immediately.
+                    let deadline = Instant::now() + Duration::from_millis(Self::TWO_STAGE_SETTLE_MS);
+                    let superseded = {
+                        let mut guard = bg
+                            .state
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        loop {
+                            if guard.shutdown {
+                                return;
+                            }
+                            if guard.latest.is_some()
+                                || bg.generation.load(Ordering::Acquire) != job.generation
+                            {
+                                break true;
+                            }
+                            let now = Instant::now();
+                            if now >= deadline {
+                                break false;
+                            }
+                            let (g, _) = bg
+                                .cv
+                                .wait_timeout(guard, deadline.saturating_duration_since(now))
+                                .unwrap_or_else(|poison| poison.into_inner());
+                            guard = g;
+                        }
+                    };
+                    if superseded {
+                        continue;
+                    }
+                }
+
+                if bg.generation.load(Ordering::Acquire) != job.generation {
+                    continue;
+                }
+
+                // Stage 2 (or single-stage for per-pixel / small canvas filters):
+                // 100% full-resolution exact computation.
+                let (full_pixels, full_colors) = compute_filter_full_preview(
+                    &job.original_pixels,
+                    job.width,
+                    job.height,
+                    &job.session,
+                    job.content_bbox,
+                    job.selection_mask.as_deref().map(Vec::as_slice),
+                );
+                if bg.generation.load(Ordering::Acquire) != job.generation {
+                    continue;
+                }
+                let mut applied = false;
+                {
+                    let mut guard = core_arc
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    if bg.generation.load(Ordering::Acquire) == job.generation {
+                        if let Some(doc) = guard.documents.iter_mut().find(|d| d.id == job.doc_id) {
+                            if doc.apply_async_filter_preview(
+                                &job.layer_id,
+                                full_pixels,
+                                full_colors,
+                                job.generation,
+                                true,
+                            ) {
+                                guard.bridge_mutated = true;
+                                applied = true;
+                            }
+                        }
+                    }
+                }
+                if applied {
+                    crate::native_bridge::bump_revision();
+                    crate::native_bridge::wake_ui();
+                }
+            });
+        worker
+    }
+
+    fn attach_core(&self, core: Weak<Mutex<CoreState>>) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.core = core;
+    }
+
+    fn enqueue(&self, job: FilterJob) {
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.latest = Some(job);
+        }
+        self.cv.notify_one();
+    }
+
+    fn invalidate(&self) -> u64 {
+        let next = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.latest = None;
+        }
+        self.cv.notify_one();
+        next
+    }
+
+    fn shutdown(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.shutdown = true;
+            guard.latest = None;
+        }
+        self.cv.notify_one();
+    }
+}
+
 /// Downsample an RGBA8 canvas buffer to fit inside `max_side × max_side` for fast 3D skin sampling.
 fn downsample_rgba_max_side(src: &[u8], w: u32, h: u32, max_side: u32) -> (u32, u32, Vec<u8>) {
     if w == 0 || h == 0 || (w <= max_side && h <= max_side) {
@@ -973,6 +1339,27 @@ fn bezier_controls_from_tangents(
     }
 }
 
+/// Pending continuous layer-opacity drag transaction (committed as a single `LayerMetaDelta`).
+#[derive(Clone, Debug)]
+pub struct PendingOpacityTransaction {
+    pub doc_id: String,
+    pub layer_id: String,
+    pub initial_meta: LayerMetaSnapshot,
+}
+
+/// Pending continuous perspective horizon or VP-handle drag transaction (committed as a single `PerspectiveDelta`).
+#[derive(Clone, Debug)]
+pub struct PendingPerspectiveTransaction {
+    pub doc_id: String,
+    pub initial_guide: PerspectiveGuide,
+}
+
+/// Pending continuous text-style / text-rotation drag transaction (committed as a single local `TextDraftSnapshot`).
+#[derive(Clone, Debug)]
+pub struct PendingTextDraftTransaction {
+    pub initial_snapshot: TextDraftSnapshot,
+}
+
 /// Complete mutable core engine state shared between `MisaRinEngine` and `native_bridge`.
 pub struct CoreState {
     pub assets_dir: PathBuf,
@@ -1027,6 +1414,8 @@ pub struct CoreState {
     pub bedrock_preview_doc_revision: u64,
     /// Generation counter guarding async Bedrock preview writebacks against stale results.
     pub bedrock_preview_gen: u64,
+    /// Generation counter guarding async Bedrock offline-bake preview writebacks against stale results.
+    pub bedrock_bake_preview_gen: u64,
     pub cube3d_state: Cube3dTextState,
     /// Generation counter guarding async Cube 3D preview writebacks against stale results.
     pub cube3d_preview_gen: u64,
@@ -1058,8 +1447,17 @@ pub struct CoreState {
     pub bedrock_cached_skin: Option<(String, u64, u32, u32, Arc<Vec<u8>>)>,
     pub(crate) thumb_debouncer: Arc<ThumbDebouncer>,
     pub(crate) bedrock_worker: Arc<BedrockAsyncWorker>,
+    pub(crate) bedrock_bake_worker: Arc<BedrockBakeAsyncWorker>,
     pub(crate) cube3d_worker: Arc<Cube3dAsyncWorker>,
+    pub(crate) filter_generation: Arc<AtomicU64>,
+    pub(crate) filter_worker: Arc<FilterAsyncWorker>,
     pub(crate) stroke_smoother: ActiveStrokeSmootherState,
+    /// Active continuous layer-opacity slider drag transaction.
+    pub pending_opacity_undo: Option<PendingOpacityTransaction>,
+    /// Active continuous perspective horizon slider or VP-handle drag transaction.
+    pub pending_perspective_undo: Option<PendingPerspectiveTransaction>,
+    /// Active continuous text style/rotation slider drag transaction.
+    pub pending_text_draft_undo: Option<PendingTextDraftTransaction>,
 }
 
 impl Drop for CoreState {
@@ -1067,7 +1465,9 @@ impl Drop for CoreState {
         self.flush_preferences_sync();
         self.thumb_debouncer.shutdown();
         self.bedrock_worker.shutdown();
+        self.bedrock_bake_worker.shutdown();
         self.cube3d_worker.shutdown();
+        self.filter_worker.shutdown();
     }
 }
 
@@ -1253,6 +1653,9 @@ impl CoreState {
             box_width: None,
             box_height: None,
             is_box_mode: false,
+            can_undo: false,
+            can_redo: false,
+            has_preedit: false,
             available_fonts: available_text_fonts,
             font_items: Vec::new(),
         };
@@ -1263,6 +1666,8 @@ impl CoreState {
             ((init_prim >> 8) & 0xff) as u8,
             (init_prim & 0xff) as u8,
         );
+        let filter_generation = Arc::new(AtomicU64::new(0));
+        let filter_worker = FilterAsyncWorker::new(Arc::clone(&filter_generation));
         let mut core = Self {
             assets_dir,
             user_data_dir,
@@ -1306,6 +1711,7 @@ impl CoreState {
             bedrock_preview_doc_id: String::new(),
             bedrock_preview_doc_revision: 0,
             bedrock_preview_gen: 0,
+            bedrock_bake_preview_gen: 0,
             cube3d_state,
             cube3d_preview_gen: 0,
             export_options,
@@ -1330,8 +1736,14 @@ impl CoreState {
             bedrock_cached_skin: None,
             thumb_debouncer: ThumbDebouncer::new(),
             bedrock_worker: BedrockAsyncWorker::new(),
+            bedrock_bake_worker: BedrockBakeAsyncWorker::new(),
             cube3d_worker: Cube3dAsyncWorker::new(),
+            filter_generation,
+            filter_worker,
             stroke_smoother: ActiveStrokeSmootherState::default(),
+            pending_opacity_undo: None,
+            pending_perspective_undo: None,
+            pending_text_draft_undo: None,
         };
         core.refresh_project_lists();
         let _ = core.refresh_bedrock_preview();
@@ -1469,11 +1881,13 @@ impl CoreState {
     }
 
     /// Bind a `Weak<Mutex<CoreState>>` handle so background debounced thumbnail and latest-wins
-    /// 3D preview workers can write results back into this `CoreState` instance safely.
+    /// preview workers can write results back into this `CoreState` instance safely.
     pub fn attach_self_weak(&self, weak: Weak<Mutex<CoreState>>) {
         self.thumb_debouncer.attach_core(weak.clone());
         self.bedrock_worker.attach_core(weak.clone());
-        self.cube3d_worker.attach_core(weak);
+        self.bedrock_bake_worker.attach_core(weak.clone());
+        self.cube3d_worker.attach_core(weak.clone());
+        self.filter_worker.attach_core(weak);
     }
 
     /// Schedule a 500ms debounced background disk write for preferences & companion tuning.
@@ -1560,6 +1974,11 @@ impl CoreState {
     }
 
     pub fn set_primary_color(&mut self, argb: u32) {
+        if self.text_tool.session_active && self.prefs.primary_color != argb {
+            self.flush_pending_text_draft_transaction();
+            let snap = self.capture_text_draft_snapshot();
+            self.text_editor.push_undo_snapshot(snap);
+        }
         self.set_primary_color_quiet(argb);
         if self.text_tool.session_active {
             self.rebuild_active_text_preview();
@@ -1698,9 +2117,17 @@ impl CoreState {
             anchor_byte: self.text_editor.anchor_byte,
             origin_x: self.text_tool.origin_x,
             origin_y: self.text_tool.origin_y,
+            font_family: self.text_tool.font_family.clone(),
             font_size: self.text_tool.font_size,
             line_height: self.text_tool.line_height,
             letter_spacing: self.text_tool.letter_spacing,
+            align: self.text_tool.align.clone(),
+            orientation: self.text_tool.orientation.clone(),
+            antialias: self.text_tool.antialias,
+            stroke_enabled: self.text_tool.stroke_enabled,
+            stroke_color: self.text_tool.stroke_color_argb as u32,
+            stroke_width: self.text_tool.stroke_width,
+            color: self.prefs.primary_color,
             bold: self.text_tool.bold,
             italic: self.text_tool.italic,
             underline: self.text_tool.underline,
@@ -1716,9 +2143,16 @@ impl CoreState {
         self.text_tool.text = snap.text;
         self.text_tool.origin_x = snap.origin_x;
         self.text_tool.origin_y = snap.origin_y;
+        self.text_tool.font_family = snap.font_family;
         self.text_tool.font_size = snap.font_size;
         self.text_tool.line_height = snap.line_height;
         self.text_tool.letter_spacing = snap.letter_spacing;
+        self.text_tool.align = snap.align;
+        self.text_tool.orientation = snap.orientation;
+        self.text_tool.antialias = snap.antialias;
+        self.text_tool.stroke_enabled = snap.stroke_enabled;
+        self.text_tool.stroke_color_argb = snap.stroke_color as i64;
+        self.text_tool.stroke_width = snap.stroke_width;
         self.text_tool.bold = snap.bold;
         self.text_tool.italic = snap.italic;
         self.text_tool.underline = snap.underline;
@@ -1727,12 +2161,281 @@ impl CoreState {
         self.text_tool.box_width = snap.box_width;
         self.text_tool.box_height = snap.box_height;
         self.text_tool.is_box_mode = snap.is_box_mode;
+        self.set_primary_color_quiet(snap.color);
         self.text_editor.clear_preedit();
         self.text_editor.cursor_byte = snap.cursor_byte;
         self.text_editor.anchor_byte = snap.anchor_byte;
         self.text_editor.preferred_axis = None;
         self.text_editor.sync_bounds(&self.text_tool.text);
         self.text_editor.bump_caret_rev();
+    }
+
+    // -------------------------------------------------------------------------
+    // Unified Property Drag Transactions & Cross-Layer Undo/Redo Coordinator
+    // -------------------------------------------------------------------------
+
+    /// Flush any pending continuous layer-opacity drag transaction into a single `LayerMetaDelta`.
+    pub fn flush_pending_opacity_transaction(&mut self) -> bool {
+        let Some(tx) = self.pending_opacity_undo.take() else {
+            return false;
+        };
+        let limit = self.prefs.history_limit as usize;
+        let Some(doc) = self.documents.iter_mut().find(|d| d.id == tx.doc_id) else {
+            return false;
+        };
+        let Some(idx) = doc.layer_index(&tx.layer_id) else {
+            return false;
+        };
+        if (doc.layers[idx].opacity - tx.initial_meta.opacity).abs() > 1e-6 {
+            doc.push_layer_meta_undo(&tx.layer_id, tx.initial_meta, limit);
+            doc.mark_layer_opacity_changed(&tx.layer_id, true);
+            doc.sync_dirty_from_revision();
+            self.schedule_thumbnail_refresh();
+            true
+        } else {
+            doc.sync_dirty_from_revision();
+            false
+        }
+    }
+
+    /// Flush any pending continuous perspective horizon / VP drag transaction into a single `PerspectiveDelta`.
+    pub fn flush_pending_perspective_transaction(&mut self) -> bool {
+        let Some(tx) = self.pending_perspective_undo.take() else {
+            return false;
+        };
+        let limit = self.prefs.history_limit as usize;
+        let Some(doc) = self.documents.iter_mut().find(|d| d.id == tx.doc_id) else {
+            return false;
+        };
+        doc.perspective.pointer_up();
+        if !perspective_guide_eq(&tx.initial_guide, &doc.perspective) {
+            doc.push_perspective_undo(tx.initial_guide, limit);
+            doc.mark_overlay_changed();
+            true
+        } else {
+            doc.sync_dirty_from_revision();
+            false
+        }
+    }
+
+    /// Flush any pending continuous text style/rotation drag transaction into a single local `TextDraftSnapshot`.
+    pub fn flush_pending_text_draft_transaction(&mut self) -> bool {
+        let Some(tx) = self.pending_text_draft_undo.take() else {
+            return false;
+        };
+        if !self.text_tool.session_active {
+            return false;
+        }
+        let cur = self.capture_text_draft_snapshot();
+        if tx.initial_snapshot != cur {
+            self.text_editor.push_undo_snapshot(tx.initial_snapshot);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Flush all pending continuous property drag transactions so undo/redo or subsequent
+    /// commands always observe a clean, finalized history state.
+    pub fn flush_pending_property_transactions(&mut self) {
+        let _ = self.flush_pending_opacity_transaction();
+        let _ = self.flush_pending_perspective_transaction();
+        let _ = self.flush_pending_text_draft_transaction();
+    }
+
+    fn has_pending_changed_doc_transaction(&self, doc: &LiveDocument) -> bool {
+        if let Some(tx) = self.pending_opacity_undo.as_ref() {
+            if tx.doc_id == doc.id {
+                if let Some(idx) = doc.layer_index(&tx.layer_id) {
+                    if (doc.layers[idx].opacity - tx.initial_meta.opacity).abs() > 1e-6 {
+                        return true;
+                    }
+                }
+            }
+        }
+        if let Some(tx) = self.pending_perspective_undo.as_ref() {
+            if tx.doc_id == doc.id && !perspective_guide_eq(&tx.initial_guide, &doc.perspective) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn has_pending_changed_text_transaction(&self) -> bool {
+        if !self.text_tool.session_active {
+            return false;
+        }
+        if let Some(tx) = self.pending_text_draft_undo.as_ref() {
+            return tx.initial_snapshot != self.capture_text_draft_snapshot();
+        }
+        false
+    }
+
+    /// Cancel active modal/overlay canvas previews incompatible with whole-canvas geometry changes.
+    pub fn cancel_incompatible_canvas_previews(&mut self) {
+        if self.text_tool.session_active {
+            let _ = self.commit_text_session();
+        }
+        if self.active_doc().filter_backup.is_some() {
+            self.invalidate_filter_jobs();
+            self.active_doc_mut().cancel_filter();
+            if self.active_dialog == DialogKind::Filter {
+                self.active_dialog = DialogKind::None;
+            }
+        }
+        if self.active_doc().free_transform.is_some() {
+            self.active_doc_mut().cancel_free_transform();
+        }
+        if self.active_doc().layer_adjust_preview.is_some() {
+            let _ = self.active_doc_mut().cancel_layer_adjust_preview();
+            self.active_doc_mut().active_stroke = None;
+        }
+    }
+
+    /// Sync export options and auto-fit flag whenever undo/redo changes canvas pixel dimensions.
+    pub fn sync_after_canvas_dimension_change(&mut self) {
+        let (w, h) = {
+            let doc = self.active_doc_mut();
+            doc.view_auto_fitted = false;
+            (doc.width as i64, doc.height as i64)
+        };
+        self.export_options.width = w;
+        self.export_options.height = h;
+    }
+
+    /// Reset dangling interactive anchors (curve pen, Shift-line brush anchor, perspective pen preview)
+    /// after history navigation so subsequent strokes never connect to undone geometry.
+    pub fn reset_dangling_interaction_after_history(&mut self) {
+        let doc = self.active_doc_mut();
+        let had_curve = !doc.curve_pen.points().is_empty()
+            || doc.curve_pen_state.anchor.is_some()
+            || doc.curve_pen_state.placing_segment
+            || doc.curve_pen_state.pending_end.is_some();
+        let had_persp_preview = doc.perspective_pen_preview.is_some();
+        doc.curve_pen.clear();
+        doc.curve_pen_state = CurvePenInteractiveState::default();
+        doc.last_brush_anchor = None;
+        doc.perspective_pen_preview = None;
+        doc.perspective.reset_lock();
+        if had_curve || had_persp_preview {
+            doc.mark_overlay_changed();
+        }
+    }
+
+    /// Unified Undo coordinator used by `MisaRinEngine::undo`, multi-touch gestures, and `TEXT_ACTION_UNDO`.
+    pub fn perform_undo(&mut self) -> bool {
+        self.flush_pending_property_transactions();
+
+        // 1. Active text editing session: perform local in-session text undo ONLY.
+        if self.text_tool.session_active {
+            if let Some(prev) = self.text_editor.undo_stack.pop() {
+                let cur = self.capture_text_draft_snapshot();
+                self.text_editor.redo_stack.push(cur);
+                self.apply_text_draft_snapshot(prev);
+                self.rebuild_active_text_preview();
+                self.bridge_mutated = true;
+                self.status_notice = "已撤销文本编辑".to_string();
+                return true;
+            }
+            return false;
+        }
+
+        // 2. Active filter preview session: losslessly cancel preview without touching redo_stack.
+        if self.active_doc().filter_backup.is_some() {
+            self.invalidate_filter_jobs();
+            self.active_doc_mut().cancel_filter();
+            if self.active_dialog == DialogKind::Filter {
+                self.active_dialog = DialogKind::None;
+            }
+            self.reset_dangling_interaction_after_history();
+            self.schedule_thumbnail_refresh();
+            self.status_notice = "已取消滤镜预览".to_string();
+            return true;
+        }
+
+        // 3. Active free transform session: losslessly cancel transform without touching redo_stack.
+        if self.active_doc().free_transform.is_some() {
+            self.active_doc_mut().cancel_free_transform();
+            self.reset_dangling_interaction_after_history();
+            self.schedule_thumbnail_refresh();
+            self.status_notice = "已取消自由变换".to_string();
+            return true;
+        }
+
+        // 4. Active zero-copy layer adjust preview: commit if moved (so undo reverts the move), else cancel.
+        let limit = self.prefs.history_limit as usize;
+        if self.active_doc().layer_adjust_preview.is_some() {
+            let moved = self
+                .active_doc()
+                .layer_adjust_preview
+                .as_ref()
+                .is_some_and(|p| p.dx != 0 || p.dy != 0);
+            if moved {
+                let _ = self.active_doc_mut().commit_layer_adjust_preview(limit);
+            } else {
+                let _ = self.active_doc_mut().cancel_layer_adjust_preview();
+            }
+            self.active_doc_mut().active_stroke = None;
+        }
+
+        // 5. Standard document undo.
+        let old_dims = (self.active_doc().width, self.active_doc().height);
+        let ok = self.active_doc_mut().undo(limit);
+        if ok {
+            let new_dims = (self.active_doc().width, self.active_doc().height);
+            if new_dims != old_dims {
+                self.sync_after_canvas_dimension_change();
+            }
+            self.reset_dangling_interaction_after_history();
+            self.status_notice = "已撤销".to_string();
+            self.schedule_thumbnail_refresh();
+        }
+        ok
+    }
+
+    /// Unified Redo coordinator used by `MisaRinEngine::redo`, multi-touch gestures, and `TEXT_ACTION_REDO`.
+    pub fn perform_redo(&mut self) -> bool {
+        self.flush_pending_property_transactions();
+
+        // 1. Active text editing session: perform local in-session text redo ONLY.
+        if self.text_tool.session_active {
+            if let Some(next) = self.text_editor.redo_stack.pop() {
+                let cur = self.capture_text_draft_snapshot();
+                self.text_editor.undo_stack.push(cur);
+                self.apply_text_draft_snapshot(next);
+                self.rebuild_active_text_preview();
+                self.bridge_mutated = true;
+                self.status_notice = "已重做文本编辑".to_string();
+                return true;
+            }
+            return false;
+        }
+
+        // 2. Do not redo document history while an uncommitted filter or free transform preview is live.
+        if self.active_doc().filter_backup.is_some() || self.active_doc().free_transform.is_some() {
+            return false;
+        }
+
+        // 3. Active zero-copy layer adjust preview: cancel before redoing so redo_stack is preserved.
+        if self.active_doc().layer_adjust_preview.is_some() {
+            let _ = self.active_doc_mut().cancel_layer_adjust_preview();
+            self.active_doc_mut().active_stroke = None;
+        }
+
+        // 4. Standard document redo.
+        let limit = self.prefs.history_limit as usize;
+        let old_dims = (self.active_doc().width, self.active_doc().height);
+        let ok = self.active_doc_mut().redo(limit);
+        if ok {
+            let new_dims = (self.active_doc().width, self.active_doc().height);
+            if new_dims != old_dims {
+                self.sync_after_canvas_dimension_change();
+            }
+            self.reset_dangling_interaction_after_history();
+            self.status_notice = "已重做".to_string();
+            self.schedule_thumbnail_refresh();
+        }
+        ok
     }
 
     /// Splice active IME preedit text into `self.text_tool.text` before commit or hard edit.
@@ -1958,6 +2661,7 @@ impl CoreState {
     /// Toggle active text tool between point text and area text box mode.
     pub fn toggle_text_box_mode(&mut self) -> bool {
         if self.text_tool.session_active {
+            self.flush_pending_text_draft_transaction();
             let snap = self.capture_text_draft_snapshot();
             self.text_editor.push_undo_snapshot(snap);
         }
@@ -2007,6 +2711,7 @@ impl CoreState {
         self.text_tool.session_active = false;
         self.text_tool.editing_layer_id = None;
         self.hover_text_layer_id = None;
+        self.pending_text_draft_undo = None;
         self.text_editor.reset_for_text("", false);
         self.text_editor.geometry = None;
         self.sync_text_editing_flag();
@@ -2088,6 +2793,7 @@ impl CoreState {
         self.text_tool.editing_layer_id = None;
         self.text_tool.text.clear();
         self.hover_text_layer_id = None;
+        self.pending_text_draft_undo = None;
         self.text_editor.reset_for_text("", false);
         self.text_editor.geometry = None;
         if self.active_doc().active_text_preview.is_some() {
@@ -2111,6 +2817,7 @@ impl CoreState {
         if input.is_empty() && !had_preedit {
             return false;
         }
+        self.flush_pending_text_draft_transaction();
         let snap = self.capture_text_draft_snapshot();
         self.text_editor.push_undo_snapshot(snap);
         self.text_editor.clear_preedit();
@@ -2201,6 +2908,8 @@ impl CoreState {
             self.bridge_mutated = true;
             return (true, true);
         }
+
+        self.flush_pending_text_draft_transaction();
 
         match action_code {
             // Navigation actions
@@ -2449,29 +3158,13 @@ impl CoreState {
             }
 
             TEXT_ACTION_UNDO => {
-                if let Some(prev) = self.text_editor.undo_stack.pop() {
-                    let cur = self.capture_text_draft_snapshot();
-                    self.text_editor.redo_stack.push(cur);
-                    self.apply_text_draft_snapshot(prev);
-                    self.rebuild_active_text_preview();
-                    self.bridge_mutated = true;
-                    (true, true)
-                } else {
-                    (false, false)
-                }
+                let ok = self.perform_undo();
+                (ok, ok)
             }
 
             TEXT_ACTION_REDO => {
-                if let Some(next) = self.text_editor.redo_stack.pop() {
-                    let cur = self.capture_text_draft_snapshot();
-                    self.text_editor.undo_stack.push(cur);
-                    self.apply_text_draft_snapshot(next);
-                    self.rebuild_active_text_preview();
-                    self.bridge_mutated = true;
-                    (true, true)
-                } else {
-                    (false, false)
-                }
+                let ok = self.perform_redo();
+                (ok, ok)
             }
 
             TEXT_ACTION_TOGGLE_BOLD => {
@@ -2933,6 +3626,33 @@ impl CoreState {
         self.bedrock_worker.enqueue(job);
     }
 
+    /// Enqueue a latest-wins background Bedrock offline-bake preview render whenever a model is loaded.
+    pub fn schedule_bedrock_bake_preview(&mut self) {
+        if !self
+            .bedrock_host
+            .has_model(self.bedrock_state.model_kind.clone())
+        {
+            return;
+        }
+        let (_doc_id, _doc_rev, skin_w, skin_h, skin_rgba) = self.cached_bedrock_skin_texture();
+        self.bedrock_bake_preview_gen = self.bedrock_bake_preview_gen.wrapping_add(1);
+        let job = BedrockBakeRenderJob {
+            host: self.bedrock_host.clone(),
+            model_kind: self.bedrock_state.model_kind.clone(),
+            active_animation: self.bedrock_state.active_animation.clone(),
+            anim_time_sec: self.bedrock_state.anim_time_sec,
+            yaw_deg: self.bedrock_state.yaw_deg,
+            pitch_deg: self.bedrock_state.pitch_deg,
+            zoom: self.bedrock_state.zoom,
+            bake: self.bedrock_state.bake.clone(),
+            skin_w,
+            skin_h,
+            skin_rgba,
+            generation: self.bedrock_bake_preview_gen,
+        };
+        self.bedrock_bake_worker.enqueue(job);
+    }
+
     pub fn refresh_cube3d_preview(&mut self) -> Result<(), String> {
         let png = self.cube3d_host.render_preview_png(&self.cube3d_state, 384, 224)?;
         self.cube3d_state.preview_url = mem_images::put_png("cube3d/preview", png);
@@ -2940,8 +3660,9 @@ impl CoreState {
         Ok(())
     }
 
-    /// Enqueue a latest-wins background Cube 3D Art Text preview render (used by camera sliders).
-    pub fn schedule_cube3d_camera_render(&mut self) {
+    /// Enqueue a latest-wins background Cube 3D Art Text preview render for any geometry, transform,
+    /// material, text/font, export-flag, or camera adjustment.
+    pub fn schedule_cube3d_render(&mut self) {
         self.cube3d_preview_gen = self.cube3d_preview_gen.wrapping_add(1);
         let job = Cube3dRenderJob {
             host: self.cube3d_host.clone(),
@@ -2949,6 +3670,140 @@ impl CoreState {
             generation: self.cube3d_preview_gen,
         };
         self.cube3d_worker.enqueue(job);
+    }
+
+    /// Alias kept for camera-slider callers; routes through the unified latest-wins Cube 3D worker.
+    pub fn schedule_cube3d_camera_render(&mut self) {
+        self.schedule_cube3d_render();
+    }
+
+    // -------------------------------------------------------------------------
+    // Async Latest-Wins Live Filter Preview Pipeline
+    // -------------------------------------------------------------------------
+
+    /// Atomically invalidate any in-flight or queued background filter preview job.
+    pub fn invalidate_filter_jobs(&self) -> u64 {
+        self.filter_worker.invalidate()
+    }
+
+    /// Start a live-filter session and asynchronously schedule its initial preview frame.
+    pub fn begin_filter_async(&mut self, kind: FilterKind) -> Result<(), String> {
+        let generation = self.invalidate_filter_jobs();
+        let session = self.active_doc_mut().begin_filter_session(kind)?;
+        if filter_is_identity(&session) {
+            if let Some(backup) = self.active_doc_mut().filter_backup.as_mut() {
+                backup.applied_generation = generation;
+                backup.preview_is_full_res = true;
+                backup.session.is_preview_pending = false;
+            }
+            return Ok(());
+        }
+        self.enqueue_active_filter_job();
+        Ok(())
+    }
+
+    /// Update live-filter parameters inside the main lock in O(1) and dispatch a latest-wins
+    /// background render job without blocking the UI thread.
+    pub fn schedule_filter_preview(&mut self, mut session: FilterSessionState) -> Result<(), String> {
+        if self.active_doc().filter_backup.is_none() {
+            return Err("未处于滤镜预览状态".to_string());
+        }
+        session.active = true;
+        if filter_is_identity(&session) {
+            let generation = self.invalidate_filter_jobs();
+            session.is_preview_pending = false;
+            let doc = self.active_doc_mut();
+            if let Some(backup) = doc.filter_backup.as_mut() {
+                let layer_id = backup.layer_id.clone();
+                let orig = backup.original_pixels.clone();
+                backup.session = session;
+                backup.applied_generation = generation;
+                backup.preview_is_full_res = true;
+                if let Some(idx) = doc.layer_index(&layer_id) {
+                    doc.layers[idx].set_pixels_arc(orig);
+                    doc.layers[idx].overflow = None;
+                    doc.layers[idx].thumb_dirty = true;
+                }
+                if doc.selected_layer_id == layer_id {
+                    doc.mark_active_layer_changed(false);
+                } else {
+                    doc.mark_changed(false);
+                }
+            }
+            return Ok(());
+        }
+
+        session.is_preview_pending = true;
+        if let Some(backup) = self.active_doc_mut().filter_backup.as_mut() {
+            backup.session = session;
+            backup.preview_is_full_res = false;
+        }
+        self.enqueue_active_filter_job();
+        Ok(())
+    }
+
+    /// Re-dispatch a background preview job if the newly active document has an unfinished filter.
+    pub fn requeue_active_filter_if_pending(&mut self) {
+        let needs_requeue = self
+            .active_doc()
+            .filter_backup
+            .as_ref()
+            .is_some_and(|b| !b.preview_is_full_res);
+        if needs_requeue {
+            if let Some(b) = self.active_doc_mut().filter_backup.as_mut() {
+                b.session.is_preview_pending = true;
+            }
+            self.enqueue_active_filter_job();
+        }
+    }
+
+    fn enqueue_active_filter_job(&mut self) {
+        let next_gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let doc = self.active_doc();
+        let Some(backup) = doc.filter_backup.as_ref() else {
+            return;
+        };
+        let job = FilterJob {
+            doc_id: doc.id.clone(),
+            layer_id: backup.layer_id.clone(),
+            width: doc.width,
+            height: doc.height,
+            original_pixels: Arc::clone(&backup.original_pixels),
+            selection_mask: doc.selection_mask.clone(),
+            content_bbox: backup.original_content_bbox,
+            session: backup.session.clone(),
+            generation: next_gen,
+        };
+        self.filter_worker.enqueue(job);
+    }
+
+    /// Commit the active live-filter session, guaranteeing 100% full-resolution exact pixels even
+    /// if the user clicks Confirm mid-drag before the background refinement pass finishes.
+    pub fn commit_active_filter(&mut self) -> bool {
+        if self.active_doc().filter_backup.is_none() {
+            return false;
+        }
+        let expected_gen = self.filter_generation.load(Ordering::Acquire);
+        self.invalidate_filter_jobs();
+        let limit = self.prefs.history_limit as usize;
+        let doc = self.active_doc_mut();
+        doc.ensure_filter_full_res_before_commit(expected_gen);
+        let committed = doc.commit_filter(limit);
+        if committed {
+            self.schedule_thumbnail_refresh();
+        }
+        committed
+    }
+
+    /// Cancel the active live-filter session, invalidating any in-flight preview jobs and
+    /// losslessly restoring the original pixels, overflow, and text metadata.
+    pub fn cancel_active_filter(&mut self) -> bool {
+        self.invalidate_filter_jobs();
+        let cancelled = self.active_doc_mut().cancel_filter();
+        if cancelled {
+            self.schedule_thumbnail_refresh();
+        }
+        cancelled
     }
 
     /// Return `true` when `bedrock_state.preview_url` is blank or behind the active canvas revision.
@@ -3679,6 +4534,8 @@ impl CoreState {
         is_erase: bool,
         history_limit: usize,
     ) -> bool {
+        self.flush_pending_property_transactions();
+
         // When Free Transform is active, route to its handles and block painting tools from bleeding through.
         if self.active_doc().free_transform.is_some()
             && !matches!(tool, CanvasTool::Hand | CanvasTool::Rotate)
@@ -3699,7 +4556,13 @@ impl CoreState {
             && !matches!(tool, CanvasTool::Hand | CanvasTool::Rotate)
         {
             let hit_r = 16.0 / self.active_doc().view_zoom.max(0.1);
+            let before_guide = sanitize_perspective_guide(&self.active_doc().perspective);
+            let doc_id = self.active_doc().id.clone();
             if self.active_doc_mut().perspective.pointer_down(pos, hit_r).is_some() {
+                self.pending_perspective_undo = Some(PendingPerspectiveTransaction {
+                    doc_id,
+                    initial_guide: before_guide,
+                });
                 self.active_doc_mut().mark_overlay_changed();
                 return true;
             }
@@ -3897,7 +4760,7 @@ impl CoreState {
                         let max_seg = (self.prefs.pen_stroke_width * 0.5).clamp(2.0, 6.0);
                         let pts = ShapeGenerator::densify_polyline(&[anchor, snapped], max_seg);
                         let doc = self.active_doc_mut();
-                        doc.begin_tile_undo(&layer_id);
+                        doc.begin_tile_undo(&layer_id, history_limit);
                         if pts.len() < 2 {
                             doc.draw_brush_stamp_params(
                                 &layer_id,
@@ -4013,7 +4876,7 @@ impl CoreState {
                     let custom_mask = self.resolve_active_custom_brush_mask();
                     let start_r = (base_r * pressure.clamp(0.05, 1.0)).max(0.5) as f32;
                     let doc = self.active_doc_mut();
-                    doc.begin_tile_undo(&layer_id);
+                    doc.begin_tile_undo(&layer_id, history_limit);
                     doc.draw_brush_stamp_params(
                         &layer_id,
                         snapped.x as f32,
@@ -4198,7 +5061,8 @@ impl CoreState {
             CanvasTool::SelectionPen => {
                 let additive = self.selection_additive || (modifiers & MOD_SHIFT) != 0;
                 let pen_r = (self.selection_pen_size * 0.5).max(0.5);
-                self.active_doc_mut().push_undo(history_limit);
+                let before_mask = self.active_doc().selection_mask.clone();
+                self.active_doc_mut().push_selection_undo(before_mask, history_limit);
                 self.active_doc_mut()
                     .paint_selection_circle(pos.x, pos.y, pen_r, additive);
                 let session = self.build_new_stroke_session(
@@ -4234,8 +5098,8 @@ impl CoreState {
                         // 1a. Rotate handle
                         if let Some(handle) = self.text_editor.hit_test_handles(pos, zoom, dx, dy) {
                             if handle == TextHandleKind::Rotate {
-                                let snap = self.capture_text_draft_snapshot();
-                                self.text_editor.push_undo_snapshot(snap);
+                                self.text_editor.pointer_drag_initial_snapshot =
+                                    Some(self.capture_text_draft_snapshot());
                                 let c = geom.local_to_canvas(
                                     geom.box_width * 0.5,
                                     geom.box_height * 0.5,
@@ -4271,8 +5135,8 @@ impl CoreState {
                             }
 
                             // 1b. 8 resize handles
-                            let snap = self.capture_text_draft_snapshot();
-                            self.text_editor.push_undo_snapshot(snap);
+                            self.text_editor.pointer_drag_initial_snapshot =
+                                Some(self.capture_text_draft_snapshot());
                             let bw = (geom.box_width as f64).max(1.0);
                             let bh = (geom.box_height as f64).max(1.0);
                             let anchor_local = resize_anchor_local(handle, bw, bh);
@@ -4331,8 +5195,8 @@ impl CoreState {
                         // 1c & 1d. Border band or Interior hit
                         match self.text_editor.hit_test_box(pos, zoom, dx, dy) {
                             TextBoxHit::Border => {
-                                let snap = self.capture_text_draft_snapshot();
-                                self.text_editor.push_undo_snapshot(snap);
+                                self.text_editor.pointer_drag_initial_snapshot =
+                                    Some(self.capture_text_draft_snapshot());
                                 let start_origin = Point2::new(
                                     self.text_tool.origin_x,
                                     self.text_tool.origin_y,
@@ -4367,8 +5231,8 @@ impl CoreState {
                                 return true;
                             }
                             TextBoxHit::Interior if cmd_or_ctrl => {
-                                let snap = self.capture_text_draft_snapshot();
-                                self.text_editor.push_undo_snapshot(snap);
+                                self.text_editor.pointer_drag_initial_snapshot =
+                                    Some(self.capture_text_draft_snapshot());
                                 let start_origin = Point2::new(
                                     self.text_tool.origin_x,
                                     self.text_tool.origin_y,
@@ -4673,7 +5537,7 @@ impl CoreState {
                         let max_seg = (base_diam * 0.5).clamp(2.0, 6.0);
                         let pts = ShapeGenerator::densify_polyline(&[anchor, pos], max_seg);
                         let doc = self.active_doc_mut();
-                        doc.begin_tile_undo(&layer_id);
+                        doc.begin_tile_undo(&layer_id, history_limit);
                         if pts.len() < 2 {
                             doc.draw_brush_stamp_params(
                                 &layer_id,
@@ -4783,7 +5647,7 @@ impl CoreState {
                     && self.prefs.streamline_strength > 0.0001;
 
                 // Start incremental 64×64 tile-delta undo instead of cloning the full 8–33MB layer!
-                let tile_undo_started = self.active_doc_mut().begin_tile_undo(&layer_id);
+                let tile_undo_started = self.active_doc_mut().begin_tile_undo(&layer_id, history_limit);
                 self.active_doc_mut().perspective.reset_lock();
 
                 let cached_custom_mask = if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser) {
@@ -4881,23 +5745,7 @@ impl CoreState {
                             }
                         }
                     }
-                    CanvasTool::Smudge => {
-                        let r = (self.prefs.smudge_stroke_width * 0.5).max(2.0);
-                        let p_scale = 0.25 + pressure.clamp(0.0, 1.0) * 0.75;
-                        let strength = (self.prefs.smudge_strength * p_scale).clamp(0.0, 1.0);
-                        let softness = self.prefs.smudge_softness;
-                        if strength > 0.0001 {
-                            self.active_doc_mut().apply_smudge_dab(
-                                &layer_id,
-                                pos,
-                                pos,
-                                r,
-                                strength,
-                                softness,
-                            );
-                        }
-                    }
-                    CanvasTool::Liquify => {}
+                    CanvasTool::Smudge | CanvasTool::Liquify => {}
                     _ => {}
                 }
 
@@ -5737,6 +6585,17 @@ impl CoreState {
         }
         if self.active_doc().perspective.active_handle().is_some() {
             self.active_doc_mut().perspective.pointer_up();
+            if cancelled {
+                if let Some(tx) = self.pending_perspective_undo.take() {
+                    if let Some(doc) = self.documents.iter_mut().find(|d| d.id == tx.doc_id) {
+                        doc.perspective = sanitize_perspective_guide(&tx.initial_guide);
+                        doc.mark_overlay_changed();
+                        doc.sync_dirty_from_revision();
+                    }
+                }
+            } else {
+                let _ = self.flush_pending_perspective_transaction();
+            }
             return true;
         }
         if cancelled {
@@ -5795,10 +6654,23 @@ impl CoreState {
                 let _ = self.active_doc_mut().cancel_layer_adjust_preview();
                 return true;
             }
+            if tool == CanvasTool::Text {
+                self.text_editor.pointer_mode = TextPointerMode::Idle;
+                if let Some(initial) = self.text_editor.pointer_drag_initial_snapshot.take() {
+                    self.apply_text_draft_snapshot(initial);
+                    if self.text_tool.session_active {
+                        self.rebuild_active_text_preview();
+                    }
+                }
+                self.active_doc_mut().mark_overlay_changed();
+                return true;
+            }
             if session.tile_undo_active {
                 let _ = self.active_doc_mut().cancel_tile_undo();
             } else if session.history_pushed {
-                self.active_doc_mut().undo(history_limit);
+                if self.active_doc_mut().rollback_last_undo() {
+                    self.schedule_thumbnail_refresh();
+                }
             }
             return true;
         }
@@ -5992,7 +6864,7 @@ impl CoreState {
                 let layer_id = session.layer_id.clone();
 
                 let doc = self.active_doc_mut();
-                doc.begin_tile_undo(&layer_id);
+                doc.begin_tile_undo(&layer_id, history_limit);
                 if sampled.len() >= 2 {
                     let mut batch = Vec::new();
                     let mut residual = 0.0f32;
@@ -6201,6 +7073,14 @@ impl CoreState {
                     | TextPointerMode::Resizing { .. }
                     | TextPointerMode::Rotating { .. }
                     | TextPointerMode::Idle => {}
+                }
+                if let Some(initial) = self.text_editor.pointer_drag_initial_snapshot.take() {
+                    if self.text_tool.session_active {
+                        let current = self.capture_text_draft_snapshot();
+                        if initial != current {
+                            self.text_editor.push_undo_snapshot(initial);
+                        }
+                    }
                 }
                 self.active_doc_mut().mark_overlay_changed();
                 true
@@ -6528,7 +7408,6 @@ impl CoreState {
         focal_dx: f64,
         focal_dy: f64,
     ) -> bool {
-        let history_limit = self.prefs.history_limit as usize;
         let changed = match kind {
             GESTURE_PINCH_PAN_ROTATE => {
                 let doc = self.active_doc_mut();
@@ -6568,22 +7447,8 @@ impl CoreState {
                 doc.view_user_adjusted = true;
                 true
             }
-            GESTURE_TWO_FINGER_TAP_UNDO => {
-                let ok = self.active_doc_mut().undo(history_limit);
-                if ok {
-                    self.status_notice = "已撤销".to_string();
-                    self.schedule_thumbnail_refresh();
-                }
-                ok
-            }
-            GESTURE_THREE_FINGER_TAP_REDO => {
-                let ok = self.active_doc_mut().redo(history_limit);
-                if ok {
-                    self.status_notice = "已重做".to_string();
-                    self.schedule_thumbnail_refresh();
-                }
-                ok
-            }
+            GESTURE_TWO_FINGER_TAP_UNDO => self.perform_undo(),
+            GESTURE_THREE_FINGER_TAP_REDO => self.perform_redo(),
             GESTURE_TWO_FINGER_FLICK_RESET => {
                 let doc = self.active_doc_mut();
                 doc.view_zoom = 1.0;
@@ -7057,6 +7922,7 @@ impl CoreState {
                 binarize_threshold: 128,
                 color_range_current_colors: 1,
                 color_range_target_colors: 16,
+                is_preview_pending: false,
             });
 
         let prim = self.prefs.primary_color;
@@ -7193,6 +8059,11 @@ impl CoreState {
             preview_url: self.cube3d_state.preview_url.clone(),
         };
 
+        let text_can_undo = self.text_tool.session_active
+            && (self.text_editor.can_undo() || self.has_pending_changed_text_transaction());
+        let text_can_redo = self.text_tool.session_active && self.text_editor.can_redo();
+        let text_has_preedit = self.text_tool.session_active && self.text_editor.has_preedit();
+
         let text_tool = TextToolState {
             session_active: self.text_tool.session_active,
             session_seq: self.text_tool.session_seq,
@@ -7218,8 +8089,22 @@ impl CoreState {
             box_width: self.text_tool.box_width,
             box_height: self.text_tool.box_height,
             is_box_mode: self.text_tool.is_box_mode,
+            can_undo: text_can_undo,
+            can_redo: text_can_redo,
+            has_preedit: text_has_preedit,
             available_fonts: text_available_fonts,
             font_items: text_font_items,
+        };
+
+        let (can_undo, can_redo) = if self.text_tool.session_active {
+            (text_can_undo, text_can_redo)
+        } else if doc.filter_backup.is_some() || doc.free_transform.is_some() {
+            (true, false)
+        } else {
+            (
+                !doc.undo_stack.is_empty() || self.has_pending_changed_doc_transaction(doc),
+                !doc.redo_stack.is_empty(),
+            )
         };
 
         State {
@@ -7230,8 +8115,8 @@ impl CoreState {
             is_macos: cfg!(target_os = "macos"),
             active_tab_id: doc.id.clone(),
             tabs,
-            can_undo: !doc.undo_stack.is_empty(),
-            can_redo: !doc.redo_stack.is_empty(),
+            can_undo,
+            can_redo,
             undo_count: doc.undo_stack.len() as i64,
             redo_count: doc.redo_stack.len() as i64,
             status_notice: self.status_notice.clone(),

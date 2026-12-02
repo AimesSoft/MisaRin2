@@ -4,7 +4,22 @@
 //! geometry transforms, manga text rasterization, and `.rin` serialization.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// Process-wide strictly monotonic non-zero pixel generation counter so restored snapshots
+/// never reset `pixel_gen` to `0` and collide with in-flight async thumbnail workers.
+static NEXT_LAYER_PIXEL_GEN: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+pub(crate) fn alloc_pixel_gen() -> u64 {
+    let g = NEXT_LAYER_PIXEL_GEN.fetch_add(1, Ordering::Relaxed);
+    if g == 0 {
+        NEXT_LAYER_PIXEL_GEN.fetch_add(1, Ordering::Relaxed).max(1)
+    } else {
+        g
+    }
+}
 
 #[cfg(not(target_family = "wasm"))]
 use rayon::prelude::*;
@@ -110,7 +125,19 @@ impl LiveLayer {
             thumb_dirty: true,
             content_bbox: None,
             content_bbox_dirty: false,
-            pixel_gen: 0,
+            pixel_gen: alloc_pixel_gen(),
+        }
+    }
+
+    /// Snapshot lightweight non-pixel layer metadata for delta-based Undo/Redo.
+    pub fn meta_snapshot(&self) -> LayerMetaSnapshot {
+        LayerMetaSnapshot {
+            name: self.name.clone(),
+            visible: self.visible,
+            opacity: self.opacity,
+            locked: self.locked,
+            clipping_mask: self.clipping_mask,
+            blend_mode: self.blend_mode.clone(),
         }
     }
 
@@ -129,7 +156,7 @@ impl LiveLayer {
     #[inline]
     pub fn pixels_mut(&mut self) -> &mut Vec<u32> {
         self.content_bbox_dirty = true;
-        self.pixel_gen = self.pixel_gen.wrapping_add(1);
+        self.pixel_gen = alloc_pixel_gen();
         Arc::make_mut(&mut self.pixels)
     }
 
@@ -137,21 +164,21 @@ impl LiveLayer {
     /// Caller MUST call `expand_content_bbox(...)` for additive edits (or leave unchanged for erase).
     #[inline]
     pub(crate) fn pixels_mut_raw(&mut self) -> &mut Vec<u32> {
-        self.pixel_gen = self.pixel_gen.wrapping_add(1);
+        self.pixel_gen = alloc_pixel_gen();
         Arc::make_mut(&mut self.pixels)
     }
 
     #[inline]
     pub fn take_pixels_owned(&mut self) -> Vec<u32> {
         self.content_bbox_dirty = true;
-        self.pixel_gen = self.pixel_gen.wrapping_add(1);
+        self.pixel_gen = alloc_pixel_gen();
         std::mem::take(Arc::make_mut(&mut self.pixels))
     }
 
     #[inline]
     pub fn set_pixels_owned(&mut self, pixels: Vec<u32>) {
         self.content_bbox_dirty = true;
-        self.pixel_gen = self.pixel_gen.wrapping_add(1);
+        self.pixel_gen = alloc_pixel_gen();
         if let Some(existing) = Arc::get_mut(&mut self.pixels) {
             *existing = pixels;
         } else {
@@ -162,7 +189,7 @@ impl LiveLayer {
     #[inline]
     pub fn set_pixels_arc(&mut self, pixels: Arc<Vec<u32>>) {
         self.content_bbox_dirty = true;
-        self.pixel_gen = self.pixel_gen.wrapping_add(1);
+        self.pixel_gen = alloc_pixel_gen();
         self.pixels = pixels;
     }
 
@@ -322,12 +349,75 @@ pub struct PixelTileDelta {
     pub content_bbox: Option<(u32, u32, u32, u32)>,
     pub content_bbox_dirty: bool,
     pub overflow: Option<LayerOverflowBuffer>,
+    pub revision: u64,
+}
+
+/// Lightweight non-pixel metadata snapshot of a layer for zero-copy Undo/Redo.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerMetaSnapshot {
+    pub name: String,
+    pub visible: bool,
+    pub opacity: f64,
+    pub locked: bool,
+    pub clipping_mask: bool,
+    pub blend_mode: BlendMode,
+}
+
+/// Bidirectional lightweight delta for layer metadata edits (visibility, opacity, blend mode, clipping, name, lock).
+#[derive(Clone, Debug)]
+pub struct LayerMetaDelta {
+    pub layer_id: String,
+    pub meta: LayerMetaSnapshot,
+    pub revision: u64,
+}
+
+/// Bidirectional lightweight delta for selection mask edits (`select_all`, `deselect`, `invert_selection`, etc.).
+#[derive(Clone)]
+pub struct SelectionDelta {
+    pub selection_mask: Option<Arc<Vec<u8>>>,
+    pub revision: u64,
+}
+
+/// Bidirectional lightweight delta for perspective ruler edits (mode, visibility, horizon, vanishing points, reset).
+#[derive(Clone, Debug)]
+pub struct PerspectiveDelta {
+    pub guide: PerspectiveGuide,
+    pub revision: u64,
+}
+
+/// Compare two `PerspectiveGuide` states ignoring transient drag/snap-lock fields.
+pub fn perspective_guide_eq(a: &PerspectiveGuide, b: &PerspectiveGuide) -> bool {
+    let pt_eq = |p: Point2, q: Point2| (p.x - q.x).abs() <= 1e-6 && (p.y - q.y).abs() <= 1e-6;
+    let opt_pt_eq = |p: Option<Point2>, q: Option<Point2>| match (p, q) {
+        (Some(p), Some(q)) => pt_eq(p, q),
+        (None, None) => true,
+        _ => false,
+    };
+    a.mode == b.mode
+        && a.enabled == b.enabled
+        && a.visible == b.visible
+        && (a.horizon_y - b.horizon_y).abs() <= 1e-6
+        && pt_eq(a.vp1, b.vp1)
+        && opt_pt_eq(a.vp2, b.vp2)
+        && opt_pt_eq(a.vp3, b.vp3)
+        && (a.snap_angle_tolerance_degrees - b.snap_angle_tolerance_degrees).abs() <= 1e-6
+}
+
+/// Return a sanitized clone of `PerspectiveGuide` with transient drag/lock handles cleared.
+pub fn sanitize_perspective_guide(guide: &PerspectiveGuide) -> PerspectiveGuide {
+    let mut g = guide.clone();
+    g.pointer_up();
+    g.reset_lock();
+    g
 }
 
 #[derive(Clone)]
 pub enum HistoryEntry {
     Full(HistorySnapshot),
     PixelTiles(PixelTileDelta),
+    LayerMeta(LayerMetaDelta),
+    Selection(SelectionDelta),
+    Perspective(PerspectiveDelta),
 }
 
 /// Active per-stroke 64×64 tile recorder. Captures each modified tile's original pixels
@@ -396,6 +486,8 @@ pub struct HistorySnapshot {
     pub layers: Vec<LayerHistoryData>,
     pub selected_layer_id: String,
     pub selection_mask: Option<Arc<Vec<u8>>>,
+    pub perspective: PerspectiveGuide,
+    pub revision: u64,
 }
 
 #[derive(Clone)]
@@ -494,7 +586,16 @@ impl Default for SelectionCache {
 pub struct LiveFilterBackup {
     pub layer_id: String,
     pub original_pixels: Arc<Vec<u32>>,
+    pub original_overflow: Option<LayerOverflowBuffer>,
+    pub original_text: Option<RinTextData>,
+    pub original_text_box_size: Option<(f32, f32)>,
+    /// Cached tight non-transparent bounding box `(x0, y0, x1, y1)` of `original_pixels`.
+    pub original_content_bbox: Option<(u32, u32, u32, u32)>,
     pub session: FilterSessionState,
+    /// Generation id of the latest filter preview pixels currently written into the layer.
+    pub applied_generation: u64,
+    /// True only when the layer currently holds the 100% full-resolution exact result for `applied_generation`.
+    pub preview_is_full_res: bool,
 }
 
 /// Active 10-handle free transform backup & state.
@@ -502,6 +603,9 @@ pub struct LiveFilterBackup {
 pub struct LiveTransformBackup {
     pub layer_id: String,
     pub original_pixels: Arc<Vec<u32>>,
+    pub original_overflow: Option<LayerOverflowBuffer>,
+    pub original_text: Option<RinTextData>,
+    pub original_text_box_size: Option<(f32, f32)>,
     pub state: FreeTransformState,
     /// Half-open pixel bounds `(x0, y0, x1, y1)` dirtied by the latest transform preview.
     pub last_dirty_bounds: Option<(u32, u32, u32, u32)>,
@@ -642,6 +746,12 @@ pub struct LiveDocument {
     pub undo_stack: VecDeque<HistoryEntry>,
     pub redo_stack: Vec<HistoryEntry>,
     pub tile_undo_recorder: Option<StrokeTileRecorder>,
+    /// Unique revision id of the document's current history node.
+    pub history_revision: u64,
+    /// History revision corresponding to the last saved/opened clean state.
+    pub saved_history_revision: Option<u64>,
+    /// Strictly monotonic counter for allocating unique history node revisions across branches.
+    next_history_revision: u64,
     pub view_zoom: f64,
     pub view_pan_x: f64,
     pub view_pan_y: f64,
@@ -722,6 +832,9 @@ impl LiveDocument {
             undo_stack: VecDeque::new(),
             redo_stack: Vec::new(),
             tile_undo_recorder: None,
+            history_revision: 0,
+            saved_history_revision: Some(0),
+            next_history_revision: 1,
             view_zoom: 1.0,
             view_pan_x: 0.0,
             view_pan_y: 0.0,
@@ -781,7 +894,7 @@ impl LiveDocument {
                 thumb_dirty: true,
                 content_bbox: None,
                 content_bbox_dirty: true,
-                pixel_gen: 0,
+                pixel_gen: alloc_pixel_gen(),
             });
         }
         if layers.is_empty() {
@@ -841,6 +954,9 @@ impl LiveDocument {
             undo_stack: VecDeque::new(),
             redo_stack: Vec::new(),
             tile_undo_recorder: None,
+            history_revision: 0,
+            saved_history_revision: Some(0),
+            next_history_revision: 1,
             view_zoom: 1.0,
             view_pan_x: 0.0,
             view_pan_y: 0.0,
@@ -1174,6 +1290,47 @@ impl LiveDocument {
     // Undo / Redo History
     // -------------------------------------------------------------------------
 
+    #[inline]
+    fn alloc_history_revision(&mut self) -> u64 {
+        let rev = self.next_history_revision;
+        self.next_history_revision = self.next_history_revision.wrapping_add(1).max(1);
+        rev
+    }
+
+    #[inline]
+    pub fn sync_dirty_from_revision(&mut self) {
+        self.dirty = self.saved_history_revision != Some(self.history_revision);
+    }
+
+    /// Record the current history revision as saved/clean (`dirty = false`).
+    pub fn mark_saved(&mut self) {
+        self.saved_history_revision = Some(self.history_revision);
+        self.dirty = false;
+    }
+
+    /// Immediately trim existing undo/redo stacks to match a new `history_limit`.
+    pub fn trim_history(&mut self, history_limit: usize) {
+        let limit = history_limit.clamp(5, 200);
+        while self.undo_stack.len() > limit {
+            self.undo_stack.pop_front();
+        }
+        if self.redo_stack.len() > limit {
+            let excess = self.redo_stack.len() - limit;
+            self.redo_stack.drain(0..excess);
+        }
+    }
+
+    fn push_history_entry(&mut self, entry: HistoryEntry, history_limit: usize) {
+        let limit = history_limit.clamp(5, 200);
+        self.history_revision = self.alloc_history_revision();
+        self.undo_stack.push_back(entry);
+        while self.undo_stack.len() > limit {
+            self.undo_stack.pop_front();
+        }
+        self.redo_stack.clear();
+        self.sync_dirty_from_revision();
+    }
+
     pub fn capture_snapshot(&self) -> HistorySnapshot {
         HistorySnapshot {
             width: self.width,
@@ -1197,6 +1354,8 @@ impl LiveDocument {
                 .collect(),
             selected_layer_id: self.selected_layer_id.clone(),
             selection_mask: self.selection_mask.clone(),
+            perspective: sanitize_perspective_guide(&self.perspective),
+            revision: self.history_revision,
         }
     }
 
@@ -1204,20 +1363,65 @@ impl LiveDocument {
         if self.tile_undo_recorder.is_some() {
             let _ = self.commit_tile_undo(history_limit);
         }
-        let limit = history_limit.clamp(5, 200);
         let snap = self.capture_snapshot();
-        self.undo_stack.push_back(HistoryEntry::Full(snap));
-        while self.undo_stack.len() > limit {
-            self.undo_stack.pop_front();
+        self.push_history_entry(HistoryEntry::Full(snap), history_limit);
+    }
+
+    /// Push a lightweight layer metadata delta onto `undo_stack` without cloning pixel buffers.
+    pub fn push_layer_meta_undo(
+        &mut self,
+        layer_id: &str,
+        before_meta: LayerMetaSnapshot,
+        history_limit: usize,
+    ) {
+        if self.tile_undo_recorder.is_some() {
+            let _ = self.commit_tile_undo(history_limit);
         }
-        self.redo_stack.clear();
+        let delta = LayerMetaDelta {
+            layer_id: layer_id.to_string(),
+            meta: before_meta,
+            revision: self.history_revision,
+        };
+        self.push_history_entry(HistoryEntry::LayerMeta(delta), history_limit);
+    }
+
+    /// Push a lightweight selection mask delta onto `undo_stack`.
+    pub fn push_selection_undo(
+        &mut self,
+        before_mask: Option<Arc<Vec<u8>>>,
+        history_limit: usize,
+    ) {
+        if self.tile_undo_recorder.is_some() {
+            let _ = self.commit_tile_undo(history_limit);
+        }
+        let delta = SelectionDelta {
+            selection_mask: before_mask,
+            revision: self.history_revision,
+        };
+        self.push_history_entry(HistoryEntry::Selection(delta), history_limit);
+    }
+
+    /// Push a lightweight perspective guide delta onto `undo_stack`.
+    pub fn push_perspective_undo(
+        &mut self,
+        before_guide: PerspectiveGuide,
+        history_limit: usize,
+    ) {
+        if self.tile_undo_recorder.is_some() {
+            let _ = self.commit_tile_undo(history_limit);
+        }
+        let delta = PerspectiveDelta {
+            guide: sanitize_perspective_guide(&before_guide),
+            revision: self.history_revision,
+        };
+        self.push_history_entry(HistoryEntry::Perspective(delta), history_limit);
     }
 
     /// Begin incremental 64×64 tile-delta undo recording for a localized pixel stroke on `layer_id`.
     /// Does NOT clone `layer.pixels`, keeping `Arc::strong_count == 1` across consecutive strokes.
-    pub fn begin_tile_undo(&mut self, layer_id: &str) -> bool {
+    pub fn begin_tile_undo(&mut self, layer_id: &str, history_limit: usize) -> bool {
         if self.tile_undo_recorder.is_some() {
-            let _ = self.commit_tile_undo(50);
+            let _ = self.commit_tile_undo(history_limit);
         }
         let Some(idx) = self.layer_index(layer_id) else {
             return false;
@@ -1351,7 +1555,6 @@ impl LiveDocument {
         if rec.tiles.is_empty() {
             return false;
         }
-        let limit = history_limit.clamp(5, 200);
         let delta = PixelTileDelta {
             layer_id: rec.layer_id,
             width: rec.width,
@@ -1360,12 +1563,9 @@ impl LiveDocument {
             content_bbox: rec.before_content_bbox,
             content_bbox_dirty: rec.before_content_bbox_dirty,
             overflow: rec.before_overflow,
+            revision: self.history_revision,
         };
-        self.undo_stack.push_back(HistoryEntry::PixelTiles(delta));
-        while self.undo_stack.len() > limit {
-            self.undo_stack.pop_front();
-        }
-        self.redo_stack.clear();
+        self.push_history_entry(HistoryEntry::PixelTiles(delta), history_limit);
         true
     }
 
@@ -1376,9 +1576,11 @@ impl LiveDocument {
             return false;
         };
         if rec.tiles.is_empty() || rec.width != self.width || rec.height != self.height {
+            self.sync_dirty_from_revision();
             return false;
         }
         let Some(idx) = self.layers.iter().position(|l| l.id == rec.layer_id) else {
+            self.sync_dirty_from_revision();
             return false;
         };
         let canvas_w = self.width as usize;
@@ -1390,6 +1592,7 @@ impl LiveDocument {
         {
             let dst = self.layers[idx].pixels_mut_raw();
             if dst.len() < canvas_w.saturating_mul(canvas_h) {
+                self.sync_dirty_from_revision();
                 return false;
             }
             for tile in &rec.tiles {
@@ -1420,30 +1623,35 @@ impl LiveDocument {
                 uy0 as i32,
                 ux1 as i32,
                 uy1 as i32,
-                true,
+                false,
             );
         }
+        self.sync_dirty_from_revision();
         true
     }
 
     /// In-place swap a `PixelTileDelta` with the target layer's pixels and mark only the
     /// union dirty rect of the touched tiles (`< 0.2ms`, keeping `Arc::strong_count == 1`).
-    fn apply_tile_delta(&mut self, mut delta: PixelTileDelta) -> Option<PixelTileDelta> {
+    /// Returns `Err(delta)` untouched if the target layer is missing or dimensions mismatch
+    /// so callers never silently swallow a history entry.
+    fn apply_tile_delta(&mut self, mut delta: PixelTileDelta) -> Result<PixelTileDelta, PixelTileDelta> {
         if delta.width != self.width || delta.height != self.height {
-            return None;
+            return Err(delta);
         }
-        let idx = self.layer_index(&delta.layer_id)?;
+        let Some(idx) = self.layer_index(&delta.layer_id) else {
+            return Err(delta);
+        };
         let canvas_w = self.width as usize;
         let canvas_h = self.height as usize;
+        if self.layers[idx].pixels.len() < canvas_w.saturating_mul(canvas_h) {
+            return Err(delta);
+        }
         let mut ux0 = self.width;
         let mut uy0 = self.height;
         let mut ux1 = 0u32;
         let mut uy1 = 0u32;
         {
             let layer_pixels = self.layers[idx].pixels_mut_raw();
-            if layer_pixels.len() < canvas_w.saturating_mul(canvas_h) {
-                return None;
-            }
             for tile in &mut delta.tiles {
                 let px0 = tile.tx * UNDO_TILE_SIZE;
                 let py0 = tile.ty * UNDO_TILE_SIZE;
@@ -1471,14 +1679,13 @@ impl LiveDocument {
             &mut delta.content_bbox_dirty,
         );
         std::mem::swap(&mut self.layers[idx].overflow, &mut delta.overflow);
+        std::mem::swap(&mut self.history_revision, &mut delta.revision);
         self.layers[idx].thumb_dirty = true;
 
         let had_overlay_preview = self.selection_preview.take().is_some()
             || !self.polygon_selection_points.is_empty()
             || self.shape_preview.take().is_some()
             || self.perspective_pen_preview.take().is_some()
-            || self.filter_backup.take().is_some()
-            || self.free_transform.take().is_some()
             || self.layer_adjust_preview.take().is_some()
             || self.active_text_preview.take().is_some();
         self.polygon_selection_points.clear();
@@ -1493,14 +1700,79 @@ impl LiveDocument {
                 uy0 as i32,
                 ux1 as i32,
                 uy1 as i32,
-                true,
+                false,
             );
         } else {
             self.revision = self.revision.saturating_add(1);
             self.updated_at_micros = now_micros();
-            self.dirty = true;
         }
-        Some(delta)
+        self.sync_dirty_from_revision();
+        Ok(delta)
+    }
+
+    /// In-place swap a lightweight `LayerMetaDelta` with the target layer's metadata without
+    /// cloning pixel buffers or invalidating unchanged caches.
+    fn apply_layer_meta_delta(
+        &mut self,
+        mut delta: LayerMetaDelta,
+    ) -> Result<LayerMetaDelta, LayerMetaDelta> {
+        let Some(idx) = self.layer_index(&delta.layer_id) else {
+            return Err(delta);
+        };
+        let opacity_changed = (self.layers[idx].opacity - delta.meta.opacity).abs() > 1e-6;
+        let visible_changed = self.layers[idx].visible != delta.meta.visible;
+        let clipping_changed = self.layers[idx].clipping_mask != delta.meta.clipping_mask;
+        let blend_changed = self.layers[idx].blend_mode != delta.meta.blend_mode;
+
+        std::mem::swap(&mut self.layers[idx].name, &mut delta.meta.name);
+        std::mem::swap(&mut self.layers[idx].visible, &mut delta.meta.visible);
+        std::mem::swap(&mut self.layers[idx].opacity, &mut delta.meta.opacity);
+        std::mem::swap(&mut self.layers[idx].locked, &mut delta.meta.locked);
+        std::mem::swap(
+            &mut self.layers[idx].clipping_mask,
+            &mut delta.meta.clipping_mask,
+        );
+        std::mem::swap(&mut self.layers[idx].blend_mode, &mut delta.meta.blend_mode);
+        std::mem::swap(&mut self.history_revision, &mut delta.revision);
+
+        if visible_changed || clipping_changed || blend_changed {
+            self.mark_changed(false);
+        } else if opacity_changed {
+            self.mark_layer_opacity_changed(&delta.layer_id, false);
+        } else {
+            self.revision = self.revision.saturating_add(1);
+            self.updated_at_micros = now_micros();
+        }
+        self.sync_dirty_from_revision();
+        Ok(delta)
+    }
+
+    /// In-place swap a lightweight `SelectionDelta` and refresh selection cache + overlay.
+    fn apply_selection_delta(&mut self, mut delta: SelectionDelta) -> SelectionDelta {
+        std::mem::swap(&mut self.selection_mask, &mut delta.selection_mask);
+        std::mem::swap(&mut self.history_revision, &mut delta.revision);
+        self.invalidate_selection_cache();
+        self.selection_preview = None;
+        self.polygon_selection_points.clear();
+        self.polygon_last_tap_ms = None;
+        self.polygon_last_tap_pos = None;
+        self.mark_overlay_changed();
+        self.sync_dirty_from_revision();
+        delta
+    }
+
+    /// In-place swap a lightweight `PerspectiveDelta` and refresh overlay.
+    fn apply_perspective_delta(&mut self, mut delta: PerspectiveDelta) -> PerspectiveDelta {
+        std::mem::swap(&mut self.perspective, &mut delta.guide);
+        self.perspective.pointer_up();
+        self.perspective.reset_lock();
+        delta.guide.pointer_up();
+        delta.guide.reset_lock();
+        self.perspective_pen_preview = None;
+        std::mem::swap(&mut self.history_revision, &mut delta.revision);
+        self.mark_overlay_changed();
+        self.sync_dirty_from_revision();
+        delta
     }
 
     pub fn restore_snapshot(&mut self, snap: HistorySnapshot) {
@@ -1509,6 +1781,7 @@ impl LiveDocument {
         self.width = snap.width;
         self.height = snap.height;
         if dim_changed {
+            self.view_auto_fitted = false;
             crate::native_bridge::bump_viewport_revision();
         }
         self.layers = snap
@@ -1530,11 +1803,13 @@ impl LiveDocument {
                 thumb_dirty: true,
                 content_bbox: None,
                 content_bbox_dirty: true,
-                pixel_gen: 0,
+                pixel_gen: alloc_pixel_gen(),
             })
             .collect();
         self.selected_layer_id = snap.selected_layer_id;
         self.selection_mask = snap.selection_mask;
+        self.perspective = sanitize_perspective_guide(&snap.perspective);
+        self.history_revision = snap.revision;
         self.invalidate_selection_cache();
         self.overlay_revision = self.overlay_revision.saturating_add(1);
         self.selection_preview = None;
@@ -1545,72 +1820,147 @@ impl LiveDocument {
         self.free_transform = None;
         self.layer_adjust_preview = None;
         self.active_text_preview = None;
-        self.mark_changed(true);
-        self.refresh_thumbnails();
+        self.mark_changed(false);
+        self.sync_dirty_from_revision();
+    }
+
+    /// Roll back the most recent entry on `undo_stack` in-place WITHOUT pushing onto `redo_stack`.
+    /// Used when cancelling an in-progress gesture that had already pushed a snapshot so the
+    /// cancelled gesture never pollutes `redo_stack`.
+    pub fn rollback_last_undo(&mut self) -> bool {
+        if self.tile_undo_recorder.is_some() {
+            let _ = self.cancel_tile_undo();
+        }
+        let Some(prev) = self.undo_stack.pop_back() else {
+            return false;
+        };
+        match prev {
+            HistoryEntry::Full(snap) => {
+                self.restore_snapshot(snap);
+                true
+            }
+            HistoryEntry::PixelTiles(delta) => match self.apply_tile_delta(delta) {
+                Ok(_) => true,
+                Err(unapplied) => {
+                    self.undo_stack.push_back(HistoryEntry::PixelTiles(unapplied));
+                    false
+                }
+            },
+            HistoryEntry::LayerMeta(delta) => match self.apply_layer_meta_delta(delta) {
+                Ok(_) => true,
+                Err(unapplied) => {
+                    self.undo_stack.push_back(HistoryEntry::LayerMeta(unapplied));
+                    false
+                }
+            },
+            HistoryEntry::Selection(delta) => {
+                let _ = self.apply_selection_delta(delta);
+                true
+            }
+            HistoryEntry::Perspective(delta) => {
+                let _ = self.apply_perspective_delta(delta);
+                true
+            }
+        }
     }
 
     pub fn undo(&mut self, history_limit: usize) -> bool {
         if self.tile_undo_recorder.is_some() {
             let _ = self.commit_tile_undo(history_limit);
         }
+        if self.filter_backup.is_some() {
+            return self.cancel_filter();
+        }
+        if self.free_transform.is_some() {
+            return self.cancel_free_transform();
+        }
         let Some(prev) = self.undo_stack.pop_back() else {
             return false;
         };
         let limit = history_limit.clamp(5, 200);
-        match prev {
+        let redo_entry = match prev {
             HistoryEntry::Full(snap) => {
                 let current = self.capture_snapshot();
-                self.redo_stack.push(HistoryEntry::Full(current));
-                if self.redo_stack.len() > limit {
-                    let excess = self.redo_stack.len() - limit;
-                    self.redo_stack.drain(0..excess);
-                }
                 self.restore_snapshot(snap);
-                true
+                HistoryEntry::Full(current)
             }
-            HistoryEntry::PixelTiles(delta) => {
-                let Some(swapped) = self.apply_tile_delta(delta) else {
+            HistoryEntry::PixelTiles(delta) => match self.apply_tile_delta(delta) {
+                Ok(swapped) => HistoryEntry::PixelTiles(swapped),
+                Err(unapplied) => {
+                    self.undo_stack.push_back(HistoryEntry::PixelTiles(unapplied));
                     return false;
-                };
-                self.redo_stack.push(HistoryEntry::PixelTiles(swapped));
-                if self.redo_stack.len() > limit {
-                    let excess = self.redo_stack.len() - limit;
-                    self.redo_stack.drain(0..excess);
                 }
-                true
+            },
+            HistoryEntry::LayerMeta(delta) => match self.apply_layer_meta_delta(delta) {
+                Ok(swapped) => HistoryEntry::LayerMeta(swapped),
+                Err(unapplied) => {
+                    self.undo_stack.push_back(HistoryEntry::LayerMeta(unapplied));
+                    return false;
+                }
+            },
+            HistoryEntry::Selection(delta) => {
+                let swapped = self.apply_selection_delta(delta);
+                HistoryEntry::Selection(swapped)
             }
+            HistoryEntry::Perspective(delta) => {
+                let swapped = self.apply_perspective_delta(delta);
+                HistoryEntry::Perspective(swapped)
+            }
+        };
+        self.redo_stack.push(redo_entry);
+        if self.redo_stack.len() > limit {
+            let excess = self.redo_stack.len() - limit;
+            self.redo_stack.drain(0..excess);
         }
+        true
     }
 
     pub fn redo(&mut self, history_limit: usize) -> bool {
         if self.tile_undo_recorder.is_some() {
-            let _ = self.commit_tile_undo(history_limit);
+            // Cancel any stray uncommitted tile recorder instead of committing (which would wipe redo_stack).
+            let _ = self.cancel_tile_undo();
+        }
+        if self.filter_backup.is_some() || self.free_transform.is_some() {
+            return false;
         }
         let Some(next) = self.redo_stack.pop() else {
             return false;
         };
         let limit = history_limit.clamp(5, 200);
-        match next {
+        let undo_entry = match next {
             HistoryEntry::Full(snap) => {
                 let current = self.capture_snapshot();
-                self.undo_stack.push_back(HistoryEntry::Full(current));
-                while self.undo_stack.len() > limit {
-                    self.undo_stack.pop_front();
-                }
                 self.restore_snapshot(snap);
-                true
+                HistoryEntry::Full(current)
             }
-            HistoryEntry::PixelTiles(delta) => {
-                let Some(swapped) = self.apply_tile_delta(delta) else {
+            HistoryEntry::PixelTiles(delta) => match self.apply_tile_delta(delta) {
+                Ok(swapped) => HistoryEntry::PixelTiles(swapped),
+                Err(unapplied) => {
+                    self.redo_stack.push(HistoryEntry::PixelTiles(unapplied));
                     return false;
-                };
-                self.undo_stack.push_back(HistoryEntry::PixelTiles(swapped));
-                while self.undo_stack.len() > limit {
-                    self.undo_stack.pop_front();
                 }
-                true
+            },
+            HistoryEntry::LayerMeta(delta) => match self.apply_layer_meta_delta(delta) {
+                Ok(swapped) => HistoryEntry::LayerMeta(swapped),
+                Err(unapplied) => {
+                    self.redo_stack.push(HistoryEntry::LayerMeta(unapplied));
+                    return false;
+                }
+            },
+            HistoryEntry::Selection(delta) => {
+                let swapped = self.apply_selection_delta(delta);
+                HistoryEntry::Selection(swapped)
             }
+            HistoryEntry::Perspective(delta) => {
+                let swapped = self.apply_perspective_delta(delta);
+                HistoryEntry::Perspective(swapped)
+            }
+        };
+        self.undo_stack.push_back(undo_entry);
+        while self.undo_stack.len() > limit {
+            self.undo_stack.pop_front();
         }
+        true
     }
 
     // -------------------------------------------------------------------------
@@ -2943,6 +3293,9 @@ impl LiveDocument {
         let softness = softness.clamp(0.0, 1.0);
         let dx = curr.x - prev.x;
         let dy = curr.y - prev.y;
+        if dx.abs() < 1e-4 && dy.abs() < 1e-4 {
+            return false;
+        }
 
         let min_x = ((curr.x - r).floor() as i32).max(0);
         let max_x = ((curr.x + r).ceil() as i32).min(w - 1);
@@ -3031,6 +3384,9 @@ impl LiveDocument {
         let mix = mix.clamp(0.0, 1.0);
         let dx = curr.x - prev.x;
         let dy = curr.y - prev.y;
+        if dx.abs() < 1e-4 && dy.abs() < 1e-4 {
+            return false;
+        }
 
         let min_x = ((curr.x - r).floor() as i32).max(0);
         let max_x = ((curr.x + r).ceil() as i32).min(w - 1);
@@ -3206,7 +3562,8 @@ impl LiveDocument {
         ) else {
             return false;
         };
-        self.push_undo(history_limit);
+        let before_mask = self.selection_mask.clone();
+        self.push_selection_undo(before_mask, history_limit);
         if additive {
             if let Some(existing_arc) = self.selection_mask.as_mut() {
                 let existing = Arc::make_mut(existing_arc);
@@ -3672,24 +4029,50 @@ impl LiveDocument {
     // All 12 Layer Filters & Color Range (live preview + commit/cancel)
     // -------------------------------------------------------------------------
 
-    pub fn begin_filter(&mut self, kind: FilterKind) -> Result<FilterSessionState, String> {
+    /// Initialize a live-filter session and lossless backup WITHOUT running the filter synchronously.
+    /// Callers driving an async preview worker (`CoreState::begin_filter_async`) schedule the first
+    /// preview frame immediately off-thread; synchronous callers can use `begin_filter`.
+    pub fn begin_filter_session(&mut self, kind: FilterKind) -> Result<FilterSessionState, String> {
         if self.filter_backup.is_some() {
             self.cancel_filter();
         }
-        let layer = self
-            .selected_layer()
+        let w = self.width;
+        let h = self.height;
+        let sel_idx = self
+            .selected_layer_index()
             .ok_or_else(|| "当前没有选中的图层".to_string())?;
-        if layer.locked {
+        if self.layers[sel_idx].locked {
             return Err("当前图层已锁定，无法应用滤镜".to_string());
         }
+        let original_content_bbox = self.layers[sel_idx].ensure_content_bbox(w, h);
+        let layer = &self.layers[sel_idx];
         let orig = layer.pixels.clone();
+        let orig_overflow = layer.overflow.clone();
+        let orig_text = layer.text.clone();
+        let orig_text_box_size = layer.text_box_size;
+        let layer_id = layer.id.clone();
+
         let current_colors = if kind == FilterKind::ColorRange {
-            let orig_rgba = argb_to_rgba(&orig);
-            count_layer_colors(Some(&orig_rgba), None).max(1) as i64
+            let pixel_count = (w as u64).saturating_mul(h as u64);
+            if pixel_count <= 640 * 640 {
+                let orig_rgba = argb_to_rgba(&orig);
+                count_layer_colors(Some(&orig_rgba), None).max(1) as i64
+            } else {
+                // Fast bounded sample for instant dialog-free open on large canvases;
+                // the background full-res pass updates the exact color count automatically.
+                let longest = w.max(h).max(1);
+                let scale = 512.0 / (longest as f64);
+                let dw = ((w as f64 * scale).round() as u32).max(16).min(w);
+                let dh = ((h as f64 * scale).round() as u32).max(16).min(h);
+                let sampled = resample_argb_bilinear(&orig, w, h, dw, dh);
+                let sampled_rgba = argb_to_rgba(&sampled);
+                count_layer_colors(Some(&sampled_rgba), None).max(1) as i64
+            }
         } else {
             1
         };
-        let session = FilterSessionState {
+
+        let mut session = FilterSessionState {
             active: true,
             kind,
             edge_softening_level: 2,
@@ -3708,14 +4091,30 @@ impl LiveDocument {
             binarize_threshold: 128,
             color_range_current_colors: current_colors,
             color_range_target_colors: current_colors.clamp(1, 256),
+            is_preview_pending: false,
         };
-        let layer_id = layer.id.clone();
+        let is_identity = filter_is_identity(&session);
+        session.is_preview_pending = !is_identity;
+
         self.filter_backup = Some(LiveFilterBackup {
             layer_id,
             original_pixels: orig,
+            original_overflow: orig_overflow,
+            original_text: orig_text,
+            original_text_box_size: orig_text_box_size,
+            original_content_bbox,
             session: session.clone(),
+            applied_generation: 0,
+            preview_is_full_res: is_identity,
         });
-        self.preview_filter(&session)?;
+        Ok(session)
+    }
+
+    pub fn begin_filter(&mut self, kind: FilterKind) -> Result<FilterSessionState, String> {
+        let session = self.begin_filter_session(kind)?;
+        if !filter_is_identity(&session) {
+            return self.preview_filter(&session);
+        }
         Ok(session)
     }
 
@@ -3725,75 +4124,34 @@ impl LiveDocument {
         };
         let layer_id = backup.layer_id.clone();
         let orig = backup.original_pixels.clone();
+        let content_bbox = backup.original_content_bbox;
         let w = self.width;
         let h = self.height;
 
-        let filtered = apply_filter_pixels(&orig, w, h, session);
+        let (merged, updated_color_count) = compute_filter_full_preview(
+            &orig,
+            w,
+            h,
+            session,
+            content_bbox,
+            self.selection_mask.as_deref().map(Vec::as_slice),
+        );
 
         let mut next_session = session.clone();
         next_session.active = true;
-        if session.kind == FilterKind::ColorRange {
-            let filtered_rgba = argb_to_rgba(&filtered);
-            let updated_colors = count_layer_colors(Some(&filtered_rgba), None) as i64;
+        next_session.is_preview_pending = false;
+        if let Some(updated_colors) = updated_color_count {
             next_session.color_range_current_colors = updated_colors;
         }
 
         if let Some(idx) = self.layer_index(&layer_id) {
-            let selection = self.selection_mask.as_deref();
-            if let Some(mask) = selection {
-                let mut merged = (*orig).clone();
-                #[cfg(not(target_family = "wasm"))]
-                {
-                    if merged.len() >= COMPOSITE_PARALLEL_PIXEL_THRESHOLD {
-                        let chunk_len = (w as usize).max(1) * ((4096 / (w as usize).max(1)).max(1));
-                        merged
-                            .par_chunks_mut(chunk_len)
-                            .enumerate()
-                            .for_each(|(ci, dst_chunk)| {
-                                let base = ci * chunk_len;
-                                let m_slice = mask.get(base..base + dst_chunk.len());
-                                let f_slice = &filtered[base..base + dst_chunk.len()];
-                                if let Some(m) = m_slice {
-                                    for ((px, &mv), &fv) in
-                                        dst_chunk.iter_mut().zip(m.iter()).zip(f_slice.iter())
-                                    {
-                                        if mv != 0 {
-                                            *px = fv;
-                                        }
-                                    }
-                                } else {
-                                    for (offset, px) in dst_chunk.iter_mut().enumerate() {
-                                        if mask.get(base + offset).copied().unwrap_or(0) != 0 {
-                                            *px = f_slice[offset];
-                                        }
-                                    }
-                                }
-                            });
-                    } else {
-                        for (i, px) in merged.iter_mut().enumerate() {
-                            if mask.get(i).copied().unwrap_or(0) != 0 {
-                                *px = filtered[i];
-                            }
-                        }
-                    }
-                }
-                #[cfg(target_family = "wasm")]
-                {
-                    for (i, px) in merged.iter_mut().enumerate() {
-                        if mask.get(i).copied().unwrap_or(0) != 0 {
-                            *px = filtered[i];
-                        }
-                    }
-                }
-                self.layers[idx].set_pixels_owned(merged);
-            } else {
-                self.layers[idx].set_pixels_owned(filtered);
-            }
+            self.layers[idx].set_pixels_owned(merged);
             self.layers[idx].overflow = None;
             self.layers[idx].thumb_dirty = true;
         }
         if let Some(b) = self.filter_backup.as_mut() {
             b.session = next_session.clone();
+            b.preview_is_full_res = true;
         }
         if self.selected_layer_id == layer_id {
             self.mark_active_layer_changed(false);
@@ -3803,23 +4161,126 @@ impl LiveDocument {
         Ok(next_session)
     }
 
+    /// Write a background-computed filter preview frame into the target layer after validating
+    /// that the live filter session is still active on the same layer.
+    pub fn apply_async_filter_preview(
+        &mut self,
+        layer_id: &str,
+        pixels: Vec<u32>,
+        color_range_current: Option<i64>,
+        generation: u64,
+        is_full_res: bool,
+    ) -> bool {
+        let Some(backup) = self.filter_backup.as_ref() else {
+            return false;
+        };
+        if backup.layer_id != layer_id {
+            return false;
+        }
+        let Some(idx) = self.layer_index(layer_id) else {
+            return false;
+        };
+        self.layers[idx].set_pixels_owned(pixels);
+        self.layers[idx].overflow = None;
+        self.layers[idx].thumb_dirty = true;
+        if let Some(b) = self.filter_backup.as_mut() {
+            b.applied_generation = generation;
+            b.preview_is_full_res = is_full_res;
+            b.session.is_preview_pending = !is_full_res;
+            if let Some(updated_colors) = color_range_current {
+                b.session.color_range_current_colors = updated_colors;
+            }
+        }
+        if self.selected_layer_id == layer_id {
+            self.mark_active_layer_changed(false);
+        } else {
+            self.mark_changed(false);
+        }
+        true
+    }
+
+    /// Guarantee that the active filter layer contains the 100% full-resolution exact output
+    /// for the latest parameters before `commit_filter` pushes the history entry.
+    pub fn ensure_filter_full_res_before_commit(&mut self, expected_generation: u64) {
+        let needs_recompute = match self.filter_backup.as_ref() {
+            Some(b) => !(b.preview_is_full_res && b.applied_generation == expected_generation),
+            None => return,
+        };
+        if !needs_recompute {
+            return;
+        }
+        let Some((layer_id, orig, content_bbox, session)) = self.filter_backup.as_ref().map(|b| {
+            (
+                b.layer_id.clone(),
+                b.original_pixels.clone(),
+                b.original_content_bbox,
+                b.session.clone(),
+            )
+        }) else {
+            return;
+        };
+        if filter_is_identity(&session) {
+            if let Some(idx) = self.layer_index(&layer_id) {
+                self.layers[idx].set_pixels_arc(orig);
+                self.layers[idx].overflow = None;
+                self.layers[idx].thumb_dirty = true;
+            }
+            if let Some(b) = self.filter_backup.as_mut() {
+                b.applied_generation = expected_generation;
+                b.preview_is_full_res = true;
+                b.session.is_preview_pending = false;
+            }
+            return;
+        }
+        let w = self.width;
+        let h = self.height;
+        let (merged, updated_color_count) = compute_filter_full_preview(
+            &orig,
+            w,
+            h,
+            &session,
+            content_bbox,
+            self.selection_mask.as_deref().map(Vec::as_slice),
+        );
+        if let Some(idx) = self.layer_index(&layer_id) {
+            self.layers[idx].set_pixels_owned(merged);
+            self.layers[idx].overflow = None;
+            self.layers[idx].thumb_dirty = true;
+        }
+        if let Some(b) = self.filter_backup.as_mut() {
+            b.applied_generation = expected_generation;
+            b.preview_is_full_res = true;
+            b.session.is_preview_pending = false;
+            if let Some(updated_colors) = updated_color_count {
+                b.session.color_range_current_colors = updated_colors;
+            }
+        }
+    }
+
     pub fn commit_filter(&mut self, history_limit: usize) -> bool {
+        if self.tile_undo_recorder.is_some() {
+            let _ = self.commit_tile_undo(history_limit);
+        }
         let Some(backup) = self.filter_backup.take() else {
             return false;
         };
-        // Save the pre-filter state into undo stack!
+        if let Some(idx) = self.layer_index(&backup.layer_id) {
+            self.layers[idx].overflow = None;
+            self.layers[idx].text = None;
+            self.layers[idx].text_box_size = None;
+            self.layers[idx].thumb_dirty = true;
+        }
+        // Save the complete pre-filter state (including overflow & text metadata) into undo stack.
         let mut pre_snap = self.capture_snapshot();
         if let Some(l) = pre_snap.layers.iter_mut().find(|l| l.id == backup.layer_id) {
             l.pixels = backup.original_pixels;
+            l.overflow = backup.original_overflow;
+            l.text = backup.original_text;
+            l.text_box_size = backup.original_text_box_size;
         }
-        let limit = history_limit.clamp(5, 200);
-        self.undo_stack.push_back(HistoryEntry::Full(pre_snap));
-        while self.undo_stack.len() > limit {
-            self.undo_stack.pop_front();
-        }
-        self.redo_stack.clear();
+        self.push_history_entry(HistoryEntry::Full(pre_snap), history_limit);
         self.mark_changed(true);
-        self.refresh_thumbnails();
+        self.sync_dirty_from_revision();
         true
     }
 
@@ -3829,10 +4290,13 @@ impl LiveDocument {
         };
         if let Some(idx) = self.layer_index(&backup.layer_id) {
             self.layers[idx].set_pixels_arc(backup.original_pixels);
+            self.layers[idx].overflow = backup.original_overflow;
+            self.layers[idx].text = backup.original_text;
+            self.layers[idx].text_box_size = backup.original_text_box_size;
             self.layers[idx].thumb_dirty = true;
         }
         self.mark_changed(false);
-        self.refresh_thumbnails();
+        self.sync_dirty_from_revision();
         true
     }
 
@@ -3918,6 +4382,9 @@ impl LiveDocument {
         self.free_transform = Some(LiveTransformBackup {
             layer_id: layer.id.clone(),
             original_pixels: layer.pixels.clone(),
+            original_overflow: layer.overflow.clone(),
+            original_text: layer.text.clone(),
+            original_text_box_size: layer.text_box_size,
             state,
             last_dirty_bounds: init_bbox,
         });
@@ -3932,13 +4399,18 @@ impl LiveDocument {
         ft.state.reset();
         let layer_id = ft.layer_id.clone();
         let orig = ft.original_pixels.clone();
+        let orig_overflow = ft.original_overflow.clone();
+        let orig_text = ft.original_text.clone();
+        let orig_text_box_size = ft.original_text_box_size;
         let prev_bbox = ft.last_dirty_bounds;
         let next_bbox = transformed_state_bbox(&ft.state, self.width, self.height);
         ft.last_dirty_bounds = next_bbox;
         let view = free_transform_to_view(&ft.state, true);
         if let Some(idx) = self.layer_index(&layer_id) {
             self.layers[idx].set_pixels_arc(orig);
-            self.layers[idx].overflow = None;
+            self.layers[idx].overflow = orig_overflow;
+            self.layers[idx].text = orig_text;
+            self.layers[idx].text_box_size = orig_text_box_size;
             self.layers[idx].thumb_dirty = true;
             if let Some((dx0, dy0, dx1, dy1)) = union_u32_bbox(prev_bbox, next_bbox) {
                 self.mark_layer_changed_rect(
@@ -4044,6 +4516,23 @@ impl LiveDocument {
     }
 
     pub fn apply_free_transform(&mut self, history_limit: usize) -> bool {
+        if self.tile_undo_recorder.is_some() {
+            let _ = self.commit_tile_undo(history_limit);
+        }
+        let is_identity = match self.free_transform.as_ref() {
+            Some(ft) => {
+                (ft.state.translation.x - ft.state.base_translation.x).abs() < 1e-4
+                    && (ft.state.translation.y - ft.state.base_translation.y).abs() < 1e-4
+                    && (ft.state.scale_x - 1.0).abs() < 1e-4
+                    && (ft.state.scale_y - 1.0).abs() < 1e-4
+                    && ft.state.rotation.abs() < 1e-4
+            }
+            None => return false,
+        };
+        if is_identity {
+            let _ = self.cancel_free_transform();
+            return false;
+        }
         let Some(ft) = self.free_transform.take() else {
             return false;
         };
@@ -4068,23 +4557,25 @@ impl LiveDocument {
             );
             self.layers[idx].set_pixels_owned(final_pixels);
             self.layers[idx].overflow = None;
+            self.layers[idx].text = None;
+            self.layers[idx].text_box_size = None;
             self.layers[idx].thumb_dirty = true;
         }
         let mut pre_snap = self.capture_snapshot();
         if let Some(l) = pre_snap.layers.iter_mut().find(|l| l.id == ft.layer_id) {
             l.pixels = ft.original_pixels;
+            l.overflow = ft.original_overflow;
+            l.text = ft.original_text;
+            l.text_box_size = ft.original_text_box_size;
         }
-        let limit = history_limit.clamp(5, 200);
-        self.undo_stack.push_back(HistoryEntry::Full(pre_snap));
-        while self.undo_stack.len() > limit {
-            self.undo_stack.pop_front();
-        }
-        self.redo_stack.clear();
+        self.push_history_entry(HistoryEntry::Full(pre_snap), history_limit);
+        self.mark_overlay_changed();
         if self.selected_layer_id == ft.layer_id {
             self.mark_active_layer_changed(true);
         } else {
             self.mark_changed(true);
         }
+        self.sync_dirty_from_revision();
         true
     }
 
@@ -4094,14 +4585,27 @@ impl LiveDocument {
         };
         if let Some(idx) = self.layer_index(&ft.layer_id) {
             self.layers[idx].set_pixels_arc(ft.original_pixels);
+            self.layers[idx].overflow = ft.original_overflow;
+            self.layers[idx].text = ft.original_text;
+            self.layers[idx].text_box_size = ft.original_text_box_size;
             self.layers[idx].thumb_dirty = true;
         }
+        self.mark_overlay_changed();
         self.mark_changed(false);
-        self.refresh_thumbnails();
+        self.sync_dirty_from_revision();
         true
     }
 
     pub fn rotate_90(&mut self, clockwise: bool, history_limit: usize) {
+        if self.filter_backup.is_some() {
+            self.cancel_filter();
+        }
+        if self.free_transform.is_some() {
+            self.cancel_free_transform();
+        }
+        if self.layer_adjust_preview.is_some() {
+            self.cancel_layer_adjust_preview();
+        }
         self.push_undo(history_limit);
         let old_w = self.width as usize;
         let old_h = self.height as usize;
@@ -4134,6 +4638,15 @@ impl LiveDocument {
     }
 
     pub fn rotate_180(&mut self, history_limit: usize) {
+        if self.filter_backup.is_some() {
+            self.cancel_filter();
+        }
+        if self.free_transform.is_some() {
+            self.cancel_free_transform();
+        }
+        if self.layer_adjust_preview.is_some() {
+            self.cancel_layer_adjust_preview();
+        }
         self.push_undo(history_limit);
         for layer in &mut self.layers {
             layer.pixels_mut().reverse();
@@ -4149,6 +4662,15 @@ impl LiveDocument {
     }
 
     pub fn flip_horizontal(&mut self, history_limit: usize) {
+        if self.filter_backup.is_some() {
+            self.cancel_filter();
+        }
+        if self.free_transform.is_some() {
+            self.cancel_free_transform();
+        }
+        if self.layer_adjust_preview.is_some() {
+            self.cancel_layer_adjust_preview();
+        }
         self.push_undo(history_limit);
         let w = self.width as usize;
         let h = self.height as usize;
@@ -4172,6 +4694,15 @@ impl LiveDocument {
     }
 
     pub fn flip_vertical(&mut self, history_limit: usize) {
+        if self.filter_backup.is_some() {
+            self.cancel_filter();
+        }
+        if self.free_transform.is_some() {
+            self.cancel_free_transform();
+        }
+        if self.layer_adjust_preview.is_some() {
+            self.cancel_layer_adjust_preview();
+        }
         self.push_undo(history_limit);
         let w = self.width as usize;
         let h = self.height as usize;
@@ -4208,6 +4739,15 @@ impl LiveDocument {
     ) -> Result<(), String> {
         let nw = new_width.clamp(1, 16000);
         let nh = new_height.clamp(1, 16000);
+        if self.filter_backup.is_some() {
+            self.cancel_filter();
+        }
+        if self.free_transform.is_some() {
+            self.cancel_free_transform();
+        }
+        if self.layer_adjust_preview.is_some() {
+            self.cancel_layer_adjust_preview();
+        }
         self.push_undo(history_limit);
         let filter = match resample {
             ResampleMode::Nearest => ResampleFilter::Nearest,
@@ -4242,6 +4782,15 @@ impl LiveDocument {
         let nh = new_height.clamp(1, 16000) as i32;
         let ow = self.width as i32;
         let oh = self.height as i32;
+        if self.filter_backup.is_some() {
+            self.cancel_filter();
+        }
+        if self.free_transform.is_some() {
+            self.cancel_free_transform();
+        }
+        if self.layer_adjust_preview.is_some() {
+            self.cancel_layer_adjust_preview();
+        }
         self.push_undo(history_limit);
 
         let dx = match anchor {
@@ -4382,6 +4931,7 @@ impl LiveDocument {
                 self.mark_active_layer_changed(false);
             }
         }
+        self.sync_dirty_from_revision();
         true
     }
 
@@ -5320,45 +5870,447 @@ fn filter_scan_paper_pixel(
     0
 }
 
-fn map_argb_rows_parallel<F>(src: &[u32], width: u32, f: F) -> Vec<u32>
-where
-    F: Fn(u32) -> u32 + Sync,
-{
-    let mut out = vec![0u32; src.len()];
-    let row_w = (width as usize).max(1);
+/// Region hint for per-pixel filters whose output is invariant on transparent (`alpha == 0`) pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilterRegion {
+    Full,
+    Empty,
+    Rect(u32, u32, u32, u32),
+}
+
+impl FilterRegion {
+    pub fn from_content_bbox(bbox: Option<(u32, u32, u32, u32)>) -> Self {
+        match bbox {
+            Some((x0, y0, x1, y1)) if x0 < x1 && y0 < y1 => Self::Rect(x0, y0, x1, y1),
+            _ => Self::Empty,
+        }
+    }
+}
+
+/// Returns `true` when the given filter parameters are an exact no-op (identity transform).
+pub fn filter_is_identity(session: &FilterSessionState) -> bool {
+    match session.kind {
+        FilterKind::HueSaturation => {
+            session.hue.abs() <= 1e-6
+                && session.saturation.abs() <= 1e-6
+                && session.lightness.abs() <= 1e-6
+        }
+        FilterKind::BrightnessContrast => {
+            session.brightness.abs() <= 1e-6 && session.contrast.abs() <= 1e-6
+        }
+        FilterKind::GaussianBlur => session.gaussian_blur_radius <= 1e-6,
+        FilterKind::EdgeSoftening => session.edge_softening_level <= 0,
+        FilterKind::LineNarrow => session.line_narrow_px <= 0,
+        FilterKind::FillExpand => session.fill_expand_px <= 0,
+        FilterKind::LeakRemoval => session.leak_removal_px <= 0,
+        FilterKind::BlackWhite
+        | FilterKind::Binarize
+        | FilterKind::ScanPaperDrawing
+        | FilterKind::Invert
+        | FilterKind::ColorRange => false,
+    }
+}
+
+fn is_heavy_spatial_filter(kind: &FilterKind) -> bool {
+    matches!(
+        kind,
+        FilterKind::GaussianBlur
+            | FilterKind::EdgeSoftening
+            | FilterKind::LineNarrow
+            | FilterKind::FillExpand
+            | FilterKind::LeakRemoval
+            | FilterKind::ColorRange
+    )
+}
+
+/// Decide whether a heavy spatial/quantization filter should render a fast downsampled first-stage
+/// preview before the 100% full-resolution refinement pass.
+pub fn filter_fast_preview_dimensions(
+    width: u32,
+    height: u32,
+    session: &FilterSessionState,
+) -> Option<(u32, u32)> {
+    if !is_heavy_spatial_filter(&session.kind) || filter_is_identity(session) {
+        return None;
+    }
+    if width < 64 || height < 64 {
+        return None;
+    }
+    let pixel_count = (width as u64).saturating_mul(height as u64);
+    let longest = width.max(height);
+    let large_canvas = pixel_count > 640 * 640 || longest > 768;
+    let large_blur_radius = session.kind == FilterKind::GaussianBlur
+        && session.gaussian_blur_radius > 16.0
+        && longest > 256;
+    if !large_canvas && !large_blur_radius {
+        return None;
+    }
+    let target_max_side: u32 = if large_canvas {
+        768
+    } else {
+        (longest / 2).clamp(128, 512)
+    };
+    if longest <= target_max_side {
+        return None;
+    }
+    let scale = (target_max_side as f64) / (longest as f64);
+    let dw = ((width as f64 * scale).round() as u32).max(16).min(width);
+    let dh = ((height as f64 * scale).round() as u32).max(16).min(height);
+    if dw >= width && dh >= height {
+        return None;
+    }
+    Some((dw, dh))
+}
+
+fn scaled_filter_session(session: &FilterSessionState, scale: f64) -> FilterSessionState {
+    let mut s = session.clone();
+    match s.kind {
+        FilterKind::GaussianBlur => {
+            if s.gaussian_blur_radius > 0.0 {
+                s.gaussian_blur_radius = (s.gaussian_blur_radius * scale).max(0.5);
+            }
+        }
+        FilterKind::LineNarrow => {
+            if s.line_narrow_px > 0 {
+                s.line_narrow_px = ((s.line_narrow_px as f64) * scale).round().max(1.0) as i64;
+            }
+        }
+        FilterKind::FillExpand => {
+            if s.fill_expand_px > 0 {
+                s.fill_expand_px = ((s.fill_expand_px as f64) * scale).round().max(1.0) as i64;
+            }
+        }
+        FilterKind::LeakRemoval => {
+            if s.leak_removal_px > 0 {
+                s.leak_removal_px = ((s.leak_removal_px as f64) * scale).round().max(1.0) as i64;
+            }
+        }
+        _ => {}
+    }
+    s
+}
+
+/// Premultiplied-alpha bilinear ARGB8888 resampler used by the two-stage fast filter preview.
+pub fn resample_argb_bilinear(
+    src: &[u32],
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+) -> Vec<u32> {
+    let sw = src_w as usize;
+    let sh = src_h as usize;
+    let dw = dst_w as usize;
+    let dh = dst_h as usize;
+    if dw == 0 || dh == 0 {
+        return Vec::new();
+    }
+    if sw == 0 || sh == 0 || src.len() < sw * sh {
+        return vec![0u32; dw * dh];
+    }
+    if sw == dw && sh == dh {
+        return src[..sw * sh].to_vec();
+    }
+
+    let mut x0_lut = Vec::with_capacity(dw);
+    let mut x1_lut = Vec::with_capacity(dw);
+    let mut wx_lut = Vec::with_capacity(dw);
+    let x_ratio = (sw as f32) / (dw as f32);
+    let max_sx = (sw - 1) as f32;
+    for x in 0..dw {
+        let fx = ((x as f32 + 0.5) * x_ratio - 0.5).clamp(0.0, max_sx);
+        let x0 = fx.floor() as usize;
+        let x1 = (x0 + 1).min(sw - 1);
+        x0_lut.push(x0);
+        x1_lut.push(x1);
+        wx_lut.push(fx - x0 as f32);
+    }
+
+    let y_ratio = (sh as f32) / (dh as f32);
+    let max_sy = (sh - 1) as f32;
+    let mut out = vec![0u32; dw * dh];
+
+    let process_row = |y: usize, dst_row: &mut [u32]| {
+        let fy = ((y as f32 + 0.5) * y_ratio - 0.5).clamp(0.0, max_sy);
+        let y0 = fy.floor() as usize;
+        let y1 = (y0 + 1).min(sh - 1);
+        let wy = fy - y0 as f32;
+        let inv_wy = 1.0 - wy;
+        let row0 = &src[y0 * sw..(y0 + 1) * sw];
+        let row1 = &src[y1 * sw..(y1 + 1) * sw];
+        for x in 0..dw {
+            let x0 = x0_lut[x];
+            let x1 = x1_lut[x];
+            let p00 = row0[x0];
+            let p10 = row0[x1];
+            let p01 = row1[x0];
+            let p11 = row1[x1];
+            if (p00 | p10 | p01 | p11) == 0 {
+                dst_row[x] = 0;
+                continue;
+            }
+            let wx = wx_lut[x];
+            let inv_wx = 1.0 - wx;
+            let w00 = inv_wx * inv_wy;
+            let w10 = wx * inv_wy;
+            let w01 = inv_wx * wy;
+            let w11 = wx * wy;
+
+            let a00 = ((p00 >> 24) & 0xff) as f32;
+            let a10 = ((p10 >> 24) & 0xff) as f32;
+            let a01 = ((p01 >> 24) & 0xff) as f32;
+            let a11 = ((p11 >> 24) & 0xff) as f32;
+            let out_a = w00 * a00 + w10 * a10 + w01 * a01 + w11 * a11;
+            if out_a <= 0.5 {
+                dst_row[x] = 0;
+                continue;
+            }
+            let inv_a = 1.0 / out_a;
+            let wa00 = w00 * a00;
+            let wa10 = w10 * a10;
+            let wa01 = w01 * a01;
+            let wa11 = w11 * a11;
+            let r = (wa00 * (((p00 >> 16) & 0xff) as f32)
+                + wa10 * (((p10 >> 16) & 0xff) as f32)
+                + wa01 * (((p01 >> 16) & 0xff) as f32)
+                + wa11 * (((p11 >> 16) & 0xff) as f32))
+                * inv_a;
+            let g = (wa00 * (((p00 >> 8) & 0xff) as f32)
+                + wa10 * (((p10 >> 8) & 0xff) as f32)
+                + wa01 * (((p01 >> 8) & 0xff) as f32)
+                + wa11 * (((p11 >> 8) & 0xff) as f32))
+                * inv_a;
+            let b = (wa00 * ((p00 & 0xff) as f32)
+                + wa10 * ((p10 & 0xff) as f32)
+                + wa01 * ((p01 & 0xff) as f32)
+                + wa11 * ((p11 & 0xff) as f32))
+                * inv_a;
+            let oa = filter_round_channel(out_a) as u32;
+            let or = filter_round_channel(r) as u32;
+            let og = filter_round_channel(g) as u32;
+            let ob = filter_round_channel(b) as u32;
+            dst_row[x] = (oa << 24) | (or << 16) | (og << 8) | ob;
+        }
+    };
+
     #[cfg(not(target_family = "wasm"))]
     {
-        if src.len() >= COMPOSITE_PARALLEL_PIXEL_THRESHOLD {
-            let rows_per_chunk = (4096 / row_w).max(1);
-            let chunk_len = row_w * rows_per_chunk;
-            out.par_chunks_mut(chunk_len)
-                .zip(src.par_chunks(chunk_len))
-                .for_each(|(dst_chunk, src_chunk)| {
-                    for (d, &s) in dst_chunk.iter_mut().zip(src_chunk.iter()) {
-                        *d = f(s);
-                    }
-                });
+        if dw * dh >= COMPOSITE_PARALLEL_PIXEL_THRESHOLD {
+            out.par_chunks_exact_mut(dw)
+                .enumerate()
+                .for_each(|(y, row)| process_row(y, row));
             return out;
         }
     }
-    for (d, &s) in out.iter_mut().zip(src.iter()) {
-        *d = f(s);
+    for (y, row) in out.chunks_exact_mut(dw).enumerate() {
+        process_row(y, row);
     }
     out
 }
 
-pub fn apply_filter_pixels(
+/// Merge filtered ARGB pixels with `orig` under an optional byte selection mask (parallel on native).
+pub fn merge_filtered_with_selection(
+    orig: &[u32],
+    filtered: Vec<u32>,
+    width: u32,
+    mask: Option<&[u8]>,
+) -> Vec<u32> {
+    let Some(mask) = mask else {
+        return filtered;
+    };
+    let len = orig.len().min(filtered.len());
+    let mut merged = orig.to_vec();
+    #[cfg(not(target_family = "wasm"))]
+    {
+        if len >= COMPOSITE_PARALLEL_PIXEL_THRESHOLD {
+            let row_w = (width as usize).max(1);
+            let chunk_len = row_w * ((4096 / row_w).max(1));
+            merged[..len]
+                .par_chunks_mut(chunk_len)
+                .enumerate()
+                .for_each(|(ci, dst_chunk)| {
+                    let base = ci * chunk_len;
+                    let f_slice = &filtered[base..base + dst_chunk.len()];
+                    if let Some(m) = mask.get(base..base + dst_chunk.len()) {
+                        for ((px, &mv), &fv) in
+                            dst_chunk.iter_mut().zip(m.iter()).zip(f_slice.iter())
+                        {
+                            if mv != 0 {
+                                *px = fv;
+                            }
+                        }
+                    } else {
+                        for (offset, px) in dst_chunk.iter_mut().enumerate() {
+                            if mask.get(base + offset).copied().unwrap_or(0) != 0 {
+                                *px = f_slice[offset];
+                            }
+                        }
+                    }
+                });
+            return merged;
+        }
+    }
+    for i in 0..len {
+        if mask.get(i).copied().unwrap_or(0) != 0 {
+            merged[i] = filtered[i];
+        }
+    }
+    merged
+}
+
+fn map_argb_region_parallel<F>(
+    src: &[u32],
+    width: u32,
+    height: u32,
+    region: FilterRegion,
+    selection_mask: Option<&[u8]>,
+    f: F,
+) -> Vec<u32>
+where
+    F: Fn(u32) -> u32 + Sync,
+{
+    let w = width as usize;
+    let h = height as usize;
+    if src.is_empty() || w == 0 || h == 0 {
+        return src.to_vec();
+    }
+    match region {
+        FilterRegion::Empty => src.to_vec(),
+        FilterRegion::Rect(rx0, ry0, rx1, ry1) if src.len() >= w * h => {
+            let x0 = (rx0 as usize).min(w);
+            let y0 = (ry0 as usize).min(h);
+            let x1 = (rx1 as usize).min(w);
+            let y1 = (ry1 as usize).min(h);
+            if x0 >= x1 || y0 >= y1 {
+                return src.to_vec();
+            }
+            let mut out = src.to_vec();
+            let bbox_pixels = (x1 - x0) * (y1 - y0);
+            let slice_start = y0 * w;
+            let slice_end = y1 * w;
+            let dst_band = &mut out[slice_start..slice_end];
+
+            let apply_row = |rel_y: usize, row: &mut [u32]| {
+                let row_base = (y0 + rel_y) * w;
+                if let Some(mask) = selection_mask {
+                    if let Some(m_row) = mask.get(row_base + x0..row_base + x1) {
+                        for (px, &mv) in row[x0..x1].iter_mut().zip(m_row.iter()) {
+                            if mv != 0 {
+                                *px = f(*px);
+                            }
+                        }
+                    } else {
+                        for x in x0..x1 {
+                            if mask.get(row_base + x).copied().unwrap_or(0) != 0 {
+                                row[x] = f(row[x]);
+                            }
+                        }
+                    }
+                } else {
+                    for px in &mut row[x0..x1] {
+                        *px = f(*px);
+                    }
+                }
+            };
+
+            #[cfg(not(target_family = "wasm"))]
+            {
+                if bbox_pixels >= COMPOSITE_PARALLEL_PIXEL_THRESHOLD {
+                    let rows_per_chunk = (4096 / (x1 - x0).max(1)).max(1);
+                    let chunk_len = w * rows_per_chunk;
+                    dst_band
+                        .par_chunks_mut(chunk_len)
+                        .enumerate()
+                        .for_each(|(ci, chunk)| {
+                            let base_rel_y = ci * rows_per_chunk;
+                            for (ry, row) in chunk.chunks_exact_mut(w).enumerate() {
+                                apply_row(base_rel_y + ry, row);
+                            }
+                        });
+                    return out;
+                }
+            }
+            for (rel_y, row) in dst_band.chunks_exact_mut(w).enumerate() {
+                apply_row(rel_y, row);
+            }
+            out
+        }
+        _ => {
+            let mut out = vec![0u32; src.len()];
+            let row_w = w.max(1);
+            #[cfg(not(target_family = "wasm"))]
+            {
+                if src.len() >= COMPOSITE_PARALLEL_PIXEL_THRESHOLD {
+                    let rows_per_chunk = (4096 / row_w).max(1);
+                    let chunk_len = row_w * rows_per_chunk;
+                    out.par_chunks_mut(chunk_len)
+                        .zip(src.par_chunks(chunk_len))
+                        .enumerate()
+                        .for_each(|(ci, (dst_chunk, src_chunk))| {
+                            if let Some(mask) = selection_mask {
+                                let base = ci * chunk_len;
+                                if let Some(m_slice) = mask.get(base..base + dst_chunk.len()) {
+                                    for ((d, &s), &mv) in dst_chunk
+                                        .iter_mut()
+                                        .zip(src_chunk.iter())
+                                        .zip(m_slice.iter())
+                                    {
+                                        *d = if mv != 0 { f(s) } else { s };
+                                    }
+                                } else {
+                                    for (off, (d, &s)) in
+                                        dst_chunk.iter_mut().zip(src_chunk.iter()).enumerate()
+                                    {
+                                        *d = if mask.get(base + off).copied().unwrap_or(0) != 0 {
+                                            f(s)
+                                        } else {
+                                            s
+                                        };
+                                    }
+                                }
+                            } else {
+                                for (d, &s) in dst_chunk.iter_mut().zip(src_chunk.iter()) {
+                                    *d = f(s);
+                                }
+                            }
+                        });
+                    return out;
+                }
+            }
+            if let Some(mask) = selection_mask {
+                for (i, (d, &s)) in out.iter_mut().zip(src.iter()).enumerate() {
+                    *d = if mask.get(i).copied().unwrap_or(0) != 0 {
+                        f(s)
+                    } else {
+                        s
+                    };
+                }
+            } else {
+                for (d, &s) in out.iter_mut().zip(src.iter()) {
+                    *d = f(s);
+                }
+            }
+            out
+        }
+    }
+}
+
+/// Apply a filter with optional `FilterRegion` (`content_bbox`) acceleration and optional
+/// selection mask fusion, returning `(result_argb, optional_color_range_count)`.
+pub fn apply_filter_pixels_with_meta(
     src_argb: &[u32],
     width: u32,
     height: u32,
     session: &FilterSessionState,
-) -> Vec<u32> {
+    region: FilterRegion,
+    selection_mask: Option<&[u8]>,
+) -> (Vec<u32>, Option<i64>) {
     match session.kind {
         FilterKind::HueSaturation => {
             let hue_delta = session.hue as f32;
             let sat_delta = (session.saturation as f32) / 100.0;
             let val_delta = (session.lightness as f32) / 100.0;
-            map_argb_rows_parallel(src_argb, width, |px| {
+            let out = map_argb_region_parallel(src_argb, width, height, region, selection_mask, |px| {
                 let a = px & 0xFF00_0000;
                 if a == 0 {
                     return px;
@@ -5375,7 +6327,8 @@ pub fn apply_filter_pixels(
                 val = (val + val_delta).clamp(0.0, 1.0);
                 let (nr, ng, nb) = filter_hsv_to_rgb(hue, sat, val);
                 a | ((nr as u32) << 16) | ((ng as u32) << 8) | (nb as u32)
-            })
+            });
+            (out, None)
         }
         FilterKind::BrightnessContrast => {
             let brightness_offset = (session.brightness as f32) / 100.0 * 255.0;
@@ -5387,7 +6340,7 @@ pub fn apply_filter_pixels(
                         .clamp(0.0, 255.0);
                 *slot = filter_round_channel(adjusted);
             }
-            map_argb_rows_parallel(src_argb, width, |px| {
+            let out = map_argb_region_parallel(src_argb, width, height, region, selection_mask, |px| {
                 let a = px & 0xFF00_0000;
                 if a == 0 {
                     return px;
@@ -5396,7 +6349,8 @@ pub fn apply_filter_pixels(
                 let ng = lut[((px >> 8) & 0xff) as usize];
                 let nb = lut[(px & 0xff) as usize];
                 a | ((nr as u32) << 16) | ((ng as u32) << 8) | (nb as u32)
-            })
+            });
+            (out, None)
         }
         FilterKind::BlackWhite => {
             let black = (session.bw_black as f32).clamp(0.0, 100.0) / 100.0;
@@ -5404,7 +6358,7 @@ pub fn apply_filter_pixels(
             let safe_white = (black + (1.0 / 100.0)).max(white);
             let inv_range = 1.0 / (safe_white - black).max(0.0001);
             let gamma = 2.0_f32.powf((session.bw_midtone as f32) / 100.0);
-            map_argb_rows_parallel(src_argb, width, |px| {
+            let out = map_argb_region_parallel(src_argb, width, height, region, selection_mask, |px| {
                 let a = px & 0xFF00_0000;
                 if a == 0 {
                     return px;
@@ -5417,11 +6371,12 @@ pub fn apply_filter_pixels(
                 normalized = normalized.powf(gamma).clamp(0.0, 1.0);
                 let gray = filter_round_channel(normalized * 255.0) as u32;
                 a | (gray << 16) | (gray << 8) | gray
-            })
+            });
+            (out, None)
         }
         FilterKind::Binarize => {
             let threshold = session.binarize_threshold.clamp(0, 255) as u8;
-            map_argb_rows_parallel(src_argb, width, |px| {
+            let out = map_argb_region_parallel(src_argb, width, height, region, selection_mask, |px| {
                 let alpha = ((px >> 24) & 0xff) as u8;
                 if alpha == 0 {
                     return px;
@@ -5431,7 +6386,8 @@ pub fn apply_filter_pixels(
                 } else {
                     0
                 }
-            })
+            });
+            (out, None)
         }
         FilterKind::ScanPaperDrawing => {
             let black_point = session.bw_black as f32;
@@ -5445,7 +6401,7 @@ pub fn apply_filter_pixels(
             let safe_white = (black_norm + (1.0 / 100.0)).max(white_norm);
             let inv_range = 1.0 / (safe_white - black_norm).max(0.0001);
             let gamma = 2.0_f32.powf(mid_tone.clamp(-100.0, 100.0) / 100.0);
-            map_argb_rows_parallel(src_argb, width, |px| {
+            let out = map_argb_region_parallel(src_argb, width, height, region, selection_mask, |px| {
                 if (px >> 24) == 0 {
                     return px;
                 }
@@ -5461,27 +6417,48 @@ pub fn apply_filter_pixels(
                     inv_range,
                     gamma,
                 )
-            })
+            });
+            (out, None)
         }
-        FilterKind::Invert => map_argb_rows_parallel(src_argb, width, |px| {
-            let a = px & 0xFF00_0000;
-            if a == 0 {
-                px
-            } else {
-                a | ((!px) & 0x00FF_FFFF)
-            }
-        }),
+        FilterKind::Invert => {
+            let out = map_argb_region_parallel(src_argb, width, height, region, selection_mask, |px| {
+                let a = px & 0xFF00_0000;
+                if a == 0 {
+                    px
+                } else {
+                    a | ((!px) & 0x00FF_FFFF)
+                }
+            });
+            (out, None)
+        }
         FilterKind::EdgeSoftening => {
             let level = session.edge_softening_level.clamp(0, 9) as u32;
-            cpu_filters_apply_antialias_rgba(src_argb.to_vec(), width, height, level, false).pixels
+            let filtered =
+                cpu_filters_apply_antialias_rgba(src_argb.to_vec(), width, height, level, false)
+                    .pixels;
+            (
+                merge_filtered_with_selection(src_argb, filtered, width, selection_mask),
+                None,
+            )
         }
         FilterKind::ColorRange => {
             let rgba = argb_to_rgba(src_argb);
             let target = session.color_range_target_colors.clamp(1, 256) as usize;
             let res = reduce_color_range(Some(&rgba), None, target);
-            res.bitmap
-                .map(|b| rgba_to_argb(&b))
-                .unwrap_or_else(|| src_argb.to_vec())
+            let (filtered, color_count) = match res.bitmap {
+                Some(b) => {
+                    let count = count_layer_colors(Some(&b), None) as i64;
+                    (rgba_to_argb(&b), Some(count))
+                }
+                None => (
+                    src_argb.to_vec(),
+                    Some(count_layer_colors(Some(&rgba), None) as i64),
+                ),
+            };
+            (
+                merge_filtered_with_selection(src_argb, filtered, width, selection_mask),
+                color_count,
+            )
         }
         FilterKind::GaussianBlur
         | FilterKind::LeakRemoval
@@ -5529,9 +6506,61 @@ pub fn apply_filter_pixels(
                 p2,
                 p3,
             );
-            rgba_to_argb(&res.pixels)
+            let filtered = rgba_to_argb(&res.pixels);
+            (
+                merge_filtered_with_selection(src_argb, filtered, width, selection_mask),
+                None,
+            )
         }
     }
+}
+
+/// Stage-1 fast downsampled preview for heavy spatial/quantization filters on large canvases.
+pub fn compute_filter_fast_preview(
+    orig: &[u32],
+    width: u32,
+    height: u32,
+    preview_w: u32,
+    preview_h: u32,
+    session: &FilterSessionState,
+    selection_mask: Option<&[u8]>,
+) -> (Vec<u32>, Option<i64>) {
+    let scale = (preview_w as f64) / (width.max(1) as f64);
+    let scaled_session = scaled_filter_session(session, scale);
+    let down = resample_argb_bilinear(orig, width, height, preview_w, preview_h);
+    let (filtered_down, color_count) = apply_filter_pixels_with_meta(
+        &down,
+        preview_w,
+        preview_h,
+        &scaled_session,
+        FilterRegion::Full,
+        None,
+    );
+    let upscaled = resample_argb_bilinear(&filtered_down, preview_w, preview_h, width, height);
+    let merged = merge_filtered_with_selection(orig, upscaled, width, selection_mask);
+    (merged, color_count)
+}
+
+/// 100% full-resolution exact filter evaluation (with `content_bbox` acceleration for per-pixel filters).
+pub fn compute_filter_full_preview(
+    orig: &[u32],
+    width: u32,
+    height: u32,
+    session: &FilterSessionState,
+    content_bbox: Option<(u32, u32, u32, u32)>,
+    selection_mask: Option<&[u8]>,
+) -> (Vec<u32>, Option<i64>) {
+    let region = FilterRegion::from_content_bbox(content_bbox);
+    apply_filter_pixels_with_meta(orig, width, height, session, region, selection_mask)
+}
+
+pub fn apply_filter_pixels(
+    src_argb: &[u32],
+    width: u32,
+    height: u32,
+    session: &FilterSessionState,
+) -> Vec<u32> {
+    apply_filter_pixels_with_meta(src_argb, width, height, session, FilterRegion::Full, None).0
 }
 
 // =============================================================================

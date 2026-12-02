@@ -7,6 +7,7 @@
 //! - 提供旋转感知的 8+1 控点命中检测、边框带与内部区域区分以及屏幕缩放无关的光标样式解析。
 
 use misa_rin_creative::{Point2, TextHandleKind, TextLayoutGeometry};
+use misa_rin_protocol::misarin::{TextAlign, TextOrientation};
 
 // =============================================================================
 // 跨端统一文本编辑操作码与修饰键掩码
@@ -56,9 +57,17 @@ pub struct TextDraftSnapshot {
     pub anchor_byte: usize,
     pub origin_x: f64,
     pub origin_y: f64,
+    pub font_family: String,
     pub font_size: f64,
     pub line_height: f64,
     pub letter_spacing: f64,
+    pub align: TextAlign,
+    pub orientation: TextOrientation,
+    pub antialias: bool,
+    pub stroke_enabled: bool,
+    pub stroke_color: u32,
+    pub stroke_width: f64,
+    pub color: u32,
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
@@ -136,6 +145,9 @@ pub struct TextEditorState {
     pub caret_rev: u64,
     pub undo_stack: Vec<TextDraftSnapshot>,
     pub redo_stack: Vec<TextDraftSnapshot>,
+    /// Snapshot captured when starting a pointer drag on a text move/resize/rotate handle;
+    /// pushed onto `undo_stack` on pointer-up ONLY if the draft actually changed.
+    pub pointer_drag_initial_snapshot: Option<TextDraftSnapshot>,
     pub geometry: Option<TextLayoutGeometry>,
     pub pointer_mode: TextPointerMode,
     pub hover_cursor: &'static str,
@@ -153,6 +165,7 @@ impl Default for TextEditorState {
             caret_rev: 0,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            pointer_drag_initial_snapshot: None,
             geometry: None,
             pointer_mode: TextPointerMode::Idle,
             hover_cursor: "ibeam",
@@ -194,9 +207,20 @@ impl TextEditorState {
         self.preedit_sel_end = 0;
         self.undo_stack.clear();
         self.redo_stack.clear();
+        self.pointer_drag_initial_snapshot = None;
         self.pointer_mode = TextPointerMode::Idle;
         self.hover_cursor = "ibeam";
         self.bump_caret_rev();
+    }
+
+    #[inline]
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    #[inline]
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
     }
 
     #[inline]

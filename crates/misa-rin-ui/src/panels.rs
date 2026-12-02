@@ -1564,7 +1564,7 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                                 continuous: true,
                                                 active: draft.scrub_layer_opacity_active,
                                             ) {
-                                                OnCommit => app.set_layer_opacity_pct(active_layer.id, draft.scrub_layer_opacity)
+                                                OnCommit => app.commit_layer_opacity_pct(active_layer.id, draft.scrub_layer_opacity)
                                                 Stack(width: 106, height: 28) {
                                                     WheelUp => app.set_layer_opacity_pct(
                                                         active_layer.id,
@@ -1631,7 +1631,7 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                                         scrub_tick_track(pos: draft.scrub_layer_opacity)
                                                     }
                                                 }
-                                            } => app.set_layer_opacity_pct(active_layer.id, draft.scrub_layer_opacity)
+                                            } => app.preview_layer_opacity_pct(active_layer.id, draft.scrub_layer_opacity)
                                         }
                                     }
                                 }
@@ -2206,6 +2206,9 @@ pub fn layer_row_content(app: misarin::Client, layer: LayerSummary, active: bool
 pub fn reference_and_3d_panel(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Column(gap: 10) {
+            if !draft.scrub_perspective_horizon_active {
+                Watch(value: app.perspective.horizon_y) => draft.scrub_perspective_horizon.set(app.perspective.horizon_y)
+            }
             // 1. Floating Reference Cards
             Row(gap: 4, align: center) {
                 Text(
@@ -2746,32 +2749,58 @@ pub fn reference_and_3d_panel(app: misarin::Client, #[session] draft: StudioDraf
             if app.perspective.mode != PerspectiveMode::Off {
                 Row(gap: 6, align: center) {
                     Text(content: tr! { "zh-Hans" => "地平线", "zh-Hant" => "地平線", "en" => "Horizon", "ja" => "地平線", "ko" => "지평선" }, style: caption2, emphasis: secondary)
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "地平线高度",
-                            "zh-Hant" => "地平線高度",
-                            "en" => "Horizon Line Height",
-                            "ja" => "地平線の高さ",
-                            "ko" => "지평선 높이"
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "上下移动透视尺的视平线位置，快速调整场景的平视、俯视或仰视视角。",
-                            "zh-Hant" => "上下移動透視尺的視平線位置，快速調整場景的平視、俯視或仰視視角。",
-                            "en" => "Raise or lower the eye-level horizon line to adjust flat, high-angle, or low-angle perspective.",
-                            "ja" => "アイレベル（地平線）を上下に移動し、平視・俯瞰・アオリの視点を調整します。",
-                            "ko" => "투시 자의 눈높이 지평선을 위아래로 이동해 평시·부감·앙각 시점을 조절합니다."
-                        },
-                    ) {
-                        Slider(
-                            id: persp_horizon,
-                            label: tr! { "zh-Hans" => "地平线", "zh-Hant" => "地平線", "en" => "Horizon", "ja" => "地平線", "ko" => "지평선" },
-                            label_hidden: true,
-                            current: app.perspective.horizon_y,
-                            continuous: true,
-                            min: 0,
-                            max: 1,
-                            step: 0.01,
-                        ) => app.set_perspective_horizon(app.perspective.horizon_y)
+                    Spacer
+                    Stack(width: 112, height: 26) {
+                        if draft.scrub_perspective_horizon_active {
+                            Stack(variant: scrub_box_active, width: 112, height: 26) {}
+                        } else {
+                            Stack(variant: scrub_box, width: 112, height: 26) {}
+                        }
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "地平线高度",
+                                "zh-Hant" => "地平線高度",
+                                "en" => "Horizon Line Height",
+                                "ja" => "地平線の高さ",
+                                "ko" => "지평선 높이"
+                            },
+                            detail: tr! {
+                                "zh-Hans" => "上下移动透视尺的视平线位置，快速调整场景的平视、俯视或仰视视角。",
+                                "zh-Hant" => "上下移動透視尺的視平線位置，快速調整場景的平視、俯視或仰視視角。",
+                                "en" => "Raise or lower the eye-level horizon line to adjust flat, high-angle, or low-angle perspective.",
+                                "ja" => "アイレベル（地平線）を上下に移動し、平視・俯瞰・アオリの視点を調整します。",
+                                "ko" => "투시 자의 눈높이 지평선을 위아래로 이동해 평시·부감·앙각 시점을 조절합니다."
+                            },
+                        ) {
+                            Swipe(
+                                id: persp_horizon,
+                                label: tr! { "zh-Hans" => "地平线", "zh-Hant" => "地平線", "en" => "Horizon", "ja" => "地平線", "ko" => "지평선" },
+                                value: draft.scrub_perspective_horizon,
+                                min: 0,
+                                max: 1,
+                                axis: horizontal,
+                                track: true,
+                                continuous: true,
+                                active: draft.scrub_perspective_horizon_active,
+                            ) {
+                                OnCommit => app.commit_perspective_horizon(draft.scrub_perspective_horizon)
+                                Row(gap: 4, padding_x: 8, padding_y: 0, width: 112, height: 26, align: center) {
+                                    Progress(value: draft.scrub_perspective_horizon)
+                                    Text(
+                                        content: tr! {
+                                            "zh-Hans" => "{v}",
+                                            "zh-Hant" => "{v}",
+                                            "en" => "{v}",
+                                            "ja" => "{v}",
+                                            "ko" => "{v}";
+                                            v: app.perspective.horizon_y
+                                        },
+                                        style: code,
+                                        lines: 1,
+                                    )
+                                }
+                            } => app.preview_perspective_horizon(draft.scrub_perspective_horizon)
+                        }
                     }
                 }
             }

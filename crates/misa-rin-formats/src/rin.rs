@@ -1,0 +1,1155 @@
+//! `.rin` 原生工程二进制编解码器（读取兼容 v4–v10，写出 v10）。
+//!
+//! 对照原 Dart `project_binary_codec.dart` 与 `project_document.dart` 实现字节级 1:1 兼容：
+//! - Magic: `MISARIN`（7 字节 ASCII）
+//! - Version: Big-Endian `u16`（v4..=v10）
+//! - 整数/浮点均使用 Big-Endian
+//! - 字符串为 Big-Endian `u32` 长度前缀 + UTF-8 字节
+//! - 位图与预览图按需使用 zlib（`1`）或 raw（`0`），取较小者
+
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use flate2::read::ZlibDecoder;
+use flate2::write::ZlibEncoder;
+use flate2::Compression;
+use serde::{Deserialize, Serialize};
+
+use crate::{FormatError, Result};
+
+/// `.rin` 文件魔数。
+pub const RIN_MAGIC: &[u8; 7] = b"MISARIN";
+/// 当前写出格式版本（v10）。
+pub const RIN_CURRENT_VERSION: u16 = 10;
+/// 支持读取的最低格式版本（v4）。
+pub const RIN_MIN_VERSION: u16 = 4;
+
+const COMPRESSION_RAW: u8 = 0;
+const COMPRESSION_ZLIB: u8 = 1;
+
+static ID_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// 生成唯一项目 ID（与原 Dart `timestamp_hex-random_hex` 风格一致）。
+pub fn generate_project_id() -> String {
+    let micros = now_micros() as u64;
+    let seq = ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mix = (micros.wrapping_mul(0x9E37_79B9) ^ seq.wrapping_mul(0x85EB_CA6B)) & 0x7FFF_FFFF;
+    format!("{:x}-{:x}", micros, mix)
+}
+
+/// 生成唯一图层 ID（与原 Dart `layer_<ts>_<rand>` 一致）。
+pub fn generate_layer_id() -> String {
+    let micros = now_micros() as u64;
+    let seq = ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mix = (micros.wrapping_mul(0x7FEB_352D) ^ seq.wrapping_mul(0x846C_A68B)) & 0x7FFF_FFFF;
+    format!("layer_{:x}_{:x}", micros, mix)
+}
+
+/// 获取当前 UTC 微秒时间戳。
+pub fn now_micros() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_micros() as i64)
+        .unwrap_or(0)
+}
+
+/// 画布创建模式（`.rin` v6+ 字段）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum CanvasCreationLogic {
+    #[default]
+    MultiThread = 0,
+}
+
+impl CanvasCreationLogic {
+    pub fn from_u8(raw: u8) -> Self {
+        match raw {
+            0 => Self::MultiThread,
+            _ => Self::MultiThread,
+        }
+    }
+}
+
+/// 27 种图层混合模式（枚举索引 0..=26 与 `.rin` 字节序号完全一致）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum CanvasLayerBlendMode {
+    #[default]
+    Normal = 0,
+    Multiply = 1,
+    Dissolve = 2,
+    Darken = 3,
+    ColorBurn = 4,
+    LinearBurn = 5,
+    DarkerColor = 6,
+    Lighten = 7,
+    Screen = 8,
+    ColorDodge = 9,
+    LinearDodge = 10,
+    LighterColor = 11,
+    Overlay = 12,
+    SoftLight = 13,
+    HardLight = 14,
+    VividLight = 15,
+    LinearLight = 16,
+    PinLight = 17,
+    HardMix = 18,
+    Difference = 19,
+    Exclusion = 20,
+    Subtract = 21,
+    Divide = 22,
+    Hue = 23,
+    Saturation = 24,
+    Color = 25,
+    Luminosity = 26,
+}
+
+impl CanvasLayerBlendMode {
+    pub const ALL: [Self; 27] = [
+        Self::Normal,
+        Self::Multiply,
+        Self::Dissolve,
+        Self::Darken,
+        Self::ColorBurn,
+        Self::LinearBurn,
+        Self::DarkerColor,
+        Self::Lighten,
+        Self::Screen,
+        Self::ColorDodge,
+        Self::LinearDodge,
+        Self::LighterColor,
+        Self::Overlay,
+        Self::SoftLight,
+        Self::HardLight,
+        Self::VividLight,
+        Self::LinearLight,
+        Self::PinLight,
+        Self::HardMix,
+        Self::Difference,
+        Self::Exclusion,
+        Self::Subtract,
+        Self::Divide,
+        Self::Hue,
+        Self::Saturation,
+        Self::Color,
+        Self::Luminosity,
+    ];
+
+    pub fn from_u8(raw: u8) -> Self {
+        Self::ALL.get(raw as usize).copied().unwrap_or(Self::Normal)
+    }
+
+    pub fn to_u8(self) -> u8 {
+        self as u8
+    }
+
+    /// 转换为 PSD 4 字节混合模式键（与 `blend_mode_utils.dart` 完全一致）。
+    pub fn psd_key(self) -> &'static str {
+        match self {
+            Self::Normal => "norm",
+            Self::Dissolve => "diss",
+            Self::Darken => "dark",
+            Self::Multiply => "mul ",
+            Self::ColorBurn => "idiv",
+            Self::LinearBurn => "lbrn",
+            Self::DarkerColor => "dkCl",
+            Self::Lighten => "lite",
+            Self::Screen => "scrn",
+            Self::ColorDodge => "div ",
+            Self::LinearDodge => "lddg",
+            Self::LighterColor => "lgCl",
+            Self::Overlay => "over",
+            Self::SoftLight => "sLit",
+            Self::HardLight => "hLit",
+            Self::VividLight => "vLit",
+            Self::LinearLight => "lLit",
+            Self::PinLight => "pLit",
+            Self::HardMix => "hMix",
+            Self::Difference => "diff",
+            Self::Exclusion => "smud",
+            Self::Subtract => "fsub",
+            Self::Divide => "fdiv",
+            Self::Hue => "hue ",
+            Self::Saturation => "sat ",
+            Self::Color => "colr",
+            Self::Luminosity => "lum ",
+        }
+    }
+
+    /// 从 PSD 4 字节键（允许裁剪空格与大小写不敏感）解析混合模式。
+    pub fn from_psd_key(key: &str) -> Self {
+        let lower_trimmed = key.trim().to_ascii_lowercase();
+        for mode in Self::ALL {
+            if mode.psd_key() == key
+                || mode.psd_key().trim().eq_ignore_ascii_case(&lower_trimmed)
+            {
+                return mode;
+            }
+        }
+        Self::Normal
+    }
+
+    /// 转换为 SAI2 4 字节混合模式键。
+    pub fn sai2_key(self) -> &'static str {
+        match self {
+            Self::Normal => "norm",
+            Self::Screen => "scrn",
+            Self::Overlay => "over",
+            Self::ColorDodge => "ddge",
+            Self::Multiply => "mul ",
+            _ => "norm",
+        }
+    }
+
+    /// 从 SAI2 4 字节键解析混合模式。
+    pub fn from_sai2_key(key: &str) -> Self {
+        match key {
+            "scrn" => Self::Screen,
+            "over" => Self::Overlay,
+            "ddge" => Self::ColorDodge,
+            "mul " => Self::Multiply,
+            _ => Self::Normal,
+        }
+    }
+}
+
+/// 文本对齐（与 Flutter `dart:ui` `TextAlign` 枚举序号 0..=5 一致）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum CanvasTextAlign {
+    #[default]
+    Left = 0,
+    Right = 1,
+    Center = 2,
+    Justify = 3,
+    Start = 4,
+    End = 5,
+}
+
+impl CanvasTextAlign {
+    pub fn from_u8(raw: u8) -> Self {
+        match raw {
+            0 => Self::Left,
+            1 => Self::Right,
+            2 => Self::Center,
+            3 => Self::Justify,
+            4 => Self::Start,
+            5 => Self::End,
+            _ => Self::Left,
+        }
+    }
+}
+
+/// 文本排版方向（`.rin` v7+ 字段）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum CanvasTextOrientation {
+    #[default]
+    Horizontal = 0,
+    Vertical = 1,
+}
+
+impl CanvasTextOrientation {
+    pub fn from_u8(raw: u8) -> Self {
+        match raw {
+            0 => Self::Horizontal,
+            1 => Self::Vertical,
+            _ => Self::Horizontal,
+        }
+    }
+}
+
+/// 文本图层元数据（`.rin` v7+，兼容 v7 `leftMargin` 迁移为 v8+ `letterSpacing`，v10+ 支持样式、旋转与区域文本框高度）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CanvasTextData {
+    pub text: String,
+    pub origin_x: f32,
+    pub origin_y: f32,
+    pub font_size: f32,
+    pub font_family: String,
+    /// ARGB (`0xAARRGGBB`)
+    pub color: u32,
+    pub line_height: f32,
+    pub letter_spacing: f32,
+    pub max_width: Option<f32>,
+    pub align: CanvasTextAlign,
+    pub orientation: CanvasTextOrientation,
+    pub antialias: bool,
+    pub stroke_enabled: bool,
+    pub stroke_width: f32,
+    /// ARGB (`0xAARRGGBB`)
+    pub stroke_color: u32,
+    #[serde(default)]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default)]
+    pub underline: bool,
+    #[serde(default)]
+    pub strikethrough: bool,
+    #[serde(default)]
+    pub rotation_deg: f32,
+    #[serde(default)]
+    pub box_height: Option<f32>,
+}
+
+impl Default for CanvasTextData {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            origin_x: 0.0,
+            origin_y: 0.0,
+            font_size: 16.0,
+            font_family: String::new(),
+            color: 0xFF00_0000,
+            line_height: 1.0,
+            letter_spacing: 0.0,
+            max_width: None,
+            align: CanvasTextAlign::Left,
+            orientation: CanvasTextOrientation::Horizontal,
+            antialias: true,
+            stroke_enabled: false,
+            stroke_width: 1.0,
+            stroke_color: 0xFF00_0000,
+            bold: false,
+            italic: false,
+            underline: false,
+            strikethrough: false,
+            rotation_deg: 0.0,
+            box_height: None,
+        }
+    }
+}
+
+/// 透视辅助线模式（`.rin` v9+）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum PerspectiveGuideMode {
+    #[default]
+    Off = 0,
+    OnePoint = 1,
+    TwoPoint = 2,
+    ThreePoint = 3,
+}
+
+impl PerspectiveGuideMode {
+    pub fn from_u8(raw: u8) -> Self {
+        match raw {
+            0 => Self::Off,
+            1 => Self::OnePoint,
+            2 => Self::TwoPoint,
+            3 => Self::ThreePoint,
+            _ => Self::Off,
+        }
+    }
+}
+
+/// 二维浮点坐标点（灭点等）。
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct PointF {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl PointF {
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
+    }
+}
+
+/// 透视辅助线状态（`.rin` v9+，支持 1/2/3 点灭点与地平线）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PerspectiveGuideState {
+    pub mode: PerspectiveGuideMode,
+    pub enabled: bool,
+    pub visible: bool,
+    pub horizon_y: f32,
+    pub vp1: PointF,
+    pub vp2: Option<PointF>,
+    pub vp3: Option<PointF>,
+    pub snap_angle_tolerance_degrees: f32,
+}
+
+impl PerspectiveGuideState {
+    /// 与原 Dart `PerspectiveGuideState.defaults(Size)` 完全一致。
+    pub fn defaults(canvas_width: f32, canvas_height: f32) -> Self {
+        let horizon = canvas_height * 0.5;
+        Self {
+            mode: PerspectiveGuideMode::Off,
+            enabled: false,
+            visible: false,
+            horizon_y: horizon,
+            vp1: PointF::new(canvas_width * 0.5, horizon),
+            vp2: Some(PointF::new(canvas_width * 0.75, horizon)),
+            vp3: Some(PointF::new(canvas_width * 0.5, canvas_height * -0.4)),
+            snap_angle_tolerance_degrees: 14.0,
+        }
+    }
+}
+
+/// 画布配置。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CanvasSettings {
+    pub width: f32,
+    pub height: f32,
+    /// ARGB (`0xAARRGGBB`)
+    pub background_color: u32,
+    pub creation_logic: CanvasCreationLogic,
+}
+
+impl Default for CanvasSettings {
+    fn default() -> Self {
+        Self {
+            width: 1920.0,
+            height: 1080.0,
+            background_color: 0xFFFF_FFFF,
+            creation_logic: CanvasCreationLogic::MultiThread,
+        }
+    }
+}
+
+/// 单图层持久化数据（RGBA8888 位图、纯色填充、文本层、偏移量、混合属性）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CanvasLayerData {
+    pub id: String,
+    pub name: String,
+    pub visible: bool,
+    pub opacity: f32,
+    pub locked: bool,
+    pub clipping_mask: bool,
+    pub blend_mode: CanvasLayerBlendMode,
+    /// ARGB (`0xAARRGGBB`)
+    pub fill_color: Option<u32>,
+    /// RGBA8888 紧密排列像素
+    pub bitmap: Option<Vec<u8>>,
+    pub bitmap_width: Option<u32>,
+    pub bitmap_height: Option<u32>,
+    pub bitmap_left: Option<i32>,
+    pub bitmap_top: Option<i32>,
+    pub text: Option<CanvasTextData>,
+}
+
+impl CanvasLayerData {
+    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            visible: true,
+            opacity: 1.0,
+            locked: false,
+            clipping_mask: false,
+            blend_mode: CanvasLayerBlendMode::Normal,
+            fill_color: None,
+            bitmap: None,
+            bitmap_width: None,
+            bitmap_height: None,
+            bitmap_left: None,
+            bitmap_top: None,
+            text: None,
+        }
+    }
+
+    pub fn has_bitmap(&self) -> bool {
+        self.bitmap.is_some() && self.bitmap_width.is_some() && self.bitmap_height.is_some()
+    }
+}
+
+/// `.rin` 工程完整文档。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectDocument {
+    pub id: String,
+    pub name: String,
+    pub settings: CanvasSettings,
+    /// UTC 微秒时间戳
+    pub created_at_micros: i64,
+    /// UTC 微秒时间戳
+    pub updated_at_micros: i64,
+    /// 图层列表（自下而上：底层在前，顶层在后）
+    pub layers: Vec<CanvasLayerData>,
+    /// 缩略图字节（通常为 PNG/WebP 字节流）
+    pub preview_bytes: Option<Vec<u8>>,
+    pub path: Option<String>,
+    pub perspective_guide: Option<PerspectiveGuideState>,
+}
+
+impl ProjectDocument {
+    /// 创建一个标准新项目（含默认背景层与“图层 2”）。
+    pub fn new_project(settings: CanvasSettings, name: impl Into<String>) -> Self {
+        let now = now_micros();
+        let width = settings.width.round();
+        let height = settings.height.round();
+        let mut bg = CanvasLayerData::new(generate_layer_id(), "背景");
+        bg.fill_color = Some(settings.background_color);
+        let top = CanvasLayerData::new(generate_layer_id(), "图层 2");
+        Self {
+            id: generate_project_id(),
+            name: name.into(),
+            settings,
+            created_at_micros: now,
+            updated_at_micros: now,
+            layers: vec![bg, top],
+            preview_bytes: None,
+            path: None,
+            perspective_guide: Some(PerspectiveGuideState::defaults(width, height)),
+        }
+    }
+}
+
+/// `.rin` 快速摘要（读取时跳过所有图层位图字节的解压，仅提取元信息与缩略图）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectSummary {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub updated_at_micros: i64,
+    pub last_opened_micros: i64,
+    pub settings: CanvasSettings,
+    pub preview_bytes: Option<Vec<u8>>,
+}
+
+/// 将 `ProjectDocument` 编码为 `.rin` v10 二进制字节流。
+pub fn encode(document: &ProjectDocument) -> Result<Vec<u8>> {
+    let mut writer = BigEndianWriter::new();
+    writer.write_bytes(RIN_MAGIC);
+    writer.write_u16(RIN_CURRENT_VERSION);
+
+    writer.write_string(&document.id)?;
+    writer.write_string(&document.name)?;
+    writer.write_i64(document.created_at_micros);
+    writer.write_i64(document.updated_at_micros);
+
+    writer.write_f32(document.settings.width);
+    writer.write_f32(document.settings.height);
+    writer.write_u32(document.settings.background_color);
+    writer.write_u8(document.settings.creation_logic as u8);
+
+    let layer_count = u32::try_from(document.layers.len())
+        .map_err(|_| FormatError::InvalidData("图层数量超出 u32 范围".into()))?;
+    writer.write_u32(layer_count);
+
+    for layer in &document.layers {
+        writer.write_string(&layer.id)?;
+        writer.write_string(&layer.name)?;
+        writer.write_bool(layer.visible);
+        writer.write_f32(layer.opacity);
+        writer.write_bool(layer.locked);
+        writer.write_bool(layer.clipping_mask);
+        writer.write_u8(layer.blend_mode.to_u8());
+
+        writer.write_bool(layer.fill_color.is_some());
+        if let Some(fill) = layer.fill_color {
+            writer.write_u32(fill);
+        }
+
+        let has_bitmap = layer.has_bitmap();
+        writer.write_bool(has_bitmap);
+        if has_bitmap {
+            writer.write_i32(layer.bitmap_left.unwrap_or(0));
+            writer.write_i32(layer.bitmap_top.unwrap_or(0));
+            writer.write_u32(layer.bitmap_width.unwrap_or(0));
+            writer.write_u32(layer.bitmap_height.unwrap_or(0));
+            let raw = layer.bitmap.as_deref().unwrap_or(&[]);
+            write_maybe_zlib(&mut writer, raw)?;
+        }
+
+        writer.write_bool(layer.text.is_some());
+        if let Some(ref text) = layer.text {
+            write_text_block(&mut writer, text)?;
+        }
+    }
+
+    write_perspective_guide(&mut writer, document.perspective_guide.as_ref());
+
+    match document.preview_bytes.as_deref() {
+        Some(preview) if !preview.is_empty() => {
+            writer.write_bool(true);
+            write_maybe_zlib(&mut writer, preview)?;
+        }
+        _ => {
+            writer.write_bool(false);
+        }
+    }
+
+    Ok(writer.into_bytes())
+}
+
+/// 解码 `.rin`（v4–v10）二进制字节流为完整 `ProjectDocument`。
+pub fn decode(bytes: &[u8], path: Option<String>) -> Result<ProjectDocument> {
+    let mut reader = BigEndianReader::new(bytes);
+    reader.expect_magic(RIN_MAGIC)?;
+    let version = reader.read_u16()?;
+    ensure_supported_version(version)?;
+
+    let id = reader.read_string()?;
+    let name = reader.read_string()?;
+    let created_at_micros = reader.read_i64()?;
+    let updated_at_micros = reader.read_i64()?;
+
+    let width = reader.read_f32()?;
+    let height = reader.read_f32()?;
+    let background_color = reader.read_u32()?;
+    let creation_logic = if version >= 6 {
+        CanvasCreationLogic::from_u8(reader.read_u8()?)
+    } else {
+        CanvasCreationLogic::MultiThread
+    };
+    let settings = CanvasSettings {
+        width,
+        height,
+        background_color,
+        creation_logic,
+    };
+
+    let layer_count = reader.read_u32()? as usize;
+    let mut layers = Vec::with_capacity(layer_count.min(4096));
+    for _ in 0..layer_count {
+        let layer_id = reader.read_string()?;
+        let layer_name = reader.read_string()?;
+        let visible = reader.read_bool()?;
+        let opacity = reader.read_f32()?;
+        let locked = reader.read_bool()?;
+        let clipping_mask = reader.read_bool()?;
+        let blend_mode = CanvasLayerBlendMode::from_u8(reader.read_u8()?);
+
+        let fill_color = if reader.read_bool()? {
+            Some(reader.read_u32()?)
+        } else {
+            None
+        };
+
+        let mut bitmap = None;
+        let mut bitmap_width = None;
+        let mut bitmap_height = None;
+        let mut bitmap_left = 0i32;
+        let mut bitmap_top = 0i32;
+        if reader.read_bool()? {
+            if version >= 5 {
+                bitmap_left = reader.read_i32()?;
+                bitmap_top = reader.read_i32()?;
+            }
+            bitmap_width = Some(reader.read_u32()?);
+            bitmap_height = Some(reader.read_u32()?);
+            let decoded = read_maybe_zlib(&mut reader)?;
+            bitmap = Some(decoded);
+        }
+
+        let text = if version >= 7 {
+            if reader.read_bool()? {
+                Some(read_text_block(&mut reader, version)?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let has_bmp = bitmap.is_some();
+        layers.push(CanvasLayerData {
+            id: layer_id,
+            name: layer_name,
+            visible,
+            opacity,
+            locked,
+            clipping_mask,
+            blend_mode,
+            fill_color,
+            bitmap,
+            bitmap_width,
+            bitmap_height,
+            bitmap_left: if has_bmp { Some(bitmap_left) } else { None },
+            bitmap_top: if has_bmp { Some(bitmap_top) } else { None },
+            text,
+        });
+    }
+
+    let perspective_guide = if version >= 9 {
+        read_perspective_guide(&mut reader, width, height)?
+    } else {
+        PerspectiveGuideState::defaults(width, height)
+    };
+
+    let preview_bytes = if reader.read_bool()? {
+        Some(read_maybe_zlib(&mut reader)?)
+    } else {
+        None
+    };
+
+    Ok(ProjectDocument {
+        id,
+        name,
+        settings,
+        created_at_micros,
+        updated_at_micros,
+        layers,
+        preview_bytes,
+        path,
+        perspective_guide: Some(perspective_guide),
+    })
+}
+
+/// 快速解码 `.rin` 摘要：跳过所有图层像素数据，不执行图层 zlib 解压。
+pub fn decode_summary(
+    bytes: &[u8],
+    path: impl Into<String>,
+    last_opened_micros: Option<i64>,
+) -> Result<ProjectSummary> {
+    let mut reader = BigEndianReader::new(bytes);
+    reader.expect_magic(RIN_MAGIC)?;
+    let version = reader.read_u16()?;
+    ensure_supported_version(version)?;
+
+    let id = reader.read_string()?;
+    let name = reader.read_string()?;
+    let _created_at = reader.read_i64()?;
+    let updated_at_micros = reader.read_i64()?;
+
+    let width = reader.read_f32()?;
+    let height = reader.read_f32()?;
+    let background_color = reader.read_u32()?;
+    let creation_logic = if version >= 6 {
+        CanvasCreationLogic::from_u8(reader.read_u8()?)
+    } else {
+        CanvasCreationLogic::MultiThread
+    };
+
+    let layer_count = reader.read_u32()? as usize;
+    for _ in 0..layer_count {
+        reader.skip_string()?; // layer id
+        reader.skip_string()?; // layer name
+        let _visible = reader.read_bool()?;
+        let _opacity = reader.read_f32()?;
+        let _locked = reader.read_bool()?;
+        let _clipping = reader.read_bool()?;
+        let _blend = reader.read_u8()?;
+
+        if reader.read_bool()? {
+            let _fill = reader.read_u32()?;
+        }
+
+        if reader.read_bool()? {
+            if version >= 5 {
+                let _left = reader.read_i32()?;
+                let _top = reader.read_i32()?;
+            }
+            let _w = reader.read_u32()?;
+            let _h = reader.read_u32()?;
+            let _compression = reader.read_u8()?;
+            let data_len = reader.read_u32()? as usize;
+            reader.skip(data_len)?;
+        }
+
+        if version >= 7 && reader.read_bool()? {
+            let _ = read_text_block(&mut reader, version)?;
+        }
+    }
+
+    if version >= 9 {
+        let _ = read_perspective_guide(&mut reader, width, height)?;
+    }
+
+    let preview_bytes = if reader.read_bool()? {
+        Some(read_maybe_zlib(&mut reader)?)
+    } else {
+        None
+    };
+
+    Ok(ProjectSummary {
+        id,
+        name,
+        path: path.into(),
+        updated_at_micros,
+        last_opened_micros: last_opened_micros.unwrap_or(updated_at_micros),
+        settings: CanvasSettings {
+            width,
+            height,
+            background_color,
+            creation_logic,
+        },
+        preview_bytes,
+    })
+}
+
+fn ensure_supported_version(version: u16) -> Result<()> {
+    if !(RIN_MIN_VERSION..=RIN_CURRENT_VERSION).contains(&version) {
+        return Err(FormatError::Unsupported(format!(
+            "不支持的项目文件版本：{version}"
+        )));
+    }
+    Ok(())
+}
+
+fn write_maybe_zlib(writer: &mut BigEndianWriter, raw: &[u8]) -> Result<()> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(raw)?;
+    let compressed = encoder.finish()?;
+    if compressed.len() < raw.len() {
+        writer.write_u8(COMPRESSION_ZLIB);
+        let len = u32::try_from(compressed.len())
+            .map_err(|_| FormatError::InvalidData("压缩数据超出 u32 范围".into()))?;
+        writer.write_u32(len);
+        writer.write_bytes(&compressed);
+    } else {
+        writer.write_u8(COMPRESSION_RAW);
+        let len = u32::try_from(raw.len())
+            .map_err(|_| FormatError::InvalidData("原始数据超出 u32 范围".into()))?;
+        writer.write_u32(len);
+        writer.write_bytes(raw);
+    }
+    Ok(())
+}
+
+fn read_maybe_zlib(reader: &mut BigEndianReader<'_>) -> Result<Vec<u8>> {
+    let compression = reader.read_u8()?;
+    let data_len = reader.read_u32()? as usize;
+    let encoded = reader.read_bytes(data_len)?;
+    match compression {
+        COMPRESSION_ZLIB => {
+            let mut decoder = ZlibDecoder::new(encoded);
+            let mut out = Vec::new();
+            decoder
+                .read_to_end(&mut out)
+                .map_err(|e| FormatError::InvalidData(format!("zlib 解压失败: {e}")))?;
+            Ok(out)
+        }
+        COMPRESSION_RAW => Ok(encoded.to_vec()),
+        other => Err(FormatError::Unsupported(format!(
+            "未知的 .rin 压缩方式: {other}"
+        ))),
+    }
+}
+
+fn write_text_block(writer: &mut BigEndianWriter, text: &CanvasTextData) -> Result<()> {
+    writer.write_f32(text.origin_x);
+    writer.write_f32(text.origin_y);
+    writer.write_f32(text.font_size);
+    writer.write_f32(text.line_height);
+    writer.write_f32(text.letter_spacing);
+    writer.write_bool(text.max_width.is_some());
+    if let Some(max_width) = text.max_width {
+        writer.write_f32(max_width);
+    }
+    writer.write_u8(text.align as u8);
+    writer.write_u8(text.orientation as u8);
+    writer.write_bool(text.antialias);
+    writer.write_bool(text.stroke_enabled);
+    writer.write_f32(text.stroke_width);
+    writer.write_u32(text.color);
+    writer.write_u32(text.stroke_color);
+    writer.write_string(&text.font_family)?;
+    writer.write_string(&text.text)?;
+    let mut flags = 0u8;
+    if text.bold {
+        flags |= 1 << 0;
+    }
+    if text.italic {
+        flags |= 1 << 1;
+    }
+    if text.underline {
+        flags |= 1 << 2;
+    }
+    if text.strikethrough {
+        flags |= 1 << 3;
+    }
+    if text.box_height.is_some() {
+        flags |= 1 << 4;
+    }
+    writer.write_u8(flags);
+    if let Some(box_height) = text.box_height {
+        writer.write_f32(box_height);
+    }
+    writer.write_f32(text.rotation_deg);
+    Ok(())
+}
+
+fn read_text_block(reader: &mut BigEndianReader<'_>, version: u16) -> Result<CanvasTextData> {
+    let origin_x = reader.read_f32()?;
+    let origin_y = reader.read_f32()?;
+    let font_size = reader.read_f32()?;
+    let line_height = reader.read_f32()?;
+    let spacing_field = reader.read_f32()?;
+    let has_width = reader.read_bool()?;
+    let max_width = if has_width {
+        Some(reader.read_f32()?)
+    } else {
+        None
+    };
+    let align = CanvasTextAlign::from_u8(reader.read_u8()?);
+    let orientation = CanvasTextOrientation::from_u8(reader.read_u8()?);
+    let antialias = reader.read_bool()?;
+    let stroke_enabled = reader.read_bool()?;
+    let stroke_width = reader.read_f32()?;
+    let color = reader.read_u32()?;
+    let stroke_color = reader.read_u32()?;
+    let font_family = reader.read_string()?;
+    let text = reader.read_string()?;
+
+    let (bold, italic, underline, strikethrough, box_height, rotation_deg) = if version >= 10 {
+        let flags = reader.read_u8()?;
+        let bold = (flags & (1 << 0)) != 0;
+        let italic = (flags & (1 << 1)) != 0;
+        let underline = (flags & (1 << 2)) != 0;
+        let strikethrough = (flags & (1 << 3)) != 0;
+        let box_height = if (flags & (1 << 4)) != 0 {
+            Some(reader.read_f32()?)
+        } else {
+            None
+        };
+        let rotation_deg = reader.read_f32()?;
+        (
+            bold,
+            italic,
+            underline,
+            strikethrough,
+            box_height,
+            rotation_deg,
+        )
+    } else {
+        (false, false, false, false, None, 0.0)
+    };
+
+    let resolved_origin_x = if version < 8 {
+        origin_x + spacing_field
+    } else {
+        origin_x
+    };
+    let letter_spacing = if version >= 8 { spacing_field } else { 0.0 };
+
+    Ok(CanvasTextData {
+        text,
+        origin_x: resolved_origin_x,
+        origin_y,
+        font_size,
+        font_family,
+        color,
+        line_height,
+        letter_spacing,
+        max_width,
+        align,
+        orientation,
+        antialias,
+        stroke_enabled,
+        stroke_width,
+        stroke_color,
+        bold,
+        italic,
+        underline,
+        strikethrough,
+        rotation_deg,
+        box_height,
+    })
+}
+
+fn write_perspective_guide(writer: &mut BigEndianWriter, guide: Option<&PerspectiveGuideState>) {
+    let Some(guide) = guide else {
+        writer.write_bool(false);
+        return;
+    };
+    writer.write_bool(true);
+    writer.write_u8(guide.mode as u8);
+    writer.write_bool(guide.enabled);
+    writer.write_bool(guide.visible);
+    writer.write_f32(guide.horizon_y);
+    writer.write_f32(guide.vp1.x);
+    writer.write_f32(guide.vp1.y);
+
+    writer.write_bool(guide.vp2.is_some());
+    if let Some(vp2) = guide.vp2 {
+        writer.write_f32(vp2.x);
+        writer.write_f32(vp2.y);
+    }
+
+    writer.write_bool(guide.vp3.is_some());
+    if let Some(vp3) = guide.vp3 {
+        writer.write_f32(vp3.x);
+        writer.write_f32(vp3.y);
+    }
+    writer.write_f32(guide.snap_angle_tolerance_degrees);
+}
+
+fn read_perspective_guide(
+    reader: &mut BigEndianReader<'_>,
+    canvas_width: f32,
+    canvas_height: f32,
+) -> Result<PerspectiveGuideState> {
+    if !reader.read_bool()? {
+        return Ok(PerspectiveGuideState::defaults(canvas_width, canvas_height));
+    }
+    let mode = PerspectiveGuideMode::from_u8(reader.read_u8()?);
+    let enabled = reader.read_bool()?;
+    let visible = reader.read_bool()?;
+    let horizon_y = reader.read_f32()?;
+    let vp1 = PointF::new(reader.read_f32()?, reader.read_f32()?);
+    let vp2 = if reader.read_bool()? {
+        Some(PointF::new(reader.read_f32()?, reader.read_f32()?))
+    } else {
+        None
+    };
+    let vp3 = if reader.read_bool()? {
+        Some(PointF::new(reader.read_f32()?, reader.read_f32()?))
+    } else {
+        None
+    };
+    let snap_angle_tolerance_degrees = reader.read_f32()?;
+    Ok(PerspectiveGuideState {
+        mode,
+        enabled,
+        visible,
+        horizon_y,
+        vp1,
+        vp2,
+        vp3,
+        snap_angle_tolerance_degrees,
+    })
+}
+
+struct BigEndianWriter {
+    buf: Vec<u8>,
+}
+
+impl BigEndianWriter {
+    fn new() -> Self {
+        Self { buf: Vec::new() }
+    }
+
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+    }
+
+    fn write_u8(&mut self, v: u8) {
+        self.buf.push(v);
+    }
+
+    fn write_bool(&mut self, v: bool) {
+        self.write_u8(if v { 1 } else { 0 });
+    }
+
+    fn write_u16(&mut self, v: u16) {
+        self.buf.extend_from_slice(&v.to_be_bytes());
+    }
+
+    fn write_u32(&mut self, v: u32) {
+        self.buf.extend_from_slice(&v.to_be_bytes());
+    }
+
+    fn write_i32(&mut self, v: i32) {
+        self.buf.extend_from_slice(&v.to_be_bytes());
+    }
+
+    fn write_i64(&mut self, v: i64) {
+        self.buf.extend_from_slice(&v.to_be_bytes());
+    }
+
+    fn write_f32(&mut self, v: f32) {
+        self.buf.extend_from_slice(&v.to_be_bytes());
+    }
+
+    fn write_string(&mut self, s: &str) -> Result<()> {
+        let bytes = s.as_bytes();
+        let len = u32::try_from(bytes.len())
+            .map_err(|_| FormatError::InvalidData("字符串长度超出 u32 范围".into()))?;
+        self.write_u32(len);
+        self.write_bytes(bytes);
+        Ok(())
+    }
+
+    fn into_bytes(self) -> Vec<u8> {
+        self.buf
+    }
+}
+
+struct BigEndianReader<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> BigEndianReader<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, offset: 0 }
+    }
+
+    fn expect_magic(&mut self, expected: &[u8]) -> Result<()> {
+        let actual = self
+            .read_bytes(expected.len())
+            .map_err(|_| FormatError::InvalidData("项目文件头部损坏".into()))?;
+        if actual != expected {
+            return Err(FormatError::InvalidData("项目文件头部不匹配".into()));
+        }
+        Ok(())
+    }
+
+    fn read_bytes(&mut self, len: usize) -> Result<&'a [u8]> {
+        let end = self
+            .offset
+            .checked_add(len)
+            .ok_or_else(|| FormatError::InvalidData("项目文件长度溢出".into()))?;
+        if end > self.bytes.len() {
+            return Err(FormatError::InvalidData("项目文件结构不完整".into()));
+        }
+        let slice = &self.bytes[self.offset..end];
+        self.offset = end;
+        Ok(slice)
+    }
+
+    fn skip(&mut self, len: usize) -> Result<()> {
+        let end = self
+            .offset
+            .checked_add(len)
+            .ok_or_else(|| FormatError::InvalidData("项目文件长度溢出".into()))?;
+        if end > self.bytes.len() {
+            return Err(FormatError::InvalidData("项目文件结构不完整".into()));
+        }
+        self.offset = end;
+        Ok(())
+    }
+
+    fn read_u8(&mut self) -> Result<u8> {
+        Ok(self.read_bytes(1)?[0])
+    }
+
+    fn read_bool(&mut self) -> Result<bool> {
+        Ok(self.read_u8()? != 0)
+    }
+
+    fn read_u16(&mut self) -> Result<u16> {
+        let b = self.read_bytes(2)?;
+        Ok(u16::from_be_bytes([b[0], b[1]]))
+    }
+
+    fn read_u32(&mut self) -> Result<u32> {
+        let b = self.read_bytes(4)?;
+        Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn read_i32(&mut self) -> Result<i32> {
+        let b = self.read_bytes(4)?;
+        Ok(i32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn read_i64(&mut self) -> Result<i64> {
+        let b = self.read_bytes(8)?;
+        Ok(i64::from_be_bytes([
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        ]))
+    }
+
+    fn read_f32(&mut self) -> Result<f32> {
+        let b = self.read_bytes(4)?;
+        Ok(f32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn read_string(&mut self) -> Result<String> {
+        let len = self.read_u32()? as usize;
+        if len == 0 {
+            return Ok(String::new());
+        }
+        let b = self.read_bytes(len)?;
+        String::from_utf8(b.to_vec())
+            .map_err(|e| FormatError::InvalidData(format!("无效的 UTF-8 字符串: {e}")))
+    }
+
+    fn skip_string(&mut self) -> Result<()> {
+        let len = self.read_u32()? as usize;
+        self.skip(len)
+    }
+}

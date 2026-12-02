@@ -1,0 +1,24 @@
+# Build artifacts & local prototypes
+/target/
+/design-demos/
+
+# Local Cargo overrides
+/.cargo/config.toml
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Logs, debug symbols, temporary & signing files
+*.log
+*.pdb
+*.tmp
+*.bak
+*.orig
+*.jks
+*.keystore

@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/misa-rin-engine",
+    "crates/misa-rin-formats",
+    "crates/misa-rin-creative",
+    "crates/misa-rin-protocol",
+    "crates/misa-rin-core",
+    "crates/misa-rin-ui",
+]
+exclude = ["third_party/psd"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.99"
+
+[workspace.dependencies]
+bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "acea82ea55c06a346828bd3050442dad5e2c7e79" }
+misa-rin-engine = { path = "crates/misa-rin-engine" }
+misa-rin-formats = { path = "crates/misa-rin-formats" }
+misa-rin-creative = { path = "crates/misa-rin-creative" }
+misa-rin-protocol = { path = "crates/misa-rin-protocol" }
+misa-rin-core = { path = "crates/misa-rin-core" }
+misa-rin-ui = { path = "crates/misa-rin-ui" }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"
+log = "0.4"
+
+[profile.dev.package.misa-rin-engine]
+opt-level = 3
+
+[profile.dev.package.misa-rin-core]
+opt-level = 3
+
+[profile.dev.package.misa-rin-creative]
+opt-level = 3
+
+[profile.dev.package.misa-rin-formats]
+opt-level = 3
+
+[profile.dev.package.flate2]
+opt-level = 3
+
+[profile.dev.package.png]
+opt-level = 3

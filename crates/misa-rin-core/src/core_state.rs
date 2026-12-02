@@ -1,0 +1,8479 @@
+//! Shared in-process core state backing both `MisaRinEngine` (Bern commands) and
+//! `native_bridge` (120Hz `NativeView` pointer/gesture/composite/overlay FFI).
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
+
+use bern::CommandError;
+
+use misa_rin_creative::{
+    apply_stylus_pressure_curve, next_char_offset, next_word_offset, prev_char_offset,
+    prev_word_offset, utf16_offset_to_utf8, utf8_offset_to_utf16, word_bounds_at, CanvasBounds,
+    CurvePenPath, KritaSprayEngine, PerspectiveGuideMode as CreativePerspectiveMode, Point2,
+    Rect2D, RenderedTextBitmap, ShapeGenerator, ShapeToolVariant, SimulatedTailInstruction,
+    StrokeDynamics, StrokePressureSimulator, StrokeStabilizer, TextEngine, TextHandleKind,
+    TextLayoutGeometry,
+};
+use misa_rin_engine::{
+    api::cpu_brush::cpu_brush_apply_streamline_samples,
+    cpu_brush::cpu_brush_sample_segment_points_with_residual,
+};
+use misa_rin_formats::{
+    blend::{argb_to_rgba, rgba_to_argb},
+    brush_library::{BrushLibrary, BrushPreset, BrushShape},
+    palette::PaletteColor,
+    preferences::{
+        round_ratio, round_stroke_width, round_stroke_width_clamped, AppPreferences,
+        AppearanceTuning, BucketSwallowColorLineMode, DarkThemeTone as PrefDarkThemeTone,
+        LocaleOverride, PenStrokeSliderRange, SprayMode as PrefSprayMode,
+        StrokePressureProfile as PrefPressureProfile, ThemeMode as PrefThemeMode,
+        WorkspaceLayoutPreference,
+    },
+    project_store::ProjectStore,
+    rin::{
+        generate_layer_id, generate_project_id, CanvasTextData as RinTextData, ProjectSummary,
+    },
+};
+use misa_rin_protocol::misarin::{
+    AppLocale, AppThemeMode, BakePreset, BakeResolution, BedrockBakeState, BedrockModelKind,
+    BedrockState, BedrockViewMode, BitmapExportFormat, BrushPresetInfo, BrushShapeInfo,
+    BrushShapeKind, CanvasTool, ColorPickerMode, ColorState, Cube3dTextState, CubeMaterialFace,
+    DarkThemeTone, DialogKind, ExportDialogState, ExportModeKind, FilterKind, FilterSessionState,
+    NamedOption, PaletteCardInfo, PerfMetrics, PreferencesState, PreferencesTab, PressureProfile,
+    ProjectRecordInfo, ReferenceCardInfo, ResampleMode, SelectionShape, ShapeVariant, SprayMode,
+    State, StrokeSliderRange, SwallowColorLineMode, TextAlign, TextOrientation, TextToolState,
+    ToolSettings, ViewTransformState, WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
+};
+use serde_json::json;
+
+use crate::{
+    bedrock_host::BedrockHost,
+    cube3d_host::{default_cube_object, get_face_slot, Cube3dHost},
+    document::{
+        default_spray_settings, finalize_sampled_rgba_thumbnail, pressure_profile_to_creative,
+        render_argb_thumbnail_rgba, sample_rgba_thumbnail_strided, text_align_from_rin,
+        text_align_to_rin, text_orientation_from_rin, text_orientation_to_rin,
+        ActiveStrokeSession, ActiveTextPreview, BrushDrawParams, CurvePenInteractiveState,
+        LayerOverflowBuffer, LiveDocument, LiveLayer, LiveReferenceCard, PerspectivePenPreview,
+        SelectionPreviewOverlay, ShapePreviewOverlay,
+    },
+    mem_images,
+    text_editor::{
+        handle_kind_str, is_corner_handle, normalize_rotation_deg, resize_anchor_local,
+        solve_origin_for_fixed_anchor, TextBoxHit, TextDraftSnapshot, TextEditorState,
+        TextPointerMode, TEXT_ACTION_BACKSPACE, TEXT_ACTION_CANCEL, TEXT_ACTION_COMMIT,
+        TEXT_ACTION_DECREASE_FONT_SIZE, TEXT_ACTION_DECREASE_LETTER_SPACING,
+        TEXT_ACTION_DECREASE_LINE_HEIGHT, TEXT_ACTION_DELETE, TEXT_ACTION_DOC_END,
+        TEXT_ACTION_DOC_START, TEXT_ACTION_DOWN, TEXT_ACTION_END, TEXT_ACTION_HOME,
+        TEXT_ACTION_INCREASE_FONT_SIZE, TEXT_ACTION_INCREASE_LETTER_SPACING,
+        TEXT_ACTION_INCREASE_LINE_HEIGHT, TEXT_ACTION_LEFT, TEXT_ACTION_NEWLINE,
+        TEXT_ACTION_REDO, TEXT_ACTION_RIGHT, TEXT_ACTION_SELECT_ALL, TEXT_ACTION_TAB,
+        TEXT_ACTION_TOGGLE_BOLD, TEXT_ACTION_TOGGLE_ITALIC, TEXT_ACTION_TOGGLE_STRIKETHROUGH,
+        TEXT_ACTION_TOGGLE_UNDERLINE, TEXT_ACTION_UNDO, TEXT_ACTION_UP,
+    },
+};
+
+// Pointer & gesture FFI constants shared with native_bridge.
+pub const POINTER_DOWN: u32 = 0;
+pub const POINTER_MOVE: u32 = 1;
+pub const POINTER_UP: u32 = 2;
+pub const POINTER_CANCEL: u32 = 3;
+pub const POINTER_HOVER: u32 = 4;
+
+pub const DEVICE_MOUSE: u32 = 0;
+pub const DEVICE_STYLUS: u32 = 1;
+pub const DEVICE_TOUCH: u32 = 2;
+pub const DEVICE_STYLUS_ERASER: u32 = 3;
+
+pub const MOD_SHIFT: u32 = 1;
+pub const MOD_ALT: u32 = 2;
+pub const MOD_CTRL: u32 = 4;
+pub const MOD_META: u32 = 8;
+pub const MOD_SPACE: u32 = 16;
+
+pub const GESTURE_PINCH_PAN_ROTATE: u32 = 0;
+pub const GESTURE_TWO_FINGER_TAP_UNDO: u32 = 1;
+pub const GESTURE_TWO_FINGER_FLICK_RESET: u32 = 2;
+pub const GESTURE_PENCIL_DOUBLE_TAP: u32 = 3;
+pub const GESTURE_THREE_FINGER_TAP_REDO: u32 = 4;
+
+/// Internal clipboard buffer holding copied/cut ARGB pixels.
+#[derive(Clone)]
+pub struct ClipboardPixels {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u32>,
+}
+
+// =============================================================================
+// Process-Wide Debounced Preference Disk Saver (500ms)
+// =============================================================================
+
+struct PendingPrefWrite {
+    prefs: AppPreferences,
+    tuning: AppearanceTuning,
+    deadline: Instant,
+}
+
+struct PrefDebouncer {
+    pending: Mutex<HashMap<PathBuf, PendingPrefWrite>>,
+    cv: Condvar,
+}
+
+static PREF_DEBOUNCER: OnceLock<Arc<PrefDebouncer>> = OnceLock::new();
+
+fn pref_debouncer() -> &'static Arc<PrefDebouncer> {
+    PREF_DEBOUNCER.get_or_init(|| {
+        let debouncer = Arc::new(PrefDebouncer {
+            pending: Mutex::new(HashMap::new()),
+            cv: Condvar::new(),
+        });
+        let worker = Arc::clone(&debouncer);
+        let _ = std::thread::Builder::new()
+            .name("misarin-pref-saver".into())
+            .spawn(move || loop {
+                let ready: Vec<(PathBuf, AppPreferences, AppearanceTuning)> = {
+                    let mut guard = worker
+                        .pending
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    loop {
+                        if guard.is_empty() {
+                            guard = worker
+                                .cv
+                                .wait(guard)
+                                .unwrap_or_else(|poison| poison.into_inner());
+                            continue;
+                        }
+                        let now = Instant::now();
+                        let next_deadline = guard
+                            .values()
+                            .map(|item| item.deadline)
+                            .min()
+                            .unwrap_or(now);
+                        if next_deadline > now {
+                            let wait_dur = next_deadline.saturating_duration_since(now);
+                            let (g, _) = worker
+                                .cv
+                                .wait_timeout(guard, wait_dur)
+                                .unwrap_or_else(|poison| poison.into_inner());
+                            guard = g;
+                            continue;
+                        }
+                        let due_keys: Vec<PathBuf> = guard
+                            .iter()
+                            .filter(|(_, item)| item.deadline <= now)
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        let mut out = Vec::with_capacity(due_keys.len());
+                        for k in due_keys {
+                            if let Some(entry) = guard.remove(&k) {
+                                out.push((k, entry.prefs, entry.tuning));
+                            }
+                        }
+                        break out;
+                    }
+                };
+                for (path, prefs, tuning) in ready {
+                    let _ = prefs.save_to_path(&path);
+                    tuning.save_companion_best_effort(&path);
+                }
+            });
+        debouncer
+    })
+}
+
+pub fn enqueue_preferences_save(
+    path: PathBuf,
+    prefs: AppPreferences,
+    tuning: AppearanceTuning,
+) {
+    let d = pref_debouncer();
+    {
+        let mut guard = d
+            .pending
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.insert(
+            path,
+            PendingPrefWrite {
+                prefs,
+                tuning,
+                deadline: Instant::now() + Duration::from_millis(500),
+            },
+        );
+    }
+    d.cv.notify_one();
+}
+
+pub fn flush_preferences_for_path(path: &Path) {
+    let Some(d) = PREF_DEBOUNCER.get() else {
+        return;
+    };
+    let entry = {
+        let mut guard = d
+            .pending
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.remove(path)
+    };
+    if let Some(item) = entry {
+        let _ = item.prefs.save_to_path(path);
+        item.tuning.save_companion_best_effort(path);
+    }
+}
+
+// =============================================================================
+// Per-Engine Background Debounced Thumbnail & Latest-Wins 3D Preview Workers
+// =============================================================================
+
+struct ThumbScheduleState {
+    deadline: Option<Instant>,
+    shutdown: bool,
+    core: Weak<Mutex<CoreState>>,
+}
+
+pub(crate) struct ThumbDebouncer {
+    state: Mutex<ThumbScheduleState>,
+    cv: Condvar,
+    stroke_active: Arc<AtomicBool>,
+}
+
+impl ThumbDebouncer {
+    fn new() -> Arc<Self> {
+        let debouncer = Arc::new(Self {
+            state: Mutex::new(ThumbScheduleState {
+                deadline: None,
+                shutdown: false,
+                core: Weak::new(),
+            }),
+            cv: Condvar::new(),
+            stroke_active: Arc::new(AtomicBool::new(false)),
+        });
+        let worker = Arc::clone(&debouncer);
+        let _ = std::thread::Builder::new()
+            .name("misarin-thumb-worker".into())
+            .spawn(move || {
+                let mut last_deferred_rev: u64 = 0;
+                let mut defer_retries: u32 = 0;
+                loop {
+                    let core_arc = {
+                        let mut guard = worker
+                            .state
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        loop {
+                            if guard.shutdown {
+                                return;
+                            }
+                            let Some(deadline) = guard.deadline else {
+                                guard = worker
+                                    .cv
+                                    .wait(guard)
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                                continue;
+                            };
+                            let now = Instant::now();
+                            if deadline > now {
+                                let wait = deadline.saturating_duration_since(now);
+                                let (g, _) = worker
+                                    .cv
+                                    .wait_timeout(guard, wait)
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                                guard = g;
+                                continue;
+                            }
+                            // Never touch CoreState, clone layer.pixels, render thumbnails, or
+                            // wake WinUI 3 while the user is actively stroking/dragging!
+                            if worker.stroke_active.load(Ordering::Acquire) {
+                                guard.deadline = Some(Instant::now() + Duration::from_millis(250));
+                                continue;
+                            }
+                            guard.deadline = None;
+                            break guard.core.upgrade();
+                        }
+                    };
+                    let Some(core_arc) = core_arc else {
+                        continue;
+                    };
+                    // Hold CoreState lock strictly < 0.1ms:
+                    // - Abort & defer 250ms immediately if an active stroke/drag is in progress
+                    //   so `layer.pixels` Arc::strong_count NEVER gets bumped to 2 mid-stroke!
+                    // - Navigator thumbnail: NEVER call `ensure_composite_cache_rgba()` or clone
+                    //   the 8–32MB full buffer under lock!
+                    let snapshot = {
+                        let guard = core_arc
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        let doc = guard.active_doc();
+                        if worker.stroke_active.load(Ordering::Acquire)
+                            || doc.active_stroke.is_some()
+                            || doc.layer_adjust_preview.is_some()
+                        {
+                            None
+                        } else {
+                            let doc_id = doc.id.clone();
+                            let w = doc.width;
+                            let h = doc.height;
+                            let pix_rev = doc.pixel_revision;
+                            let dirty_layers: Vec<(String, u64, Arc<Vec<u32>>)> = doc
+                                .layers
+                                .iter()
+                                .filter(|l| l.thumb_dirty)
+                                .map(|l| (l.id.clone(), l.pixel_gen, l.pixels.clone()))
+                                .collect();
+                            let required =
+                                (w as usize).saturating_mul(h as usize).saturating_mul(4);
+                            let nav_sample = if !doc.composite_dirty
+                                && doc.dirty_rect.is_none()
+                                && !doc.composite_cache_rgba.is_empty()
+                                && doc.composite_cache_rgba.len() >= required
+                            {
+                                Some(sample_rgba_thumbnail_strided(
+                                    &doc.composite_cache_rgba,
+                                    w,
+                                    h,
+                                    256,
+                                ))
+                            } else {
+                                None
+                            };
+                            let nav_dirty = nav_sample.is_none();
+                            Some((doc_id, w, h, pix_rev, dirty_layers, nav_sample, nav_dirty))
+                        }
+                    };
+                    let Some((doc_id, w, h, pix_rev, dirty_layers, nav_sample, nav_dirty)) =
+                        snapshot
+                    else {
+                        let mut guard = worker
+                            .state
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        if guard.deadline.is_none() {
+                            guard.deadline = Some(Instant::now() + Duration::from_millis(250));
+                        }
+                        continue;
+                    };
+
+                    // Render thumbnails & PNG encode completely outside the CoreState lock!
+                    // Drop each `pixels_arc` immediately after rasterizing its thumbnail so
+                    // `Arc::strong_count` returns to 1 as fast as possible.
+                    let mut rendered_layers = Vec::with_capacity(dirty_layers.len());
+                    for (layer_id, orig_pixel_gen, pixels_arc) in dirty_layers {
+                        let (tw, th, thumb_rgba) =
+                            render_argb_thumbnail_rgba(&pixels_arc, w, h, 128, 4);
+                        drop(pixels_arc);
+                        let url = mem_images::put_rgba(
+                            &format!("layer/{doc_id}/{layer_id}"),
+                            &thumb_rgba,
+                            tw,
+                            th,
+                        );
+                        rendered_layers.push((layer_id, orig_pixel_gen, url));
+                    }
+                    let nav_url = nav_sample.map(|(nw, nh, mut nav_rgba)| {
+                        finalize_sampled_rgba_thumbnail(&mut nav_rgba, nw, nh, 6);
+                        mem_images::put_rgba(&format!("navigator/{doc_id}"), &nav_rgba, nw, nh)
+                    });
+
+                    let mut should_wake = false;
+                    let mut deferred_for_stroke = false;
+                    if !rendered_layers.is_empty() || nav_url.is_some() {
+                        let mut guard = core_arc
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        let stroke_busy = worker.stroke_active.load(Ordering::Acquire)
+                            || guard.active_doc().active_stroke.is_some();
+                        if let Some(doc) = guard.documents.iter_mut().find(|d| d.id == doc_id) {
+                            for (layer_id, orig_pixel_gen, url) in rendered_layers {
+                                if let Some(layer) = doc.layers.iter_mut().find(|l| l.id == layer_id) {
+                                    layer.thumbnail_url = url;
+                                    if layer.pixel_gen == orig_pixel_gen {
+                                        layer.thumb_dirty = false;
+                                    }
+                                }
+                            }
+                            if let Some(url) = nav_url {
+                                doc.navigator_thumbnail_url = url;
+                            }
+                            if stroke_busy {
+                                deferred_for_stroke = true;
+                            } else {
+                                should_wake = true;
+                            }
+                        }
+                        if should_wake {
+                            guard.bridge_mutated = true;
+                        }
+                    }
+                    if should_wake && !worker.stroke_active.load(Ordering::Acquire) {
+                        crate::native_bridge::wake_ui();
+                    } else if deferred_for_stroke {
+                        let mut guard = worker
+                            .state
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        if guard.deadline.is_none() {
+                            guard.deadline = Some(Instant::now() + Duration::from_millis(250));
+                        }
+                    }
+
+                    if nav_dirty {
+                        if pix_rev != last_deferred_rev {
+                            last_deferred_rev = pix_rev;
+                            defer_retries = 0;
+                        }
+                        if defer_retries < 4 {
+                            defer_retries += 1;
+                            let mut guard = worker
+                                .state
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner());
+                            if guard.deadline.is_none() {
+                                guard.deadline = Some(Instant::now() + Duration::from_millis(250));
+                            }
+                        }
+                    } else {
+                        defer_retries = 0;
+                    }
+                }
+            });
+        debouncer
+    }
+
+    pub(crate) fn set_stroke_active(&self, active: bool) {
+        self.stroke_active.store(active, Ordering::Release);
+    }
+
+    pub(crate) fn is_stroke_active(&self) -> bool {
+        self.stroke_active.load(Ordering::Acquire)
+    }
+
+    fn attach_core(&self, core: Weak<Mutex<CoreState>>) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.core = core;
+    }
+
+    fn schedule(&self) {
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.deadline = Some(Instant::now() + Duration::from_millis(180));
+        }
+        self.cv.notify_one();
+    }
+
+    fn shutdown(&self) {
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.shutdown = true;
+        }
+        self.cv.notify_one();
+    }
+}
+
+struct BedrockRenderJob {
+    host: BedrockHost,
+    model_kind: BedrockModelKind,
+    active_animation: String,
+    anim_time_sec: f64,
+    yaw_deg: f64,
+    pitch_deg: f64,
+    zoom: f64,
+    view_mode: BedrockViewMode,
+    doc_id: String,
+    doc_rev: u64,
+    skin_w: u32,
+    skin_h: u32,
+    skin_rgba: Arc<Vec<u8>>,
+    generation: u64,
+}
+
+struct BedrockWorkerState {
+    latest: Option<BedrockRenderJob>,
+    shutdown: bool,
+    core: Weak<Mutex<CoreState>>,
+}
+
+pub(crate) struct BedrockAsyncWorker {
+    state: Mutex<BedrockWorkerState>,
+    cv: Condvar,
+}
+
+impl BedrockAsyncWorker {
+    fn new() -> Arc<Self> {
+        let worker = Arc::new(Self {
+            state: Mutex::new(BedrockWorkerState {
+                latest: None,
+                shutdown: false,
+                core: Weak::new(),
+            }),
+            cv: Condvar::new(),
+        });
+        let bg = Arc::clone(&worker);
+        let _ = std::thread::Builder::new()
+            .name("misarin-bedrock-3d".into())
+            .spawn(move || loop {
+                let (job, core_arc) = {
+                    let mut guard = bg
+                        .state
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    loop {
+                        if guard.shutdown {
+                            return;
+                        }
+                        if let Some(job) = guard.latest.take() {
+                            break (job, guard.core.upgrade());
+                        }
+                        guard = bg
+                            .cv
+                            .wait(guard)
+                            .unwrap_or_else(|poison| poison.into_inner());
+                    }
+                };
+                let Some(core_arc) = core_arc else {
+                    continue;
+                };
+                let Ok(png) = job.host.render_realtime_png(
+                    job.model_kind,
+                    &job.active_animation,
+                    job.anim_time_sec,
+                    job.yaw_deg,
+                    job.pitch_deg,
+                    job.zoom,
+                    job.view_mode,
+                    &job.skin_rgba,
+                    job.skin_w,
+                    job.skin_h,
+                    256,
+                ) else {
+                    continue;
+                };
+                let mut should_wake = false;
+                {
+                    let mut guard = core_arc
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    if guard.bedrock_preview_gen == job.generation {
+                        guard.bedrock_state.preview_url =
+                            mem_images::put_png("bedrock/preview", png);
+                        guard.bedrock_preview_doc_id = job.doc_id;
+                        guard.bedrock_preview_doc_revision = job.doc_rev;
+                        guard.bridge_mutated = true;
+                        should_wake = true;
+                    }
+                }
+                if should_wake {
+                    crate::native_bridge::wake_ui();
+                }
+            });
+        worker
+    }
+
+    fn attach_core(&self, core: Weak<Mutex<CoreState>>) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.core = core;
+    }
+
+    fn enqueue(&self, job: BedrockRenderJob) {
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.latest = Some(job);
+        }
+        self.cv.notify_one();
+    }
+
+    fn shutdown(&self) {
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.shutdown = true;
+        }
+        self.cv.notify_one();
+    }
+}
+
+struct Cube3dRenderJob {
+    host: Cube3dHost,
+    state: Cube3dTextState,
+    generation: u64,
+}
+
+struct Cube3dWorkerState {
+    latest: Option<Cube3dRenderJob>,
+    shutdown: bool,
+    core: Weak<Mutex<CoreState>>,
+}
+
+pub(crate) struct Cube3dAsyncWorker {
+    state: Mutex<Cube3dWorkerState>,
+    cv: Condvar,
+}
+
+impl Cube3dAsyncWorker {
+    fn new() -> Arc<Self> {
+        let worker = Arc::new(Self {
+            state: Mutex::new(Cube3dWorkerState {
+                latest: None,
+                shutdown: false,
+                core: Weak::new(),
+            }),
+            cv: Condvar::new(),
+        });
+        let bg = Arc::clone(&worker);
+        let _ = std::thread::Builder::new()
+            .name("misarin-cube3d".into())
+            .spawn(move || loop {
+                let (mut job, core_arc) = {
+                    let mut guard = bg
+                        .state
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    loop {
+                        if guard.shutdown {
+                            return;
+                        }
+                        if let Some(job) = guard.latest.take() {
+                            break (job, guard.core.upgrade());
+                        }
+                        guard = bg
+                            .cv
+                            .wait(guard)
+                            .unwrap_or_else(|poison| poison.into_inner());
+                    }
+                };
+                let Some(core_arc) = core_arc else {
+                    continue;
+                };
+                let Ok(png) = job.host.render_preview_png(&job.state, 384, 224) else {
+                    continue;
+                };
+                let mut should_wake = false;
+                {
+                    let mut guard = core_arc
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    if guard.cube3d_preview_gen == job.generation {
+                        guard.cube3d_state.preview_url = mem_images::put_png("cube3d/preview", png);
+                        guard.bridge_mutated = true;
+                        should_wake = true;
+                    }
+                }
+                if should_wake {
+                    crate::native_bridge::wake_ui();
+                }
+            });
+        worker
+    }
+
+    fn attach_core(&self, core: Weak<Mutex<CoreState>>) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.core = core;
+    }
+
+    fn enqueue(&self, job: Cube3dRenderJob) {
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.latest = Some(job);
+        }
+        self.cv.notify_one();
+    }
+
+    fn shutdown(&self) {
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.shutdown = true;
+        }
+        self.cv.notify_one();
+    }
+}
+
+/// Downsample an RGBA8 canvas buffer to fit inside `max_side × max_side` for fast 3D skin sampling.
+fn downsample_rgba_max_side(src: &[u8], w: u32, h: u32, max_side: u32) -> (u32, u32, Vec<u8>) {
+    if w == 0 || h == 0 || (w <= max_side && h <= max_side) {
+        return (w, h, src.to_vec());
+    }
+    let scale = (max_side as f64) / (w.max(h) as f64);
+    let dw = ((w as f64 * scale).round() as u32).max(1);
+    let dh = ((h as f64 * scale).round() as u32).max(1);
+    let mut out = vec![0u8; (dw as usize) * (dh as usize) * 4];
+    let sw = w as usize;
+    let sh = h as usize;
+    for y in 0..(dh as usize) {
+        let sy = ((y * sh) / (dh as usize)).min(sh - 1);
+        for x in 0..(dw as usize) {
+            let sx = ((x * sw) / (dw as usize)).min(sw - 1);
+            let s_off = (sy * sw + sx) * 4;
+            let d_off = (y * (dw as usize) + x) * 4;
+            out[d_off..d_off + 4].copy_from_slice(&src[s_off..s_off + 4]);
+        }
+    }
+    (dw, dh, out)
+}
+
+/// Sample point buffered by the Krita `SmoothingMode::Simple` cubic Bezier tangent smoother.
+#[derive(Clone, Copy, Debug)]
+struct CubicSmoothSample {
+    pos: Point2,
+    radius: f32,
+    timestamp_ms: f64,
+}
+
+/// Per-stroke interactive smoothing & timestamp continuity state owned by `CoreState`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ActiveStrokeSmootherState {
+    /// Smoothed last valid positive delta-time (ms) to avoid 16ms jumps on `raw_dt <= 0.0`.
+    last_valid_dt_ms: f64,
+    /// Monotonically advancing effective timestamp (ms) for stable cubic tangents.
+    effective_ts_ms: f64,
+    /// Last raw mouse position accepted past the spatial stair-step gate.
+    last_accepted_raw_pos: Option<Point2>,
+    /// Deferred mouse position suppressed below the stair-step threshold (flushed on `POINTER_UP`).
+    pending_mouse_pos: Option<Point2>,
+    /// Krita `SmoothingMode::Simple` 3-point tangent state (`older -> previous -> current`).
+    smooth_older: Option<CubicSmoothSample>,
+    smooth_previous: Option<CubicSmoothSample>,
+    smooth_prev_tangent: Point2,
+    smooth_have_tangent: bool,
+    /// True for `Pen` / `Eraser` when `!params.snap_to_pixel`.
+    cubic_enabled: bool,
+    /// True when the stroke originated from `DEVICE_MOUSE`.
+    is_mouse: bool,
+}
+
+impl ActiveStrokeSmootherState {
+    fn begin(
+        &mut self,
+        pos: Point2,
+        radius: f32,
+        timestamp_ms: f64,
+        cubic_enabled: bool,
+        is_mouse: bool,
+    ) {
+        self.last_valid_dt_ms = 0.0;
+        self.effective_ts_ms = if timestamp_ms.is_finite() {
+            timestamp_ms
+        } else {
+            0.0
+        };
+        self.last_accepted_raw_pos = Some(pos);
+        self.pending_mouse_pos = None;
+        self.smooth_older = None;
+        self.smooth_previous = Some(CubicSmoothSample {
+            pos,
+            radius,
+            timestamp_ms: self.effective_ts_ms,
+        });
+        self.smooth_prev_tangent = Point2::ZERO;
+        self.smooth_have_tangent = false;
+        self.cubic_enabled = cubic_enabled;
+        self.is_mouse = is_mouse;
+    }
+
+    fn reset(&mut self) {
+        self.last_valid_dt_ms = 0.0;
+        self.effective_ts_ms = 0.0;
+        self.last_accepted_raw_pos = None;
+        self.pending_mouse_pos = None;
+        self.smooth_older = None;
+        self.smooth_previous = None;
+        self.smooth_prev_tangent = Point2::ZERO;
+        self.smooth_have_tangent = false;
+        self.cubic_enabled = false;
+        self.is_mouse = false;
+    }
+}
+
+#[inline]
+fn cubic_tangent_between(a: CubicSmoothSample, b: CubicSmoothSample) -> Point2 {
+    let dt_ms = (b.timestamp_ms - a.timestamp_ms).max(1.0);
+    Point2::new((b.pos.x - a.pos.x) / dt_ms, (b.pos.y - a.pos.y) / dt_ms)
+}
+
+#[inline]
+fn cubic_tangent_is_zero(t: Point2) -> bool {
+    if !t.x.is_finite() || !t.y.is_finite() {
+        return true;
+    }
+    t.x.abs() <= 1.0e-6 && t.y.abs() <= 1.0e-6
+}
+
+#[inline]
+fn cubic_bezier_point(p0: Point2, p1: Point2, p2: Point2, p3: Point2, t: f64) -> Point2 {
+    let t = if t.is_finite() {
+        t.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let u = 1.0 - t;
+    let tt = t * t;
+    let uu = u * u;
+    let uuu = uu * u;
+    let ttt = tt * t;
+    Point2::new(
+        uuu * p0.x + 3.0 * uu * t * p1.x + 3.0 * u * tt * p2.x + ttt * p3.x,
+        uuu * p0.y + 3.0 * uu * t * p1.y + 3.0 * u * tt * p2.y + ttt * p3.y,
+    )
+}
+
+fn cubic_bezier_length_approx(p0: Point2, p1: Point2, p2: Point2, p3: Point2) -> f64 {
+    const STEPS: usize = 8;
+    let mut length = 0.0;
+    let mut prev = p0;
+    for i in 1..=STEPS {
+        let t = i as f64 / STEPS as f64;
+        let curr = cubic_bezier_point(p0, p1, p2, p3, t);
+        length += prev.distance(curr);
+        prev = curr;
+    }
+    length
+}
+
+fn line_intersection_unbounded(a1: Point2, a2: Point2, b1: Point2, b2: Point2) -> Option<Point2> {
+    let r = Point2::new(a2.x - a1.x, a2.y - a1.y);
+    let s = Point2::new(b2.x - b1.x, b2.y - b1.y);
+    let denom = r.x * s.y - r.y * s.x;
+    if denom.abs() <= 1.0e-6 {
+        return None;
+    }
+    let u = Point2::new(b1.x - a1.x, b1.y - a1.y);
+    let t = (u.x * s.y - u.y * s.x) / denom;
+    Some(Point2::new(a1.x + t * r.x, a1.y + t * r.y))
+}
+
+fn line_intersection_bounded(a1: Point2, a2: Point2, b1: Point2, b2: Point2) -> Option<Point2> {
+    let r = Point2::new(a2.x - a1.x, a2.y - a1.y);
+    let s = Point2::new(b2.x - b1.x, b2.y - b1.y);
+    let denom = r.x * s.y - r.y * s.x;
+    if denom.abs() <= 1.0e-6 {
+        return None;
+    }
+    let u = Point2::new(b1.x - a1.x, b1.y - a1.y);
+    let t = (u.x * s.y - u.y * s.x) / denom;
+    let v = (u.x * r.y - u.y * r.x) / denom;
+    if !(0.0..=1.0).contains(&t) || !(0.0..=1.0).contains(&v) {
+        return None;
+    }
+    Some(Point2::new(a1.x + t * r.x, a1.y + t * r.y))
+}
+
+fn point_on_line(start: Point2, end: Point2, length: f64) -> Point2 {
+    let dx = end.x - start.x;
+    let dy = end.y - start.y;
+    let dist = (dx * dx + dy * dy).sqrt();
+    if dist <= 1.0e-6 {
+        return start;
+    }
+    let t = length / dist;
+    Point2::new(start.x + dx * t, start.y + dy * t)
+}
+
+/// 1:1 Krita / original MisaRin `bezier_controls_from_tangents` velocity/length-damped cubic handles.
+fn bezier_controls_from_tangents(
+    p0: Point2,
+    p3: Point2,
+    t1: Point2,
+    t2: Point2,
+) -> (Point2, Point2) {
+    let seg_len = p0.distance(p3);
+    let max_reach = (seg_len * 2.0).max(1.0);
+    let control_dir1 = Point2::new(p0.x + t1.x, p0.y + t1.y);
+    let control_dir2 = Point2::new(p3.x - t2.x, p3.y - t2.y);
+
+    let (control_target1, control_target2) =
+        if line_intersection_bounded(control_dir1, control_dir2, p0, p3).is_some() {
+            let control_length = seg_len * 0.5;
+            (
+                point_on_line(p0, control_dir1, control_length),
+                point_on_line(p3, control_dir2, control_length),
+            )
+        } else if let Some(intersection) =
+            line_intersection_unbounded(p0, control_dir1, p3, control_dir2).filter(|p| {
+                p.x.is_finite()
+                    && p.y.is_finite()
+                    && p.distance(p0) <= max_reach
+                    && p.distance(p3) <= max_reach
+            })
+        {
+            (intersection, intersection)
+        } else {
+            let control_length = seg_len * 0.5;
+            (
+                point_on_line(p0, control_dir1, control_length),
+                point_on_line(p3, control_dir2, control_length),
+            )
+        };
+
+    let mut coeff = 0.8;
+    let mut v1 = (t1.x * t1.x + t1.y * t1.y).sqrt();
+    let mut v2 = (t2.x * t2.x + t2.y * t2.y).sqrt();
+    if v1 <= 0.0 {
+        v1 = 1.0e-6;
+    }
+    if v2 <= 0.0 {
+        v2 = 1.0e-6;
+    }
+    let mut similarity = (v1 / v2).min(v2 / v1);
+    if similarity < 0.5 {
+        similarity = 0.5;
+    }
+    coeff *= 1.0 - (similarity - 0.8).max(0.0);
+
+    if v1 > v2 {
+        let control1 = Point2::new(
+            p0.x * (1.0 - coeff) + control_target1.x * coeff,
+            p0.y * (1.0 - coeff) + control_target1.y * coeff,
+        );
+        coeff *= similarity;
+        let control2 = Point2::new(
+            p3.x * (1.0 - coeff) + control_target2.x * coeff,
+            p3.y * (1.0 - coeff) + control_target2.y * coeff,
+        );
+        (control1, control2)
+    } else {
+        let control2 = Point2::new(
+            p3.x * (1.0 - coeff) + control_target2.x * coeff,
+            p3.y * (1.0 - coeff) + control_target2.y * coeff,
+        );
+        coeff *= similarity;
+        let control1 = Point2::new(
+            p0.x * (1.0 - coeff) + control_target1.x * coeff,
+            p0.y * (1.0 - coeff) + control_target1.y * coeff,
+        );
+        (control1, control2)
+    }
+}
+
+/// Complete mutable core engine state shared between `MisaRinEngine` and `native_bridge`.
+pub struct CoreState {
+    pub assets_dir: PathBuf,
+    pub user_data_dir: PathBuf,
+    pub preferences_path: PathBuf,
+    pub prefs: AppPreferences,
+    pub appearance_tuning: AppearanceTuning,
+    pub project_store: ProjectStore,
+    pub brush_library: BrushLibrary,
+    pub text_engine: TextEngine,
+    pub system_font_paths: HashMap<String, PathBuf>,
+    pub bedrock_host: BedrockHost,
+    pub cube3d_host: Cube3dHost,
+
+    pub documents: Vec<LiveDocument>,
+    pub active_doc_index: usize,
+    pub clipboard: Option<ClipboardPixels>,
+
+    pub active_tool: CanvasTool,
+    pub previous_non_eraser_tool: CanvasTool,
+    pub shape_variant: ShapeVariant,
+    pub selection_shape: SelectionShape,
+    pub selection_additive: bool,
+    pub selection_pen_size: f64,
+
+    pub secondary_color_argb: u32,
+    pub primary_hue_deg: f64,
+    pub color_picker_mode: ColorPickerMode,
+    pub recent_colors_argb: Vec<u32>,
+    pub last_recent_drag_push: Option<Instant>,
+    pub palette_cards: Vec<PaletteCardInfo>,
+    pub reference_cards: Vec<LiveReferenceCard>,
+
+    pub panels: WorkspacePanelsState,
+    pub active_dialog: DialogKind,
+    pub status_notice: String,
+    pub svg_raster_size_px: i64,
+    pub pending_svg_path: Option<String>,
+
+    pub brush_editor_draft: BrushPresetInfo,
+    pub text_tool: TextToolState,
+    pub text_editor: TextEditorState,
+    /// Cached `NamedOption` list for system fonts, rebuilt only on init or `refresh_system_fonts`.
+    pub cached_font_items: Vec<NamedOption>,
+    /// Cached `NamedOption` list for Cube 3D fonts, rebuilt only on init or TTF conversion.
+    pub cached_cube3d_font_items: Vec<NamedOption>,
+    /// Monotonic revision bumped whenever system or Cube 3D font lists change.
+    pub fonts_revision: u64,
+    pub bedrock_state: BedrockState,
+    /// Document id & revision captured in the latest `bedrock_state.preview_url`.
+    pub bedrock_preview_doc_id: String,
+    pub bedrock_preview_doc_revision: u64,
+    /// Generation counter guarding async Bedrock preview writebacks against stale results.
+    pub bedrock_preview_gen: u64,
+    pub cube3d_state: Cube3dTextState,
+    /// Generation counter guarding async Cube 3D preview writebacks against stale results.
+    pub cube3d_preview_gen: u64,
+    pub export_options: ExportDialogState,
+    pub preferences_tab: PreferencesTab,
+    pub stylus_diagnostics_log: Vec<String>,
+    pub recent_projects: Vec<ProjectRecordInfo>,
+    pub autosave_projects: Vec<ProjectRecordInfo>,
+    pub cached_autosave_total_bytes: u64,
+    /// Guard avoiding overlapping background project-list scans on dialog open.
+    pub project_lists_refresh_in_flight: bool,
+
+    pub hover_x: f64,
+    pub hover_y: f64,
+    pub hover_active: bool,
+    /// Layer id currently hovered under `CanvasTool::Text` while no text session is active.
+    pub hover_text_layer_id: Option<String>,
+    /// Origin recorded at the start of an active text drag so `drag_dx/dy` updates incrementally.
+    pub text_drag_start_origin: Point2,
+    pub last_eyedropper_wake_ms: f64,
+    pub last_stroke_latency_ms: f64,
+    pub last_fps: f64,
+    pub gpu_engine_handle: u64,
+    pub bridge_mutated: bool,
+    /// Cached serialized runtime darkroom palette JSON (rebuilt only when `dark_brightness` changes).
+    pub cached_runtime_palette_json: String,
+    pub cached_runtime_palette_brightness: f64,
+    /// Cached downsampled (max 512px) RGBA skin texture for Bedrock 3D preview (`doc_id`, `doc_rev`, `w`, `h`, `rgba`).
+    pub bedrock_cached_skin: Option<(String, u64, u32, u32, Arc<Vec<u8>>)>,
+    pub(crate) thumb_debouncer: Arc<ThumbDebouncer>,
+    pub(crate) bedrock_worker: Arc<BedrockAsyncWorker>,
+    pub(crate) cube3d_worker: Arc<Cube3dAsyncWorker>,
+    pub(crate) stroke_smoother: ActiveStrokeSmootherState,
+}
+
+impl Drop for CoreState {
+    fn drop(&mut self) {
+        self.flush_preferences_sync();
+        self.thumb_debouncer.shutdown();
+        self.bedrock_worker.shutdown();
+        self.cube3d_worker.shutdown();
+    }
+}
+
+impl CoreState {
+    pub fn initialize(user_root_override: Option<PathBuf>) -> Self {
+        misa_rin_engine::api::simple::init_app();
+        mem_images::ensure_registered();
+
+        let assets_dir = discover_assets_dir();
+        let user_data_dir = user_root_override
+            .or_else(bern::storage::data_dir)
+            .unwrap_or_else(|| std::env::temp_dir().join("misarin2-runtime"));
+        let _ = std::fs::create_dir_all(&user_data_dir);
+
+        let preferences_path = user_data_dir.join("app_preferences.rinconfig");
+        flush_preferences_for_path(&preferences_path);
+        let prefs = if preferences_path.is_file() {
+            AppPreferences::load_from_path(&preferences_path).unwrap_or_default()
+        } else {
+            AppPreferences::default()
+        };
+        let appearance_tuning = AppearanceTuning::load_companion(&preferences_path);
+        let cached_runtime_palette_brightness = appearance_tuning.dark_brightness;
+        let cached_runtime_palette_json =
+            build_runtime_palette_json(cached_runtime_palette_brightness);
+
+        let project_store =
+            ProjectStore::new(user_data_dir.join("projects")).unwrap_or_else(|_| {
+                ProjectStore::new(std::env::temp_dir().join("misarin2-projects"))
+                    .expect("temp project store")
+            });
+
+        let brush_library = BrushLibrary::load(
+            &assets_dir.join("brushes"),
+            &assets_dir.join("brush_shapes"),
+            Some(&user_data_dir),
+        )
+        .unwrap_or_else(|_| {
+            BrushLibrary::load(&assets_dir.join("brushes"), &assets_dir.join("brush_shapes"), None)
+                .expect("builtin brush library")
+        });
+
+        let mut text_engine = TextEngine::new_with_system_fonts();
+        let (available_text_fonts, system_font_paths) = discover_system_fonts(&mut text_engine);
+        let default_text_font = available_text_fonts.first().cloned().unwrap_or_default();
+
+        let bedrock_host = BedrockHost::load(&assets_dir);
+        let cube3d_host = Cube3dHost::load(&assets_dir);
+
+        let default_w = u32::from(prefs.new_canvas_width).clamp(1, 16000);
+        let default_h = u32::from(prefs.new_canvas_height).clamp(1, 16000);
+        let doc = LiveDocument::new("未命名画布 1", default_w, default_h, prefs.new_canvas_background_color);
+
+        let brush_editor_draft = brush_library
+            .presets()
+            .first()
+            .map(|p| brush_preset_to_info(p, brush_library.is_built_in(&p.id)))
+            .unwrap_or_else(|| brush_preset_to_info(&BrushPreset::default(), true));
+
+        let bedrock_anim_infos = bedrock_host.animation_infos().to_vec();
+        let bedrock_default_anim = bedrock_host.default_animation_name();
+        let bedrock_state = BedrockState {
+            model_kind: BedrockModelKind::Steve,
+            model_name: bedrock_host.model_display_name(BedrockModelKind::Steve),
+            active_animation: bedrock_default_anim,
+            animations: bedrock_anim_infos,
+            playing: false,
+            anim_time_sec: 0.0,
+            yaw_deg: 25.0,
+            pitch_deg: 12.0,
+            zoom: 1.0,
+            view_mode: BedrockViewMode::Single,
+            preview_url: mem_images::blank_placeholder(),
+            bake: BedrockBakeState {
+                preset: BakePreset::Cycles,
+                time_hours: 12.0,
+                animate_time: false,
+                show_clouds: true,
+                show_sky: true,
+                show_ground: true,
+                transparent_bg: false,
+                brightness: 1.0,
+                contrast: 1.0,
+                resolution: BakeResolution::FullHd,
+                custom_width: 1920,
+                custom_height: 1080,
+                last_baked_url: mem_images::blank_placeholder(),
+                last_export_path: None,
+            },
+        };
+
+        let cube_default_font = cube3d_host.default_font_id();
+        let mut initial_cube_obj = default_cube_object("obj_1", "MisaRin", &cube_default_font);
+        if let Some(preset) = cube3d_host.get_material_preset("gradient_blue") {
+            preset.apply_to_object(&mut initial_cube_obj);
+        }
+        let cube_available_fonts = cube3d_host.available_fonts();
+        let cached_cube3d_font_items: Vec<NamedOption> = cube_available_fonts
+            .iter()
+            .cloned()
+            .map(|name| NamedOption { name })
+            .collect();
+        let initial_face_slot = get_face_slot(&initial_cube_obj, &CubeMaterialFace::Front);
+        let cube3d_state = Cube3dTextState {
+            active_object: initial_cube_obj.clone(),
+            active_face: CubeMaterialFace::Front,
+            active_face_slot: initial_face_slot,
+            objects: vec![initial_cube_obj],
+            selected_object_id: "obj_1".to_string(),
+            global_font_id: cube_default_font,
+            available_fonts: cube_available_fonts,
+            font_items: Vec::new(),
+            material_presets: cube3d_host.material_preset_names(),
+            selected_material_preset: "gradient_blue".to_string(),
+            camera_yaw_deg: 18.0,
+            camera_pitch_deg: 12.0,
+            camera_zoom: 1.0,
+            transparent_bg: true,
+            ssaa_2x: true,
+            trim_transparent: true,
+            preview_url: mem_images::blank_placeholder(),
+        };
+
+        let panels = WorkspacePanelsState {
+            layout: layout_from_pref(prefs.workspace_layout),
+            left_panel_open: true,
+            right_panel_open: true,
+            color_panel_open: true,
+            layer_panel_open: true,
+            brush_panel_open: true,
+            navigator_open: true,
+            reference_panel_open: false,
+            bedrock_panel_open: false,
+            sai2_tool_panel_split: prefs.sai2_tool_panel_split,
+            sai2_layer_panel_width_split: prefs.sai2_layer_panel_width_split,
+            floating_color_panel_height: prefs.floating_color_panel_height.unwrap_or(280.0),
+            sai2_color_panel_height: prefs.sai2_color_panel_height.unwrap_or(260.0),
+            brush_wheel_open: false,
+        };
+
+        let export_options = ExportDialogState {
+            mode: ExportModeKind::Bitmap,
+            bitmap_format: BitmapExportFormat::Png,
+            width: default_w as i64,
+            height: default_h as i64,
+            scale: 1.0,
+            resample: ResampleMode::Nearest,
+            webp_lossless: false,
+            webp_quality: 85,
+            edge_softening_enabled: false,
+            edge_softening_level: 2,
+            vector_max_colors: 8,
+            vector_simplify_epsilon: 1.2,
+        };
+
+        let cached_font_items: Vec<NamedOption> = available_text_fonts
+            .iter()
+            .cloned()
+            .map(|name| NamedOption { name })
+            .collect();
+        let text_tool = TextToolState {
+            session_active: false,
+            session_seq: 0,
+            editing_layer_id: None,
+            text: String::new(),
+            origin_x: (default_w as f64 * 0.1).round(),
+            origin_y: (default_h as f64 * 0.1).round(),
+            font_family: default_text_font,
+            font_size: 48.0,
+            line_height: 1.2,
+            letter_spacing: 0.0,
+            align: TextAlign::Left,
+            orientation: TextOrientation::Horizontal,
+            antialias: true,
+            stroke_enabled: false,
+            stroke_width: 2.0,
+            stroke_color_argb: 0xFFFF_FFFFu32 as i64,
+            bold: false,
+            italic: false,
+            underline: false,
+            strikethrough: false,
+            rotation_deg: 0.0,
+            box_width: None,
+            box_height: None,
+            is_box_mode: false,
+            available_fonts: available_text_fonts,
+            font_items: Vec::new(),
+        };
+
+        let init_prim = prefs.primary_color;
+        let (init_ph, _, _) = rgb_to_hsv_f64(
+            ((init_prim >> 16) & 0xff) as u8,
+            ((init_prim >> 8) & 0xff) as u8,
+            (init_prim & 0xff) as u8,
+        );
+        let mut core = Self {
+            assets_dir,
+            user_data_dir,
+            preferences_path,
+            prefs,
+            appearance_tuning,
+            project_store,
+            brush_library,
+            text_engine,
+            system_font_paths,
+            bedrock_host,
+            cube3d_host,
+            documents: vec![doc],
+            active_doc_index: 0,
+            clipboard: None,
+            active_tool: CanvasTool::Pen,
+            previous_non_eraser_tool: CanvasTool::Pen,
+            shape_variant: ShapeVariant::Rectangle,
+            selection_shape: SelectionShape::Rectangle,
+            selection_additive: false,
+            selection_pen_size: 24.0,
+            secondary_color_argb: 0xFFFF_FFFF,
+            primary_hue_deg: init_ph,
+            color_picker_mode: ColorPickerMode::Square,
+            recent_colors_argb: vec![0xFF00_0000, 0xFFFF_FFFF, 0xFFFF_0000, 0xFF00_00FF, 0xFF00_FF00],
+            last_recent_drag_push: None,
+            palette_cards: Vec::new(),
+            reference_cards: Vec::new(),
+            panels,
+            active_dialog: DialogKind::None,
+            status_notice: "暗房引擎已就绪".to_string(),
+            svg_raster_size_px: 1024,
+            pending_svg_path: None,
+            brush_editor_draft,
+            text_tool,
+            text_editor: TextEditorState::default(),
+            cached_font_items,
+            cached_cube3d_font_items,
+            fonts_revision: 1,
+            bedrock_state,
+            bedrock_preview_doc_id: String::new(),
+            bedrock_preview_doc_revision: 0,
+            bedrock_preview_gen: 0,
+            cube3d_state,
+            cube3d_preview_gen: 0,
+            export_options,
+            preferences_tab: PreferencesTab::General,
+            stylus_diagnostics_log: Vec::new(),
+            recent_projects: Vec::new(),
+            autosave_projects: Vec::new(),
+            cached_autosave_total_bytes: 0,
+            project_lists_refresh_in_flight: false,
+            hover_x: 0.0,
+            hover_y: 0.0,
+            hover_active: false,
+            hover_text_layer_id: None,
+            text_drag_start_origin: Point2::ZERO,
+            last_eyedropper_wake_ms: -1000.0,
+            last_stroke_latency_ms: 0.0,
+            last_fps: 0.0,
+            gpu_engine_handle: 0,
+            bridge_mutated: false,
+            cached_runtime_palette_json,
+            cached_runtime_palette_brightness,
+            bedrock_cached_skin: None,
+            thumb_debouncer: ThumbDebouncer::new(),
+            bedrock_worker: BedrockAsyncWorker::new(),
+            cube3d_worker: Cube3dAsyncWorker::new(),
+            stroke_smoother: ActiveStrokeSmootherState::default(),
+        };
+        core.refresh_project_lists();
+        let _ = core.refresh_bedrock_preview();
+        let _ = core.refresh_cube3d_preview();
+        core
+    }
+
+    pub fn active_doc(&self) -> &LiveDocument {
+        &self.documents[self.active_doc_index.min(self.documents.len().saturating_sub(1))]
+    }
+
+    pub fn active_doc_mut(&mut self) -> &mut LiveDocument {
+        let idx = self
+            .active_doc_index
+            .min(self.documents.len().saturating_sub(1));
+        &mut self.documents[idx]
+    }
+
+    /// O(1) check whether any dynamic canvas overlay is active (selection, visible perspective
+    /// guide, free transform, curve pen, shape preview, text preview, or text hover highlight).
+    #[inline]
+    pub fn has_active_overlay(&self) -> bool {
+        let doc = self.active_doc();
+        if doc.has_active_document_overlay() {
+            return true;
+        }
+        if self.active_tool == CanvasTool::Text {
+            if self.text_tool.session_active {
+                return true;
+            }
+            if let Some(id) = self.hover_text_layer_id.as_deref() {
+                if doc
+                    .layers
+                    .iter()
+                    .any(|l| l.id == id && l.visible && !l.locked && l.text.is_some())
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// O(1) check whether the continuous spray splatter tool is currently held down.
+    #[inline]
+    pub fn is_spraying(&self) -> bool {
+        self.active_doc()
+            .active_stroke
+            .as_ref()
+            .is_some_and(|s| s.spray_active)
+    }
+
+    pub fn active_brush_preset(&self) -> BrushPreset {
+        let sel = self.brush_library.selected_id();
+        self.brush_library
+            .presets()
+            .iter()
+            .find(|p| p.id == sel)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Active brush preset merged with the user's global `pen_antialias_level`.
+    pub fn effective_brush_preset(&self) -> BrushPreset {
+        let mut preset = self.active_brush_preset();
+        preset.antialias_level = self.prefs.pen_antialias_level.clamp(0, 9) as i32;
+        preset
+    }
+
+    /// Zero-allocation `Copy` brush rasterization parameters for hot pointer paths (`POINTER_MOVE`).
+    pub fn effective_brush_draw_params(&self) -> BrushDrawParams {
+        let sel = self.brush_library.selected_id();
+        let aa = self.prefs.pen_antialias_level.clamp(0, 9) as u32;
+        if let Some(preset) = self.brush_library.presets().iter().find(|p| p.id == sel) {
+            BrushDrawParams::from_preset_with_aa(preset, aa)
+        } else {
+            let def = BrushPreset::default();
+            BrushDrawParams::from_preset_with_aa(&def, aa)
+        }
+    }
+
+    /// Return whether an active interactive stroke or drag is currently suspending background
+    /// thumbnail work.
+    pub fn is_stroke_active(&self) -> bool {
+        self.thumb_debouncer.is_stroke_active()
+    }
+
+    /// Stable string identifier for `CanvasTool` exported in `overlay_json`.
+    pub fn active_tool_id(tool: &CanvasTool) -> &'static str {
+        match tool {
+            CanvasTool::LayerAdjust => "layer_adjust",
+            CanvasTool::Pen => "pen",
+            CanvasTool::PerspectivePen => "perspective_pen",
+            CanvasTool::Spray => "spray",
+            CanvasTool::Smudge => "smudge",
+            CanvasTool::Liquify => "liquify",
+            CanvasTool::CurvePen => "curve_pen",
+            CanvasTool::Shape => "shape",
+            CanvasTool::Eraser => "eraser",
+            CanvasTool::Bucket => "bucket",
+            CanvasTool::MagicWand => "magic_wand",
+            CanvasTool::Eyedropper => "eyedropper",
+            CanvasTool::Selection => "selection",
+            CanvasTool::SelectionPen => "selection_pen",
+            CanvasTool::Text => "text",
+            CanvasTool::Hand => "hand",
+            CanvasTool::Rotate => "rotate",
+        }
+    }
+
+    /// Cursor style hint exported in `overlay_json` so native canvases only draw brush circles
+    /// for brush-type tools and show native/tool-specific cursors for non-brush tools.
+    pub fn cursor_kind_id(tool: &CanvasTool, free_transform_active: bool) -> &'static str {
+        if free_transform_active {
+            return "crosshair";
+        }
+        match tool {
+            CanvasTool::Pen
+            | CanvasTool::Eraser
+            | CanvasTool::Spray
+            | CanvasTool::Smudge
+            | CanvasTool::Liquify
+            | CanvasTool::SelectionPen => "brush",
+            CanvasTool::Hand | CanvasTool::LayerAdjust => "hand",
+            CanvasTool::Rotate => "rotate",
+            CanvasTool::Eyedropper => "eyedropper",
+            CanvasTool::Bucket => "bucket",
+            CanvasTool::MagicWand => "wand",
+            CanvasTool::Text => "text",
+            CanvasTool::Selection
+            | CanvasTool::Shape
+            | CanvasTool::PerspectivePen
+            | CanvasTool::CurvePen => "crosshair",
+        }
+    }
+
+    /// Bind a `Weak<Mutex<CoreState>>` handle so background debounced thumbnail and latest-wins
+    /// 3D preview workers can write results back into this `CoreState` instance safely.
+    pub fn attach_self_weak(&self, weak: Weak<Mutex<CoreState>>) {
+        self.thumb_debouncer.attach_core(weak.clone());
+        self.bedrock_worker.attach_core(weak.clone());
+        self.cube3d_worker.attach_core(weak);
+    }
+
+    /// Schedule a 500ms debounced background disk write for preferences & companion tuning.
+    pub fn save_preferences_best_effort(&self) {
+        enqueue_preferences_save(
+            self.preferences_path.clone(),
+            self.prefs.clone(),
+            self.appearance_tuning.clone(),
+        );
+    }
+
+    /// Synchronously flush any pending debounced preferences write to disk (used on drop / save / reset).
+    pub fn flush_preferences_sync(&self) {
+        flush_preferences_for_path(&self.preferences_path);
+    }
+
+    /// Schedule an asynchronous 180ms debounced layer & navigator thumbnail refresh.
+    pub fn schedule_thumbnail_refresh(&self) {
+        self.thumb_debouncer.schedule();
+    }
+
+    /// Rebuild cached darkroom runtime palette JSON whenever `dark_brightness` changes.
+    pub fn refresh_runtime_palette_cache(&mut self) {
+        let b = self.appearance_tuning.dark_brightness;
+        if (self.cached_runtime_palette_brightness - b).abs() > 1e-9
+            || self.cached_runtime_palette_json.is_empty()
+        {
+            self.cached_runtime_palette_brightness = b;
+            self.cached_runtime_palette_json = build_runtime_palette_json(b);
+        }
+    }
+
+    pub fn push_recent_color(&mut self, argb: u32) {
+        self.last_recent_drag_push = None;
+        self.recent_colors_argb.retain(|&c| c != argb);
+        self.recent_colors_argb.insert(0, argb);
+        self.recent_colors_argb.truncate(24);
+    }
+
+    /// Update recent colors during continuous HSV slider / wheel drags without flooding
+    /// `recent_colors_argb` with intermediate drag frames: consecutive updates within 600ms
+    /// replace slot 0 in place instead of pushing every frame and evicting prior swatches.
+    pub fn push_recent_color_drag(&mut self, argb: u32) {
+        let now = Instant::now();
+        if self.recent_colors_argb.first().copied() == Some(argb) {
+            self.last_recent_drag_push = Some(now);
+            return;
+        }
+        let within_drag_window = self
+            .last_recent_drag_push
+            .map(|t| now.duration_since(t) <= Duration::from_millis(600))
+            .unwrap_or(false);
+        self.last_recent_drag_push = Some(now);
+        if within_drag_window && !self.recent_colors_argb.is_empty() {
+            self.recent_colors_argb[0] = argb;
+            let mut i = 1;
+            while i < self.recent_colors_argb.len() {
+                if self.recent_colors_argb[i] == argb {
+                    self.recent_colors_argb.remove(i);
+                } else {
+                    i += 1;
+                }
+            }
+        } else {
+            self.recent_colors_argb.retain(|&c| c != argb);
+            self.recent_colors_argb.insert(0, argb);
+            self.recent_colors_argb.truncate(24);
+        }
+    }
+
+    /// Update primary color without triggering text preview rebuild (internal helper when loading text layer).
+    fn set_primary_color_quiet(&mut self, argb: u32) {
+        self.prefs.primary_color = argb;
+        let (h, s, v) = rgb_to_hsv_f64(
+            ((argb >> 16) & 0xff) as u8,
+            ((argb >> 8) & 0xff) as u8,
+            (argb & 0xff) as u8,
+        );
+        if s > 1e-4 && v > 1e-4 {
+            self.primary_hue_deg = h;
+        }
+        self.push_recent_color(argb);
+        self.save_preferences_best_effort();
+    }
+
+    pub fn set_primary_color(&mut self, argb: u32) {
+        self.set_primary_color_quiet(argb);
+        if self.text_tool.session_active {
+            self.rebuild_active_text_preview();
+        }
+    }
+
+    /// Update primary color from continuous HSV sliders without flooding `recent_colors_argb`
+    /// or re-running RGB->HSV conversion or text rasterization when the ARGB value is unchanged.
+    pub fn set_primary_color_hsv_live(&mut self, h: f64, s: f64, v: f64, alpha: i64) {
+        let h_norm = if h.is_finite() {
+            h.rem_euclid(360.0)
+        } else {
+            self.primary_hue_deg
+        };
+        let s_clamped = if s.is_finite() { s.clamp(0.0, 1.0) } else { 0.0 };
+        let v_clamped = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+        let a_u8 = alpha.clamp(0, 255) as u8;
+        let argb = hsv_to_argb(h_norm, s_clamped, v_clamped, a_u8);
+        self.primary_hue_deg = h_norm;
+        let color_changed = argb != self.prefs.primary_color;
+        if color_changed {
+            self.prefs.primary_color = argb;
+            self.push_recent_color_drag(argb);
+            self.save_preferences_best_effort();
+            if self.text_tool.session_active {
+                self.rebuild_active_text_preview();
+            }
+        }
+    }
+
+    /// Update primary color directly from 120Hz native HSV color wheel interaction
+    /// without blocking on disk preference serialization on every drag frame.
+    pub fn set_primary_color_hsv_bridge(&mut self, h: f64, s: f64, v: f64) -> bool {
+        if !h.is_finite() || !s.is_finite() || !v.is_finite() {
+            return false;
+        }
+        let h_norm = h.rem_euclid(360.0);
+        let s_clamped = s.clamp(0.0, 1.0);
+        let v_clamped = v.clamp(0.0, 1.0);
+        let alpha = ((self.prefs.primary_color >> 24) & 0xff).max(1) as u8;
+        let argb = hsv_to_argb(h_norm, s_clamped, v_clamped, alpha);
+        let hue_changed = (self.primary_hue_deg - h_norm).abs() > 1e-4;
+        let color_changed = argb != self.prefs.primary_color;
+        if !hue_changed && !color_changed {
+            return false;
+        }
+        self.primary_hue_deg = h_norm;
+        if color_changed {
+            self.prefs.primary_color = argb;
+            self.push_recent_color_drag(argb);
+            if self.text_tool.session_active {
+                self.rebuild_active_text_preview();
+            }
+        }
+        self.bridge_mutated = true;
+        true
+    }
+
+    // -------------------------------------------------------------------------
+    // Live Manga Text Session State Machine (Photoshop-grade Canvas Editing)
+    // -------------------------------------------------------------------------
+
+    #[inline]
+    pub fn is_text_editing_active(&self) -> bool {
+        self.active_tool == CanvasTool::Text && self.text_tool.session_active
+    }
+
+    #[inline]
+    pub fn sync_text_editing_flag(&self) {
+        crate::native_bridge::sync_text_editing_flag_value(self.is_text_editing_active());
+    }
+
+    #[inline]
+    pub fn active_text_drag_offset(&self) -> (f32, f32) {
+        self.active_doc()
+            .active_text_preview
+            .as_ref()
+            .map(|p| (p.drag_dx as f32, p.drag_dy as f32))
+            .unwrap_or((0.0, 0.0))
+    }
+
+    pub fn current_text_data(&self) -> RinTextData {
+        let max_width = if self.text_tool.is_box_mode {
+            self.text_tool
+                .box_width
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map(|v| v as f32)
+        } else {
+            None
+        };
+        let box_height = if self.text_tool.is_box_mode {
+            self.text_tool
+                .box_height
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .map(|v| v as f32)
+        } else {
+            None
+        };
+        RinTextData {
+            text: self.text_tool.text.clone(),
+            origin_x: self.text_tool.origin_x as f32,
+            origin_y: self.text_tool.origin_y as f32,
+            font_size: self.text_tool.font_size.clamp(6.0, 1000.0) as f32,
+            font_family: self.text_tool.font_family.clone(),
+            color: self.prefs.primary_color,
+            line_height: self.text_tool.line_height.clamp(0.5, 3.0) as f32,
+            letter_spacing: self.text_tool.letter_spacing.clamp(-100.0, 200.0) as f32,
+            max_width,
+            align: text_align_to_rin(self.text_tool.align.clone()),
+            orientation: text_orientation_to_rin(self.text_tool.orientation.clone()),
+            antialias: self.text_tool.antialias,
+            stroke_enabled: self.text_tool.stroke_enabled,
+            stroke_width: self.text_tool.stroke_width.clamp(0.5, 20.0) as f32,
+            stroke_color: self.text_tool.stroke_color_argb as u32,
+            bold: self.text_tool.bold,
+            italic: self.text_tool.italic,
+            underline: self.text_tool.underline,
+            strikethrough: self.text_tool.strikethrough,
+            rotation_deg: normalize_rotation_deg(self.text_tool.rotation_deg) as f32,
+            box_height,
+        }
+    }
+
+    /// Build `RinTextData` containing live IME preedit text spliced at the active caret/selection.
+    pub fn current_display_text_data(&self) -> RinTextData {
+        let mut td = self.current_text_data();
+        let (disp, _, _, _) = self.text_editor.display_text(&self.text_tool.text);
+        td.text = disp;
+        td
+    }
+
+    pub fn capture_text_draft_snapshot(&self) -> TextDraftSnapshot {
+        TextDraftSnapshot {
+            text: self.text_tool.text.clone(),
+            cursor_byte: self.text_editor.cursor_byte,
+            anchor_byte: self.text_editor.anchor_byte,
+            origin_x: self.text_tool.origin_x,
+            origin_y: self.text_tool.origin_y,
+            font_size: self.text_tool.font_size,
+            line_height: self.text_tool.line_height,
+            letter_spacing: self.text_tool.letter_spacing,
+            bold: self.text_tool.bold,
+            italic: self.text_tool.italic,
+            underline: self.text_tool.underline,
+            strikethrough: self.text_tool.strikethrough,
+            rotation_deg: self.text_tool.rotation_deg,
+            box_width: self.text_tool.box_width,
+            box_height: self.text_tool.box_height,
+            is_box_mode: self.text_tool.is_box_mode,
+        }
+    }
+
+    fn apply_text_draft_snapshot(&mut self, snap: TextDraftSnapshot) {
+        self.text_tool.text = snap.text;
+        self.text_tool.origin_x = snap.origin_x;
+        self.text_tool.origin_y = snap.origin_y;
+        self.text_tool.font_size = snap.font_size;
+        self.text_tool.line_height = snap.line_height;
+        self.text_tool.letter_spacing = snap.letter_spacing;
+        self.text_tool.bold = snap.bold;
+        self.text_tool.italic = snap.italic;
+        self.text_tool.underline = snap.underline;
+        self.text_tool.strikethrough = snap.strikethrough;
+        self.text_tool.rotation_deg = snap.rotation_deg;
+        self.text_tool.box_width = snap.box_width;
+        self.text_tool.box_height = snap.box_height;
+        self.text_tool.is_box_mode = snap.is_box_mode;
+        self.text_editor.clear_preedit();
+        self.text_editor.cursor_byte = snap.cursor_byte;
+        self.text_editor.anchor_byte = snap.anchor_byte;
+        self.text_editor.preferred_axis = None;
+        self.text_editor.sync_bounds(&self.text_tool.text);
+        self.text_editor.bump_caret_rev();
+    }
+
+    /// Splice active IME preedit text into `self.text_tool.text` before commit or hard edit.
+    fn commit_preedit_into_text(&mut self) -> bool {
+        if !self.text_editor.has_preedit() {
+            return false;
+        }
+        let preedit = std::mem::take(&mut self.text_editor.preedit_text);
+        self.text_editor.preedit_sel_start = 0;
+        self.text_editor.preedit_sel_end = 0;
+        let (sel_start, sel_end) = self.text_editor.selection_range(&self.text_tool.text);
+        self.text_tool
+            .text
+            .replace_range(sel_start..sel_end, &preedit);
+        let new_pos = sel_start + preedit.len();
+        self.text_editor.cursor_byte = new_pos;
+        self.text_editor.anchor_byte = new_pos;
+        self.text_editor.preferred_axis = None;
+        self.text_editor.bump_caret_rev();
+        true
+    }
+
+    /// Compact placeholder bounding box used when a new text session has empty text.
+    pub fn text_placeholder_bounds(&self, pad: f64) -> Rect2D {
+        if let Some(ref geom) = self.text_editor.geometry {
+            let (dx, dy) = self.active_text_drag_offset();
+            let corners = geom.box_corners_canvas();
+            let mut left = (corners[0][0] + dx) as f64;
+            let mut right = left;
+            let mut top = (corners[0][1] + dy) as f64;
+            let mut bottom = top;
+            for c in &corners[1..] {
+                left = left.min((c[0] + dx) as f64);
+                right = right.max((c[0] + dx) as f64);
+                top = top.min((c[1] + dy) as f64);
+                bottom = bottom.max((c[1] + dy) as f64);
+            }
+            return Rect2D {
+                left: left - pad,
+                top: top - pad,
+                right: right + pad,
+                bottom: bottom + pad,
+            };
+        }
+        let fs = self.text_tool.font_size.clamp(6.0, 1000.0);
+        let lh = self.text_tool.line_height.clamp(0.5, 3.0);
+        let (default_w, default_h) = match self.text_tool.orientation {
+            TextOrientation::Horizontal => ((fs * 0.75).max(16.0), (fs * lh).max(16.0)),
+            TextOrientation::Vertical => ((fs * lh).max(16.0), (fs * 1.05).max(16.0)),
+        };
+        let bw = if self.text_tool.is_box_mode {
+            self.text_tool.box_width.unwrap_or(default_w).max(16.0)
+        } else {
+            default_w
+        };
+        let bh = if self.text_tool.is_box_mode {
+            self.text_tool.box_height.unwrap_or(default_h).max(16.0)
+        } else {
+            default_h
+        };
+        Rect2D {
+            left: self.text_tool.origin_x - pad,
+            top: self.text_tool.origin_y - pad,
+            right: self.text_tool.origin_x + bw + pad,
+            bottom: self.text_tool.origin_y + bh + pad,
+        }
+    }
+
+    /// Re-rasterize `text_tool` (including active IME preedit) into `active_doc.active_text_preview`
+    /// and refresh `text_editor.geometry` for 1:1 WYSIWYG canvas compositing & interaction.
+    pub fn rebuild_active_text_preview(&mut self) {
+        if !self.text_tool.session_active {
+            return;
+        }
+        self.text_editor.sync_bounds(&self.text_tool.text);
+        let td = self.current_display_text_data();
+        let editing_layer_id = self.text_tool.editing_layer_id.clone();
+        let active_idx = self.active_doc_index.min(self.documents.len().saturating_sub(1));
+
+        let original_data = self.documents[active_idx]
+            .active_text_preview
+            .as_ref()
+            .filter(|p| p.editing_layer_id == editing_layer_id)
+            .and_then(|p| p.original_data.clone())
+            .or_else(|| {
+                editing_layer_id.as_deref().and_then(|id| {
+                    self.documents[active_idx]
+                        .layers
+                        .iter()
+                        .find(|l| l.id == id)
+                        .and_then(|l| l.text.clone())
+                })
+            });
+
+        let (bitmap, geometry) = if td.text.is_empty() {
+            let geom = LiveDocument::layout_text_geometry(&mut self.text_engine, &td);
+            let bmp = RenderedTextBitmap {
+                width: 0,
+                height: 0,
+                left: td.origin_x.round() as i32,
+                top: td.origin_y.round() as i32,
+                baseline_y: geom.ascent,
+                bounds_width: geom.box_width,
+                bounds_height: geom.box_height,
+                pixels: Vec::new(),
+            };
+            (bmp, geom)
+        } else {
+            match LiveDocument::rasterize_text_with_geometry(&mut self.text_engine, &td) {
+                Ok((bmp, geom)) => (bmp, geom),
+                Err(_) => {
+                    let geom = LiveDocument::layout_text_geometry(&mut self.text_engine, &td);
+                    let bmp = RenderedTextBitmap {
+                        width: 0,
+                        height: 0,
+                        left: td.origin_x.round() as i32,
+                        top: td.origin_y.round() as i32,
+                        baseline_y: geom.ascent,
+                        bounds_width: geom.box_width,
+                        bounds_height: geom.box_height,
+                        pixels: Vec::new(),
+                    };
+                    (bmp, geom)
+                }
+            }
+        };
+
+        self.text_editor.geometry = Some(geometry);
+        self.documents[active_idx].set_active_text_preview(Some(ActiveTextPreview {
+            editing_layer_id,
+            original_data,
+            bitmap,
+            drag_dx: 0,
+            drag_dy: 0,
+            dirty_bounds: None,
+        }));
+        self.documents[active_idx].mark_overlay_changed();
+        self.sync_text_editing_flag();
+    }
+
+    /// Ensure `text_editor.geometry` is populated whenever a session is active.
+    fn ensure_text_geometry(&mut self) -> Option<TextLayoutGeometry> {
+        if !self.text_tool.session_active {
+            return None;
+        }
+        if self.text_editor.geometry.is_none() {
+            let td = self.current_display_text_data();
+            let geom = LiveDocument::layout_text_geometry(&mut self.text_engine, &td);
+            self.text_editor.geometry = Some(geom);
+        }
+        self.text_editor.geometry.clone()
+    }
+
+    /// Begin live re-editing of an existing unlocked text layer (commits any previous session first
+    /// and restores `td.color` into `prefs.primary_color`).
+    pub fn begin_edit_text_layer(&mut self, layer_id: &str) -> Result<(), String> {
+        if self.text_tool.session_active
+            && self.text_tool.editing_layer_id.as_deref() != Some(layer_id)
+        {
+            let _ = self.commit_text_session();
+        }
+        let (layer_id_owned, td) = {
+            let doc = self.active_doc();
+            let layer = doc
+                .layers
+                .iter()
+                .find(|l| l.id == layer_id)
+                .ok_or_else(|| "未找到图层".to_string())?;
+            if layer.locked {
+                return Err("该文本图层已锁定，无法编辑".to_string());
+            }
+            let Some(ref td) = layer.text else {
+                return Err("该图层不是可编辑文本图层".to_string());
+            };
+            (layer.id.clone(), td.clone())
+        };
+
+        self.text_tool.session_active = true;
+        self.text_tool.session_seq = self.text_tool.session_seq.saturating_add(1);
+        self.text_tool.editing_layer_id = Some(layer_id_owned.clone());
+        self.text_tool.text = td.text.clone();
+        self.text_tool.origin_x = td.origin_x as f64;
+        self.text_tool.origin_y = td.origin_y as f64;
+        self.text_tool.font_family = td.font_family.clone();
+        self.text_tool.font_size = (td.font_size as f64).clamp(6.0, 1000.0);
+        self.text_tool.line_height = (td.line_height as f64).clamp(0.5, 3.0);
+        self.text_tool.letter_spacing = (td.letter_spacing as f64).clamp(-100.0, 200.0);
+        self.text_tool.align = text_align_from_rin(td.align);
+        self.text_tool.orientation = text_orientation_from_rin(td.orientation);
+        self.text_tool.antialias = td.antialias;
+        self.text_tool.stroke_enabled = td.stroke_enabled;
+        self.text_tool.stroke_width = (td.stroke_width as f64).clamp(0.5, 20.0);
+        self.text_tool.stroke_color_argb = td.stroke_color as i64;
+        self.text_tool.bold = td.bold;
+        self.text_tool.italic = td.italic;
+        self.text_tool.underline = td.underline;
+        self.text_tool.strikethrough = td.strikethrough;
+        self.text_tool.rotation_deg = normalize_rotation_deg(td.rotation_deg as f64);
+        self.text_tool.box_width = td
+            .max_width
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| v as f64);
+        self.text_tool.box_height = td
+            .box_height
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(|v| v as f64);
+        self.text_tool.is_box_mode =
+            self.text_tool.box_width.is_some() || self.text_tool.box_height.is_some();
+
+        self.text_editor.reset_for_text(&self.text_tool.text, true);
+
+        // Restore text layer's color back into the active primary color swatch.
+        self.set_primary_color_quiet(td.color);
+
+        self.hover_text_layer_id = None;
+        self.active_doc_mut().selected_layer_id = layer_id_owned;
+        self.active_doc_mut().invalidate_tier_cache();
+        self.rebuild_active_text_preview();
+        self.sync_text_editing_flag();
+        Ok(())
+    }
+
+    /// Toggle active text tool between point text and area text box mode.
+    pub fn toggle_text_box_mode(&mut self) -> bool {
+        if self.text_tool.session_active {
+            let snap = self.capture_text_draft_snapshot();
+            self.text_editor.push_undo_snapshot(snap);
+        }
+        if self.text_tool.is_box_mode {
+            self.text_tool.is_box_mode = false;
+            self.text_tool.box_width = None;
+            self.text_tool.box_height = None;
+        } else {
+            let fs = self.text_tool.font_size.clamp(6.0, 1000.0);
+            let (gw, gh) = self
+                .text_editor
+                .geometry
+                .as_ref()
+                .map(|g| (g.box_width as f64, g.box_height as f64))
+                .unwrap_or((fs * 6.0, fs * 2.0));
+            self.text_tool.is_box_mode = true;
+            self.text_tool.box_width = Some(gw.max(fs * 2.0));
+            self.text_tool.box_height = Some(gh.max(fs * 1.5));
+        }
+        if self.text_tool.session_active {
+            self.rebuild_active_text_preview();
+        }
+        true
+    }
+
+    /// Commit the active text session onto the canvas:
+    /// - Splices any active IME preedit into `text_tool.text` first so no characters are lost.
+    /// - Empty text cancels silently (no layer created, no undo pushed, original layer intact).
+    /// - Non-empty text pushes 1 clean Undo snapshot (capturing untouched pre-edit pixels),
+    ///   commits the rasterized bitmap, ends the session, and schedules async thumbnail refresh.
+    pub fn commit_text_session(&mut self) -> Result<bool, String> {
+        if !self.text_tool.session_active {
+            if self.active_doc().active_text_preview.is_some() {
+                self.active_doc_mut().set_active_text_preview(None);
+            }
+            self.text_editor.geometry = None;
+            self.text_editor.pointer_mode = TextPointerMode::Idle;
+            self.sync_text_editing_flag();
+            return Ok(false);
+        }
+
+        // Auto-merge pending IME preedit so direct commit / tool switch never drops composition text.
+        let merged_preedit = self.commit_preedit_into_text();
+
+        let edit_id_opt = self.text_tool.editing_layer_id.clone();
+        let text_trimmed_empty = self.text_tool.text.trim().is_empty();
+        self.text_tool.session_active = false;
+        self.text_tool.editing_layer_id = None;
+        self.hover_text_layer_id = None;
+        self.text_editor.reset_for_text("", false);
+        self.text_editor.geometry = None;
+        self.sync_text_editing_flag();
+
+        if text_trimmed_empty {
+            self.active_doc_mut().set_active_text_preview(None);
+            self.active_doc_mut().mark_overlay_changed();
+            return Ok(false);
+        }
+
+        let td = self.current_text_data();
+        let limit = self.prefs.history_limit as usize;
+        let active_idx = self.active_doc_index.min(self.documents.len().saturating_sub(1));
+
+        // Take preview BEFORE pushing undo so the underlying layer pixels are 100% clean pre-edit state!
+        let taken_preview = self.documents[active_idx].active_text_preview.take();
+        let (bitmap, drag_dx, drag_dy) = match taken_preview {
+            Some(tp) if !merged_preedit && tp.bitmap.width > 0 && tp.bitmap.height > 0 => {
+                (tp.bitmap, tp.drag_dx, tp.drag_dy)
+            }
+            _ => (
+                LiveDocument::rasterize_text_bitmap(&mut self.text_engine, &td)?,
+                0,
+                0,
+            ),
+        };
+
+        let target_id = if let Some(edit_id) = edit_id_opt {
+            if self.documents[active_idx].layer_index(&edit_id).is_some() {
+                self.documents[active_idx].push_undo(limit);
+                edit_id
+            } else {
+                let doc = &mut self.documents[active_idx];
+                doc.push_undo(limit);
+                let title_preview: String = td.text.chars().take(12).collect();
+                let name = format!("文本: {title_preview}");
+                let layer = LiveLayer::blank(name, doc.width, doc.height);
+                let id = layer.id.clone();
+                let insert_at = doc
+                    .selected_layer_index()
+                    .map(|i| (i + 1).min(doc.layers.len()))
+                    .unwrap_or(doc.layers.len());
+                doc.layers.insert(insert_at, layer);
+                doc.selected_layer_id = id.clone();
+                doc.invalidate_tier_cache();
+                id
+            }
+        } else {
+            let doc = &mut self.documents[active_idx];
+            doc.push_undo(limit);
+            let title_preview: String = td.text.chars().take(12).collect();
+            let name = format!("文本: {title_preview}");
+            let layer = LiveLayer::blank(name, doc.width, doc.height);
+            let id = layer.id.clone();
+            let insert_at = doc
+                .selected_layer_index()
+                .map(|i| (i + 1).min(doc.layers.len()))
+                .unwrap_or(doc.layers.len());
+            doc.layers.insert(insert_at, layer);
+            doc.selected_layer_id = id.clone();
+            doc.invalidate_tier_cache();
+            id
+        };
+
+        self.documents[active_idx]
+            .write_rendered_text_into_layer(&target_id, &bitmap, drag_dx, drag_dy, td)?;
+        self.documents[active_idx].mark_overlay_changed();
+        self.schedule_thumbnail_refresh();
+        self.status_notice = "已渲染文本图层".to_string();
+        Ok(true)
+    }
+
+    /// Cancel the active text session losslessly (Esc): clears `active_text_preview` so the
+    /// untouched underlying layer pixels immediately reappear.
+    pub fn cancel_text_session(&mut self) -> bool {
+        let was_active =
+            self.text_tool.session_active || self.active_doc().active_text_preview.is_some();
+        self.text_tool.session_active = false;
+        self.text_tool.editing_layer_id = None;
+        self.text_tool.text.clear();
+        self.hover_text_layer_id = None;
+        self.text_editor.reset_for_text("", false);
+        self.text_editor.geometry = None;
+        if self.active_doc().active_text_preview.is_some() {
+            self.active_doc_mut().set_active_text_preview(None);
+        }
+        self.active_doc_mut().mark_overlay_changed();
+        self.sync_text_editing_flag();
+        was_active
+    }
+
+    // -------------------------------------------------------------------------
+    // Direct Canvas Text Editing Operations (Bridge FFI & Keyboard/IME)
+    // -------------------------------------------------------------------------
+
+    /// Insert committed UTF-8 text (replaces active selection, clears IME preedit, records local undo).
+    pub fn text_insert(&mut self, input: &str) -> bool {
+        if !self.is_text_editing_active() {
+            return false;
+        }
+        let had_preedit = self.text_editor.has_preedit();
+        if input.is_empty() && !had_preedit {
+            return false;
+        }
+        let snap = self.capture_text_draft_snapshot();
+        self.text_editor.push_undo_snapshot(snap);
+        self.text_editor.clear_preedit();
+        let (sel_start, sel_end) = self.text_editor.selection_range(&self.text_tool.text);
+        self.text_tool.text.replace_range(sel_start..sel_end, input);
+        let new_pos = sel_start + input.len();
+        self.text_editor.cursor_byte = new_pos;
+        self.text_editor.anchor_byte = new_pos;
+        self.text_editor.preferred_axis = None;
+        self.text_editor.bump_caret_rev();
+        self.rebuild_active_text_preview();
+        self.bridge_mutated = true;
+        true
+    }
+
+    /// Update IME preedit (marked text) and selection within preedit (in UTF-16 code units).
+    pub fn text_set_preedit(
+        &mut self,
+        preedit: &str,
+        sel_start_utf16: u32,
+        sel_len_utf16: u32,
+    ) -> bool {
+        if !self.is_text_editing_active() {
+            return false;
+        }
+        if preedit.is_empty() {
+            return self.text_clear_preedit();
+        }
+        let start_b = utf16_offset_to_utf8(preedit, sel_start_utf16 as usize);
+        let end_b = utf16_offset_to_utf8(
+            preedit,
+            (sel_start_utf16 as usize).saturating_add(sel_len_utf16 as usize),
+        );
+        self.text_editor.preedit_text.clear();
+        self.text_editor.preedit_text.push_str(preedit);
+        self.text_editor.preedit_sel_start = start_b.min(end_b);
+        self.text_editor.preedit_sel_end = start_b.max(end_b);
+        self.text_editor.bump_caret_rev();
+        self.rebuild_active_text_preview();
+        self.bridge_mutated = true;
+        true
+    }
+
+    /// Clear active IME preedit text without committing it.
+    pub fn text_clear_preedit(&mut self) -> bool {
+        if !self.is_text_editing_active() {
+            return false;
+        }
+        if !self.text_editor.clear_preedit() {
+            return false;
+        }
+        self.text_editor.bump_caret_rev();
+        self.rebuild_active_text_preview();
+        self.bridge_mutated = true;
+        true
+    }
+
+    /// Execute a cross-platform keyboard editing / navigation / style action (`TEXT_ACTION_*`).
+    /// Returns `(changed, text_tool_state_changed)` so callers know whether to wake Bern UI.
+    pub fn text_key_action(&mut self, action_code: u32, modifiers: u32) -> (bool, bool) {
+        if !self.is_text_editing_active() {
+            return (false, false);
+        }
+        self.text_editor.sync_bounds(&self.text_tool.text);
+
+        let shift = (modifiers & MOD_SHIFT) != 0;
+        let word_mod = (modifiers & (MOD_ALT | MOD_CTRL)) != 0;
+        let cmd_mod = (modifiers & MOD_META) != 0;
+        let vertical = self.text_tool.orientation == TextOrientation::Vertical;
+
+        // Cancel: if IME preedit is active, cancel preedit ONLY without closing the text session.
+        if action_code == TEXT_ACTION_CANCEL {
+            if self.text_editor.has_preedit() {
+                self.text_clear_preedit();
+                return (true, true);
+            }
+            let closed = self.cancel_text_session();
+            if closed {
+                self.bridge_mutated = true;
+            }
+            return (closed, closed);
+        }
+
+        if action_code == TEXT_ACTION_COMMIT
+            || (action_code == TEXT_ACTION_NEWLINE && (modifiers & (MOD_META | MOD_CTRL)) != 0)
+        {
+            let _ = self.commit_text_session();
+            self.bridge_mutated = true;
+            return (true, true);
+        }
+
+        match action_code {
+            // Navigation actions
+            TEXT_ACTION_LEFT | TEXT_ACTION_RIGHT | TEXT_ACTION_UP | TEXT_ACTION_DOWN
+            | TEXT_ACTION_HOME | TEXT_ACTION_END | TEXT_ACTION_DOC_START
+            | TEXT_ACTION_DOC_END => {
+                if self.text_editor.has_preedit() {
+                    self.commit_preedit_into_text();
+                    self.rebuild_active_text_preview();
+                }
+                let geom = self.ensure_text_geometry();
+                let text = self.text_tool.text.as_str();
+                let cur = self.text_editor.cursor_byte;
+                let (sel_start, sel_end) = self.text_editor.selection_range(text);
+                let has_sel = sel_start < sel_end;
+
+                // Map visual arrows to inline (prev/next char) vs cross-line (prev/next line/column)
+                let new_cursor = match action_code {
+                    TEXT_ACTION_HOME => {
+                        self.text_editor.preferred_axis = None;
+                        geom.as_ref()
+                            .map(|g| g.line_bounds_for_offset(cur).0)
+                            .unwrap_or(0)
+                    }
+                    TEXT_ACTION_END => {
+                        self.text_editor.preferred_axis = None;
+                        geom.as_ref()
+                            .map(|g| g.line_bounds_for_offset(cur).1)
+                            .unwrap_or(text.len())
+                    }
+                    TEXT_ACTION_DOC_START => {
+                        self.text_editor.preferred_axis = None;
+                        0
+                    }
+                    TEXT_ACTION_DOC_END => {
+                        self.text_editor.preferred_axis = None;
+                        text.len()
+                    }
+                    TEXT_ACTION_LEFT if !vertical => {
+                        self.text_editor.preferred_axis = None;
+                        if cmd_mod {
+                            geom.as_ref()
+                                .map(|g| g.line_bounds_for_offset(cur).0)
+                                .unwrap_or(0)
+                        } else if word_mod {
+                            prev_word_offset(text, cur)
+                        } else if !shift && has_sel {
+                            sel_start
+                        } else {
+                            prev_char_offset(text, cur)
+                        }
+                    }
+                    TEXT_ACTION_RIGHT if !vertical => {
+                        self.text_editor.preferred_axis = None;
+                        if cmd_mod {
+                            geom.as_ref()
+                                .map(|g| g.line_bounds_for_offset(cur).1)
+                                .unwrap_or(text.len())
+                        } else if word_mod {
+                            next_word_offset(text, cur)
+                        } else if !shift && has_sel {
+                            sel_end
+                        } else {
+                            next_char_offset(text, cur)
+                        }
+                    }
+                    TEXT_ACTION_UP if !vertical => {
+                        if cmd_mod {
+                            self.text_editor.preferred_axis = None;
+                            0
+                        } else if let Some(ref g) = geom {
+                            let (next_off, axis) =
+                                g.move_cross_line(cur, -1, self.text_editor.preferred_axis);
+                            self.text_editor.preferred_axis = Some(axis);
+                            next_off
+                        } else {
+                            0
+                        }
+                    }
+                    TEXT_ACTION_DOWN if !vertical => {
+                        if cmd_mod {
+                            self.text_editor.preferred_axis = None;
+                            text.len()
+                        } else if let Some(ref g) = geom {
+                            let (next_off, axis) =
+                                g.move_cross_line(cur, 1, self.text_editor.preferred_axis);
+                            self.text_editor.preferred_axis = Some(axis);
+                            next_off
+                        } else {
+                            text.len()
+                        }
+                    }
+                    // Vertical manga text: Up/Down moves along column; Left moves to next column (+1), Right moves to previous column (-1).
+                    TEXT_ACTION_UP => {
+                        self.text_editor.preferred_axis = None;
+                        if cmd_mod {
+                            geom.as_ref()
+                                .map(|g| g.line_bounds_for_offset(cur).0)
+                                .unwrap_or(0)
+                        } else if word_mod {
+                            prev_word_offset(text, cur)
+                        } else if !shift && has_sel {
+                            sel_start
+                        } else {
+                            prev_char_offset(text, cur)
+                        }
+                    }
+                    TEXT_ACTION_DOWN => {
+                        self.text_editor.preferred_axis = None;
+                        if cmd_mod {
+                            geom.as_ref()
+                                .map(|g| g.line_bounds_for_offset(cur).1)
+                                .unwrap_or(text.len())
+                        } else if word_mod {
+                            next_word_offset(text, cur)
+                        } else if !shift && has_sel {
+                            sel_end
+                        } else {
+                            next_char_offset(text, cur)
+                        }
+                    }
+                    TEXT_ACTION_LEFT => {
+                        if cmd_mod {
+                            self.text_editor.preferred_axis = None;
+                            text.len()
+                        } else if let Some(ref g) = geom {
+                            let (next_off, axis) =
+                                g.move_cross_line(cur, 1, self.text_editor.preferred_axis);
+                            self.text_editor.preferred_axis = Some(axis);
+                            next_off
+                        } else {
+                            text.len()
+                        }
+                    }
+                    TEXT_ACTION_RIGHT => {
+                        if cmd_mod {
+                            self.text_editor.preferred_axis = None;
+                            0
+                        } else if let Some(ref g) = geom {
+                            let (next_off, axis) =
+                                g.move_cross_line(cur, -1, self.text_editor.preferred_axis);
+                            self.text_editor.preferred_axis = Some(axis);
+                            next_off
+                        } else {
+                            0
+                        }
+                    }
+                    _ => cur,
+                };
+
+                let clamped = TextEditorState::clamp_char_boundary(&self.text_tool.text, new_cursor);
+                self.text_editor.cursor_byte = clamped;
+                if !shift {
+                    self.text_editor.anchor_byte = clamped;
+                }
+                self.text_editor.bump_caret_rev();
+                self.active_doc_mut().mark_overlay_changed();
+                (true, false)
+            }
+
+            TEXT_ACTION_SELECT_ALL => {
+                if self.text_editor.has_preedit() {
+                    self.commit_preedit_into_text();
+                    self.rebuild_active_text_preview();
+                }
+                self.text_editor.anchor_byte = 0;
+                self.text_editor.cursor_byte = self.text_tool.text.len();
+                self.text_editor.preferred_axis = None;
+                self.text_editor.bump_caret_rev();
+                self.active_doc_mut().mark_overlay_changed();
+                (true, false)
+            }
+
+            TEXT_ACTION_BACKSPACE => {
+                if self.text_editor.has_preedit() {
+                    self.text_clear_preedit();
+                    return (true, true);
+                }
+                let (sel_start, sel_end) = self.text_editor.selection_range(&self.text_tool.text);
+                let del_start = if sel_start < sel_end {
+                    sel_start
+                } else if sel_start == 0 {
+                    return (false, false);
+                } else if cmd_mod {
+                    self.ensure_text_geometry()
+                        .map(|g| g.line_bounds_for_offset(sel_start).0)
+                        .unwrap_or(0)
+                } else if word_mod {
+                    prev_word_offset(&self.text_tool.text, sel_start)
+                } else {
+                    prev_char_offset(&self.text_tool.text, sel_start)
+                };
+                if del_start >= sel_end {
+                    return (false, false);
+                }
+                let snap = self.capture_text_draft_snapshot();
+                self.text_editor.push_undo_snapshot(snap);
+                self.text_tool.text.replace_range(del_start..sel_end, "");
+                self.text_editor.cursor_byte = del_start;
+                self.text_editor.anchor_byte = del_start;
+                self.text_editor.preferred_axis = None;
+                self.text_editor.bump_caret_rev();
+                self.rebuild_active_text_preview();
+                self.bridge_mutated = true;
+                (true, true)
+            }
+
+            TEXT_ACTION_DELETE => {
+                if self.text_editor.has_preedit() {
+                    self.text_clear_preedit();
+                    return (true, true);
+                }
+                let (sel_start, sel_end) = self.text_editor.selection_range(&self.text_tool.text);
+                let del_end = if sel_start < sel_end {
+                    sel_end
+                } else if sel_end >= self.text_tool.text.len() {
+                    return (false, false);
+                } else if word_mod {
+                    next_word_offset(&self.text_tool.text, sel_end)
+                } else {
+                    next_char_offset(&self.text_tool.text, sel_end)
+                };
+                if del_end <= sel_start {
+                    return (false, false);
+                }
+                let snap = self.capture_text_draft_snapshot();
+                self.text_editor.push_undo_snapshot(snap);
+                self.text_tool.text.replace_range(sel_start..del_end, "");
+                self.text_editor.cursor_byte = sel_start;
+                self.text_editor.anchor_byte = sel_start;
+                self.text_editor.preferred_axis = None;
+                self.text_editor.bump_caret_rev();
+                self.rebuild_active_text_preview();
+                self.bridge_mutated = true;
+                (true, true)
+            }
+
+            TEXT_ACTION_NEWLINE => {
+                let ok = self.text_insert("\n");
+                (ok, ok)
+            }
+
+            TEXT_ACTION_TAB => {
+                let ok = self.text_insert("\t");
+                (ok, ok)
+            }
+
+            TEXT_ACTION_UNDO => {
+                if let Some(prev) = self.text_editor.undo_stack.pop() {
+                    let cur = self.capture_text_draft_snapshot();
+                    self.text_editor.redo_stack.push(cur);
+                    self.apply_text_draft_snapshot(prev);
+                    self.rebuild_active_text_preview();
+                    self.bridge_mutated = true;
+                    (true, true)
+                } else {
+                    (false, false)
+                }
+            }
+
+            TEXT_ACTION_REDO => {
+                if let Some(next) = self.text_editor.redo_stack.pop() {
+                    let cur = self.capture_text_draft_snapshot();
+                    self.text_editor.undo_stack.push(cur);
+                    self.apply_text_draft_snapshot(next);
+                    self.rebuild_active_text_preview();
+                    self.bridge_mutated = true;
+                    (true, true)
+                } else {
+                    (false, false)
+                }
+            }
+
+            TEXT_ACTION_TOGGLE_BOLD => {
+                let snap = self.capture_text_draft_snapshot();
+                self.text_editor.push_undo_snapshot(snap);
+                self.text_tool.bold = !self.text_tool.bold;
+                self.rebuild_active_text_preview();
+                self.bridge_mutated = true;
+                (true, true)
+            }
+
+            TEXT_ACTION_TOGGLE_ITALIC => {
+                let snap = self.capture_text_draft_snapshot();
+                self.text_editor.push_undo_snapshot(snap);
+                self.text_tool.italic = !self.text_tool.italic;
+                self.rebuild_active_text_preview();
+                self.bridge_mutated = true;
+                (true, true)
+            }
+
+            TEXT_ACTION_TOGGLE_UNDERLINE => {
+                let snap = self.capture_text_draft_snapshot();
+                self.text_editor.push_undo_snapshot(snap);
+                self.text_tool.underline = !self.text_tool.underline;
+                self.rebuild_active_text_preview();
+                self.bridge_mutated = true;
+                (true, true)
+            }
+
+            TEXT_ACTION_TOGGLE_STRIKETHROUGH => {
+                let snap = self.capture_text_draft_snapshot();
+                self.text_editor.push_undo_snapshot(snap);
+                self.text_tool.strikethrough = !self.text_tool.strikethrough;
+                self.rebuild_active_text_preview();
+                self.bridge_mutated = true;
+                (true, true)
+            }
+
+            TEXT_ACTION_INCREASE_FONT_SIZE | TEXT_ACTION_DECREASE_FONT_SIZE => {
+                let snap = self.capture_text_draft_snapshot();
+                self.text_editor.push_undo_snapshot(snap);
+                let step = if shift { 10.0 } else { 2.0 };
+                let delta = if action_code == TEXT_ACTION_INCREASE_FONT_SIZE {
+                    step
+                } else {
+                    -step
+                };
+                self.text_tool.font_size = (self.text_tool.font_size + delta).clamp(6.0, 1000.0);
+                self.rebuild_active_text_preview();
+                self.bridge_mutated = true;
+                (true, true)
+            }
+
+            TEXT_ACTION_INCREASE_LETTER_SPACING | TEXT_ACTION_DECREASE_LETTER_SPACING => {
+                let snap = self.capture_text_draft_snapshot();
+                self.text_editor.push_undo_snapshot(snap);
+                let step = if shift { 5.0 } else { 1.0 };
+                let delta = if action_code == TEXT_ACTION_INCREASE_LETTER_SPACING {
+                    step
+                } else {
+                    -step
+                };
+                self.text_tool.letter_spacing =
+                    (self.text_tool.letter_spacing + delta).clamp(-100.0, 200.0);
+                self.rebuild_active_text_preview();
+                self.bridge_mutated = true;
+                (true, true)
+            }
+
+            TEXT_ACTION_INCREASE_LINE_HEIGHT | TEXT_ACTION_DECREASE_LINE_HEIGHT => {
+                let snap = self.capture_text_draft_snapshot();
+                self.text_editor.push_undo_snapshot(snap);
+                let step = if shift { 0.2 } else { 0.05 };
+                let delta = if action_code == TEXT_ACTION_INCREASE_LINE_HEIGHT {
+                    step
+                } else {
+                    -step
+                };
+                self.text_tool.line_height =
+                    ((self.text_tool.line_height + delta) * 100.0).round() / 100.0;
+                self.text_tool.line_height = self.text_tool.line_height.clamp(0.5, 3.0);
+                self.rebuild_active_text_preview();
+                self.bridge_mutated = true;
+                (true, true)
+            }
+
+            _ => (false, false),
+        }
+    }
+
+    /// Multi-click selection in canvas text session:
+    /// 1 = place caret (Shift extends selection), 2 = select word, 3 = select line/column, 4+ = select all.
+    pub fn text_pointer_click(
+        &mut self,
+        canvas_x: f64,
+        canvas_y: f64,
+        click_count: u32,
+        modifiers: u32,
+    ) -> (bool, bool) {
+        let mut wake_ui = false;
+        if !self.is_text_editing_active() {
+            if self.active_tool != CanvasTool::Text {
+                return (false, false);
+            }
+            let pos = Point2::new(canvas_x, canvas_y);
+            if let Some((hit_id, is_locked)) = self.active_doc().hit_test_text_layer_any(pos) {
+                if is_locked {
+                    self.status_notice = "该文本图层已锁定，无法编辑".to_string();
+                    self.bridge_mutated = true;
+                    return (true, true);
+                }
+                if self.begin_edit_text_layer(&hit_id).is_err() {
+                    return (false, false);
+                }
+                self.bridge_mutated = true;
+                wake_ui = true;
+            } else {
+                return (false, false);
+            }
+        }
+
+        if self.text_editor.has_preedit() {
+            self.commit_preedit_into_text();
+            self.rebuild_active_text_preview();
+            self.bridge_mutated = true;
+            wake_ui = true;
+        }
+
+        let Some(geom) = self.ensure_text_geometry() else {
+            return (wake_ui, wake_ui);
+        };
+        let (dx, dy) = self.active_text_drag_offset();
+        let raw_off = geom.hit_test_canvas(canvas_x as f32 - dx, canvas_y as f32 - dy);
+        let offset = TextEditorState::clamp_char_boundary(&self.text_tool.text, raw_off);
+
+        match click_count {
+            0 | 1 => {
+                if (modifiers & MOD_SHIFT) != 0 {
+                    self.text_editor.cursor_byte = offset;
+                } else {
+                    self.text_editor.anchor_byte = offset;
+                    self.text_editor.cursor_byte = offset;
+                }
+            }
+            2 => {
+                let (s, e) = word_bounds_at(&self.text_tool.text, offset);
+                self.text_editor.anchor_byte = s;
+                self.text_editor.cursor_byte = e;
+            }
+            3 => {
+                let (s, e) = geom.line_bounds_for_offset(offset);
+                let s = TextEditorState::clamp_char_boundary(&self.text_tool.text, s);
+                let e = TextEditorState::clamp_char_boundary(&self.text_tool.text, e);
+                self.text_editor.anchor_byte = s;
+                self.text_editor.cursor_byte = e;
+            }
+            _ => {
+                self.text_editor.anchor_byte = 0;
+                self.text_editor.cursor_byte = self.text_tool.text.len();
+            }
+        }
+        self.text_editor.preferred_axis = None;
+        self.text_editor.bump_caret_rev();
+        self.active_doc_mut().mark_overlay_changed();
+        (true, wake_ui)
+    }
+
+    /// Copy (or cut when `cut == true`) the active text selection. Returns `None` if no selection.
+    pub fn text_copy_selection(&mut self, cut: bool) -> (Option<String>, bool) {
+        if !self.is_text_editing_active() {
+            return (None, false);
+        }
+        if self.text_editor.has_preedit() {
+            return (None, false);
+        }
+        let (s, e) = self.text_editor.selection_range(&self.text_tool.text);
+        if s >= e {
+            return (None, false);
+        }
+        let selected = self.text_tool.text[s..e].to_string();
+        if cut {
+            let snap = self.capture_text_draft_snapshot();
+            self.text_editor.push_undo_snapshot(snap);
+            self.text_tool.text.replace_range(s..e, "");
+            self.text_editor.cursor_byte = s;
+            self.text_editor.anchor_byte = s;
+            self.text_editor.preferred_axis = None;
+            self.text_editor.bump_caret_rev();
+            self.rebuild_active_text_preview();
+            self.bridge_mutated = true;
+            (Some(selected), true)
+        } else {
+            (Some(selected), false)
+        }
+    }
+
+    /// Return the current display text (including active IME preedit) when a session is active.
+    pub fn text_get_display_content(&self) -> Option<String> {
+        if !self.is_text_editing_active() {
+            return None;
+        }
+        Some(self.text_editor.display_text(&self.text_tool.text).0)
+    }
+
+    /// Set active selection using UTF-16 code-unit `(loc, len)` offsets (used by macOS `NSTextInputClient` / Win32 TSF / Android InputConnection).
+    pub fn text_set_selection_utf16(&mut self, loc: u32, len: u32) -> bool {
+        if !self.is_text_editing_active() {
+            return false;
+        }
+        if self.text_editor.has_preedit() {
+            self.text_editor.clear_preedit();
+            self.rebuild_active_text_preview();
+        }
+        let start = utf16_offset_to_utf8(&self.text_tool.text, loc as usize);
+        let end = utf16_offset_to_utf8(
+            &self.text_tool.text,
+            (loc as usize).saturating_add(len as usize),
+        );
+        self.text_editor.anchor_byte = start;
+        self.text_editor.cursor_byte = end;
+        self.text_editor.preferred_axis = None;
+        self.text_editor.bump_caret_rev();
+        self.active_doc_mut().mark_overlay_changed();
+        true
+    }
+
+    /// Query IME anchor segment (canvas space) and UTF-16 selected/marked ranges:
+    /// `(x0, y0, x1, y1, sel_loc, sel_len, marked_loc, marked_len)`.
+    pub fn text_get_ime_state(
+        &mut self,
+    ) -> Option<(f32, f32, f32, f32, u32, u32, u32, u32)> {
+        if !self.is_text_editing_active() {
+            return None;
+        }
+        let geom = self.ensure_text_geometry()?;
+        let (dx, dy) = self.active_text_drag_offset();
+        let (disp, caret_byte, sel_opt, preedit_opt) =
+            self.text_editor.display_text(&self.text_tool.text);
+        let (c0, c1) = geom.caret_segment_canvas(caret_byte);
+        let (sel_loc, sel_len) = if let Some((s, e)) = sel_opt {
+            let l0 = utf8_offset_to_utf16(&disp, s);
+            let l1 = utf8_offset_to_utf16(&disp, e);
+            (l0 as u32, l1.saturating_sub(l0) as u32)
+        } else {
+            let l0 = utf8_offset_to_utf16(&disp, caret_byte);
+            (l0 as u32, 0u32)
+        };
+        let (marked_loc, marked_len) = if let Some((ps, pe)) = preedit_opt {
+            let m0 = utf8_offset_to_utf16(&disp, ps);
+            let m1 = utf8_offset_to_utf16(&disp, pe);
+            (m0 as u32, m1.saturating_sub(m0) as u32)
+        } else {
+            (0u32, 0u32)
+        };
+        Some((
+            c0[0] + dx,
+            c0[1] + dy,
+            c1[0] + dx,
+            c1[1] + dy,
+            sel_loc,
+            sel_len,
+            marked_loc,
+            marked_len,
+        ))
+    }
+
+    pub fn refresh_project_lists(&mut self) {
+        let (recents, autosaves, total_bytes) = scan_project_lists(&self.project_store);
+        if let Some(recents) = recents {
+            self.recent_projects = recents;
+        }
+        if let Some(autosaves) = autosaves {
+            self.autosave_projects = autosaves;
+        }
+        self.cached_autosave_total_bytes = total_bytes;
+    }
+
+    /// Re-query `bern::platform::system_fonts()` (merged with `fontdb` fallback)
+    /// and update `text_tool.available_fonts`, `cached_font_items`, and `system_font_paths`.
+    pub fn refresh_system_fonts(&mut self) {
+        let (families, paths) = discover_system_fonts(&mut self.text_engine);
+        self.system_font_paths = paths;
+        self.cached_font_items = families
+            .iter()
+            .cloned()
+            .map(|name| NamedOption { name })
+            .collect();
+        self.text_tool.available_fonts = families;
+        self.text_tool.font_items.clear();
+        self.fonts_revision = self.fonts_revision.wrapping_add(1);
+        if self.text_tool.font_family.is_empty() {
+            if let Some(first) = self.text_tool.available_fonts.first() {
+                self.text_tool.font_family = first.clone();
+            }
+        }
+    }
+
+    /// Sync Cube 3D available font list & cached `NamedOption`s from `cube3d_host`.
+    pub fn sync_cube3d_fonts(&mut self) {
+        let fonts = self.cube3d_host.available_fonts();
+        self.cached_cube3d_font_items = fonts
+            .iter()
+            .cloned()
+            .map(|name| NamedOption { name })
+            .collect();
+        self.cube3d_state.available_fonts = fonts;
+        self.cube3d_state.font_items.clear();
+        self.fonts_revision = self.fonts_revision.wrapping_add(1);
+    }
+
+    /// Resolve a font argument (either a direct local `.ttf`/`.otf` path or a system
+    /// font family name returned by `bern::platform::system_fonts()`) into a file path.
+    pub fn resolve_system_font_path(&mut self, family_or_path: &str) -> Option<PathBuf> {
+        let trimmed = family_or_path.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some(p) = bern::files::file_path(trimmed) {
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        let direct = PathBuf::from(trimmed);
+        if direct.is_file() {
+            return Some(direct);
+        }
+        if let Some(found) = self
+            .system_font_paths
+            .get(trimmed)
+            .or_else(|| self.system_font_paths.get(&trimmed.to_lowercase()))
+        {
+            if found.is_file() {
+                return Some(found.clone());
+            }
+        }
+        // Retry once against live host `bern::platform::system_fonts()` in case fonts
+        // were installed after initialization or services were installed later.
+        self.refresh_system_fonts();
+        self.system_font_paths
+            .get(trimmed)
+            .or_else(|| self.system_font_paths.get(&trimmed.to_lowercase()))
+            .filter(|p| p.is_file())
+            .cloned()
+    }
+
+    /// Return all known system fonts paired with their optional local font file paths.
+    pub fn system_fonts_with_paths(&mut self) -> Vec<bern::platform::SystemFont> {
+        if self.system_font_paths.is_empty() {
+            self.refresh_system_fonts();
+        }
+        self.text_tool
+            .available_fonts
+            .iter()
+            .map(|family| {
+                let path = self
+                    .system_font_paths
+                    .get(family)
+                    .or_else(|| self.system_font_paths.get(&family.to_lowercase()))
+                    .map(|p| p.to_string_lossy().into_owned());
+                bern::platform::SystemFont {
+                    family: family.clone(),
+                    path,
+                }
+            })
+            .collect()
+    }
+
+    /// Reveal a recent/autosave project or local file path in the OS file manager
+    /// via `bern::platform::reveal_in_file_manager`.
+    pub fn reveal_project_in_file_manager(&mut self, path_or_id: &str) -> Result<(), CommandError> {
+        let trimmed = path_or_id.trim();
+        if trimmed.is_empty() {
+            return Err(CommandError::invalid_params("项目路径为空"));
+        }
+        let resolved_raw = self
+            .recent_projects
+            .iter()
+            .chain(self.autosave_projects.iter())
+            .find(|rec| rec.id == trimmed || rec.path == trimmed)
+            .map(|rec| rec.path.clone())
+            .unwrap_or_else(|| trimmed.to_string());
+        let resolved_path =
+            bern::files::file_path(&resolved_raw).unwrap_or_else(|| PathBuf::from(&resolved_raw));
+        let path_str = resolved_path.to_string_lossy().into_owned();
+        bern::platform::reveal_in_file_manager(&path_str)?;
+        self.status_notice = format!("已在文件管理器中定位: {path_str}");
+        Ok(())
+    }
+
+    /// Obtain a cached downsampled (max 512px) RGBA texture of the active canvas for Bedrock 3D
+    /// real-time preview, rebuilding only when `(doc.id, doc.revision)` changes.
+    fn cached_bedrock_skin_texture(&mut self) -> (String, u64, u32, u32, Arc<Vec<u8>>) {
+        let (doc_id, doc_rev) = {
+            let doc = self.active_doc();
+            (doc.id.clone(), doc.revision)
+        };
+        if let Some((ref cid, crev, cw, ch, ref rgba)) = self.bedrock_cached_skin {
+            if *cid == doc_id && crev == doc_rev {
+                return (doc_id, doc_rev, cw, ch, Arc::clone(rgba));
+            }
+        }
+        let (w, h, rgba_arc) = {
+            let doc = self.active_doc_mut();
+            doc.ensure_composite_cache_rgba();
+            let (dw, dh, down) = downsample_rgba_max_side(
+                &doc.composite_cache_rgba,
+                doc.width,
+                doc.height,
+                512,
+            );
+            (dw, dh, Arc::new(down))
+        };
+        self.bedrock_cached_skin = Some((doc_id.clone(), doc_rev, w, h, Arc::clone(&rgba_arc)));
+        (doc_id, doc_rev, w, h, rgba_arc)
+    }
+
+    pub fn refresh_bedrock_preview(&mut self) -> Result<(), String> {
+        let (doc_id, doc_rev, w, h, rgba) = self.cached_bedrock_skin_texture();
+        let png = self.bedrock_host.render_realtime_png(
+            self.bedrock_state.model_kind.clone(),
+            &self.bedrock_state.active_animation,
+            self.bedrock_state.anim_time_sec,
+            self.bedrock_state.yaw_deg,
+            self.bedrock_state.pitch_deg,
+            self.bedrock_state.zoom,
+            self.bedrock_state.view_mode.clone(),
+            &rgba,
+            w,
+            h,
+            256,
+        )?;
+        self.bedrock_state.preview_url = mem_images::put_png("bedrock/preview", png);
+        self.bedrock_preview_doc_id = doc_id;
+        self.bedrock_preview_doc_revision = doc_rev;
+        self.bedrock_preview_gen = self.bedrock_preview_gen.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Enqueue a latest-wins background Bedrock 3D preview render (used by high-frequency camera sliders).
+    pub fn schedule_bedrock_camera_render(&mut self) {
+        let (doc_id, doc_rev, skin_w, skin_h, skin_rgba) = self.cached_bedrock_skin_texture();
+        self.bedrock_preview_gen = self.bedrock_preview_gen.wrapping_add(1);
+        let job = BedrockRenderJob {
+            host: self.bedrock_host.clone(),
+            model_kind: self.bedrock_state.model_kind.clone(),
+            active_animation: self.bedrock_state.active_animation.clone(),
+            anim_time_sec: self.bedrock_state.anim_time_sec,
+            yaw_deg: self.bedrock_state.yaw_deg,
+            pitch_deg: self.bedrock_state.pitch_deg,
+            zoom: self.bedrock_state.zoom,
+            view_mode: self.bedrock_state.view_mode.clone(),
+            doc_id,
+            doc_rev,
+            skin_w,
+            skin_h,
+            skin_rgba,
+            generation: self.bedrock_preview_gen,
+        };
+        self.bedrock_worker.enqueue(job);
+    }
+
+    pub fn refresh_cube3d_preview(&mut self) -> Result<(), String> {
+        let png = self.cube3d_host.render_preview_png(&self.cube3d_state, 384, 224)?;
+        self.cube3d_state.preview_url = mem_images::put_png("cube3d/preview", png);
+        self.cube3d_preview_gen = self.cube3d_preview_gen.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Enqueue a latest-wins background Cube 3D Art Text preview render (used by camera sliders).
+    pub fn schedule_cube3d_camera_render(&mut self) {
+        self.cube3d_preview_gen = self.cube3d_preview_gen.wrapping_add(1);
+        let job = Cube3dRenderJob {
+            host: self.cube3d_host.clone(),
+            state: self.cube3d_state.clone(),
+            generation: self.cube3d_preview_gen,
+        };
+        self.cube3d_worker.enqueue(job);
+    }
+
+    /// Return `true` when `bedrock_state.preview_url` is blank or behind the active canvas revision.
+    pub fn bedrock_preview_needs_refresh(&self) -> bool {
+        let doc = self.active_doc();
+        mem_images::is_blank_placeholder(&self.bedrock_state.preview_url)
+            || self.bedrock_preview_doc_id != doc.id
+            || self.bedrock_preview_doc_revision != doc.revision
+    }
+
+    /// Return `true` when `cube3d_state.preview_url` has not yet been rendered.
+    pub fn cube3d_preview_needs_refresh(&self) -> bool {
+        mem_images::is_blank_placeholder(&self.cube3d_state.preview_url)
+    }
+
+    pub fn ensure_gpu_engine_handle(&mut self) -> u64 {
+        if self.gpu_engine_handle == 0 {
+            let w = self.active_doc().width;
+            let h = self.active_doc().height;
+            // Lazily obtain native wgpu engine handle when available on this host.
+            let hdl = misa_rin_engine::canvas_engine::ffi::engine_create(w, h);
+            self.gpu_engine_handle = hdl;
+        }
+        self.gpu_engine_handle
+    }
+
+    // -------------------------------------------------------------------------
+    // NativeView Pointer & Gesture Event Handling
+    // -------------------------------------------------------------------------
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_pointer_event(
+        &mut self,
+        kind: u32,
+        x: f64,
+        y: f64,
+        pressure: f64,
+        tilt_x: f64,
+        tilt_y: f64,
+        device_type: u32,
+        modifiers: u32,
+        timestamp_ms: f64,
+    ) -> bool {
+        self.handle_pointer_event_with_wake(
+            kind,
+            x,
+            y,
+            pressure,
+            tilt_x,
+            tilt_y,
+            device_type,
+            modifiers,
+            timestamp_ms,
+        )
+        .0
+    }
+
+    /// Dispatch a pointer event and return `(canvas_or_state_changed, should_wake_ui)`.
+    ///
+    /// During `POINTER_MOVE` (active stroke dragging), `should_wake_ui` stays `false`
+    /// except for UI-mutating tools like `Eyedropper`, preventing full Bern UI tree
+    /// rebuilds from stalling high-frequency 120Hz/240Hz brush sampling.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_pointer_event_with_wake(
+        &mut self,
+        kind: u32,
+        x: f64,
+        y: f64,
+        pressure: f64,
+        tilt_x: f64,
+        tilt_y: f64,
+        device_type: u32,
+        modifiers: u32,
+        timestamp_ms: f64,
+    ) -> (bool, bool) {
+        let (changed, should_wake_ui, _) = self.handle_pointer_event_detailed(
+            kind,
+            x,
+            y,
+            pressure,
+            tilt_x,
+            tilt_y,
+            device_type,
+            modifiers,
+            timestamp_ms,
+        );
+        (changed, should_wake_ui)
+    }
+
+    /// Extended pointer handler returning `(changed, should_wake_ui, overlay_changed)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_pointer_event_detailed(
+        &mut self,
+        kind: u32,
+        x: f64,
+        y: f64,
+        pressure: f64,
+        tilt_x: f64,
+        tilt_y: f64,
+        device_type: u32,
+        modifiers: u32,
+        timestamp_ms: f64,
+    ) -> (bool, bool, bool) {
+        let t0 = Instant::now();
+        self.hover_x = x;
+        self.hover_y = y;
+        self.hover_active = kind != POINTER_CANCEL;
+
+        // Ignore touch drawing when disabled (except view pan/hover).
+        if device_type == DEVICE_TOUCH
+            && !self.prefs.touch_drawing_enabled
+            && !matches!(self.active_tool, CanvasTool::Hand | CanvasTool::Rotate)
+        {
+            return (false, false, false);
+        }
+
+        // Log stylus diagnostics (capped at 64 entries) when stylus events arrive.
+        if matches!(device_type, DEVICE_STYLUS | DEVICE_STYLUS_ERASER)
+            && matches!(kind, POINTER_DOWN | POINTER_UP)
+        {
+            let tag = if kind == POINTER_DOWN { "DOWN" } else { "UP" };
+            let entry = format!(
+                "{tag} ({x:.1},{y:.1}) p={pressure:.3} tilt=({tilt_x:.2},{tilt_y:.2}) t={timestamp_ms:.0}ms"
+            );
+            self.stylus_diagnostics_log.push(entry);
+            if self.stylus_diagnostics_log.len() > 64 {
+                self.stylus_diagnostics_log.remove(0);
+            }
+        }
+
+        if kind == POINTER_HOVER {
+            let pos = Point2::new(x, y);
+            // Update rubber-band polygon selection preview while hovering.
+            if self.active_tool == CanvasTool::Selection
+                && self.selection_shape == SelectionShape::Polygon
+                && !self.active_doc().polygon_selection_points.is_empty()
+            {
+                let pts = self.active_doc().polygon_selection_points.clone();
+                let additive = self.active_doc().polygon_selection_additive;
+                let start = pts[0];
+                let mut preview_pts = pts.clone();
+                preview_pts.push(pos);
+                let doc = self.active_doc_mut();
+                doc.selection_preview = Some(SelectionPreviewOverlay {
+                    shape: SelectionShape::Polygon,
+                    additive,
+                    start,
+                    end: pos,
+                    closed: false,
+                    points: preview_pts,
+                    hover: Some(pos),
+                });
+                doc.mark_overlay_changed();
+                return (true, false, true);
+            }
+            // Update 2-click PerspectivePen alignment preview while hovering.
+            if self.active_tool == CanvasTool::PerspectivePen {
+                if let Some(anchor) = self.active_doc().perspective_pen_preview.as_ref().map(|p| p.anchor) {
+                    let snap = self.active_doc().perspective.preview_snap(anchor, pos);
+                    let (snapped, valid) = match snap {
+                        Some(res) => (res.snapped, res.within_tolerance),
+                        None => (pos, false),
+                    };
+                    let doc = self.active_doc_mut();
+                    doc.perspective_pen_preview = Some(PerspectivePenPreview {
+                        anchor,
+                        target: pos,
+                        snapped,
+                        valid,
+                    });
+                    doc.mark_overlay_changed();
+                    return (true, false, true);
+                }
+            }
+            // Active text session hover: resolve Photoshop-grade cursor (rotate / 8 resize handles / border move / interior ibeam or Cmd+move).
+            if self.active_tool == CanvasTool::Text && self.text_tool.session_active {
+                let zoom = self.active_doc().view_zoom.max(0.05);
+                let (dx, dy) = self.active_text_drag_offset();
+                let new_cursor =
+                    self.text_editor
+                        .resolve_hover_cursor(pos, zoom, modifiers, dx, dy);
+                if new_cursor != self.text_editor.hover_cursor {
+                    self.text_editor.hover_cursor = new_cursor;
+                    self.active_doc_mut().mark_overlay_changed();
+                    return (true, false, true);
+                }
+                return (false, false, false);
+            }
+            // Hover-highlight unlocked text layers when Text tool is idle (no active session).
+            if self.active_tool == CanvasTool::Text && !self.text_tool.session_active {
+                let hit = self.active_doc().hit_test_text_layer(pos);
+                if hit != self.hover_text_layer_id {
+                    self.hover_text_layer_id = hit;
+                    self.active_doc_mut().mark_overlay_changed();
+                    return (true, false, true);
+                }
+            } else if self.hover_text_layer_id.is_some() {
+                self.hover_text_layer_id = None;
+                self.active_doc_mut().mark_overlay_changed();
+                return (true, false, true);
+            }
+            return (false, false, false);
+        }
+
+        // Temporary hold shortcuts: Space -> Hand, Alt -> Eyedropper.
+        let effective_tool = if (modifiers & MOD_SPACE) != 0 {
+            CanvasTool::Hand
+        } else if (modifiers & MOD_ALT) != 0 {
+            CanvasTool::Eyedropper
+        } else if device_type == DEVICE_STYLUS_ERASER {
+            CanvasTool::Eraser
+        } else {
+            self.active_tool.clone()
+        };
+
+        let history_limit = self.prefs.history_limit as usize;
+        let brush_params = self.effective_brush_draw_params();
+        let primary_color = self.prefs.primary_color;
+        let is_erase_tool =
+            effective_tool == CanvasTool::Eraser || self.prefs.brush_tools_eraser_mode;
+
+        // Compute effective pressure (hardware curve or simulated).
+        let raw_p = pressure.clamp(0.0, 1.0);
+        let uses_device_pressure = matches!(device_type, DEVICE_STYLUS | DEVICE_STYLUS_ERASER)
+            && self.prefs.stylus_pressure_enabled;
+        let mapped_pressure = if uses_device_pressure {
+            apply_stylus_pressure_curve(
+                raw_p.max(0.05),
+                0.0,
+                1.0,
+                self.prefs.stylus_pressure_curve,
+            )
+            .unwrap_or(raw_p.max(0.05))
+        } else if self.prefs.simulate_pressure_flag() {
+            raw_p.clamp(0.15, 1.0)
+        } else {
+            1.0
+        };
+
+        let is_eyedropper = effective_tool == CanvasTool::Eyedropper;
+        let is_painting_tool_down = matches!(
+            effective_tool,
+            CanvasTool::Pen
+                | CanvasTool::Eraser
+                | CanvasTool::PerspectivePen
+                | CanvasTool::Spray
+                | CanvasTool::Smudge
+                | CanvasTool::Liquify
+                | CanvasTool::LayerAdjust
+        );
+        let is_viewport_tool = matches!(effective_tool, CanvasTool::Hand | CanvasTool::Rotate);
+        let is_overlay_tool = matches!(
+            effective_tool,
+            CanvasTool::Selection
+                | CanvasTool::SelectionPen
+                | CanvasTool::Shape
+                | CanvasTool::PerspectivePen
+                | CanvasTool::CurvePen
+                | CanvasTool::Text
+        ) || self.active_doc().free_transform.is_some()
+            || self.active_doc().perspective.active_handle().is_some();
+
+        let is_pure_paint_tool = matches!(
+            effective_tool,
+            CanvasTool::Pen
+                | CanvasTool::Eraser
+                | CanvasTool::Spray
+                | CanvasTool::Smudge
+                | CanvasTool::Liquify
+                | CanvasTool::LayerAdjust
+        ) && !is_overlay_tool;
+
+        // Suspend background thumbnail worker during active stroke/drag to prevent
+        // mid-stroke `Arc<Vec<u32>>` cloning & WinUI 3 `wake_ui()` stalls.
+        if kind == POINTER_DOWN && is_painting_tool_down {
+            self.thumb_debouncer.set_stroke_active(true);
+        }
+
+        let prev_overlay_rev = self.active_doc().overlay_revision;
+        let prev_notice = if kind != POINTER_MOVE {
+            Some(self.status_notice.clone())
+        } else {
+            None
+        };
+        let changed = match kind {
+            POINTER_DOWN => self.pointer_down_impl(
+                effective_tool,
+                Point2::new(x, y),
+                mapped_pressure,
+                uses_device_pressure,
+                device_type,
+                modifiers,
+                timestamp_ms,
+                brush_params,
+                primary_color,
+                is_erase_tool,
+                history_limit,
+            ),
+            POINTER_MOVE => self.pointer_move_impl(
+                effective_tool,
+                Point2::new(x, y),
+                mapped_pressure,
+                modifiers,
+                timestamp_ms,
+                brush_params,
+                primary_color,
+            ),
+            POINTER_UP | POINTER_CANCEL => self.pointer_up_impl(
+                effective_tool,
+                Point2::new(x, y),
+                modifiers,
+                brush_params,
+                primary_color,
+                is_erase_tool,
+                history_limit,
+                kind == POINTER_CANCEL,
+            ),
+            _ => false,
+        };
+
+        if kind != POINTER_MOVE {
+            let active_now = self.active_doc().active_stroke.is_some()
+                || self.active_doc().layer_adjust_preview.is_some();
+            self.thumb_debouncer.set_stroke_active(active_now);
+        }
+
+        self.last_stroke_latency_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let notice_changed = prev_notice
+            .as_deref()
+            .is_some_and(|prev| prev != self.status_notice.as_str());
+        let should_wake_ui = match kind {
+            POINTER_MOVE => {
+                if changed && is_eyedropper {
+                    let elapsed = (timestamp_ms - self.last_eyedropper_wake_ms).abs();
+                    if elapsed >= 70.0 || self.last_eyedropper_wake_ms < 0.0 {
+                        self.last_eyedropper_wake_ms = timestamp_ms;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+            POINTER_DOWN => {
+                if notice_changed {
+                    true
+                } else if changed && (is_painting_tool_down || is_viewport_tool) {
+                    false
+                } else {
+                    changed
+                }
+            }
+            POINTER_UP | POINTER_CANCEL => {
+                if is_eyedropper {
+                    self.last_eyedropper_wake_ms = timestamp_ms;
+                    true
+                } else {
+                    changed || notice_changed
+                }
+            }
+            _ => false,
+        };
+        let doc_overlay_bumped = self.active_doc().overlay_revision != prev_overlay_rev;
+        let overlay_changed = if is_pure_paint_tool || is_viewport_tool {
+            doc_overlay_bumped
+        } else {
+            changed && (kind != POINTER_MOVE || is_overlay_tool || doc_overlay_bumped)
+        };
+        if should_wake_ui {
+            self.bridge_mutated = true;
+        }
+        (changed, should_wake_ui, overlay_changed)
+    }
+
+    fn sample_eyedropper_at(&mut self, pos: Point2) -> bool {
+        let Some(argb) = self
+            .active_doc()
+            .sample_composite_argb(pos.x.round() as i32, pos.y.round() as i32)
+        else {
+            return false;
+        };
+        let alpha = (argb >> 24) & 0xff;
+        if alpha == 0 {
+            self.prefs.brush_tools_eraser_mode = true;
+            self.status_notice = "已吸取透明像素，切换为透明擦除模式".to_string();
+            self.save_preferences_best_effort();
+            return true;
+        }
+        self.prefs.brush_tools_eraser_mode = false;
+        self.set_primary_color(0xFF00_0000 | (argb & 0x00FF_FFFF));
+        true
+    }
+
+    fn constrain_square(start: Point2, current: Point2) -> Point2 {
+        let dx = current.x - start.x;
+        let dy = current.y - start.y;
+        let side = dx.abs().max(dy.abs());
+        if side <= 0.0 {
+            return current;
+        }
+        let sx = if dx >= 0.0 { side } else { -side };
+        let sy = if dy >= 0.0 { side } else { -side };
+        Point2::new(start.x + sx, start.y + sy)
+    }
+
+    fn build_selection_preview_points(
+        shape: &SelectionShape,
+        start: Point2,
+        end: Point2,
+    ) -> Vec<Point2> {
+        let left = start.x.min(end.x);
+        let right = start.x.max(end.x);
+        let top = start.y.min(end.y);
+        let bottom = start.y.max(end.y);
+        match shape {
+            SelectionShape::Rectangle => vec![
+                Point2::new(left, top),
+                Point2::new(right, top),
+                Point2::new(right, bottom),
+                Point2::new(left, bottom),
+                Point2::new(left, top),
+            ],
+            SelectionShape::Ellipse => {
+                let cx = (left + right) * 0.5;
+                let cy = (top + bottom) * 0.5;
+                let rx = (right - left) * 0.5;
+                let ry = (bottom - top) * 0.5;
+                let segs = 64usize;
+                let mut pts = Vec::with_capacity(segs + 1);
+                for i in 0..=segs {
+                    let t = (i as f64 / segs as f64) * std::f64::consts::TAU;
+                    pts.push(Point2::new(cx + rx * t.cos(), cy + ry * t.sin()));
+                }
+                pts
+            }
+            SelectionShape::Polygon => vec![start, end],
+        }
+    }
+
+    fn shape_variant_to_creative(v: &ShapeVariant) -> ShapeToolVariant {
+        match v {
+            ShapeVariant::Rectangle => ShapeToolVariant::Rectangle,
+            ShapeVariant::Ellipse => ShapeToolVariant::Ellipse,
+            ShapeVariant::Triangle => ShapeToolVariant::Triangle,
+            ShapeVariant::Line => ShapeToolVariant::Line,
+        }
+    }
+
+    fn build_new_stroke_session(
+        &mut self,
+        layer_id: String,
+        is_erase: bool,
+        start_pt: Point2,
+        start_r: f32,
+        base_radius: f64,
+        timestamp_ms: f64,
+        uses_device_pressure: bool,
+        primary_color: u32,
+        custom_mask: Option<(u32, u32, Vec<u8>)>,
+        pressure_simulator: StrokePressureSimulator,
+        sharp_peak_enabled: bool,
+        pre_stroke_pixels: Option<std::sync::Arc<Vec<u32>>>,
+        layer_drag_backup: Option<std::sync::Arc<Vec<u32>>>,
+        overflow_backup: Option<LayerOverflowBuffer>,
+        history_pushed: bool,
+    ) -> ActiveStrokeSession {
+        let mut dynamics = StrokeDynamics::new(pressure_profile_to_creative(
+            pressure_profile_from_pref(self.prefs.pen_pressure_profile),
+        ));
+        dynamics.start(base_radius, None);
+        let mut stabilizer = StrokeStabilizer::new();
+        stabilizer.start(start_pt);
+        let spray_engine = KritaSprayEngine::new(
+            default_spray_settings(self.prefs.spray_stroke_width),
+            (timestamp_ms.to_bits() ^ 0x517C_C1B7_2722_0A95).max(1),
+        );
+        ActiveStrokeSession {
+            layer_id,
+            is_erase,
+            last_point: start_pt,
+            last_radius: start_r,
+            last_timestamp_ms: timestamp_ms,
+            uses_device_pressure,
+            prev_control_point: start_pt,
+            prev_control_radius: start_r,
+            has_curve_control: false,
+            custom_mask,
+            stroke_color_argb: primary_color,
+            base_radius,
+            anchor_point: start_pt,
+            dynamics,
+            pressure_simulator,
+            waiting_for_first_move: sharp_peak_enabled,
+            sharp_peak_enabled,
+            streamline_recording: false,
+            streamline_samples: Vec::new(),
+            pre_stroke_pixels,
+            scratch_stamp_points: Vec::new(),
+            stabilizer,
+            spray_engine,
+            spray_active: false,
+            spray_last_tick_ms: timestamp_ms,
+            spray_emission_accum: 0.0,
+            spray_last_pressure: 1.0,
+            stroke_residual: 0.0,
+            drag_origin: start_pt,
+            rotate_anchor_angle: None,
+            selection_additive_drag: false,
+            polygon_points: vec![start_pt],
+            layer_drag_backup,
+            overflow_backup,
+            layer_drag_dx: 0,
+            layer_drag_dy: 0,
+            text_drag_offset: Point2::ZERO,
+            text_drag_moved: false,
+            history_pushed,
+            tile_undo_active: false,
+            seed: 1,
+        }
+    }
+
+    fn rerasterize_streamline_stroke(
+        &mut self,
+        session: &mut ActiveStrokeSession,
+        params: BrushDrawParams,
+    ) -> bool {
+        let strength = self.prefs.streamline_strength.clamp(0.0, 1.0) as f32;
+        if strength <= 0.0001 || session.streamline_samples.len() < 9 {
+            return false;
+        }
+        let res = cpu_brush_apply_streamline_samples(session.streamline_samples.clone(), strength);
+        if !res.ok || res.samples.len() < 6 || res.samples.len() % 3 != 0 {
+            return false;
+        }
+        // Compute union dirty rect covering original & smoothed points before restoring.
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for chunk in session
+            .streamline_samples
+            .chunks_exact(3)
+            .chain(res.samples.chunks_exact(3))
+        {
+            let pad = chunk[2].max(0.5) * 2.0 + 6.0;
+            min_x = min_x.min(chunk[0] - pad);
+            min_y = min_y.min(chunk[1] - pad);
+            max_x = max_x.max(chunk[0] + pad);
+            max_y = max_y.max(chunk[1] + pad);
+        }
+        if session.tile_undo_active {
+            if !self.active_doc_mut().restore_tile_undo_in_place() {
+                return false;
+            }
+        } else if let Some(backup) = session.pre_stroke_pixels.as_ref() {
+            if let Some(idx) = self.active_doc().layer_index(&session.layer_id) {
+                let doc = self.active_doc_mut();
+                doc.layers[idx].set_pixels_arc(backup.clone());
+                doc.layers[idx].overflow = None;
+                doc.layers[idx].thumb_dirty = true;
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        let count = res.samples.len() / 3;
+        let x0 = res.samples[0];
+        let y0 = res.samples[1];
+        let r0 = res.samples[2].max(0.35);
+        self.active_doc_mut().draw_brush_stamp_params(
+            &session.layer_id,
+            x0,
+            y0,
+            r0,
+            session.stroke_color_argb,
+            params,
+            session.is_erase,
+            session.custom_mask.as_ref(),
+            1,
+        );
+        let mut seed = 1u32;
+        let mut residual = 0.0f32;
+        session.scratch_stamp_points.clear();
+        let cm_dims = session.custom_mask.as_ref().map(|(w, h, _)| (*w, *h));
+        for i in 1..count {
+            let ax = res.samples[(i - 1) * 3];
+            let ay = res.samples[(i - 1) * 3 + 1];
+            let ar = res.samples[(i - 1) * 3 + 2].max(0.35);
+            let bx = res.samples[i * 3];
+            let by = res.samples[i * 3 + 1];
+            let br = res.samples[i * 3 + 2].max(0.35);
+            seed = seed.wrapping_add(1);
+            cpu_brush_sample_segment_points_with_residual(
+                &mut session.scratch_stamp_points,
+                ax,
+                ay,
+                bx,
+                by,
+                ar,
+                br,
+                params.shape,
+                false,
+                params.random_rotation,
+                params.smooth_rotation,
+                seed,
+                params.rotation_jitter,
+                params.spacing,
+                params.scatter,
+                params.snap_to_pixel,
+                cm_dims,
+                &mut residual,
+            );
+        }
+        if !session.scratch_stamp_points.is_empty() {
+            self.active_doc_mut().draw_brush_points(
+                &session.layer_id,
+                &session.scratch_stamp_points,
+                session.stroke_color_argb,
+                params,
+                session.is_erase,
+                session.custom_mask.as_ref(),
+            );
+        }
+        let end_x = res.samples[(count - 1) * 3];
+        let end_y = res.samples[(count - 1) * 3 + 1];
+        let end_r = res.samples[(count - 1) * 3 + 2].max(0.35);
+        let end_step = (end_r.abs().max(0.5) * 2.0 * params.spacing.clamp(0.02, 2.5)).max(0.35);
+        if residual >= (end_step * 0.25).min(0.5) {
+            seed = seed.wrapping_add(1);
+            self.active_doc_mut().draw_brush_stamp_params(
+                &session.layer_id,
+                end_x,
+                end_y,
+                end_r,
+                session.stroke_color_argb,
+                params,
+                session.is_erase,
+                session.custom_mask.as_ref(),
+                seed,
+            );
+        }
+        if min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite() {
+            self.active_doc_mut().mark_changed_rect(
+                min_x.floor() as i32,
+                min_y.floor() as i32,
+                max_x.ceil() as i32 + 1,
+                max_y.ceil() as i32 + 1,
+                true,
+            );
+        }
+        true
+    }
+
+    /// Continuous spray particle emission tick for `SprayMode::Splatter` while holding pointer still.
+    pub fn handle_spray_tick(&mut self, timestamp_ms: f64) -> bool {
+        if spray_mode_from_pref(self.prefs.spray_mode) != SprayMode::Splatter {
+            return false;
+        }
+        let Some(mut session) = self.active_doc_mut().active_stroke.take() else {
+            return false;
+        };
+        if !session.spray_active {
+            self.active_doc_mut().active_stroke = Some(session);
+            return false;
+        }
+        let dt_ms = if timestamp_ms.is_finite() && session.spray_last_tick_ms.is_finite() {
+            timestamp_ms - session.spray_last_tick_ms
+        } else {
+            16.0
+        };
+        if dt_ms <= 0.0 {
+            self.active_doc_mut().active_stroke = Some(session);
+            return false;
+        }
+        session.spray_last_tick_ms = timestamp_ms;
+        // Clamp dt_sec to 50ms to prevent hitch-induced particle burst snowballs.
+        let dt_sec = (dt_ms / 1000.0).clamp(0.0, 0.05);
+        let rate = (self.prefs.spray_stroke_width.clamp(1.0, 5000.0) * 0.25 + 40.0).clamp(60.0, 600.0);
+        let pressure = session.spray_last_pressure.clamp(0.05, 1.0);
+        session.spray_emission_accum = (session.spray_emission_accum + rate * pressure * dt_sec).min(48.0);
+        let count = (session.spray_emission_accum.floor() as usize).min(48);
+        let mut drew = false;
+        if count > 0 {
+            session.spray_emission_accum = (session.spray_emission_accum - count as f64).max(0.0);
+            let base_rgba = crate::document::argb_to_rgba_arr(session.stroke_color_argb);
+            let particles = session.spray_engine.generate_particles(
+                session.last_point,
+                count,
+                pressure,
+                base_rgba,
+                None,
+            );
+            let mut pts = Vec::with_capacity(particles.len() * 4);
+            for p in particles {
+                pts.push(p.position.x as f32);
+                pts.push(p.position.y as f32);
+                pts.push(p.radius as f32);
+                pts.push(p.opacity_scale.clamp(0.0, 1.0) as f32);
+            }
+            if !pts.is_empty() {
+                drew = self.active_doc_mut().draw_spray_particles(
+                    &session.layer_id,
+                    pts,
+                    session.stroke_color_argb,
+                    0.0,
+                    session.is_erase,
+                );
+            }
+        }
+        self.active_doc_mut().active_stroke = Some(session);
+        drew
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pointer_down_impl(
+        &mut self,
+        tool: CanvasTool,
+        pos: Point2,
+        pressure: f64,
+        uses_device_pressure: bool,
+        device_type: u32,
+        modifiers: u32,
+        timestamp_ms: f64,
+        params: BrushDrawParams,
+        primary_color: u32,
+        is_erase: bool,
+        history_limit: usize,
+    ) -> bool {
+        // When Free Transform is active, route to its handles and block painting tools from bleeding through.
+        if self.active_doc().free_transform.is_some()
+            && !matches!(tool, CanvasTool::Hand | CanvasTool::Rotate)
+        {
+            let zoom = self.active_doc().view_zoom;
+            if let Some(ft) = self.active_doc_mut().free_transform.as_mut() {
+                if ft.state.begin_drag(pos, zoom).is_some() {
+                    self.active_doc_mut().mark_overlay_changed();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // Check perspective vanishing point drag if perspective guide is visible.
+        if self.active_doc().perspective.visible
+            && self.active_doc().perspective.mode != CreativePerspectiveMode::Off
+            && !matches!(tool, CanvasTool::Hand | CanvasTool::Rotate)
+        {
+            let hit_r = 16.0 / self.active_doc().view_zoom.max(0.1);
+            if self.active_doc_mut().perspective.pointer_down(pos, hit_r).is_some() {
+                self.active_doc_mut().mark_overlay_changed();
+                return true;
+            }
+        }
+
+        match tool {
+            CanvasTool::Hand => {
+                let session = self.build_new_stroke_session(
+                    String::new(),
+                    false,
+                    pos,
+                    1.0,
+                    1.0,
+                    timestamp_ms,
+                    false,
+                    primary_color,
+                    None,
+                    StrokePressureSimulator::new(),
+                    false,
+                    None,
+                    None,
+                    None,
+                    false,
+                );
+                self.active_doc_mut().active_stroke = Some(session);
+                true
+            }
+            CanvasTool::Rotate => {
+                let (w, h) = (self.active_doc().width as f64, self.active_doc().height as f64);
+                let center = Point2::new(w * 0.5, h * 0.5);
+                let mut session = self.build_new_stroke_session(
+                    String::new(),
+                    false,
+                    pos,
+                    1.0,
+                    1.0,
+                    timestamp_ms,
+                    false,
+                    primary_color,
+                    None,
+                    StrokePressureSimulator::new(),
+                    false,
+                    None,
+                    None,
+                    None,
+                    false,
+                );
+                if pos.distance(center) >= 4.0 {
+                    session.rotate_anchor_angle = Some((pos.y - center.y).atan2(pos.x - center.x));
+                }
+                self.active_doc_mut().active_stroke = Some(session);
+                true
+            }
+            CanvasTool::Eyedropper => {
+                let session = self.build_new_stroke_session(
+                    String::new(),
+                    false,
+                    pos,
+                    1.0,
+                    1.0,
+                    timestamp_ms,
+                    false,
+                    primary_color,
+                    None,
+                    StrokePressureSimulator::new(),
+                    false,
+                    None,
+                    None,
+                    None,
+                    false,
+                );
+                self.active_doc_mut().active_stroke = Some(session);
+                self.sample_eyedropper_at(pos)
+            }
+            CanvasTool::Bucket => {
+                let Some((locked, is_text)) = self
+                    .active_doc()
+                    .selected_layer()
+                    .map(|l| (l.locked, l.text.is_some()))
+                else {
+                    return false;
+                };
+                if locked {
+                    return false;
+                }
+                if is_text {
+                    self.status_notice = "当前为文本图层，请先栅格化图层后再填充".to_string();
+                    return true;
+                }
+                if !self.active_doc().is_point_inside_selection(pos) {
+                    return false;
+                }
+                let tol = self.prefs.bucket_tolerance as i32;
+                let gap = self.prefs.bucket_fill_gap as i32;
+                let aa = self.prefs.bucket_antialias_level as i32;
+                let all_layers = self.prefs.bucket_sample_all_layers;
+                let contiguous = self.prefs.bucket_contiguous;
+                let swallow = self.prefs.bucket_swallow_color_line;
+                let swallow_mode = swallow_mode_from_pref(self.prefs.bucket_swallow_color_line_mode);
+                self.active_doc_mut().apply_bucket_fill(
+                    pos.x.round() as i32,
+                    pos.y.round() as i32,
+                    primary_color,
+                    tol,
+                    gap,
+                    aa,
+                    all_layers,
+                    contiguous,
+                    swallow,
+                    swallow_mode,
+                    history_limit,
+                )
+            }
+            CanvasTool::MagicWand => {
+                let tol = self.prefs.magic_wand_tolerance as i32;
+                let additive = self.selection_additive || (modifiers & MOD_SHIFT) != 0;
+                self.active_doc_mut().apply_magic_wand(
+                    pos.x.round() as i32,
+                    pos.y.round() as i32,
+                    tol,
+                    additive,
+                    history_limit,
+                )
+            }
+            CanvasTool::PerspectivePen => {
+                let perspective_active = self.active_doc().perspective.enabled
+                    && self.active_doc().perspective.visible
+                    && self.active_doc().perspective.mode != CreativePerspectiveMode::Off;
+                if !perspective_active {
+                    self.status_notice =
+                        "请先开启透视辅助线（一点/两点/三点透视）后再使用透视笔".to_string();
+                    let doc = self.active_doc_mut();
+                    doc.perspective_pen_preview = None;
+                    doc.mark_overlay_changed();
+                    return true;
+                }
+                let Some((layer_id, locked, is_text)) = self
+                    .active_doc()
+                    .selected_layer()
+                    .map(|l| (l.id.clone(), l.locked, l.text.is_some()))
+                else {
+                    return false;
+                };
+                if locked {
+                    return false;
+                }
+                if is_text {
+                    self.status_notice = "当前为文本图层，请先栅格化图层后再绘制".to_string();
+                    return true;
+                }
+                if !self.active_doc().is_point_inside_selection(pos) {
+                    return false;
+                }
+                let existing_anchor = self
+                    .active_doc()
+                    .perspective_pen_preview
+                    .as_ref()
+                    .map(|p| p.anchor);
+                match existing_anchor {
+                    None => {
+                        // 1st click: place start anchor only (no pixel stroke yet).
+                        let doc = self.active_doc_mut();
+                        doc.perspective_pen_preview = Some(PerspectivePenPreview {
+                            anchor: pos,
+                            target: pos,
+                            snapped: pos,
+                            valid: true,
+                        });
+                        doc.mark_overlay_changed();
+                        true
+                    }
+                    Some(anchor) => {
+                        let snap = self.active_doc().perspective.preview_snap(anchor, pos);
+                        let (snapped, valid) = match snap {
+                            Some(res) => (res.snapped, res.within_tolerance),
+                            None => (pos, false),
+                        };
+                        if !valid {
+                            self.status_notice =
+                                "线段未对齐透视方向，请调整角度后再点击落笔".to_string();
+                            let doc = self.active_doc_mut();
+                            doc.perspective_pen_preview = Some(PerspectivePenPreview {
+                                anchor,
+                                target: pos,
+                                snapped,
+                                valid: false,
+                            });
+                            doc.mark_overlay_changed();
+                            return true;
+                        }
+                        // 2nd click valid: commit full perspective-aligned line and clear anchor.
+                        let base_r = ((self.prefs.pen_stroke_width * 0.5) * pressure.clamp(0.05, 1.0))
+                            .max(0.5) as f32;
+                        let custom_mask = self.resolve_active_custom_brush_mask();
+                        let max_seg = (self.prefs.pen_stroke_width * 0.5).clamp(2.0, 6.0);
+                        let pts = ShapeGenerator::densify_polyline(&[anchor, snapped], max_seg);
+                        let doc = self.active_doc_mut();
+                        doc.begin_tile_undo(&layer_id);
+                        if pts.len() < 2 {
+                            doc.draw_brush_stamp_params(
+                                &layer_id,
+                                anchor.x as f32,
+                                anchor.y as f32,
+                                base_r,
+                                primary_color,
+                                params,
+                                is_erase,
+                                custom_mask.as_ref(),
+                                1,
+                            );
+                        } else {
+                            let mut batch = Vec::new();
+                            let mut residual = 0.0f32;
+                            let cm_dims = custom_mask.as_ref().map(|(w, h, _)| (*w, *h));
+                            for (i, seg) in pts.windows(2).enumerate() {
+                                cpu_brush_sample_segment_points_with_residual(
+                                    &mut batch,
+                                    seg[0].x as f32,
+                                    seg[0].y as f32,
+                                    seg[1].x as f32,
+                                    seg[1].y as f32,
+                                    base_r,
+                                    base_r,
+                                    params.shape,
+                                    i == 0,
+                                    params.random_rotation,
+                                    params.smooth_rotation,
+                                    (i as u32).wrapping_add(1),
+                                    params.rotation_jitter,
+                                    params.spacing,
+                                    params.scatter,
+                                    params.snap_to_pixel,
+                                    cm_dims,
+                                    &mut residual,
+                                );
+                            }
+                            doc.draw_brush_points(
+                                &layer_id,
+                                &batch,
+                                primary_color,
+                                params,
+                                is_erase,
+                                custom_mask.as_ref(),
+                            );
+                            let end_step = (base_r.abs().max(0.5)
+                                * 2.0
+                                * params.spacing.clamp(0.02, 2.5))
+                            .max(0.35);
+                            if residual >= (end_step * 0.25).min(0.5) {
+                                doc.draw_brush_stamp_params(
+                                    &layer_id,
+                                    snapped.x as f32,
+                                    snapped.y as f32,
+                                    base_r,
+                                    primary_color,
+                                    params,
+                                    is_erase,
+                                    custom_mask.as_ref(),
+                                    (pts.len() as u32).wrapping_add(1),
+                                );
+                            }
+                        }
+                        doc.commit_tile_undo(history_limit);
+                        doc.perspective_pen_preview = None;
+                        doc.last_brush_anchor = Some(snapped);
+                        doc.mark_overlay_changed();
+                        self.schedule_thumbnail_refresh();
+                        true
+                    }
+                }
+            }
+            CanvasTool::CurvePen => {
+                // Cmd/Ctrl + click disconnects active anchor cleanly.
+                if (modifiers & (MOD_META | MOD_CTRL)) != 0
+                    && (self.active_doc().curve_pen_state.anchor.is_some()
+                        || self.active_doc().curve_pen_state.placing_segment)
+                {
+                    let doc = self.active_doc_mut();
+                    doc.curve_pen_state = CurvePenInteractiveState::default();
+                    doc.curve_pen.clear();
+                    doc.mark_overlay_changed();
+                    self.status_notice = "已断开曲线钢笔锚点".to_string();
+                    return true;
+                }
+                let Some((layer_id, locked, is_text)) = self
+                    .active_doc()
+                    .selected_layer()
+                    .map(|l| (l.id.clone(), l.locked, l.text.is_some()))
+                else {
+                    return false;
+                };
+                if locked {
+                    return false;
+                }
+                if is_text {
+                    self.status_notice = "当前为文本图层，请先栅格化图层后再绘制".to_string();
+                    return true;
+                }
+                let current_anchor = self.active_doc().curve_pen_state.anchor;
+                self.active_doc_mut().perspective.reset_lock();
+                let snapped = self
+                    .active_doc_mut()
+                    .perspective
+                    .snap_stroke_point(pos, current_anchor);
+                if !self.active_doc().is_point_inside_selection(snapped) {
+                    return false;
+                }
+                let base_r = (self.prefs.pen_stroke_width * 0.5).max(0.5);
+                if current_anchor.is_none() {
+                    // 1st click: place anchor and stamp initial dot.
+                    let custom_mask = self.resolve_active_custom_brush_mask();
+                    let start_r = (base_r * pressure.clamp(0.05, 1.0)).max(0.5) as f32;
+                    let doc = self.active_doc_mut();
+                    doc.begin_tile_undo(&layer_id);
+                    doc.draw_brush_stamp_params(
+                        &layer_id,
+                        snapped.x as f32,
+                        snapped.y as f32,
+                        start_r,
+                        primary_color,
+                        params,
+                        is_erase,
+                        custom_mask.as_ref(),
+                        1,
+                    );
+                    doc.commit_tile_undo(history_limit);
+                    doc.curve_pen_state = CurvePenInteractiveState {
+                        anchor: Some(snapped),
+                        pending_end: None,
+                        drag_origin: None,
+                        drag_delta: Point2::ZERO,
+                        control_point: None,
+                        preview_points: Vec::new(),
+                        placing_segment: false,
+                    };
+                    doc.curve_pen.clear();
+                    doc.curve_pen_add(snapped.x, snapped.y, pressure);
+                    self.schedule_thumbnail_refresh();
+                    return true;
+                }
+                // 2nd+ press: begin bending quadratic Bézier segment from anchor -> snapped.
+                let start = current_anchor.unwrap();
+                let ctrl = CurvePenPath::compute_quadratic_control_point(start, snapped, Point2::ZERO);
+                let bounds = CanvasBounds::new(
+                    self.active_doc().width as f64,
+                    self.active_doc().height as f64,
+                );
+                let sampled =
+                    CurvePenPath::sample_quadratic_segment(start, ctrl, snapped, 2.5, Some(bounds));
+                let preview_points: Vec<Point2> = sampled.iter().map(|s| s.position).collect();
+                {
+                    let doc = self.active_doc_mut();
+                    doc.curve_pen_state.pending_end = Some(snapped);
+                    doc.curve_pen_state.drag_origin = Some(snapped);
+                    doc.curve_pen_state.drag_delta = Point2::ZERO;
+                    doc.curve_pen_state.control_point = Some(ctrl);
+                    doc.curve_pen_state.preview_points = preview_points;
+                    doc.curve_pen_state.placing_segment = true;
+                    doc.mark_overlay_changed();
+                }
+                let custom_mask = self.resolve_active_custom_brush_mask();
+                let session = self.build_new_stroke_session(
+                    layer_id,
+                    is_erase,
+                    snapped,
+                    (base_r as f32).max(0.5),
+                    base_r,
+                    timestamp_ms,
+                    uses_device_pressure,
+                    primary_color,
+                    custom_mask,
+                    StrokePressureSimulator::new(),
+                    false,
+                    None,
+                    None,
+                    None,
+                    false,
+                );
+                self.active_doc_mut().active_stroke = Some(session);
+                true
+            }
+            CanvasTool::Selection => {
+                if self.selection_shape == SelectionShape::Polygon {
+                    const CLOSE_THRESH: f64 = 8.0;
+                    const DOUBLE_TAP_MS: f64 = 300.0;
+                    let is_double_tap = self
+                        .active_doc()
+                        .polygon_last_tap_ms
+                        .map(|t| (timestamp_ms - t).abs() <= DOUBLE_TAP_MS)
+                        .unwrap_or(false)
+                        && self
+                            .active_doc()
+                            .polygon_last_tap_pos
+                            .map(|p| p.distance(pos) <= CLOSE_THRESH)
+                            .unwrap_or(false);
+                    if self.active_doc().polygon_selection_points.is_empty() {
+                        let additive = (self.selection_additive || (modifiers & MOD_SHIFT) != 0)
+                            && self.active_doc().selection_mask.is_some();
+                        let doc = self.active_doc_mut();
+                        doc.polygon_selection_additive = additive;
+                        doc.polygon_selection_points.push(pos);
+                        doc.polygon_last_tap_ms = Some(timestamp_ms);
+                        doc.polygon_last_tap_pos = Some(pos);
+                        doc.selection_preview = Some(SelectionPreviewOverlay {
+                            shape: SelectionShape::Polygon,
+                            additive,
+                            start: pos,
+                            end: pos,
+                            closed: false,
+                            points: vec![pos],
+                            hover: Some(pos),
+                        });
+                        doc.mark_overlay_changed();
+                        return true;
+                    }
+                    let first = self.active_doc().polygon_selection_points[0];
+                    let close_to_first = first.distance(pos) <= CLOSE_THRESH;
+                    let count = self.active_doc().polygon_selection_points.len();
+                    if (is_double_tap || close_to_first) && count >= 3 {
+                        let mut pts = self.active_doc().polygon_selection_points.clone();
+                        if !close_to_first
+                            && pts.last().map(|p| p.distance(pos) > 1.0).unwrap_or(true)
+                        {
+                            pts.push(pos);
+                        }
+                        let additive = self.active_doc().polygon_selection_additive;
+                        let doc = self.active_doc_mut();
+                        doc.push_undo(history_limit);
+                        doc.set_selection_polygon(&pts, additive);
+                        doc.polygon_selection_points.clear();
+                        doc.polygon_selection_additive = false;
+                        doc.polygon_last_tap_ms = None;
+                        doc.polygon_last_tap_pos = None;
+                        doc.selection_preview = None;
+                        doc.mark_overlay_changed();
+                        return true;
+                    }
+                    let doc = self.active_doc_mut();
+                    doc.polygon_selection_points.push(pos);
+                    doc.polygon_last_tap_ms = Some(timestamp_ms);
+                    doc.polygon_last_tap_pos = Some(pos);
+                    let pts = doc.polygon_selection_points.clone();
+                    let additive = doc.polygon_selection_additive;
+                    doc.selection_preview = Some(SelectionPreviewOverlay {
+                        shape: SelectionShape::Polygon,
+                        additive,
+                        start: pts[0],
+                        end: pos,
+                        closed: false,
+                        points: pts,
+                        hover: Some(pos),
+                    });
+                    doc.mark_overlay_changed();
+                    return true;
+                }
+
+                // Rectangle / Ellipse selection: update ONLY `selection_preview` during drag.
+                let additive = (self.selection_additive || (modifiers & MOD_SHIFT) != 0)
+                    && self.active_doc().selection_mask.is_some();
+                let shape = self.selection_shape.clone();
+                let preview_pts = Self::build_selection_preview_points(&shape, pos, pos);
+                {
+                    let doc = self.active_doc_mut();
+                    doc.selection_preview = Some(SelectionPreviewOverlay {
+                        shape,
+                        additive,
+                        start: pos,
+                        end: pos,
+                        closed: true,
+                        points: preview_pts,
+                        hover: None,
+                    });
+                    doc.mark_overlay_changed();
+                }
+                let mut session = self.build_new_stroke_session(
+                    String::new(),
+                    false,
+                    pos,
+                    1.0,
+                    1.0,
+                    timestamp_ms,
+                    false,
+                    primary_color,
+                    None,
+                    StrokePressureSimulator::new(),
+                    false,
+                    None,
+                    None,
+                    None,
+                    false,
+                );
+                session.selection_additive_drag = additive;
+                self.active_doc_mut().active_stroke = Some(session);
+                true
+            }
+            CanvasTool::SelectionPen => {
+                let additive = self.selection_additive || (modifiers & MOD_SHIFT) != 0;
+                let pen_r = (self.selection_pen_size * 0.5).max(0.5);
+                self.active_doc_mut().push_undo(history_limit);
+                self.active_doc_mut()
+                    .paint_selection_circle(pos.x, pos.y, pen_r, additive);
+                let session = self.build_new_stroke_session(
+                    String::new(),
+                    false,
+                    pos,
+                    pen_r as f32,
+                    pen_r,
+                    timestamp_ms,
+                    false,
+                    primary_color,
+                    None,
+                    StrokePressureSimulator::new(),
+                    false,
+                    None,
+                    None,
+                    None,
+                    true,
+                );
+                self.active_doc_mut().active_stroke = Some(session);
+                true
+            }
+            CanvasTool::Text => {
+                let zoom = self.active_doc().view_zoom.max(0.05);
+                let cmd_or_ctrl = (modifiers & (MOD_CTRL | MOD_META)) != 0;
+                let shift = (modifiers & MOD_SHIFT) != 0;
+
+                // Case 1: Active text session hit-testing (Rotate -> 8 Resize handles -> Border/Cmd+Interior Move -> Interior Caret/Select).
+                if self.text_tool.session_active {
+                    let geom_opt = self.ensure_text_geometry();
+                    let (dx, dy) = self.active_text_drag_offset();
+                    if let Some(geom) = geom_opt {
+                        // 1a. Rotate handle
+                        if let Some(handle) = self.text_editor.hit_test_handles(pos, zoom, dx, dy) {
+                            if handle == TextHandleKind::Rotate {
+                                let snap = self.capture_text_draft_snapshot();
+                                self.text_editor.push_undo_snapshot(snap);
+                                let c = geom.local_to_canvas(
+                                    geom.box_width * 0.5,
+                                    geom.box_height * 0.5,
+                                );
+                                let center = [(c[0] + dx) as f64, (c[1] + dy) as f64];
+                                let start_angle = (pos.y - center[1]).atan2(pos.x - center[0]);
+                                self.text_editor.pointer_mode = TextPointerMode::Rotating {
+                                    center,
+                                    start_angle_rad: start_angle,
+                                    start_rotation_deg: self.text_tool.rotation_deg,
+                                };
+                                self.text_editor.hover_cursor = "rotate";
+                                let session = self.build_new_stroke_session(
+                                    self.active_doc().selected_layer_id.clone(),
+                                    false,
+                                    pos,
+                                    1.0,
+                                    1.0,
+                                    timestamp_ms,
+                                    false,
+                                    primary_color,
+                                    None,
+                                    StrokePressureSimulator::new(),
+                                    false,
+                                    None,
+                                    None,
+                                    None,
+                                    false,
+                                );
+                                self.active_doc_mut().active_stroke = Some(session);
+                                self.active_doc_mut().mark_overlay_changed();
+                                return true;
+                            }
+
+                            // 1b. 8 resize handles
+                            let snap = self.capture_text_draft_snapshot();
+                            self.text_editor.push_undo_snapshot(snap);
+                            let bw = (geom.box_width as f64).max(1.0);
+                            let bh = (geom.box_height as f64).max(1.0);
+                            let anchor_local = resize_anchor_local(handle, bw, bh);
+                            let ac = geom
+                                .local_to_canvas(anchor_local[0] as f32, anchor_local[1] as f32);
+                            let anchor_canvas = [(ac[0] + dx) as f64, (ac[1] + dy) as f64];
+                            let is_corner = is_corner_handle(handle);
+                            let scale_font = if !self.text_tool.is_box_mode {
+                                is_corner
+                            } else {
+                                is_corner && cmd_or_ctrl
+                            };
+                            self.text_editor.pointer_mode = TextPointerMode::Resizing {
+                                handle,
+                                start_origin: Point2::new(
+                                    self.text_tool.origin_x,
+                                    self.text_tool.origin_y,
+                                ),
+                                start_box_w: bw,
+                                start_box_h: bh,
+                                start_font_size: self.text_tool.font_size.clamp(6.0, 1000.0),
+                                start_rotation_deg: self.text_tool.rotation_deg,
+                                start_is_box_mode: self.text_tool.is_box_mode,
+                                start_box_width_opt: self.text_tool.box_width,
+                                start_box_height_opt: self.text_tool.box_height,
+                                anchor_local,
+                                anchor_canvas,
+                                scale_font,
+                            };
+                            self.text_editor.hover_cursor = crate::text_editor::cursor_for_handle(
+                                handle,
+                                self.text_tool.rotation_deg,
+                            );
+                            let session = self.build_new_stroke_session(
+                                self.active_doc().selected_layer_id.clone(),
+                                false,
+                                pos,
+                                1.0,
+                                1.0,
+                                timestamp_ms,
+                                false,
+                                primary_color,
+                                None,
+                                StrokePressureSimulator::new(),
+                                false,
+                                None,
+                                None,
+                                None,
+                                false,
+                            );
+                            self.active_doc_mut().active_stroke = Some(session);
+                            self.active_doc_mut().mark_overlay_changed();
+                            return true;
+                        }
+
+                        // 1c & 1d. Border band or Interior hit
+                        match self.text_editor.hit_test_box(pos, zoom, dx, dy) {
+                            TextBoxHit::Border => {
+                                let snap = self.capture_text_draft_snapshot();
+                                self.text_editor.push_undo_snapshot(snap);
+                                let start_origin = Point2::new(
+                                    self.text_tool.origin_x,
+                                    self.text_tool.origin_y,
+                                );
+                                self.text_drag_start_origin = start_origin;
+                                self.text_editor.pointer_mode = TextPointerMode::Moving {
+                                    start_pointer: pos,
+                                    start_origin,
+                                    moved: false,
+                                };
+                                self.text_editor.hover_cursor = "move";
+                                let mut session = self.build_new_stroke_session(
+                                    self.active_doc().selected_layer_id.clone(),
+                                    false,
+                                    pos,
+                                    1.0,
+                                    1.0,
+                                    timestamp_ms,
+                                    false,
+                                    primary_color,
+                                    None,
+                                    StrokePressureSimulator::new(),
+                                    false,
+                                    None,
+                                    None,
+                                    None,
+                                    false,
+                                );
+                                session.text_drag_offset =
+                                    Point2::new(start_origin.x - pos.x, start_origin.y - pos.y);
+                                self.active_doc_mut().active_stroke = Some(session);
+                                return true;
+                            }
+                            TextBoxHit::Interior if cmd_or_ctrl => {
+                                let snap = self.capture_text_draft_snapshot();
+                                self.text_editor.push_undo_snapshot(snap);
+                                let start_origin = Point2::new(
+                                    self.text_tool.origin_x,
+                                    self.text_tool.origin_y,
+                                );
+                                self.text_drag_start_origin = start_origin;
+                                self.text_editor.pointer_mode = TextPointerMode::Moving {
+                                    start_pointer: pos,
+                                    start_origin,
+                                    moved: false,
+                                };
+                                self.text_editor.hover_cursor = "move";
+                                let mut session = self.build_new_stroke_session(
+                                    self.active_doc().selected_layer_id.clone(),
+                                    false,
+                                    pos,
+                                    1.0,
+                                    1.0,
+                                    timestamp_ms,
+                                    false,
+                                    primary_color,
+                                    None,
+                                    StrokePressureSimulator::new(),
+                                    false,
+                                    None,
+                                    None,
+                                    None,
+                                    false,
+                                );
+                                session.text_drag_offset =
+                                    Point2::new(start_origin.x - pos.x, start_origin.y - pos.y);
+                                self.active_doc_mut().active_stroke = Some(session);
+                                return true;
+                            }
+                            TextBoxHit::Interior => {
+                                if self.text_editor.has_preedit() {
+                                    self.commit_preedit_into_text();
+                                    self.rebuild_active_text_preview();
+                                }
+                                let hit_geom = self
+                                    .text_editor
+                                    .geometry
+                                    .as_ref()
+                                    .unwrap_or(&geom);
+                                let raw_off =
+                                    hit_geom.hit_test_canvas(pos.x as f32 - dx, pos.y as f32 - dy);
+                                let offset = TextEditorState::clamp_char_boundary(
+                                    &self.text_tool.text,
+                                    raw_off,
+                                );
+                                if shift {
+                                    self.text_editor.cursor_byte = offset;
+                                } else {
+                                    self.text_editor.anchor_byte = offset;
+                                    self.text_editor.cursor_byte = offset;
+                                }
+                                self.text_editor.preferred_axis = None;
+                                self.text_editor.bump_caret_rev();
+                                self.text_editor.pointer_mode = TextPointerMode::Selecting;
+                                self.text_editor.hover_cursor = "ibeam";
+                                let session = self.build_new_stroke_session(
+                                    self.active_doc().selected_layer_id.clone(),
+                                    false,
+                                    pos,
+                                    1.0,
+                                    1.0,
+                                    timestamp_ms,
+                                    false,
+                                    primary_color,
+                                    None,
+                                    StrokePressureSimulator::new(),
+                                    false,
+                                    None,
+                                    None,
+                                    None,
+                                    false,
+                                );
+                                self.active_doc_mut().active_stroke = Some(session);
+                                self.active_doc_mut().mark_overlay_changed();
+                                return true;
+                            }
+                            TextBoxHit::Outside => {}
+                        }
+                    }
+                }
+
+                // Case 2: Hit-test existing visible text layers top-to-bottom (including locked check).
+                if let Some((hit_id, is_locked)) = self.active_doc().hit_test_text_layer_any(pos) {
+                    if is_locked {
+                        self.status_notice = "该文本图层已锁定，无法编辑".to_string();
+                        return true;
+                    }
+                    if let Err(err) = self.begin_edit_text_layer(&hit_id) {
+                        self.status_notice = err;
+                        return true;
+                    }
+                    // Immediately place caret at the clicked glyph and enter Selecting mode.
+                    if let Some(geom) = self.ensure_text_geometry() {
+                        let raw_off = geom.hit_test_canvas(pos.x as f32, pos.y as f32);
+                        let offset =
+                            TextEditorState::clamp_char_boundary(&self.text_tool.text, raw_off);
+                        self.text_editor.anchor_byte = offset;
+                        self.text_editor.cursor_byte = offset;
+                        self.text_editor.preferred_axis = None;
+                        self.text_editor.bump_caret_rev();
+                    }
+                    self.text_editor.pointer_mode = TextPointerMode::Selecting;
+                    self.text_editor.hover_cursor = "ibeam";
+                    let session = self.build_new_stroke_session(
+                        self.active_doc().selected_layer_id.clone(),
+                        false,
+                        pos,
+                        1.0,
+                        1.0,
+                        timestamp_ms,
+                        false,
+                        self.prefs.primary_color,
+                        None,
+                        StrokePressureSimulator::new(),
+                        false,
+                        None,
+                        None,
+                        None,
+                        false,
+                    );
+                    self.active_doc_mut().active_stroke = Some(session);
+                    self.active_doc_mut().mark_overlay_changed();
+                    return true;
+                }
+
+                // Case 3: Clicked blank canvas -> commit previous session (silently cancels if empty),
+                // open a fresh empty text session, and enter CreatingBox (point text on click, area box on drag).
+                let _ = self.commit_text_session();
+                self.text_tool.session_active = true;
+                self.text_tool.session_seq = self.text_tool.session_seq.saturating_add(1);
+                self.text_tool.editing_layer_id = None;
+                self.text_tool.text.clear();
+                self.text_tool.origin_x = pos.x;
+                self.text_tool.origin_y = pos.y;
+                self.text_tool.rotation_deg = 0.0;
+                self.text_tool.box_width = None;
+                self.text_tool.box_height = None;
+                self.text_tool.is_box_mode = false;
+                self.hover_text_layer_id = None;
+                self.text_editor.reset_for_text("", false);
+                self.text_editor.pointer_mode = TextPointerMode::CreatingBox {
+                    start: pos,
+                    current: pos,
+                    is_box: false,
+                };
+                self.rebuild_active_text_preview();
+                self.text_drag_start_origin = pos;
+                let session = self.build_new_stroke_session(
+                    self.active_doc().selected_layer_id.clone(),
+                    false,
+                    pos,
+                    1.0,
+                    1.0,
+                    timestamp_ms,
+                    false,
+                    primary_color,
+                    None,
+                    StrokePressureSimulator::new(),
+                    false,
+                    None,
+                    None,
+                    None,
+                    false,
+                );
+                self.active_doc_mut().active_stroke = Some(session);
+                self.sync_text_editing_flag();
+                true
+            }
+            CanvasTool::LayerAdjust => {
+                let Some((layer_id, locked)) = self
+                    .active_doc()
+                    .selected_layer()
+                    .map(|l| (l.id.clone(), l.locked))
+                else {
+                    return false;
+                };
+                if locked {
+                    return false;
+                }
+                let crop_outside = self.prefs.layer_adjust_crop_outside;
+                if !self
+                    .active_doc_mut()
+                    .begin_layer_adjust_preview(&layer_id, crop_outside)
+                {
+                    return false;
+                }
+                // Zero-copy live preview: do NOT clone pixels or push undo until pointer-up!
+                let session = self.build_new_stroke_session(
+                    layer_id,
+                    false,
+                    pos,
+                    1.0,
+                    1.0,
+                    timestamp_ms,
+                    false,
+                    primary_color,
+                    None,
+                    StrokePressureSimulator::new(),
+                    false,
+                    None,
+                    None,
+                    None,
+                    false,
+                );
+                self.active_doc_mut().active_stroke = Some(session);
+                true
+            }
+            CanvasTool::Shape => {
+                let Some((layer_id, locked, is_text)) = self
+                    .active_doc()
+                    .selected_layer()
+                    .map(|l| (l.id.clone(), l.locked, l.text.is_some()))
+                else {
+                    return false;
+                };
+                if locked {
+                    return false;
+                }
+                if is_text {
+                    self.status_notice = "当前为文本图层，请先栅格化图层后再绘制".to_string();
+                    return true;
+                }
+                if !self.active_doc().is_point_inside_selection(pos) {
+                    return false;
+                }
+                self.active_doc_mut().perspective.reset_lock();
+                let variant = self.shape_variant.clone();
+                let filled = self.prefs.shape_tool_fill_enabled;
+                let width = self.prefs.pen_stroke_width;
+                {
+                    let doc = self.active_doc_mut();
+                    doc.shape_preview = Some(ShapePreviewOverlay {
+                        variant,
+                        filled,
+                        start: pos,
+                        end: pos,
+                        stroke_width: width,
+                        color_argb: primary_color,
+                        points: Vec::new(),
+                    });
+                    doc.mark_overlay_changed();
+                }
+                let session = self.build_new_stroke_session(
+                    layer_id,
+                    is_erase,
+                    pos,
+                    (width * 0.5).max(0.5) as f32,
+                    (width * 0.5).max(0.5),
+                    timestamp_ms,
+                    false,
+                    primary_color,
+                    None,
+                    StrokePressureSimulator::new(),
+                    false,
+                    None,
+                    None,
+                    None,
+                    false,
+                );
+                self.active_doc_mut().active_stroke = Some(session);
+                true
+            }
+            CanvasTool::Pen
+            | CanvasTool::Eraser
+            | CanvasTool::Spray
+            | CanvasTool::Smudge
+            | CanvasTool::Liquify => {
+                let Some((layer_id, locked, is_text)) = self
+                    .active_doc()
+                    .selected_layer()
+                    .map(|l| (l.id.clone(), l.locked, l.text.is_some()))
+                else {
+                    return false;
+                };
+                if locked {
+                    return false;
+                }
+                if is_text {
+                    self.status_notice = "当前为文本图层，请先栅格化图层后再绘制".to_string();
+                    return true;
+                }
+                if !self.active_doc().is_point_inside_selection(pos) {
+                    return false;
+                }
+
+                // Shift + click straight line from previous Pen/Eraser endpoint.
+                if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
+                    && (modifiers & MOD_SHIFT) != 0
+                {
+                    if let Some(anchor) = self.active_doc().last_brush_anchor {
+                        let base_diam = if tool == CanvasTool::Eraser {
+                            self.prefs.eraser_stroke_width
+                        } else {
+                            self.prefs.pen_stroke_width
+                        };
+                        let r = ((base_diam * 0.5) * pressure.clamp(0.05, 1.0)).max(0.5) as f32;
+                        let custom_mask = self.resolve_active_custom_brush_mask();
+                        let max_seg = (base_diam * 0.5).clamp(2.0, 6.0);
+                        let pts = ShapeGenerator::densify_polyline(&[anchor, pos], max_seg);
+                        let doc = self.active_doc_mut();
+                        doc.begin_tile_undo(&layer_id);
+                        if pts.len() < 2 {
+                            doc.draw_brush_stamp_params(
+                                &layer_id,
+                                pos.x as f32,
+                                pos.y as f32,
+                                r,
+                                primary_color,
+                                params,
+                                is_erase,
+                                custom_mask.as_ref(),
+                                1,
+                            );
+                        } else {
+                            let mut batch = Vec::new();
+                            let mut residual = 0.0f32;
+                            let cm_dims = custom_mask.as_ref().map(|(w, h, _)| (*w, *h));
+                            for (i, seg) in pts.windows(2).enumerate() {
+                                cpu_brush_sample_segment_points_with_residual(
+                                    &mut batch,
+                                    seg[0].x as f32,
+                                    seg[0].y as f32,
+                                    seg[1].x as f32,
+                                    seg[1].y as f32,
+                                    r,
+                                    r,
+                                    params.shape,
+                                    i == 0,
+                                    params.random_rotation,
+                                    params.smooth_rotation,
+                                    (i as u32).wrapping_add(1),
+                                    params.rotation_jitter,
+                                    params.spacing,
+                                    params.scatter,
+                                    params.snap_to_pixel,
+                                    cm_dims,
+                                    &mut residual,
+                                );
+                            }
+                            doc.draw_brush_points(
+                                &layer_id,
+                                &batch,
+                                primary_color,
+                                params,
+                                is_erase,
+                                custom_mask.as_ref(),
+                            );
+                            let end_step = (r.abs().max(0.5)
+                                * 2.0
+                                * params.spacing.clamp(0.02, 2.5))
+                            .max(0.35);
+                            if residual >= (end_step * 0.25).min(0.5) {
+                                doc.draw_brush_stamp_params(
+                                    &layer_id,
+                                    pos.x as f32,
+                                    pos.y as f32,
+                                    r,
+                                    primary_color,
+                                    params,
+                                    is_erase,
+                                    custom_mask.as_ref(),
+                                    (pts.len() as u32).wrapping_add(1),
+                                );
+                            }
+                        }
+                        doc.commit_tile_undo(history_limit);
+                        doc.last_brush_anchor = Some(pos);
+                        self.schedule_thumbnail_refresh();
+                        return true;
+                    }
+                }
+
+                let base_diam = match tool {
+                    CanvasTool::Eraser => self.prefs.eraser_stroke_width,
+                    CanvasTool::Spray => self.prefs.spray_stroke_width,
+                    CanvasTool::Smudge => self.prefs.smudge_stroke_width,
+                    CanvasTool::Liquify => self.prefs.liquify_stroke_width,
+                    _ => self.prefs.pen_stroke_width,
+                };
+                let base_radius = (base_diam * 0.5).max(0.5);
+                let sharp_enabled = matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
+                    && (self.prefs.auto_sharp_peak_enabled || params.auto_sharp_taper);
+                let mut pressure_sim = StrokePressureSimulator::new();
+                pressure_sim.set_profile(pressure_profile_to_creative(
+                    pressure_profile_from_pref(self.prefs.pen_pressure_profile),
+                ));
+                pressure_sim.set_sharp_tips_enabled(sharp_enabled);
+                let sim_start_r = pressure_sim.begin_stroke(
+                    pos,
+                    timestamp_ms,
+                    base_radius,
+                    self.prefs.simulate_pen_pressure,
+                    uses_device_pressure,
+                    1.0,
+                    false,
+                );
+                let start_r = if uses_device_pressure {
+                    (base_radius * pressure.clamp(0.05, 1.0)).max(0.5) as f32
+                } else if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
+                    && (self.prefs.simulate_pen_pressure || sharp_enabled)
+                {
+                    sim_start_r.unwrap_or(base_radius).max(0.5) as f32
+                } else {
+                    base_radius.max(0.5) as f32
+                };
+
+                let streamline_recording = matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
+                    && self.prefs.streamline_strength > 0.0001;
+
+                // Start incremental 64×64 tile-delta undo instead of cloning the full 8–33MB layer!
+                let tile_undo_started = self.active_doc_mut().begin_tile_undo(&layer_id);
+                self.active_doc_mut().perspective.reset_lock();
+
+                let cached_custom_mask = if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser) {
+                    self.resolve_active_custom_brush_mask()
+                } else {
+                    None
+                };
+
+                let mut session = self.build_new_stroke_session(
+                    layer_id.clone(),
+                    is_erase,
+                    pos,
+                    start_r,
+                    base_radius,
+                    timestamp_ms,
+                    uses_device_pressure,
+                    primary_color,
+                    cached_custom_mask,
+                    pressure_sim,
+                    sharp_enabled,
+                    None,
+                    None,
+                    None,
+                    false,
+                );
+                session.tile_undo_active = tile_undo_started;
+                session.streamline_recording = streamline_recording;
+
+                match tool {
+                    CanvasTool::Pen | CanvasTool::Eraser => {
+                        self.stroke_smoother.begin(
+                            pos,
+                            start_r,
+                            timestamp_ms,
+                            !params.snap_to_pixel,
+                            device_type == DEVICE_MOUSE,
+                        );
+                        if session.streamline_recording {
+                            session
+                                .streamline_samples
+                                .extend_from_slice(&[pos.x as f32, pos.y as f32, start_r]);
+                        }
+                        self.active_doc_mut().draw_brush_stamp_params(
+                            &layer_id,
+                            pos.x as f32,
+                            pos.y as f32,
+                            start_r,
+                            primary_color,
+                            params,
+                            is_erase,
+                            session.custom_mask.as_ref(),
+                            session.seed,
+                        );
+                    }
+                    CanvasTool::Spray => {
+                        session.spray_active = true;
+                        session.spray_last_pressure = pressure.clamp(0.05, 1.0);
+                        session.spray_last_tick_ms = timestamp_ms;
+                        match spray_mode_from_pref(self.prefs.spray_mode) {
+                            SprayMode::Smudge => {
+                                // Original MisaRin airbrush mode: soft circular stamps with softness=1.0.
+                                let r = (self.prefs.spray_stroke_width * 0.5).max(0.5) as f32;
+                                let opacity = (0.35 + pressure.clamp(0.0, 1.0) * 0.65).clamp(0.0, 1.0) as f32;
+                                self.active_doc_mut().draw_spray_particles(
+                                    &layer_id,
+                                    vec![pos.x as f32, pos.y as f32, r, opacity],
+                                    primary_color,
+                                    1.0,
+                                    is_erase,
+                                );
+                            }
+                            SprayMode::Splatter => {
+                                let base_rgba = crate::document::argb_to_rgba_arr(primary_color);
+                                let particles = session.spray_engine.generate_particles(
+                                    pos,
+                                    24,
+                                    pressure,
+                                    base_rgba,
+                                    None,
+                                );
+                                let mut pts = Vec::with_capacity(particles.len() * 4);
+                                for p in particles {
+                                    pts.push(p.position.x as f32);
+                                    pts.push(p.position.y as f32);
+                                    pts.push(p.radius as f32);
+                                    pts.push(p.opacity_scale.clamp(0.0, 1.0) as f32);
+                                }
+                                self.active_doc_mut().draw_spray_particles(
+                                    &layer_id,
+                                    pts,
+                                    primary_color,
+                                    0.0,
+                                    is_erase,
+                                );
+                            }
+                        }
+                    }
+                    CanvasTool::Smudge => {
+                        let r = (self.prefs.smudge_stroke_width * 0.5).max(2.0);
+                        let p_scale = 0.25 + pressure.clamp(0.0, 1.0) * 0.75;
+                        let strength = (self.prefs.smudge_strength * p_scale).clamp(0.0, 1.0);
+                        let softness = self.prefs.smudge_softness;
+                        if strength > 0.0001 {
+                            self.active_doc_mut().apply_smudge_dab(
+                                &layer_id,
+                                pos,
+                                pos,
+                                r,
+                                strength,
+                                softness,
+                            );
+                        }
+                    }
+                    CanvasTool::Liquify => {}
+                    _ => {}
+                }
+
+                self.active_doc_mut().active_stroke = Some(session);
+                true
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pointer_move_impl(
+        &mut self,
+        tool: CanvasTool,
+        pos: Point2,
+        pressure: f64,
+        modifiers: u32,
+        timestamp_ms: f64,
+        params: BrushDrawParams,
+        primary_color: u32,
+    ) -> bool {
+        // Active free transform handle drag.
+        if let Some(ft) = self.active_doc().free_transform.as_ref() {
+            if ft.state.active_handle().is_some() {
+                let shift = (modifiers & MOD_SHIFT) != 0;
+                let (tx, ty, sx, sy, rot) = {
+                    let ft_mut = self.active_doc_mut().free_transform.as_mut().unwrap();
+                    ft_mut.state.update_drag(pos, shift);
+                    (
+                        ft_mut.state.translation.x,
+                        ft_mut.state.translation.y,
+                        ft_mut.state.scale_x,
+                        ft_mut.state.scale_y,
+                        ft_mut.state.rotation.to_degrees(),
+                    )
+                };
+                let _ = self
+                    .active_doc_mut()
+                    .update_free_transform(tx, ty, sx, sy, rot);
+                return true;
+            }
+        }
+
+        // Active perspective VP drag.
+        if self.active_doc().perspective.active_handle().is_some() {
+            self.active_doc_mut().perspective.pointer_move(pos);
+            self.active_doc_mut().mark_overlay_changed();
+            return true;
+        }
+
+        // PerspectivePen alignment preview updates even without an active_stroke session.
+        if tool == CanvasTool::PerspectivePen {
+            if let Some(anchor) = self
+                .active_doc()
+                .perspective_pen_preview
+                .as_ref()
+                .map(|p| p.anchor)
+            {
+                let snap = self.active_doc().perspective.preview_snap(anchor, pos);
+                let (snapped, valid) = match snap {
+                    Some(res) => (res.snapped, res.within_tolerance),
+                    None => (pos, false),
+                };
+                let doc = self.active_doc_mut();
+                doc.perspective_pen_preview = Some(PerspectivePenPreview {
+                    anchor,
+                    target: pos,
+                    snapped,
+                    valid,
+                });
+                doc.mark_overlay_changed();
+                return true;
+            }
+            return false;
+        }
+
+        // Polygon selection rubber-band preview updates during move as well as hover.
+        if tool == CanvasTool::Selection
+            && self.selection_shape == SelectionShape::Polygon
+            && !self.active_doc().polygon_selection_points.is_empty()
+        {
+            let pts = self.active_doc().polygon_selection_points.clone();
+            let additive = self.active_doc().polygon_selection_additive;
+            let mut preview_pts = pts.clone();
+            preview_pts.push(pos);
+            let doc = self.active_doc_mut();
+            doc.selection_preview = Some(SelectionPreviewOverlay {
+                shape: SelectionShape::Polygon,
+                additive,
+                start: pts[0],
+                end: pos,
+                closed: false,
+                points: preview_pts,
+                hover: Some(pos),
+            });
+            doc.mark_overlay_changed();
+            return true;
+        }
+
+        let Some(mut session) = self.active_doc_mut().active_stroke.take() else {
+            return false;
+        };
+
+        let changed = match tool {
+            CanvasTool::Hand => {
+                // Anchored residual projected to screen space via zoom & view rotation:
+                // converges in 1 frame with zero (-1/z)^k positive feedback explosion.
+                let doc = self.active_doc_mut();
+                let dcx = pos.x - session.drag_origin.x;
+                let dcy = pos.y - session.drag_origin.y;
+                if dcx.is_finite() && dcy.is_finite() {
+                    let z = doc.view_zoom.clamp(0.05, 64.0);
+                    let (sin_r, cos_r) = doc.view_rotation_deg.to_radians().sin_cos();
+                    let sx = (dcx * cos_r - dcy * sin_r) * z;
+                    let sy = (dcx * sin_r + dcy * cos_r) * z;
+                    if sx.is_finite() && sy.is_finite() {
+                        doc.view_pan_x = (doc.view_pan_x + sx).clamp(-1e6, 1e6);
+                        doc.view_pan_y = (doc.view_pan_y + sy).clamp(-1e6, 1e6);
+                        doc.view_user_adjusted = true;
+                    }
+                }
+                true
+            }
+            CanvasTool::Rotate => {
+                // Anchored angle around canvas center: zero rotation feedback explosion.
+                let doc = self.active_doc_mut();
+                let center = Point2::new(doc.width as f64 * 0.5, doc.height as f64 * 0.5);
+                if pos.distance(center) >= 4.0 {
+                    let cur_angle = (pos.y - center.y).atan2(pos.x - center.x);
+                    if let Some(anchor_angle) = session.rotate_anchor_angle {
+                        let mut delta_rad = cur_angle - anchor_angle;
+                        while delta_rad > std::f64::consts::PI {
+                            delta_rad -= std::f64::consts::TAU;
+                        }
+                        while delta_rad <= -std::f64::consts::PI {
+                            delta_rad += std::f64::consts::TAU;
+                        }
+                        if delta_rad.is_finite() {
+                            let mut deg = (doc.view_rotation_deg + delta_rad.to_degrees())
+                                .rem_euclid(360.0);
+                            if deg > 180.0 {
+                                deg -= 360.0;
+                            }
+                            doc.view_rotation_deg = deg;
+                            doc.view_user_adjusted = true;
+                        }
+                    } else {
+                        session.rotate_anchor_angle = Some(cur_angle);
+                    }
+                }
+                true
+            }
+            CanvasTool::Pen | CanvasTool::Eraser => {
+                // Spatial stair-step suppression for raw mouse input when stabilizer == 0
+                // and brush is NOT snap_to_pixel (eliminates Windows 150% DPI 0.67px 90-degree stairs).
+                let use_mouse_stair_filter = self.stroke_smoother.cubic_enabled
+                    && self.stroke_smoother.is_mouse
+                    && self.prefs.stroke_stabilizer_strength <= 0.0001;
+                if use_mouse_stair_filter {
+                    let zoom = self.active_doc().view_zoom.clamp(0.05, 64.0);
+                    let min_step = (1.5 / zoom).max(0.35);
+                    if let Some(last_raw) = self.stroke_smoother.last_accepted_raw_pos {
+                        if pos.distance(last_raw) < min_step {
+                            self.stroke_smoother.pending_mouse_pos = Some(pos);
+                            self.active_doc_mut().active_stroke = Some(session);
+                            return false;
+                        }
+                    }
+                    self.stroke_smoother.last_accepted_raw_pos = Some(pos);
+                    self.stroke_smoother.pending_mouse_pos = None;
+                }
+
+                let stabilized = session
+                    .stabilizer
+                    .filter_with_raw_strength(pos, self.prefs.stroke_stabilizer_strength);
+                // Global perspective ruler snapping when perspective guide is active.
+                let target = self
+                    .active_doc_mut()
+                    .perspective
+                    .snap_stroke_point(stabilized, Some(session.anchor_point));
+
+                // Real timestamp delta (clamped 1..140ms); when raw_dt <= 0.05ms (same-timestamp
+                // batch), reuse smoothed last_valid_dt_ms instead of jumping back to 16.0ms.
+                let raw_dt = timestamp_ms - session.last_timestamp_ms;
+                let dt = if raw_dt.is_finite() && raw_dt > 0.05 {
+                    let clamped = raw_dt.clamp(1.0, 140.0);
+                    let prev_valid = self.stroke_smoother.last_valid_dt_ms;
+                    self.stroke_smoother.last_valid_dt_ms = if prev_valid > 0.0 {
+                        prev_valid * 0.7 + clamped * 0.3
+                    } else {
+                        clamped
+                    };
+                    session.last_timestamp_ms = timestamp_ms;
+                    clamped
+                } else if self.stroke_smoother.last_valid_dt_ms > 0.0 {
+                    self.stroke_smoother.last_valid_dt_ms.max(1.0)
+                } else {
+                    16.0
+                };
+                self.stroke_smoother.effective_ts_ms += dt;
+                let sample_ts = self.stroke_smoother.effective_ts_ms;
+
+                let target_r = if session.uses_device_pressure {
+                    let _ = session.pressure_simulator.sample_next_radius(
+                        session.prev_control_point,
+                        target,
+                        Some(timestamp_ms),
+                        Some(dt),
+                        Some(pressure),
+                    );
+                    (session.base_radius * pressure.clamp(0.05, 1.0)).max(0.5) as f32
+                } else if self.prefs.simulate_pen_pressure || session.sharp_peak_enabled {
+                    session
+                        .pressure_simulator
+                        .sample_next_radius(
+                            session.prev_control_point,
+                            target,
+                            Some(timestamp_ms),
+                            Some(dt),
+                            None,
+                        )
+                        .unwrap_or(session.base_radius)
+                        .max(0.5) as f32
+                } else {
+                    session.base_radius.max(0.5) as f32
+                };
+
+                // Auto sharp peak lead-in along initial stroke tangent.
+                if session.waiting_for_first_move {
+                    let dist_start = session.anchor_point.distance(target);
+                    if dist_start > 0.5 {
+                        session.waiting_for_first_move = false;
+                        if session.sharp_peak_enabled {
+                            let dir = session.anchor_point.sub(target).scale(1.0 / dist_start);
+                            let lead_len = (session.base_radius * 2.5)
+                                .min(dist_start * 1.5 + 1.5)
+                                .max(1.0);
+                            let head_pt = session.anchor_point.add(dir.scale(lead_len));
+                            let tip_r = (session.base_radius * 0.09).max(0.35) as f32;
+                            session.seed = session.seed.wrapping_add(1);
+                            let _ = self.active_doc_mut().draw_brush_segment_params(
+                                &session.layer_id,
+                                head_pt.x as f32,
+                                head_pt.y as f32,
+                                session.anchor_point.x as f32,
+                                session.anchor_point.y as f32,
+                                tip_r,
+                                session.last_radius,
+                                session.stroke_color_argb,
+                                params,
+                                session.is_erase,
+                                true,
+                                session.custom_mask.as_ref(),
+                                session.seed,
+                            );
+                            if session.streamline_recording {
+                                session.streamline_samples.splice(
+                                    0..0,
+                                    [head_pt.x as f32, head_pt.y as f32, tip_r],
+                                );
+                            }
+                        }
+                    }
+                }
+
+                if session.streamline_recording
+                    && target.distance(session.prev_control_point) >= 0.15
+                {
+                    session
+                        .streamline_samples
+                        .extend_from_slice(&[target.x as f32, target.y as f32, target_r]);
+                }
+
+                if !self.stroke_smoother.cubic_enabled {
+                    // Pixel-art (`snap_to_pixel`) brush: keep exact pixel grid with residual spacing,
+                    // without cubic smoothing or subpixel blurring.
+                    if target.distance(session.last_point) < 0.05 {
+                        false
+                    } else {
+                        let start_pt = session.last_point;
+                        let start_r = session.last_radius;
+                        let ok = self.draw_segment_with_residual(
+                            &mut session,
+                            start_pt,
+                            target,
+                            start_r,
+                            target_r,
+                            params,
+                        );
+                        session.last_point = target;
+                        session.last_radius = target_r;
+                        session.prev_control_point = target;
+                        session.prev_control_radius = target_r;
+                        session.has_curve_control = true;
+                        ok
+                    }
+                } else {
+                    session.prev_control_point = target;
+                    session.prev_control_radius = target_r;
+                    let current = CubicSmoothSample {
+                        pos: target,
+                        radius: target_r,
+                        timestamp_ms: sample_ts,
+                    };
+                    self.feed_cubic_sample(&mut session, current, params)
+                }
+            }
+            CanvasTool::CurvePen => {
+                if self.active_doc().curve_pen_state.placing_segment {
+                    let anchor = self.active_doc().curve_pen_state.anchor;
+                    let drag_origin = self.active_doc().curve_pen_state.drag_origin;
+                    let pending_end = self.active_doc().curve_pen_state.pending_end;
+                    if let (Some(start), Some(origin), Some(end)) =
+                        (anchor, drag_origin, pending_end)
+                    {
+                        let snapped = self
+                            .active_doc_mut()
+                            .perspective
+                            .snap_stroke_point(pos, Some(start));
+                        let drag_delta = snapped.sub(origin);
+                        let ctrl =
+                            CurvePenPath::compute_quadratic_control_point(start, end, drag_delta);
+                        let bounds = CanvasBounds::new(
+                            self.active_doc().width as f64,
+                            self.active_doc().height as f64,
+                        );
+                        let sampled = CurvePenPath::sample_quadratic_segment(
+                            start,
+                            ctrl,
+                            end,
+                            2.5,
+                            Some(bounds),
+                        );
+                        let preview_points: Vec<Point2> =
+                            sampled.iter().map(|s| s.position).collect();
+                        let doc = self.active_doc_mut();
+                        doc.curve_pen_state.drag_delta = drag_delta;
+                        doc.curve_pen_state.control_point = Some(ctrl);
+                        doc.curve_pen_state.preview_points = preview_points;
+                        doc.mark_overlay_changed();
+                        session.last_point = snapped;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+            CanvasTool::Spray => {
+                session.spray_last_pressure = pressure.clamp(0.05, 1.0);
+                match spray_mode_from_pref(self.prefs.spray_mode) {
+                    SprayMode::Smudge => {
+                        // Original MisaRin soft airbrush: interpolate stamps along spacing = r * 0.28, softness = 1.0.
+                        let r = (self.prefs.spray_stroke_width * 0.5).max(0.5);
+                        let spacing = (r * 0.28).clamp(0.45, (r * 0.55).max(0.45));
+                        let opacity =
+                            (0.35 + pressure.clamp(0.0, 1.0) * 0.65).clamp(0.0, 1.0) as f32;
+                        let prev = session.last_point;
+                        let delta = pos.sub(prev);
+                        let dist = delta.length();
+                        let mut ok = false;
+                        if dist > 1e-4 {
+                            let avail = session.stroke_residual + dist;
+                            if avail < spacing {
+                                session.stroke_residual = avail;
+                                session.last_point = pos;
+                            } else {
+                                let unit = delta.scale(1.0 / dist);
+                                let mut cursor = if session.stroke_residual <= 1e-4 {
+                                    spacing
+                                } else {
+                                    spacing - session.stroke_residual
+                                };
+                                let mut pts = Vec::new();
+                                while cursor <= dist {
+                                    let sample = prev.add(unit.scale(cursor));
+                                    pts.push(sample.x as f32);
+                                    pts.push(sample.y as f32);
+                                    pts.push(r as f32);
+                                    pts.push(opacity);
+                                    cursor += spacing;
+                                }
+                                session.stroke_residual =
+                                    (dist - (cursor - spacing)).clamp(0.0, spacing);
+                                pts.push(pos.x as f32);
+                                pts.push(pos.y as f32);
+                                pts.push(r as f32);
+                                pts.push(opacity);
+                                ok = self.active_doc_mut().draw_spray_particles(
+                                    &session.layer_id,
+                                    pts,
+                                    primary_color,
+                                    1.0,
+                                    session.is_erase,
+                                );
+                                session.last_point = pos;
+                            }
+                        }
+                        ok
+                    }
+                    SprayMode::Splatter => {
+                        let r = (self.prefs.spray_stroke_width * 0.5).max(2.0);
+                        let dist = pos.distance(session.last_point);
+                        let step_dist = (r * 0.18).max(4.0);
+                        session.stroke_residual += dist;
+                        session.last_point = pos;
+                        session.spray_last_tick_ms = timestamp_ms;
+                        let mut ok = false;
+                        if session.stroke_residual >= step_dist {
+                            let bursts = ((session.stroke_residual / step_dist).floor() as usize).clamp(1, 3);
+                            session.stroke_residual -= (bursts as f64) * step_dist;
+                            if session.stroke_residual > step_dist {
+                                session.stroke_residual = 0.0;
+                            }
+                            let particle_count = (bursts * 16).min(48);
+                            let base_rgba = crate::document::argb_to_rgba_arr(primary_color);
+                            let particles = session.spray_engine.generate_particles(
+                                pos,
+                                particle_count,
+                                pressure,
+                                base_rgba,
+                                None,
+                            );
+                            let mut pts = Vec::with_capacity(particles.len() * 4);
+                            for p in particles {
+                                pts.push(p.position.x as f32);
+                                pts.push(p.position.y as f32);
+                                pts.push(p.radius as f32);
+                                pts.push(p.opacity_scale.clamp(0.0, 1.0) as f32);
+                            }
+                            if !pts.is_empty() {
+                                ok = self.active_doc_mut().draw_spray_particles(
+                                    &session.layer_id,
+                                    pts,
+                                    primary_color,
+                                    0.0,
+                                    session.is_erase,
+                                );
+                            }
+                        }
+                        ok
+                    }
+                }
+            }
+            CanvasTool::Smudge => {
+                let r = (self.prefs.smudge_stroke_width * 0.5).max(2.0);
+                let p_scale = 0.25 + pressure.clamp(0.0, 1.0) * 0.75;
+                let strength = (self.prefs.smudge_strength * p_scale).clamp(0.0, 1.0);
+                let softness = self.prefs.smudge_softness;
+                let prev = session.last_point;
+                let delta = pos.sub(prev);
+                let dist = delta.length();
+                let spacing = (r * 0.14).max(1.5);
+                let mut ok = false;
+                if dist > 0.001 && strength > 0.0001 {
+                    let avail = session.stroke_residual + dist;
+                    if avail < spacing {
+                        session.stroke_residual = avail;
+                        session.last_point = pos;
+                    } else {
+                        let steps = ((avail / spacing).floor() as usize).max(1);
+                        let unit = delta.scale(1.0 / dist);
+                        let mut cursor = spacing - session.stroke_residual;
+                        let mut seg_start = prev;
+                        for _ in 0..steps {
+                            if cursor > dist + 0.001 {
+                                break;
+                            }
+                            let seg_end = prev.add(unit.scale(cursor.min(dist)));
+                            ok |= self.active_doc_mut().apply_smudge_dab(
+                                &session.layer_id,
+                                seg_start,
+                                seg_end,
+                                r,
+                                strength,
+                                softness,
+                            );
+                            seg_start = seg_end;
+                            cursor += spacing;
+                        }
+                        session.stroke_residual =
+                            (avail - (steps as f64) * spacing).clamp(0.0, spacing);
+                        session.last_point = pos;
+                    }
+                }
+                ok
+            }
+            CanvasTool::Liquify => {
+                let r = (self.prefs.liquify_stroke_width * 0.5).max(2.0);
+                let strength = self.prefs.liquify_strength;
+                let softness = self.prefs.liquify_softness;
+                let mix = self.prefs.liquify_mix;
+                let prev = session.last_point;
+                let delta = pos.sub(prev);
+                let dist = delta.length();
+                let spacing = (r * 0.18).max(1.0);
+                let mut ok = false;
+                if dist > 0.001 {
+                    let avail = session.stroke_residual + dist;
+                    if avail < spacing {
+                        session.stroke_residual = avail;
+                        session.last_point = pos;
+                    } else {
+                        let steps = ((avail / spacing).floor() as usize).max(1);
+                        let unit = delta.scale(1.0 / dist);
+                        let mut cursor = spacing - session.stroke_residual;
+                        let mut seg_start = prev;
+                        for _ in 0..steps {
+                            if cursor > dist + 0.001 {
+                                break;
+                            }
+                            let seg_end = prev.add(unit.scale(cursor.min(dist)));
+                            ok |= self.active_doc_mut().apply_liquify_dab(
+                                &session.layer_id,
+                                seg_start,
+                                seg_end,
+                                r,
+                                strength,
+                                softness,
+                                mix,
+                            );
+                            seg_start = seg_end;
+                            cursor += spacing;
+                        }
+                        session.stroke_residual =
+                            (avail - (steps as f64) * spacing).clamp(0.0, spacing);
+                        session.last_point = pos;
+                    }
+                }
+                ok
+            }
+            CanvasTool::SelectionPen => {
+                let additive = self.selection_additive || (modifiers & MOD_SHIFT) != 0;
+                let pen_r = (self.selection_pen_size * 0.5).max(0.5);
+                self.active_doc_mut()
+                    .paint_selection_segment(session.last_point, pos, pen_r, additive);
+                session.last_point = pos;
+                true
+            }
+            CanvasTool::Selection => {
+                // Only update `selection_preview` during drag; commit to `selection_mask` on pointer_up.
+                let shift = (modifiers & MOD_SHIFT) != 0;
+                let end = if shift
+                    && matches!(
+                        self.selection_shape,
+                        SelectionShape::Rectangle | SelectionShape::Ellipse
+                    )
+                {
+                    Self::constrain_square(session.drag_origin, pos)
+                } else {
+                    pos
+                };
+                let shape = self.selection_shape.clone();
+                let pts = Self::build_selection_preview_points(&shape, session.drag_origin, end);
+                let doc = self.active_doc_mut();
+                doc.selection_preview = Some(SelectionPreviewOverlay {
+                    shape,
+                    additive: session.selection_additive_drag,
+                    start: session.drag_origin,
+                    end,
+                    closed: true,
+                    points: pts,
+                    hover: None,
+                });
+                doc.mark_overlay_changed();
+                session.last_point = end;
+                true
+            }
+            CanvasTool::LayerAdjust => {
+                let dx = (pos.x - session.drag_origin.x).round() as i32;
+                let dy = (pos.y - session.drag_origin.y).round() as i32;
+                if dx == session.layer_drag_dx && dy == session.layer_drag_dy {
+                    session.last_point = pos;
+                    false
+                } else {
+                    session.layer_drag_dx = dx;
+                    session.layer_drag_dy = dy;
+                    session.last_point = pos;
+                    self.active_doc_mut().update_layer_adjust_preview(dx, dy)
+                }
+            }
+            CanvasTool::Shape => {
+                let variant = self.shape_variant.clone();
+                let creative_v = Self::shape_variant_to_creative(&variant);
+                let shift = (modifiers & MOD_SHIFT) != 0;
+                let mut end = if shift {
+                    ShapeGenerator::apply_shift_constraint(session.drag_origin, pos, creative_v)
+                } else {
+                    pos
+                };
+                end = self
+                    .active_doc_mut()
+                    .perspective
+                    .snap_stroke_point(end, Some(session.drag_origin));
+                let pts = ShapeGenerator::build_stroke_points(
+                    session.drag_origin,
+                    end,
+                    creative_v,
+                    false,
+                );
+                let filled = self.prefs.shape_tool_fill_enabled;
+                let width = self.prefs.pen_stroke_width;
+                let doc = self.active_doc_mut();
+                doc.shape_preview = Some(ShapePreviewOverlay {
+                    variant,
+                    filled,
+                    start: session.drag_origin,
+                    end,
+                    stroke_width: width,
+                    color_argb: primary_color,
+                    points: pts,
+                });
+                doc.mark_overlay_changed();
+                session.last_point = end;
+                true
+            }
+            CanvasTool::Text => {
+                if !self.text_tool.session_active {
+                    return false;
+                }
+                let zoom = self.active_doc().view_zoom.max(0.05);
+                let shift = (modifiers & MOD_SHIFT) != 0;
+                match self.text_editor.pointer_mode {
+                    TextPointerMode::Moving {
+                        start_pointer,
+                        start_origin,
+                        ..
+                    } => {
+                        let new_ox = start_origin.x + (pos.x - start_pointer.x);
+                        let new_oy = start_origin.y + (pos.y - start_pointer.y);
+                        if (new_ox - self.text_tool.origin_x).abs() > 0.1
+                            || (new_oy - self.text_tool.origin_y).abs() > 0.1
+                        {
+                            self.text_tool.origin_x = new_ox;
+                            self.text_tool.origin_y = new_oy;
+                            self.text_editor.pointer_mode = TextPointerMode::Moving {
+                                start_pointer,
+                                start_origin,
+                                moved: true,
+                            };
+                            session.text_drag_moved = true;
+                            session.last_point = pos;
+                            let drag_dx = (new_ox - start_origin.x).round() as i32;
+                            let drag_dy = (new_oy - start_origin.y).round() as i32;
+                            let doc = self.active_doc_mut();
+                            let _ = doc.offset_active_text_preview(drag_dx, drag_dy);
+                            doc.mark_overlay_changed();
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    TextPointerMode::Selecting => {
+                        let (dx, dy) = self.active_text_drag_offset();
+                        if let Some(geom) = self.text_editor.geometry.as_ref() {
+                            let raw_off =
+                                geom.hit_test_canvas(pos.x as f32 - dx, pos.y as f32 - dy);
+                            let offset = TextEditorState::clamp_char_boundary(
+                                &self.text_tool.text,
+                                raw_off,
+                            );
+                            if offset != self.text_editor.cursor_byte {
+                                self.text_editor.cursor_byte = offset;
+                                self.text_editor.preferred_axis = None;
+                                self.text_editor.bump_caret_rev();
+                                session.last_point = pos;
+                                self.active_doc_mut().mark_overlay_changed();
+                                return true;
+                            }
+                        }
+                        false
+                    }
+                    TextPointerMode::CreatingBox { start, is_box, .. } => {
+                        let threshold = 8.0 / zoom;
+                        let now_box = is_box || start.distance(pos) > threshold;
+                        self.text_editor.pointer_mode = TextPointerMode::CreatingBox {
+                            start,
+                            current: pos,
+                            is_box: now_box,
+                        };
+                        session.last_point = pos;
+                        if now_box {
+                            self.active_doc_mut().mark_overlay_changed();
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    TextPointerMode::Rotating {
+                        center,
+                        start_angle_rad,
+                        start_rotation_deg,
+                    } => {
+                        let angle = (pos.y - center[1]).atan2(pos.x - center[0]);
+                        let delta_deg = (angle - start_angle_rad).to_degrees();
+                        let mut deg = start_rotation_deg + delta_deg;
+                        if shift {
+                            deg = (deg / 15.0).round() * 15.0;
+                        }
+                        deg = normalize_rotation_deg(deg);
+                        if (deg - self.text_tool.rotation_deg).abs() > 1e-3 {
+                            self.text_tool.rotation_deg = deg;
+                            session.last_point = pos;
+                            self.rebuild_active_text_preview();
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    TextPointerMode::Resizing {
+                        handle,
+                        start_origin,
+                        start_box_w,
+                        start_box_h,
+                        start_font_size,
+                        start_rotation_deg,
+                        start_is_box_mode,
+                        start_box_width_opt,
+                        start_box_height_opt,
+                        anchor_canvas,
+                        scale_font,
+                        ..
+                    } => {
+                        // Inverse-rotate pointer into the starting box's local coordinate frame.
+                        let lcx = start_box_w * 0.5;
+                        let lcy = start_box_h * 0.5;
+                        let rx = pos.x - (start_origin.x + lcx);
+                        let ry = pos.y - (start_origin.y + lcy);
+                        let (sin, cos) = start_rotation_deg.to_radians().sin_cos();
+                        let px = lcx + rx * cos + ry * sin;
+                        let py = lcy - rx * sin + ry * cos;
+
+                        let min_dim = self.text_tool.font_size.clamp(6.0, 1000.0).max(12.0);
+                        let new_w = match handle {
+                            TextHandleKind::NorthWest
+                            | TextHandleKind::West
+                            | TextHandleKind::SouthWest => (start_box_w - px).max(min_dim),
+                            TextHandleKind::NorthEast
+                            | TextHandleKind::East
+                            | TextHandleKind::SouthEast => px.max(min_dim),
+                            _ => start_box_w,
+                        };
+                        let new_h = match handle {
+                            TextHandleKind::NorthWest
+                            | TextHandleKind::North
+                            | TextHandleKind::NorthEast => (start_box_h - py).max(min_dim),
+                            TextHandleKind::SouthWest
+                            | TextHandleKind::South
+                            | TextHandleKind::SouthEast => py.max(min_dim),
+                            _ => start_box_h,
+                        };
+
+                        if scale_font {
+                            let sx = new_w / start_box_w.max(1.0);
+                            let sy = new_h / start_box_h.max(1.0);
+                            let raw_scale = ((sx + sy) * 0.5).max(0.05);
+                            let new_fs = (start_font_size * raw_scale).clamp(6.0, 1000.0);
+                            let actual_scale = new_fs / start_font_size.max(1.0);
+                            self.text_tool.font_size = new_fs;
+                            if start_is_box_mode {
+                                self.text_tool.is_box_mode = true;
+                                self.text_tool.box_width =
+                                    start_box_width_opt.map(|w| (w * actual_scale).max(16.0));
+                                self.text_tool.box_height =
+                                    start_box_height_opt.map(|h| (h * actual_scale).max(16.0));
+                            }
+                        } else {
+                            self.text_tool.is_box_mode = true;
+                            match handle {
+                                TextHandleKind::East | TextHandleKind::West => {
+                                    self.text_tool.box_width = Some(new_w.max(min_dim));
+                                    self.text_tool.box_height = start_box_height_opt;
+                                }
+                                TextHandleKind::North | TextHandleKind::South => {
+                                    self.text_tool.box_height = Some(new_h.max(min_dim));
+                                    self.text_tool.box_width = start_box_width_opt;
+                                }
+                                _ => {
+                                    self.text_tool.box_width = Some(new_w.max(min_dim));
+                                    self.text_tool.box_height = Some(new_h.max(min_dim));
+                                }
+                            }
+                        }
+
+                        // Compute exact post-reflow box dimensions, then solve origin so opposite anchor stays pinned.
+                        let td_probe = self.current_display_text_data();
+                        let probe_geom =
+                            LiveDocument::layout_text_geometry(&mut self.text_engine, &td_probe);
+                        let actual_w = (probe_geom.box_width as f64).max(1.0);
+                        let actual_h = (probe_geom.box_height as f64).max(1.0);
+                        let new_anchor_local = resize_anchor_local(handle, actual_w, actual_h);
+                        let (new_ox, new_oy) = solve_origin_for_fixed_anchor(
+                            actual_w,
+                            actual_h,
+                            start_rotation_deg,
+                            new_anchor_local[0],
+                            new_anchor_local[1],
+                            anchor_canvas,
+                        );
+                        self.text_tool.origin_x = new_ox;
+                        self.text_tool.origin_y = new_oy;
+                        session.last_point = pos;
+                        self.rebuild_active_text_preview();
+                        true
+                    }
+                    TextPointerMode::Idle => false,
+                }
+            }
+            CanvasTool::Eyedropper => {
+                session.last_point = pos;
+                self.sample_eyedropper_at(pos)
+            }
+            _ => false,
+        };
+
+        self.active_doc_mut().active_stroke = Some(session);
+        changed
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pointer_up_impl(
+        &mut self,
+        tool: CanvasTool,
+        pos: Point2,
+        modifiers: u32,
+        params: BrushDrawParams,
+        primary_color: u32,
+        is_erase: bool,
+        history_limit: usize,
+        cancelled: bool,
+    ) -> bool {
+        if let Some(ft) = self.active_doc_mut().free_transform.as_mut() {
+            if ft.state.active_handle().is_some() {
+                ft.state.end_drag();
+                return true;
+            }
+        }
+        if self.active_doc().perspective.active_handle().is_some() {
+            self.active_doc_mut().perspective.pointer_up();
+            return true;
+        }
+        if cancelled {
+            if tool == CanvasTool::PerspectivePen
+                && self.active_doc().perspective_pen_preview.is_some()
+            {
+                let doc = self.active_doc_mut();
+                doc.perspective_pen_preview = None;
+                doc.mark_overlay_changed();
+                return true;
+            }
+            if tool == CanvasTool::Selection
+                && self.selection_shape == SelectionShape::Polygon
+                && !self.active_doc().polygon_selection_points.is_empty()
+            {
+                let doc = self.active_doc_mut();
+                doc.polygon_selection_points.clear();
+                doc.selection_preview = None;
+                doc.mark_overlay_changed();
+                return true;
+            }
+        }
+
+        let Some(mut session) = self.active_doc_mut().active_stroke.take() else {
+            return false;
+        };
+
+        if cancelled {
+            self.stroke_smoother.reset();
+            if tool == CanvasTool::Shape {
+                let doc = self.active_doc_mut();
+                doc.shape_preview = None;
+                doc.perspective.reset_lock();
+                doc.mark_overlay_changed();
+                return true;
+            }
+            if tool == CanvasTool::Selection {
+                let doc = self.active_doc_mut();
+                doc.selection_preview = None;
+                doc.mark_overlay_changed();
+                return true;
+            }
+            if tool == CanvasTool::CurvePen {
+                let doc = self.active_doc_mut();
+                doc.curve_pen_state.pending_end = None;
+                doc.curve_pen_state.drag_origin = None;
+                doc.curve_pen_state.drag_delta = Point2::ZERO;
+                doc.curve_pen_state.control_point = None;
+                doc.curve_pen_state.preview_points.clear();
+                doc.curve_pen_state.placing_segment = false;
+                doc.perspective.reset_lock();
+                doc.mark_overlay_changed();
+                return true;
+            }
+            if tool == CanvasTool::LayerAdjust {
+                let _ = self.active_doc_mut().cancel_layer_adjust_preview();
+                return true;
+            }
+            if session.tile_undo_active {
+                let _ = self.active_doc_mut().cancel_tile_undo();
+            } else if session.history_pushed {
+                self.active_doc_mut().undo(history_limit);
+            }
+            return true;
+        }
+
+        match tool {
+            CanvasTool::Pen | CanvasTool::Eraser => {
+                let end_pt = self
+                    .active_doc_mut()
+                    .perspective
+                    .snap_stroke_point(pos, Some(session.anchor_point));
+
+                if !self.stroke_smoother.cubic_enabled {
+                    // Pixel-art (`snap_to_pixel`) brush: finish straight segment and close tail.
+                    if end_pt.distance(session.last_point) > 0.05 {
+                        let start_pt = session.last_point;
+                        let start_r = session.last_radius;
+                        let _ = self.draw_segment_with_residual(
+                            &mut session,
+                            start_pt,
+                            end_pt,
+                            start_r,
+                            start_r,
+                            params,
+                        );
+                        if session.streamline_recording {
+                            session.streamline_samples.extend_from_slice(&[
+                                end_pt.x as f32,
+                                end_pt.y as f32,
+                                start_r,
+                            ]);
+                        }
+                        session.last_point = end_pt;
+                    }
+                    self.flush_stroke_end_stamp(&mut session, params);
+                } else {
+                    let dt_fallback = if self.stroke_smoother.last_valid_dt_ms > 0.0 {
+                        self.stroke_smoother.last_valid_dt_ms.max(1.0)
+                    } else {
+                        16.0
+                    };
+                    let end_r = session.prev_control_radius.max(0.5);
+
+                    // Flush any deferred mouse point suppressed by the stair-step gate so
+                    // intermediate direction and tail endpoints are never dropped on pen-up.
+                    if let Some(pending_raw) = self.stroke_smoother.pending_mouse_pos.take() {
+                        let pending_pt = self
+                            .active_doc_mut()
+                            .perspective
+                            .snap_stroke_point(pending_raw, Some(session.anchor_point));
+                        let prev_pos = self
+                            .stroke_smoother
+                            .smooth_previous
+                            .map(|s| s.pos)
+                            .unwrap_or(session.last_point);
+                        if pending_pt.distance(prev_pos) > 0.05
+                            && end_pt.distance(pending_pt) > 0.25
+                        {
+                            self.stroke_smoother.effective_ts_ms += dt_fallback;
+                            let sample = CubicSmoothSample {
+                                pos: pending_pt,
+                                radius: end_r,
+                                timestamp_ms: self.stroke_smoother.effective_ts_ms,
+                            };
+                            let _ = self.feed_cubic_sample(&mut session, sample, params);
+                            if session.streamline_recording {
+                                session.streamline_samples.extend_from_slice(&[
+                                    pending_pt.x as f32,
+                                    pending_pt.y as f32,
+                                    end_r,
+                                ]);
+                            }
+                        }
+                    }
+
+                    // Feed final lift-off position if distinct from the last buffered sample.
+                    let prev_pos = self
+                        .stroke_smoother
+                        .smooth_previous
+                        .map(|s| s.pos)
+                        .unwrap_or(session.last_point);
+                    if end_pt.distance(prev_pos) > 0.05 {
+                        self.stroke_smoother.effective_ts_ms += dt_fallback;
+                        let sample = CubicSmoothSample {
+                            pos: end_pt,
+                            radius: end_r,
+                            timestamp_ms: self.stroke_smoother.effective_ts_ms,
+                        };
+                        let _ = self.feed_cubic_sample(&mut session, sample, params);
+                        if session.streamline_recording {
+                            session.streamline_samples.extend_from_slice(&[
+                                end_pt.x as f32,
+                                end_pt.y as f32,
+                                end_r,
+                            ]);
+                        }
+                    }
+
+                    // Krita `finish_smoothing`: emit the final cubic segment (`older -> prev`).
+                    let _ = self.finish_cubic_smoothing(&mut session, params);
+
+                    // Auto sharp peak exit taper along final stroke tangent.
+                    let mut drew_tail = false;
+                    if session.sharp_peak_enabled {
+                        let tail_prev = self
+                            .stroke_smoother
+                            .smooth_older
+                            .map(|s| s.pos)
+                            .unwrap_or(session.prev_control_point);
+                        let tail = session.pressure_simulator.build_tail(
+                            session.has_curve_control,
+                            session.last_point,
+                            Some(tail_prev),
+                            session.base_radius,
+                            session.last_radius as f64,
+                        );
+                        if let Some(SimulatedTailInstruction::Line {
+                            start,
+                            end,
+                            start_radius,
+                            end_radius,
+                        }) = tail
+                        {
+                            let r0 = (start_radius as f32).max(0.35);
+                            let r1 = (end_radius as f32).max(0.35);
+                            let _ = self.draw_segment_with_residual(
+                                &mut session,
+                                start,
+                                end,
+                                r0,
+                                r1,
+                                params,
+                            );
+                            session.last_point = end;
+                            session.last_radius = r1;
+                            self.flush_stroke_end_stamp(&mut session, params);
+                            drew_tail = true;
+                            if session.streamline_recording {
+                                session
+                                    .streamline_samples
+                                    .extend_from_slice(&[end.x as f32, end.y as f32, r1]);
+                            }
+                        }
+                    }
+                    if !drew_tail {
+                        self.flush_stroke_end_stamp(&mut session, params);
+                    }
+                }
+
+                // Post-stroke Streamline smoothing re-rasterization.
+                if self.prefs.streamline_strength > 0.0001 && session.streamline_samples.len() >= 9
+                {
+                    let _ = self.rerasterize_streamline_stroke(&mut session, params);
+                }
+
+                self.stroke_smoother.reset();
+                let doc = self.active_doc_mut();
+                if session.tile_undo_active {
+                    doc.commit_tile_undo(history_limit);
+                }
+                doc.perspective.reset_lock();
+                doc.last_brush_anchor = Some(session.last_point);
+                self.schedule_thumbnail_refresh();
+                true
+            }
+            CanvasTool::CurvePen => {
+                self.active_doc_mut().perspective.reset_lock();
+                let state = self.active_doc().curve_pen_state.clone();
+                if !state.placing_segment {
+                    return false;
+                }
+                let (Some(start), Some(end)) = (state.anchor, state.pending_end) else {
+                    let doc = self.active_doc_mut();
+                    doc.curve_pen_state.placing_segment = false;
+                    doc.curve_pen_state.preview_points.clear();
+                    doc.mark_overlay_changed();
+                    return true;
+                };
+                let ctrl =
+                    CurvePenPath::compute_quadratic_control_point(start, end, state.drag_delta);
+                let bounds = CanvasBounds::new(
+                    self.active_doc().width as f64,
+                    self.active_doc().height as f64,
+                );
+                let width = self.prefs.pen_stroke_width;
+                let spacing = (width * 0.25).clamp(1.0, 4.0);
+                let sampled =
+                    CurvePenPath::sample_quadratic_segment(start, ctrl, end, spacing, Some(bounds));
+                let base_r = (width * 0.5).max(0.5);
+                let sim_p = self.prefs.simulate_pen_pressure;
+                let custom_mask = session.custom_mask;
+                let layer_id = session.layer_id.clone();
+
+                let doc = self.active_doc_mut();
+                doc.begin_tile_undo(&layer_id);
+                if sampled.len() >= 2 {
+                    let mut batch = Vec::new();
+                    let mut residual = 0.0f32;
+                    let cm_dims = custom_mask.as_ref().map(|(w, h, _)| (*w, *h));
+                    let mut last_r = base_r as f32;
+                    for (i, pair) in sampled.windows(2).enumerate() {
+                        let r0 = if sim_p {
+                            (base_r * pair[0].pressure.clamp(0.15, 1.0)).max(0.5) as f32
+                        } else {
+                            base_r as f32
+                        };
+                        let r1 = if sim_p {
+                            (base_r * pair[1].pressure.clamp(0.15, 1.0)).max(0.5) as f32
+                        } else {
+                            base_r as f32
+                        };
+                        last_r = r1;
+                        cpu_brush_sample_segment_points_with_residual(
+                            &mut batch,
+                            pair[0].position.x as f32,
+                            pair[0].position.y as f32,
+                            pair[1].position.x as f32,
+                            pair[1].position.y as f32,
+                            r0,
+                            r1,
+                            params.shape,
+                            i == 0,
+                            params.random_rotation,
+                            params.smooth_rotation,
+                            (i as u32).wrapping_add(1),
+                            params.rotation_jitter,
+                            params.spacing,
+                            params.scatter,
+                            params.snap_to_pixel,
+                            cm_dims,
+                            &mut residual,
+                        );
+                    }
+                    doc.draw_brush_points(
+                        &layer_id,
+                        &batch,
+                        primary_color,
+                        params,
+                        is_erase,
+                        custom_mask.as_ref(),
+                    );
+                    let end_step = (last_r.abs().max(0.5)
+                        * 2.0
+                        * params.spacing.clamp(0.02, 2.5))
+                    .max(0.35);
+                    if residual >= (end_step * 0.25).min(0.5) {
+                        if let Some(last_pt) = sampled.last() {
+                            doc.draw_brush_stamp_params(
+                                &layer_id,
+                                last_pt.position.x as f32,
+                                last_pt.position.y as f32,
+                                last_r,
+                                primary_color,
+                                params,
+                                is_erase,
+                                custom_mask.as_ref(),
+                                (sampled.len() as u32).wrapping_add(1),
+                            );
+                        }
+                    }
+                }
+                doc.commit_tile_undo(history_limit);
+                // Advance anchor to `end` for continuous multi-segment curve drawing.
+                doc.curve_pen_state = CurvePenInteractiveState {
+                    anchor: Some(end),
+                    pending_end: None,
+                    drag_origin: None,
+                    drag_delta: Point2::ZERO,
+                    control_point: None,
+                    preview_points: Vec::new(),
+                    placing_segment: false,
+                };
+                doc.curve_pen_add(end.x, end.y, 1.0);
+                self.schedule_thumbnail_refresh();
+                true
+            }
+            CanvasTool::Selection => {
+                let preview = self.active_doc_mut().selection_preview.take();
+                let shift = (modifiers & MOD_SHIFT) != 0;
+                let end = if shift
+                    && matches!(
+                        self.selection_shape,
+                        SelectionShape::Rectangle | SelectionShape::Ellipse
+                    )
+                {
+                    Self::constrain_square(session.drag_origin, pos)
+                } else {
+                    preview.map(|p| p.end).unwrap_or(pos)
+                };
+                let additive = session.selection_additive_drag;
+                let dx = (end.x - session.drag_origin.x).abs();
+                let dy = (end.y - session.drag_origin.y).abs();
+                if dx < 1.0 && dy < 1.0 {
+                    if !additive && self.active_doc().selection_mask.is_some() {
+                        let doc = self.active_doc_mut();
+                        doc.push_undo(history_limit);
+                        doc.set_selection_mask_owned(None);
+                        doc.mark_overlay_changed();
+                    } else {
+                        self.active_doc_mut().mark_overlay_changed();
+                    }
+                    return true;
+                }
+                let ellipse = self.selection_shape == SelectionShape::Ellipse;
+                let doc = self.active_doc_mut();
+                doc.push_undo(history_limit);
+                doc.set_selection_rect(session.drag_origin, end, ellipse, additive);
+                true
+            }
+            CanvasTool::Shape => {
+                let preview = self.active_doc_mut().shape_preview.take();
+                let variant = self.shape_variant.clone();
+                let creative_v = Self::shape_variant_to_creative(&variant);
+                let shift = (modifiers & MOD_SHIFT) != 0;
+                let mut end = if shift {
+                    ShapeGenerator::apply_shift_constraint(session.drag_origin, pos, creative_v)
+                } else {
+                    preview.map(|p| p.end).unwrap_or(pos)
+                };
+                end = self
+                    .active_doc_mut()
+                    .perspective
+                    .snap_stroke_point(end, Some(session.drag_origin));
+                self.active_doc_mut().perspective.reset_lock();
+                let filled = self.prefs.shape_tool_fill_enabled;
+                let width = self.prefs.pen_stroke_width;
+                let preset = self.effective_brush_preset();
+                let ok = self.active_doc_mut().apply_shape(
+                    variant,
+                    filled,
+                    session.drag_origin,
+                    end,
+                    width,
+                    primary_color,
+                    &preset,
+                    is_erase,
+                    false,
+                    history_limit,
+                );
+                self.active_doc_mut().mark_overlay_changed();
+                if ok {
+                    self.schedule_thumbnail_refresh();
+                }
+                true
+            }
+            CanvasTool::LayerAdjust => {
+                let committed = self.active_doc_mut().commit_layer_adjust_preview(history_limit);
+                if committed {
+                    self.schedule_thumbnail_refresh();
+                }
+                committed
+            }
+            CanvasTool::Text => {
+                let mode = std::mem::take(&mut self.text_editor.pointer_mode);
+                match mode {
+                    TextPointerMode::Moving { moved, .. } => {
+                        if moved || session.text_drag_moved {
+                            let mut baked_dx = 0i32;
+                            let mut baked_dy = 0i32;
+                            {
+                                let doc = self.active_doc_mut();
+                                if let Some(tp) = doc.active_text_preview.as_mut() {
+                                    if tp.drag_dx != 0 || tp.drag_dy != 0 {
+                                        baked_dx = tp.drag_dx;
+                                        baked_dy = tp.drag_dy;
+                                        tp.bitmap.left += tp.drag_dx;
+                                        tp.bitmap.top += tp.drag_dy;
+                                        tp.drag_dx = 0;
+                                        tp.drag_dy = 0;
+                                    }
+                                }
+                            }
+                            if let Some(geom) = self.text_editor.geometry.as_mut() {
+                                if baked_dx != 0 || baked_dy != 0 {
+                                    geom.origin_x = self.text_tool.origin_x as f32;
+                                    geom.origin_y = self.text_tool.origin_y as f32;
+                                }
+                            }
+                        }
+                    }
+                    TextPointerMode::CreatingBox {
+                        start,
+                        current,
+                        is_box,
+                    } => {
+                        if !cancelled && is_box && self.text_tool.session_active {
+                            let fs = self.text_tool.font_size.clamp(6.0, 1000.0);
+                            let min_x = start.x.min(current.x);
+                            let min_y = start.y.min(current.y);
+                            let w = (current.x - start.x).abs();
+                            let h = (current.y - start.y).abs();
+                            self.text_tool.origin_x = min_x;
+                            self.text_tool.origin_y = min_y;
+                            self.text_tool.box_width = Some(w.max(fs * 2.0));
+                            self.text_tool.box_height = Some(h.max(fs * 1.5));
+                            self.text_tool.is_box_mode = true;
+                            self.rebuild_active_text_preview();
+                        }
+                    }
+                    TextPointerMode::Selecting
+                    | TextPointerMode::Resizing { .. }
+                    | TextPointerMode::Rotating { .. }
+                    | TextPointerMode::Idle => {}
+                }
+                self.active_doc_mut().mark_overlay_changed();
+                true
+            }
+            CanvasTool::Hand | CanvasTool::Rotate | CanvasTool::Eyedropper => false,
+            _ => {
+                if session.tile_undo_active {
+                    self.active_doc_mut().commit_tile_undo(history_limit);
+                }
+                self.schedule_thumbnail_refresh();
+                true
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_segment_with_residual(
+        &mut self,
+        session: &mut ActiveStrokeSession,
+        p0: Point2,
+        p1: Point2,
+        r0: f32,
+        r1: f32,
+        params: BrushDrawParams,
+    ) -> bool {
+        let dist = p0.distance(p1);
+        if !dist.is_finite() || dist <= 1.0e-4 {
+            return false;
+        }
+        let subdivs = if (r0 - r1).abs() > 1.0 && dist > 2.0 {
+            4usize
+        } else {
+            1usize
+        };
+        session.scratch_stamp_points.clear();
+        let cm_dims = session.custom_mask.as_ref().map(|(w, h, _)| (*w, *h));
+        let mut residual = session.stroke_residual as f32;
+        let mut cur_pt = p0;
+        let mut cur_r = r0;
+        for step_idx in 1..=subdivs {
+            let t = step_idx as f64 / subdivs as f64;
+            let next_pt = p0.lerp(p1, t);
+            let next_r = (r0 + (r1 - r0) * t as f32).max(0.35);
+            session.seed = session.seed.wrapping_add(1);
+            cpu_brush_sample_segment_points_with_residual(
+                &mut session.scratch_stamp_points,
+                cur_pt.x as f32,
+                cur_pt.y as f32,
+                next_pt.x as f32,
+                next_pt.y as f32,
+                cur_r,
+                next_r,
+                params.shape,
+                false,
+                params.random_rotation,
+                params.smooth_rotation,
+                session.seed,
+                params.rotation_jitter,
+                params.spacing,
+                params.scatter,
+                params.snap_to_pixel,
+                cm_dims,
+                &mut residual,
+            );
+            cur_pt = next_pt;
+            cur_r = next_r;
+        }
+        session.stroke_residual = residual as f64;
+        if session.scratch_stamp_points.is_empty() {
+            return false;
+        }
+        self.active_doc_mut().draw_brush_points(
+            &session.layer_id,
+            &session.scratch_stamp_points,
+            session.stroke_color_argb,
+            params,
+            session.is_erase,
+            session.custom_mask.as_ref(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_cubic_bezier_with_residual(
+        &mut self,
+        session: &mut ActiveStrokeSession,
+        p0: CubicSmoothSample,
+        p1: CubicSmoothSample,
+        tangent1: Point2,
+        tangent2: Point2,
+        params: BrushDrawParams,
+    ) -> bool {
+        let (c1, c2) = bezier_controls_from_tangents(p0.pos, p1.pos, tangent1, tangent2);
+        let length = cubic_bezier_length_approx(p0.pos, c1, c2, p1.pos);
+        if !length.is_finite() || length <= 1.0e-4 {
+            return false;
+        }
+        let max_r = p0.radius.abs().max(p1.radius.abs()).max(0.5);
+        let approx_step = (max_r * 2.0 * params.spacing.clamp(0.02, 2.5)).max(0.35);
+        // Always tessellate the cubic Bezier into smooth sub-chords (min 4) and walk
+        // exact arc-length spacing with `session.stroke_residual` (never degenerates to `steps = 1`).
+        let chord_target = (approx_step * 0.5).clamp(0.5, 2.0) as f64;
+        let subdivs = ((length / chord_target).ceil() as usize).clamp(4, 64);
+
+        session.scratch_stamp_points.clear();
+        let cm_dims = session.custom_mask.as_ref().map(|(w, h, _)| (*w, *h));
+        let mut residual = session.stroke_residual as f32;
+        let mut cur_pt = p0.pos;
+        let mut cur_r = p0.radius.max(0.35);
+        for i in 1..=subdivs {
+            let t = i as f64 / subdivs as f64;
+            let next_pt = cubic_bezier_point(p0.pos, c1, c2, p1.pos, t);
+            let next_r = (p0.radius + (p1.radius - p0.radius) * t as f32).max(0.35);
+            session.seed = session.seed.wrapping_add(1);
+            cpu_brush_sample_segment_points_with_residual(
+                &mut session.scratch_stamp_points,
+                cur_pt.x as f32,
+                cur_pt.y as f32,
+                next_pt.x as f32,
+                next_pt.y as f32,
+                cur_r,
+                next_r,
+                params.shape,
+                false,
+                params.random_rotation,
+                params.smooth_rotation,
+                session.seed,
+                params.rotation_jitter,
+                params.spacing,
+                params.scatter,
+                params.snap_to_pixel,
+                cm_dims,
+                &mut residual,
+            );
+            cur_pt = next_pt;
+            cur_r = next_r;
+        }
+        session.stroke_residual = residual as f64;
+        if session.scratch_stamp_points.is_empty() {
+            return false;
+        }
+        self.active_doc_mut().draw_brush_points(
+            &session.layer_id,
+            &session.scratch_stamp_points,
+            session.stroke_color_argb,
+            params,
+            session.is_erase,
+            session.custom_mask.as_ref(),
+        )
+    }
+
+    fn feed_cubic_sample(
+        &mut self,
+        session: &mut ActiveStrokeSession,
+        current: CubicSmoothSample,
+        params: BrushDrawParams,
+    ) -> bool {
+        let Some(prev) = self.stroke_smoother.smooth_previous else {
+            self.stroke_smoother.smooth_previous = Some(current);
+            return false;
+        };
+        if current.pos.distance(prev.pos) < 0.05 {
+            return false;
+        }
+        if !self.stroke_smoother.smooth_have_tangent {
+            self.stroke_smoother.smooth_prev_tangent = cubic_tangent_between(prev, current);
+            self.stroke_smoother.smooth_have_tangent = true;
+            self.stroke_smoother.smooth_older = Some(prev);
+            self.stroke_smoother.smooth_previous = Some(current);
+            session.has_curve_control = true;
+            return true;
+        }
+        let Some(older) = self.stroke_smoother.smooth_older else {
+            self.stroke_smoother.smooth_previous = Some(current);
+            return false;
+        };
+        let prev_tangent = self.stroke_smoother.smooth_prev_tangent;
+        let new_tangent = cubic_tangent_between(older, current);
+        let ok = if cubic_tangent_is_zero(new_tangent) || cubic_tangent_is_zero(prev_tangent) {
+            self.draw_segment_with_residual(
+                session,
+                older.pos,
+                prev.pos,
+                older.radius,
+                prev.radius,
+                params,
+            )
+        } else {
+            self.draw_cubic_bezier_with_residual(
+                session,
+                older,
+                prev,
+                prev_tangent,
+                new_tangent,
+                params,
+            )
+        };
+        session.last_point = prev.pos;
+        session.last_radius = prev.radius;
+        self.stroke_smoother.smooth_prev_tangent = new_tangent;
+        self.stroke_smoother.smooth_older = Some(prev);
+        self.stroke_smoother.smooth_previous = Some(current);
+        ok
+    }
+
+    fn finish_cubic_smoothing(
+        &mut self,
+        session: &mut ActiveStrokeSession,
+        params: BrushDrawParams,
+    ) -> bool {
+        if !self.stroke_smoother.smooth_have_tangent {
+            return false;
+        }
+        let (Some(older), Some(prev)) = (
+            self.stroke_smoother.smooth_older,
+            self.stroke_smoother.smooth_previous,
+        ) else {
+            return false;
+        };
+        let prev_tangent = self.stroke_smoother.smooth_prev_tangent;
+        let new_tangent = cubic_tangent_between(older, prev);
+        let ok = if cubic_tangent_is_zero(new_tangent) || cubic_tangent_is_zero(prev_tangent) {
+            self.draw_segment_with_residual(
+                session,
+                older.pos,
+                prev.pos,
+                older.radius,
+                prev.radius,
+                params,
+            )
+        } else {
+            self.draw_cubic_bezier_with_residual(
+                session,
+                older,
+                prev,
+                prev_tangent,
+                new_tangent,
+                params,
+            )
+        };
+        session.last_point = prev.pos;
+        session.last_radius = prev.radius;
+        self.stroke_smoother.smooth_have_tangent = false;
+        ok
+    }
+
+    fn flush_stroke_end_stamp(
+        &mut self,
+        session: &mut ActiveStrokeSession,
+        params: BrushDrawParams,
+    ) {
+        let step = (session.last_radius.abs().max(0.5) * 2.0 * params.spacing.clamp(0.02, 2.5))
+            .max(0.35) as f64;
+        let close_thresh = (step * 0.25).min(0.5);
+        if session.stroke_residual >= close_thresh {
+            session.seed = session.seed.wrapping_add(1);
+            self.active_doc_mut().draw_brush_stamp_params(
+                &session.layer_id,
+                session.last_point.x as f32,
+                session.last_point.y as f32,
+                session.last_radius.max(0.35),
+                session.stroke_color_argb,
+                params,
+                session.is_erase,
+                session.custom_mask.as_ref(),
+                session.seed,
+            );
+            session.stroke_residual = 0.0;
+        }
+    }
+
+    /// Automatically fit the active document centered inside `(view_w, view_h)` on first open
+    /// or canvas dimension change, without overriding any user-initiated zoom/pan/rotate.
+    pub fn fit_active_view_to_viewport(&mut self, view_w: f64, view_h: f64) -> bool {
+        if !view_w.is_finite() || !view_h.is_finite() || view_w <= 64.0 || view_h <= 64.0 {
+            return false;
+        }
+        let doc = self.active_doc_mut();
+        if doc.view_user_adjusted || doc.view_auto_fitted {
+            return false;
+        }
+        if (doc.view_zoom - 1.0).abs() > 1e-4
+            || doc.view_pan_x.abs() > 1e-4
+            || doc.view_pan_y.abs() > 1e-4
+            || doc.view_rotation_deg.abs() > 1e-4
+        {
+            doc.view_user_adjusted = true;
+            return false;
+        }
+        let avail_w = (view_w - 64.0).max(64.0);
+        let avail_h = (view_h - 64.0).max(64.0);
+        let fit_zoom = (avail_w / (doc.width.max(1) as f64))
+            .min(avail_h / (doc.height.max(1) as f64))
+            .clamp(0.15, 1.0);
+        doc.view_zoom = fit_zoom;
+        doc.view_pan_x = 0.0;
+        doc.view_pan_y = 0.0;
+        doc.view_rotation_deg = 0.0;
+        doc.view_auto_fitted = true;
+        self.bridge_mutated = true;
+        true
+    }
+
+    /// Handle multi-touch & Apple Pencil gestures from `native_bridge` (default focal point = center `(0, 0)`).
+    pub fn handle_gesture(
+        &mut self,
+        kind: u32,
+        scale: f64,
+        rotation_rad: f64,
+        dx: f64,
+        dy: f64,
+    ) -> bool {
+        self.handle_gesture_at(kind, scale, rotation_rad, dx, dy, 0.0, 0.0)
+    }
+
+    /// Handle multi-touch / trackpad / mouse-wheel / screen-space Hand & Rotate gestures
+    /// anchored at viewport-center-relative focal point `(focal_dx, focal_dy)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_gesture_at(
+        &mut self,
+        kind: u32,
+        scale: f64,
+        rotation_rad: f64,
+        dx: f64,
+        dy: f64,
+        focal_dx: f64,
+        focal_dy: f64,
+    ) -> bool {
+        let history_limit = self.prefs.history_limit as usize;
+        let changed = match kind {
+            GESTURE_PINCH_PAN_ROTATE => {
+                let doc = self.active_doc_mut();
+                let old_zoom = doc.view_zoom.max(0.05);
+                let new_zoom = if scale.is_finite() && scale > 0.0 {
+                    (old_zoom * scale).clamp(0.05, 64.0)
+                } else {
+                    old_zoom
+                };
+                let ratio = new_zoom / old_zoom;
+                doc.view_zoom = new_zoom;
+
+                let fx = if focal_dx.is_finite() { focal_dx } else { 0.0 };
+                let fy = if focal_dy.is_finite() { focal_dy } else { 0.0 };
+                let mut rx = doc.view_pan_x - fx;
+                let mut ry = doc.view_pan_y - fy;
+
+                if rotation_rad.is_finite() && rotation_rad.abs() > 1e-6 {
+                    let (sin_r, cos_r) = rotation_rad.sin_cos();
+                    let rrx = rx * cos_r - ry * sin_r;
+                    let rry = rx * sin_r + ry * cos_r;
+                    rx = rrx;
+                    ry = rry;
+
+                    let mut deg =
+                        (doc.view_rotation_deg + rotation_rad.to_degrees()).rem_euclid(360.0);
+                    if deg > 180.0 {
+                        deg -= 360.0;
+                    }
+                    doc.view_rotation_deg = deg;
+                }
+
+                let pan_dx = if dx.is_finite() { dx } else { 0.0 };
+                let pan_dy = if dy.is_finite() { dy } else { 0.0 };
+                doc.view_pan_x = (fx + pan_dx + rx * ratio).clamp(-1e6, 1e6);
+                doc.view_pan_y = (fy + pan_dy + ry * ratio).clamp(-1e6, 1e6);
+                doc.view_user_adjusted = true;
+                true
+            }
+            GESTURE_TWO_FINGER_TAP_UNDO => {
+                let ok = self.active_doc_mut().undo(history_limit);
+                if ok {
+                    self.status_notice = "已撤销".to_string();
+                    self.schedule_thumbnail_refresh();
+                }
+                ok
+            }
+            GESTURE_THREE_FINGER_TAP_REDO => {
+                let ok = self.active_doc_mut().redo(history_limit);
+                if ok {
+                    self.status_notice = "已重做".to_string();
+                    self.schedule_thumbnail_refresh();
+                }
+                ok
+            }
+            GESTURE_TWO_FINGER_FLICK_RESET => {
+                let doc = self.active_doc_mut();
+                doc.view_zoom = 1.0;
+                doc.view_pan_x = 0.0;
+                doc.view_pan_y = 0.0;
+                doc.view_rotation_deg = 0.0;
+                doc.view_user_adjusted = true;
+                self.status_notice = "视图已复位".to_string();
+                true
+            }
+            GESTURE_PENCIL_DOUBLE_TAP => {
+                if self.active_tool == CanvasTool::Eraser {
+                    self.active_tool = self.previous_non_eraser_tool.clone();
+                } else {
+                    self.previous_non_eraser_tool = self.active_tool.clone();
+                    self.active_tool = CanvasTool::Eraser;
+                }
+                self.active_doc_mut().mark_overlay_changed();
+                true
+            }
+            _ => false,
+        };
+        if changed {
+            let is_pure_pan = kind == GESTURE_PINCH_PAN_ROTATE
+                && (scale - 1.0).abs() < 1e-6
+                && rotation_rad.abs() < 1e-6;
+            if !is_pure_pan {
+                self.bridge_mutated = true;
+            }
+        }
+        changed
+    }
+
+    /// Build lightweight JSON overlay drawing instructions for 120Hz `NativeView` rendering:
+    /// active tool & cursor kind, marching-ants polygons, live selection/shape/perspective-pen/curve/text
+    /// previews, 1/2/3-point perspective lines & VP handles, free-transform 10-handle quad,
+    /// brush cursor diameter, pixel grid step, and view matrix.
+    pub fn build_overlay_json(&self) -> String {
+        let doc = self.active_doc();
+        let ants = doc.selection_ant_polygons();
+
+        let perspective_lines: Vec<serde_json::Value> = if doc.perspective.visible
+            && doc.perspective.mode != CreativePerspectiveMode::Off
+        {
+            doc.perspective
+                .generate_guide_lines(doc.width as f64, doc.height as f64)
+                .into_iter()
+                .map(|seg| {
+                    json!({
+                        "x0": seg.start.x,
+                        "y0": seg.start.y,
+                        "x1": seg.end.x,
+                        "y1": seg.end.y,
+                        "is_horizon": seg.is_horizon,
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let mut perspective_handles = Vec::new();
+        if doc.perspective.visible && doc.perspective.mode != CreativePerspectiveMode::Off {
+            perspective_handles.push(json!({"id": "vp1", "x": doc.perspective.vp1.x, "y": doc.perspective.vp1.y}));
+            if doc.perspective.mode != CreativePerspectiveMode::OnePoint {
+                if let Some(vp2) = doc.perspective.vp2 {
+                    perspective_handles.push(json!({"id": "vp2", "x": vp2.x, "y": vp2.y}));
+                }
+            }
+            if doc.perspective.mode == CreativePerspectiveMode::ThreePoint {
+                if let Some(vp3) = doc.perspective.vp3 {
+                    perspective_handles.push(json!({"id": "vp3", "x": vp3.x, "y": vp3.y}));
+                }
+            }
+        }
+
+        let free_transform = doc.free_transform.as_ref().map(|ft| {
+            let corners = ft.state.corners();
+            let rot_dist = ft.state.rotation_handle_distance(doc.view_zoom);
+            let handles: Vec<serde_json::Value> = [
+                misa_rin_creative::FreeTransformHandle::TopLeft,
+                misa_rin_creative::FreeTransformHandle::Top,
+                misa_rin_creative::FreeTransformHandle::TopRight,
+                misa_rin_creative::FreeTransformHandle::Right,
+                misa_rin_creative::FreeTransformHandle::BottomRight,
+                misa_rin_creative::FreeTransformHandle::Bottom,
+                misa_rin_creative::FreeTransformHandle::BottomLeft,
+                misa_rin_creative::FreeTransformHandle::Left,
+                misa_rin_creative::FreeTransformHandle::Rotation,
+            ]
+            .into_iter()
+            .map(|h| {
+                let pt = ft.state.handle_position(h, Some(rot_dist));
+                json!({"kind": format!("{h:?}"), "x": pt.x, "y": pt.y})
+            })
+            .collect();
+            json!({
+                "active": true,
+                "corners": corners.iter().map(|c| [c.x, c.y]).collect::<Vec<_>>(),
+                "handles": handles,
+            })
+        });
+
+        let curve_points: Vec<serde_json::Value> = doc
+            .curve_pen
+            .points()
+            .iter()
+            .map(|pt| json!({"x": pt.position.x, "y": pt.position.y, "pressure": pt.pressure}))
+            .collect();
+
+        let curve_pen = {
+            let cs = &doc.curve_pen_state;
+            let active = cs.anchor.is_some() || cs.placing_segment;
+            json!({
+                "active": active,
+                "placing": cs.placing_segment,
+                "anchor": cs.anchor.map(|p| [p.x, p.y]),
+                "end": cs.pending_end.map(|p| [p.x, p.y]),
+                "control": cs.control_point.map(|p| [p.x, p.y]),
+                "preview_points": cs.preview_points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
+            })
+        };
+
+        let selection_preview = doc.selection_preview.as_ref().map(|sp| {
+            let shape_str = match sp.shape {
+                SelectionShape::Rectangle => "rectangle",
+                SelectionShape::Ellipse => "ellipse",
+                SelectionShape::Polygon => "polygon",
+            };
+            let min_x = sp.start.x.min(sp.end.x);
+            let min_y = sp.start.y.min(sp.end.y);
+            let max_x = sp.start.x.max(sp.end.x);
+            let max_y = sp.start.y.max(sp.end.y);
+            json!({
+                "shape": shape_str,
+                "additive": sp.additive,
+                "closed": sp.closed,
+                "bounds": [min_x, min_y, max_x, max_y],
+                "points": sp.points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
+                "hover": sp.hover.map(|p| [p.x, p.y]),
+            })
+        });
+
+        let shape_preview = doc.shape_preview.as_ref().map(|sp| {
+            let variant_str = match sp.variant {
+                ShapeVariant::Rectangle => "rectangle",
+                ShapeVariant::Ellipse => "ellipse",
+                ShapeVariant::Triangle => "triangle",
+                ShapeVariant::Line => "line",
+            };
+            json!({
+                "variant": variant_str,
+                "filled": sp.filled,
+                "stroke_width": sp.stroke_width,
+                "color_argb": sp.color_argb,
+                "start": [sp.start.x, sp.start.y],
+                "end": [sp.end.x, sp.end.y],
+                "points": sp.points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
+            })
+        });
+
+        let perspective_pen_preview = doc.perspective_pen_preview.as_ref().map(|pp| {
+            json!({
+                "anchor": [pp.anchor.x, pp.anchor.y],
+                "target": [pp.target.x, pp.target.y],
+                "snapped": [pp.snapped.x, pp.snapped.y],
+                "valid": pp.valid,
+            })
+        });
+
+        let text_preview = if self.active_tool == CanvasTool::Text && self.text_tool.session_active
+        {
+            let (drag_dx, drag_dy) = self.active_text_drag_offset();
+            let bounds = doc
+                .active_text_preview_bounds(3.0)
+                .unwrap_or_else(|| self.text_placeholder_bounds(3.0));
+            let zoom = doc.view_zoom.max(0.05);
+            let rot_offset = TextEditorState::rotate_handle_offset_canvas(zoom);
+            let (_, caret_byte, sel_opt, preedit_opt) =
+                self.text_editor.display_text(&self.text_tool.text);
+
+            let (corners, caret, selection_quads, preedit_underlines, handles) =
+                if let Some(ref geom) = self.text_editor.geometry {
+                    let c = geom.box_corners_canvas();
+                    let corners: [[f32; 2]; 4] = [
+                        [c[0][0] + drag_dx, c[0][1] + drag_dy],
+                        [c[1][0] + drag_dx, c[1][1] + drag_dy],
+                        [c[2][0] + drag_dx, c[2][1] + drag_dy],
+                        [c[3][0] + drag_dx, c[3][1] + drag_dy],
+                    ];
+                    let (c0, c1) = geom.caret_segment_canvas(caret_byte);
+                    let caret = [
+                        [c0[0] + drag_dx, c0[1] + drag_dy],
+                        [c1[0] + drag_dx, c1[1] + drag_dy],
+                    ];
+                    let selection_quads: Vec<[[f32; 2]; 4]> = sel_opt
+                        .map(|(s, e)| {
+                            geom.selection_quads_canvas(s, e)
+                                .into_iter()
+                                .map(|q| {
+                                    [
+                                        [q[0][0] + drag_dx, q[0][1] + drag_dy],
+                                        [q[1][0] + drag_dx, q[1][1] + drag_dy],
+                                        [q[2][0] + drag_dx, q[2][1] + drag_dy],
+                                        [q[3][0] + drag_dx, q[3][1] + drag_dy],
+                                    ]
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let preedit_underlines: Vec<[[f32; 2]; 2]> = preedit_opt
+                        .map(|(ps, pe)| {
+                            geom.preedit_underlines_canvas(ps, pe)
+                                .into_iter()
+                                .map(|(p0, p1)| {
+                                    [
+                                        [p0[0] + drag_dx, p0[1] + drag_dy],
+                                        [p1[0] + drag_dx, p1[1] + drag_dy],
+                                    ]
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let handles: Vec<serde_json::Value> = geom
+                        .handles_canvas(rot_offset)
+                        .into_iter()
+                        .map(|h| {
+                            json!({
+                                "kind": handle_kind_str(h.kind),
+                                "pos": [h.pos[0] + drag_dx, h.pos[1] + drag_dy],
+                            })
+                        })
+                        .collect();
+                    (corners, caret, selection_quads, preedit_underlines, handles)
+                } else {
+                    let corners = [
+                        [bounds.left as f32, bounds.top as f32],
+                        [bounds.right as f32, bounds.top as f32],
+                        [bounds.right as f32, bounds.bottom as f32],
+                        [bounds.left as f32, bounds.bottom as f32],
+                    ];
+                    let caret = [
+                        [self.text_tool.origin_x as f32, self.text_tool.origin_y as f32],
+                        [
+                            self.text_tool.origin_x as f32,
+                            (self.text_tool.origin_y + self.text_tool.font_size) as f32,
+                        ],
+                    ];
+                    (corners, caret, Vec::new(), Vec::new(), Vec::new())
+                };
+
+            let creating_box = match self.text_editor.pointer_mode {
+                TextPointerMode::CreatingBox {
+                    start,
+                    current,
+                    is_box: true,
+                } => Some([
+                    start.x.min(current.x),
+                    start.y.min(current.y),
+                    start.x.max(current.x),
+                    start.y.max(current.y),
+                ]),
+                _ => None,
+            };
+
+            Some(json!({
+                "active": true,
+                "session_seq": self.text_tool.session_seq,
+                "editing_layer_id": self.text_tool.editing_layer_id,
+                "origin": [self.text_tool.origin_x, self.text_tool.origin_y],
+                "bounds": [bounds.left, bounds.top, bounds.right, bounds.bottom],
+                "corners": corners,
+                "caret": caret,
+                "selection_quads": selection_quads,
+                "preedit_underlines": preedit_underlines,
+                "handles": handles,
+                "hover_cursor": self.text_editor.hover_cursor,
+                "is_box_mode": self.text_tool.is_box_mode,
+                "rotation_deg": self.text_tool.rotation_deg,
+                "has_preedit": self.text_editor.has_preedit(),
+                "has_selection": self.text_editor.has_selection(&self.text_tool.text),
+                "creating_box": creating_box,
+                "caret_rev": self.text_editor.caret_rev,
+                "text": self.text_tool.text,
+                "font_size": self.text_tool.font_size,
+                "vertical": self.text_tool.orientation == TextOrientation::Vertical,
+            }))
+        } else {
+            None
+        };
+
+        let text_hover = if self.active_tool == CanvasTool::Text && !self.text_tool.session_active {
+            self.hover_text_layer_id
+                .as_deref()
+                .and_then(|id| doc.layers.iter().find(|l| l.id == id))
+                .filter(|l| l.visible && !l.locked && l.text.is_some())
+                .and_then(|layer| {
+                    let b = doc.text_layer_bounds(layer)?;
+                    let corners = doc.text_layer_corners(layer).unwrap_or([
+                        [b.left, b.top],
+                        [b.right, b.top],
+                        [b.right, b.bottom],
+                        [b.left, b.bottom],
+                    ]);
+                    Some(json!({
+                        "layer_id": layer.id,
+                        "bounds": [b.left, b.top, b.right, b.bottom],
+                        "corners": corners,
+                    }))
+                })
+        } else {
+            None
+        };
+
+        let active_tool_str = Self::active_tool_id(&self.active_tool);
+        let cursor_kind_str = Self::cursor_kind_id(&self.active_tool, doc.free_transform.is_some());
+
+        let cursor_diameter = match self.active_tool {
+            CanvasTool::Eraser => self.prefs.eraser_stroke_width,
+            CanvasTool::Spray => self.prefs.spray_stroke_width,
+            CanvasTool::Smudge => self.prefs.smudge_stroke_width,
+            CanvasTool::Liquify => self.prefs.liquify_stroke_width,
+            CanvasTool::SelectionPen => self.selection_pen_size,
+            _ => self.prefs.pen_stroke_width,
+        };
+
+        json!({
+            "doc_id": doc.id,
+            "revision": doc.revision,
+            "pixel_revision": doc.pixel_revision,
+            "canvas_width": doc.width,
+            "canvas_height": doc.height,
+            "active_tool": active_tool_str,
+            "cursor_kind": cursor_kind_str,
+            "dark_canvas_bg_rgb": dark_canvas_bg_rgb(self.appearance_tuning.dark_brightness),
+            "dark_ruler_bg_rgb": dark_ruler_bg_rgb(self.appearance_tuning.dark_brightness),
+            "view": {
+                "zoom": doc.view_zoom,
+                "pan_x": doc.view_pan_x,
+                "pan_y": doc.view_pan_y,
+                "rotation_deg": doc.view_rotation_deg,
+                "pixel_grid_visible": doc.pixel_grid_visible,
+                "pixel_grid_step": if doc.pixel_grid_visible && doc.view_zoom >= 4.0 { 1.0 } else { 0.0 },
+                "black_white_preview": doc.black_white_preview,
+                "mirror_preview": doc.mirror_preview,
+                "tile_preview": doc.tile_preview,
+            },
+            "cursor": {
+                "visible": self.hover_active,
+                "x": self.hover_x,
+                "y": self.hover_y,
+                "diameter": cursor_diameter,
+                "kind": cursor_kind_str,
+            },
+            "selection_polygons": ants,
+            "selection_preview": selection_preview,
+            "shape_preview": shape_preview,
+            "perspective": {
+                "visible": doc.perspective.visible,
+                "horizon_y": doc.perspective.horizon_y,
+                "lines": perspective_lines,
+                "handles": perspective_handles,
+            },
+            "perspective_pen_preview": perspective_pen_preview,
+            "free_transform": free_transform,
+            "curve_points": curve_points,
+            "curve_pen": curve_pen,
+            "text_preview": text_preview,
+            "text_hover": text_hover,
+        })
+        .to_string()
+    }
+
+    fn resolve_active_custom_brush_mask(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+        let sel = self.brush_library.selected_id();
+        let shape_id_owned = {
+            let preset = self.brush_library.presets().iter().find(|p| p.id == sel);
+            let shape_id = preset
+                .and_then(|p| p.shape_id.as_deref())
+                .or_else(|| preset.map(|p| p.shape.as_id()))
+                .unwrap_or("circle");
+            if matches!(shape_id, "circle" | "triangle" | "square" | "star") {
+                return None;
+            }
+            shape_id.to_string()
+        };
+        let raster = self
+            .brush_library
+            .shape_library_mut()
+            .load_raster(&shape_id_owned, Some(128))
+            .ok()?;
+        Some((raster.width, raster.height, raster.packed_mask()))
+    }
+
+    // -------------------------------------------------------------------------
+    // Snapshot Builder for Bern Protocol `State`
+    // -------------------------------------------------------------------------
+
+    pub fn build_protocol_state(&self) -> State {
+        let mut rev = 0;
+        self.build_protocol_state_reusing(None, &mut rev)
+    }
+
+    /// Build a protocol `State` snapshot, reusing unchanged font vectors from `prev`
+    /// in O(1) whenever `fonts_revision` matches `*synced_fonts_revision`.
+    pub fn build_protocol_state_reusing(
+        &self,
+        prev: Option<&mut State>,
+        synced_fonts_revision: &mut u64,
+    ) -> State {
+        let reuse_fonts = prev.is_some() && *synced_fonts_revision == self.fonts_revision;
+        let doc = self.active_doc();
+        let tabs: Vec<WorkspaceTabSummary> = self
+            .documents
+            .iter()
+            .enumerate()
+            .map(|(i, d)| WorkspaceTabSummary {
+                id: d.id.clone(),
+                title: d.title.clone(),
+                width: d.width as i64,
+                height: d.height as i64,
+                dirty: d.dirty,
+                path: d.path.clone(),
+                active: i == self.active_doc_index,
+            })
+            .collect();
+
+        let brushes: Vec<BrushPresetInfo> = self
+            .brush_library
+            .presets()
+            .iter()
+            .map(|p| brush_preset_to_info(p, self.brush_library.is_built_in(&p.id)))
+            .collect();
+
+        let brush_shapes: Vec<BrushShapeInfo> = self
+            .brush_library
+            .shape_library()
+            .shapes()
+            .iter()
+            .map(|s| BrushShapeInfo {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                is_builtin: matches!(
+                    s.source,
+                    misa_rin_formats::brush_library::BrushShapeSource::BuiltIn
+                ),
+                file_type: s.file_type.as_str().to_string(),
+            })
+            .collect();
+
+        let filter_session = doc
+            .filter_backup
+            .as_ref()
+            .map(|b| b.session.clone())
+            .unwrap_or(FilterSessionState {
+                active: false,
+                kind: FilterKind::EdgeSoftening,
+                edge_softening_level: 2,
+                line_narrow_px: 1,
+                fill_expand_px: 1,
+                gaussian_blur_radius: 4.0,
+                leak_removal_px: 2,
+                hue: 0.0,
+                saturation: 0.0,
+                lightness: 0.0,
+                brightness: 0.0,
+                contrast: 0.0,
+                bw_black: 0.0,
+                bw_white: 100.0,
+                bw_midtone: 0.0,
+                binarize_threshold: 128,
+                color_range_current_colors: 1,
+                color_range_target_colors: 16,
+            });
+
+        let prim = self.prefs.primary_color;
+        let (pr, pg, pb, pa) = (
+            ((prim >> 16) & 0xff) as i64,
+            ((prim >> 8) & 0xff) as i64,
+            (prim & 0xff) as i64,
+            ((prim >> 24) & 0xff) as i64,
+        );
+        let (raw_ph, ps, pv) = rgb_to_hsv_f64(pr as u8, pg as u8, pb as u8);
+        let ph = if ps > 1e-4 && pv > 1e-4 {
+            raw_ph
+        } else {
+            self.primary_hue_deg.rem_euclid(360.0)
+        };
+
+        let reference_cards: Vec<ReferenceCardInfo> = self
+            .reference_cards
+            .iter()
+            .map(|c| ReferenceCardInfo {
+                id: c.id.clone(),
+                title: c.title.clone(),
+                image_url: c.image_url.clone(),
+                pos_x: c.pos_x,
+                pos_y: c.pos_y,
+                width: c.width,
+                height: c.height,
+                zoom: c.zoom,
+                pan_x: c.pan_x,
+                pan_y: c.pan_y,
+            })
+            .collect();
+
+        let autosave_total_bytes = self.cached_autosave_total_bytes as i64;
+
+        // Lazily populate heavy 800+ system font lists only while the corresponding picker dialog is open,
+        // shrinking idle AppState wire payload by ~70% (~74 KB -> ~19 KB).
+        let need_text_fonts = self.active_dialog == DialogKind::FontPicker;
+        let need_cube3d_font_items = self.active_dialog == DialogKind::Cube3dText;
+        let (cube_available_fonts, cube_font_items, text_available_fonts, text_font_items) =
+            if let Some(prev_state) = prev {
+                let cube_avail = if reuse_fonts && !prev_state.cube3d.available_fonts.is_empty() {
+                    std::mem::take(&mut prev_state.cube3d.available_fonts)
+                } else {
+                    self.cube3d_state.available_fonts.clone()
+                };
+                let cube_items = if need_cube3d_font_items {
+                    if reuse_fonts
+                        && prev_state.cube3d.font_items.len() == self.cached_cube3d_font_items.len()
+                    {
+                        std::mem::take(&mut prev_state.cube3d.font_items)
+                    } else {
+                        self.cached_cube3d_font_items.clone()
+                    }
+                } else {
+                    Vec::new()
+                };
+                let (text_avail, text_items) = if need_text_fonts {
+                    if reuse_fonts
+                        && prev_state.text_tool.available_fonts.len()
+                            == self.text_tool.available_fonts.len()
+                        && prev_state.text_tool.font_items.len() == self.cached_font_items.len()
+                    {
+                        (
+                            std::mem::take(&mut prev_state.text_tool.available_fonts),
+                            std::mem::take(&mut prev_state.text_tool.font_items),
+                        )
+                    } else {
+                        (
+                            self.text_tool.available_fonts.clone(),
+                            self.cached_font_items.clone(),
+                        )
+                    }
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+                *synced_fonts_revision = self.fonts_revision;
+                (cube_avail, cube_items, text_avail, text_items)
+            } else {
+                *synced_fonts_revision = self.fonts_revision;
+                (
+                    self.cube3d_state.available_fonts.clone(),
+                    if need_cube3d_font_items {
+                        self.cached_cube3d_font_items.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    if need_text_fonts {
+                        self.text_tool.available_fonts.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    if need_text_fonts {
+                        self.cached_font_items.clone()
+                    } else {
+                        Vec::new()
+                    },
+                )
+            };
+
+        let active_cube_obj = self
+            .cube3d_state
+            .objects
+            .iter()
+            .find(|o| o.id == self.cube3d_state.selected_object_id)
+            .or_else(|| self.cube3d_state.objects.first())
+            .cloned();
+        let (active_object, active_face_slot) = if let Some(active) = active_cube_obj {
+            let slot = get_face_slot(&active, &self.cube3d_state.active_face);
+            (active, slot)
+        } else {
+            (
+                self.cube3d_state.active_object.clone(),
+                self.cube3d_state.active_face_slot.clone(),
+            )
+        };
+        let cube3d = Cube3dTextState {
+            objects: self.cube3d_state.objects.clone(),
+            selected_object_id: self.cube3d_state.selected_object_id.clone(),
+            active_object,
+            active_face: self.cube3d_state.active_face.clone(),
+            active_face_slot,
+            global_font_id: self.cube3d_state.global_font_id.clone(),
+            available_fonts: cube_available_fonts,
+            font_items: cube_font_items,
+            material_presets: self.cube3d_state.material_presets.clone(),
+            selected_material_preset: self.cube3d_state.selected_material_preset.clone(),
+            camera_yaw_deg: self.cube3d_state.camera_yaw_deg,
+            camera_pitch_deg: self.cube3d_state.camera_pitch_deg,
+            camera_zoom: self.cube3d_state.camera_zoom,
+            transparent_bg: self.cube3d_state.transparent_bg,
+            ssaa_2x: self.cube3d_state.ssaa_2x,
+            trim_transparent: self.cube3d_state.trim_transparent,
+            preview_url: self.cube3d_state.preview_url.clone(),
+        };
+
+        let text_tool = TextToolState {
+            session_active: self.text_tool.session_active,
+            session_seq: self.text_tool.session_seq,
+            editing_layer_id: self.text_tool.editing_layer_id.clone(),
+            text: self.text_tool.text.clone(),
+            origin_x: self.text_tool.origin_x,
+            origin_y: self.text_tool.origin_y,
+            font_family: self.text_tool.font_family.clone(),
+            font_size: self.text_tool.font_size,
+            line_height: self.text_tool.line_height,
+            letter_spacing: self.text_tool.letter_spacing,
+            align: self.text_tool.align.clone(),
+            orientation: self.text_tool.orientation.clone(),
+            antialias: self.text_tool.antialias,
+            stroke_enabled: self.text_tool.stroke_enabled,
+            stroke_width: self.text_tool.stroke_width,
+            stroke_color_argb: (self.text_tool.stroke_color_argb as u32 & 0x00FF_FFFF) as i64,
+            bold: self.text_tool.bold,
+            italic: self.text_tool.italic,
+            underline: self.text_tool.underline,
+            strikethrough: self.text_tool.strikethrough,
+            rotation_deg: self.text_tool.rotation_deg,
+            box_width: self.text_tool.box_width,
+            box_height: self.text_tool.box_height,
+            is_box_mode: self.text_tool.is_box_mode,
+            available_fonts: text_available_fonts,
+            font_items: text_font_items,
+        };
+
+        State {
+            document_title: doc.title.clone(),
+            canvas_width: doc.width as i64,
+            canvas_height: doc.height as i64,
+            engine_ready: true,
+            is_macos: cfg!(target_os = "macos"),
+            active_tab_id: doc.id.clone(),
+            tabs,
+            can_undo: !doc.undo_stack.is_empty(),
+            can_redo: !doc.redo_stack.is_empty(),
+            undo_count: doc.undo_stack.len() as i64,
+            redo_count: doc.redo_stack.len() as i64,
+            status_notice: self.status_notice.clone(),
+            active_dialog: self.active_dialog.clone(),
+            svg_raster_size_px: self.svg_raster_size_px,
+            pending_svg_path: self.pending_svg_path.clone(),
+            panels: self.panels.clone(),
+            perf: PerfMetrics {
+                enabled: self.prefs.show_fps_overlay,
+                fps: crate::native_bridge::live_fps(),
+                cpu_percent: 0.0,
+                stroke_latency_ms: self.last_stroke_latency_ms,
+                canvas_revision: doc.revision as i64,
+            },
+            tools: {
+                let (pen_min, pen_max) = self.prefs.pen_stroke_slider_range.bounds();
+                let (eraser_min, eraser_max) = self.prefs.eraser_stroke_slider_range.bounds();
+                let (spray_min, spray_max) = self.prefs.spray_stroke_slider_range.bounds();
+                let pen_size = round_stroke_width(self.prefs.pen_stroke_width);
+                let eraser_size = round_stroke_width(self.prefs.eraser_stroke_width);
+                let spray_size = round_stroke_width(self.prefs.spray_stroke_width);
+                let stabilizer_strength = round_ratio(self.prefs.stroke_stabilizer_strength);
+                let streamline_strength = round_ratio(self.prefs.streamline_strength);
+                let smudge_size =
+                    round_stroke_width_clamped(self.prefs.smudge_stroke_width, 8.0, 500.0);
+                let smudge_strength = round_ratio(self.prefs.smudge_strength);
+                let smudge_softness = round_ratio(self.prefs.smudge_softness);
+                let liquify_size =
+                    round_stroke_width_clamped(self.prefs.liquify_stroke_width, 8.0, 500.0);
+                let liquify_strength = round_ratio(self.prefs.liquify_strength);
+                let liquify_softness = round_ratio(self.prefs.liquify_softness);
+                let liquify_mix = round_ratio(self.prefs.liquify_mix);
+                let selection_pen_size =
+                    round_stroke_width_clamped(self.selection_pen_size, 1.0, 500.0);
+
+                ToolSettings {
+                    active_tool: self.active_tool.clone(),
+                    pen_size,
+                    pen_size_label: format_stroke_size_label(pen_size),
+                    pen_size_pos: size_to_log_pos(pen_size, pen_min, pen_max),
+                    pen_slider_range: slider_range_from_pref(self.prefs.pen_stroke_slider_range),
+                    eraser_size,
+                    eraser_size_label: format_stroke_size_label(eraser_size),
+                    eraser_size_pos: size_to_log_pos(eraser_size, eraser_min, eraser_max),
+                    eraser_slider_range: slider_range_from_pref(
+                        self.prefs.eraser_stroke_slider_range,
+                    ),
+                    global_eraser_mode: self.prefs.brush_tools_eraser_mode,
+                    stabilizer_strength,
+                    stabilizer_pct: ratio_to_pct(stabilizer_strength),
+                    streamline_strength,
+                    streamline_pct: ratio_to_pct(streamline_strength),
+                    stylus_pressure_enabled: self.prefs.stylus_pressure_enabled,
+                    stylus_pressure_curve: self.prefs.stylus_pressure_curve,
+                    touch_drawing_enabled: self.prefs.touch_drawing_enabled,
+                    simulate_pressure: self.prefs.simulate_pen_pressure,
+                    pressure_profile: pressure_profile_from_pref(self.prefs.pen_pressure_profile),
+                    pen_antialias_level: self.prefs.pen_antialias_level as i64,
+                    auto_sharp_peak: self.prefs.auto_sharp_peak_enabled,
+                    spray_size,
+                    spray_size_label: format_stroke_size_label(spray_size),
+                    spray_size_pos: size_to_log_pos(spray_size, spray_min, spray_max),
+                    spray_slider_range: slider_range_from_pref(
+                        self.prefs.spray_stroke_slider_range,
+                    ),
+                    spray_mode: spray_mode_from_pref(self.prefs.spray_mode),
+                    smudge_size,
+                    smudge_size_pos: size_to_log_pos(smudge_size, 8.0, 500.0),
+                    smudge_strength,
+                    smudge_strength_pct: ratio_to_pct(smudge_strength),
+                    smudge_softness,
+                    smudge_softness_pct: ratio_to_pct(smudge_softness),
+                    liquify_size,
+                    liquify_size_pos: size_to_log_pos(liquify_size, 8.0, 500.0),
+                    liquify_strength,
+                    liquify_strength_pct: ratio_to_pct(liquify_strength),
+                    liquify_softness,
+                    liquify_softness_pct: ratio_to_pct(liquify_softness),
+                    liquify_mix,
+                    liquify_blend_pct: ratio_to_pct(liquify_mix),
+                    shape_variant: self.shape_variant.clone(),
+                    shape_filled: self.prefs.shape_tool_fill_enabled,
+                    bucket_tolerance: self.prefs.bucket_tolerance as i64,
+                    bucket_tolerance_pos: int_to_linear_pos(self.prefs.bucket_tolerance, 255),
+                    bucket_fill_gap: self.prefs.bucket_fill_gap as i64,
+                    bucket_gap_pos: int_to_linear_pos(self.prefs.bucket_fill_gap, 64),
+                    bucket_antialias_level: self.prefs.bucket_antialias_level as i64,
+                    bucket_sample_all_layers: self.prefs.bucket_sample_all_layers,
+                    bucket_contiguous: self.prefs.bucket_contiguous,
+                    bucket_swallow_color_line: self.prefs.bucket_swallow_color_line,
+                    bucket_swallow_mode: swallow_mode_from_pref(
+                        self.prefs.bucket_swallow_color_line_mode,
+                    ),
+                    color_line_argb: self.prefs.color_line_color as i64,
+                    magic_wand_tolerance: self.prefs.magic_wand_tolerance as i64,
+                    wand_tolerance_pos: int_to_linear_pos(self.prefs.magic_wand_tolerance, 255),
+                    selection_shape: self.selection_shape.clone(),
+                    selection_additive: self.selection_additive,
+                    selection_pen_size,
+                    selection_pen_size_pos: size_to_log_pos(selection_pen_size, 1.0, 500.0),
+                    layer_adjust_crop_outside: self.prefs.layer_adjust_crop_outside,
+                    curve_point_count: doc.curve_pen.len() as i64,
+                }
+            },
+            brushes,
+            selected_brush_id: self.brush_library.selected_id().to_string(),
+            brush_editor_draft: self.brush_editor_draft.clone(),
+            brush_shapes,
+            layers: doc.layer_summaries(),
+            selected_layer_id: doc.selected_layer_id.clone(),
+            selection: doc.selection_state(),
+            free_transform: doc.free_transform_view(),
+            filter_session,
+            view: ViewTransformState {
+                zoom: (doc.view_zoom * 100.0).round() / 100.0,
+                zoom_pos: zoom_to_log_pos(doc.view_zoom),
+                zoom_pct: (doc.view_zoom * 100.0).round().max(1.0) as i64,
+                pan_x: doc.view_pan_x,
+                pan_y: doc.view_pan_y,
+                rotation_deg: {
+                    let r = (doc.view_rotation_deg * 10.0).round() / 10.0;
+                    if r == 0.0 { 0.0 } else { r }
+                },
+                rotation_deg_int: doc.view_rotation_deg.round() as i64,
+                pixel_grid_visible: doc.pixel_grid_visible,
+                black_white_preview: doc.black_white_preview,
+                mirror_preview: doc.mirror_preview,
+                tile_preview: doc.tile_preview,
+                navigator_thumbnail_url: doc.navigator_thumbnail_url.clone(),
+            },
+            perspective: doc.perspective_state(),
+            color: ColorState {
+                primary_argb: (prim & 0x00FF_FFFF) as i64,
+                primary_hex: argb_to_hex(prim),
+                primary_r: pr,
+                primary_g: pg,
+                primary_b: pb,
+                primary_a: pa,
+                primary_h: ph,
+                primary_s: ps,
+                primary_v: pv,
+                secondary_argb: (self.secondary_color_argb & 0x00FF_FFFF) as i64,
+                secondary_hex: argb_to_hex(self.secondary_color_argb),
+                picker_mode: self.color_picker_mode.clone(),
+                cel_red_argb: 0xFFFF_0000u32 as i64,
+                cel_blue_argb: 0xFF00_00FFu32 as i64,
+                cel_green_argb: 0xFF00_FF00u32 as i64,
+                recent_colors_argb: self.recent_colors_argb.iter().map(|&c| c as i64).collect(),
+                recent_colors_hex: self
+                    .recent_colors_argb
+                    .iter()
+                    .map(|&c| argb_to_hex(c))
+                    .collect(),
+                palette_cards: self.palette_cards.clone(),
+            },
+            text_tool,
+            reference_cards,
+            bedrock: self.bedrock_state.clone(),
+            cube3d,
+            export_options: self.export_options.clone(),
+            recent_projects: self.recent_projects.clone(),
+            autosave_projects: self.autosave_projects.clone(),
+            preferences: PreferencesState {
+                active_tab: self.preferences_tab.clone(),
+                locale: locale_from_pref(self.prefs.locale_override),
+                theme: theme_from_pref(self.prefs.theme_mode),
+                dark_tone: dark_tone_from_pref(self.appearance_tuning.dark_tone),
+                dark_brightness: (self.appearance_tuning.dark_brightness * 100.0).round() / 100.0,
+                runtime_palette_json: if (self.cached_runtime_palette_brightness
+                    - self.appearance_tuning.dark_brightness)
+                    .abs()
+                    <= 1e-9
+                    && !self.cached_runtime_palette_json.is_empty()
+                {
+                    self.cached_runtime_palette_json.clone()
+                } else {
+                    build_runtime_palette_json(self.appearance_tuning.dark_brightness)
+                },
+                history_limit: self.prefs.history_limit as i64,
+                autosave_cleanup_threshold_mb: self.prefs.auto_save_cleanup_threshold_mb as i64,
+                autosave_total_bytes,
+                default_new_width: self.prefs.new_canvas_width as i64,
+                default_new_height: self.prefs.new_canvas_height as i64,
+                default_new_bg_argb: self.prefs.new_canvas_background_color as i64,
+                stylus_diagnostics_log: self.stylus_diagnostics_log.clone(),
+            },
+        }
+    }
+}
+
+trait PrefPressureExt {
+    fn simulate_pressure_flag(&self) -> bool;
+}
+impl PrefPressureExt for AppPreferences {
+    fn simulate_pressure_flag(&self) -> bool {
+        self.simulate_pen_pressure
+    }
+}
+
+// =============================================================================
+// Asset Discovery & Conversion Helpers
+// =============================================================================
+
+pub fn discover_system_fonts(text_engine: &mut TextEngine) -> (Vec<String>, HashMap<String, PathBuf>) {
+    let mut by_key: BTreeMap<String, String> = BTreeMap::new();
+    let mut font_paths: HashMap<String, PathBuf> = HashMap::new();
+    let mut fontdb_lower = std::collections::HashSet::new();
+
+    for family in text_engine.available_families() {
+        let trimmed = family.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed.to_lowercase();
+        fontdb_lower.insert(key.clone());
+        by_key.entry(key).or_insert_with(|| trimmed.to_string());
+    }
+
+    if let Ok(platform_fonts) = bern::platform::system_fonts() {
+        let mut loaded_extra = 0usize;
+        for sf in platform_fonts {
+            let trimmed = sf.family.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let key = trimmed.to_lowercase();
+            by_key.entry(key.clone()).or_insert_with(|| trimmed.to_string());
+            if let Some(raw_path) = sf.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+                let pb = PathBuf::from(raw_path);
+                let should_store = !font_paths.contains_key(&key) || pb.is_file();
+                if should_store {
+                    font_paths.insert(trimmed.to_string(), pb.clone());
+                    font_paths.insert(key.clone(), pb.clone());
+                }
+                if !fontdb_lower.contains(&key) && loaded_extra < 64 && pb.is_file() {
+                    if let Ok(bytes) = std::fs::read(&pb) {
+                        text_engine.add_font_bytes(bytes);
+                        fontdb_lower.insert(key);
+                        loaded_extra += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    (by_key.into_values().collect(), font_paths)
+}
+
+pub fn discover_assets_dir() -> PathBuf {
+    let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|p| p.join("assets"));
+    if let Some(ref p) = manifest_root {
+        if p.is_dir() {
+            return p.clone();
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for candidate in [
+                dir.join("assets"),
+                dir.join("../Resources/assets"),
+                dir.join("../../assets"),
+            ] {
+                if candidate.is_dir() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    PathBuf::from("assets")
+}
+
+pub fn brush_shape_to_proto(s: BrushShape) -> BrushShapeKind {
+    match s {
+        BrushShape::Circle => BrushShapeKind::Circle,
+        BrushShape::Triangle => BrushShapeKind::Triangle,
+        BrushShape::Square => BrushShapeKind::Square,
+        BrushShape::Star => BrushShapeKind::Star,
+    }
+}
+
+pub fn brush_shape_from_proto(s: BrushShapeKind) -> BrushShape {
+    match s {
+        BrushShapeKind::Circle => BrushShape::Circle,
+        BrushShapeKind::Triangle => BrushShape::Triangle,
+        BrushShapeKind::Square => BrushShape::Square,
+        BrushShapeKind::Star => BrushShape::Star,
+    }
+}
+
+pub fn brush_preset_to_info(p: &BrushPreset, is_builtin: bool) -> BrushPresetInfo {
+    BrushPresetInfo {
+        id: p.id.clone(),
+        name: p.name.clone(),
+        is_builtin,
+        shape: brush_shape_to_proto(p.shape),
+        shape_id: p.resolved_shape_id(),
+        author: p.author.clone().unwrap_or_default(),
+        version: p.version.clone().unwrap_or_default(),
+        spacing: p.spacing,
+        hardness: p.hardness,
+        flow: p.flow,
+        scatter: p.scatter,
+        random_rotation: p.random_rotation,
+        smooth_rotation: p.smooth_rotation,
+        rotation_jitter: p.rotation_jitter,
+        antialias_level: p.antialias_level as i64,
+        hollow_enabled: p.hollow_enabled,
+        hollow_ratio: p.hollow_ratio,
+        hollow_erase_occluded_parts: p.hollow_erase_occluded_parts,
+        auto_sharp_taper: p.auto_sharp_taper,
+        snap_to_pixel: p.snap_to_pixel,
+        screentone_enabled: p.screentone_enabled,
+        screentone_spacing: p.screentone_spacing,
+        screentone_dot_size: p.screentone_dot_size,
+        screentone_rotation: p.screentone_rotation,
+        screentone_softness: p.screentone_softness,
+        screentone_shape: brush_shape_to_proto(p.screentone_shape),
+    }
+}
+
+pub fn brush_preset_from_info(info: &BrushPresetInfo) -> BrushPreset {
+    BrushPreset {
+        id: info.id.clone(),
+        name: info.name.clone(),
+        shape: brush_shape_from_proto(info.shape.clone()),
+        shape_id: if info.shape_id.is_empty() {
+            None
+        } else {
+            Some(info.shape_id.clone())
+        },
+        author: if info.author.is_empty() {
+            None
+        } else {
+            Some(info.author.clone())
+        },
+        version: if info.version.is_empty() {
+            None
+        } else {
+            Some(info.version.clone())
+        },
+        spacing: info.spacing,
+        hardness: info.hardness,
+        flow: info.flow,
+        scatter: info.scatter,
+        random_rotation: info.random_rotation,
+        smooth_rotation: info.smooth_rotation,
+        rotation_jitter: info.rotation_jitter,
+        antialias_level: info.antialias_level.clamp(0, 9) as i32,
+        hollow_enabled: info.hollow_enabled,
+        hollow_ratio: info.hollow_ratio,
+        hollow_erase_occluded_parts: info.hollow_erase_occluded_parts,
+        auto_sharp_taper: info.auto_sharp_taper,
+        snap_to_pixel: info.snap_to_pixel,
+        screentone_enabled: info.screentone_enabled,
+        screentone_spacing: info.screentone_spacing,
+        screentone_dot_size: info.screentone_dot_size,
+        screentone_rotation: info.screentone_rotation,
+        screentone_softness: info.screentone_softness,
+        screentone_shape: brush_shape_from_proto(info.screentone_shape.clone()),
+    }
+    .sanitized()
+}
+
+pub fn slider_range_from_pref(r: PenStrokeSliderRange) -> StrokeSliderRange {
+    match r {
+        PenStrokeSliderRange::Compact => StrokeSliderRange::Compact,
+        PenStrokeSliderRange::Medium => StrokeSliderRange::Medium,
+        PenStrokeSliderRange::Full => StrokeSliderRange::Full,
+        PenStrokeSliderRange::Huge => StrokeSliderRange::Huge,
+    }
+}
+
+pub fn slider_range_to_pref(r: StrokeSliderRange) -> PenStrokeSliderRange {
+    match r {
+        StrokeSliderRange::Compact => PenStrokeSliderRange::Compact,
+        StrokeSliderRange::Medium => PenStrokeSliderRange::Medium,
+        StrokeSliderRange::Full => PenStrokeSliderRange::Full,
+        StrokeSliderRange::Huge => PenStrokeSliderRange::Huge,
+    }
+}
+
+pub fn pressure_profile_from_pref(p: PrefPressureProfile) -> PressureProfile {
+    match p {
+        PrefPressureProfile::TaperEnds => PressureProfile::TaperEnds,
+        PrefPressureProfile::TaperCenter => PressureProfile::TaperCenter,
+        PrefPressureProfile::Auto => PressureProfile::Auto,
+    }
+}
+
+pub fn pressure_profile_to_pref(p: PressureProfile) -> PrefPressureProfile {
+    match p {
+        PressureProfile::TaperEnds => PrefPressureProfile::TaperEnds,
+        PressureProfile::TaperCenter => PrefPressureProfile::TaperCenter,
+        PressureProfile::Auto => PrefPressureProfile::Auto,
+    }
+}
+
+pub fn spray_mode_from_pref(m: PrefSprayMode) -> SprayMode {
+    match m {
+        PrefSprayMode::Smudge => SprayMode::Smudge,
+        PrefSprayMode::Splatter => SprayMode::Splatter,
+    }
+}
+
+pub fn spray_mode_to_pref(m: SprayMode) -> PrefSprayMode {
+    match m {
+        SprayMode::Smudge => PrefSprayMode::Smudge,
+        SprayMode::Splatter => PrefSprayMode::Splatter,
+    }
+}
+
+pub fn swallow_mode_from_pref(m: BucketSwallowColorLineMode) -> SwallowColorLineMode {
+    match m {
+        BucketSwallowColorLineMode::All => SwallowColorLineMode::All,
+        BucketSwallowColorLineMode::Red => SwallowColorLineMode::Red,
+        BucketSwallowColorLineMode::Green => SwallowColorLineMode::Green,
+        BucketSwallowColorLineMode::Blue => SwallowColorLineMode::Blue,
+    }
+}
+
+pub fn swallow_mode_to_pref(m: SwallowColorLineMode) -> BucketSwallowColorLineMode {
+    match m {
+        SwallowColorLineMode::All => BucketSwallowColorLineMode::All,
+        SwallowColorLineMode::Red => BucketSwallowColorLineMode::Red,
+        SwallowColorLineMode::Green => BucketSwallowColorLineMode::Green,
+        SwallowColorLineMode::Blue => BucketSwallowColorLineMode::Blue,
+    }
+}
+
+pub fn layout_from_pref(l: WorkspaceLayoutPreference) -> WorkspaceLayout {
+    match l {
+        WorkspaceLayoutPreference::Floating => WorkspaceLayout::Floating,
+        WorkspaceLayoutPreference::Sai2 => WorkspaceLayout::Sai2,
+        WorkspaceLayoutPreference::Csp => WorkspaceLayout::Csp,
+    }
+}
+
+pub fn layout_to_pref(l: WorkspaceLayout) -> WorkspaceLayoutPreference {
+    match l {
+        WorkspaceLayout::Floating => WorkspaceLayoutPreference::Floating,
+        WorkspaceLayout::Sai2 => WorkspaceLayoutPreference::Sai2,
+        WorkspaceLayout::Csp => WorkspaceLayoutPreference::Csp,
+    }
+}
+
+pub fn locale_from_pref(loc: Option<LocaleOverride>) -> AppLocale {
+    match loc {
+        None => AppLocale::System,
+        Some(LocaleOverride::ZhCn) => AppLocale::ZhHans,
+        Some(LocaleOverride::ZhTw) => AppLocale::ZhHant,
+        Some(LocaleOverride::En) => AppLocale::En,
+        Some(LocaleOverride::Ja) => AppLocale::Ja,
+        Some(LocaleOverride::Ko) => AppLocale::Ko,
+    }
+}
+
+pub fn locale_to_pref(loc: AppLocale) -> Option<LocaleOverride> {
+    match loc {
+        AppLocale::System => None,
+        AppLocale::ZhHans => Some(LocaleOverride::ZhCn),
+        AppLocale::ZhHant => Some(LocaleOverride::ZhTw),
+        AppLocale::En => Some(LocaleOverride::En),
+        AppLocale::Ja => Some(LocaleOverride::Ja),
+        AppLocale::Ko => Some(LocaleOverride::Ko),
+    }
+}
+
+pub fn theme_from_pref(t: PrefThemeMode) -> AppThemeMode {
+    match t {
+        PrefThemeMode::System => AppThemeMode::System,
+        PrefThemeMode::Dark => AppThemeMode::Dark,
+        PrefThemeMode::Light => AppThemeMode::Light,
+    }
+}
+
+pub fn theme_to_pref(t: AppThemeMode) -> PrefThemeMode {
+    match t {
+        AppThemeMode::System => PrefThemeMode::System,
+        AppThemeMode::Dark => PrefThemeMode::Dark,
+        AppThemeMode::Light => PrefThemeMode::Light,
+    }
+}
+
+pub fn dark_tone_from_pref(t: PrefDarkThemeTone) -> DarkThemeTone {
+    match t {
+        PrefDarkThemeTone::DeepGraphite => DarkThemeTone::DeepGraphite,
+        PrefDarkThemeTone::BalancedGray => DarkThemeTone::BalancedGray,
+        PrefDarkThemeTone::SoftNeutral => DarkThemeTone::SoftNeutral,
+    }
+}
+
+pub fn dark_tone_to_pref(t: DarkThemeTone) -> PrefDarkThemeTone {
+    match t {
+        DarkThemeTone::DeepGraphite => PrefDarkThemeTone::DeepGraphite,
+        DarkThemeTone::BalancedGray => PrefDarkThemeTone::BalancedGray,
+        DarkThemeTone::SoftNeutral => PrefDarkThemeTone::SoftNeutral,
+    }
+}
+
+/// 分段线性插值（锚点：`0.0`, `0.25` 方案 A, `0.50` 方案 B, `0.80` 方案 C, `1.0`），
+/// 返回纯中性无彩色单通道字节 `v`（满足 `R = G = B = v`，零蓝偏）。
+fn interpolate_neutral_gray(brightness: f64, anchors: [u8; 5]) -> u8 {
+    let b = if brightness.is_finite() {
+        brightness.clamp(0.0, 1.0)
+    } else {
+        0.50
+    };
+    const KNOTS: [f64; 5] = [0.0, 0.25, 0.50, 0.80, 1.0];
+    let (i0, i1) = if b <= KNOTS[1] {
+        (0, 1)
+    } else if b <= KNOTS[2] {
+        (1, 2)
+    } else if b <= KNOTS[3] {
+        (2, 3)
+    } else {
+        (3, 4)
+    };
+    let span = KNOTS[i1] - KNOTS[i0];
+    let t = if span <= 0.0 {
+        0.0
+    } else {
+        ((b - KNOTS[i0]) / span).clamp(0.0, 1.0)
+    };
+    let v0 = anchors[i0] as f64;
+    let v1 = anchors[i1] as f64;
+    (v0 + (v1 - v0) * t).round().clamp(0.0, 255.0) as u8
+}
+
+#[inline]
+fn gray_to_rgb(v: u8) -> u32 {
+    let b = v as u32;
+    (b << 16) | (b << 8) | b
+}
+
+#[inline]
+fn gray_to_hex(v: u8) -> String {
+    format!("#{v:02X}{v:02X}{v:02X}")
+}
+
+// 5-anchor neutral gray tables: [0.0, 0.25(A), 0.50(B), 0.80(C), 1.0]
+const DARK_SURFACE_CANVAS_ANCHORS: [u8; 5] = [0x14, 0x1E, 0x28, 0x34, 0x3C];
+const DARK_SURFACE_PANEL_ANCHORS: [u8; 5] = [0x1C, 0x27, 0x32, 0x3F, 0x48];
+const DARK_SURFACE_RAISED_ANCHORS: [u8; 5] = [0x22, 0x2E, 0x3A, 0x47, 0x50];
+const DARK_FILL_SUBTLE_ANCHORS: [u8; 5] = [0x2E, 0x3A, 0x46, 0x55, 0x5F];
+const DARK_FILL_STRONG_ANCHORS: [u8; 5] = [0x36, 0x42, 0x4E, 0x5D, 0x67];
+const DARK_CONTROL_BORDER_ANCHORS: [u8; 5] = [0x3E, 0x4A, 0x56, 0x66, 0x70];
+const DARK_CONTROL_THUMB_ANCHORS: [u8; 5] = [0x2B, 0x36, 0x42, 0x50, 0x5A];
+const DARK_TEXT_PRIMARY_ANCHORS: [u8; 5] = [0xE8, 0xEA, 0xEC, 0xF0, 0xF4];
+const DARK_TEXT_SECONDARY_ANCHORS: [u8; 5] = [0xAC, 0xB4, 0xBC, 0xC8, 0xD0];
+const DARK_DISABLED_FG_ANCHORS: [u8; 5] = [0x62, 0x70, 0x7E, 0x8E, 0x98];
+const DARK_DISABLED_SURFACE_ANCHORS: [u8; 5] = [0x18, 0x24, 0x30, 0x3B, 0x44];
+const DARK_ACCENT_ANCHORS: [u8; 5] = [0xE6, 0xE8, 0xEA, 0xEF, 0xF3];
+const DARK_ON_ACCENT_ANCHORS: [u8; 5] = [0x12, 0x18, 0x1E, 0x22, 0x26];
+const DARK_SELECTION_BG_ANCHORS: [u8; 5] = [0x36, 0x42, 0x4E, 0x5D, 0x67];
+const DARK_SELECTION_FG_ANCHORS: [u8; 5] = [0xEC, 0xF0, 0xF4, 0xF8, 0xFA];
+
+/// 计算当前暗色亮度对应的画布暗房底色 `0x00RRGGBB`（`surface.canvas`）。
+pub fn dark_canvas_bg_rgb(brightness: f64) -> u32 {
+    gray_to_rgb(interpolate_neutral_gray(
+        brightness,
+        DARK_SURFACE_CANVAS_ANCHORS,
+    ))
+}
+
+/// 计算当前暗色亮度对应的 18px 标尺底色 `0x00RRGGBB`（`surface.panel`）。
+pub fn dark_ruler_bg_rgb(brightness: f64) -> u32 {
+    gray_to_rgb(interpolate_neutral_gray(
+        brightness,
+        DARK_SURFACE_PANEL_ANCHORS,
+    ))
+}
+
+/// 生成 Bern `WindowSet(palette:)` 实时语义色板 JSON。
+///
+/// 深色一侧全部为 100% 纯中性无彩色（`R=G=B`，零蓝偏）：
+/// - `brightness = 0.25` -> 方案 A（深石墨，`#1E1E1E` / `#272727` / `#2E2E2E` …）
+/// - `brightness = 0.50` -> 方案 B（护眼中深灰，默认，`#282828` / `#323232` / `#3A3A3A` …）
+/// - `brightness = 0.80` -> 方案 C（柔光中性灰，`#343434` / `#3F3F3F` / `#474747` …）
+pub fn build_runtime_palette_json(brightness: f64) -> String {
+    let dark_canvas = gray_to_hex(interpolate_neutral_gray(
+        brightness,
+        DARK_SURFACE_CANVAS_ANCHORS,
+    ));
+    let dark_panel = gray_to_hex(interpolate_neutral_gray(
+        brightness,
+        DARK_SURFACE_PANEL_ANCHORS,
+    ));
+    let dark_raised = gray_to_hex(interpolate_neutral_gray(
+        brightness,
+        DARK_SURFACE_RAISED_ANCHORS,
+    ));
+    let dark_fill_subtle = gray_to_hex(interpolate_neutral_gray(
+        brightness,
+        DARK_FILL_SUBTLE_ANCHORS,
+    ));
+    let dark_fill_strong = gray_to_hex(interpolate_neutral_gray(
+        brightness,
+        DARK_FILL_STRONG_ANCHORS,
+    ));
+    let dark_border = gray_to_hex(interpolate_neutral_gray(
+        brightness,
+        DARK_CONTROL_BORDER_ANCHORS,
+    ));
+    let dark_control_thumb = gray_to_hex(interpolate_neutral_gray(
+        brightness,
+        DARK_CONTROL_THUMB_ANCHORS,
+    ));
+    let dark_text_primary = gray_to_hex(interpolate_neutral_gray(
+        brightness,
+        DARK_TEXT_PRIMARY_ANCHORS,
+    ));
+    let dark_text_secondary = gray_to_hex(interpolate_neutral_gray(
+        brightness,
+        DARK_TEXT_SECONDARY_ANCHORS,
+    ));
+    let dark_disabled_fg = gray_to_hex(interpolate_neutral_gray(
+        brightness,
+        DARK_DISABLED_FG_ANCHORS,
+    ));
+    let dark_disabled_surface = gray_to_hex(interpolate_neutral_gray(
+        brightness,
+        DARK_DISABLED_SURFACE_ANCHORS,
+    ));
+    let dark_accent = gray_to_hex(interpolate_neutral_gray(brightness, DARK_ACCENT_ANCHORS));
+    let dark_on_accent = gray_to_hex(interpolate_neutral_gray(
+        brightness,
+        DARK_ON_ACCENT_ANCHORS,
+    ));
+    let dark_sel_bg = gray_to_hex(interpolate_neutral_gray(
+        brightness,
+        DARK_SELECTION_BG_ANCHORS,
+    ));
+    let dark_sel_fg = gray_to_hex(interpolate_neutral_gray(
+        brightness,
+        DARK_SELECTION_FG_ANCHORS,
+    ));
+
+    json!({
+        "surface.canvas":       { "light": "#ECECEF", "dark": dark_canvas },
+        "surface.panel":        { "light": "#E5E5E9", "dark": dark_panel },
+        "surface.raised":       { "light": "#F4F4F6", "dark": dark_raised },
+        "fill.subtle":          { "light": "#E0E0E6", "dark": dark_fill_subtle },
+        "fill.strong":          { "light": "#D4D4DC", "dark": dark_fill_strong },
+        "control.border":       { "light": "#BCBCC6", "dark": dark_border },
+        "control.track":        { "light": "#D8D8E0", "dark": dark_fill_subtle },
+        "control.thumb":        { "light": "#FFFFFF", "dark": dark_control_thumb },
+        "focus.indicator":      { "light": "#18181C", "dark": dark_accent },
+        "text.primary":         { "light": "#141418", "dark": dark_text_primary },
+        "text.secondary":       { "light": "#52525C", "dark": dark_text_secondary },
+        "text.placeholder":     { "light": "#8A8A94", "dark": dark_disabled_fg },
+        "icon.primary":         { "light": "#141418", "dark": dark_text_primary },
+        "icon.secondary":       { "light": "#52525C", "dark": dark_text_secondary },
+        "disabled.foreground":  { "light": "#9A9AA4", "dark": dark_disabled_fg },
+        "disabled.surface":     { "light": "#EEEEF2", "dark": dark_disabled_surface },
+        "accent":               { "light": "#18181C", "dark": dark_accent },
+        "on_accent":            { "light": "#F8F8FA", "dark": dark_on_accent },
+        "selection.background": { "light": "#D6D6DF", "dark": dark_sel_bg },
+        "selection.foreground": { "light": "#101014", "dark": dark_sel_fg },
+    })
+    .to_string()
+}
+
+/// Normalize a 24-bit RGB value (`0x00RRGGBB`, e.g. from Bern `ColorPicker`) or
+/// 32-bit ARGB (`0xAARRGGBB`) into a valid ARGB with non-zero alpha.
+pub fn normalize_opaque_color_argb(raw: i64) -> u32 {
+    let v = (raw as u64 & 0xFFFF_FFFF) as u32;
+    if (v >> 24) == 0 {
+        0xFF00_0000 | (v & 0x00FF_FFFF)
+    } else {
+        v
+    }
+}
+
+#[cfg(test)]
+mod view_color_bridge_tests {
+    use crate::native_bridge::misarin_bridge_set_hsv;
+    use crate::MisaRinEngine;
+    use misa_rin_protocol::misarin::{Commands, Engine};
+    use std::sync::Mutex;
+
+    /// Serialize tests that bind the process-global `native_bridge` singleton (`ACTIVE_CORE`).
+    static BRIDGE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn view_rounding_24bit_color_picker_and_bridge_set_hsv() {
+        let _bridge_guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!(
+            "misarin2-view-color-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        engine.bind_native_bridge();
+
+        // 1. Zoom/rotation rounding in protocol state while preserving full internal precision.
+        {
+            let core = engine.shared_core();
+            let mut g = core.lock().unwrap();
+            let doc = g.active_doc_mut();
+            doc.view_zoom = 0.5325520833333334;
+            doc.view_rotation_deg = -12.349;
+            g.bridge_mutated = true;
+        }
+        engine.wake();
+        assert_eq!(engine.state().view.zoom, 0.53);
+        assert_eq!(engine.state().view.rotation_deg, -12.3);
+        {
+            let core = engine.shared_core();
+            let g = core.lock().unwrap();
+            assert!((g.active_doc().view_zoom - 0.5325520833333334).abs() < 1e-12);
+        }
+
+        // 2. 24-bit ColorPicker values (including black 0x000000) auto-promote to opaque ARGB
+        //    internally and expose 24-bit RGB in ColorState so Bern ColorPicker never clamps to white.
+        engine.set_primary_color_argb(0x0000_0000).unwrap();
+        assert_eq!(engine.state().color.primary_argb, 0x0000_0000);
+        assert_eq!(engine.state().color.primary_a, 255);
+        assert_eq!(engine.state().color.primary_hex, "#000000");
+
+        engine.set_secondary_color_argb(0x00E8_4C6F).unwrap();
+        assert_eq!(engine.state().color.secondary_argb, 0x00E8_4C6F);
+        assert_eq!(engine.state().color.secondary_hex, "#E84C6F");
+
+        // 3. `misarin_bridge_set_hsv` updates primary color & preserves hue even on black.
+        assert_eq!(misarin_bridge_set_hsv(210.0, 0.0, 0.0), 1);
+        engine.wake();
+        assert!((engine.state().color.primary_h - 210.0).abs() < 1e-3);
+        assert_eq!(engine.state().color.primary_argb, 0x0000_0000);
+
+        assert_eq!(misarin_bridge_set_hsv(346.5, 0.672, 0.910), 1);
+        engine.wake();
+        assert!(engine.state().color.primary_r > 220);
+        assert!(engine.state().color.primary_argb <= 0x00FF_FFFF);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn runtime_palette_schemes_neutrality_and_bridge_sync() {
+        let _bridge_guard = BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        use crate::core_state::{build_runtime_palette_json, dark_canvas_bg_rgb, dark_ruler_bg_rgb};
+        use crate::native_bridge::{
+            misarin_bridge_dark_canvas_bg_rgb, misarin_bridge_dark_ruler_bg_rgb,
+            misarin_bridge_overlay_revision,
+        };
+        use misa_rin_protocol::misarin::DarkThemeTone;
+
+        // Scheme A (0.25) exact hex verification
+        let pal_a: serde_json::Value =
+            serde_json::from_str(&build_runtime_palette_json(0.25)).unwrap();
+        assert_eq!(pal_a["surface.canvas"]["dark"], "#1E1E1E");
+        assert_eq!(pal_a["surface.panel"]["dark"], "#272727");
+        assert_eq!(pal_a["surface.raised"]["dark"], "#2E2E2E");
+        assert_eq!(pal_a["fill.subtle"]["dark"], "#3A3A3A");
+        assert_eq!(pal_a["fill.strong"]["dark"], "#424242");
+        assert_eq!(pal_a["control.border"]["dark"], "#4A4A4A");
+        assert_eq!(pal_a["control.thumb"]["dark"], "#363636");
+        assert_eq!(pal_a["control.thumb"]["light"], "#FFFFFF");
+        assert_eq!(pal_a["text.primary"]["dark"], "#EAEAEA");
+        assert_eq!(pal_a["text.secondary"]["dark"], "#B4B4B4");
+        assert_eq!(pal_a["icon.primary"]["dark"], "#EAEAEA");
+        assert_eq!(pal_a["icon.secondary"]["dark"], "#B4B4B4");
+        assert_eq!(pal_a["disabled.foreground"]["dark"], "#707070");
+        assert_eq!(pal_a["disabled.surface"]["dark"], "#242424");
+        assert_eq!(pal_a["accent"]["dark"], "#E8E8E8");
+        assert_eq!(pal_a["on_accent"]["dark"], "#181818");
+        assert_eq!(pal_a["selection.background"]["dark"], "#424242");
+        assert_eq!(pal_a["selection.foreground"]["dark"], "#F0F0F0");
+
+        // Scheme B (0.50 default) exact hex verification
+        let pal_b: serde_json::Value =
+            serde_json::from_str(&build_runtime_palette_json(0.50)).unwrap();
+        assert_eq!(pal_b["surface.canvas"]["dark"], "#282828");
+        assert_eq!(pal_b["surface.panel"]["dark"], "#323232");
+        assert_eq!(pal_b["surface.raised"]["dark"], "#3A3A3A");
+        assert_eq!(pal_b["fill.subtle"]["dark"], "#464646");
+        assert_eq!(pal_b["fill.strong"]["dark"], "#4E4E4E");
+        assert_eq!(pal_b["control.border"]["dark"], "#565656");
+        assert_eq!(pal_b["control.thumb"]["dark"], "#424242");
+        assert_eq!(pal_b["control.thumb"]["light"], "#FFFFFF");
+        assert_eq!(pal_b["text.primary"]["dark"], "#ECECEC");
+        assert_eq!(pal_b["text.secondary"]["dark"], "#BCBCBC");
+        assert_eq!(pal_b["icon.primary"]["dark"], "#ECECEC");
+        assert_eq!(pal_b["icon.secondary"]["dark"], "#BCBCBC");
+        assert_eq!(pal_b["disabled.foreground"]["dark"], "#7E7E7E");
+        assert_eq!(pal_b["disabled.surface"]["dark"], "#303030");
+        assert_eq!(pal_b["accent"]["dark"], "#EAEAEA");
+        assert_eq!(pal_b["on_accent"]["dark"], "#1E1E1E");
+        assert_eq!(pal_b["selection.background"]["dark"], "#4E4E4E");
+        assert_eq!(pal_b["selection.foreground"]["dark"], "#F4F4F4");
+        assert_eq!(pal_b["surface.canvas"]["light"], "#ECECEF");
+        assert_eq!(pal_b["surface.panel"]["light"], "#E5E5E9");
+        assert_eq!(pal_b["surface.raised"]["light"], "#F4F4F6");
+
+        // Scheme C (0.80) exact hex verification
+        let pal_c: serde_json::Value =
+            serde_json::from_str(&build_runtime_palette_json(0.80)).unwrap();
+        assert_eq!(pal_c["surface.canvas"]["dark"], "#343434");
+        assert_eq!(pal_c["surface.panel"]["dark"], "#3F3F3F");
+        assert_eq!(pal_c["surface.raised"]["dark"], "#474747");
+        assert_eq!(pal_c["fill.subtle"]["dark"], "#555555");
+        assert_eq!(pal_c["fill.strong"]["dark"], "#5D5D5D");
+        assert_eq!(pal_c["control.border"]["dark"], "#666666");
+        assert_eq!(pal_c["control.thumb"]["dark"], "#505050");
+        assert_eq!(pal_c["control.thumb"]["light"], "#FFFFFF");
+        assert_eq!(pal_c["text.primary"]["dark"], "#F0F0F0");
+        assert_eq!(pal_c["text.secondary"]["dark"], "#C8C8C8");
+        assert_eq!(pal_c["icon.primary"]["dark"], "#F0F0F0");
+        assert_eq!(pal_c["icon.secondary"]["dark"], "#C8C8C8");
+        assert_eq!(pal_c["disabled.foreground"]["dark"], "#8E8E8E");
+        assert_eq!(pal_c["disabled.surface"]["dark"], "#3B3B3B");
+        assert_eq!(pal_c["accent"]["dark"], "#EFEFEF");
+        assert_eq!(pal_c["on_accent"]["dark"], "#222222");
+        assert_eq!(pal_c["selection.background"]["dark"], "#5D5D5D");
+        assert_eq!(pal_c["selection.foreground"]["dark"], "#F8F8F8");
+
+        fn hex_luminance(hex: &str) -> f64 {
+            let linear = |c: u8| {
+                let v = c as f64 / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            let r = u8::from_str_radix(&hex[1..3], 16).unwrap();
+            let g = u8::from_str_radix(&hex[3..5], 16).unwrap();
+            let b = u8::from_str_radix(&hex[5..7], 16).unwrap();
+            0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        }
+        fn contrast_ratio(a: &str, b: &str) -> f64 {
+            let la = hex_luminance(a);
+            let lb = hex_luminance(b);
+            (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+        }
+
+        // Continuous range 0.0..=1.0: strict R=G=B neutrality, clear surface hierarchy,
+        // and high-contrast thumb/accent/on_accent separation in both light and dark modes.
+        for step in 0..=20 {
+            let b = step as f64 / 20.0;
+            let pal: serde_json::Value =
+                serde_json::from_str(&build_runtime_palette_json(b)).unwrap();
+            let obj = pal.as_object().unwrap();
+            for (role, pair) in obj {
+                let dark = pair["dark"].as_str().unwrap();
+                assert_eq!(dark.len(), 7, "role {role} dark hex invalid: {dark}");
+                assert!(dark.starts_with('#'));
+                let r = u8::from_str_radix(&dark[1..3], 16).unwrap();
+                let g = u8::from_str_radix(&dark[3..5], 16).unwrap();
+                let bl = u8::from_str_radix(&dark[5..7], 16).unwrap();
+                assert_eq!(r, g, "role {role} at b={b} must be neutral (R=G): {dark}");
+                assert_eq!(g, bl, "role {role} at b={b} must be neutral (G=B): {dark}");
+            }
+            for mode in ["light", "dark"] {
+                let thumb = pal["control.thumb"][mode].as_str().unwrap();
+                let accent = pal["accent"][mode].as_str().unwrap();
+                let on_accent = pal["on_accent"][mode].as_str().unwrap();
+                let panel = pal["surface.panel"][mode].as_str().unwrap();
+                let track = pal["control.track"][mode].as_str().unwrap();
+                let focus = pal["focus.indicator"][mode].as_str().unwrap();
+
+                assert_ne!(
+                    thumb, accent,
+                    "control.thumb must differ from accent in {mode} mode at b={b}"
+                );
+                assert_ne!(
+                    thumb, panel,
+                    "control.thumb must differ from surface.panel in {mode} mode at b={b}"
+                );
+                assert_ne!(
+                    thumb, track,
+                    "control.thumb must differ from control.track in {mode} mode at b={b}"
+                );
+                assert!(
+                    contrast_ratio(thumb, accent) >= 4.5,
+                    "control.thumb ({thumb}) vs accent ({accent}) contrast too low in {mode} at b={b}: {:.2}",
+                    contrast_ratio(thumb, accent)
+                );
+                assert!(
+                    contrast_ratio(accent, on_accent) >= 4.5,
+                    "accent ({accent}) vs on_accent ({on_accent}) contrast too low in {mode} at b={b}: {:.2}",
+                    contrast_ratio(accent, on_accent)
+                );
+                assert!(
+                    contrast_ratio(focus, panel) >= 4.5,
+                    "focus.indicator ({focus}) vs surface.panel ({panel}) contrast too low in {mode} at b={b}: {:.2}",
+                    contrast_ratio(focus, panel)
+                );
+            }
+            // Dark mode monotonic elevation: canvas < panel < raised < thumb < track < border < accent
+            let dark_gray = |role: &str| {
+                u8::from_str_radix(&pal[role]["dark"].as_str().unwrap()[1..3], 16).unwrap()
+            };
+            assert!(dark_gray("surface.canvas") < dark_gray("surface.panel"));
+            assert!(dark_gray("surface.panel") < dark_gray("surface.raised"));
+            assert!(dark_gray("surface.raised") < dark_gray("control.thumb"));
+            assert!(dark_gray("control.thumb") < dark_gray("control.track"));
+            assert!(dark_gray("control.track") < dark_gray("control.border"));
+            assert!(dark_gray("control.border") < dark_gray("accent"));
+            assert!(dark_canvas_bg_rgb(b) < dark_ruler_bg_rgb(b));
+        }
+        assert_eq!(dark_canvas_bg_rgb(0.0), 0x141414);
+        assert_eq!(dark_canvas_bg_rgb(1.0), 0x3C3C3C);
+
+        // Engine commands + native bridge sync + companion JSON persistence
+        let dir = std::env::temp_dir().join(format!(
+            "misarin2-palette-bridge-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        engine.bind_native_bridge();
+        assert_eq!(engine.state().preferences.dark_tone, DarkThemeTone::BalancedGray);
+        assert!((engine.state().preferences.dark_brightness - 0.50).abs() < 1e-9);
+        assert_eq!(misarin_bridge_dark_canvas_bg_rgb(), 0x282828);
+        assert_eq!(misarin_bridge_dark_ruler_bg_rgb(), 0x323232);
+
+        let rev_before = misarin_bridge_overlay_revision();
+        engine.set_dark_theme_tone(DarkThemeTone::SoftNeutral).unwrap();
+        assert!(misarin_bridge_overlay_revision() > rev_before);
+        assert_eq!(engine.state().preferences.dark_tone, DarkThemeTone::SoftNeutral);
+        assert!((engine.state().preferences.dark_brightness - 0.80).abs() < 1e-9);
+        assert_eq!(misarin_bridge_dark_canvas_bg_rgb(), 0x343434);
+        assert_eq!(misarin_bridge_dark_ruler_bg_rgb(), 0x3F3F3F);
+
+        engine.set_dark_brightness(0.25).unwrap();
+        assert_eq!(engine.state().preferences.dark_tone, DarkThemeTone::DeepGraphite);
+        assert_eq!(misarin_bridge_dark_canvas_bg_rgb(), 0x1E1E1E);
+        assert_eq!(misarin_bridge_dark_ruler_bg_rgb(), 0x272727);
+
+        // Reload engine from same directory: appearance_tuning.json restores 0.25 / DeepGraphite
+        let reloaded = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        assert_eq!(reloaded.state().preferences.dark_tone, DarkThemeTone::DeepGraphite);
+        assert!((reloaded.state().preferences.dark_brightness - 0.25).abs() < 1e-9);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+pub fn argb_to_hex(argb: u32) -> String {
+    PaletteColor::from_argb32(argb).to_hex()
+}
+
+pub fn parse_hex_argb(hex: &str) -> Option<u32> {
+    let clean = hex.trim().trim_start_matches('#');
+    match clean.len() {
+        6 => {
+            let rgb = u32::from_str_radix(clean, 16).ok()?;
+            Some(0xFF00_0000 | rgb)
+        }
+        8 => u32::from_str_radix(clean, 16).ok(),
+        _ => None,
+    }
+}
+
+pub fn rgb_to_hsv_f64(r: u8, g: u8, b: u8) -> (f64, f64, f64) {
+    let rf = r as f64 / 255.0;
+    let gf = g as f64 / 255.0;
+    let bf = b as f64 / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let delta = max - min;
+    let h = if delta == 0.0 {
+        0.0
+    } else if (max - rf).abs() < 1e-9 {
+        60.0 * (((gf - bf) / delta) % 6.0)
+    } else if (max - gf).abs() < 1e-9 {
+        60.0 * (((bf - rf) / delta) + 2.0)
+    } else {
+        60.0 * (((rf - gf) / delta) + 4.0)
+    };
+    let h = if h < 0.0 { h + 360.0 } else { h };
+    let s = if max == 0.0 { 0.0 } else { delta / max };
+    (h, s, max)
+}
+
+pub fn hsv_to_argb(h: f64, s: f64, v: f64, alpha: u8) -> u32 {
+    let h = h.rem_euclid(360.0);
+    let s = s.clamp(0.0, 1.0);
+    let v = v.clamp(0.0, 1.0);
+    let c = v * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r1, g1, b1) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    let r = ((r1 + m) * 255.0).round().clamp(0.0, 255.0) as u32;
+    let g = ((g1 + m) * 255.0).round().clamp(0.0, 255.0) as u32;
+    let b = ((b1 + m) * 255.0).round().clamp(0.0, 255.0) as u32;
+    ((alpha as u32) << 24) | (r << 16) | (g << 8) | b
+}
+
+/// Scan recent projects, stored autosave projects, and total autosave byte size off-lock.
+pub fn scan_project_lists(
+    store: &ProjectStore,
+) -> (Option<Vec<ProjectRecordInfo>>, Option<Vec<ProjectRecordInfo>>, u64) {
+    let recents = store.list_recent_projects().ok().map(|list| {
+        list.into_iter()
+            .map(|s| summary_to_record(s, 0, "recent"))
+            .collect()
+    });
+    let autosaves = store.list_stored_projects().ok().map(|list| {
+        list.into_iter()
+            .map(|info| {
+                if let Some(summary) = info.summary {
+                    summary_to_record(summary, info.file_size, "autosave")
+                } else {
+                    ProjectRecordInfo {
+                        id: info.file_name.clone(),
+                        name: info.display_name,
+                        path: info.path.to_string_lossy().into_owned(),
+                        width: 0,
+                        height: 0,
+                        file_size_bytes: info.file_size as i64,
+                        updated_at_micros: info.last_modified_micros,
+                        preview_url: mem_images::blank_placeholder(),
+                    }
+                }
+            })
+            .collect()
+    });
+    let total_bytes = store.autosave_directory_size_bytes();
+    (recents, autosaves, total_bytes)
+}
+
+/// Compare two project record lists by metadata (ignoring ephemeral versioned preview URLs).
+pub fn project_lists_metadata_equal(a: &[ProjectRecordInfo], b: &[ProjectRecordInfo]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b.iter()).all(|(x, y)| {
+            x.id == y.id
+                && x.name == y.name
+                && x.path == y.path
+                && x.width == y.width
+                && x.height == y.height
+                && x.file_size_bytes == y.file_size_bytes
+                && x.updated_at_micros == y.updated_at_micros
+        })
+}
+
+fn summary_to_record(summary: ProjectSummary, file_size: u64, bucket: &str) -> ProjectRecordInfo {
+    let preview_url = summary
+        .preview_bytes
+        .filter(|b| !b.is_empty())
+        .map(|bytes| mem_images::put_png(&format!("project/{bucket}/{}", summary.id), bytes))
+        .unwrap_or_else(mem_images::blank_placeholder);
+    ProjectRecordInfo {
+        id: summary.id,
+        name: summary.name,
+        path: summary.path,
+        width: summary.settings.width.round() as i64,
+        height: summary.settings.height.round() as i64,
+        file_size_bytes: file_size as i64,
+        updated_at_micros: summary.updated_at_micros,
+        preview_url,
+    }
+}
+
+pub fn make_layer_from_rgba(name: impl Into<String>, rgba: &[u8], img_w: u32, img_h: u32, canvas_w: u32, canvas_h: u32) -> LiveLayer {
+    let mut layer = LiveLayer::blank(name, canvas_w, canvas_h);
+    let src_argb = rgba_to_argb(rgba);
+    let off_x = ((canvas_w as i32 - img_w as i32) / 2).max(0) as usize;
+    let off_y = ((canvas_h as i32 - img_h as i32) / 2).max(0) as usize;
+    let cw = canvas_w as usize;
+    let ch = canvas_h as usize;
+    let sw = img_w as usize;
+    let sh = img_h as usize;
+    let dst_pixels = layer.pixels_mut();
+    for y in 0..sh {
+        let cy = off_y + y;
+        if cy >= ch {
+            break;
+        }
+        for x in 0..sw {
+            let cx = off_x + x;
+            if cx >= cw {
+                break;
+            }
+            if let Some(&px) = src_argb.get(y * sw + x) {
+                dst_pixels[cy * cw + cx] = px;
+            }
+        }
+    }
+    layer.id = generate_layer_id();
+    layer.thumb_dirty = true;
+    layer
+}
+
+pub fn create_palette_card(name: impl Into<String>, colors: &[PaletteColor], count_existing: usize) -> PaletteCardInfo {
+    let colors_argb: Vec<i64> = colors.iter().map(|c| c.to_argb32() as i64).collect();
+    let colors_hex: Vec<String> = colors.iter().map(|c| c.to_hex()).collect();
+    PaletteCardInfo {
+        id: format!("pal_{}", generate_project_id()),
+        name: name.into(),
+        colors_argb,
+        colors_hex,
+        pos_x: 32.0 + (count_existing as f64 * 24.0),
+        pos_y: 80.0 + (count_existing as f64 * 24.0),
+    }
+}
+
+pub fn create_reference_card(
+    title: impl Into<String>,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    count_existing: usize,
+) -> LiveReferenceCard {
+    let id = format!("ref_{}", generate_project_id());
+    let image_url = mem_images::put_rgba(&format!("ref/{id}"), &rgba, width, height);
+    LiveReferenceCard {
+        id,
+        title: title.into(),
+        img_width: width,
+        img_height: height,
+        rgba,
+        image_url,
+        pos_x: 48.0 + (count_existing as f64 * 28.0),
+        pos_y: 72.0 + (count_existing as f64 * 28.0),
+        width: (width as f64).clamp(160.0, 360.0),
+        height: (height as f64).clamp(160.0, 360.0),
+        zoom: 1.0,
+        pan_x: 0.0,
+        pan_y: 0.0,
+    }
+}
+
+pub fn format_stroke_size_label(size: f64) -> String {
+    let clean = round_stroke_width(size);
+    if (clean - clean.round()).abs() < 1e-6 {
+        format!("{}", clean.round() as i64)
+    } else {
+        format!("{clean:.1}")
+    }
+}
+
+pub const VIEW_ZOOM_SLIDER_MIN: f64 = 0.05;
+pub const VIEW_ZOOM_SLIDER_MAX: f64 = 32.0;
+
+/// Map canvas view zoom (`0.05..=32.0`) logarithmically into slider position (`0.0..=1.0`),
+/// allocating ~68% of the slider comfort range to the frequently used `5%–400%` zone.
+pub fn zoom_to_log_pos(zoom: f64) -> f64 {
+    if !zoom.is_finite() {
+        return 0.0;
+    }
+    let clamped = zoom.clamp(VIEW_ZOOM_SLIDER_MIN, VIEW_ZOOM_SLIDER_MAX);
+    let t = (clamped / VIEW_ZOOM_SLIDER_MIN).ln()
+        / (VIEW_ZOOM_SLIDER_MAX / VIEW_ZOOM_SLIDER_MIN).ln();
+    let pos = (t.clamp(0.0, 1.0) * 10_000.0).round() / 10_000.0;
+    if pos == 0.0 { 0.0 } else { pos }
+}
+
+/// Inverse of `zoom_to_log_pos`: map slider position (`0.0..=1.0`) back to canvas view zoom (`0.05..=32.0`).
+pub fn log_pos_to_zoom(pos: f64) -> f64 {
+    if !pos.is_finite() {
+        return 1.0;
+    }
+    let t = pos.clamp(0.0, 1.0);
+    let raw = VIEW_ZOOM_SLIDER_MIN * (VIEW_ZOOM_SLIDER_MAX / VIEW_ZOOM_SLIDER_MIN).powf(t);
+    raw.clamp(VIEW_ZOOM_SLIDER_MIN, VIEW_ZOOM_SLIDER_MAX)
+}
+
+pub fn size_to_log_pos(size: f64, min: f64, max: f64) -> f64 {
+    if !size.is_finite() || max <= min || min <= 0.0 {
+        return 0.0;
+    }
+    let clamped = size.clamp(min, max);
+    let t = (clamped / min).ln() / (max / min).ln();
+    let pos = (t.clamp(0.0, 1.0) * 10_000.0).round() / 100.0;
+    if pos == 0.0 { 0.0 } else { pos }
+}
+
+pub fn log_pos_to_size(pos: f64, min: f64, max: f64) -> f64 {
+    if !pos.is_finite() || max <= min || min <= 0.0 {
+        return min;
+    }
+    let t = pos.clamp(0.0, 100.0) / 100.0;
+    let raw = min * (max / min).powf(t);
+    round_stroke_width_clamped(raw, min, max)
+}
+
+pub fn int_to_linear_pos(value: u8, max_val: u8) -> f64 {
+    if max_val == 0 {
+        return 0.0;
+    }
+    let t = (value.min(max_val) as f64) / (max_val as f64);
+    let pos = (t * 10_000.0).round() / 100.0;
+    if pos == 0.0 { 0.0 } else { pos }
+}
+
+pub fn linear_pos_to_int(pos: f64, max_val: u8) -> u8 {
+    if !pos.is_finite() {
+        return 0;
+    }
+    let t = pos.clamp(0.0, 100.0) / 100.0;
+    (t * max_val as f64).round().clamp(0.0, max_val as f64) as u8
+}
+
+pub fn ratio_to_pct(ratio: f64) -> i64 {
+    if !ratio.is_finite() {
+        return 0;
+    }
+    (ratio.clamp(0.0, 1.0) * 100.0).round() as i64
+}
+
+pub fn pct_to_ratio(pct: f64) -> f64 {
+    if !pct.is_finite() {
+        return 0.0;
+    }
+    let p = pct.clamp(0.0, 100.0).round();
+    if p == 0.0 { 0.0 } else { p / 100.0 }
+}
+
+pub fn step_ratio_by_delta(current_ratio: f64, delta: f64) -> f64 {
+    if !delta.is_finite() || delta == 0.0 {
+        return round_ratio(current_ratio);
+    }
+    let delta_pct = if delta.abs() < 1.0 {
+        delta * 100.0
+    } else {
+        delta
+    };
+    let next_pct = (ratio_to_pct(current_ratio) as f64 + delta_pct)
+        .round()
+        .clamp(0.0, 100.0);
+    pct_to_ratio(next_pct)
+}
+
+pub fn _keep_argb_helper(_pixels: &[u32]) -> Vec<u8> {
+    argb_to_rgba(_pixels)
+}

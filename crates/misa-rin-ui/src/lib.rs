@@ -1,0 +1,759 @@
+//! MisaRin2 Bern declarative UI root:
+//! - Pure monochrome darkroom sharp-geometry `style!` (zero blue accents, 2px crisp geometry)
+//! - `WindowSet` with runtime appearance binding and complete 11-group native `MenuBar`
+//!   (App / File / Edit / Image / Layer / Selection / Filter / Tools / View / Workspace / Window)
+//! - Unified PC (`expanded`) / iPad (`medium`) / iPhone (`compact`) workspace shell.
+
+pub mod canvas_view;
+pub mod dialogs;
+pub mod dialogs_3d;
+pub mod dialogs_project;
+pub mod menu;
+pub mod panels;
+pub mod state;
+pub mod tool_bar;
+pub mod workspace;
+
+use crate::state::StudioDraft;
+use crate::workspace::*;
+use bern::prelude::*;
+use misa_rin_protocol::misarin::{
+    self, CanvasTool, DialogKind, FilterKind, PerspectiveMode, WorkspaceLayout,
+};
+
+style! {
+    Stack.darkroom_root {
+        background: surface.canvas,
+    }
+    Stack.dock_panel {
+        background: surface.panel,
+    }
+    Stack.dock_column {
+        background: surface.raised,
+    }
+    Stack.tool_rail {
+        background: surface.panel,
+    }
+    Stack.hud_panel {
+        background: surface.raised,
+        border: control.border,
+        corner: 2,
+    }
+    Stack.modal_surface {
+        background: surface.raised,
+        border: control.border,
+        corner: 4,
+    }
+    Stack.tab_strip {
+        background: surface.panel,
+        corner: 0,
+    }
+    Stack.tool_strip {
+        background: surface.raised,
+        corner: 0,
+    }
+    Stack.scrub_box {
+        background: surface.canvas,
+        border: control.border,
+        corner: 2,
+    }
+    Stack.scrub_box_active {
+        background: surface.panel,
+        border: accent,
+        corner: 2,
+    }
+    Stack.topbar_ctrl_box {
+        background: surface.panel,
+        border: control.border,
+        corner: 2,
+    }
+    Stack.topbar_ctrl_box_active {
+        background: fill.strong,
+        border: accent,
+        corner: 2,
+    }
+    Stack.dynamics_badge {
+        background: fill.subtle,
+        corner: 2,
+    }
+    Stack.view_group_frame {
+        background: surface.canvas,
+        border: control.border,
+        corner: 2,
+    }
+    Stack.status_strip {
+        background: surface.panel,
+    }
+    Stack.doc_tab_active {
+        background: fill.subtle,
+        corner: 0,
+    }
+    Stack.doc_tab_idle {
+        background: surface.panel,
+        corner: 0,
+    }
+    Stack.active_accent_line {
+        background: accent,
+        corner: 0,
+    }
+    Stack.layer_row {
+        background: surface.raised,
+        corner: 0,
+    }
+    Stack.layer_row_active {
+        background: fill.strong,
+        corner: 0,
+    }
+    Stack.swatch_rose {
+        background: color(light: "#E84C6F", dark: "#E84C6F"),
+        corner: 2,
+    }
+    Stack.swatch_ink {
+        background: color(light: "#1C1C24", dark: "#1C1C24"),
+        border: control.border,
+        corner: 2,
+    }
+    Stack.swatch_skin {
+        background: color(light: "#F3D3B8", dark: "#F3D3B8"),
+        corner: 2,
+    }
+    Stack.swatch_sky {
+        background: color(light: "#69B3E7", dark: "#69B3E7"),
+        corner: 2,
+    }
+    Stack.swatch_green {
+        background: color(light: "#4DA872", dark: "#4DA872"),
+        corner: 2,
+    }
+    Stack.swatch_violet {
+        background: color(light: "#7C6AE8", dark: "#7C6AE8"),
+        corner: 2,
+    }
+    Stack.swatch_charcoal {
+        background: color(light: "#303038", dark: "#303038"),
+        border: control.border,
+        corner: 2,
+    }
+    Stack.swatch_white {
+        background: color(light: "#F4F4F6", dark: "#F4F4F6"),
+        border: control.border,
+        corner: 2,
+    }
+    Stack.swatch_reset_bg {
+        background: color(light: "#FFFFFF", dark: "#FFFFFF"),
+        border: control.border,
+        corner: 0,
+    }
+    Stack.swatch_reset_fg {
+        background: color(light: "#141416", dark: "#141416"),
+        border: control.border,
+        corner: 0,
+    }
+    Stack.trans_swatch_idle {
+        background: fill.subtle,
+        border: control.border,
+        corner: 1,
+    }
+    Stack.trans_swatch_active {
+        background: fill.subtle,
+        border: accent,
+        corner: 1,
+    }
+    Stack.trans_checker_cell {
+        background: fill.strong,
+        corner: 0,
+    }
+    Button.sharp_btn {
+        background: fill.subtle,
+        foreground: text.primary,
+        border: control.border,
+        corner: 2,
+        padding: 6,
+        hover: background(fill.strong) + foreground(selection.foreground) + border(control.border),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: background(disabled.surface) + foreground(disabled.foreground) + border(control.border),
+    }
+    Button.sharp_primary {
+        background: accent,
+        foreground: on_accent,
+        corner: 2,
+        padding: 6,
+        hover: background(selection.foreground) + foreground(on_accent),
+        pressed: background(text.primary) + foreground(on_accent),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
+    }
+    Button.export_sharp {
+        foreground: text.primary,
+        border: control.border,
+        corner: 2,
+        padding: 6,
+        hover: background(accent) + foreground(on_accent) + border(accent),
+        pressed: background(text.primary) + foreground(on_accent) + border(text.primary),
+        disabled: foreground(disabled.foreground) + border(control.border),
+    }
+    Button.sharp_micro {
+        background: fill.subtle,
+        foreground: text.primary,
+        border: control.border,
+        corner: 2,
+        padding: 4,
+        hover: background(fill.strong) + foreground(selection.foreground) + border(control.border),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: background(disabled.surface) + foreground(disabled.foreground) + border(control.border),
+    }
+    Button.sharp_toggle_on {
+        foreground: text.primary,
+        corner: 0,
+        padding: 3,
+        hover: background(fill.strong) + foreground(selection.foreground),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
+    }
+    Button.sharp_toggle_off {
+        foreground: text.secondary,
+        corner: 0,
+        padding: 3,
+        hover: background(fill.strong) + foreground(selection.foreground),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
+    }
+    Button.bare_tab_active {
+        foreground: text.primary,
+        corner: 0,
+        padding: 3,
+        hover: background(fill.strong) + foreground(selection.foreground),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
+    }
+    Button.bare_tab_idle {
+        foreground: text.secondary,
+        corner: 0,
+        padding: 3,
+        hover: background(fill.strong) + foreground(selection.foreground),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
+    }
+    Button.layer_name_active {
+        foreground: text.primary,
+        corner: 0,
+        padding: 2,
+        hover: background(fill.strong) + foreground(selection.foreground),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
+    }
+    Button.layer_name_idle {
+        foreground: text.secondary,
+        corner: 0,
+        padding: 2,
+        hover: background(fill.strong) + foreground(selection.foreground),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
+    }
+    Button.sharp_tab {
+        foreground: text.secondary,
+        corner: 0,
+        padding: 4,
+        hover: background(fill.strong) + foreground(selection.foreground),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
+    }
+    Button.sharp_tab_active {
+        foreground: text.primary,
+        corner: 0,
+        padding: 4,
+        hover: background(fill.strong) + foreground(selection.foreground),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
+    }
+    Button.view_toggle_idle {
+        foreground: text.secondary,
+        corner: 0,
+        padding: 6,
+        hover: background(fill.subtle) + foreground(text.primary),
+        pressed: background(fill.strong) + foreground(text.primary),
+        disabled: foreground(disabled.foreground),
+    }
+    Button.view_toggle_active {
+        background: accent,
+        foreground: on_accent,
+        corner: 0,
+        padding: 6,
+        hover: background(selection.foreground) + foreground(on_accent),
+        pressed: background(text.primary) + foreground(on_accent),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
+    }
+    Button.topbar_doc_action {
+        foreground: text.secondary,
+        corner: 2,
+        padding: 5,
+        hover: background(fill.subtle) + foreground(text.primary),
+        pressed: background(fill.strong) + foreground(text.primary),
+        disabled: foreground(disabled.foreground),
+    }
+    Button.popover_item_idle {
+        foreground: text.primary,
+        corner: 2,
+        padding: 6,
+        hover: background(fill.subtle) + foreground(text.primary),
+        pressed: background(fill.strong) + foreground(text.primary),
+        disabled: foreground(disabled.foreground),
+    }
+    Button.popover_item_active {
+        background: accent,
+        foreground: on_accent,
+        corner: 2,
+        padding: 6,
+        hover: background(selection.foreground) + foreground(on_accent),
+        pressed: background(text.primary) + foreground(on_accent),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
+    }
+    PopoverButton {
+        background: surface.raised,
+        foreground: text.primary,
+    }
+    IconButton.sharp_tool {
+        foreground: icon.secondary,
+        corner: 2,
+        padding: 4,
+        hover: background(fill.strong) + foreground(icon.primary),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
+    }
+    IconButton.sharp_tool_active {
+        background: accent,
+        foreground: on_accent,
+        corner: 2,
+        padding: 4,
+        hover: background(selection.foreground) + foreground(on_accent),
+        pressed: background(text.primary) + foreground(on_accent),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
+    }
+    IconButton.layer_vis_off {
+        foreground: disabled.foreground,
+        corner: 2,
+        padding: 4,
+        hover: background(fill.strong) + foreground(icon.primary),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
+    }
+    IconButton.swatch_micro_icon {
+        foreground: icon.secondary,
+        corner: 2,
+        padding: 1,
+        hover: background(fill.strong) + foreground(icon.primary),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
+    }
+}
+
+#[component]
+pub fn app(
+    app: misarin::Client,
+    windows: AppWindows,
+    #[session] draft: StudioDraft,
+) -> impl View {
+    ui! {
+        WindowSet(
+            handle: AppWindows,
+            primary: main,
+            appearance: app.preferences.theme,
+            palette: app.preferences.runtime_palette_json,
+        ) {
+            Window(
+                id: main,
+                title: tr! {
+                    "zh-Hans" => "MisaRin2 绘画工作室",
+                    "zh-Hant" => "MisaRin2 繪畫工作室",
+                    "en" => "MisaRin2 Studio",
+                    "ja" => "MisaRin2 スタジオ",
+                    "ko" => "MisaRin2 스튜디오"
+                },
+                initial: open,
+                chrome: unified,
+                width: 1440,
+                height: 900,
+                min_width: 360,
+                min_height: 520,
+            ) {
+                studio_workspace(app: app)
+            }
+
+            // Complete 11-group cross-platform native MenuBar:
+            // macOS top bar, iPadOS 26 top bar, Windows WinUI 3 MenuBar, Linux GTK 4 PopoverMenuBar.
+            MenuBar {
+                // 1. App menu
+                CommandMenu(role: app) {
+                    CommandItem(
+                        id: mb_prefs,
+                        label: tr! { "zh-Hans" => "偏好设置…", "zh-Hant" => "偏好設定…", "en" => "Preferences…", "ja" => "環境設定…", "ko" => "환경설정…" },
+                        shortcut: "cmd+,",
+                    ) => app.open_dialog(DialogKind::Preferences)
+                }
+
+                // 2. File menu
+                CommandMenu(role: file) {
+                    CommandItem(
+                        id: mb_new,
+                        label: tr! { "zh-Hans" => "新建画布…", "zh-Hant" => "新建畫布…", "en" => "New Canvas…", "ja" => "新規キャンバス…", "ko" => "새 캔버스…" },
+                        shortcut: "cmd+n",
+                    ) => app.open_dialog(DialogKind::NewCanvas)
+                    CommandItem(
+                        id: mb_open,
+                        label: tr! { "zh-Hans" => "打开文件…", "zh-Hant" => "開啟檔案…", "en" => "Open…", "ja" => "開く…", "ko" => "열기…" },
+                        shortcut: "cmd+o",
+                        pick: draft.open_file,
+                        files: ".rin .psd .sai2 picture .svg",
+                    ) => draft.pick_trigger.toggle()
+                    CommandItem(
+                        id: mb_recent,
+                        label: tr! { "zh-Hans" => "最近项目…", "zh-Hant" => "最近專案…", "en" => "Recent Projects…", "ja" => "最近使った項目…", "ko" => "최근 프로젝트…" },
+                    ) => app.open_dialog(DialogKind::RecentProjects)
+                    CommandItem(
+                        id: mb_autosave_mgr,
+                        label: tr! { "zh-Hans" => "自动保存项目管理器…", "zh-Hant" => "自動儲存專案管理…", "en" => "Autosave Manager…", "ja" => "自動保存管理…", "ko" => "자동 저장 관리…" },
+                    ) => app.open_dialog(DialogKind::AutosaveManager)
+                    Divider
+                    CommandItem(
+                        id: mb_save,
+                        label: tr! { "zh-Hans" => "保存工程 (.rin)", "zh-Hant" => "儲存專案 (.rin)", "en" => "Save (.rin)", "ja" => "保存 (.rin)", "ko" => "저장 (.rin)" },
+                        shortcut: "cmd+s",
+                    ) => app.save_project()
+                    CommandItem(
+                        id: mb_save_as,
+                        label: tr! { "zh-Hans" => "另存为 (.rin)…", "zh-Hant" => "另存新檔 (.rin)…", "en" => "Save As (.rin)…", "ja" => "別名で保存 (.rin)…", "ko" => "다른 이름으로 저장 (.rin)…" },
+                        shortcut: "cmd+shift+s",
+                        save: draft.save_project_path,
+                        suggested_name: tr! { "zh-Hans" => "project.rin", "zh-Hant" => "project.rin", "en" => "project.rin", "ja" => "project.rin", "ko" => "project.rin" },
+                    ) => app.save_project_as(draft.save_project_path)
+                    CommandItem(
+                        id: mb_export,
+                        label: tr! { "zh-Hans" => "导出作品…", "zh-Hant" => "匯出作品…", "en" => "Export…", "ja" => "書き出し…", "ko" => "내보내기…" },
+                        shortcut: "cmd+e",
+                    ) => app.open_dialog(DialogKind::Export)
+                    CommandItem(
+                        id: mb_export_psd,
+                        label: tr! { "zh-Hans" => "导出 PSD…", "zh-Hant" => "匯出 PSD…", "en" => "Export PSD…", "ja" => "PSD 書き出し…", "ko" => "PSD 내보내기…" },
+                        save: draft.export_psd_path,
+                        suggested_name: tr! { "zh-Hans" => "artwork.psd", "zh-Hant" => "artwork.psd", "en" => "artwork.psd", "ja" => "artwork.psd", "ko" => "artwork.psd" },
+                    ) => app.export_psd(draft.export_psd_path)
+                    CommandItem(
+                        id: mb_export_sai2,
+                        label: tr! { "zh-Hans" => "导出 SAI2…", "zh-Hant" => "匯出 SAI2…", "en" => "Export SAI2…", "ja" => "SAI2 書き出し…", "ko" => "SAI2 내보내기…" },
+                        save: draft.export_sai2_path,
+                        suggested_name: tr! { "zh-Hans" => "artwork.sai2", "zh-Hant" => "artwork.sai2", "en" => "artwork.sai2", "ja" => "artwork.sai2", "ko" => "artwork.sai2" },
+                    ) => app.export_sai2(draft.export_sai2_path)
+                    Divider
+                    CommandItem(
+                        id: mb_close_tab,
+                        label: tr! { "zh-Hans" => "关闭当前标签", "zh-Hant" => "關閉目前分頁", "en" => "Close Tab", "ja" => "タブを閉じる", "ko" => "탭 닫기" },
+                        shortcut: "cmd+w",
+                    ) => app.close_tab(app.active_tab_id)
+                }
+
+                // 3. Edit menu
+                CommandMenu(role: edit) {
+                    CommandItem(
+                        id: mb_undo,
+                        label: tr! { "zh-Hans" => "撤销", "zh-Hant" => "還原", "en" => "Undo", "ja" => "取り消す", "ko" => "실행 취소" },
+                        shortcut: "cmd+z",
+                        enabled: app.can_undo && !app.text_tool.session_active,
+                    ) => app.undo()
+                    CommandItem(
+                        id: mb_redo,
+                        label: tr! { "zh-Hans" => "重做", "zh-Hant" => "重做", "en" => "Redo", "ja" => "やり直す", "ko" => "다시 실행" },
+                        shortcut: "cmd+shift+z",
+                        enabled: app.can_redo && !app.text_tool.session_active,
+                    ) => app.redo()
+                    Divider
+                    CommandItem(
+                        id: mb_cut,
+                        label: tr! { "zh-Hans" => "剪切", "zh-Hant" => "剪下", "en" => "Cut", "ja" => "切り取り", "ko" => "잘라내기" },
+                        shortcut: "cmd+x",
+                        enabled: !app.text_tool.session_active,
+                    ) => app.cut_selection()
+                    CommandItem(
+                        id: mb_copy,
+                        label: tr! { "zh-Hans" => "复制", "zh-Hant" => "複製", "en" => "Copy", "ja" => "コピー", "ko" => "복사" },
+                        shortcut: "cmd+c",
+                        enabled: !app.text_tool.session_active,
+                    ) => app.copy_selection()
+                    CommandItem(
+                        id: mb_paste,
+                        label: tr! { "zh-Hans" => "粘贴为新图层", "zh-Hant" => "貼上為新圖層", "en" => "Paste as New Layer", "ja" => "新規レイヤーに貼り付け", "ko" => "새 레이어로 붙여넣기" },
+                        shortcut: "cmd+v",
+                        enabled: !app.text_tool.session_active,
+                    ) => app.paste_as_new_layer()
+                    CommandItem(
+                        id: mb_del_sel,
+                        label: tr! { "zh-Hans" => "删除选区像素", "zh-Hant" => "刪除選區像素", "en" => "Delete Selection Pixels", "ja" => "選択範囲を削除", "ko" => "선택 영역 삭제" },
+                        enabled: app.selection.has_selection && !app.text_tool.session_active,
+                    ) => app.delete_selection_pixels()
+                    Divider
+                    CommandItem(
+                        id: mb_free_transform,
+                        label: tr! { "zh-Hans" => "自由变换", "zh-Hant" => "自由變形", "en" => "Free Transform", "ja" => "自由変形", "ko" => "자유 변형" },
+                        shortcut: "cmd+t",
+                        enabled: !app.text_tool.session_active,
+                    ) => app.begin_free_transform()
+                }
+
+                // 4. Image menu
+                CommandMenu(label: tr! { "zh-Hans" => "图像", "zh-Hant" => "圖像", "en" => "Image", "ja" => "画像", "ko" => "이미지" }) {
+                    CommandItem(
+                        id: mb_img_size,
+                        label: tr! { "zh-Hans" => "图像大小…", "zh-Hant" => "圖像大小…", "en" => "Image Size…", "ja" => "画像解像度…", "ko" => "이미지 크기…" },
+                    ) => app.open_dialog(DialogKind::ImageSize)
+                    CommandItem(
+                        id: mb_cvs_size,
+                        label: tr! { "zh-Hans" => "画布大小…", "zh-Hant" => "畫布大小…", "en" => "Canvas Size…", "ja" => "キャンバスサイズ…", "ko" => "캔버스 크기…" },
+                    ) => app.open_dialog(DialogKind::CanvasSize)
+                    Divider
+                    CommandItem(
+                        id: mb_rot_90_cw,
+                        label: tr! { "zh-Hans" => "顺时针旋转 90°", "zh-Hant" => "順時針旋轉 90°", "en" => "Rotate 90° CW", "ja" => "時計回りに 90° 回転", "ko" => "시계 방향 90° 회전" },
+                    ) => app.rotate_canvas_90_cw()
+                    CommandItem(
+                        id: mb_rot_90_ccw,
+                        label: tr! { "zh-Hans" => "逆时针旋转 90°", "zh-Hant" => "逆時針旋轉 90°", "en" => "Rotate 90° CCW", "ja" => "反時計回りに 90° 回転", "ko" => "반시계 방향 90° 회전" },
+                    ) => app.rotate_canvas_90_ccw()
+                    CommandItem(
+                        id: mb_rot_180,
+                        label: tr! { "zh-Hans" => "旋转 180°", "zh-Hant" => "旋轉 180°", "en" => "Rotate 180°", "ja" => "180° 回転", "ko" => "180° 회전" },
+                    ) => app.rotate_canvas_180()
+                    Divider
+                    CommandItem(
+                        id: mb_flip_h,
+                        label: tr! { "zh-Hans" => "水平翻转画布", "zh-Hant" => "水平翻轉畫布", "en" => "Flip Canvas Horizontal", "ja" => "キャンバスを左右反転", "ko" => "캔버스 가로 뒤집기" },
+                    ) => app.flip_canvas_horizontal()
+                    CommandItem(
+                        id: mb_flip_v,
+                        label: tr! { "zh-Hans" => "垂直翻转画布", "zh-Hant" => "垂直翻轉畫布", "en" => "Flip Canvas Vertical", "ja" => "キャンバスを上下反転", "ko" => "캔버스 세로 뒤집기" },
+                    ) => app.flip_canvas_vertical()
+                }
+
+                // 5. Layer menu
+                CommandMenu(label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layer", "ja" => "レイヤー", "ko" => "레이어" }) {
+                    CommandItem(
+                        id: mb_add_layer,
+                        label: tr! { "zh-Hans" => "新建图层", "zh-Hant" => "新建圖層", "en" => "New Layer", "ja" => "新規レイヤー", "ko" => "새 레이어" },
+                        shortcut: "cmd+shift+n",
+                    ) => app.add_layer()
+                    CommandItem(
+                        id: mb_dup_layer,
+                        label: tr! { "zh-Hans" => "复制图层", "zh-Hant" => "複製圖層", "en" => "Duplicate Layer", "ja" => "レイヤー複製", "ko" => "레이어 복제" },
+                        shortcut: "cmd+j",
+                    ) => app.duplicate_layer(app.selected_layer_id)
+                    CommandItem(
+                        id: mb_merge_down,
+                        label: tr! { "zh-Hans" => "向下合并", "zh-Hant" => "向下合併", "en" => "Merge Down", "ja" => "下のレイヤーと結合", "ko" => "아래로 병합" },
+                        shortcut: "cmd+shift+e",
+                    ) => app.merge_layer_down(app.selected_layer_id)
+                    CommandItem(
+                        id: mb_rast_txt,
+                        label: tr! { "zh-Hans" => "栅格化文本图层", "zh-Hant" => "柵格化文字圖層", "en" => "Rasterize Text Layer", "ja" => "テキストレイヤーをラスタライズ", "ko" => "텍스트 레이어 래스터화" },
+                    ) => app.rasterize_text_layer(app.selected_layer_id)
+                    Divider
+                    CommandItem(
+                        id: mb_fill_layer,
+                        label: tr! { "zh-Hans" => "用前景色填充", "zh-Hant" => "以前景色填滿", "en" => "Fill with Primary Color", "ja" => "描画色で塗りつぶし", "ko" => "전경색으로 채우기" },
+                    ) => app.fill_layer(app.selected_layer_id)
+                    CommandItem(
+                        id: mb_clear_layer,
+                        label: tr! { "zh-Hans" => "清空图层", "zh-Hant" => "清空圖層", "en" => "Clear Layer", "ja" => "レイヤーを消去", "ko" => "레이어 지우기" },
+                    ) => app.clear_layer(app.selected_layer_id)
+                    CommandItem(
+                        id: mb_del_layer,
+                        label: tr! { "zh-Hans" => "删除图层", "zh-Hant" => "刪除圖層", "en" => "Delete Layer", "ja" => "レイヤーを削除", "ko" => "레이어 삭제" },
+                    ) => app.delete_layer(app.selected_layer_id)
+                }
+
+                // 6. Selection menu
+                CommandMenu(label: tr! { "zh-Hans" => "选择", "zh-Hant" => "選擇", "en" => "Select", "ja" => "選択範囲", "ko" => "선택" }) {
+                    CommandItem(
+                        id: mb_sel_all,
+                        label: tr! { "zh-Hans" => "全选", "zh-Hant" => "全選", "en" => "Select All", "ja" => "すべて選択", "ko" => "모두 선택" },
+                        shortcut: "cmd+a",
+                        enabled: !app.text_tool.session_active,
+                    ) => app.select_all()
+                    CommandItem(
+                        id: mb_desel,
+                        label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "選択を解除", "ko" => "선택 해제" },
+                        shortcut: "cmd+d",
+                        enabled: app.selection.has_selection && !app.text_tool.session_active,
+                    ) => app.deselect()
+                    CommandItem(
+                        id: mb_inv_sel,
+                        label: tr! { "zh-Hans" => "反选", "zh-Hant" => "反選", "en" => "Invert Selection", "ja" => "選択範囲を反転", "ko" => "선택 반전" },
+                        shortcut: "cmd+shift+i",
+                        enabled: app.selection.has_selection && !app.text_tool.session_active,
+                    ) => app.invert_selection()
+                }
+
+                // 7. Filter menu (all 12 layer filters & cel algorithms)
+                CommandMenu(label: tr! { "zh-Hans" => "滤镜", "zh-Hant" => "濾鏡", "en" => "Filter", "ja" => "フィルター", "ko" => "필터" }) {
+                    CommandItem(id: mb_f_soften, label: tr! { "zh-Hans" => "边缘柔化…", "zh-Hant" => "邊緣柔化…", "en" => "Edge Softening…", "ja" => "エッジの滑らか化…", "ko" => "가장자리 부드럽게…" }) => app.begin_filter(FilterKind::EdgeSoftening)
+                    CommandItem(id: mb_f_narrow, label: tr! { "zh-Hans" => "线条收窄…", "zh-Hant" => "線條收窄…", "en" => "Line Narrow…", "ja" => "線幅修正(細く)…", "ko" => "선 가늘게…" }) => app.begin_filter(FilterKind::LineNarrow)
+                    CommandItem(id: mb_f_expand, label: tr! { "zh-Hans" => "填色扩展…", "zh-Hant" => "填色擴展…", "en" => "Fill Expand…", "ja" => "塗り拡張…", "ko" => "채우기 확장…" }) => app.begin_filter(FilterKind::FillExpand)
+                    CommandItem(id: mb_f_leak, label: tr! { "zh-Hans" => "去除漏色…", "zh-Hant" => "去除漏色…", "en" => "Leak Removal…", "ja" => "塗り残し除去…", "ko" => "빈틈 채우기…" }) => app.begin_filter(FilterKind::LeakRemoval)
+                    CommandItem(id: mb_f_blur, label: tr! { "zh-Hans" => "高斯模糊…", "zh-Hant" => "高斯模糊…", "en" => "Gaussian Blur…", "ja" => "ガウスぼかし…", "ko" => "가우시안 블러…" }) => app.begin_filter(FilterKind::GaussianBlur)
+                    Divider
+                    CommandItem(id: mb_f_hsl, label: tr! { "zh-Hans" => "色相/饱和度…", "zh-Hant" => "色相/飽和度…", "en" => "Hue / Saturation…", "ja" => "色相・彩度…", "ko" => "색조/채도…" }) => app.begin_filter(FilterKind::HueSaturation)
+                    CommandItem(id: mb_f_bc, label: tr! { "zh-Hans" => "亮度/对比度…", "zh-Hant" => "亮度/對比度…", "en" => "Brightness / Contrast…", "ja" => "明るさ・コントラスト…", "ko" => "밝기/대비…" }) => app.begin_filter(FilterKind::BrightnessContrast)
+                    CommandItem(id: mb_f_cr, label: tr! { "zh-Hans" => "色彩范围减色…", "zh-Hant" => "色彩範圍減色…", "en" => "Color Range…", "ja" => "減色…", "ko" => "색상 범위 축소…" }) => app.begin_filter(FilterKind::ColorRange)
+                    CommandItem(id: mb_f_bw, label: tr! { "zh-Hans" => "黑白调整…", "zh-Hant" => "黑白調整…", "en" => "Black & White…", "ja" => "白黒調整…", "ko" => "흑백 조정…" }) => app.begin_filter(FilterKind::BlackWhite)
+                    CommandItem(id: mb_f_bin, label: tr! { "zh-Hans" => "二值化…", "zh-Hant" => "二值化…", "en" => "Binarize…", "ja" => "二値化…", "ko" => "이진화…" }) => app.begin_filter(FilterKind::Binarize)
+                    CommandItem(id: mb_f_scan, label: tr! { "zh-Hans" => "扫描纸绘去背…", "zh-Hant" => "掃描紙繪去背…", "en" => "Scan Paper Drawing…", "ja" => "紙線画の透過…", "ko" => "스캔 선화 배경 제거…" }) => app.begin_filter(FilterKind::ScanPaperDrawing)
+                    CommandItem(id: mb_f_inv, label: tr! { "zh-Hans" => "颜色反相", "zh-Hant" => "顏色反相", "en" => "Invert Colors", "ja" => "階調の反転", "ko" => "색상 반전" }) => app.apply_invert_immediately()
+                }
+
+                // 8. Tools & 3D Studios menu
+                CommandMenu(label: tr! { "zh-Hans" => "工具", "zh-Hant" => "工具", "en" => "Tools", "ja" => "ツール", "ko" => "도구" }) {
+                    CommandMenu(label: tr! { "zh-Hans" => "全部 17 种工具", "zh-Hant" => "全部 17 種工具", "en" => "All 17 Tools", "ja" => "全 17 ツール", "ko" => "전체 17개 도구" }) {
+                        CommandItem(id: mb_t_v, label: tr! { "zh-Hans" => "图层移动 (V)", "zh-Hant" => "圖層移動 (V)", "en" => "Layer Adjust (V)", "ja" => "レイヤー移動 (V)", "ko" => "레이어 이동 (V)" }, checked: app.tools.active_tool == CanvasTool::LayerAdjust) => app.select_tool(CanvasTool::LayerAdjust)
+                        CommandItem(id: mb_t_b, label: tr! { "zh-Hans" => "画笔 (B)", "zh-Hant" => "畫筆 (B)", "en" => "Pen (B)", "ja" => "ペン (B)", "ko" => "펜 (B)" }, checked: app.tools.active_tool == CanvasTool::Pen) => app.select_tool(CanvasTool::Pen)
+                        CommandItem(id: mb_t_y, label: tr! { "zh-Hans" => "透视笔 (Y)", "zh-Hant" => "透視筆 (Y)", "en" => "Perspective Pen (Y)", "ja" => "パースペン (Y)", "ko" => "투시 펜 (Y)" }, checked: app.tools.active_tool == CanvasTool::PerspectivePen) => app.select_tool(CanvasTool::PerspectivePen)
+                        CommandItem(id: mb_t_j, label: tr! { "zh-Hans" => "喷枪 (J)", "zh-Hant" => "噴槍 (J)", "en" => "Spray (J)", "ja" => "エアブラシ (J)", "ko" => "에어브러시 (J)" }, checked: app.tools.active_tool == CanvasTool::Spray) => app.select_tool(CanvasTool::Spray)
+                        CommandItem(id: mb_t_u, label: tr! { "zh-Hans" => "涂抹 (U)", "zh-Hant" => "塗抹 (U)", "en" => "Smudge (U)", "ja" => "指先 (U)", "ko" => "문지르기 (U)" }, checked: app.tools.active_tool == CanvasTool::Smudge) => app.select_tool(CanvasTool::Smudge)
+                        CommandItem(id: mb_t_l, label: tr! { "zh-Hans" => "液化 (L)", "zh-Hant" => "液化 (L)", "en" => "Liquify (L)", "ja" => "ゆがみ (L)", "ko" => "유동화 (L)" }, checked: app.tools.active_tool == CanvasTool::Liquify) => app.select_tool(CanvasTool::Liquify)
+                        CommandItem(id: mb_t_p, label: tr! { "zh-Hans" => "曲线钢笔 (P)", "zh-Hant" => "曲線鋼筆 (P)", "en" => "Curve Pen (P)", "ja" => "曲線ペン (P)", "ko" => "곡선 펜 (P)" }, checked: app.tools.active_tool == CanvasTool::CurvePen) => app.select_tool(CanvasTool::CurvePen)
+                        CommandItem(id: mb_t_r, label: tr! { "zh-Hans" => "形状 (R)", "zh-Hant" => "形狀 (R)", "en" => "Shape (R)", "ja" => "図形 (R)", "ko" => "도형 (R)" }, checked: app.tools.active_tool == CanvasTool::Shape) => app.select_tool(CanvasTool::Shape)
+                        CommandItem(id: mb_t_e, label: tr! { "zh-Hans" => "橡皮擦 (E)", "zh-Hant" => "橡皮擦 (E)", "en" => "Eraser (E)", "ja" => "消しゴム (E)", "ko" => "지우개 (E)" }, checked: app.tools.active_tool == CanvasTool::Eraser) => app.select_tool(CanvasTool::Eraser)
+                        CommandItem(id: mb_t_g, label: tr! { "zh-Hans" => "油漆桶 (G)", "zh-Hant" => "油漆桶 (G)", "en" => "Bucket (G)", "ja" => "塗りつぶし (G)", "ko" => "채우기 (G)" }, checked: app.tools.active_tool == CanvasTool::Bucket) => app.select_tool(CanvasTool::Bucket)
+                        CommandItem(id: mb_t_w, label: tr! { "zh-Hans" => "魔棒 (W)", "zh-Hant" => "魔棒 (W)", "en" => "Magic Wand (W)", "ja" => "自動選択 (W)", "ko" => "자동 선택 (W)" }, checked: app.tools.active_tool == CanvasTool::MagicWand) => app.select_tool(CanvasTool::MagicWand)
+                        CommandItem(id: mb_t_i, label: tr! { "zh-Hans" => "吸管 (I)", "zh-Hant" => "吸管 (I)", "en" => "Eyedropper (I)", "ja" => "スポイト (I)", "ko" => "스포이드 (I)" }, checked: app.tools.active_tool == CanvasTool::Eyedropper) => app.select_tool(CanvasTool::Eyedropper)
+                        CommandItem(id: mb_t_m, label: tr! { "zh-Hans" => "选区 (M)", "zh-Hant" => "選區 (M)", "en" => "Selection (M)", "ja" => "選択範囲 (M)", "ko" => "선택 영역 (M)" }, checked: app.tools.active_tool == CanvasTool::Selection) => app.select_tool(CanvasTool::Selection)
+                        CommandItem(id: mb_t_s, label: tr! { "zh-Hans" => "选区笔 (S)", "zh-Hant" => "選區筆 (S)", "en" => "Selection Pen (S)", "ja" => "選択ペン (S)", "ko" => "선택 펜 (S)" }, checked: app.tools.active_tool == CanvasTool::SelectionPen) => app.select_tool(CanvasTool::SelectionPen)
+                        CommandItem(id: mb_t_t, label: tr! { "zh-Hans" => "文本 (T)", "zh-Hant" => "文字 (T)", "en" => "Text (T)", "ja" => "テキスト (T)", "ko" => "텍스트 (T)" }, checked: app.tools.active_tool == CanvasTool::Text) => app.select_tool(CanvasTool::Text)
+                        CommandItem(id: mb_t_h, label: tr! { "zh-Hans" => "抓手 (H)", "zh-Hant" => "抓手 (H)", "en" => "Hand (H)", "ja" => "手のひら (H)", "ko" => "손바닥 (H)" }, checked: app.tools.active_tool == CanvasTool::Hand) => app.select_tool(CanvasTool::Hand)
+                        CommandItem(id: mb_t_o, label: tr! { "zh-Hans" => "旋转视图 (O)", "zh-Hant" => "旋轉檢視 (O)", "en" => "Rotate View (O)", "ja" => "回転 (O)", "ko" => "화면 회전 (O)" }, checked: app.tools.active_tool == CanvasTool::Rotate) => app.select_tool(CanvasTool::Rotate)
+                    }
+                    Divider
+                    CommandItem(id: mb_brush_lib, label: tr! { "zh-Hans" => "笔刷库管理…", "zh-Hant" => "筆刷庫管理…", "en" => "Brush Library…", "ja" => "ブラシライブラリ…", "ko" => "브러시 라이브러리…" }) => app.open_dialog(DialogKind::BrushLibrary)
+                    CommandItem(id: mb_brush_ed, label: tr! { "zh-Hans" => "笔刷编辑器…", "zh-Hant" => "筆刷編輯器…", "en" => "Brush Editor…", "ja" => "ブラシエディター…", "ko" => "브러시 편집기…" }) => app.begin_edit_brush(app.selected_brush_id)
+                    CommandItem(id: mb_font_pick, label: tr! { "zh-Hans" => "系统字体选择…", "zh-Hant" => "系統字體選擇…", "en" => "Font Picker…", "ja" => "フォント選択…", "ko" => "글꼴 선택…" }) => app.open_dialog(DialogKind::FontPicker)
+                    CommandItem(id: mb_palette_mgr, label: tr! { "zh-Hans" => "浮动调色盘…", "zh-Hant" => "浮動調色盤…", "en" => "Palette Manager…", "ja" => "パレット管理…", "ko" => "팔레트 관리…" }) => draft.palette_dialog_open.set(true)
+                    Divider
+                    CommandItem(id: mb_cube3d, label: tr! { "zh-Hans" => "3D 艺术字生成器…", "zh-Hant" => "3D 藝術字產生器…", "en" => "Cube 3D Art Text…", "ja" => "3D テキスト生成…", "ko" => "3D 아트 텍스트…" }) => app.open_dialog(DialogKind::Cube3dText)
+                    CommandItem(id: mb_bedrock_bake, label: tr! { "zh-Hans" => "Bedrock 3D 离线烘焙…", "zh-Hant" => "Bedrock 3D 離線烘焙…", "en" => "Bedrock Offline Bake…", "ja" => "Bedrock オフラインベイク…", "ko" => "Bedrock 오프라인 베이크…" }) => app.open_dialog(DialogKind::BedrockBake)
+                }
+
+                // 9. View menu
+                CommandMenu(role: view) {
+                    CommandItem(
+                        id: mb_reset_view,
+                        label: tr! { "zh-Hans" => "复位视图", "zh-Hant" => "重設檢視", "en" => "Reset View", "ja" => "表示をリセット", "ko" => "보기 초기화" },
+                        shortcut: "cmd+0",
+                    ) => app.reset_view()
+                    Divider
+                    CommandItem(
+                        id: mb_pixel_grid,
+                        label: tr! { "zh-Hans" => "像素网格", "zh-Hant" => "像素網格", "en" => "Pixel Grid", "ja" => "ピクセルグリッド", "ko" => "픽셀 격자" },
+                        checked: app.view.pixel_grid_visible,
+                    ) => app.toggle_pixel_grid()
+                    CommandItem(
+                        id: mb_bw_proof,
+                        label: tr! { "zh-Hans" => "黑白校色预览", "zh-Hant" => "黑白校色預覽", "en" => "Black & White Proof", "ja" => "グレースケール校正", "ko" => "흑백 교정" },
+                        checked: app.view.black_white_preview,
+                    ) => app.toggle_black_white_preview()
+                    CommandItem(
+                        id: mb_mirror,
+                        label: tr! { "zh-Hans" => "水平镜像预览", "zh-Hant" => "水平鏡像預覽", "en" => "Mirror Preview", "ja" => "左右反転表示", "ko" => "좌우 반전 보기" },
+                        checked: app.view.mirror_preview,
+                    ) => app.toggle_mirror_preview()
+                    CommandItem(
+                        id: mb_tile,
+                        label: tr! { "zh-Hans" => "无缝平铺预览", "zh-Hant" => "無縫平鋪預覽", "en" => "Tile Preview", "ja" => "タイリング表示", "ko" => "타일 미리보기" },
+                        checked: app.view.tile_preview,
+                    ) => app.toggle_tile_preview()
+                    Divider
+                    CommandMenu(label: tr! { "zh-Hans" => "透视辅助线", "zh-Hant" => "透視輔助線", "en" => "Perspective Ruler", "ja" => "パース定規", "ko" => "투시 자" }) {
+                        CommandItem(id: mb_p_off, label: tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Off", "ja" => "オフ", "ko" => "끄기" }, checked: app.perspective.mode == PerspectiveMode::Off) => app.set_perspective_mode(PerspectiveMode::Off)
+                        CommandItem(id: mb_p_1, label: tr! { "zh-Hans" => "一点透视", "zh-Hant" => "一點透視", "en" => "1-Point", "ja" => "1点透視", "ko" => "1점 투시" }, checked: app.perspective.mode == PerspectiveMode::OnePoint) => app.set_perspective_mode(PerspectiveMode::OnePoint)
+                        CommandItem(id: mb_p_2, label: tr! { "zh-Hans" => "两点透视", "zh-Hant" => "兩點透視", "en" => "2-Point", "ja" => "2点透視", "ko" => "2점 투시" }, checked: app.perspective.mode == PerspectiveMode::TwoPoint) => app.set_perspective_mode(PerspectiveMode::TwoPoint)
+                        CommandItem(id: mb_p_3, label: tr! { "zh-Hans" => "三点透视", "zh-Hant" => "三點透視", "en" => "3-Point", "ja" => "3点透視", "ko" => "3점 투시" }, checked: app.perspective.mode == PerspectiveMode::ThreePoint) => app.set_perspective_mode(PerspectiveMode::ThreePoint)
+                    }
+                    Divider
+                    CommandItem(
+                        id: mb_ref_snap,
+                        label: tr! { "zh-Hans" => "画布快照参考图", "zh-Hant" => "畫布快照參考圖", "en" => "Reference Snapshot", "ja" => "キャンバス参照追加", "ko" => "캔버스 레퍼런스 추가" },
+                        shortcut: "cmd+shift+r",
+                    ) => app.add_reference_from_canvas()
+                    CommandItem(
+                        id: mb_ref_file,
+                        label: tr! { "zh-Hans" => "导入本地参考图…", "zh-Hant" => "匯入本地參考圖…", "en" => "Import Reference Image…", "ja" => "参照画像を読み込み…", "ko" => "레퍼런스 이미지 가져오기…" },
+                        shortcut: "cmd+alt+r",
+                        pick: draft.ref_image_file,
+                        files: "picture",
+                    ) => draft.pick_trigger.toggle()
+                    CommandItem(
+                        id: mb_perf_hud,
+                        label: tr! { "zh-Hans" => "性能与延迟浮层", "zh-Hant" => "效能與延遲浮層", "en" => "Performance HUD", "ja" => "パフォーマンス表示", "ko" => "성능 오버레이" },
+                        checked: app.perf.enabled,
+                    ) => app.set_perf_overlay(!app.perf.enabled)
+                }
+
+                // 10. Workspace menu
+                CommandMenu(label: tr! { "zh-Hans" => "工作区", "zh-Hant" => "工作區", "en" => "Workspace", "ja" => "ワークスペース", "ko" => "작업 공간" }) {
+                    CommandItem(
+                        id: mb_ws_flt,
+                        label: tr! { "zh-Hans" => "浮动工作区", "zh-Hant" => "浮動工作區", "en" => "Floating Layout", "ja" => "フローティング", "ko" => "플로팅 레이아웃" },
+                        checked: app.panels.layout == WorkspaceLayout::Floating,
+                    ) => app.set_workspace_layout(WorkspaceLayout::Floating)
+                    CommandItem(
+                        id: mb_ws_sai,
+                        label: tr! { "zh-Hans" => "SAI2 布局", "zh-Hant" => "SAI2 版面", "en" => "SAI2 Layout", "ja" => "SAI2 レイアウト", "ko" => "SAI2 레이아웃" },
+                        checked: app.panels.layout == WorkspaceLayout::Sai2,
+                    ) => app.set_workspace_layout(WorkspaceLayout::Sai2)
+                    CommandItem(
+                        id: mb_ws_csp,
+                        label: tr! { "zh-Hans" => "CSP 布局", "zh-Hant" => "CSP 版面", "en" => "CSP Layout", "ja" => "CSP レイアウト", "ko" => "CSP 레이아웃" },
+                        checked: app.panels.layout == WorkspaceLayout::Csp,
+                    ) => app.set_workspace_layout(WorkspaceLayout::Csp)
+                    Divider
+                    CommandItem(
+                        id: mb_p_left,
+                        label: tr! { "zh-Hans" => "左侧工具栏", "zh-Hant" => "左側工具列", "en" => "Left Tool Rail", "ja" => "左ツールバー", "ko" => "왼쪽 도구 모음" },
+                        checked: app.panels.left_panel_open,
+                    ) => app.toggle_panel("left")
+                    CommandItem(
+                        id: mb_p_right,
+                        label: tr! { "zh-Hans" => "右侧停靠面板", "zh-Hant" => "右側停靠面板", "en" => "Right Inspector Dock", "ja" => "右インスペクタ", "ko" => "오른쪽 패널" },
+                        checked: app.panels.right_panel_open,
+                    ) => app.toggle_panel("right")
+                    CommandItem(
+                        id: mb_p_nav,
+                        label: tr! { "zh-Hans" => "导航器", "zh-Hant" => "導覽器", "en" => "Navigator", "ja" => "ナビゲーター", "ko" => "내비게이터" },
+                        checked: app.panels.navigator_open,
+                    ) => app.toggle_panel("navigator")
+                    CommandItem(
+                        id: mb_cmd_pal,
+                        label: tr! { "zh-Hans" => "命令面板…", "zh-Hant" => "命令面板…", "en" => "Command Palette…", "ja" => "コマンドパレット…", "ko" => "명령 팔레트…" },
+                        shortcut: "cmd+k",
+                        enabled: !app.text_tool.session_active,
+                    ) => draft.command_palette_open.toggle()
+                }
+
+                // 11. Window menu
+                CommandMenu(role: window) {
+                    CommandItem(
+                        id: mb_fullscreen,
+                        label: tr! { "zh-Hans" => "切换全屏", "zh-Hant" => "切換全螢幕", "en" => "Toggle Fullscreen", "ja" => "フルスクリーン切替", "ko" => "전체 화면 전환" },
+                    ) => windows.main.toggle_fullscreen()
+                }
+
+                CommandMenu(role: about) {
+                    CommandItem(
+                        id: mb_about,
+                        label: tr! {
+                            "zh-Hans" => "关于 MisaRin2",
+                            "zh-Hant" => "關於 MisaRin2",
+                            "en" => "About MisaRin2",
+                            "ja" => "MisaRin2 について",
+                            "ko" => "MisaRin2 정보"
+                        },
+                    ) => app.open_dialog(DialogKind::About)
+                }
+            }
+        }
+    }
+}

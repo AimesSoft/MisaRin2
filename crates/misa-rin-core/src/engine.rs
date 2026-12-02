@@ -1,0 +1,4560 @@
+//! `MisaRinEngine`: implements `misarin::Commands` and `misarin::Engine`, wiring all
+//! protocol actions to `misa-rin-engine`, `misa-rin-formats`, `misa-rin-creative`,
+//! `mem_images`, and `native_bridge`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use bern::prelude::Answer;
+use bern::CommandError;
+use misa_rin_creative::{PerspectiveGuideMode as CreativePerspectiveMode, Point2};
+use misa_rin_formats::{
+    blend::{argb_to_rgba, blend_argb, rgba_to_argb},
+    brush_library::{convert_abr_file_to_mrb, BrushShapeFileType},
+    export::{
+        decode_bitmap_or_svg, encode_png_rgba, export_document, import_image_as_document,
+        BitmapFormat, ExportMode, ExportOptions, ResampleFilter,
+    },
+    palette::{
+        build_gradient_palette_from_primary, export_palette, extract_palette_from_rgba,
+        import_palette, PaletteColor, PaletteFormat,
+    },
+    preferences::{
+        round_ratio, round_stroke_width, round_stroke_width_clamped, round_stylus_curve,
+        AppPreferences, AppearanceTuning,
+    },
+    psd_export::{export_psd_file, import_psd_file},
+    rin::{self, generate_project_id},
+    sai2::{export_sai2_file, import_sai2_file},
+};
+use misa_rin_protocol::misarin::{
+    self, AppLocale, AppThemeMode, BakePreset, BakeResolution, BedrockBakeState, BedrockModelKind,
+    BedrockViewMode, BitmapExportFormat, BlendMode, BrushPresetInfo, BrushShapeKind, CanvasAnchor,
+    CanvasTool, ColorPickerMode, CubeExportFormat, CubeMaterialFace, CubeMaterialMode,
+    CubeMaterialSlotState, CubeOverlayKind, CubeTextObjectState, DarkThemeTone, DialogKind,
+    ExportDialogState, ExportModeKind, FilterKind, FilterSessionState, NamedOption,
+    PaletteExportFormat, PerspectiveMode, PreferencesTab, PressureProfile, ResampleMode,
+    SelectionShape, ShapeVariant, SprayMode, State, StrokeSliderRange, SwallowColorLineMode,
+    TextAlign, TextOrientation, TextToolState, WorkspaceLayout,
+};
+
+use crate::{
+    core_state::{
+        brush_preset_from_info, brush_preset_to_info, create_palette_card, create_reference_card,
+        dark_tone_to_pref, layout_to_pref, linear_pos_to_int, locale_to_pref, log_pos_to_size,
+        log_pos_to_zoom, make_layer_from_rgba, normalize_opaque_color_argb, parse_hex_argb,
+        pct_to_ratio, pressure_profile_to_pref, project_lists_metadata_equal, scan_project_lists,
+        slider_range_to_pref, spray_mode_to_pref, step_ratio_by_delta, swallow_mode_to_pref,
+        theme_to_pref, ClipboardPixels, CoreState,
+    },
+    cube3d_host::{apply_face_slot, default_cube_object, get_face_slot, Cube3dHost},
+    document::{blend_to_rin, LiveDocument, LiveLayer},
+    mem_images, native_bridge,
+};
+
+/// Main Bern application engine for MisaRin2.
+pub struct MisaRinEngine {
+    inner: Arc<Mutex<CoreState>>,
+    state: State,
+    last_wake_quiet: bool,
+    synced_fonts_revision: u64,
+}
+
+impl Default for MisaRinEngine {
+    fn default() -> Self {
+        Self::with_user_data_dir(None)
+    }
+}
+
+impl Drop for MisaRinEngine {
+    fn drop(&mut self) {
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.flush_preferences_sync();
+    }
+}
+
+impl MisaRinEngine {
+    /// Construct an engine using an optional isolated user data directory (ideal for tests).
+    pub fn with_user_data_dir(user_data_dir: Option<PathBuf>) -> Self {
+        let core = CoreState::initialize(user_data_dir);
+        let mut synced_fonts_revision = 0;
+        let state = core.build_protocol_state_reusing(None, &mut synced_fonts_revision);
+        let inner = Arc::new(Mutex::new(core));
+        {
+            let guard = inner
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.attach_self_weak(Arc::downgrade(&inner));
+        }
+        native_bridge::register_core(inner.clone());
+        Self {
+            inner,
+            state,
+            last_wake_quiet: false,
+            synced_fonts_revision,
+        }
+    }
+
+    /// Re-register this engine instance as the active `native_bridge` target (useful in tests).
+    pub fn bind_native_bridge(&self) {
+        native_bridge::register_core(self.inner.clone());
+    }
+
+    /// Inspect the internal `Arc<Mutex<CoreState>>` for advanced host/test integration.
+    pub fn shared_core(&self) -> Arc<Mutex<CoreState>> {
+        self.inner.clone()
+    }
+
+    /// Reveal a recent/autosave project or local path in the OS file manager
+    /// via `bern::platform::reveal_in_file_manager`.
+    pub fn reveal_project_in_file_manager(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| core.reveal_project_in_file_manager(&path))
+    }
+
+    /// Refresh installed system font families & local file paths via
+    /// `bern::platform::system_fonts()` (merged with `fontdb` fallback).
+    pub fn refresh_system_fonts(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.refresh_system_fonts();
+            Ok(())
+        })
+    }
+}
+
+#[derive(PartialEq)]
+struct OverlayFingerprint {
+    doc_width: u32,
+    doc_height: u32,
+    doc_overlay_rev: u64,
+    active_tool: CanvasTool,
+    dark_brightness_bits: u64,
+    view_zoom_bits: u64,
+    view_pan_x_bits: u64,
+    view_pan_y_bits: u64,
+    view_rotation_deg_bits: u64,
+    view_flags: u8,
+    hover_active: bool,
+    hover_x_bits: u64,
+    hover_y_bits: u64,
+    cursor_diam_if_hover_bits: u64,
+    selection_mask_ptr: usize,
+    selection_preview_some: bool,
+    polygon_pts_len: usize,
+    shape_preview_some: bool,
+    persp_pen_preview_some: bool,
+    persp_visible: bool,
+    persp_mode: u8,
+    persp_horizon_bits: u64,
+    persp_vp1: (u64, u64),
+    persp_vp2: Option<(u64, u64)>,
+    persp_vp3: Option<(u64, u64)>,
+    ft_active: bool,
+    ft_corners_bits: [[u64; 2]; 4],
+    curve_pen_len: usize,
+    curve_pen_active: bool,
+    text_overlay_active: bool,
+    text_session_seq: i64,
+    text_len: usize,
+    text_origin: (u64, u64),
+    text_font_size_bits: u64,
+    text_rotation_deg_bits: u64,
+    text_is_box_mode: bool,
+    text_has_preedit: bool,
+    text_caret_rev: u64,
+    text_hover_cursor: &'static str,
+    text_vertical: bool,
+    hover_text_layer_some: bool,
+}
+
+impl OverlayFingerprint {
+    fn capture(core: &CoreState) -> Self {
+        let doc = core.active_doc();
+        let view_flags = u8::from(doc.pixel_grid_visible)
+            | (u8::from(doc.black_white_preview) << 1)
+            | (u8::from(doc.mirror_preview) << 2)
+            | (u8::from(doc.tile_preview) << 3);
+        let cursor_diam_if_hover_bits = if core.hover_active {
+            let diam = match core.active_tool {
+                CanvasTool::Eraser => core.prefs.eraser_stroke_width,
+                CanvasTool::Spray => core.prefs.spray_stroke_width,
+                CanvasTool::Smudge => core.prefs.smudge_stroke_width,
+                CanvasTool::Liquify => core.prefs.liquify_stroke_width,
+                CanvasTool::SelectionPen => core.selection_pen_size,
+                _ => core.prefs.pen_stroke_width,
+            };
+            diam.to_bits()
+        } else {
+            0
+        };
+        let persp_mode = match doc.perspective.mode {
+            misa_rin_creative::PerspectiveGuideMode::Off => 0,
+            misa_rin_creative::PerspectiveGuideMode::OnePoint => 1,
+            misa_rin_creative::PerspectiveGuideMode::TwoPoint => 2,
+            misa_rin_creative::PerspectiveGuideMode::ThreePoint => 3,
+        };
+        let (ft_active, ft_corners_bits) = if let Some(ft) = doc.free_transform.as_ref() {
+            let c = ft.state.corners();
+            (
+                true,
+                [
+                    [c[0].x.to_bits(), c[0].y.to_bits()],
+                    [c[1].x.to_bits(), c[1].y.to_bits()],
+                    [c[2].x.to_bits(), c[2].y.to_bits()],
+                    [c[3].x.to_bits(), c[3].y.to_bits()],
+                ],
+            )
+        } else {
+            (false, [[0; 2]; 4])
+        };
+        let text_overlay_active =
+            core.active_tool == CanvasTool::Text && core.text_tool.session_active;
+        Self {
+            doc_width: doc.width,
+            doc_height: doc.height,
+            doc_overlay_rev: doc.overlay_revision,
+            active_tool: core.active_tool.clone(),
+            dark_brightness_bits: core.appearance_tuning.dark_brightness.to_bits(),
+            view_zoom_bits: doc.view_zoom.to_bits(),
+            view_pan_x_bits: doc.view_pan_x.to_bits(),
+            view_pan_y_bits: doc.view_pan_y.to_bits(),
+            view_rotation_deg_bits: doc.view_rotation_deg.to_bits(),
+            view_flags,
+            hover_active: core.hover_active,
+            hover_x_bits: core.hover_x.to_bits(),
+            hover_y_bits: core.hover_y.to_bits(),
+            cursor_diam_if_hover_bits,
+            selection_mask_ptr: doc
+                .selection_mask
+                .as_ref()
+                .map(|a| Arc::as_ptr(a) as usize)
+                .unwrap_or(0),
+            selection_preview_some: doc.selection_preview.is_some(),
+            polygon_pts_len: doc.polygon_selection_points.len(),
+            shape_preview_some: doc.shape_preview.is_some(),
+            persp_pen_preview_some: doc.perspective_pen_preview.is_some(),
+            persp_visible: doc.perspective.visible,
+            persp_mode,
+            persp_horizon_bits: doc.perspective.horizon_y.to_bits(),
+            persp_vp1: (doc.perspective.vp1.x.to_bits(), doc.perspective.vp1.y.to_bits()),
+            persp_vp2: doc.perspective.vp2.map(|p| (p.x.to_bits(), p.y.to_bits())),
+            persp_vp3: doc.perspective.vp3.map(|p| (p.x.to_bits(), p.y.to_bits())),
+            ft_active,
+            ft_corners_bits,
+            curve_pen_len: doc.curve_pen.len(),
+            curve_pen_active: doc.curve_pen_state.anchor.is_some()
+                || doc.curve_pen_state.placing_segment,
+            text_overlay_active,
+            text_session_seq: if text_overlay_active {
+                core.text_tool.session_seq
+            } else {
+                0
+            },
+            text_len: if text_overlay_active {
+                core.text_tool.text.len()
+            } else {
+                0
+            },
+            text_origin: if text_overlay_active {
+                (
+                    core.text_tool.origin_x.to_bits(),
+                    core.text_tool.origin_y.to_bits(),
+                )
+            } else {
+                (0, 0)
+            },
+            text_font_size_bits: if text_overlay_active {
+                core.text_tool.font_size.to_bits()
+            } else {
+                0
+            },
+            text_rotation_deg_bits: if text_overlay_active {
+                core.text_tool.rotation_deg.to_bits()
+            } else {
+                0
+            },
+            text_is_box_mode: text_overlay_active && core.text_tool.is_box_mode,
+            text_has_preedit: text_overlay_active && core.text_editor.has_preedit(),
+            text_caret_rev: if text_overlay_active {
+                core.text_editor.caret_rev
+            } else {
+                0
+            },
+            text_hover_cursor: if text_overlay_active {
+                core.text_editor.hover_cursor
+            } else {
+                ""
+            },
+            text_vertical: text_overlay_active
+                && core.text_tool.orientation == TextOrientation::Vertical,
+            hover_text_layer_some: core.hover_text_layer_id.is_some(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ViewportFingerprint {
+    doc_width: u32,
+    doc_height: u32,
+    view_zoom_bits: u64,
+    view_pan_x_bits: u64,
+    view_pan_y_bits: u64,
+    view_rotation_deg_bits: u64,
+    flags: u8,
+}
+
+impl ViewportFingerprint {
+    fn capture(core: &CoreState) -> Self {
+        let doc = core.active_doc();
+        let flags = u8::from(doc.pixel_grid_visible)
+            | (u8::from(doc.mirror_preview) << 1)
+            | (u8::from(doc.black_white_preview) << 2)
+            | (u8::from(core.has_active_overlay()) << 3)
+            | (u8::from(core.is_spraying()) << 4)
+            | (u8::from(core.prefs.show_fps_overlay) << 5);
+        Self {
+            doc_width: doc.width,
+            doc_height: doc.height,
+            view_zoom_bits: doc.view_zoom.to_bits(),
+            view_pan_x_bits: doc.view_pan_x.to_bits(),
+            view_pan_y_bits: doc.view_pan_y.to_bits(),
+            view_rotation_deg_bits: doc.view_rotation_deg.to_bits(),
+            flags,
+        }
+    }
+}
+
+impl MisaRinEngine {
+    fn with_core<T>(&mut self, bump_canvas: bool, f: impl FnOnce(&mut CoreState) -> Result<T, CommandError>) -> Result<T, CommandError> {
+        native_bridge::set_waker(bern::wake::waker());
+        let mut pixels_changed = false;
+        let mut overlay_changed = false;
+        let mut viewport_changed = false;
+        let result = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let prev_doc_id = guard.active_doc().id.clone();
+            let prev_pixel_rev = guard.active_doc().pixel_revision;
+            let overlay_before = OverlayFingerprint::capture(&guard);
+            let viewport_before = ViewportFingerprint::capture(&guard);
+            let res = f(&mut guard);
+            if res.is_ok() {
+                let doc_switched = guard.active_doc().id != prev_doc_id;
+                if doc_switched {
+                    guard.active_doc_mut().mark_present_full_dirty();
+                }
+                pixels_changed = guard.active_doc().pixel_revision != prev_pixel_rev;
+                overlay_changed = doc_switched || OverlayFingerprint::capture(&guard) != overlay_before;
+                viewport_changed = doc_switched || ViewportFingerprint::capture(&guard) != viewport_before;
+                self.state = guard.build_protocol_state_reusing(
+                    Some(&mut self.state),
+                    &mut self.synced_fonts_revision,
+                );
+                guard.sync_text_editing_flag();
+            }
+            res
+        };
+        if result.is_ok() {
+            if viewport_changed {
+                native_bridge::bump_viewport_revision();
+            }
+            if overlay_changed {
+                native_bridge::bump_overlay_revision();
+            }
+            if bump_canvas || pixels_changed {
+                native_bridge::bump_revision();
+            }
+        }
+        result
+    }
+
+    fn open_file_into_core(core: &mut CoreState, path_str: &str) -> Result<(), CommandError> {
+        let resolved_path = bern::files::file_path(path_str).unwrap_or_else(|| PathBuf::from(path_str));
+        let ext = resolved_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        match ext.as_str() {
+            "rin" => {
+                let project = core
+                    .project_store
+                    .load_document(&resolved_path)
+                    .map_err(|e| CommandError::new("open_failed", e.to_string()))?;
+                let doc = LiveDocument::from_project_document(project);
+                core.documents.push(doc);
+                core.active_doc_index = core.documents.len() - 1;
+                core.refresh_project_lists();
+                core.status_notice = format!("已打开工程: {}", resolved_path.display());
+                Ok(())
+            }
+            "psd" => {
+                let project = import_psd_file(&resolved_path, None)
+                    .map_err(|e| CommandError::new("open_failed", e.to_string()))?;
+                let doc = LiveDocument::from_project_document(project);
+                core.documents.push(doc);
+                core.active_doc_index = core.documents.len() - 1;
+                core.status_notice = format!("已导入 PSD: {}", resolved_path.display());
+                Ok(())
+            }
+            "sai2" => {
+                let project = import_sai2_file(&resolved_path, None)
+                    .map_err(|e| CommandError::new("open_failed", e.to_string()))?;
+                let doc = LiveDocument::from_project_document(project);
+                core.documents.push(doc);
+                core.active_doc_index = core.documents.len() - 1;
+                core.status_notice = format!("已导入 SAI2: {}", resolved_path.display());
+                Ok(())
+            }
+            "svg" => {
+                core.pending_svg_path = Some(resolved_path.to_string_lossy().into_owned());
+                core.active_dialog = DialogKind::SvgRasterSize;
+                core.status_notice = "请选择 SVG 栅格化尺寸".to_string();
+                Ok(())
+            }
+            "mrb" => {
+                let bytes = fs::read(&resolved_path)
+                    .map_err(|e| CommandError::new("io_error", e.to_string()))?;
+                let preset = core
+                    .brush_library
+                    .import_mrb_bytes(&bytes)
+                    .map_err(|e| CommandError::new("brush_import_failed", e.to_string()))?;
+                core.brush_library.select_preset(&preset.id);
+                core.status_notice = format!("已导入笔刷: {}", preset.name);
+                Ok(())
+            }
+            "abr" => {
+                let mut used_ids: std::collections::HashSet<String> = core
+                    .brush_library
+                    .presets()
+                    .iter()
+                    .map(|p| p.id.clone())
+                    .collect();
+                let mut used_names: std::collections::HashSet<String> = core
+                    .brush_library
+                    .presets()
+                    .iter()
+                    .map(|p| p.name.clone())
+                    .collect();
+                let res = convert_abr_file_to_mrb(&resolved_path, &mut used_ids, &mut used_names)
+                    .map_err(|e| CommandError::new("brush_import_failed", e.to_string()))?;
+                let mut count = 0usize;
+                for pkg in res.packages {
+                    if let Ok(preset) = core.brush_library.import_mrb_bytes(&pkg.package_bytes) {
+                        core.brush_library.select_preset(&preset.id);
+                        count += 1;
+                    }
+                }
+                core.status_notice = format!("已从 ABR 导入 {count} 个笔刷");
+                Ok(())
+            }
+            "gpl" | "ase" | "aseprite" | "json" => {
+                let bytes = fs::read(&resolved_path)
+                    .map_err(|e| CommandError::new("io_error", e.to_string()))?;
+                let stem = resolved_path.file_stem().and_then(|s| s.to_str());
+                let pal = import_palette(&bytes, &ext, stem)
+                    .map_err(|e| CommandError::new("palette_import_failed", e.to_string()))?;
+                let card = create_palette_card(pal.name, &pal.colors, core.palette_cards.len());
+                core.palette_cards.push(card);
+                core.status_notice = format!("已导入调色盘: {}", resolved_path.display());
+                Ok(())
+            }
+            _ => {
+                let bytes = fs::read(&resolved_path)
+                    .map_err(|e| CommandError::new("io_error", e.to_string()))?;
+                let stem = resolved_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("导入图像");
+                let project = import_image_as_document(
+                    &bytes,
+                    Some(stem),
+                    Some(core.svg_raster_size_px as u32),
+                    false,
+                )
+                    .map_err(|e| CommandError::new("open_failed", e.to_string()))?;
+                let doc = LiveDocument::from_project_document(project);
+                core.documents.push(doc);
+                core.active_doc_index = core.documents.len() - 1;
+                core.status_notice = format!("已打开图像: {}", resolved_path.display());
+                Ok(())
+            }
+        }
+    }
+}
+
+impl misarin::Engine for MisaRinEngine {
+    fn state(&self) -> &State {
+        &self.state
+    }
+
+    fn wake(&mut self) {
+        native_bridge::set_waker(bern::wake::waker());
+        let opened = bern::files::take_opened();
+        let perf_updated = native_bridge::take_perf_wake_pending();
+        let mut opened_any = false;
+        {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let mut changed = guard.bridge_mutated || perf_updated;
+            guard.bridge_mutated = false;
+
+            for url in opened {
+                if Self::open_file_into_core(&mut guard, &url).is_ok() {
+                    changed = true;
+                    opened_any = true;
+                }
+            }
+            if changed {
+                self.state = guard.build_protocol_state_reusing(
+                    Some(&mut self.state),
+                    &mut self.synced_fonts_revision,
+                );
+                self.last_wake_quiet = false;
+            } else {
+                self.last_wake_quiet = true;
+            }
+            guard.sync_text_editing_flag();
+        }
+        if opened_any {
+            native_bridge::bump_viewport_revision();
+            native_bridge::bump_overlay_revision();
+            native_bridge::bump_revision();
+        }
+    }
+
+    fn quiet(&self) -> bool {
+        self.last_wake_quiet
+    }
+}
+
+impl MisaRinEngine {
+    pub(crate) fn filter_fonts(&self, query: &str) -> Vec<NamedOption> {
+        const DEFAULT_VISIBLE_LIMIT: usize = 80;
+        const SEARCH_RESULT_LIMIT: usize = 120;
+
+        let needle = query.trim().to_lowercase();
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let all_fonts = &guard.cached_font_items;
+
+        if needle.is_empty() {
+            let active = guard.text_tool.font_family.as_str();
+            let mut result: Vec<NamedOption> = all_fonts
+                .iter()
+                .take(DEFAULT_VISIBLE_LIMIT)
+                .cloned()
+                .collect();
+            if !active.is_empty() && !result.iter().any(|item| item.name == active) {
+                if let Some(found) = all_fonts.iter().find(|item| item.name == active) {
+                    if result.len() >= DEFAULT_VISIBLE_LIMIT {
+                        result.pop();
+                    }
+                    result.insert(0, found.clone());
+                }
+            }
+            return result;
+        }
+
+        let mut prefix_matches = Vec::new();
+        let mut contains_matches = Vec::new();
+        for item in all_fonts {
+            let lower = item.name.to_lowercase();
+            if lower.starts_with(&needle) {
+                prefix_matches.push(item.clone());
+                if prefix_matches.len() >= SEARCH_RESULT_LIMIT {
+                    break;
+                }
+            } else if prefix_matches.len() + contains_matches.len() < SEARCH_RESULT_LIMIT
+                && lower.contains(&needle)
+            {
+                contains_matches.push(item.clone());
+            }
+        }
+        let remaining = SEARCH_RESULT_LIMIT.saturating_sub(prefix_matches.len());
+        prefix_matches.extend(contains_matches.into_iter().take(remaining));
+        prefix_matches
+    }
+}
+
+impl misarin::Queries for MisaRinEngine {
+    fn search_fonts(&self, query: String, answer: Answer<Vec<NamedOption>>) {
+        answer.ok(self.filter_fonts(&query));
+    }
+}
+
+impl misarin::Commands for MisaRinEngine {
+    // =========================================================================
+    // Workspace, Tabs & Dialogs
+    // =========================================================================
+
+    fn new_canvas(&mut self, width: i64, height: i64) -> Result<(), CommandError> {
+        let bg = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.prefs.new_canvas_background_color as i64
+        };
+        let title = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            format!("未命名画布 {}", g.documents.len() + 1)
+        };
+        self.new_canvas_with_options(title, width, height, bg)
+    }
+
+    fn new_canvas_with_options(
+        &mut self,
+        title: String,
+        width: i64,
+        height: i64,
+        background_argb: i64,
+    ) -> Result<(), CommandError> {
+        if width <= 0 || height <= 0 || width > 16000 || height > 16000 {
+            return Err(CommandError::invalid_params(
+                "canvas dimensions must be in 1..=16000",
+            ));
+        }
+        self.with_core(true, |core| {
+            let _ = core.commit_text_session();
+            let name = if title.trim().is_empty() {
+                format!("未命名画布 {}", core.documents.len() + 1)
+            } else {
+                title
+            };
+            let doc = LiveDocument::new(name, width as u32, height as u32, background_argb as u32);
+            core.documents.push(doc);
+            core.active_doc_index = core.documents.len() - 1;
+            core.export_options.width = width;
+            core.export_options.height = height;
+            core.active_dialog = DialogKind::None;
+            core.status_notice = format!("已新建画布 {width}×{height}");
+            Ok(())
+        })
+    }
+
+    fn switch_tab(&mut self, tab_id: String) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let _ = core.commit_text_session();
+            let pos = core
+                .documents
+                .iter()
+                .position(|d| d.id == tab_id)
+                .ok_or_else(|| CommandError::new("not_found", "未找到目标标签页"))?;
+            core.active_doc_index = pos;
+            let (dw, dh) = {
+                let doc = core.active_doc();
+                (doc.width as i64, doc.height as i64)
+            };
+            core.export_options.width = dw;
+            core.export_options.height = dh;
+            Ok(())
+        })
+    }
+
+    fn close_tab(&mut self, tab_id: String) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let _ = core.commit_text_session();
+            let Some(pos) = core.documents.iter().position(|d| d.id == tab_id) else {
+                return Err(CommandError::new("not_found", "未找到目标标签页"));
+            };
+            if core.documents.len() == 1 {
+                let w = u32::from(core.prefs.new_canvas_width).clamp(1, 16000);
+                let h = u32::from(core.prefs.new_canvas_height).clamp(1, 16000);
+                let bg = core.prefs.new_canvas_background_color;
+                core.documents[0] = LiveDocument::new("未命名画布 1", w, h, bg);
+                core.active_doc_index = 0;
+                return Ok(());
+            }
+            core.documents.remove(pos);
+            if core.active_doc_index >= core.documents.len() {
+                core.active_doc_index = core.documents.len() - 1;
+            }
+            Ok(())
+        })
+    }
+
+    fn reorder_tabs(&mut self, from_index: i64, to_index: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let len = core.documents.len();
+            if from_index < 0 || to_index < 0 || from_index as usize >= len || to_index as usize >= len {
+                return Err(CommandError::invalid_params("tab index out of range"));
+            }
+            let active_id = core.active_doc().id.clone();
+            let item = core.documents.remove(from_index as usize);
+            core.documents.insert(to_index as usize, item);
+            if let Some(new_idx) = core.documents.iter().position(|d| d.id == active_id) {
+                core.active_doc_index = new_idx;
+            }
+            Ok(())
+        })
+    }
+
+    fn set_workspace_layout(&mut self, layout: WorkspaceLayout) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.panels.layout = layout.clone();
+            core.prefs.workspace_layout = layout_to_pref(layout);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn toggle_panel(&mut self, panel_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            match panel_id.trim().to_ascii_lowercase().as_str() {
+                "left" => core.panels.left_panel_open = !core.panels.left_panel_open,
+                "right" => core.panels.right_panel_open = !core.panels.right_panel_open,
+                "color" => core.panels.color_panel_open = !core.panels.color_panel_open,
+                "layer" | "layers" => core.panels.layer_panel_open = !core.panels.layer_panel_open,
+                "brush" | "brushes" => core.panels.brush_panel_open = !core.panels.brush_panel_open,
+                "navigator" => core.panels.navigator_open = !core.panels.navigator_open,
+                "reference" => core.panels.reference_panel_open = !core.panels.reference_panel_open,
+                "bedrock" => {
+                    core.panels.bedrock_panel_open = !core.panels.bedrock_panel_open;
+                    if core.panels.bedrock_panel_open {
+                        let _ = core.refresh_bedrock_preview();
+                    }
+                }
+                _ => return Err(CommandError::invalid_params("unknown panel_id")),
+            }
+            Ok(())
+        })
+    }
+
+    fn set_panel_splits(
+        &mut self,
+        sai2_tool_split: f64,
+        sai2_layer_split: f64,
+        floating_color_height: f64,
+        sai2_color_height: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.panels.sai2_tool_panel_split = sai2_tool_split.clamp(0.1, 0.9);
+            core.panels.sai2_layer_panel_width_split = sai2_layer_split.clamp(0.1, 0.9);
+            core.panels.floating_color_panel_height = floating_color_height.clamp(120.0, 900.0);
+            core.panels.sai2_color_panel_height = sai2_color_height.clamp(120.0, 900.0);
+            core.prefs.sai2_tool_panel_split = core.panels.sai2_tool_panel_split;
+            core.prefs.sai2_layer_panel_width_split = core.panels.sai2_layer_panel_width_split;
+            core.prefs.floating_color_panel_height = Some(core.panels.floating_color_panel_height);
+            core.prefs.sai2_color_panel_height = Some(core.panels.sai2_color_panel_height);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_brush_wheel_open(&mut self, open: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.panels.brush_wheel_open = open;
+            Ok(())
+        })
+    }
+
+    fn open_dialog(&mut self, dialog: DialogKind) -> Result<(), CommandError> {
+        enum AsyncDialogTask {
+            None,
+            Cube3d {
+                need_fonts: bool,
+                need_preview: bool,
+                host: Cube3dHost,
+                state: misa_rin_protocol::misarin::Cube3dTextState,
+                generation: u64,
+            },
+            Bedrock {
+                generation: u64,
+            },
+            ProjectLists {
+                store: misa_rin_formats::project_store::ProjectStore,
+            },
+        }
+
+        let task = self.with_core(false, |core| {
+            if dialog == DialogKind::Export {
+                let scale = core.export_options.scale.clamp(0.1, 8.0);
+                let (dw, dh) = (core.active_doc().width as f64, core.active_doc().height as f64);
+                core.export_options.width = (dw * scale).round().clamp(1.0, 16000.0) as i64;
+                core.export_options.height = (dh * scale).round().clamp(1.0, 16000.0) as i64;
+            }
+            core.active_dialog = dialog.clone();
+
+            let task = match dialog {
+                DialogKind::Cube3dText => {
+                    let need_fonts = core.system_font_paths.is_empty();
+                    let need_preview = core.cube3d_preview_needs_refresh();
+                    if need_fonts || need_preview {
+                        AsyncDialogTask::Cube3d {
+                            need_fonts,
+                            need_preview,
+                            host: core.cube3d_host.clone(),
+                            state: core.cube3d_state.clone(),
+                            generation: core.cube3d_preview_gen,
+                        }
+                    } else {
+                        AsyncDialogTask::None
+                    }
+                }
+                DialogKind::BedrockBake => {
+                    if core.bedrock_preview_needs_refresh() {
+                        AsyncDialogTask::Bedrock {
+                            generation: core.bedrock_preview_gen,
+                        }
+                    } else {
+                        AsyncDialogTask::None
+                    }
+                }
+                DialogKind::AutosaveManager | DialogKind::RecentProjects => {
+                    if !core.project_lists_refresh_in_flight {
+                        core.project_lists_refresh_in_flight = true;
+                        AsyncDialogTask::ProjectLists {
+                            store: core.project_store.clone(),
+                        }
+                    } else {
+                        AsyncDialogTask::None
+                    }
+                }
+                _ => AsyncDialogTask::None,
+            };
+
+            Ok(task)
+        })?;
+
+        match task {
+            AsyncDialogTask::None => {}
+            AsyncDialogTask::Cube3d {
+                need_fonts,
+                need_preview,
+                mut host,
+                state,
+                generation,
+            } => {
+                let core_arc = Arc::clone(&self.inner);
+                std::thread::spawn(move || {
+                    let rendered = if need_preview {
+                        host.render_preview_png(&state, 384, 224).ok()
+                    } else {
+                        None
+                    };
+                    let mut should_wake = false;
+                    {
+                        let mut guard = core_arc
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        if need_fonts && guard.system_font_paths.is_empty() {
+                            guard.refresh_system_fonts();
+                            guard.bridge_mutated = true;
+                            should_wake = true;
+                        }
+                        if let Some(png) = rendered {
+                            if guard.cube3d_preview_gen == generation {
+                                guard.cube3d_state.preview_url =
+                                    mem_images::put_png("cube3d/preview", png);
+                                guard.cube3d_preview_gen =
+                                    guard.cube3d_preview_gen.wrapping_add(1);
+                                guard.bridge_mutated = true;
+                                should_wake = true;
+                            }
+                        }
+                    }
+                    if should_wake {
+                        native_bridge::wake_ui();
+                    }
+                });
+            }
+            AsyncDialogTask::Bedrock { generation } => {
+                let core_arc = Arc::clone(&self.inner);
+                std::thread::spawn(move || {
+                    let snapshot = {
+                        let mut guard = core_arc
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        if guard.bedrock_preview_gen != generation
+                            || !guard.bedrock_preview_needs_refresh()
+                        {
+                            None
+                        } else {
+                            let (doc_id, doc_rev, w, h, rgba) = {
+                                let doc = guard.active_doc_mut();
+                                let comp = doc.ensure_composite_rgba(false);
+                                (doc.id.clone(), doc.revision, doc.width, doc.height, comp)
+                            };
+                            Some((
+                                guard.bedrock_host.clone(),
+                                guard.bedrock_state.model_kind.clone(),
+                                guard.bedrock_state.active_animation.clone(),
+                                guard.bedrock_state.anim_time_sec,
+                                guard.bedrock_state.yaw_deg,
+                                guard.bedrock_state.pitch_deg,
+                                guard.bedrock_state.zoom,
+                                guard.bedrock_state.view_mode.clone(),
+                                doc_id,
+                                doc_rev,
+                                w,
+                                h,
+                                rgba,
+                            ))
+                        }
+                    };
+                    let Some((
+                        host,
+                        model_kind,
+                        active_animation,
+                        anim_time_sec,
+                        yaw_deg,
+                        pitch_deg,
+                        zoom,
+                        view_mode,
+                        doc_id,
+                        doc_rev,
+                        w,
+                        h,
+                        rgba,
+                    )) = snapshot
+                    else {
+                        return;
+                    };
+                    let Ok(png) = host.render_realtime_png(
+                        model_kind,
+                        &active_animation,
+                        anim_time_sec,
+                        yaw_deg,
+                        pitch_deg,
+                        zoom,
+                        view_mode,
+                        &rgba,
+                        w,
+                        h,
+                        256,
+                    ) else {
+                        return;
+                    };
+                    let mut should_wake = false;
+                    {
+                        let mut guard = core_arc
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        if guard.bedrock_preview_gen == generation {
+                            guard.bedrock_state.preview_url =
+                                mem_images::put_png("bedrock/preview", png);
+                            guard.bedrock_preview_doc_id = doc_id;
+                            guard.bedrock_preview_doc_revision = doc_rev;
+                            guard.bedrock_preview_gen =
+                                guard.bedrock_preview_gen.wrapping_add(1);
+                            guard.bridge_mutated = true;
+                            should_wake = true;
+                        }
+                    }
+                    if should_wake {
+                        native_bridge::wake_ui();
+                    }
+                });
+            }
+            AsyncDialogTask::ProjectLists { store } => {
+                let core_arc = Arc::clone(&self.inner);
+                std::thread::spawn(move || {
+                    let (recents, autosaves, total_bytes) = scan_project_lists(&store);
+                    let mut should_wake = false;
+                    {
+                        let mut guard = core_arc
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        guard.project_lists_refresh_in_flight = false;
+                        if let Some(new_recents) = recents {
+                            if !project_lists_metadata_equal(&guard.recent_projects, &new_recents) {
+                                guard.recent_projects = new_recents;
+                                should_wake = true;
+                            }
+                        }
+                        if let Some(new_autosaves) = autosaves {
+                            if !project_lists_metadata_equal(
+                                &guard.autosave_projects,
+                                &new_autosaves,
+                            ) {
+                                guard.autosave_projects = new_autosaves;
+                                should_wake = true;
+                            }
+                        }
+                        if guard.cached_autosave_total_bytes != total_bytes {
+                            guard.cached_autosave_total_bytes = total_bytes;
+                            should_wake = true;
+                        }
+                        if should_wake {
+                            guard.bridge_mutated = true;
+                        }
+                    }
+                    if should_wake {
+                        native_bridge::wake_ui();
+                    }
+                });
+            }
+        }
+
+        Ok(())
+    }
+
+    fn close_dialog(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if core.active_dialog == DialogKind::Filter && core.active_doc().filter_backup.is_some()
+            {
+                core.active_doc_mut().cancel_filter();
+            }
+            core.active_dialog = DialogKind::None;
+            Ok(())
+        })
+    }
+
+    fn set_perf_overlay(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.show_fps_overlay = enabled;
+            native_bridge::set_perf_overlay_enabled(enabled);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    // =========================================================================
+    // Undo / Redo
+    // =========================================================================
+
+    fn undo(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            if core.text_tool.session_active {
+                core.cancel_text_session();
+            }
+            let limit = core.prefs.history_limit as usize;
+            if core.active_doc_mut().undo(limit) {
+                core.status_notice = "已撤销".to_string();
+                core.schedule_thumbnail_refresh();
+            }
+            Ok(())
+        })
+    }
+
+    fn redo(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            if core.text_tool.session_active {
+                core.cancel_text_session();
+            }
+            let limit = core.prefs.history_limit as usize;
+            if core.active_doc_mut().redo(limit) {
+                core.status_notice = "已重做".to_string();
+                core.schedule_thumbnail_refresh();
+            }
+            Ok(())
+        })
+    }
+
+    // =========================================================================
+    // 17 Tools & Parameters
+    // =========================================================================
+
+    fn select_tool(&mut self, tool: CanvasTool) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            if core.active_tool == CanvasTool::Text && tool != CanvasTool::Text {
+                let _ = core.commit_text_session();
+                core.hover_text_layer_id = None;
+            }
+            if tool != CanvasTool::Eraser {
+                core.previous_non_eraser_tool = tool.clone();
+            }
+            let leaving_curve = core.active_tool == CanvasTool::CurvePen && tool != CanvasTool::CurvePen;
+            core.active_tool = tool;
+            let doc = core.active_doc_mut();
+            doc.selection_preview = None;
+            doc.polygon_selection_points.clear();
+            doc.polygon_last_tap_ms = None;
+            doc.polygon_last_tap_pos = None;
+            doc.shape_preview = None;
+            doc.perspective_pen_preview = None;
+            doc.perspective.reset_lock();
+            if leaving_curve {
+                doc.curve_pen_state = crate::document::CurvePenInteractiveState::default();
+            }
+            doc.mark_overlay_changed();
+            Ok(())
+        })
+    }
+
+    fn set_pen_size(&mut self, size: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.pen_stroke_width = round_stroke_width(size);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_pen_size_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let (min, max) = core.prefs.pen_stroke_slider_range.bounds();
+            core.prefs.pen_stroke_width = log_pos_to_size(pos, min, max);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn step_pen_size(&mut self, delta: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let (min, max) = core.prefs.pen_stroke_slider_range.bounds();
+            let d = if delta.is_finite() { delta } else { 0.0 };
+            core.prefs.pen_stroke_width =
+                round_stroke_width_clamped(core.prefs.pen_stroke_width + d, min, max);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn cycle_pen_slider_range(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.pen_stroke_slider_range = core.prefs.pen_stroke_slider_range.next();
+            core.prefs.pen_stroke_width = round_stroke_width(
+                core.prefs
+                    .pen_stroke_slider_range
+                    .clamp(core.prefs.pen_stroke_width),
+            );
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_pen_slider_range(&mut self, range: StrokeSliderRange) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.pen_stroke_slider_range = slider_range_to_pref(range);
+            core.prefs.pen_stroke_width = round_stroke_width(
+                core.prefs
+                    .pen_stroke_slider_range
+                    .clamp(core.prefs.pen_stroke_width),
+            );
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_eraser_size(&mut self, size: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.eraser_stroke_width = round_stroke_width(size);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_eraser_size_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let (min, max) = core.prefs.eraser_stroke_slider_range.bounds();
+            core.prefs.eraser_stroke_width = log_pos_to_size(pos, min, max);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn step_eraser_size(&mut self, delta: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let (min, max) = core.prefs.eraser_stroke_slider_range.bounds();
+            let d = if delta.is_finite() { delta } else { 0.0 };
+            core.prefs.eraser_stroke_width =
+                round_stroke_width_clamped(core.prefs.eraser_stroke_width + d, min, max);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_eraser_slider_range(&mut self, range: StrokeSliderRange) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.eraser_stroke_slider_range = slider_range_to_pref(range);
+            core.prefs.eraser_stroke_width = round_stroke_width(
+                core.prefs
+                    .eraser_stroke_slider_range
+                    .clamp(core.prefs.eraser_stroke_width),
+            );
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_global_eraser_mode(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.brush_tools_eraser_mode = enabled;
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_stabilizer_strength(&mut self, strength: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.stroke_stabilizer_strength = round_ratio(strength);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_stabilizer_pct(&mut self, pct: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.stroke_stabilizer_strength = pct_to_ratio(pct);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn step_stabilizer(&mut self, delta: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.stroke_stabilizer_strength =
+                step_ratio_by_delta(core.prefs.stroke_stabilizer_strength, delta);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_streamline_strength(&mut self, strength: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.streamline_strength = round_ratio(strength);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_streamline_pct(&mut self, pct: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.streamline_strength = pct_to_ratio(pct);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn step_streamline(&mut self, delta: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.streamline_strength =
+                step_ratio_by_delta(core.prefs.streamline_strength, delta);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_stylus_pressure(&mut self, enabled: bool, curve: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.stylus_pressure_enabled = enabled;
+            core.prefs.stylus_pressure_curve = round_stylus_curve(curve);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_touch_drawing(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.touch_drawing_enabled = enabled;
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_simulate_pressure(
+        &mut self,
+        enabled: bool,
+        profile: PressureProfile,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.simulate_pen_pressure = enabled;
+            core.prefs.pen_pressure_profile = pressure_profile_to_pref(profile);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_pen_antialias_level(&mut self, level: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.pen_antialias_level = level.clamp(0, 9) as u8;
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_auto_sharp_peak(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.auto_sharp_peak_enabled = enabled;
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_spray_params(
+        &mut self,
+        size: f64,
+        range: StrokeSliderRange,
+        mode: SprayMode,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.prefs.spray_stroke_width = round_stroke_width(size);
+            core.prefs.spray_stroke_slider_range = slider_range_to_pref(range);
+            core.prefs.spray_mode = spray_mode_to_pref(mode);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_spray_size_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let (min, max) = core.prefs.spray_stroke_slider_range.bounds();
+            core.prefs.spray_stroke_width = log_pos_to_size(pos, min, max);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn step_spray_size(&mut self, delta: f64) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let (min, max) = core.prefs.spray_stroke_slider_range.bounds();
+            let d = if delta.is_finite() { delta } else { 0.0 };
+            core.prefs.spray_stroke_width =
+                round_stroke_width_clamped(core.prefs.spray_stroke_width + d, min, max);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_smudge_params(
+        &mut self,
+        size: f64,
+        strength: f64,
+        softness: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.prefs.smudge_stroke_width = round_stroke_width_clamped(size, 8.0, 500.0);
+            core.prefs.smudge_strength = round_ratio(strength);
+            core.prefs.smudge_softness = round_ratio(softness);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_smudge_size_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.prefs.smudge_stroke_width = log_pos_to_size(pos, 8.0, 500.0);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_smudge_strength_pct(&mut self, pct: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.smudge_strength = pct_to_ratio(pct);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_smudge_softness_pct(&mut self, pct: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.smudge_softness = pct_to_ratio(pct);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_liquify_params(
+        &mut self,
+        size: f64,
+        strength: f64,
+        softness: f64,
+        mix: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.prefs.liquify_stroke_width = round_stroke_width_clamped(size, 8.0, 500.0);
+            core.prefs.liquify_strength = round_ratio(strength);
+            core.prefs.liquify_softness = round_ratio(softness);
+            core.prefs.liquify_mix = round_ratio(mix);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_liquify_size_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.prefs.liquify_stroke_width = log_pos_to_size(pos, 8.0, 500.0);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_liquify_strength_pct(&mut self, pct: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.liquify_strength = pct_to_ratio(pct);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_liquify_softness_pct(&mut self, pct: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.liquify_softness = pct_to_ratio(pct);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_liquify_blend_pct(&mut self, pct: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.liquify_mix = pct_to_ratio(pct);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_shape_params(
+        &mut self,
+        variant: ShapeVariant,
+        filled: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.shape_variant = variant;
+            core.prefs.shape_tool_fill_enabled = filled;
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_bucket_params(
+        &mut self,
+        tolerance: i64,
+        fill_gap: i64,
+        antialias_level: i64,
+        sample_all_layers: bool,
+        contiguous: bool,
+        swallow_color_line: bool,
+        swallow_mode: SwallowColorLineMode,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.bucket_tolerance = tolerance.clamp(0, 255) as u8;
+            core.prefs.bucket_fill_gap = fill_gap.clamp(0, 64) as u8;
+            core.prefs.bucket_antialias_level = antialias_level.clamp(0, 9) as u8;
+            core.prefs.bucket_sample_all_layers = sample_all_layers;
+            core.prefs.bucket_contiguous = contiguous;
+            core.prefs.bucket_swallow_color_line = swallow_color_line;
+            core.prefs.bucket_swallow_color_line_mode = swallow_mode_to_pref(swallow_mode);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_bucket_tolerance_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.bucket_tolerance = linear_pos_to_int(pos, 255);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_bucket_gap_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.bucket_fill_gap = linear_pos_to_int(pos, 64);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_magic_wand_tolerance(&mut self, tolerance: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.magic_wand_tolerance = tolerance.clamp(0, 255) as u8;
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_wand_tolerance_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.magic_wand_tolerance = linear_pos_to_int(pos, 255);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_selection_params(
+        &mut self,
+        shape: SelectionShape,
+        additive: bool,
+        selection_pen_size: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let shape_changed = core.selection_shape != shape;
+            core.selection_shape = shape;
+            core.selection_additive = additive;
+            core.selection_pen_size = round_stroke_width_clamped(selection_pen_size, 1.0, 500.0);
+            if shape_changed {
+                let doc = core.active_doc_mut();
+                doc.selection_preview = None;
+                doc.polygon_selection_points.clear();
+                doc.polygon_last_tap_ms = None;
+                doc.polygon_last_tap_pos = None;
+                doc.mark_overlay_changed();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_selection_pen_size_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.selection_pen_size = log_pos_to_size(pos, 1.0, 500.0);
+            Ok(())
+        })
+    }
+
+    fn set_layer_adjust_crop_outside(&mut self, crop: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.layer_adjust_crop_outside = crop;
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn curve_pen_add_point(&mut self, x: f64, y: f64, pressure: f64) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.active_doc_mut().curve_pen_add(x, y, pressure.clamp(0.05, 1.0));
+            Ok(())
+        })
+    }
+
+    fn curve_pen_commit(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let preset = core.effective_brush_preset();
+            let width = core.prefs.pen_stroke_width;
+            let color = core.prefs.primary_color;
+            let erase = core.prefs.brush_tools_eraser_mode;
+            let limit = core.prefs.history_limit as usize;
+            core.active_doc_mut()
+                .commit_curve_pen(width, color, &preset, erase, limit);
+            core.active_doc_mut().curve_pen_state =
+                crate::document::CurvePenInteractiveState::default();
+            core.schedule_thumbnail_refresh();
+            Ok(())
+        })
+    }
+
+    fn curve_pen_clear(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let doc = core.active_doc_mut();
+            doc.curve_pen.clear();
+            doc.curve_pen_state = crate::document::CurvePenInteractiveState::default();
+            doc.mark_overlay_changed();
+            Ok(())
+        })
+    }
+
+    // =========================================================================
+    // Brush Library & 23-Attribute Editor
+    // =========================================================================
+
+    fn select_brush(&mut self, brush_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if !core.brush_library.select_preset(&brush_id) {
+                return Err(CommandError::new("not_found", "未找到指定笔刷预设"));
+            }
+            let preset = core.active_brush_preset();
+            let is_builtin = core.brush_library.is_built_in(&preset.id);
+            core.brush_editor_draft = brush_preset_to_info(&preset, is_builtin);
+            Ok(())
+        })
+    }
+
+    fn begin_edit_brush(&mut self, brush_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let preset = core
+                .brush_library
+                .presets()
+                .iter()
+                .find(|p| p.id == brush_id)
+                .cloned()
+                .ok_or_else(|| CommandError::new("not_found", "未找到指定笔刷预设"))?;
+            let is_builtin = core.brush_library.is_built_in(&preset.id);
+            core.brush_editor_draft = brush_preset_to_info(&preset, is_builtin);
+            core.active_dialog = DialogKind::BrushEditor;
+            Ok(())
+        })
+    }
+
+    fn update_brush_draft(&mut self, draft: BrushPresetInfo) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.brush_editor_draft = draft;
+            Ok(())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn set_brush_draft_basic(
+        &mut self,
+        name: String,
+        shape: BrushShapeKind,
+        shape_id: String,
+        author: String,
+        version: String,
+        spacing: f64,
+        hardness: f64,
+        flow: f64,
+        scatter: f64,
+        antialias_level: i64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let d = &mut core.brush_editor_draft;
+            if !name.trim().is_empty() {
+                d.name = name;
+            }
+            let shape_changed = d.shape != shape;
+            d.shape = shape.clone();
+            if !shape_id.trim().is_empty() && !shape_changed {
+                d.shape_id = shape_id;
+            } else {
+                d.shape_id = match shape {
+                    BrushShapeKind::Circle => "circle",
+                    BrushShapeKind::Triangle => "triangle",
+                    BrushShapeKind::Square => "square",
+                    BrushShapeKind::Star => "star",
+                }
+                .to_string();
+            }
+            d.author = author;
+            d.version = version;
+            d.spacing = spacing.clamp(0.02, 2.5);
+            d.hardness = hardness.clamp(0.0, 1.0);
+            d.flow = flow.clamp(0.01, 1.0);
+            d.scatter = scatter.clamp(0.0, 1.0);
+            d.antialias_level = antialias_level.clamp(0, 9);
+            Ok(())
+        })
+    }
+
+    fn set_brush_draft_rotation(
+        &mut self,
+        random_rotation: bool,
+        smooth_rotation: bool,
+        rotation_jitter: f64,
+        auto_sharp_taper: bool,
+        snap_to_pixel: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let d = &mut core.brush_editor_draft;
+            d.random_rotation = random_rotation;
+            d.smooth_rotation = smooth_rotation;
+            d.rotation_jitter = rotation_jitter.clamp(0.0, 1.0);
+            d.auto_sharp_taper = auto_sharp_taper;
+            d.snap_to_pixel = snap_to_pixel;
+            Ok(())
+        })
+    }
+
+    fn set_brush_draft_hollow(
+        &mut self,
+        hollow_enabled: bool,
+        hollow_ratio: f64,
+        hollow_erase_occluded_parts: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let d = &mut core.brush_editor_draft;
+            d.hollow_enabled = hollow_enabled;
+            d.hollow_ratio = hollow_ratio.clamp(0.0, 1.0);
+            d.hollow_erase_occluded_parts = hollow_erase_occluded_parts;
+            Ok(())
+        })
+    }
+
+    fn set_brush_draft_screentone(
+        &mut self,
+        screentone_enabled: bool,
+        screentone_shape: BrushShapeKind,
+        screentone_spacing: f64,
+        screentone_dot_size: f64,
+        screentone_rotation: f64,
+        screentone_softness: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let d = &mut core.brush_editor_draft;
+            d.screentone_enabled = screentone_enabled;
+            d.screentone_shape = screentone_shape;
+            d.screentone_spacing = screentone_spacing.clamp(2.0, 200.0);
+            d.screentone_dot_size = screentone_dot_size.clamp(0.05, 1.0);
+            d.screentone_rotation = screentone_rotation.clamp(-180.0, 180.0);
+            d.screentone_softness = screentone_softness.clamp(0.0, 1.0);
+            Ok(())
+        })
+    }
+
+    fn save_brush_draft(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let preset = brush_preset_from_info(&core.brush_editor_draft);
+            let saved = core
+                .brush_library
+                .save_preset(preset)
+                .map_err(|e| CommandError::new("brush_save_failed", e.to_string()))?;
+            core.brush_library.select_preset(&saved.id);
+            let is_builtin = core.brush_library.is_built_in(&saved.id);
+            core.brush_editor_draft = brush_preset_to_info(&saved, is_builtin);
+            core.active_dialog = DialogKind::None;
+            core.status_notice = format!("已保存笔刷: {}", saved.name);
+            Ok(())
+        })
+    }
+
+    fn duplicate_brush(&mut self, brush_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let bytes = core
+                .brush_library
+                .export_mrb_bytes(&brush_id, true)
+                .map_err(|e| CommandError::new("brush_duplicate_failed", e.to_string()))?;
+            let cloned = core
+                .brush_library
+                .import_mrb_bytes(&bytes)
+                .map_err(|e| CommandError::new("brush_duplicate_failed", e.to_string()))?;
+            core.brush_library.select_preset(&cloned.id);
+            core.status_notice = format!("已复制笔刷: {}", cloned.name);
+            Ok(())
+        })
+    }
+
+    fn delete_brush(&mut self, brush_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let removed = core
+                .brush_library
+                .remove_preset(&brush_id)
+                .map_err(|e| CommandError::new("brush_delete_failed", e.to_string()))?;
+            if !removed {
+                return Err(CommandError::new(
+                    "cannot_delete_brush",
+                    "无法删除内置笔刷或最后一个笔刷",
+                ));
+            }
+            core.status_notice = "已删除自定义笔刷".to_string();
+            Ok(())
+        })
+    }
+
+    fn import_brush_file(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| Self::open_file_into_core(core, &path))
+    }
+
+    fn export_brush_file(&mut self, brush_id: String, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let bytes = core
+                .brush_library
+                .export_mrb_bytes(&brush_id, true)
+                .map_err(|e| CommandError::new("brush_export_failed", e.to_string()))?;
+            let out = PathBuf::from(&path);
+            if let Some(parent) = out.parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = fs::create_dir_all(parent);
+                }
+            }
+            fs::write(&out, bytes)
+                .map_err(|e| CommandError::new("io_error", e.to_string()))?;
+            core.status_notice = format!("已导出笔刷: {path}");
+            Ok(())
+        })
+    }
+
+    fn import_brush_shape_file(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let file_path = PathBuf::from(&path);
+            let file_type = BrushShapeFileType::from_path(&path)
+                .ok_or_else(|| CommandError::invalid_params("仅支持 .svg 或 .png 笔尖"))?;
+            let bytes = fs::read(&file_path)
+                .map_err(|e| CommandError::new("io_error", e.to_string()))?;
+            let stem = file_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("custom_tip");
+            let id = core
+                .brush_library
+                .shape_library_mut()
+                .import_shape_bytes(stem, &bytes, file_type)
+                .map_err(|e| CommandError::new("shape_import_failed", e.to_string()))?;
+            core.status_notice = format!("已导入笔尖: {id}");
+            Ok(())
+        })
+    }
+
+    // =========================================================================
+    // Layer System (27 Blend Modes)
+    // =========================================================================
+
+    fn add_layer(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            let doc = core.active_doc_mut();
+            doc.push_undo(limit);
+            let insert_at = doc
+                .selected_layer_index()
+                .map(|i| i + 1)
+                .unwrap_or(doc.layers.len());
+            let name = format!("图层 {}", doc.layers.len() + 1);
+            let layer = LiveLayer::blank(name, doc.width, doc.height);
+            let new_id = layer.id.clone();
+            doc.layers.insert(insert_at, layer);
+            doc.selected_layer_id = new_id;
+            doc.mark_changed(true);
+            core.schedule_thumbnail_refresh();
+            Ok(())
+        })
+    }
+
+    fn delete_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            if core.text_tool.editing_layer_id.as_deref() == Some(layer_id.as_str()) {
+                core.cancel_text_session();
+            }
+            let limit = core.prefs.history_limit as usize;
+            let doc = core.active_doc_mut();
+            if doc.layers.len() <= 1 {
+                return Err(CommandError::new("cannot_delete_layer", "至少需要保留一个图层"));
+            }
+            let Some(idx) = doc.layer_index(&layer_id) else {
+                return Err(CommandError::new("not_found", "未找到图层"));
+            };
+            doc.push_undo(limit);
+            let removed = doc.layers.remove(idx);
+            mem_images::remove_slot(&format!("layer/{}/{}", doc.id, removed.id));
+            if doc.selected_layer_id == removed.id {
+                let next_idx = idx.saturating_sub(1).min(doc.layers.len() - 1);
+                doc.selected_layer_id = doc.layers[next_idx].id.clone();
+            }
+            doc.mark_changed(true);
+            core.schedule_thumbnail_refresh();
+            Ok(())
+        })
+    }
+
+    fn duplicate_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            let doc = core.active_doc_mut();
+            let Some(idx) = doc.layer_index(&layer_id) else {
+                return Err(CommandError::new("not_found", "未找到图层"));
+            };
+            doc.push_undo(limit);
+            let mut copy = doc.layers[idx].clone();
+            copy.id = misa_rin_formats::rin::generate_layer_id();
+            copy.name = format!("{} 副本", copy.name);
+            copy.thumb_dirty = true;
+            let new_id = copy.id.clone();
+            doc.layers.insert(idx + 1, copy);
+            doc.selected_layer_id = new_id;
+            doc.mark_changed(true);
+            core.schedule_thumbnail_refresh();
+            Ok(())
+        })
+    }
+
+    fn merge_layer_down(&mut self, layer_id: String) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            let doc = core.active_doc_mut();
+            let Some(idx) = doc.layer_index(&layer_id) else {
+                return Err(CommandError::new("not_found", "未找到图层"));
+            };
+            if idx == 0 {
+                return Err(CommandError::new("cannot_merge", "最底层无法向下合并"));
+            }
+            if doc.layers[idx].locked || doc.layers[idx - 1].locked {
+                return Err(CommandError::new("layer_locked", "锁定图层无法合并"));
+            }
+            doc.push_undo(limit);
+            let upper = doc.layers.remove(idx);
+            let lower = &mut doc.layers[idx - 1];
+            let mode = blend_to_rin(upper.blend_mode);
+            let op = upper.opacity.clamp(0.0, 1.0);
+            for (i, dst_px) in lower.pixels_mut().iter_mut().enumerate() {
+                let src = upper.pixels.get(i).copied().unwrap_or(0);
+                let src_a = ((src >> 24) & 0xff) as f64;
+                if src_a <= 0.0 || !upper.visible {
+                    continue;
+                }
+                let mut eff = op;
+                if upper.clipping_mask {
+                    let dst_a = ((*dst_px >> 24) & 0xff) as f64;
+                    if dst_a <= 0.0 {
+                        continue;
+                    }
+                    eff *= dst_a / 255.0;
+                }
+                let eff_a = (src_a * eff).round().clamp(0.0, 255.0) as u32;
+                if eff_a == 0 {
+                    continue;
+                }
+                let eff_src = (eff_a << 24) | (src & 0x00FF_FFFF);
+                *dst_px = blend_argb(*dst_px, eff_src, mode, i);
+            }
+            lower.text = None;
+            lower.thumb_dirty = true;
+            doc.selected_layer_id = lower.id.clone();
+            doc.mark_changed(true);
+            core.schedule_thumbnail_refresh();
+            Ok(())
+        })
+    }
+
+    fn rasterize_text_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            let doc = core.active_doc_mut();
+            let Some(idx) = doc.layer_index(&layer_id) else {
+                return Err(CommandError::new("not_found", "未找到图层"));
+            };
+            if doc.layers[idx].text.is_none() {
+                return Ok(());
+            }
+            doc.push_undo(limit);
+            doc.layers[idx].text = None;
+            doc.layers[idx].text_box_size = None;
+            doc.layers[idx].thumb_dirty = true;
+            doc.mark_changed(true);
+            core.schedule_thumbnail_refresh();
+            if core.text_tool.editing_layer_id.as_deref() == Some(layer_id.as_str()) {
+                core.cancel_text_session();
+            }
+            core.status_notice = "已栅格化文本图层".to_string();
+            Ok(())
+        })
+    }
+
+    fn select_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let doc = core.active_doc_mut();
+            if doc.layer_index(&layer_id).is_none() {
+                return Err(CommandError::new("not_found", "未找到图层"));
+            }
+            if doc.selected_layer_id != layer_id {
+                doc.selected_layer_id = layer_id;
+                doc.invalidate_tier_cache();
+            }
+            Ok(())
+        })
+    }
+
+    fn rename_layer(&mut self, layer_id: String, name: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let doc = core.active_doc_mut();
+            let Some(idx) = doc.layer_index(&layer_id) else {
+                return Err(CommandError::new("not_found", "未找到图层"));
+            };
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                return Err(CommandError::invalid_params("layer name cannot be empty"));
+            }
+            doc.layers[idx].name = trimmed.to_string();
+            doc.dirty = true;
+            Ok(())
+        })
+    }
+
+    fn reorder_layer(&mut self, from_index: i64, to_index: i64) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            let doc = core.active_doc_mut();
+            let len = doc.layers.len();
+            if from_index < 0 || to_index < 0 || from_index as usize >= len || to_index as usize >= len {
+                return Err(CommandError::invalid_params("layer index out of range"));
+            }
+            if from_index == to_index {
+                return Ok(());
+            }
+            // UI displays `AppState.layers` top-to-bottom while `doc.layers` is stored bottom-to-top.
+            let doc_from = len - 1 - from_index as usize;
+            let doc_to = len - 1 - to_index as usize;
+            doc.push_undo(limit);
+            let layer = doc.layers.remove(doc_from);
+            doc.layers.insert(doc_to, layer);
+            doc.mark_changed(true);
+            core.schedule_thumbnail_refresh();
+            Ok(())
+        })
+    }
+
+    fn clear_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            let doc = core.active_doc_mut();
+            let Some(idx) = doc.layer_index(&layer_id) else {
+                return Err(CommandError::new("not_found", "未找到图层"));
+            };
+            if doc.layers[idx].locked {
+                return Err(CommandError::new("layer_locked", "图层已锁定"));
+            }
+            doc.push_undo(limit);
+            let sel = doc.selection_mask.clone();
+            if let Some(mask) = sel {
+                for (px, &m) in doc.layers[idx].pixels_mut().iter_mut().zip(mask.iter()) {
+                    if m != 0 {
+                        *px = 0;
+                    }
+                }
+            } else {
+                doc.layers[idx].pixels_mut().fill(0);
+            }
+            doc.layers[idx].text = None;
+            doc.layers[idx].text_box_size = None;
+            doc.layers[idx].thumb_dirty = true;
+            doc.mark_changed(true);
+            core.schedule_thumbnail_refresh();
+            Ok(())
+        })
+    }
+
+    fn fill_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            let color = core.prefs.primary_color;
+            let doc = core.active_doc_mut();
+            let Some(idx) = doc.layer_index(&layer_id) else {
+                return Err(CommandError::new("not_found", "未找到图层"));
+            };
+            if doc.layers[idx].locked {
+                return Err(CommandError::new("layer_locked", "图层已锁定"));
+            }
+            doc.push_undo(limit);
+            let sel = doc.selection_mask.clone();
+            if let Some(mask) = sel {
+                for (px, &m) in doc.layers[idx].pixels_mut().iter_mut().zip(mask.iter()) {
+                    if m != 0 {
+                        *px = color;
+                    }
+                }
+            } else {
+                doc.layers[idx].pixels_mut().fill(color);
+            }
+            doc.layers[idx].thumb_dirty = true;
+            doc.mark_changed(true);
+            core.schedule_thumbnail_refresh();
+            Ok(())
+        })
+    }
+
+    fn set_layer_visibility(
+        &mut self,
+        layer_id: String,
+        visible: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let doc = core.active_doc_mut();
+            let Some(idx) = doc.layer_index(&layer_id) else {
+                return Err(CommandError::new("not_found", "未找到图层"));
+            };
+            doc.layers[idx].visible = visible;
+            doc.mark_changed(true);
+            core.schedule_thumbnail_refresh();
+            Ok(())
+        })
+    }
+
+    fn set_layer_opacity(&mut self, layer_id: String, opacity: f64) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let clamped = opacity.clamp(0.0, 1.0);
+            {
+                let doc = core.active_doc_mut();
+                let Some(idx) = doc.layer_index(&layer_id) else {
+                    return Err(CommandError::new("not_found", "未找到图层"));
+                };
+                doc.layers[idx].opacity = clamped;
+                doc.mark_layer_opacity_changed(&layer_id, true);
+            }
+            core.schedule_thumbnail_refresh();
+            Ok(())
+        })
+    }
+
+    fn set_layer_opacity_pct(&mut self, layer_id: String, pct: f64) -> Result<(), CommandError> {
+        let ratio = if pct.is_finite() {
+            (pct.clamp(0.0, 100.0) / 100.0).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self.set_layer_opacity(layer_id, ratio)
+    }
+
+    fn set_layer_blend_mode(
+        &mut self,
+        layer_id: String,
+        mode: BlendMode,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let doc = core.active_doc_mut();
+            let Some(idx) = doc.layer_index(&layer_id) else {
+                return Err(CommandError::new("not_found", "未找到图层"));
+            };
+            doc.layers[idx].blend_mode = mode;
+            doc.mark_changed(true);
+            core.schedule_thumbnail_refresh();
+            Ok(())
+        })
+    }
+
+    fn set_layer_clipping_mask(
+        &mut self,
+        layer_id: String,
+        clipping: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let doc = core.active_doc_mut();
+            let Some(idx) = doc.layer_index(&layer_id) else {
+                return Err(CommandError::new("not_found", "未找到图层"));
+            };
+            doc.layers[idx].clipping_mask = clipping;
+            doc.mark_changed(true);
+            core.schedule_thumbnail_refresh();
+            Ok(())
+        })
+    }
+
+    fn set_layer_locked(&mut self, layer_id: String, locked: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let doc = core.active_doc_mut();
+            let Some(idx) = doc.layer_index(&layer_id) else {
+                return Err(CommandError::new("not_found", "未找到图层"));
+            };
+            doc.layers[idx].locked = locked;
+            doc.dirty = true;
+            Ok(())
+        })
+    }
+
+    // =========================================================================
+    // Selection & Clipboard
+    // =========================================================================
+
+    fn select_all(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let doc = core.active_doc_mut();
+            let len = (doc.width as usize) * (doc.height as usize);
+            doc.set_selection_mask_owned(Some(vec![1u8; len]));
+            doc.mark_overlay_changed();
+            Ok(())
+        })
+    }
+
+    fn deselect(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let doc = core.active_doc_mut();
+            doc.set_selection_mask_owned(None);
+            doc.selection_preview = None;
+            doc.polygon_selection_points.clear();
+            doc.polygon_last_tap_ms = None;
+            doc.polygon_last_tap_pos = None;
+            doc.mark_overlay_changed();
+            Ok(())
+        })
+    }
+
+    fn invert_selection(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let doc = core.active_doc_mut();
+            let len = (doc.width as usize) * (doc.height as usize);
+            let mut next = doc
+                .selection_mask
+                .as_deref()
+                .cloned()
+                .unwrap_or_else(|| vec![0u8; len]);
+            for v in &mut next {
+                *v = if *v == 0 { 1 } else { 0 };
+            }
+            if next.iter().all(|&v| v == 0) {
+                doc.set_selection_mask_owned(None);
+            } else {
+                doc.set_selection_mask_owned(Some(next));
+            }
+            doc.mark_overlay_changed();
+            Ok(())
+        })
+    }
+
+    fn delete_selection_pixels(&mut self) -> Result<(), CommandError> {
+        let sel_id = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.active_doc().selected_layer_id.clone()
+        };
+        self.clear_layer(sel_id)
+    }
+
+    fn copy_selection(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let doc = core.active_doc();
+            let Some(layer) = doc.selected_layer() else {
+                return Err(CommandError::new("not_found", "没有选中的图层"));
+            };
+            let pixels: Vec<u32> = if let Some(mask) = doc.selection_mask.as_deref() {
+                layer
+                    .pixels
+                    .iter()
+                    .zip(mask.iter())
+                    .map(|(&px, &m)| if m != 0 { px } else { 0 })
+                    .collect()
+            } else {
+                (*layer.pixels).clone()
+            };
+            let w = doc.width;
+            let h = doc.height;
+            let rgba = argb_to_rgba(&pixels);
+            if let Ok(png) = encode_png_rgba(&rgba, w, h) {
+                // Best-effort sync to OS bitmap clipboard; seamlessly falls back to internal cache in headless/tests.
+                let _ = bern::platform::copy_image(&png);
+            }
+            core.clipboard = Some(ClipboardPixels {
+                width: w,
+                height: h,
+                pixels,
+            });
+            core.status_notice = "已复制到剪贴板".to_string();
+            Ok(())
+        })
+    }
+
+    fn cut_selection(&mut self) -> Result<(), CommandError> {
+        self.copy_selection()?;
+        self.delete_selection_pixels()
+    }
+
+    fn paste_as_new_layer(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            // Prefer OS bitmap clipboard when available; smoothly fall back to internal cache.
+            if let Ok(Some(png_bytes)) = bern::platform::read_clipboard_image() {
+                if !png_bytes.is_empty() {
+                    if let Ok(decoded) =
+                        decode_bitmap_or_svg(&png_bytes, Some(core.svg_raster_size_px as u32))
+                    {
+                        core.clipboard = Some(ClipboardPixels {
+                            width: decoded.width,
+                            height: decoded.height,
+                            pixels: rgba_to_argb(&decoded.rgba),
+                        });
+                        let doc = core.active_doc_mut();
+                        doc.push_undo(limit);
+                        let layer = make_layer_from_rgba(
+                            format!("粘贴图层 {}", doc.layers.len() + 1),
+                            &decoded.rgba,
+                            decoded.width,
+                            decoded.height,
+                            doc.width,
+                            doc.height,
+                        );
+                        let new_id = layer.id.clone();
+                        let insert_at = doc
+                            .selected_layer_index()
+                            .map(|i| i + 1)
+                            .unwrap_or(doc.layers.len());
+                        doc.layers.insert(insert_at, layer);
+                        doc.selected_layer_id = new_id;
+                        doc.mark_changed(true);
+                        core.schedule_thumbnail_refresh();
+                        core.status_notice = "已从系统剪贴板粘贴为新图层".to_string();
+                        return Ok(());
+                    }
+                }
+            }
+
+            let Some(clip) = core.clipboard.clone() else {
+                return Err(CommandError::new("empty_clipboard", "剪贴板为空"));
+            };
+            let doc = core.active_doc_mut();
+            doc.push_undo(limit);
+            let mut layer = LiveLayer::blank(format!("粘贴图层 {}", doc.layers.len() + 1), doc.width, doc.height);
+            let cw = doc.width as usize;
+            let ch = doc.height as usize;
+            let sw = clip.width as usize;
+            let sh = clip.height as usize;
+            {
+                let dst = layer.pixels_mut();
+                for y in 0..sh.min(ch) {
+                    for x in 0..sw.min(cw) {
+                        dst[y * cw + x] = clip.pixels[y * sw + x];
+                    }
+                }
+            }
+            let new_id = layer.id.clone();
+            let insert_at = doc
+                .selected_layer_index()
+                .map(|i| i + 1)
+                .unwrap_or(doc.layers.len());
+            doc.layers.insert(insert_at, layer);
+            doc.selected_layer_id = new_id;
+            doc.mark_changed(true);
+            core.schedule_thumbnail_refresh();
+            core.status_notice = "已粘贴为新图层".to_string();
+            Ok(())
+        })
+    }
+
+    fn import_clipboard_image(&mut self, path_or_uri: String) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let trimmed = path_or_uri.trim();
+            let limit = core.prefs.history_limit as usize;
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("clipboard") {
+                if let Ok(Some(bytes)) = bern::platform::read_clipboard_image() {
+                    if !bytes.is_empty() {
+                        let decoded =
+                            decode_bitmap_or_svg(&bytes, Some(core.svg_raster_size_px as u32))
+                                .map_err(|e| CommandError::new("decode_failed", e.to_string()))?;
+                        core.clipboard = Some(ClipboardPixels {
+                            width: decoded.width,
+                            height: decoded.height,
+                            pixels: rgba_to_argb(&decoded.rgba),
+                        });
+                        let doc = core.active_doc_mut();
+                        doc.push_undo(limit);
+                        let layer = make_layer_from_rgba(
+                            "剪贴板图像",
+                            &decoded.rgba,
+                            decoded.width,
+                            decoded.height,
+                            doc.width,
+                            doc.height,
+                        );
+                        let new_id = layer.id.clone();
+                        doc.layers.push(layer);
+                        doc.selected_layer_id = new_id;
+                        doc.mark_changed(true);
+                        core.schedule_thumbnail_refresh();
+                        core.status_notice = "已从系统剪贴板导入图像为新图层".to_string();
+                        return Ok(());
+                    }
+                }
+                if let Some(clip) = core.clipboard.clone() {
+                    let rgba = argb_to_rgba(&clip.pixels);
+                    let doc = core.active_doc_mut();
+                    doc.push_undo(limit);
+                    let layer = make_layer_from_rgba(
+                        "剪贴板图像",
+                        &rgba,
+                        clip.width,
+                        clip.height,
+                        doc.width,
+                        doc.height,
+                    );
+                    let new_id = layer.id.clone();
+                    doc.layers.push(layer);
+                    doc.selected_layer_id = new_id;
+                    doc.mark_changed(true);
+                    core.schedule_thumbnail_refresh();
+                    core.status_notice = "已导入剪贴板图像为新图层".to_string();
+                    return Ok(());
+                }
+                return Err(CommandError::new("empty_clipboard", "剪贴板为空"));
+            }
+
+            let path = bern::files::file_path(trimmed).unwrap_or_else(|| PathBuf::from(trimmed));
+            let bytes = fs::read(&path)
+                .map_err(|e| CommandError::new("io_error", e.to_string()))?;
+            let decoded = decode_bitmap_or_svg(&bytes, Some(core.svg_raster_size_px as u32))
+                .map_err(|e| CommandError::new("decode_failed", e.to_string()))?;
+            let doc = core.active_doc_mut();
+            doc.push_undo(limit);
+            let layer = make_layer_from_rgba(
+                "剪贴板图像",
+                &decoded.rgba,
+                decoded.width,
+                decoded.height,
+                doc.width,
+                doc.height,
+            );
+            let new_id = layer.id.clone();
+            doc.layers.push(layer);
+            doc.selected_layer_id = new_id;
+            doc.mark_changed(true);
+            core.schedule_thumbnail_refresh();
+            core.status_notice = "已导入剪贴板图像为新图层".to_string();
+            Ok(())
+        })
+    }
+
+    fn export_clipboard_image(&mut self, output_path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let (w, h, rgba) = {
+                let doc = core.active_doc_mut();
+                (doc.width, doc.height, doc.ensure_composite_rgba(false))
+            };
+            let png = encode_png_rgba(&rgba, w, h)
+                .map_err(|e| CommandError::new("encode_failed", e.to_string()))?;
+            core.clipboard = Some(ClipboardPixels {
+                width: w,
+                height: h,
+                pixels: rgba_to_argb(&rgba),
+            });
+            let copied_to_host = bern::platform::copy_image(&png).is_ok();
+            let trimmed = output_path.trim();
+            if !trimmed.is_empty() {
+                fs::write(trimmed, &png)
+                    .map_err(|e| CommandError::new("io_error", e.to_string()))?;
+                core.status_notice = format!("已导出剪贴板图像: {trimmed}");
+            } else if copied_to_host {
+                core.status_notice = "已复制画布图像到系统剪贴板".to_string();
+            } else {
+                core.status_notice = "已复制画布图像到内部剪贴板".to_string();
+            }
+            Ok(())
+        })
+    }
+
+    // =========================================================================
+    // Free Transform (10 Handles) & Canvas Geometry
+    // =========================================================================
+
+    fn begin_free_transform(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.active_doc_mut()
+                .begin_free_transform()
+                .map_err(|e| CommandError::new("transform_failed", e))?;
+            Ok(())
+        })
+    }
+
+    fn update_free_transform(
+        &mut self,
+        translate_x: f64,
+        translate_y: f64,
+        scale_x: f64,
+        scale_y: f64,
+        rotation_deg: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.active_doc_mut()
+                .update_free_transform(translate_x, translate_y, scale_x, scale_y, rotation_deg)
+                .map_err(|e| CommandError::new("transform_failed", e))?;
+            Ok(())
+        })
+    }
+
+    fn reset_free_transform(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.active_doc_mut()
+                .reset_free_transform()
+                .map_err(|e| CommandError::new("transform_failed", e))?;
+            Ok(())
+        })
+    }
+
+    fn apply_free_transform(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            if core.active_doc_mut().apply_free_transform(limit) {
+                core.schedule_thumbnail_refresh();
+            }
+            core.status_notice = "已应用自由变换".to_string();
+            Ok(())
+        })
+    }
+
+    fn commit_free_transform(&mut self) -> Result<(), CommandError> {
+        self.apply_free_transform()
+    }
+
+    fn cancel_free_transform(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.active_doc_mut().cancel_free_transform();
+            Ok(())
+        })
+    }
+
+    fn rotate_canvas_90_cw(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            core.active_doc_mut().rotate_90(true, limit);
+            let (w, h) = (core.active_doc().width as i64, core.active_doc().height as i64);
+            core.export_options.width = w;
+            core.export_options.height = h;
+            Ok(())
+        })
+    }
+
+    fn rotate_canvas_90_ccw(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            core.active_doc_mut().rotate_90(false, limit);
+            let (w, h) = (core.active_doc().width as i64, core.active_doc().height as i64);
+            core.export_options.width = w;
+            core.export_options.height = h;
+            Ok(())
+        })
+    }
+
+    fn rotate_canvas_180(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            core.active_doc_mut().rotate_180(limit);
+            Ok(())
+        })
+    }
+
+    fn flip_canvas_horizontal(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            core.active_doc_mut().flip_horizontal(limit);
+            Ok(())
+        })
+    }
+
+    fn flip_canvas_vertical(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            core.active_doc_mut().flip_vertical(limit);
+            Ok(())
+        })
+    }
+
+    fn resize_image(
+        &mut self,
+        width: i64,
+        height: i64,
+        resample: ResampleMode,
+    ) -> Result<(), CommandError> {
+        if width <= 0 || height <= 0 || width > 16000 || height > 16000 {
+            return Err(CommandError::invalid_params("dimensions must be in 1..=16000"));
+        }
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            core.active_doc_mut()
+                .resize_image(width as u32, height as u32, resample, limit)
+                .map_err(|e| CommandError::new("resize_failed", e))?;
+            core.export_options.width = width;
+            core.export_options.height = height;
+            core.active_dialog = DialogKind::None;
+            Ok(())
+        })
+    }
+
+    fn resize_canvas(
+        &mut self,
+        width: i64,
+        height: i64,
+        anchor: CanvasAnchor,
+    ) -> Result<(), CommandError> {
+        if width <= 0 || height <= 0 || width > 16000 || height > 16000 {
+            return Err(CommandError::invalid_params("dimensions must be in 1..=16000"));
+        }
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            core.active_doc_mut()
+                .resize_canvas(width as u32, height as u32, anchor, limit);
+            core.export_options.width = width;
+            core.export_options.height = height;
+            core.active_dialog = DialogKind::None;
+            Ok(())
+        })
+    }
+
+    // =========================================================================
+    // 14 Filters & Cel Algorithms
+    // =========================================================================
+
+    fn begin_filter(&mut self, kind: FilterKind) -> Result<(), CommandError> {
+        if kind == FilterKind::Invert {
+            return self.apply_invert_immediately();
+        }
+        self.with_core(true, |core| {
+            core.active_doc_mut()
+                .begin_filter(kind)
+                .map_err(|e| CommandError::new("filter_failed", e))?;
+            core.active_dialog = DialogKind::Filter;
+            Ok(())
+        })
+    }
+
+    fn update_filter_params(&mut self, session: FilterSessionState) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.active_doc_mut()
+                .preview_filter(&session)
+                .map_err(|e| CommandError::new("filter_failed", e))?;
+            Ok(())
+        })
+    }
+
+    fn set_filter_params(
+        &mut self,
+        p1: f64,
+        p2: f64,
+        p3: f64,
+        int_param: i64,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let mut session = core
+                .active_doc()
+                .filter_backup
+                .as_ref()
+                .map(|b| b.session.clone())
+                .ok_or_else(|| CommandError::new("filter_failed", "未处于滤镜预览状态"))?;
+            match session.kind {
+                FilterKind::EdgeSoftening => {
+                    session.edge_softening_level = int_param.clamp(0, 9);
+                }
+                FilterKind::LineNarrow => {
+                    session.line_narrow_px = int_param.clamp(0, 20);
+                }
+                FilterKind::FillExpand => {
+                    session.fill_expand_px = int_param.clamp(0, 20);
+                }
+                FilterKind::GaussianBlur => {
+                    session.gaussian_blur_radius = p1.clamp(0.0, 1000.0);
+                }
+                FilterKind::LeakRemoval => {
+                    session.leak_removal_px = int_param.clamp(0, 20);
+                }
+                FilterKind::HueSaturation => {
+                    session.hue = p1.clamp(-180.0, 180.0);
+                    session.saturation = p2.clamp(-100.0, 100.0);
+                    session.lightness = p3.clamp(-100.0, 100.0);
+                }
+                FilterKind::BrightnessContrast => {
+                    session.brightness = p1.clamp(-100.0, 100.0);
+                    session.contrast = p2.clamp(-100.0, 100.0);
+                }
+                FilterKind::ColorRange => {
+                    session.color_range_target_colors = int_param.clamp(1, 256);
+                }
+                FilterKind::BlackWhite => {
+                    session.bw_black = p1.clamp(0.0, 100.0);
+                    session.bw_white = p2.clamp(0.0, 100.0);
+                    session.bw_midtone = p3.clamp(-100.0, 100.0);
+                }
+                FilterKind::Binarize => {
+                    session.binarize_threshold = int_param.clamp(0, 255);
+                }
+                FilterKind::ScanPaperDrawing | FilterKind::Invert => {}
+            }
+            core.active_doc_mut()
+                .preview_filter(&session)
+                .map_err(|e| CommandError::new("filter_failed", e))?;
+            Ok(())
+        })
+    }
+
+    fn commit_filter(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            core.active_doc_mut().commit_filter(limit);
+            core.active_dialog = DialogKind::None;
+            core.status_notice = "已应用滤镜".to_string();
+            Ok(())
+        })
+    }
+
+    fn cancel_filter(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.active_doc_mut().cancel_filter();
+            core.active_dialog = DialogKind::None;
+            Ok(())
+        })
+    }
+
+    fn apply_invert_immediately(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            core.active_doc_mut()
+                .begin_filter(FilterKind::Invert)
+                .map_err(|e| CommandError::new("filter_failed", e))?;
+            core.active_doc_mut().commit_filter(limit);
+            core.status_notice = "已反相当前图层颜色".to_string();
+            Ok(())
+        })
+    }
+
+    // =========================================================================
+    // View & Perspective Ruler
+    // =========================================================================
+
+    fn set_view_zoom(&mut self, zoom: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let doc = core.active_doc_mut();
+            let old_zoom = doc.view_zoom.max(0.05);
+            let new_zoom = if zoom.is_finite() {
+                zoom.clamp(0.05, 64.0)
+            } else {
+                old_zoom
+            };
+            let ratio = new_zoom / old_zoom;
+            doc.view_zoom = new_zoom;
+            doc.view_pan_x = (doc.view_pan_x * ratio).clamp(-1e6, 1e6);
+            doc.view_pan_y = (doc.view_pan_y * ratio).clamp(-1e6, 1e6);
+            doc.view_user_adjusted = true;
+            doc.overlay_revision = doc.overlay_revision.saturating_add(1);
+            Ok(())
+        })
+    }
+
+    fn set_view_zoom_pos(&mut self, pos: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let doc = core.active_doc_mut();
+            let old_zoom = doc.view_zoom.max(0.05);
+            let new_zoom = if pos.is_finite() {
+                log_pos_to_zoom(pos)
+            } else {
+                old_zoom
+            };
+            let ratio = new_zoom / old_zoom;
+            doc.view_zoom = new_zoom;
+            doc.view_pan_x = (doc.view_pan_x * ratio).clamp(-1e6, 1e6);
+            doc.view_pan_y = (doc.view_pan_y * ratio).clamp(-1e6, 1e6);
+            doc.view_user_adjusted = true;
+            doc.overlay_revision = doc.overlay_revision.saturating_add(1);
+            Ok(())
+        })
+    }
+
+    fn set_view_pan(&mut self, pan_x: f64, pan_y: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let doc = core.active_doc_mut();
+            if pan_x.is_finite() {
+                doc.view_pan_x = pan_x.clamp(-1e6, 1e6);
+            }
+            if pan_y.is_finite() {
+                doc.view_pan_y = pan_y.clamp(-1e6, 1e6);
+            }
+            doc.view_user_adjusted = true;
+            doc.overlay_revision = doc.overlay_revision.saturating_add(1);
+            Ok(())
+        })
+    }
+
+    fn set_view_rotation(&mut self, rotation_deg: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let doc = core.active_doc_mut();
+            if rotation_deg.is_finite() {
+                doc.view_rotation_deg = rotation_deg.clamp(-180.0, 180.0);
+            }
+            doc.view_user_adjusted = true;
+            doc.overlay_revision = doc.overlay_revision.saturating_add(1);
+            Ok(())
+        })
+    }
+
+    fn reset_view(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let doc = core.active_doc_mut();
+            doc.view_zoom = 1.0;
+            doc.view_pan_x = 0.0;
+            doc.view_pan_y = 0.0;
+            doc.view_rotation_deg = 0.0;
+            doc.view_user_adjusted = true;
+            doc.overlay_revision = doc.overlay_revision.saturating_add(1);
+            Ok(())
+        })
+    }
+
+    fn toggle_pixel_grid(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let next = !core.active_doc().pixel_grid_visible;
+            core.active_doc_mut().pixel_grid_visible = next;
+            core.prefs.pixel_grid_visible = next;
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn toggle_black_white_preview(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let doc = core.active_doc_mut();
+            doc.black_white_preview = !doc.black_white_preview;
+            doc.mark_present_full_dirty();
+            Ok(())
+        })
+    }
+
+    fn toggle_mirror_preview(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let doc = core.active_doc_mut();
+            doc.mirror_preview = !doc.mirror_preview;
+            doc.mark_present_full_dirty();
+            Ok(())
+        })
+    }
+
+    fn toggle_tile_preview(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let doc = core.active_doc_mut();
+            doc.tile_preview = !doc.tile_preview;
+            Ok(())
+        })
+    }
+
+    fn set_perspective_mode(&mut self, mode: PerspectiveMode) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let cm = match mode {
+                PerspectiveMode::Off => CreativePerspectiveMode::Off,
+                PerspectiveMode::OnePoint => CreativePerspectiveMode::OnePoint,
+                PerspectiveMode::TwoPoint => CreativePerspectiveMode::TwoPoint,
+                PerspectiveMode::ThreePoint => CreativePerspectiveMode::ThreePoint,
+            };
+            let doc = core.active_doc_mut();
+            doc.perspective.set_mode(cm);
+            if cm == CreativePerspectiveMode::Off {
+                doc.perspective_pen_preview = None;
+                doc.perspective.reset_lock();
+            }
+            doc.mark_overlay_changed();
+            Ok(())
+        })
+    }
+
+    fn toggle_perspective_visible(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let doc = core.active_doc_mut();
+            doc.perspective.toggle();
+            if !doc.perspective.visible || doc.perspective.mode == CreativePerspectiveMode::Off {
+                doc.perspective_pen_preview = None;
+                doc.perspective.reset_lock();
+            }
+            doc.mark_overlay_changed();
+            Ok(())
+        })
+    }
+
+    fn set_perspective_horizon(&mut self, horizon_y: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let doc = core.active_doc_mut();
+            let canvas_h = (doc.height.max(1)) as f64;
+            let px_y = if horizon_y.is_finite() {
+                horizon_y.clamp(0.0, 1.0) * canvas_h
+            } else {
+                doc.perspective.horizon_y
+            };
+            doc.perspective.set_horizon_y(px_y, true);
+            doc.overlay_revision = doc.overlay_revision.saturating_add(1);
+            Ok(())
+        })
+    }
+
+    fn set_perspective_vp(&mut self, index: i64, x: f64, y: f64) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let pt = Point2::new(x, y);
+            let pg = &mut core.active_doc_mut().perspective;
+            match index {
+                1 => pg.vp1 = pt,
+                2 => pg.vp2 = Some(pt),
+                3 => pg.vp3 = Some(pt),
+                _ => return Err(CommandError::invalid_params("vp index must be 1, 2, or 3")),
+            }
+            Ok(())
+        })
+    }
+
+    fn reset_perspective(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let (w, h) = (core.active_doc().width as f64, core.active_doc().height as f64);
+            let mode = core.active_doc().perspective.mode;
+            core.active_doc_mut().perspective = misa_rin_creative::PerspectiveGuide::defaults(w, h);
+            core.active_doc_mut().perspective.set_mode(mode);
+            Ok(())
+        })
+    }
+
+    // =========================================================================
+    // Color, Picker & Floating Palettes
+    // =========================================================================
+
+    fn set_primary_color_argb(&mut self, argb: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.set_primary_color(normalize_opaque_color_argb(argb));
+            Ok(())
+        })
+    }
+
+    fn set_primary_color_hsv(
+        &mut self,
+        h: f64,
+        s: f64,
+        v: f64,
+        alpha: i64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.set_primary_color_hsv_live(h, s, v, alpha);
+            Ok(())
+        })
+    }
+
+    fn set_primary_color_hex(&mut self, hex: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let argb = parse_hex_argb(&hex)
+                .ok_or_else(|| CommandError::invalid_params("无效 HEX 颜色值"))?;
+            core.set_primary_color(argb);
+            Ok(())
+        })
+    }
+
+    fn set_secondary_color_argb(&mut self, argb: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.secondary_color_argb = normalize_opaque_color_argb(argb);
+            Ok(())
+        })
+    }
+
+    fn swap_primary_secondary_colors(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let prev_primary = core.prefs.primary_color;
+            let prev_secondary = core.secondary_color_argb;
+            core.secondary_color_argb = prev_primary;
+            core.set_primary_color(prev_secondary);
+            Ok(())
+        })
+    }
+
+    fn reset_default_colors(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.secondary_color_argb = 0xFFFF_FFFF;
+            core.prefs.brush_tools_eraser_mode = false;
+            core.set_primary_color(0xFF14_1416);
+            Ok(())
+        })
+    }
+
+    fn set_color_picker_mode(&mut self, mode: ColorPickerMode) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.color_picker_mode = mode;
+            Ok(())
+        })
+    }
+
+    fn select_cel_color_line(&mut self, preset_index: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let color = match preset_index {
+                0 => 0xFFFF_0000u32,
+                1 => 0xFF00_00FFu32,
+                2 => 0xFF00_FF00u32,
+                _ => return Err(CommandError::invalid_params("preset_index must be 0, 1, or 2")),
+            };
+            core.prefs.color_line_color = color;
+            core.set_primary_color(color);
+            Ok(())
+        })
+    }
+
+    fn extract_palette_from_canvas(&mut self, color_count: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let count = color_count.clamp(2, 32) as usize;
+            let (w, h, rgba) = {
+                let doc = core.active_doc_mut();
+                (doc.width, doc.height, doc.ensure_composite_rgba(false))
+            };
+            let colors = extract_palette_from_rgba(&rgba, w, h, count);
+            let card = create_palette_card(
+                format!("画布提色 ({})", colors.len()),
+                &colors,
+                core.palette_cards.len(),
+            );
+            core.palette_cards.push(card);
+            core.status_notice = format!("已提取 {} 色调色盘", colors.len());
+            Ok(())
+        })
+    }
+
+    fn generate_gradient_palette(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let primary = PaletteColor::from_argb32(core.prefs.primary_color);
+            let colors = build_gradient_palette_from_primary(primary);
+            let card = create_palette_card("主色渐变调色盘", &colors, core.palette_cards.len());
+            core.palette_cards.push(card);
+            Ok(())
+        })
+    }
+
+    fn import_palette_file(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| Self::open_file_into_core(core, &path))
+    }
+
+    fn export_palette_file(
+        &mut self,
+        card_id: String,
+        format: PaletteExportFormat,
+        path: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let card = core
+                .palette_cards
+                .iter()
+                .find(|c| c.id == card_id)
+                .ok_or_else(|| CommandError::new("not_found", "未找到调色盘卡片"))?;
+            let colors: Vec<PaletteColor> = card
+                .colors_argb
+                .iter()
+                .map(|&c| PaletteColor::from_argb32(c as u32))
+                .collect();
+            let fmt = match format {
+                PaletteExportFormat::Gpl => PaletteFormat::Gimp,
+                PaletteExportFormat::Aseprite => PaletteFormat::Aseprite,
+                PaletteExportFormat::Json => PaletteFormat::Json,
+            };
+            let bytes = export_palette(fmt, &card.name, &colors)
+                .map_err(|e| CommandError::new("palette_export_failed", e.to_string()))?;
+            fs::write(&path, bytes).map_err(|e| CommandError::new("io_error", e.to_string()))?;
+            core.status_notice = format!("已导出调色盘: {path}");
+            Ok(())
+        })
+    }
+
+    fn remove_palette_card(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.palette_cards.retain(|c| c.id != card_id);
+            Ok(())
+        })
+    }
+
+    fn move_palette_card(&mut self, card_id: String, x: f64, y: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if let Some(card) = core.palette_cards.iter_mut().find(|c| c.id == card_id) {
+                card.pos_x = x;
+                card.pos_y = y;
+            }
+            Ok(())
+        })
+    }
+
+    // =========================================================================
+    // Manga Horizontal / Vertical Text Tool
+    // =========================================================================
+
+    fn update_text_tool(&mut self, draft: TextToolState) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let fonts = std::mem::take(&mut core.text_tool.available_fonts);
+            let session_active = core.text_tool.session_active;
+            let session_seq = core.text_tool.session_seq;
+            core.text_tool = draft;
+            core.text_tool.available_fonts = fonts;
+            core.text_tool.font_items.clear();
+            core.text_tool.session_active = session_active;
+            core.text_tool.session_seq = session_seq;
+            if core.text_tool.session_active {
+                core.rebuild_active_text_preview();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_text_tool_content(
+        &mut self,
+        text: String,
+        font_family: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let old_len = core.text_tool.text.len();
+            let caret_was_at_end = core.text_editor.cursor_byte == old_len
+                && core.text_editor.anchor_byte == old_len;
+            core.text_tool.text = text;
+            if !font_family.trim().is_empty() {
+                core.text_tool.font_family = font_family;
+            }
+            if core.text_tool.session_active {
+                core.text_editor.clear_preedit();
+                if caret_was_at_end {
+                    let new_len = core.text_tool.text.len();
+                    core.text_editor.cursor_byte = new_len;
+                    core.text_editor.anchor_byte = new_len;
+                } else {
+                    core.text_editor.sync_bounds(&core.text_tool.text);
+                }
+                core.text_editor.bump_caret_rev();
+                core.rebuild_active_text_preview();
+            }
+            Ok(())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn set_text_tool_style(
+        &mut self,
+        font_size: f64,
+        line_height: f64,
+        letter_spacing: f64,
+        align: TextAlign,
+        orientation: TextOrientation,
+        antialias: bool,
+        stroke_enabled: bool,
+        stroke_color_argb: i64,
+        stroke_width: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.text_tool.font_size = font_size.clamp(6.0, 1000.0);
+            core.text_tool.line_height = line_height.clamp(0.5, 3.0);
+            core.text_tool.letter_spacing = letter_spacing.clamp(-100.0, 200.0);
+            core.text_tool.align = align;
+            core.text_tool.orientation = orientation;
+            core.text_tool.antialias = antialias;
+            core.text_tool.stroke_enabled = stroke_enabled;
+            core.text_tool.stroke_color_argb = normalize_opaque_color_argb(stroke_color_argb) as i64;
+            core.text_tool.stroke_width = stroke_width.clamp(0.5, 20.0);
+            if core.text_tool.session_active {
+                core.rebuild_active_text_preview();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_text_tool_font(&mut self, font_family: String) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.text_tool.font_family = font_family;
+            if core.text_tool.session_active {
+                core.rebuild_active_text_preview();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_text_tool_decorations(
+        &mut self,
+        bold: bool,
+        italic: bool,
+        underline: bool,
+        strikethrough: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            if core.text_tool.session_active {
+                let snap = core.capture_text_draft_snapshot();
+                core.text_editor.push_undo_snapshot(snap);
+            }
+            core.text_tool.bold = bold;
+            core.text_tool.italic = italic;
+            core.text_tool.underline = underline;
+            core.text_tool.strikethrough = strikethrough;
+            if core.text_tool.session_active {
+                core.rebuild_active_text_preview();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_text_tool_rotation(&mut self, rotation_deg: f64) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            if core.text_tool.session_active {
+                let snap = core.capture_text_draft_snapshot();
+                core.text_editor.push_undo_snapshot(snap);
+            }
+            core.text_tool.rotation_deg = crate::text_editor::normalize_rotation_deg(rotation_deg);
+            if core.text_tool.session_active {
+                core.rebuild_active_text_preview();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_text_tool_color(&mut self, argb: i64) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.set_primary_color(normalize_opaque_color_argb(argb));
+            Ok(())
+        })
+    }
+
+    fn toggle_text_box_mode(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.toggle_text_box_mode();
+            Ok(())
+        })
+    }
+
+    fn create_or_update_text_layer(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            if core.text_tool.session_active {
+                core.commit_text_session()
+                    .map_err(|e| CommandError::new("text_render_failed", e))?;
+                return Ok(());
+            }
+
+            // Backward-compatible direct creation/update path when no live session is active.
+            let limit = core.prefs.history_limit as usize;
+            let text_data = core.current_text_data();
+            let target_id = if let Some(edit_id) = core.text_tool.editing_layer_id.clone() {
+                if core.active_doc().layer_index(&edit_id).is_some() {
+                    core.active_doc_mut().push_undo(limit);
+                    edit_id
+                } else {
+                    let doc = core.active_doc_mut();
+                    doc.push_undo(limit);
+                    let layer = LiveLayer::blank("文本图层", doc.width, doc.height);
+                    let id = layer.id.clone();
+                    doc.layers.push(layer);
+                    doc.selected_layer_id = id.clone();
+                    doc.invalidate_tier_cache();
+                    id
+                }
+            } else {
+                let doc = core.active_doc_mut();
+                doc.push_undo(limit);
+                let title_preview: String = text_data.text.chars().take(12).collect();
+                let name = if title_preview.trim().is_empty() {
+                    "文本图层".to_string()
+                } else {
+                    format!("文本: {title_preview}")
+                };
+                let layer = LiveLayer::blank(name, doc.width, doc.height);
+                let id = layer.id.clone();
+                doc.layers.push(layer);
+                doc.selected_layer_id = id.clone();
+                doc.invalidate_tier_cache();
+                id
+            };
+
+            let active_idx = core.active_doc_index;
+            let text_engine = &mut core.text_engine;
+            let doc = &mut core.documents[active_idx];
+            doc.render_text_into_layer(text_engine, &target_id, text_data)
+                .map_err(|e| CommandError::new("text_render_failed", e))?;
+            core.text_tool.editing_layer_id = Some(target_id);
+            core.schedule_thumbnail_refresh();
+            core.status_notice = "已渲染文本图层".to_string();
+            Ok(())
+        })
+    }
+
+    fn commit_text_session(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.commit_text_session()
+                .map_err(|e| CommandError::new("text_render_failed", e))?;
+            Ok(())
+        })
+    }
+
+    fn cancel_text_session(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.cancel_text_session();
+            Ok(())
+        })
+    }
+
+    fn edit_text_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.begin_edit_text_layer(&layer_id)
+                .map_err(|e| CommandError::new("edit_text_failed", e))?;
+            core.active_tool = CanvasTool::Text;
+            Ok(())
+        })
+    }
+
+    // =========================================================================
+    // Floating Reference Image Cards
+    // =========================================================================
+
+    fn add_reference_from_canvas(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let (w, h, rgba, title) = {
+                let doc = core.active_doc_mut();
+                (doc.width, doc.height, doc.ensure_composite_rgba(false), doc.title.clone())
+            };
+            let card = create_reference_card(
+                format!("快照: {title}"),
+                w,
+                h,
+                rgba,
+                core.reference_cards.len(),
+            );
+            core.reference_cards.push(card);
+            core.panels.reference_panel_open = true;
+            core.status_notice = "已从画布创建参考图卡片".to_string();
+            Ok(())
+        })
+    }
+
+    fn import_reference_image(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let p = PathBuf::from(&path);
+            let bytes = fs::read(&p).map_err(|e| CommandError::new("io_error", e.to_string()))?;
+            let decoded = decode_bitmap_or_svg(&bytes, Some(core.svg_raster_size_px as u32))
+                .map_err(|e| CommandError::new("decode_failed", e.to_string()))?;
+            let title = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("参考图")
+                .to_string();
+            let card = create_reference_card(
+                title,
+                decoded.width,
+                decoded.height,
+                decoded.rgba,
+                core.reference_cards.len(),
+            );
+            core.reference_cards.push(card);
+            core.panels.reference_panel_open = true;
+            core.status_notice = "已导入参考图卡片".to_string();
+            Ok(())
+        })
+    }
+
+    fn update_reference_card(
+        &mut self,
+        card_id: String,
+        pos_x: f64,
+        pos_y: f64,
+        width: f64,
+        height: f64,
+        zoom: f64,
+        pan_x: f64,
+        pan_y: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if let Some(card) = core.reference_cards.iter_mut().find(|c| c.id == card_id) {
+                card.pos_x = pos_x;
+                card.pos_y = pos_y;
+                card.width = width.clamp(80.0, 2000.0);
+                card.height = height.clamp(80.0, 2000.0);
+                card.zoom = zoom.clamp(0.25, 16.0);
+                card.pan_x = pan_x;
+                card.pan_y = pan_y;
+            }
+            Ok(())
+        })
+    }
+
+    fn close_reference_card(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.reference_cards.retain(|c| c.id != card_id);
+            mem_images::remove_slot(&format!("ref/{card_id}"));
+            Ok(())
+        })
+    }
+
+    fn eyedrop_reference_card(
+        &mut self,
+        card_id: String,
+        u: f64,
+        v: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let card = core
+                .reference_cards
+                .iter()
+                .find(|c| c.id == card_id)
+                .ok_or_else(|| CommandError::new("not_found", "未找到参考图卡片"))?;
+            let x = ((u.clamp(0.0, 1.0) * (card.img_width.saturating_sub(1) as f64)).round() as usize)
+                .min(card.img_width.saturating_sub(1) as usize);
+            let y = ((v.clamp(0.0, 1.0) * (card.img_height.saturating_sub(1) as f64)).round() as usize)
+                .min(card.img_height.saturating_sub(1) as usize);
+            let off = (y * card.img_width as usize + x) * 4;
+            if off + 3 >= card.rgba.len() {
+                return Err(CommandError::invalid_params("out of bounds"));
+            }
+            let argb = ((card.rgba[off + 3] as u32) << 24)
+                | ((card.rgba[off] as u32) << 16)
+                | ((card.rgba[off + 1] as u32) << 8)
+                | (card.rgba[off + 2] as u32);
+            core.set_primary_color(argb);
+            Ok(())
+        })
+    }
+
+    // =========================================================================
+    // Minecraft Bedrock 3D Reference Model & Offline Bake
+    // =========================================================================
+
+    fn select_bedrock_model(&mut self, kind: BedrockModelKind) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.bedrock_state.model_kind = kind.clone();
+            core.bedrock_state.model_name = core.bedrock_host.model_display_name(kind);
+            core.refresh_bedrock_preview()
+                .map_err(|e| CommandError::new("bedrock_render_failed", e))?;
+            Ok(())
+        })
+    }
+
+    fn import_bedrock_model_json(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let name = core
+                .bedrock_host
+                .import_custom_model(Path::new(&path))
+                .map_err(|e| CommandError::new("bedrock_import_failed", e))?;
+            core.bedrock_state.model_kind = BedrockModelKind::Custom;
+            core.bedrock_state.model_name = name;
+            core.refresh_bedrock_preview()
+                .map_err(|e| CommandError::new("bedrock_render_failed", e))?;
+            Ok(())
+        })
+    }
+
+    fn select_bedrock_animation(&mut self, animation_name: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.bedrock_state.active_animation = animation_name;
+            core.bedrock_state.anim_time_sec = 0.0;
+            core.refresh_bedrock_preview()
+                .map_err(|e| CommandError::new("bedrock_render_failed", e))?;
+            Ok(())
+        })
+    }
+
+    fn set_bedrock_playback(&mut self, playing: bool, time_sec: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.bedrock_state.playing = playing;
+            core.bedrock_state.anim_time_sec = time_sec.max(0.0);
+            core.refresh_bedrock_preview()
+                .map_err(|e| CommandError::new("bedrock_render_failed", e))?;
+            Ok(())
+        })
+    }
+
+    fn step_bedrock_animation(&mut self, delta_sec: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.bedrock_state.anim_time_sec = (core.bedrock_state.anim_time_sec + delta_sec).max(0.0);
+            core.refresh_bedrock_preview()
+                .map_err(|e| CommandError::new("bedrock_render_failed", e))?;
+            Ok(())
+        })
+    }
+
+    fn set_bedrock_camera(
+        &mut self,
+        yaw_deg: f64,
+        pitch_deg: f64,
+        zoom: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.bedrock_state.yaw_deg = yaw_deg;
+            core.bedrock_state.pitch_deg = pitch_deg.clamp(-89.0, 89.0);
+            core.bedrock_state.zoom = zoom.clamp(0.35, 6.0);
+            core.schedule_bedrock_camera_render();
+            Ok(())
+        })
+    }
+
+    fn set_bedrock_view_mode(&mut self, mode: BedrockViewMode) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.bedrock_state.view_mode = mode;
+            core.refresh_bedrock_preview()
+                .map_err(|e| CommandError::new("bedrock_render_failed", e))?;
+            Ok(())
+        })
+    }
+
+    fn update_bedrock_bake_options(&mut self, bake: BedrockBakeState) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let last_url = core.bedrock_state.bake.last_baked_url.clone();
+            let last_path = core.bedrock_state.bake.last_export_path.clone();
+            core.bedrock_state.bake = bake;
+            core.bedrock_state.bake.custom_width = core.bedrock_state.bake.custom_width.clamp(64, 8192);
+            core.bedrock_state.bake.custom_height = core.bedrock_state.bake.custom_height.clamp(64, 8192);
+            core.bedrock_state.bake.last_baked_url = last_url;
+            core.bedrock_state.bake.last_export_path = last_path;
+            Ok(())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn set_bedrock_bake_params(
+        &mut self,
+        preset: BakePreset,
+        time_hours: f64,
+        animate_time: bool,
+        show_clouds: bool,
+        show_sky: bool,
+        show_ground: bool,
+        transparent_bg: bool,
+        brightness: f64,
+        contrast: f64,
+        resolution: BakeResolution,
+        custom_width: i64,
+        custom_height: i64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let b = &mut core.bedrock_state.bake;
+            b.preset = preset;
+            b.time_hours = time_hours.rem_euclid(24.0);
+            b.animate_time = animate_time;
+            b.show_clouds = show_clouds;
+            b.show_sky = show_sky;
+            b.show_ground = show_ground;
+            b.transparent_bg = transparent_bg;
+            b.brightness = brightness.clamp(0.2, 2.5);
+            b.contrast = contrast.clamp(0.2, 2.5);
+            b.resolution = resolution;
+            b.custom_width = custom_width.clamp(64, 8192);
+            b.custom_height = custom_height.clamp(64, 8192);
+            Ok(())
+        })
+    }
+
+    fn render_bedrock_bake_preview(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let (w, h, rgba) = {
+                let doc = core.active_doc_mut();
+                (doc.width, doc.height, doc.ensure_composite_rgba(false))
+            };
+            let png = core
+                .bedrock_host
+                .render_bake_png(
+                    core.bedrock_state.model_kind.clone(),
+                    &core.bedrock_state.active_animation,
+                    core.bedrock_state.anim_time_sec,
+                    core.bedrock_state.yaw_deg,
+                    core.bedrock_state.pitch_deg,
+                    core.bedrock_state.zoom,
+                    &core.bedrock_state.bake,
+                    &rgba,
+                    w,
+                    h,
+                    Some(320),
+                )
+                .map_err(|e| CommandError::new("bedrock_bake_failed", e))?;
+            core.bedrock_state.bake.last_baked_url = mem_images::put_png("bedrock/bake_preview", png);
+            core.status_notice = "Bedrock 烘焙预览已完成".to_string();
+            Ok(())
+        })
+    }
+
+    fn export_bedrock_bake_png(&mut self, output_path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let (w, h, rgba) = {
+                let doc = core.active_doc_mut();
+                (doc.width, doc.height, doc.ensure_composite_rgba(false))
+            };
+            let png = core
+                .bedrock_host
+                .render_bake_png(
+                    core.bedrock_state.model_kind.clone(),
+                    &core.bedrock_state.active_animation,
+                    core.bedrock_state.anim_time_sec,
+                    core.bedrock_state.yaw_deg,
+                    core.bedrock_state.pitch_deg,
+                    core.bedrock_state.zoom,
+                    &core.bedrock_state.bake,
+                    &rgba,
+                    w,
+                    h,
+                    None,
+                )
+                .map_err(|e| CommandError::new("bedrock_bake_failed", e))?;
+            if let Some(parent) = Path::new(&output_path).parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = fs::create_dir_all(parent);
+                }
+            }
+            fs::write(&output_path, &png)
+                .map_err(|e| CommandError::new("io_error", e.to_string()))?;
+            core.bedrock_state.bake.last_baked_url = mem_images::put_png("bedrock/bake_export", png);
+            core.bedrock_state.bake.last_export_path = Some(output_path.clone());
+            core.status_notice = format!("已导出 Bedrock 烘焙图: {output_path}");
+            Ok(())
+        })
+    }
+
+    // =========================================================================
+    // Cube 3D Art Text Generator
+    // =========================================================================
+
+    fn cube3d_add_object(&mut self, content: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let id = format!("obj_{}", generate_project_id());
+            let text = if content.trim().is_empty() {
+                "Text".to_string()
+            } else {
+                content
+            };
+            let mut obj = default_cube_object(&id, &text, &core.cube3d_state.global_font_id);
+            if let Some(preset) = core
+                .cube3d_host
+                .get_material_preset(&core.cube3d_state.selected_material_preset)
+            {
+                preset.apply_to_object(&mut obj);
+            }
+            obj.y = -(core.cube3d_state.objects.len() as f64) * 1.1;
+            core.cube3d_state.objects.push(obj);
+            core.cube3d_state.selected_object_id = id;
+            let _ = core.refresh_cube3d_preview();
+            Ok(())
+        })
+    }
+
+    fn cube3d_remove_object(&mut self, object_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if core.cube3d_state.objects.len() <= 1 {
+                return Err(CommandError::new("cannot_remove", "至少保留一个 3D 文本对象"));
+            }
+            core.cube3d_state.objects.retain(|o| o.id != object_id);
+            if core.cube3d_state.selected_object_id == object_id {
+                core.cube3d_state.selected_object_id = core.cube3d_state.objects[0].id.clone();
+            }
+            let _ = core.refresh_cube3d_preview();
+            Ok(())
+        })
+    }
+
+    fn cube3d_select_object(&mut self, object_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if !core.cube3d_state.objects.iter().any(|o| o.id == object_id) {
+                return Err(CommandError::new("not_found", "未找到 3D 文本对象"));
+            }
+            core.cube3d_state.selected_object_id = object_id;
+            Ok(())
+        })
+    }
+
+    fn cube3d_update_object(&mut self, object: CubeTextObjectState) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let slot = core
+                .cube3d_state
+                .objects
+                .iter_mut()
+                .find(|o| o.id == object.id)
+                .ok_or_else(|| CommandError::new("not_found", "未找到 3D 文本对象"))?;
+            *slot = object;
+            let _ = core.refresh_cube3d_preview();
+            Ok(())
+        })
+    }
+
+    fn cube3d_update_material_face(
+        &mut self,
+        object_id: String,
+        face: CubeMaterialFace,
+        slot: CubeMaterialSlotState,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let obj = core
+                .cube3d_state
+                .objects
+                .iter_mut()
+                .find(|o| o.id == object_id)
+                .ok_or_else(|| CommandError::new("not_found", "未找到 3D 文本对象"))?;
+            apply_face_slot(obj, face, slot);
+            let _ = core.refresh_cube3d_preview();
+            Ok(())
+        })
+    }
+
+    fn cube3d_set_active_text_font(
+        &mut self,
+        content: String,
+        font_id: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let sel = core.cube3d_state.selected_object_id.clone();
+            let idx = core
+                .cube3d_state
+                .objects
+                .iter()
+                .position(|o| o.id == sel)
+                .unwrap_or(0);
+            let obj = core
+                .cube3d_state
+                .objects
+                .get_mut(idx)
+                .ok_or_else(|| CommandError::new("not_found", "未找到 3D 文本对象"))?;
+            obj.content = content;
+            if !font_id.trim().is_empty() {
+                obj.font_id = font_id.clone();
+                core.cube3d_state.global_font_id = font_id;
+            }
+            let _ = core.refresh_cube3d_preview();
+            Ok(())
+        })
+    }
+
+    fn cube3d_set_active_geometry(
+        &mut self,
+        size: f64,
+        depth: f64,
+        outline_width: f64,
+        letter_spacing: f64,
+        spacing_width: f64,
+        overlay: CubeOverlayKind,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let sel = core.cube3d_state.selected_object_id.clone();
+            let idx = core
+                .cube3d_state
+                .objects
+                .iter()
+                .position(|o| o.id == sel)
+                .unwrap_or(0);
+            let obj = core
+                .cube3d_state
+                .objects
+                .get_mut(idx)
+                .ok_or_else(|| CommandError::new("not_found", "未找到 3D 文本对象"))?;
+            obj.size = size.clamp(0.1, 10.0);
+            obj.depth = depth.clamp(0.05, 5.0);
+            obj.outline_width = outline_width.clamp(0.0, 1.0);
+            obj.letter_spacing = letter_spacing.clamp(-0.5, 2.0);
+            obj.spacing_width = spacing_width.clamp(0.1, 3.0);
+            obj.overlay = overlay;
+            let _ = core.refresh_cube3d_preview();
+            Ok(())
+        })
+    }
+
+    fn cube3d_set_active_transform(
+        &mut self,
+        x: f64,
+        y: f64,
+        z: f64,
+        rot_x: f64,
+        rot_y: f64,
+        rot_z: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let sel = core.cube3d_state.selected_object_id.clone();
+            let idx = core
+                .cube3d_state
+                .objects
+                .iter()
+                .position(|o| o.id == sel)
+                .unwrap_or(0);
+            let obj = core
+                .cube3d_state
+                .objects
+                .get_mut(idx)
+                .ok_or_else(|| CommandError::new("not_found", "未找到 3D 文本对象"))?;
+            obj.x = x.clamp(-50.0, 50.0);
+            obj.y = y.clamp(-50.0, 50.0);
+            obj.z = z.clamp(-50.0, 50.0);
+            obj.rot_x = rot_x.clamp(-180.0, 180.0);
+            obj.rot_y = rot_y.clamp(-180.0, 180.0);
+            obj.rot_z = rot_z.clamp(-180.0, 180.0);
+            let _ = core.refresh_cube3d_preview();
+            Ok(())
+        })
+    }
+
+    fn cube3d_select_material_face(
+        &mut self,
+        face: CubeMaterialFace,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.cube3d_state.active_face = face.clone();
+            if let Some(obj) = core
+                .cube3d_state
+                .objects
+                .iter()
+                .find(|o| o.id == core.cube3d_state.selected_object_id)
+                .or_else(|| core.cube3d_state.objects.first())
+            {
+                core.cube3d_state.active_face_slot = get_face_slot(obj, &face);
+            }
+            Ok(())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cube3d_set_active_face_material(
+        &mut self,
+        face: CubeMaterialFace,
+        mode: CubeMaterialMode,
+        color_hex: String,
+        gradient_start_hex: String,
+        gradient_end_hex: String,
+        repeat: f64,
+        offset: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.cube3d_state.active_face = face.clone();
+            let sel = core.cube3d_state.selected_object_id.clone();
+            let idx = core
+                .cube3d_state
+                .objects
+                .iter()
+                .position(|o| o.id == sel)
+                .unwrap_or(0);
+            let obj = core
+                .cube3d_state
+                .objects
+                .get_mut(idx)
+                .ok_or_else(|| CommandError::new("not_found", "未找到 3D 文本对象"))?;
+            let existing = get_face_slot(obj, &face);
+            let next_slot = CubeMaterialSlotState {
+                mode,
+                color_hex,
+                gradient_start_hex,
+                gradient_end_hex,
+                repeat: repeat.clamp(0.1, 16.0),
+                offset: offset.clamp(-4.0, 4.0),
+                texture_path: existing.texture_path,
+            };
+            apply_face_slot(obj, face, next_slot.clone());
+            core.cube3d_state.active_face_slot = next_slot;
+            let _ = core.refresh_cube3d_preview();
+            Ok(())
+        })
+    }
+
+    fn cube3d_apply_material_preset(&mut self, preset_name: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let bundle = core
+                .cube3d_host
+                .get_material_preset(&preset_name)
+                .cloned()
+                .ok_or_else(|| CommandError::new("not_found", "未找到 3D 艺术字材质预设"))?;
+            let sel = core.cube3d_state.selected_object_id.clone();
+            if let Some(obj) = core.cube3d_state.objects.iter_mut().find(|o| o.id == sel) {
+                bundle.apply_to_object(obj);
+            }
+            core.cube3d_state.selected_material_preset = preset_name;
+            let _ = core.refresh_cube3d_preview();
+            Ok(())
+        })
+    }
+
+    fn cube3d_set_camera(
+        &mut self,
+        yaw_deg: f64,
+        pitch_deg: f64,
+        zoom: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.cube3d_state.camera_yaw_deg = yaw_deg;
+            core.cube3d_state.camera_pitch_deg = pitch_deg.clamp(-85.0, 85.0);
+            core.cube3d_state.camera_zoom = zoom.clamp(0.25, 6.0);
+            core.schedule_cube3d_camera_render();
+            Ok(())
+        })
+    }
+
+    fn cube3d_set_export_flags(
+        &mut self,
+        transparent_bg: bool,
+        ssaa_2x: bool,
+        trim_transparent: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.cube3d_state.transparent_bg = transparent_bg;
+            core.cube3d_state.ssaa_2x = ssaa_2x;
+            core.cube3d_state.trim_transparent = trim_transparent;
+            let _ = core.refresh_cube3d_preview();
+            Ok(())
+        })
+    }
+
+    fn cube3d_convert_ttf_font(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let resolved = core
+                .resolve_system_font_path(&path)
+                .unwrap_or_else(|| PathBuf::from(&path));
+            let font_id = core
+                .cube3d_host
+                .convert_ttf_file(&resolved)
+                .map_err(|e| CommandError::new("ttf_convert_failed", e))?;
+            core.sync_cube3d_fonts();
+            core.cube3d_state.global_font_id = font_id.clone();
+            let sel = core.cube3d_state.selected_object_id.clone();
+            if let Some(obj) = core.cube3d_state.objects.iter_mut().find(|o| o.id == sel) {
+                obj.font_id = font_id;
+            }
+            let _ = core.refresh_cube3d_preview();
+            Ok(())
+        })
+    }
+
+    fn cube3d_render_preview(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.refresh_cube3d_preview()
+                .map_err(|e| CommandError::new("cube3d_render_failed", e))
+        })
+    }
+
+    fn cube3d_insert_to_canvas_layer(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let (rw, rh, rgba) = core
+                .cube3d_host
+                .render_rgba(&core.cube3d_state, 640, 360)
+                .map_err(|e| CommandError::new("cube3d_render_failed", e))?;
+            let limit = core.prefs.history_limit as usize;
+            let doc = core.active_doc_mut();
+            doc.push_undo(limit);
+            let layer = make_layer_from_rgba("3D 艺术字", &rgba, rw, rh, doc.width, doc.height);
+            let id = layer.id.clone();
+            doc.layers.push(layer);
+            doc.selected_layer_id = id;
+            doc.mark_changed(true);
+            core.schedule_thumbnail_refresh();
+            core.active_dialog = DialogKind::None;
+            core.status_notice = "已将 3D 艺术字插入画布图层".to_string();
+            Ok(())
+        })
+    }
+
+    fn cube3d_export_file(
+        &mut self,
+        format: CubeExportFormat,
+        output_path: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.cube3d_host
+                .export_file(&core.cube3d_state, format, Path::new(&output_path))
+                .map_err(|e| CommandError::new("cube3d_export_failed", e))?;
+            core.status_notice = format!("已导出 3D 艺术字: {output_path}");
+            Ok(())
+        })
+    }
+
+    fn cube3d_export_workspace_json(&mut self, output_path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            Cube3dHost::export_workspace_json(&core.cube3d_state, Path::new(&output_path))
+                .map_err(|e| CommandError::new("io_error", e))
+        })
+    }
+
+    fn cube3d_import_workspace_json(&mut self, input_path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            Cube3dHost::import_workspace_json(Path::new(&input_path), &mut core.cube3d_state)
+                .map_err(|e| CommandError::new("io_error", e))?;
+            let _ = core.refresh_cube3d_preview();
+            Ok(())
+        })
+    }
+
+    fn cube3d_export_material_json(&mut self, output_path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let sel = &core.cube3d_state.selected_object_id;
+            let obj = core
+                .cube3d_state
+                .objects
+                .iter()
+                .find(|o| &o.id == sel)
+                .or_else(|| core.cube3d_state.objects.first())
+                .ok_or_else(|| CommandError::new("not_found", "没有 3D 文本对象"))?;
+            Cube3dHost::export_material_json(obj, Path::new(&output_path))
+                .map_err(|e| CommandError::new("io_error", e))
+        })
+    }
+
+    fn cube3d_import_material_json(&mut self, input_path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let bundle = Cube3dHost::import_material_json(Path::new(&input_path))
+                .map_err(|e| CommandError::new("io_error", e))?;
+            let sel = core.cube3d_state.selected_object_id.clone();
+            if let Some(obj) = core.cube3d_state.objects.iter_mut().find(|o| o.id == sel) {
+                bundle.apply_to_object(obj);
+            }
+            let _ = core.refresh_cube3d_preview();
+            Ok(())
+        })
+    }
+
+    // =========================================================================
+    // File I/O, Autosave & Project Management
+    // =========================================================================
+
+    fn save_project(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let _ = core.commit_text_session();
+            core.flush_preferences_sync();
+            let project = core.active_doc_mut().to_project_document();
+            let saved = if let Some(ref existing_path) = project.path {
+                core.project_store.save_document_as(&project, existing_path)
+            } else {
+                core.project_store.save_document(&project)
+            }
+            .map_err(|e| CommandError::new("save_failed", e.to_string()))?;
+            let doc = core.active_doc_mut();
+            doc.path = saved.path.clone();
+            doc.dirty = false;
+            core.refresh_project_lists();
+            core.status_notice = format!(
+                "已保存工程: {}",
+                saved.path.as_deref().unwrap_or(&saved.name)
+            );
+            Ok(())
+        })
+    }
+
+    fn save_project_as(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let _ = core.commit_text_session();
+            core.flush_preferences_sync();
+            let project = core.active_doc_mut().to_project_document();
+            let saved = core
+                .project_store
+                .save_document_as(&project, &path)
+                .map_err(|e| CommandError::new("save_failed", e.to_string()))?;
+            let doc = core.active_doc_mut();
+            doc.path = saved.path.clone();
+            doc.dirty = false;
+            core.refresh_project_lists();
+            core.status_notice = format!("已另存工程: {path}");
+            Ok(())
+        })
+    }
+
+    fn open_file(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(true, |core| Self::open_file_into_core(core, &path))
+    }
+
+    fn drop_files(&mut self, paths: Vec<String>) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            for p in paths {
+                Self::open_file_into_core(core, &p)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn confirm_svg_raster_import(&mut self, raster_size_px: i64) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let size = raster_size_px.clamp(16, 16384) as u32;
+            core.svg_raster_size_px = size as i64;
+            let Some(path) = core.pending_svg_path.take() else {
+                return Err(CommandError::new("not_found", "没有待导入的 SVG 文件"));
+            };
+            let bytes = fs::read(&path).map_err(|e| CommandError::new("io_error", e.to_string()))?;
+            let stem = Path::new(&path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("SVG 图像");
+            let project = import_image_as_document(&bytes, Some(stem), Some(size), false)
+                .map_err(|e| CommandError::new("svg_import_failed", e.to_string()))?;
+            let doc = LiveDocument::from_project_document(project);
+            core.documents.push(doc);
+            core.active_doc_index = core.documents.len() - 1;
+            core.active_dialog = DialogKind::None;
+            core.status_notice = format!("已栅格化导入 SVG ({size}px)");
+            Ok(())
+        })
+    }
+
+    fn update_export_options(&mut self, options: ExportDialogState) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.export_options = options;
+            Ok(())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn set_export_params(
+        &mut self,
+        mode: ExportModeKind,
+        bitmap_format: BitmapExportFormat,
+        scale: f64,
+        resample: ResampleMode,
+        webp_lossless: bool,
+        webp_quality: i64,
+        edge_softening_enabled: bool,
+        edge_softening_level: i64,
+        vector_max_colors: i64,
+        vector_simplify_epsilon: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let (dw, dh) = (core.active_doc().width as f64, core.active_doc().height as f64);
+            let clamped_scale = scale.clamp(0.1, 8.0);
+            let eo = &mut core.export_options;
+            eo.mode = mode;
+            eo.bitmap_format = bitmap_format;
+            eo.scale = clamped_scale;
+            eo.width = (dw * clamped_scale).round().clamp(1.0, 16000.0) as i64;
+            eo.height = (dh * clamped_scale).round().clamp(1.0, 16000.0) as i64;
+            eo.resample = resample;
+            eo.webp_lossless = webp_lossless;
+            eo.webp_quality = webp_quality.clamp(1, 100);
+            eo.edge_softening_enabled = edge_softening_enabled;
+            eo.edge_softening_level = edge_softening_level.clamp(0, 9);
+            eo.vector_max_colors = vector_max_colors.clamp(2, 16);
+            eo.vector_simplify_epsilon = vector_simplify_epsilon.clamp(0.5, 4.0);
+            Ok(())
+        })
+    }
+
+    fn export_artwork(&mut self, output_path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let project = core.active_doc_mut().to_project_document();
+            let eo = &core.export_options;
+            let opts = ExportOptions {
+                mode: match eo.mode {
+                    ExportModeKind::Bitmap => ExportMode::Bitmap,
+                    ExportModeKind::Vector => ExportMode::Vector,
+                },
+                width: (eo.width > 0).then_some(eo.width as u32),
+                height: (eo.height > 0).then_some(eo.height as u32),
+                scale: eo.scale.clamp(0.1, 8.0),
+                bitmap_format: match eo.bitmap_format {
+                    BitmapExportFormat::Png => BitmapFormat::Png,
+                    BitmapExportFormat::Webp => BitmapFormat::Webp,
+                },
+                resample: match eo.resample {
+                    ResampleMode::Nearest => ResampleFilter::Nearest,
+                    ResampleMode::Bilinear => ResampleFilter::Bilinear,
+                },
+                webp_lossless: eo.webp_lossless,
+                webp_quality: eo.webp_quality.clamp(1, 100) as u8,
+                edge_softening_enabled: eo.edge_softening_enabled,
+                edge_softening_level: eo.edge_softening_level.clamp(0, 9) as u32,
+                vector_max_colors: eo.vector_max_colors.clamp(2, 16) as usize,
+                vector_simplify_epsilon: eo.vector_simplify_epsilon.clamp(0.5, 4.0),
+            };
+            let bytes = export_document(&project, &opts)
+                .map_err(|e| CommandError::new("export_failed", e.to_string()))?;
+            if let Some(parent) = Path::new(&output_path).parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = fs::create_dir_all(parent);
+                }
+            }
+            fs::write(&output_path, bytes)
+                .map_err(|e| CommandError::new("io_error", e.to_string()))?;
+            core.active_dialog = DialogKind::None;
+            core.status_notice = format!("已导出作品: {output_path}");
+            Ok(())
+        })
+    }
+
+    fn export_psd(&mut self, output_path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let project = core.active_doc_mut().to_project_document();
+            export_psd_file(&project, &output_path)
+                .map_err(|e| CommandError::new("export_failed", e.to_string()))?;
+            core.status_notice = format!("已导出 PSD: {output_path}");
+            Ok(())
+        })
+    }
+
+    fn export_sai2(&mut self, output_path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let project = core.active_doc_mut().to_project_document();
+            export_sai2_file(&project, &output_path)
+                .map_err(|e| CommandError::new("export_failed", e.to_string()))?;
+            core.status_notice = format!("已导出 SAI2: {output_path}");
+            Ok(())
+        })
+    }
+
+    fn trigger_autosave(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let project = core.active_doc_mut().to_project_document();
+            let saved = core
+                .project_store
+                .save_document(&project)
+                .map_err(|e| CommandError::new("autosave_failed", e.to_string()))?;
+            let protected: Vec<PathBuf> = saved.path.iter().map(PathBuf::from).collect();
+            let protected_refs: Vec<&Path> = protected.iter().map(PathBuf::as_path).collect();
+            let _ = core.project_store.cleanup_autosaves_by_threshold_mb(
+                core.prefs.auto_save_cleanup_threshold_mb as u32,
+                &protected_refs,
+            );
+            core.refresh_project_lists();
+            core.status_notice = "已完成自动保存".to_string();
+            Ok(())
+        })
+    }
+
+    fn refresh_projects(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.refresh_project_lists();
+            Ok(())
+        })
+    }
+
+    fn delete_autosave_projects(&mut self, paths: Vec<String>) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let deleted = core
+                .project_store
+                .delete_projects(&paths)
+                .map_err(|e| CommandError::new("delete_failed", e.to_string()))?;
+            core.refresh_project_lists();
+            core.status_notice = format!("已删除 {deleted} 个自动保存项目");
+            Ok(())
+        })
+    }
+
+    fn cleanup_autosaves(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let report = core
+                .project_store
+                .cleanup_autosaves_by_threshold_mb(
+                    core.prefs.auto_save_cleanup_threshold_mb as u32,
+                    &[],
+                )
+                .map_err(|e| CommandError::new("cleanup_failed", e.to_string()))?;
+            core.refresh_project_lists();
+            core.status_notice = format!(
+                "已清理 {} 个自动保存项目，释放 {} KB",
+                report.deleted_paths.len(),
+                report.freed_bytes / 1024
+            );
+            Ok(())
+        })
+    }
+
+    fn reveal_project(&mut self, path_or_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| core.reveal_project_in_file_manager(&path_or_id))
+    }
+
+    // =========================================================================
+    // Preferences (v45)
+    // =========================================================================
+
+    fn set_preferences_tab(&mut self, tab: PreferencesTab) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.preferences_tab = tab;
+            Ok(())
+        })
+    }
+
+    fn set_locale(&mut self, locale: AppLocale) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.locale_override = locale_to_pref(locale);
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_theme_mode(&mut self, theme: AppThemeMode) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.theme_mode = theme_to_pref(theme);
+            core.save_preferences_best_effort();
+            native_bridge::bump_overlay_revision();
+            native_bridge::bump_revision();
+            Ok(())
+        })
+    }
+
+    fn set_dark_theme_tone(&mut self, tone: DarkThemeTone) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.appearance_tuning = AppearanceTuning::from_tone(dark_tone_to_pref(tone));
+            core.refresh_runtime_palette_cache();
+            core.save_preferences_best_effort();
+            native_bridge::sync_dark_palette_colors(core.appearance_tuning.dark_brightness);
+            native_bridge::bump_overlay_revision();
+            native_bridge::bump_revision();
+            Ok(())
+        })
+    }
+
+    fn set_dark_brightness(&mut self, brightness: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.appearance_tuning = AppearanceTuning::from_brightness(brightness);
+            core.refresh_runtime_palette_cache();
+            core.save_preferences_best_effort();
+            native_bridge::sync_dark_palette_colors(core.appearance_tuning.dark_brightness);
+            native_bridge::bump_overlay_revision();
+            native_bridge::bump_revision();
+            Ok(())
+        })
+    }
+
+    fn set_history_limit(&mut self, limit: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.history_limit = limit.clamp(5, 200) as u16;
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_autosave_cleanup_threshold(&mut self, threshold_mb: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.auto_save_cleanup_threshold_mb = if threshold_mb <= 0 {
+                0
+            } else {
+                threshold_mb.clamp(100, 5000) as u16
+            };
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_default_new_canvas(
+        &mut self,
+        width: i64,
+        height: i64,
+        bg_argb: i64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.new_canvas_width = width.clamp(1, 16000) as u16;
+            core.prefs.new_canvas_height = height.clamp(1, 16000) as u16;
+            core.prefs.new_canvas_background_color = bg_argb as u32;
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn clear_stylus_diagnostics(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.stylus_diagnostics_log.clear();
+            Ok(())
+        })
+    }
+
+    fn reset_preferences_to_default(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs = AppPreferences::default();
+            core.appearance_tuning = AppearanceTuning::default();
+            core.refresh_runtime_palette_cache();
+            core.save_preferences_best_effort();
+            core.flush_preferences_sync();
+            native_bridge::sync_dark_palette_colors(core.appearance_tuning.dark_brightness);
+            native_bridge::set_perf_overlay_enabled(core.prefs.show_fps_overlay);
+            native_bridge::bump_overlay_revision();
+            native_bridge::bump_revision();
+            core.status_notice = "偏好设置已恢复默认".to_string();
+            Ok(())
+        })
+    }
+}
+
+/// Keep rin/blend imports clean when used by tests/consumers.
+pub fn _verify_rin_codec_link(bytes: &[u8]) -> Result<rin::ProjectDocument, String> {
+    rin::decode(bytes, None).map_err(|e| e.to_string())
+}
+
+pub fn _argb_rgba_roundtrip_helper(pixels: &[u32]) -> Vec<u32> {
+    rgba_to_argb(&argb_to_rgba(pixels))
+}
+
+#[cfg(test)]
+mod platform_service_tests {
+    use super::*;
+    use bern::platform::{self, Services, SystemFont};
+    use misa_rin_protocol::misarin::{Commands, Engine};
+    use std::sync::{Arc, Mutex};
+
+    struct MockHost {
+        copied_image: Mutex<Option<String>>,
+        clipboard_image: Mutex<String>,
+        fonts_json: Mutex<String>,
+        revealed: Mutex<Option<String>>,
+    }
+
+    impl Services for MockHost {
+        fn request(&self, op: &str, first: &str, _second: &str) -> Result<String, CommandError> {
+            match op {
+                "copy_image" => {
+                    *self.copied_image.lock().unwrap() = Some(first.to_string());
+                    Ok(String::new())
+                }
+                "read_clipboard_image" => Ok(self.clipboard_image.lock().unwrap().clone()),
+                "system_fonts" => Ok(self.fonts_json.lock().unwrap().clone()),
+                "reveal_path" => {
+                    *self.revealed.lock().unwrap() = Some(first.to_string());
+                    Ok(String::new())
+                }
+                _ => Err(CommandError::new("platform_unavailable", "unsupported")),
+            }
+        }
+    }
+
+    struct ForwardHost(Arc<MockHost>);
+    impl Services for ForwardHost {
+        fn request(&self, op: &str, first: &str, second: &str) -> Result<String, CommandError> {
+            self.0.request(op, first, second)
+        }
+    }
+
+    #[test]
+    fn bern_platform_clipboard_fonts_and_reveal_integration() {
+        let dir = std::env::temp_dir().join(format!(
+            "misarin2-platform-svc-{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let dummy_font = dir.join("MockComic.ttf");
+        let _ = fs::write(&dummy_font, b"not-a-real-ttf");
+
+        let host = Arc::new(MockHost {
+            copied_image: Mutex::new(None),
+            clipboard_image: Mutex::new(String::new()),
+            fonts_json: Mutex::new(
+                serde_json::to_string(&vec![SystemFont {
+                    family: "MockComic".to_string(),
+                    path: Some(dummy_font.to_string_lossy().into_owned()),
+                }])
+                .unwrap(),
+            ),
+            revealed: Mutex::new(None),
+        });
+        platform::install(ForwardHost(Arc::clone(&host)));
+
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+        // 1. System fonts enumeration & local path resolution via bern::platform::system_fonts()
+        //    (AppState lazily omits the 800+ font list until FontPicker opens; search_fonts always reads core cache)
+        assert!(engine.state().text_tool.available_fonts.is_empty());
+        assert!(engine
+            .filter_fonts("MockComic")
+            .iter()
+            .any(|f| f.name == "MockComic"));
+        engine.open_dialog(DialogKind::FontPicker).unwrap();
+        assert!(
+            engine
+                .state()
+                .text_tool
+                .available_fonts
+                .iter()
+                .any(|f| f == "MockComic")
+        );
+        engine.close_dialog().unwrap();
+        assert!(engine.state().text_tool.available_fonts.is_empty());
+        {
+            let core = engine.shared_core();
+            let mut guard = core.lock().unwrap();
+            assert_eq!(
+                guard.resolve_system_font_path("MockComic"),
+                Some(dummy_font.clone())
+            );
+        }
+
+        // 2. Copy selection pushes PNG to bern::platform::copy_image()
+        engine
+            .new_canvas_with_options("剪贴板测试".into(), 16, 16, 0xFF11_2233u32 as i64)
+            .unwrap();
+        engine.copy_selection().unwrap();
+        let copied_b64 = host
+            .copied_image
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("copy_selection should push PNG to bern::platform::copy_image");
+        let copied_png = platform::decode_base64(&copied_b64).unwrap();
+        assert!(copied_png.starts_with(b"\x89PNG"));
+
+        // 3. Paste reads PNG from bern::platform::read_clipboard_image()
+        *host.clipboard_image.lock().unwrap() = copied_b64;
+        let layers_before = engine.state().layers.len();
+        engine.paste_as_new_layer().unwrap();
+        assert_eq!(engine.state().layers.len(), layers_before + 1);
+
+        // 4. Reveal project in file manager calls bern::platform::reveal_in_file_manager()
+        let rin_path = dir.join("sample.rin");
+        engine
+            .save_project_as(rin_path.to_string_lossy().into_owned())
+            .unwrap();
+        engine
+            .reveal_project_in_file_manager(rin_path.to_string_lossy().into_owned())
+            .unwrap();
+        assert_eq!(
+            host.revealed.lock().unwrap().as_deref(),
+            Some(rin_path.to_string_lossy().as_ref())
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_dialog_nonblocking_async_preview_and_font_cache_search() {
+        use std::time::{Duration, Instant};
+
+        let dir = std::env::temp_dir().join(format!(
+            "misarin2-dialog-perf-{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+        // 1. Font lists are lazily omitted from AppState when FontPicker is closed,
+        //    populated when FontPicker opens, and cleared again upon close.
+        assert!(engine.state().text_tool.available_fonts.is_empty());
+        assert!(engine.state().text_tool.font_items.is_empty());
+        engine.open_dialog(DialogKind::FontPicker).unwrap();
+        assert_eq!(engine.state().active_dialog, DialogKind::FontPicker);
+        let initial_fonts = engine.state().text_tool.available_fonts.clone();
+        let initial_items = engine.state().text_tool.font_items.clone();
+        assert_eq!(initial_fonts.len(), initial_items.len());
+        engine.open_dialog(DialogKind::About).unwrap();
+        assert_eq!(engine.state().active_dialog, DialogKind::About);
+        assert!(engine.state().text_tool.font_items.is_empty());
+        assert!(engine.state().text_tool.available_fonts.is_empty());
+        engine.close_dialog().unwrap();
+
+        // 2. Cube3dText reuses valid cached preview without regenerating
+        let cached_cube_url = engine.state().cube3d.preview_url.url.clone();
+        assert!(!mem_images::is_blank_placeholder(&engine.state().cube3d.preview_url));
+        engine.open_dialog(DialogKind::Cube3dText).unwrap();
+        assert_eq!(engine.state().active_dialog, DialogKind::Cube3dText);
+        assert_eq!(engine.state().cube3d.preview_url.url, cached_cube_url);
+        engine.close_dialog().unwrap();
+
+        // 3. Cube3dText with blank preview returns immediately and completes asynchronously
+        {
+            let core = engine.shared_core();
+            let mut guard = core.lock().unwrap();
+            guard.cube3d_state.preview_url = mem_images::blank_placeholder();
+        }
+        let t0 = Instant::now();
+        engine.open_dialog(DialogKind::Cube3dText).unwrap();
+        assert_eq!(engine.state().active_dialog, DialogKind::Cube3dText);
+        // Should return before the heavy 3D render finishes synchronously
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while mem_images::is_blank_placeholder(&engine.state().cube3d.preview_url)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(15));
+            engine.wake();
+        }
+        assert!(
+            !mem_images::is_blank_placeholder(&engine.state().cube3d.preview_url),
+            "Cube3dText async background render should populate preview_url"
+        );
+        engine.close_dialog().unwrap();
+
+        // 4. BedrockBake refreshes asynchronously when canvas revision changes
+        let old_bedrock_url = engine.state().bedrock.preview_url.url.clone();
+        engine
+            .new_canvas_with_options("BedrockAsync".into(), 64, 64, 0xFF22_88CCu32 as i64)
+            .unwrap();
+        engine.open_dialog(DialogKind::BedrockBake).unwrap();
+        assert_eq!(engine.state().active_dialog, DialogKind::BedrockBake);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while engine.state().bedrock.preview_url.url == old_bedrock_url
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(15));
+            engine.wake();
+        }
+        assert_ne!(
+            engine.state().bedrock.preview_url.url, old_bedrock_url,
+            "BedrockBake async background render should refresh preview_url for new canvas"
+        );
+        engine.close_dialog().unwrap();
+
+        // 5. Font search query returns bounded list and filters case-insensitively
+        let empty_results = engine.filter_fonts("");
+        assert!(empty_results.len() <= 80);
+        if !engine.state().text_tool.font_family.is_empty() {
+            assert!(empty_results
+                .iter()
+                .any(|f| f.name == engine.state().text_tool.font_family));
+        }
+
+        if let Some(sample) = initial_fonts.first() {
+            let needle = sample.chars().take(3).collect::<String>().to_lowercase();
+            let filtered = engine.filter_fonts(&needle);
+            assert!(!filtered.is_empty());
+            assert!(filtered.len() <= 120);
+            assert!(filtered
+                .iter()
+                .all(|f| f.name.to_lowercase().contains(&needle)));
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn layer_summaries_top_to_bottom_and_reorder_mapping() {
+        let dir = std::env::temp_dir().join(format!(
+            "misarin2-layer-order-{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+        let ui_names = |engine: &MisaRinEngine| -> Vec<String> {
+            engine.state().layers.iter().map(|l| l.name.clone()).collect()
+        };
+        let doc_names = |engine: &MisaRinEngine| -> Vec<String> {
+            let core = engine.shared_core();
+            let guard = core.lock().unwrap();
+            guard
+                .active_doc()
+                .layers
+                .iter()
+                .map(|l| l.name.clone())
+                .collect()
+        };
+
+        // Initial document: top layer first in UI, background at bottom.
+        assert_eq!(ui_names(&engine), vec!["图层 2", "背景"]);
+        assert_eq!(doc_names(&engine), vec!["背景", "图层 2"]);
+
+        // Adding a layer inserts above current selection (top of UI list).
+        engine.add_layer().unwrap();
+        assert_eq!(ui_names(&engine), vec!["图层 3", "图层 2", "背景"]);
+        assert_eq!(doc_names(&engine), vec!["背景", "图层 2", "图层 3"]);
+
+        // Dragging topmost UI layer (0) to bottom (2).
+        engine.reorder_layer(0, 2).unwrap();
+        assert_eq!(ui_names(&engine), vec!["图层 2", "背景", "图层 3"]);
+        assert_eq!(doc_names(&engine), vec!["图层 3", "背景", "图层 2"]);
+
+        // Dragging bottommost UI layer (2) to middle (1).
+        engine.reorder_layer(2, 1).unwrap();
+        assert_eq!(ui_names(&engine), vec!["图层 2", "图层 3", "背景"]);
+        assert_eq!(doc_names(&engine), vec!["背景", "图层 3", "图层 2"]);
+
+        // Out-of-bounds indices are rejected.
+        assert!(engine.reorder_layer(-1, 0).is_err());
+        assert!(engine.reorder_layer(0, 3).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

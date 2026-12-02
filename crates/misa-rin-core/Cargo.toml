@@ -1,0 +1,25 @@
+[package]
+name = "misa-rin-core"
+description = "MisaRin2 Bern engine orchestrating misa-rin-engine, misa-rin-formats, misa-rin-creative, and NativeView bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+bern.workspace = true
+misa-rin-engine.workspace = true
+misa-rin-formats.workspace = true
+misa-rin-creative.workspace = true
+misa-rin-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rayon = "1.10"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.4"

@@ -1,0 +1,1978 @@
+//! MisaRin2 full Bern application protocol (`misarin` v1).
+//!
+//! Covers 1:1 feature parity with MisaRin:
+//! - Multi-tab workspace, 3 layouts (Floating / SAI2 / CSP), panel splits, perf metrics
+//! - All 17 `CanvasTool` variants and full tool parameters
+//! - Full 23+ attribute brush library, editor draft, built-in & custom tips, `.mrb`/`.abr` I/O
+//! - Layer stack with all 27 blend modes, clipping masks, locks, thumbnails (`MediaSource`)
+//! - Selection mask, 10-handle free transform, canvas/image geometry transforms
+//! - All 14 filters & cel algorithms (including real-time Color Range 5-bit quantization)
+//! - View transform, pixel grid (`Q`), B&W proof (`K`), mirror (`F`), tile, 1/2/3-point perspective
+//! - Color picker (4 modes), cel color lines, recent colors, floating palette cards
+//! - Horizontal & vertical manga text tool
+//! - Floating reference image cards with canvas snapshot & eyedropper
+//! - Minecraft Bedrock 3D reference model (42 poses/animations) & offline Cycles/Cinematic bake
+//! - Cube 3D Art Text generator (multi-object, 7 faces, 18 presets, PNG/GLB/glTF/OBJ/STL)
+//! - File I/O (`.rin`/`.psd`/`.sai2`/PNG/WebP/SVG), autosave manager, 14 dialogs, v45 preferences
+
+#[bern::protocol(namespace = "misarin", version = 1)]
+pub mod misarin {
+    use bern::prelude::*;
+
+    // =========================================================================
+    // 1. Enums (all UI-visible enums declare 5-language strict labels)
+    // =========================================================================
+
+    /// All 17 drawing and editing tools.
+    #[value]
+    pub enum CanvasTool {
+        #[label(tr! { "zh-Hans" => "图层移动", "zh-Hant" => "圖層移動", "en" => "Layer Adjust", "ja" => "レイヤー移動", "ko" => "레이어 이동" })]
+        LayerAdjust,
+        #[label(tr! { "zh-Hans" => "画笔", "zh-Hant" => "畫筆", "en" => "Pen", "ja" => "ペン", "ko" => "펜" })]
+        Pen,
+        #[label(tr! { "zh-Hans" => "透视笔", "zh-Hant" => "透視筆", "en" => "Perspective Pen", "ja" => "パースペン", "ko" => "투시 펜" })]
+        PerspectivePen,
+        #[label(tr! { "zh-Hans" => "喷枪", "zh-Hant" => "噴槍", "en" => "Spray", "ja" => "エアブラシ", "ko" => "에어브러시" })]
+        Spray,
+        #[label(tr! { "zh-Hans" => "涂抹", "zh-Hant" => "塗抹", "en" => "Smudge", "ja" => "指先", "ko" => "문지르기" })]
+        Smudge,
+        #[label(tr! { "zh-Hans" => "液化", "zh-Hant" => "液化", "en" => "Liquify", "ja" => "ゆがみ", "ko" => "유동화" })]
+        Liquify,
+        #[label(tr! { "zh-Hans" => "曲线钢笔", "zh-Hant" => "曲線鋼筆", "en" => "Curve Pen", "ja" => "曲線ペン", "ko" => "곡선 펜" })]
+        CurvePen,
+        #[label(tr! { "zh-Hans" => "形状", "zh-Hant" => "形狀", "en" => "Shape", "ja" => "図形", "ko" => "도형" })]
+        Shape,
+        #[label(tr! { "zh-Hans" => "橡皮擦", "zh-Hant" => "橡皮擦", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" })]
+        Eraser,
+        #[label(tr! { "zh-Hans" => "油漆桶", "zh-Hant" => "油漆桶", "en" => "Bucket", "ja" => "塗りつぶし", "ko" => "채우기" })]
+        Bucket,
+        #[label(tr! { "zh-Hans" => "魔棒", "zh-Hant" => "魔棒", "en" => "Magic Wand", "ja" => "自動選択", "ko" => "자동 선택" })]
+        MagicWand,
+        #[label(tr! { "zh-Hans" => "吸管", "zh-Hant" => "吸管", "en" => "Eyedropper", "ja" => "スポイト", "ko" => "스포이드" })]
+        Eyedropper,
+        #[label(tr! { "zh-Hans" => "选区", "zh-Hant" => "選區", "en" => "Selection", "ja" => "選択範囲", "ko" => "선택 영역" })]
+        Selection,
+        #[label(tr! { "zh-Hans" => "选区笔", "zh-Hant" => "選區筆", "en" => "Selection Pen", "ja" => "選択ペン", "ko" => "선택 펜" })]
+        SelectionPen,
+        #[label(tr! { "zh-Hans" => "文本", "zh-Hant" => "文字", "en" => "Text", "ja" => "テキスト", "ko" => "텍스트" })]
+        Text,
+        #[label(tr! { "zh-Hans" => "抓手", "zh-Hant" => "抓手", "en" => "Hand", "ja" => "手のひら", "ko" => "손바닥" })]
+        Hand,
+        #[label(tr! { "zh-Hans" => "旋转视图", "zh-Hant" => "旋轉檢視", "en" => "Rotate View", "ja" => "回転", "ko" => "화면 회전" })]
+        Rotate,
+    }
+
+    /// Workspace dock layout preset.
+    #[value]
+    pub enum WorkspaceLayout {
+        #[label(tr! { "zh-Hans" => "浮动工作区", "zh-Hant" => "浮動工作區", "en" => "Floating", "ja" => "フローティング", "ko" => "플로팅" })]
+        Floating,
+        #[label(tr! { "zh-Hans" => "SAI2 布局", "zh-Hant" => "SAI2 版面", "en" => "SAI2", "ja" => "SAI2", "ko" => "SAI2" })]
+        Sai2,
+        #[label(tr! { "zh-Hans" => "CSP 布局", "zh-Hant" => "CSP 版面", "en" => "CSP", "ja" => "CSP", "ko" => "CSP" })]
+        Csp,
+    }
+
+    /// Four-tier brush stroke width slider range.
+    #[value]
+    pub enum StrokeSliderRange {
+        #[label(tr! { "zh-Hans" => "1–60 px", "zh-Hant" => "1–60 px", "en" => "1–60 px", "ja" => "1–60 px", "ko" => "1–60 px" })]
+        Compact,
+        #[label(tr! { "zh-Hans" => "1–500 px", "zh-Hant" => "1–500 px", "en" => "1–500 px", "ja" => "1–500 px", "ko" => "1–500 px" })]
+        Medium,
+        #[label(tr! { "zh-Hans" => "1–1000 px", "zh-Hant" => "1–1000 px", "en" => "1–1000 px", "ja" => "1–1000 px", "ko" => "1–1000 px" })]
+        Full,
+        #[label(tr! { "zh-Hans" => "1–5000 px", "zh-Hant" => "1–5000 px", "en" => "1–5000 px", "ja" => "1–5000 px", "ko" => "1–5000 px" })]
+        Huge,
+    }
+
+    /// Simulated pressure profile (3 curves).
+    #[value]
+    pub enum PressureProfile {
+        #[label(tr! { "zh-Hans" => "两头尖", "zh-Hant" => "兩頭尖", "en" => "Taper Ends", "ja" => "入り抜き", "ko" => "양끝 가늘게" })]
+        TaperEnds,
+        #[label(tr! { "zh-Hans" => "中间细", "zh-Hant" => "中間細", "en" => "Taper Center", "ja" => "中央細め", "ko" => "가운데 가늘게" })]
+        TaperCenter,
+        #[label(tr! { "zh-Hans" => "自动", "zh-Hant" => "自動", "en" => "Auto", "ja" => "自動", "ko" => "자동" })]
+        Auto,
+    }
+
+    /// Spray tool operating mode.
+    #[value]
+    pub enum SprayMode {
+        #[label(tr! { "zh-Hans" => "柔和喷涂", "zh-Hant" => "柔和噴塗", "en" => "Smudge", "ja" => "ソフトスプレー", "ko" => "부드러운 분사" })]
+        Smudge,
+        #[label(tr! { "zh-Hans" => "飞溅粒子", "zh-Hant" => "飛濺粒子", "en" => "Splatter", "ja" => "飛沫", "ko" => "흩뿌리기" })]
+        Splatter,
+    }
+
+    /// Shape tool 4 variants.
+    #[value]
+    pub enum ShapeVariant {
+        #[label(tr! { "zh-Hans" => "矩形", "zh-Hant" => "矩形", "en" => "Rectangle", "ja" => "長方形", "ko" => "사각형" })]
+        Rectangle,
+        #[label(tr! { "zh-Hans" => "椭圆", "zh-Hant" => "橢圓", "en" => "Ellipse", "ja" => "楕円", "ko" => "타원" })]
+        Ellipse,
+        #[label(tr! { "zh-Hans" => "三角形", "zh-Hant" => "三角形", "en" => "Triangle", "ja" => "三角形", "ko" => "삼각형" })]
+        Triangle,
+        #[label(tr! { "zh-Hans" => "直线", "zh-Hant" => "直線", "en" => "Line", "ja" => "直線", "ko" => "직선" })]
+        Line,
+    }
+
+    /// Bucket swallow color-line mode (4 modes).
+    #[value]
+    pub enum SwallowColorLineMode {
+        #[label(tr! { "zh-Hans" => "全部色线", "zh-Hant" => "全部色線", "en" => "All", "ja" => "全色線", "ko" => "모든 색선" })]
+        All,
+        #[label(tr! { "zh-Hans" => "红线", "zh-Hant" => "紅線", "en" => "Red", "ja" => "赤線", "ko" => "빨간 선" })]
+        Red,
+        #[label(tr! { "zh-Hans" => "绿线", "zh-Hant" => "綠線", "en" => "Green", "ja" => "緑線", "ko" => "초록 선" })]
+        Green,
+        #[label(tr! { "zh-Hans" => "蓝线", "zh-Hant" => "藍線", "en" => "Blue", "ja" => "青線", "ko" => "파란 선" })]
+        Blue,
+    }
+
+    /// Selection tool 3 shapes.
+    #[value]
+    pub enum SelectionShape {
+        #[label(tr! { "zh-Hans" => "矩形选区", "zh-Hant" => "矩形選區", "en" => "Rectangle", "ja" => "長方形選択", "ko" => "사각형 선택" })]
+        Rectangle,
+        #[label(tr! { "zh-Hans" => "椭圆选区", "zh-Hant" => "橢圓選區", "en" => "Ellipse", "ja" => "楕円選択", "ko" => "타원 선택" })]
+        Ellipse,
+        #[label(tr! { "zh-Hans" => "多边形套索", "zh-Hant" => "多邊形套索", "en" => "Polygon Lasso", "ja" => "折れ線選択", "ko" => "다각형 올가미" })]
+        Polygon,
+    }
+
+    /// Built-in brush tip base shape.
+    #[value]
+    pub enum BrushShapeKind {
+        #[label(tr! { "zh-Hans" => "圆形", "zh-Hant" => "圓形", "en" => "Circle", "ja" => "円形", "ko" => "원형" })]
+        Circle,
+        #[label(tr! { "zh-Hans" => "三角形", "zh-Hant" => "三角形", "en" => "Triangle", "ja" => "三角形", "ko" => "삼각형" })]
+        Triangle,
+        #[label(tr! { "zh-Hans" => "方形", "zh-Hant" => "方形", "en" => "Square", "ja" => "四角形", "ko" => "사각형" })]
+        Square,
+        #[label(tr! { "zh-Hans" => "星形", "zh-Hant" => "星形", "en" => "Star", "ja" => "星形", "ko" => "별형" })]
+        Star,
+    }
+
+    /// All 27 layer blend modes.
+    #[value]
+    pub enum BlendMode {
+        #[label(tr! { "zh-Hans" => "正常", "zh-Hant" => "正常", "en" => "Normal", "ja" => "通常", "ko" => "표준" })]
+        Normal,
+        #[label(tr! { "zh-Hans" => "正片叠底", "zh-Hant" => "色彩增值", "en" => "Multiply", "ja" => "乗算", "ko" => "곱하기" })]
+        Multiply,
+        #[label(tr! { "zh-Hans" => "溶解", "zh-Hant" => "溶解", "en" => "Dissolve", "ja" => "ディザ合成", "ko" => "디졸브" })]
+        Dissolve,
+        #[label(tr! { "zh-Hans" => "变暗", "zh-Hant" => "變暗", "en" => "Darken", "ja" => "比較(暗)", "ko" => "어둡게 하기" })]
+        Darken,
+        #[label(tr! { "zh-Hans" => "颜色加深", "zh-Hant" => "顏色加深", "en" => "Color Burn", "ja" => "焼き込みカラー", "ko" => "색상 번" })]
+        ColorBurn,
+        #[label(tr! { "zh-Hans" => "线性加深", "zh-Hant" => "線性加深", "en" => "Linear Burn", "ja" => "焼き込み(リニア)", "ko" => "선형 번" })]
+        LinearBurn,
+        #[label(tr! { "zh-Hans" => "深色", "zh-Hant" => "深色", "en" => "Darker Color", "ja" => "カラー比較(暗)", "ko" => "어두운 색상" })]
+        DarkerColor,
+        #[label(tr! { "zh-Hans" => "变亮", "zh-Hant" => "變亮", "en" => "Lighten", "ja" => "比較(明)", "ko" => "밝게 하기" })]
+        Lighten,
+        #[label(tr! { "zh-Hans" => "滤色", "zh-Hant" => "濾色", "en" => "Screen", "ja" => "スクリーン", "ko" => "스크린" })]
+        Screen,
+        #[label(tr! { "zh-Hans" => "颜色减淡", "zh-Hant" => "加亮顏色", "en" => "Color Dodge", "ja" => "覆い焼きカラー", "ko" => "색상 닷지" })]
+        ColorDodge,
+        #[label(tr! { "zh-Hans" => "线性减淡", "zh-Hant" => "線性加亮", "en" => "Linear Dodge", "ja" => "覆い焼き(リニア)", "ko" => "선형 닷지" })]
+        LinearDodge,
+        #[label(tr! { "zh-Hans" => "浅色", "zh-Hant" => "淺色", "en" => "Lighter Color", "ja" => "カラー比較(明)", "ko" => "밝은 색상" })]
+        LighterColor,
+        #[label(tr! { "zh-Hans" => "叠加", "zh-Hant" => "覆蓋", "en" => "Overlay", "ja" => "オーバーレイ", "ko" => "오버레이" })]
+        Overlay,
+        #[label(tr! { "zh-Hans" => "柔光", "zh-Hant" => "柔光", "en" => "Soft Light", "ja" => "ソフトライト", "ko" => "소프트 라이트" })]
+        SoftLight,
+        #[label(tr! { "zh-Hans" => "强光", "zh-Hant" => "實光", "en" => "Hard Light", "ja" => "ハードライト", "ko" => "하드 라이트" })]
+        HardLight,
+        #[label(tr! { "zh-Hans" => "亮光", "zh-Hant" => "強烈光源", "en" => "Vivid Light", "ja" => "ビビッドライト", "ko" => "비비드 라이트" })]
+        VividLight,
+        #[label(tr! { "zh-Hans" => "线性光", "zh-Hant" => "線性光源", "en" => "Linear Light", "ja" => "リニアライト", "ko" => "선형 라이트" })]
+        LinearLight,
+        #[label(tr! { "zh-Hans" => "点光", "zh-Hant" => "點光源", "en" => "Pin Light", "ja" => "ピンライト", "ko" => "핀 라이트" })]
+        PinLight,
+        #[label(tr! { "zh-Hans" => "实色混合", "zh-Hant" => "實色疊印混合", "en" => "Hard Mix", "ja" => "ハードミックス", "ko" => "하드 혼합" })]
+        HardMix,
+        #[label(tr! { "zh-Hans" => "差值", "zh-Hant" => "差異化", "en" => "Difference", "ja" => "差の絶対値", "ko" => "차이" })]
+        Difference,
+        #[label(tr! { "zh-Hans" => "排除", "zh-Hant" => "排除", "en" => "Exclusion", "ja" => "除外", "ko" => "제외" })]
+        Exclusion,
+        #[label(tr! { "zh-Hans" => "减去", "zh-Hant" => "減去", "en" => "Subtract", "ja" => "減算", "ko" => "빼기" })]
+        Subtract,
+        #[label(tr! { "zh-Hans" => "划分", "zh-Hant" => "分割", "en" => "Divide", "ja" => "除算", "ko" => "나누기" })]
+        Divide,
+        #[label(tr! { "zh-Hans" => "色相", "zh-Hant" => "色相", "en" => "Hue", "ja" => "色相", "ko" => "색조" })]
+        Hue,
+        #[label(tr! { "zh-Hans" => "饱和度", "zh-Hant" => "飽和度", "en" => "Saturation", "ja" => "彩度", "ko" => "채도" })]
+        Saturation,
+        #[label(tr! { "zh-Hans" => "颜色", "zh-Hant" => "顏色", "en" => "Color", "ja" => "カラー", "ko" => "색상" })]
+        Color,
+        #[label(tr! { "zh-Hans" => "明度", "zh-Hant" => "明度", "en" => "Luminosity", "ja" => "輝度", "ko" => "광도" })]
+        Luminosity,
+    }
+
+    /// All 12 layer filters & adjustments (plus export softening & SVG vectorization in export).
+    #[value]
+    pub enum FilterKind {
+        #[label(tr! { "zh-Hans" => "边缘柔化", "zh-Hant" => "邊緣柔化", "en" => "Edge Softening", "ja" => "エッジの滑らか化", "ko" => "가장자리 부드럽게" })]
+        EdgeSoftening,
+        #[label(tr! { "zh-Hans" => "线条收窄", "zh-Hant" => "線條收窄", "en" => "Line Narrow", "ja" => "線幅修正(細く)", "ko" => "선 가늘게" })]
+        LineNarrow,
+        #[label(tr! { "zh-Hans" => "填色扩展", "zh-Hant" => "填色擴展", "en" => "Fill Expand", "ja" => "塗り拡張", "ko" => "채우기 확장" })]
+        FillExpand,
+        #[label(tr! { "zh-Hans" => "高斯模糊", "zh-Hant" => "高斯模糊", "en" => "Gaussian Blur", "ja" => "ガウスぼかし", "ko" => "가우시안 블러" })]
+        GaussianBlur,
+        #[label(tr! { "zh-Hans" => "去除漏色", "zh-Hant" => "去除漏色", "en" => "Leak Removal", "ja" => "塗り残し除去", "ko" => "빈틈 채우기" })]
+        LeakRemoval,
+        #[label(tr! { "zh-Hans" => "色相/饱和度", "zh-Hant" => "色相/飽和度", "en" => "Hue / Saturation", "ja" => "色相・彩度", "ko" => "색조/채도" })]
+        HueSaturation,
+        #[label(tr! { "zh-Hans" => "亮度/对比度", "zh-Hant" => "亮度/對比度", "en" => "Brightness / Contrast", "ja" => "明るさ・コントラスト", "ko" => "밝기/대비" })]
+        BrightnessContrast,
+        #[label(tr! { "zh-Hans" => "色彩范围减色", "zh-Hant" => "色彩範圍減色", "en" => "Color Range", "ja" => "減色", "ko" => "색상 범위 축소" })]
+        ColorRange,
+        #[label(tr! { "zh-Hans" => "黑白调整", "zh-Hant" => "黑白調整", "en" => "Black & White", "ja" => "白黒調整", "ko" => "흑백 조정" })]
+        BlackWhite,
+        #[label(tr! { "zh-Hans" => "二值化", "zh-Hant" => "二值化", "en" => "Binarize", "ja" => "二値化", "ko" => "이진화" })]
+        Binarize,
+        #[label(tr! { "zh-Hans" => "扫描纸绘去背", "zh-Hant" => "掃描紙繪去背", "en" => "Scan Paper Drawing", "ja" => "紙線画の透過", "ko" => "스캔 선화 배경 제거" })]
+        ScanPaperDrawing,
+        #[label(tr! { "zh-Hans" => "颜色反相", "zh-Hant" => "顏色反相", "en" => "Invert Colors", "ja" => "階調の反転", "ko" => "색상 반전" })]
+        Invert,
+    }
+
+    /// Perspective ruler mode.
+    #[value]
+    pub enum PerspectiveMode {
+        #[label(tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Off", "ja" => "オフ", "ko" => "끄기" })]
+        Off,
+        #[label(tr! { "zh-Hans" => "一点透视", "zh-Hant" => "一點透視", "en" => "1-Point", "ja" => "1点透視", "ko" => "1점 투시" })]
+        OnePoint,
+        #[label(tr! { "zh-Hans" => "两点透视", "zh-Hant" => "兩點透視", "en" => "2-Point", "ja" => "2点透視", "ko" => "2점 투시" })]
+        TwoPoint,
+        #[label(tr! { "zh-Hans" => "三点透视", "zh-Hant" => "三點透視", "en" => "3-Point", "ja" => "3点透視", "ko" => "3점 투시" })]
+        ThreePoint,
+    }
+
+    /// Four color picker views.
+    #[value]
+    pub enum ColorPickerMode {
+        #[label(tr! { "zh-Hans" => "色板方框", "zh-Hant" => "色板方框", "en" => "Square", "ja" => "四角", "ko" => "사각형" })]
+        Square,
+        #[label(tr! { "zh-Hans" => "色环", "zh-Hant" => "色環", "en" => "Wheel", "ja" => "カラーサークル", "ko" => "색상환" })]
+        Wheel,
+        #[label(tr! { "zh-Hans" => "数值滑块", "zh-Hant" => "數值滑桿", "en" => "Sliders", "ja" => "スライダー", "ko" => "슬라이더" })]
+        Sliders,
+        #[label(tr! { "zh-Hans" => "色卡面板", "zh-Hant" => "色卡面板", "en" => "Swatches", "ja" => "スウォッチ", "ko" => "견본" })]
+        Swatches,
+    }
+
+    /// Manga text alignment.
+    #[value]
+    pub enum TextAlign {
+        #[label(tr! { "zh-Hans" => "左对齐", "zh-Hant" => "靠左對齊", "en" => "Left", "ja" => "左揃え", "ko" => "왼쪽 맞춤" })]
+        Left,
+        #[label(tr! { "zh-Hans" => "居中", "zh-Hant" => "置中", "en" => "Center", "ja" => "中央揃え", "ko" => "가운데 맞춤" })]
+        Center,
+        #[label(tr! { "zh-Hans" => "右对齐", "zh-Hant" => "靠右對齊", "en" => "Right", "ja" => "右揃え", "ko" => "오른쪽 맞춤" })]
+        Right,
+    }
+
+    /// Manga text writing orientation.
+    #[value]
+    pub enum TextOrientation {
+        #[label(tr! { "zh-Hans" => "横排", "zh-Hant" => "橫排", "en" => "Horizontal", "ja" => "横書き", "ko" => "가로쓰기" })]
+        Horizontal,
+        #[label(tr! { "zh-Hans" => "竖排", "zh-Hant" => "直排", "en" => "Vertical", "ja" => "縦書き", "ko" => "세로쓰기" })]
+        Vertical,
+    }
+
+    /// Image resize resampling filter.
+    #[value]
+    pub enum ResampleMode {
+        #[label(tr! { "zh-Hans" => "最近邻", "zh-Hant" => "最近鄰", "en" => "Nearest", "ja" => "ニアレストネイバー", "ko" => "최근접 이웃" })]
+        Nearest,
+        #[label(tr! { "zh-Hans" => "双线性", "zh-Hant" => "雙線性", "en" => "Bilinear", "ja" => "バイリニア", "ko" => "이중선형" })]
+        Bilinear,
+    }
+
+    /// 9-grid canvas resize anchor.
+    #[value]
+    pub enum CanvasAnchor {
+        #[label(tr! { "zh-Hans" => "左上", "zh-Hant" => "左上", "en" => "Top Left", "ja" => "左上", "ko" => "좌상단" })]
+        TopLeft,
+        #[label(tr! { "zh-Hans" => "正上", "zh-Hant" => "正上", "en" => "Top Center", "ja" => "上", "ko" => "상단" })]
+        TopCenter,
+        #[label(tr! { "zh-Hans" => "右上", "zh-Hant" => "右上", "en" => "Top Right", "ja" => "右上", "ko" => "우상단" })]
+        TopRight,
+        #[label(tr! { "zh-Hans" => "正左", "zh-Hant" => "正左", "en" => "Middle Left", "ja" => "左", "ko" => "좌측" })]
+        MiddleLeft,
+        #[label(tr! { "zh-Hans" => "居中", "zh-Hant" => "居中", "en" => "Center", "ja" => "中央", "ko" => "중앙" })]
+        Center,
+        #[label(tr! { "zh-Hans" => "正右", "zh-Hant" => "正右", "en" => "Middle Right", "ja" => "右", "ko" => "우측" })]
+        MiddleRight,
+        #[label(tr! { "zh-Hans" => "左下", "zh-Hant" => "左下", "en" => "Bottom Left", "ja" => "左下", "ko" => "좌하단" })]
+        BottomLeft,
+        #[label(tr! { "zh-Hans" => "正下", "zh-Hant" => "正下", "en" => "Bottom Center", "ja" => "下", "ko" => "하단" })]
+        BottomCenter,
+        #[label(tr! { "zh-Hans" => "右下", "zh-Hant" => "右下", "en" => "Bottom Right", "ja" => "右下", "ko" => "우하단" })]
+        BottomRight,
+    }
+
+    /// Export mode: bitmap or vectorized SVG.
+    #[value]
+    pub enum ExportModeKind {
+        #[label(tr! { "zh-Hans" => "位图", "zh-Hant" => "點陣圖", "en" => "Bitmap", "ja" => "ビットマップ", "ko" => "비트맵" })]
+        Bitmap,
+        #[label(tr! { "zh-Hans" => "矢量 SVG", "zh-Hant" => "向量 SVG", "en" => "Vector SVG", "ja" => "ベクター SVG", "ko" => "벡터 SVG" })]
+        Vector,
+    }
+
+    /// Bitmap export container format.
+    #[value]
+    pub enum BitmapExportFormat {
+        #[label(tr! { "zh-Hans" => "PNG", "zh-Hant" => "PNG", "en" => "PNG", "ja" => "PNG", "ko" => "PNG" })]
+        Png,
+        #[label(tr! { "zh-Hans" => "WebP", "zh-Hant" => "WebP", "en" => "WebP", "ja" => "WebP", "ko" => "WebP" })]
+        Webp,
+    }
+
+    /// Palette export file format.
+    #[value]
+    pub enum PaletteExportFormat {
+        #[label(tr! { "zh-Hans" => "GIMP (.gpl)", "zh-Hant" => "GIMP (.gpl)", "en" => "GIMP (.gpl)", "ja" => "GIMP (.gpl)", "ko" => "GIMP (.gpl)" })]
+        Gpl,
+        #[label(tr! { "zh-Hans" => "Aseprite (.ase)", "zh-Hant" => "Aseprite (.ase)", "en" => "Aseprite (.ase)", "ja" => "Aseprite (.ase)", "ko" => "Aseprite (.ase)" })]
+        Aseprite,
+        #[label(tr! { "zh-Hans" => "JSON (.json)", "zh-Hant" => "JSON (.json)", "en" => "JSON (.json)", "ja" => "JSON (.json)", "ko" => "JSON (.json)" })]
+        Json,
+    }
+
+    /// Minecraft Bedrock reference model selection.
+    #[value]
+    pub enum BedrockModelKind {
+        #[label(tr! { "zh-Hans" => "Steve", "zh-Hant" => "Steve", "en" => "Steve", "ja" => "Steve", "ko" => "Steve" })]
+        Steve,
+        #[label(tr! { "zh-Hans" => "Alex", "zh-Hant" => "Alex", "en" => "Alex", "ja" => "Alex", "ko" => "Alex" })]
+        Alex,
+        #[label(tr! { "zh-Hans" => "方块", "zh-Hant" => "方塊", "en" => "Cube", "ja" => "ブロック", "ko" => "큐브" })]
+        Cube,
+        #[label(tr! { "zh-Hans" => "自定义 JSON", "zh-Hant" => "自訂 JSON", "en" => "Custom JSON", "ja" => "カスタム JSON", "ko" => "사용자 JSON" })]
+        Custom,
+    }
+
+    /// Bedrock 3D viewport multi-view layout.
+    #[value]
+    pub enum BedrockViewMode {
+        #[label(tr! { "zh-Hans" => "单视图", "zh-Hant" => "單檢視", "en" => "Single", "ja" => "単一ビュー", "ko" => "단일 뷰" })]
+        Single,
+        #[label(tr! { "zh-Hans" => "四视图", "zh-Hant" => "四檢視", "en" => "Quad", "ja" => "4画面", "ko" => "4분할 뷰" })]
+        Quad,
+        #[label(tr! { "zh-Hans" => "六视图", "zh-Hant" => "六檢視", "en" => "Six-View", "ja" => "6画面", "ko" => "6분할 뷰" })]
+        SixView,
+    }
+
+    /// Bedrock offline bake renderer preset.
+    #[value]
+    pub enum BakePreset {
+        #[label(tr! { "zh-Hans" => "标准", "zh-Hant" => "標準", "en" => "Normal", "ja" => "標準", "ko" => "표준" })]
+        Normal,
+        #[label(tr! { "zh-Hans" => "电影光影", "zh-Hant" => "電影光影", "en" => "Cinematic", "ja" => "シネマティック", "ko" => "시네마틱" })]
+        Cinematic,
+        #[label(tr! { "zh-Hans" => "Cycles 烘焙", "zh-Hant" => "Cycles 烘焙", "en" => "Cycles", "ja" => "Cycles", "ko" => "Cycles" })]
+        Cycles,
+    }
+
+    /// Bedrock offline bake resolution preset.
+    #[value]
+    pub enum BakeResolution {
+        #[label(tr! { "zh-Hans" => "HD (1280×720)", "zh-Hant" => "HD (1280×720)", "en" => "HD (1280×720)", "ja" => "HD (1280×720)", "ko" => "HD (1280×720)" })]
+        Hd,
+        #[label(tr! { "zh-Hans" => "FHD (1920×1080)", "zh-Hant" => "FHD (1920×1080)", "en" => "FHD (1920×1080)", "ja" => "FHD (1920×1080)", "ko" => "FHD (1920×1080)" })]
+        FullHd,
+        #[label(tr! { "zh-Hans" => "QHD (2560×1440)", "zh-Hant" => "QHD (2560×1440)", "en" => "QHD (2560×1440)", "ja" => "QHD (2560×1440)", "ko" => "QHD (2560×1440)" })]
+        Qhd,
+        #[label(tr! { "zh-Hans" => "4K (3840×2160)", "zh-Hant" => "4K (3840×2160)", "en" => "4K (3840×2160)", "ja" => "4K (3840×2160)", "ko" => "4K (3840×2160)" })]
+        Uhd4k,
+        #[label(tr! { "zh-Hans" => "自定义", "zh-Hant" => "自訂", "en" => "Custom", "ja" => "カスタム", "ko" => "사용자 지정" })]
+        Custom,
+    }
+
+    /// Cube 3D Text 7 independent material faces.
+    #[value]
+    pub enum CubeMaterialFace {
+        #[label(tr! { "zh-Hans" => "正面", "zh-Hant" => "正面", "en" => "Front", "ja" => "前面", "ko" => "앞면" })]
+        Front,
+        #[label(tr! { "zh-Hans" => "背面", "zh-Hant" => "背面", "en" => "Back", "ja" => "背面", "ko" => "뒷면" })]
+        Back,
+        #[label(tr! { "zh-Hans" => "顶面", "zh-Hant" => "頂面", "en" => "Up", "ja" => "上面", "ko" => "윗면" })]
+        Up,
+        #[label(tr! { "zh-Hans" => "底面", "zh-Hant" => "底面", "en" => "Down", "ja" => "下面", "ko" => "아랫면" })]
+        Down,
+        #[label(tr! { "zh-Hans" => "左侧面", "zh-Hant" => "左側面", "en" => "Left", "ja" => "左面", "ko" => "왼쪽 면" })]
+        Left,
+        #[label(tr! { "zh-Hans" => "右侧面", "zh-Hant" => "右側面", "en" => "Right", "ja" => "右面", "ko" => "오른쪽 면" })]
+        Right,
+        #[label(tr! { "zh-Hans" => "描边", "zh-Hant" => "描邊", "en" => "Outline", "ja" => "輪郭", "ko" => "외곽선" })]
+        Outline,
+    }
+
+    /// Cube 3D Text material fill mode.
+    #[value]
+    pub enum CubeMaterialMode {
+        #[label(tr! { "zh-Hans" => "纯色", "zh-Hant" => "純色", "en" => "Color", "ja" => "単色", "ko" => "단색" })]
+        Color,
+        #[label(tr! { "zh-Hans" => "渐变", "zh-Hant" => "漸層", "en" => "Gradient", "ja" => "グラデーション", "ko" => "그라데이션" })]
+        Gradient,
+        #[label(tr! { "zh-Hans" => "贴图", "zh-Hant" => "貼圖", "en" => "Texture", "ja" => "テクスチャ", "ko" => "텍스처" })]
+        Texture,
+    }
+
+    /// Cube 3D Text 8 highlight overlay modes.
+    #[value]
+    pub enum CubeOverlayKind {
+        #[label(tr! { "zh-Hans" => "无", "zh-Hant" => "無", "en" => "None", "ja" => "なし", "ko" => "없음" })]
+        None,
+        #[label(tr! { "zh-Hans" => "高光", "zh-Hant" => "高光", "en" => "Specular", "ja" => "スペキュラ", "ko" => "스페큘러" })]
+        Specular,
+        #[label(tr! { "zh-Hans" => "光泽", "zh-Hant" => "光澤", "en" => "Gloss", "ja" => "光沢", "ko" => "광택" })]
+        Gloss,
+        #[label(tr! { "zh-Hans" => "轮廓光", "zh-Hant" => "輪廓光", "en" => "Rim Light", "ja" => "リムライト", "ko" => "림 라이트" })]
+        Rim,
+        #[label(tr! { "zh-Hans" => "金属", "zh-Hant" => "金屬", "en" => "Metallic", "ja" => "メタリック", "ko" => "메탈릭" })]
+        Metallic,
+        #[label(tr! { "zh-Hans" => "霓虹描边", "zh-Hant" => "霓虹描邊", "en" => "Outline Glow", "ja" => "輪郭発光", "ko" => "외곽선 발광" })]
+        OutlineGlow,
+        #[label(tr! { "zh-Hans" => "渐层扫光", "zh-Hant" => "漸層掃光", "en" => "Gradient Sheen", "ja" => "シマー", "ko" => "그라데이션 광택" })]
+        GradientSheen,
+        #[label(tr! { "zh-Hans" => "卡通着色", "zh-Hant" => "卡通著色", "en" => "Toon", "ja" => "トゥーン", "ko" => "툰 셰이딩" })]
+        Toon,
+    }
+
+    /// Cube 3D Text export formats.
+    #[value]
+    pub enum CubeExportFormat {
+        #[label(tr! { "zh-Hans" => "PNG 图像", "zh-Hant" => "PNG 圖像", "en" => "PNG Image", "ja" => "PNG 画像", "ko" => "PNG 이미지" })]
+        Png,
+        #[label(tr! { "zh-Hans" => "GLB 模型", "zh-Hant" => "GLB 模型", "en" => "GLB", "ja" => "GLB", "ko" => "GLB" })]
+        Glb,
+        #[label(tr! { "zh-Hans" => "glTF 模型", "zh-Hant" => "glTF 模型", "en" => "glTF", "ja" => "glTF", "ko" => "glTF" })]
+        Gltf,
+        #[label(tr! { "zh-Hans" => "OBJ 模型", "zh-Hant" => "OBJ 模型", "en" => "OBJ", "ja" => "OBJ", "ko" => "OBJ" })]
+        Obj,
+        #[label(tr! { "zh-Hans" => "STL 模型", "zh-Hant" => "STL 模型", "en" => "STL", "ja" => "STL", "ko" => "STL" })]
+        Stl,
+    }
+
+    /// Application language override (5 locales + system).
+    #[value]
+    pub enum AppLocale {
+        #[label(tr! { "zh-Hans" => "跟随系统", "zh-Hant" => "跟隨系統", "en" => "System", "ja" => "システムに従う", "ko" => "시스템 설정" })]
+        System,
+        #[label(tr! { "zh-Hans" => "简体中文", "zh-Hant" => "簡體中文", "en" => "Simplified Chinese", "ja" => "簡体字中国語", "ko" => "중국어(간체)" })]
+        ZhHans,
+        #[label(tr! { "zh-Hans" => "繁體中文", "zh-Hant" => "繁體中文", "en" => "Traditional Chinese", "ja" => "繁体字中国語", "ko" => "중국어(번체)" })]
+        ZhHant,
+        #[label(tr! { "zh-Hans" => "English", "zh-Hant" => "English", "en" => "English", "ja" => "English", "ko" => "English" })]
+        En,
+        #[label(tr! { "zh-Hans" => "日本語", "zh-Hant" => "日本語", "en" => "Japanese", "ja" => "日本語", "ko" => "일본어" })]
+        Ja,
+        #[label(tr! { "zh-Hans" => "한국어", "zh-Hant" => "한국어", "en" => "Korean", "ja" => "韓国語", "ko" => "한국어" })]
+        Ko,
+    }
+
+    /// Application theme preference.
+    #[value]
+    pub enum AppThemeMode {
+        #[label(tr! { "zh-Hans" => "跟随系统", "zh-Hant" => "跟隨系統", "en" => "System", "ja" => "システム", "ko" => "시스템" })]
+        System,
+        #[label(tr! { "zh-Hans" => "暗房深色", "zh-Hant" => "暗房深色", "en" => "Dark", "ja" => "ダーク", "ko" => "다크" })]
+        Dark,
+        #[label(tr! { "zh-Hans" => "浅色", "zh-Hant" => "淺色", "en" => "Light", "ja" => "ライト", "ko" => "라이트" })]
+        Light,
+    }
+
+    /// Pure-neutral dark theme luminance preset (zero blue tint, R=G=B).
+    #[value]
+    pub enum DarkThemeTone {
+        #[label(tr! { "zh-Hans" => "深石墨", "zh-Hant" => "深石墨", "en" => "Deep Graphite", "ja" => "ディープグラファイト", "ko" => "딥 그라파이트" })]
+        DeepGraphite,
+        #[label(tr! { "zh-Hans" => "中深灰", "zh-Hant" => "中深灰", "en" => "Balanced Gray", "ja" => "ミディアムグレー", "ko" => "밸런스 그레이" })]
+        BalancedGray,
+        #[label(tr! { "zh-Hans" => "柔光灰", "zh-Hant" => "柔光灰", "en" => "Soft Neutral", "ja" => "ソフトグレー", "ko" => "소프트 그레이" })]
+        SoftNeutral,
+    }
+
+    /// Four preference dialog tabs.
+    #[value]
+    pub enum PreferencesTab {
+        #[label(tr! { "zh-Hans" => "常规", "zh-Hant" => "一般", "en" => "General", "ja" => "一般", "ko" => "일반" })]
+        General,
+        #[label(tr! { "zh-Hans" => "画布", "zh-Hant" => "畫布", "en" => "Canvas", "ja" => "キャンバス", "ko" => "캔버스" })]
+        Canvas,
+        #[label(tr! { "zh-Hans" => "笔刷与压感", "zh-Hant" => "筆刷與壓感", "en" => "Brush & Stylus", "ja" => "ブラシ・筆圧", "ko" => "브러시 및 필압" })]
+        BrushStylus,
+        #[label(tr! { "zh-Hans" => "存储与诊断", "zh-Hant" => "儲存與診斷", "en" => "Storage & Diagnostics", "ja" => "ストレージ・診断", "ko" => "저장소 및 진단" })]
+        StorageDiagnostics,
+    }
+
+    /// All 14 modal dialogs + filter & Bedrock bake dialog routes.
+    #[value]
+    pub enum DialogKind {
+        #[label(tr! { "zh-Hans" => "无", "zh-Hant" => "無", "en" => "None", "ja" => "なし", "ko" => "없음" })]
+        None,
+        #[label(tr! { "zh-Hans" => "关于 MisaRin2", "zh-Hant" => "關於 MisaRin2", "en" => "About MisaRin2", "ja" => "MisaRin2 について", "ko" => "MisaRin2 정보" })]
+        About,
+        #[label(tr! { "zh-Hans" => "新建画布", "zh-Hant" => "新建畫布", "en" => "New Canvas", "ja" => "新規キャンバス", "ko" => "새 캔버스" })]
+        NewCanvas,
+        #[label(tr! { "zh-Hans" => "修改画布大小", "zh-Hant" => "修改畫布大小", "en" => "Canvas Size", "ja" => "キャンバスサイズ", "ko" => "캔버스 크기" })]
+        CanvasSize,
+        #[label(tr! { "zh-Hans" => "修改图像大小", "zh-Hant" => "修改圖像大小", "en" => "Image Size", "ja" => "画像解像度", "ko" => "이미지 크기" })]
+        ImageSize,
+        #[label(tr! { "zh-Hans" => "导出作品", "zh-Hant" => "匯出作品", "en" => "Export", "ja" => "書き出し", "ko" => "내보내기" })]
+        Export,
+        #[label(tr! { "zh-Hans" => "偏好设置", "zh-Hant" => "偏好設定", "en" => "Preferences", "ja" => "環境設定", "ko" => "환경설정" })]
+        Preferences,
+        #[label(tr! { "zh-Hans" => "笔刷库管理", "zh-Hant" => "筆刷庫管理", "en" => "Brush Library", "ja" => "ブラシライブラリ", "ko" => "브러시 라이브러리" })]
+        BrushLibrary,
+        #[label(tr! { "zh-Hans" => "笔刷编辑器", "zh-Hant" => "筆刷編輯器", "en" => "Brush Editor", "ja" => "ブラシエディター", "ko" => "브러시 편집기" })]
+        BrushEditor,
+        #[label(tr! { "zh-Hans" => "系统字体选择", "zh-Hant" => "系統字體選擇", "en" => "Font Picker", "ja" => "フォント選択", "ko" => "글꼴 선택" })]
+        FontPicker,
+        #[label(tr! { "zh-Hans" => "3D 艺术字生成器", "zh-Hant" => "3D 藝術字產生器", "en" => "Cube 3D Text", "ja" => "3D テキスト生成", "ko" => "3D 아트 텍스트" })]
+        Cube3dText,
+        #[label(tr! { "zh-Hans" => "自动保存项目管理", "zh-Hant" => "自動儲存專案管理", "en" => "Autosave Manager", "ja" => "自動保存管理", "ko" => "자동 저장 관리" })]
+        AutosaveManager,
+        #[label(tr! { "zh-Hans" => "最近项目", "zh-Hant" => "最近專案", "en" => "Recent Projects", "ja" => "最近使った項目", "ko" => "최근 프로젝트" })]
+        RecentProjects,
+        #[label(tr! { "zh-Hans" => "SVG 栅格化尺寸", "zh-Hant" => "SVG 柵格化尺寸", "en" => "SVG Raster Size", "ja" => "SVG ラスタライズサイズ", "ko" => "SVG 래스터 크기" })]
+        SvgRasterSize,
+        #[label(tr! { "zh-Hans" => "滤镜预览", "zh-Hant" => "濾鏡預覽", "en" => "Filter Preview", "ja" => "フィルター", "ko" => "필터 미리보기" })]
+        Filter,
+        #[label(tr! { "zh-Hans" => "Bedrock 3D 离线烘焙", "zh-Hant" => "Bedrock 3D 離線烘焙", "en" => "Bedrock Offline Bake", "ja" => "Bedrock オフラインベイク", "ko" => "Bedrock 오프라인 베이크" })]
+        BedrockBake,
+    }
+
+    // =========================================================================
+    // 2. Records
+    // =========================================================================
+
+    /// Summary of an open document tab.
+    #[value]
+    pub struct WorkspaceTabSummary {
+        #[content]
+        pub id: String,
+        #[content]
+        pub title: String,
+        pub width: i64,
+        pub height: i64,
+        pub dirty: bool,
+        #[content]
+        pub path: Option<String>,
+        pub active: bool,
+    }
+
+    /// Dock panel visibility, layout style, and split ratios.
+    #[value]
+    pub struct WorkspacePanelsState {
+        pub layout: WorkspaceLayout,
+        pub left_panel_open: bool,
+        pub right_panel_open: bool,
+        pub color_panel_open: bool,
+        pub layer_panel_open: bool,
+        pub brush_panel_open: bool,
+        pub navigator_open: bool,
+        pub reference_panel_open: bool,
+        pub bedrock_panel_open: bool,
+        pub sai2_tool_panel_split: f64,
+        pub sai2_layer_panel_width_split: f64,
+        pub floating_color_panel_height: f64,
+        pub sai2_color_panel_height: f64,
+        pub brush_wheel_open: bool,
+    }
+
+    /// Performance & stroke latency overlay telemetry.
+    #[value]
+    pub struct PerfMetrics {
+        pub enabled: bool,
+        pub fps: f64,
+        pub cpu_percent: f64,
+        pub stroke_latency_ms: f64,
+        pub canvas_revision: i64,
+    }
+
+    /// Complete parameter set for all 17 tools.
+    #[value]
+    pub struct ToolSettings {
+        pub active_tool: CanvasTool,
+        pub pen_size: f64,
+        #[content]
+        pub pen_size_label: String,
+        pub pen_size_pos: f64,
+        pub pen_slider_range: StrokeSliderRange,
+        pub eraser_size: f64,
+        #[content]
+        pub eraser_size_label: String,
+        pub eraser_size_pos: f64,
+        pub eraser_slider_range: StrokeSliderRange,
+        pub global_eraser_mode: bool,
+        pub stabilizer_strength: f64,
+        pub stabilizer_pct: i64,
+        pub streamline_strength: f64,
+        pub streamline_pct: i64,
+        pub stylus_pressure_enabled: bool,
+        pub stylus_pressure_curve: f64,
+        pub touch_drawing_enabled: bool,
+        pub simulate_pressure: bool,
+        pub pressure_profile: PressureProfile,
+        pub pen_antialias_level: i64,
+        pub auto_sharp_peak: bool,
+        pub spray_size: f64,
+        #[content]
+        pub spray_size_label: String,
+        pub spray_size_pos: f64,
+        pub spray_slider_range: StrokeSliderRange,
+        pub spray_mode: SprayMode,
+        pub smudge_size: f64,
+        pub smudge_size_pos: f64,
+        pub smudge_strength: f64,
+        pub smudge_strength_pct: i64,
+        pub smudge_softness: f64,
+        pub smudge_softness_pct: i64,
+        pub liquify_size: f64,
+        pub liquify_size_pos: f64,
+        pub liquify_strength: f64,
+        pub liquify_strength_pct: i64,
+        pub liquify_softness: f64,
+        pub liquify_softness_pct: i64,
+        pub liquify_mix: f64,
+        pub liquify_blend_pct: i64,
+        pub shape_variant: ShapeVariant,
+        pub shape_filled: bool,
+        pub bucket_tolerance: i64,
+        pub bucket_tolerance_pos: f64,
+        pub bucket_fill_gap: i64,
+        pub bucket_gap_pos: f64,
+        pub bucket_antialias_level: i64,
+        pub bucket_sample_all_layers: bool,
+        pub bucket_contiguous: bool,
+        pub bucket_swallow_color_line: bool,
+        pub bucket_swallow_mode: SwallowColorLineMode,
+        pub color_line_argb: i64,
+        pub magic_wand_tolerance: i64,
+        pub wand_tolerance_pos: f64,
+        pub selection_shape: SelectionShape,
+        pub selection_additive: bool,
+        pub selection_pen_size: f64,
+        pub selection_pen_size_pos: f64,
+        pub layer_adjust_crop_outside: bool,
+        pub curve_point_count: i64,
+    }
+
+    /// Complete 23+ attribute brush preset descriptor.
+    #[value]
+    pub struct BrushPresetInfo {
+        #[content]
+        pub id: String,
+        #[content]
+        pub name: String,
+        pub is_builtin: bool,
+        pub shape: BrushShapeKind,
+        #[content]
+        pub shape_id: String,
+        #[content]
+        pub author: String,
+        #[content]
+        pub version: String,
+        pub spacing: f64,
+        pub hardness: f64,
+        pub flow: f64,
+        pub scatter: f64,
+        pub random_rotation: bool,
+        pub smooth_rotation: bool,
+        pub rotation_jitter: f64,
+        pub antialias_level: i64,
+        pub hollow_enabled: bool,
+        pub hollow_ratio: f64,
+        pub hollow_erase_occluded_parts: bool,
+        pub auto_sharp_taper: bool,
+        pub snap_to_pixel: bool,
+        pub screentone_enabled: bool,
+        pub screentone_spacing: f64,
+        pub screentone_dot_size: f64,
+        pub screentone_rotation: f64,
+        pub screentone_softness: f64,
+        pub screentone_shape: BrushShapeKind,
+    }
+
+    /// Built-in or custom brush tip shape descriptor.
+    #[value]
+    pub struct BrushShapeInfo {
+        #[content]
+        pub id: String,
+        #[content]
+        pub name: String,
+        pub is_builtin: bool,
+        #[content]
+        pub file_type: String,
+    }
+
+    /// Layer stack item shown in the layers panel.
+    #[value]
+    pub struct LayerSummary {
+        #[content]
+        pub id: String,
+        #[content]
+        pub name: String,
+        pub visible: bool,
+        pub opacity: f64,
+        pub opacity_pct: i64,
+        pub locked: bool,
+        pub clipping_mask: bool,
+        pub blend_mode: BlendMode,
+        pub is_text: bool,
+        pub thumbnail_url: MediaSource,
+    }
+
+    /// Active selection mask summary.
+    #[value]
+    pub struct SelectionState {
+        pub has_selection: bool,
+        pub bounds_x: i64,
+        pub bounds_y: i64,
+        pub bounds_w: i64,
+        pub bounds_h: i64,
+    }
+
+    /// 10-handle free transform interactive state.
+    #[value]
+    pub struct FreeTransformViewState {
+        pub active: bool,
+        pub translate_x: f64,
+        pub translate_y: f64,
+        pub scale_x: f64,
+        pub scale_y: f64,
+        pub rotation_deg: f64,
+        #[content]
+        pub active_handle: String,
+    }
+
+    /// Real-time filter preview session parameters.
+    #[value]
+    pub struct FilterSessionState {
+        pub active: bool,
+        pub kind: FilterKind,
+        pub edge_softening_level: i64,
+        pub line_narrow_px: i64,
+        pub fill_expand_px: i64,
+        pub gaussian_blur_radius: f64,
+        pub leak_removal_px: i64,
+        pub hue: f64,
+        pub saturation: f64,
+        pub lightness: f64,
+        pub brightness: f64,
+        pub contrast: f64,
+        pub bw_black: f64,
+        pub bw_white: f64,
+        pub bw_midtone: f64,
+        pub binarize_threshold: i64,
+        pub color_range_current_colors: i64,
+        pub color_range_target_colors: i64,
+    }
+
+    /// Canvas viewport transform & display proof toggles.
+    #[value]
+    pub struct ViewTransformState {
+        pub zoom: f64,
+        pub zoom_pos: f64,
+        pub zoom_pct: i64,
+        pub pan_x: f64,
+        pub pan_y: f64,
+        pub rotation_deg: f64,
+        pub rotation_deg_int: i64,
+        pub pixel_grid_visible: bool,
+        pub black_white_preview: bool,
+        pub mirror_preview: bool,
+        pub tile_preview: bool,
+        pub navigator_thumbnail_url: MediaSource,
+    }
+
+    /// 1/2/3-point perspective ruler state.
+    #[value]
+    pub struct PerspectiveState {
+        pub mode: PerspectiveMode,
+        pub enabled: bool,
+        pub visible: bool,
+        pub horizon_y: f64,
+        pub vp1_x: f64,
+        pub vp1_y: f64,
+        pub vp2_x: f64,
+        pub vp2_y: f64,
+        pub vp3_x: f64,
+        pub vp3_y: f64,
+        pub snap_tolerance_deg: f64,
+    }
+
+    /// Floating swatch palette card.
+    #[value]
+    pub struct PaletteCardInfo {
+        #[content]
+        pub id: String,
+        #[content]
+        pub name: String,
+        pub colors_argb: Vec<i64>,
+        pub colors_hex: Vec<String>,
+        pub pos_x: f64,
+        pub pos_y: f64,
+    }
+
+    /// Primary/secondary colors, picker mode, cel lines, recent colors & palette cards.
+    #[value]
+    pub struct ColorState {
+        pub primary_argb: i64,
+        #[content]
+        pub primary_hex: String,
+        pub primary_r: i64,
+        pub primary_g: i64,
+        pub primary_b: i64,
+        pub primary_a: i64,
+        pub primary_h: f64,
+        pub primary_s: f64,
+        pub primary_v: f64,
+        pub secondary_argb: i64,
+        #[content]
+        pub secondary_hex: String,
+        pub picker_mode: ColorPickerMode,
+        pub cel_red_argb: i64,
+        pub cel_blue_argb: i64,
+        pub cel_green_argb: i64,
+        pub recent_colors_argb: Vec<i64>,
+        pub recent_colors_hex: Vec<String>,
+        pub palette_cards: Vec<PaletteCardInfo>,
+    }
+
+    /// Simple named option item for `Picker` / `ForEach` lists (e.g. font families).
+    #[value]
+    pub struct NamedOption {
+        #[content]
+        pub name: String,
+    }
+
+    /// Horizontal & vertical manga text tool state.
+    #[value]
+    pub struct TextToolState {
+        pub session_active: bool,
+        pub session_seq: i64,
+        #[content]
+        pub editing_layer_id: Option<String>,
+        #[content]
+        pub text: String,
+        pub origin_x: f64,
+        pub origin_y: f64,
+        #[content]
+        pub font_family: String,
+        pub font_size: f64,
+        pub line_height: f64,
+        pub letter_spacing: f64,
+        pub align: TextAlign,
+        pub orientation: TextOrientation,
+        pub antialias: bool,
+        pub stroke_enabled: bool,
+        pub stroke_width: f64,
+        pub stroke_color_argb: i64,
+        pub bold: bool,
+        pub italic: bool,
+        pub underline: bool,
+        pub strikethrough: bool,
+        pub rotation_deg: f64,
+        pub box_width: Option<f64>,
+        pub box_height: Option<f64>,
+        pub is_box_mode: bool,
+        pub available_fonts: Vec<String>,
+        pub font_items: Vec<NamedOption>,
+    }
+
+    /// Floating reference image card.
+    #[value]
+    pub struct ReferenceCardInfo {
+        #[content]
+        pub id: String,
+        #[content]
+        pub title: String,
+        pub image_url: MediaSource,
+        pub pos_x: f64,
+        pub pos_y: f64,
+        pub width: f64,
+        pub height: f64,
+        pub zoom: f64,
+        pub pan_x: f64,
+        pub pan_y: f64,
+    }
+
+    /// Bedrock pose / loop animation entry.
+    #[value]
+    pub struct BedrockAnimationInfo {
+        #[content]
+        pub name: String,
+        pub is_dynamic: bool,
+        pub length_sec: f64,
+    }
+
+    /// Bedrock offline bake modal configuration & output.
+    #[value]
+    pub struct BedrockBakeState {
+        pub preset: BakePreset,
+        pub time_hours: f64,
+        pub animate_time: bool,
+        pub show_clouds: bool,
+        pub show_sky: bool,
+        pub show_ground: bool,
+        pub transparent_bg: bool,
+        pub brightness: f64,
+        pub contrast: f64,
+        pub resolution: BakeResolution,
+        pub custom_width: i64,
+        pub custom_height: i64,
+        pub last_baked_url: MediaSource,
+        #[content]
+        pub last_export_path: Option<String>,
+    }
+
+    /// Minecraft Bedrock 3D reference model state.
+    #[value]
+    pub struct BedrockState {
+        pub model_kind: BedrockModelKind,
+        #[content]
+        pub model_name: String,
+        #[content]
+        pub active_animation: String,
+        pub animations: Vec<BedrockAnimationInfo>,
+        pub playing: bool,
+        pub anim_time_sec: f64,
+        pub yaw_deg: f64,
+        pub pitch_deg: f64,
+        pub zoom: f64,
+        pub view_mode: BedrockViewMode,
+        pub preview_url: MediaSource,
+        pub bake: BedrockBakeState,
+    }
+
+    /// Cube 3D Text single material face slot.
+    #[value]
+    pub struct CubeMaterialSlotState {
+        pub mode: CubeMaterialMode,
+        #[content]
+        pub color_hex: String,
+        #[content]
+        pub gradient_start_hex: String,
+        #[content]
+        pub gradient_end_hex: String,
+        pub repeat: f64,
+        pub offset: f64,
+        #[content]
+        pub texture_path: String,
+    }
+
+    /// Cube 3D Text single 3D text object.
+    #[value]
+    pub struct CubeTextObjectState {
+        #[content]
+        pub id: String,
+        #[content]
+        pub content: String,
+        #[content]
+        pub font_id: String,
+        pub size: f64,
+        pub depth: f64,
+        pub x: f64,
+        pub y: f64,
+        pub z: f64,
+        pub rot_x: f64,
+        pub rot_y: f64,
+        pub rot_z: f64,
+        pub outline_width: f64,
+        pub letter_spacing: f64,
+        pub spacing_width: f64,
+        pub overlay: CubeOverlayKind,
+        pub front: CubeMaterialSlotState,
+        pub back: CubeMaterialSlotState,
+        pub up: CubeMaterialSlotState,
+        pub down: CubeMaterialSlotState,
+        pub left: CubeMaterialSlotState,
+        pub right: CubeMaterialSlotState,
+        pub outline: CubeMaterialSlotState,
+    }
+
+    /// Cube 3D Art Text generator workspace state.
+    #[value]
+    pub struct Cube3dTextState {
+        pub objects: Vec<CubeTextObjectState>,
+        #[content]
+        pub selected_object_id: String,
+        /// Active selected 3D text object mirrored for direct bidirectional UI binding.
+        pub active_object: CubeTextObjectState,
+        /// Currently edited material face on the active object.
+        pub active_face: CubeMaterialFace,
+        /// Active face material slot mirrored for direct bidirectional UI binding.
+        pub active_face_slot: CubeMaterialSlotState,
+        #[content]
+        pub global_font_id: String,
+        pub available_fonts: Vec<String>,
+        pub font_items: Vec<NamedOption>,
+        pub material_presets: Vec<String>,
+        #[content]
+        pub selected_material_preset: String,
+        pub camera_yaw_deg: f64,
+        pub camera_pitch_deg: f64,
+        pub camera_zoom: f64,
+        pub transparent_bg: bool,
+        pub ssaa_2x: bool,
+        pub trim_transparent: bool,
+        pub preview_url: MediaSource,
+    }
+
+    /// Artwork export dialog options.
+    #[value]
+    pub struct ExportDialogState {
+        pub mode: ExportModeKind,
+        pub bitmap_format: BitmapExportFormat,
+        pub width: i64,
+        pub height: i64,
+        pub scale: f64,
+        pub resample: ResampleMode,
+        pub webp_lossless: bool,
+        pub webp_quality: i64,
+        pub edge_softening_enabled: bool,
+        pub edge_softening_level: i64,
+        pub vector_max_colors: i64,
+        pub vector_simplify_epsilon: f64,
+    }
+
+    /// Stored `.rin` project entry for recent projects & autosave manager.
+    #[value]
+    pub struct ProjectRecordInfo {
+        #[content]
+        pub id: String,
+        #[content]
+        pub name: String,
+        #[content]
+        pub path: String,
+        pub width: i64,
+        pub height: i64,
+        pub file_size_bytes: i64,
+        pub updated_at_micros: i64,
+        pub preview_url: MediaSource,
+    }
+
+    /// Persistent application preferences (v45).
+    #[value]
+    pub struct PreferencesState {
+        pub active_tab: PreferencesTab,
+        pub locale: AppLocale,
+        pub theme: AppThemeMode,
+        pub dark_tone: DarkThemeTone,
+        pub dark_brightness: f64,
+        #[content]
+        pub runtime_palette_json: String,
+        pub history_limit: i64,
+        pub autosave_cleanup_threshold_mb: i64,
+        pub autosave_total_bytes: i64,
+        pub default_new_width: i64,
+        pub default_new_height: i64,
+        pub default_new_bg_argb: i64,
+        pub stylus_diagnostics_log: Vec<String>,
+    }
+
+    // =========================================================================
+    // 3. Application State
+    // =========================================================================
+
+    #[state]
+    pub struct State {
+        /// Active document display name.
+        #[content]
+        pub document_title: String,
+        /// Active canvas width in pixels.
+        pub canvas_width: i64,
+        /// Active canvas height in pixels.
+        pub canvas_height: i64,
+        /// Whether the Rust painting engine has been initialized.
+        pub engine_ready: bool,
+        /// Whether the app is running on macOS (`cfg!(target_os = "macos")`).
+        /// Used by the desktop shell to lift the document tab strip into the macOS traffic-light bar
+        /// while keeping the native horizontal `MenuBar` on Windows / Linux.
+        pub is_macos: bool,
+        /// Active document tab id.
+        #[content]
+        pub active_tab_id: String,
+        /// All open document tabs.
+        pub tabs: Vec<WorkspaceTabSummary>,
+        /// Undo / redo availability and counts.
+        pub can_undo: bool,
+        pub can_redo: bool,
+        pub undo_count: i64,
+        pub redo_count: i64,
+        /// Latest status bar notice.
+        #[content]
+        pub status_notice: String,
+        /// Active modal dialog route.
+        pub active_dialog: DialogKind,
+        /// SVG rasterization longest-edge pixels when importing SVG.
+        pub svg_raster_size_px: i64,
+        #[content]
+        pub pending_svg_path: Option<String>,
+        /// Workspace panels, layout & split ratios.
+        pub panels: WorkspacePanelsState,
+        /// Performance & stroke latency telemetry.
+        pub perf: PerfMetrics,
+        /// All 17 tools & full tool settings.
+        pub tools: ToolSettings,
+        /// Brush library presets (10 built-in + custom).
+        pub brushes: Vec<BrushPresetInfo>,
+        #[content]
+        pub selected_brush_id: String,
+        /// Brush editor live draft (23+ attributes).
+        pub brush_editor_draft: BrushPresetInfo,
+        /// Built-in (4) + custom brush tip shapes.
+        pub brush_shapes: Vec<BrushShapeInfo>,
+        /// Active document layer stack (bottom to top).
+        pub layers: Vec<LayerSummary>,
+        #[content]
+        pub selected_layer_id: String,
+        /// Active selection state.
+        pub selection: SelectionState,
+        /// Active 10-handle free transform state.
+        pub free_transform: FreeTransformViewState,
+        /// Real-time filter preview session.
+        pub filter_session: FilterSessionState,
+        /// Canvas view transform & display modes.
+        pub view: ViewTransformState,
+        /// 1/2/3-point perspective ruler state.
+        pub perspective: PerspectiveState,
+        /// Primary/secondary colors, picker mode, cel lines & floating palettes.
+        pub color: ColorState,
+        /// Horizontal & vertical manga text tool state.
+        pub text_tool: TextToolState,
+        /// Floating reference image cards.
+        pub reference_cards: Vec<ReferenceCardInfo>,
+        /// Minecraft Bedrock 3D reference model & offline bake state.
+        pub bedrock: BedrockState,
+        /// Cube 3D Art Text generator state.
+        pub cube3d: Cube3dTextState,
+        /// Export artwork dialog options.
+        pub export_options: ExportDialogState,
+        /// Recent projects index.
+        pub recent_projects: Vec<ProjectRecordInfo>,
+        /// Autosave manager list.
+        pub autosave_projects: Vec<ProjectRecordInfo>,
+        /// v45 preferences & stylus diagnostics.
+        pub preferences: PreferencesState,
+    }
+
+    // =========================================================================
+    // 4. Commands
+    // =========================================================================
+
+    #[commands]
+    pub trait Commands {
+        // --- Workspace, Tabs & Dialogs ---
+        /// Create a blank canvas tab with requested pixel dimensions.
+        fn new_canvas(&mut self, width: i64, height: i64) -> Result<(), CommandError>;
+        /// Create a named canvas tab with custom background ARGB.
+        fn new_canvas_with_options(
+            &mut self,
+            title: String,
+            width: i64,
+            height: i64,
+            background_argb: i64,
+        ) -> Result<(), CommandError>;
+        /// Activate an open document tab by id.
+        fn switch_tab(&mut self, tab_id: String) -> Result<(), CommandError>;
+        /// Close an open document tab by id.
+        fn close_tab(&mut self, tab_id: String) -> Result<(), CommandError>;
+        /// Reorder tabs from one index to another.
+        fn reorder_tabs(&mut self, from_index: i64, to_index: i64) -> Result<(), CommandError>;
+        /// Switch workspace layout style (Floating / SAI2 / CSP).
+        #[idempotent]
+        fn set_workspace_layout(&mut self, layout: WorkspaceLayout) -> Result<(), CommandError>;
+        /// Toggle a named dock panel (`left`, `right`, `color`, `layer`, `brush`, `navigator`, `reference`, `bedrock`).
+        fn toggle_panel(&mut self, panel_id: String) -> Result<(), CommandError>;
+        /// Update workspace dock split ratios.
+        #[idempotent]
+        fn set_panel_splits(
+            &mut self,
+            sai2_tool_split: f64,
+            sai2_layer_split: f64,
+            floating_color_height: f64,
+            sai2_color_height: f64,
+        ) -> Result<(), CommandError>;
+        /// Open or close the quick brush wheel (`Cmd/Ctrl` long-press).
+        #[idempotent]
+        fn set_brush_wheel_open(&mut self, open: bool) -> Result<(), CommandError>;
+        /// Open one of the 14+ application dialogs.
+        #[idempotent]
+        fn open_dialog(&mut self, dialog: DialogKind) -> Result<(), CommandError>;
+        /// Close the active dialog.
+        #[idempotent]
+        fn close_dialog(&mut self) -> Result<(), CommandError>;
+        /// Toggle the performance & stroke latency HUD overlay.
+        #[idempotent]
+        fn set_perf_overlay(&mut self, enabled: bool) -> Result<(), CommandError>;
+
+        // --- Undo / Redo ---
+        /// Undo the last history step on the active document.
+        fn undo(&mut self) -> Result<(), CommandError>;
+        /// Redo the next history step on the active document.
+        fn redo(&mut self) -> Result<(), CommandError>;
+
+        // --- 17 Tools & Full Parameters ---
+        /// Select one of the 17 canvas tools.
+        #[idempotent]
+        fn select_tool(&mut self, tool: CanvasTool) -> Result<(), CommandError>;
+        /// Set pen diameter (1–5000 px).
+        #[idempotent]
+        fn set_pen_size(&mut self, size: f64) -> Result<(), CommandError>;
+        /// Set pen diameter from normalized logarithmic slider position (`0.0..=100.0`).
+        #[idempotent]
+        fn set_pen_size_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Increment or decrement pen diameter by `delta` px within the active slider range.
+        fn step_pen_size(&mut self, delta: f64) -> Result<(), CommandError>;
+        /// Cycle pen stroke slider range (Compact -> Medium -> Full -> Huge).
+        fn cycle_pen_slider_range(&mut self) -> Result<(), CommandError>;
+        /// Set pen stroke slider range explicitly.
+        #[idempotent]
+        fn set_pen_slider_range(&mut self, range: StrokeSliderRange) -> Result<(), CommandError>;
+        /// Set independent eraser diameter (1–5000 px).
+        #[idempotent]
+        fn set_eraser_size(&mut self, size: f64) -> Result<(), CommandError>;
+        /// Set eraser diameter from normalized logarithmic slider position (`0.0..=100.0`).
+        #[idempotent]
+        fn set_eraser_size_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Increment or decrement eraser diameter by `delta` px within the active slider range.
+        fn step_eraser_size(&mut self, delta: f64) -> Result<(), CommandError>;
+        /// Set eraser stroke slider range.
+        #[idempotent]
+        fn set_eraser_slider_range(&mut self, range: StrokeSliderRange) -> Result<(), CommandError>;
+        /// Toggle global brush-as-eraser mode.
+        #[idempotent]
+        fn set_global_eraser_mode(&mut self, enabled: bool) -> Result<(), CommandError>;
+        /// Set stroke stabilizer strength (0.0–1.0).
+        #[idempotent]
+        fn set_stabilizer_strength(&mut self, strength: f64) -> Result<(), CommandError>;
+        /// Set stroke stabilizer strength from percentage (`0.0..=100.0`).
+        #[idempotent]
+        fn set_stabilizer_pct(&mut self, pct: f64) -> Result<(), CommandError>;
+        /// Increment or decrement stabilizer strength by `delta` percentage points (also accepts `0..1` ratio deltas).
+        fn step_stabilizer(&mut self, delta: f64) -> Result<(), CommandError>;
+        /// Set streamline smoothing strength (0.0–1.0).
+        #[idempotent]
+        fn set_streamline_strength(&mut self, strength: f64) -> Result<(), CommandError>;
+        /// Set streamline smoothing strength from percentage (`0.0..=100.0`).
+        #[idempotent]
+        fn set_streamline_pct(&mut self, pct: f64) -> Result<(), CommandError>;
+        /// Increment or decrement streamline strength by `delta` percentage points (also accepts `0..1` ratio deltas).
+        fn step_streamline(&mut self, delta: f64) -> Result<(), CommandError>;
+        /// Configure stylus pressure enablement and response curve (0.25–3.2).
+        #[idempotent]
+        fn set_stylus_pressure(&mut self, enabled: bool, curve: f64) -> Result<(), CommandError>;
+        /// Enable or disable finger touch drawing.
+        #[idempotent]
+        fn set_touch_drawing(&mut self, enabled: bool) -> Result<(), CommandError>;
+        /// Configure simulated pressure toggle and 3-curve profile.
+        #[idempotent]
+        fn set_simulate_pressure(
+            &mut self,
+            enabled: bool,
+            profile: PressureProfile,
+        ) -> Result<(), CommandError>;
+        /// Set pen antialias level (0–9).
+        #[idempotent]
+        fn set_pen_antialias_level(&mut self, level: i64) -> Result<(), CommandError>;
+        /// Toggle auto sharp peak tapering.
+        #[idempotent]
+        fn set_auto_sharp_peak(&mut self, enabled: bool) -> Result<(), CommandError>;
+        /// Set spray size (1–5000), slider range, and mode (smudge/splatter).
+        #[idempotent]
+        fn set_spray_params(
+            &mut self,
+            size: f64,
+            range: StrokeSliderRange,
+            mode: SprayMode,
+        ) -> Result<(), CommandError>;
+        /// Set spray diameter from normalized logarithmic slider position (`0.0..=100.0`).
+        #[idempotent]
+        fn set_spray_size_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Increment or decrement spray diameter by `delta` px within the active slider range.
+        fn step_spray_size(&mut self, delta: f64) -> Result<(), CommandError>;
+        /// Set smudge size (8–500), strength (0–1), softness (0–1).
+        #[idempotent]
+        fn set_smudge_params(
+            &mut self,
+            size: f64,
+            strength: f64,
+            softness: f64,
+        ) -> Result<(), CommandError>;
+        /// Set smudge diameter from normalized logarithmic slider position (`0.0..=100.0`, `8..=500`).
+        #[idempotent]
+        fn set_smudge_size_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Set smudge strength from percentage (`0.0..=100.0`).
+        #[idempotent]
+        fn set_smudge_strength_pct(&mut self, pct: f64) -> Result<(), CommandError>;
+        /// Set smudge softness from percentage (`0.0..=100.0`).
+        #[idempotent]
+        fn set_smudge_softness_pct(&mut self, pct: f64) -> Result<(), CommandError>;
+        /// Set liquify size (8–500), strength (0–1), softness (0–1), mix (0–1).
+        #[idempotent]
+        fn set_liquify_params(
+            &mut self,
+            size: f64,
+            strength: f64,
+            softness: f64,
+            mix: f64,
+        ) -> Result<(), CommandError>;
+        /// Set liquify diameter from normalized logarithmic slider position (`0.0..=100.0`, `8..=500`).
+        #[idempotent]
+        fn set_liquify_size_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Set liquify strength from percentage (`0.0..=100.0`).
+        #[idempotent]
+        fn set_liquify_strength_pct(&mut self, pct: f64) -> Result<(), CommandError>;
+        /// Set liquify softness from percentage (`0.0..=100.0`).
+        #[idempotent]
+        fn set_liquify_softness_pct(&mut self, pct: f64) -> Result<(), CommandError>;
+        /// Set liquify blend/mix from percentage (`0.0..=100.0`).
+        #[idempotent]
+        fn set_liquify_blend_pct(&mut self, pct: f64) -> Result<(), CommandError>;
+        /// Set shape variant and solid fill toggle.
+        #[idempotent]
+        fn set_shape_params(
+            &mut self,
+            variant: ShapeVariant,
+            filled: bool,
+        ) -> Result<(), CommandError>;
+        /// Set bucket fill full parameters.
+        #[idempotent]
+        fn set_bucket_params(
+            &mut self,
+            tolerance: i64,
+            fill_gap: i64,
+            antialias_level: i64,
+            sample_all_layers: bool,
+            contiguous: bool,
+            swallow_color_line: bool,
+            swallow_mode: SwallowColorLineMode,
+        ) -> Result<(), CommandError>;
+        /// Set bucket tolerance from normalized slider position (`0.0..=100.0`, `0..=255`).
+        #[idempotent]
+        fn set_bucket_tolerance_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Set bucket fill gap from normalized slider position (`0.0..=100.0`, `0..=64`).
+        #[idempotent]
+        fn set_bucket_gap_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Set magic wand tolerance (0–255).
+        #[idempotent]
+        fn set_magic_wand_tolerance(&mut self, tolerance: i64) -> Result<(), CommandError>;
+        /// Set magic wand tolerance from normalized slider position (`0.0..=100.0`, `0..=255`).
+        #[idempotent]
+        fn set_wand_tolerance_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Set selection tool shape, additive toggle, and selection pen diameter.
+        #[idempotent]
+        fn set_selection_params(
+            &mut self,
+            shape: SelectionShape,
+            additive: bool,
+            selection_pen_size: f64,
+        ) -> Result<(), CommandError>;
+        /// Set selection pen diameter from normalized logarithmic slider position (`0.0..=100.0`, `1..=500`).
+        #[idempotent]
+        fn set_selection_pen_size_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Set whether layer move crops pixels pushed outside canvas bounds.
+        #[idempotent]
+        fn set_layer_adjust_crop_outside(&mut self, crop: bool) -> Result<(), CommandError>;
+        /// Append a control point to the active curve pen path.
+        fn curve_pen_add_point(&mut self, x: f64, y: f64, pressure: f64)
+            -> Result<(), CommandError>;
+        /// Stroke the active curve pen path onto the selected layer with the active brush.
+        fn curve_pen_commit(&mut self) -> Result<(), CommandError>;
+        /// Clear the active curve pen path without stroking.
+        fn curve_pen_clear(&mut self) -> Result<(), CommandError>;
+
+        // --- Brush Library & 23-Attribute Editor ---
+        /// Select a brush preset by id.
+        #[idempotent]
+        fn select_brush(&mut self, brush_id: String) -> Result<(), CommandError>;
+        /// Load a brush preset into the editor draft and open BrushEditor.
+        fn begin_edit_brush(&mut self, brush_id: String) -> Result<(), CommandError>;
+        /// Update the 23+ attributes in the brush editor draft.
+        #[idempotent]
+        fn update_brush_draft(&mut self, draft: BrushPresetInfo) -> Result<(), CommandError>;
+        /// Set brush editor basic tip & stroke attributes (name, shape, shape_id, author, version, spacing, hardness, flow, scatter, antialias).
+        #[idempotent]
+        fn set_brush_draft_basic(
+            &mut self,
+            name: String,
+            shape: BrushShapeKind,
+            shape_id: String,
+            author: String,
+            version: String,
+            spacing: f64,
+            hardness: f64,
+            flow: f64,
+            scatter: f64,
+            antialias_level: i64,
+        ) -> Result<(), CommandError>;
+        /// Set brush editor rotation, auto sharp taper & pixel-snap attributes.
+        #[idempotent]
+        fn set_brush_draft_rotation(
+            &mut self,
+            random_rotation: bool,
+            smooth_rotation: bool,
+            rotation_jitter: f64,
+            auto_sharp_taper: bool,
+            snap_to_pixel: bool,
+        ) -> Result<(), CommandError>;
+        /// Set brush editor hollow-stroke attributes.
+        #[idempotent]
+        fn set_brush_draft_hollow(
+            &mut self,
+            hollow_enabled: bool,
+            hollow_ratio: f64,
+            hollow_erase_occluded_parts: bool,
+        ) -> Result<(), CommandError>;
+        /// Set brush editor screentone attributes.
+        #[idempotent]
+        fn set_brush_draft_screentone(
+            &mut self,
+            screentone_enabled: bool,
+            screentone_shape: BrushShapeKind,
+            screentone_spacing: f64,
+            screentone_dot_size: f64,
+            screentone_rotation: f64,
+            screentone_softness: f64,
+        ) -> Result<(), CommandError>;
+        /// Save the brush editor draft back into the brush library.
+        fn save_brush_draft(&mut self) -> Result<(), CommandError>;
+        /// Duplicate an existing brush preset.
+        fn duplicate_brush(&mut self, brush_id: String) -> Result<(), CommandError>;
+        /// Delete a user-defined brush preset.
+        fn delete_brush(&mut self, brush_id: String) -> Result<(), CommandError>;
+        /// Import a `.mrb` or `.abr` brush file from disk.
+        fn import_brush_file(&mut self, path: String) -> Result<(), CommandError>;
+        /// Export a brush preset to a `.mrb` file on disk.
+        fn export_brush_file(&mut self, brush_id: String, path: String) -> Result<(), CommandError>;
+        /// Import a custom `.svg` or `.png` brush tip shape.
+        fn import_brush_shape_file(&mut self, path: String) -> Result<(), CommandError>;
+
+        // --- Layer System (27 Blend Modes) ---
+        /// Add a new transparent layer above the currently selected layer.
+        fn add_layer(&mut self) -> Result<(), CommandError>;
+        /// Delete a layer by id.
+        fn delete_layer(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Duplicate a layer by id.
+        fn duplicate_layer(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Merge the given layer down into the layer below it.
+        fn merge_layer_down(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Rasterize a vector text layer into plain bitmap pixels.
+        fn rasterize_text_layer(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Select the active painting layer.
+        #[idempotent]
+        fn select_layer(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Rename a layer.
+        fn rename_layer(&mut self, layer_id: String, name: String) -> Result<(), CommandError>;
+        /// Reorder layers from one stack index to another.
+        fn reorder_layer(&mut self, from_index: i64, to_index: i64) -> Result<(), CommandError>;
+        /// Clear all pixels in the selected layer (or inside active selection).
+        fn clear_layer(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Fill the selected layer (or active selection) with the primary color.
+        fn fill_layer(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Toggle or set layer visibility.
+        #[idempotent]
+        fn set_layer_visibility(
+            &mut self,
+            layer_id: String,
+            visible: bool,
+        ) -> Result<(), CommandError>;
+        /// Set layer opacity (0.0–1.0).
+        #[idempotent]
+        fn set_layer_opacity(
+            &mut self,
+            layer_id: String,
+            opacity: f64,
+        ) -> Result<(), CommandError>;
+        /// Set layer opacity from percentage (`0.0..=100.0`).
+        #[idempotent]
+        fn set_layer_opacity_pct(
+            &mut self,
+            layer_id: String,
+            pct: f64,
+        ) -> Result<(), CommandError>;
+        /// Set one of the 27 blend modes on a layer.
+        #[idempotent]
+        fn set_layer_blend_mode(
+            &mut self,
+            layer_id: String,
+            mode: BlendMode,
+        ) -> Result<(), CommandError>;
+        /// Toggle clipping mask on a layer.
+        #[idempotent]
+        fn set_layer_clipping_mask(
+            &mut self,
+            layer_id: String,
+            clipping: bool,
+        ) -> Result<(), CommandError>;
+        /// Lock or unlock a layer.
+        #[idempotent]
+        fn set_layer_locked(&mut self, layer_id: String, locked: bool) -> Result<(), CommandError>;
+
+        // --- Selection & Clipboard ---
+        /// Select the entire canvas.
+        fn select_all(&mut self) -> Result<(), CommandError>;
+        /// Clear the active selection.
+        fn deselect(&mut self) -> Result<(), CommandError>;
+        /// Invert the active selection mask.
+        fn invert_selection(&mut self) -> Result<(), CommandError>;
+        /// Delete pixels inside the active selection on the selected layer.
+        fn delete_selection_pixels(&mut self) -> Result<(), CommandError>;
+        /// Cut the selected pixels into the internal clipboard.
+        fn cut_selection(&mut self) -> Result<(), CommandError>;
+        /// Copy the selected pixels (or full active layer) into the internal clipboard.
+        fn copy_selection(&mut self) -> Result<(), CommandError>;
+        /// Paste clipboard pixels as a new layer.
+        fn paste_as_new_layer(&mut self) -> Result<(), CommandError>;
+        /// Import an image file or clipboard PNG bytes as a new layer.
+        fn import_clipboard_image(&mut self, path_or_uri: String) -> Result<(), CommandError>;
+        /// Export current selection or composite to a PNG file for system clipboard handoff.
+        fn export_clipboard_image(&mut self, output_path: String) -> Result<(), CommandError>;
+
+        // --- Free Transform (10 Handles) & Canvas Geometry ---
+        /// Enter interactive 10-handle free transform mode on the selected layer.
+        fn begin_free_transform(&mut self) -> Result<(), CommandError>;
+        /// Update free transform translation, scale (0.02–64x), and rotation degrees.
+        #[idempotent]
+        fn update_free_transform(
+            &mut self,
+            translate_x: f64,
+            translate_y: f64,
+            scale_x: f64,
+            scale_y: f64,
+            rotation_deg: f64,
+        ) -> Result<(), CommandError>;
+        /// Reset free transform to identity.
+        fn reset_free_transform(&mut self) -> Result<(), CommandError>;
+        /// Commit free transform onto the layer pixels.
+        fn apply_free_transform(&mut self) -> Result<(), CommandError>;
+        /// Commit free transform onto the layer pixels (alias for Enter confirm).
+        fn commit_free_transform(&mut self) -> Result<(), CommandError>;
+        /// Cancel free transform and restore original layer pixels.
+        fn cancel_free_transform(&mut self) -> Result<(), CommandError>;
+        /// Rotate entire canvas 90 degrees clockwise.
+        fn rotate_canvas_90_cw(&mut self) -> Result<(), CommandError>;
+        /// Rotate entire canvas 90 degrees counter-clockwise.
+        fn rotate_canvas_90_ccw(&mut self) -> Result<(), CommandError>;
+        /// Rotate entire canvas 180 degrees.
+        fn rotate_canvas_180(&mut self) -> Result<(), CommandError>;
+        /// Flip entire canvas horizontally.
+        fn flip_canvas_horizontal(&mut self) -> Result<(), CommandError>;
+        /// Flip entire canvas vertically.
+        fn flip_canvas_vertical(&mut self) -> Result<(), CommandError>;
+        /// Resample image to new pixel dimensions (Nearest or Bilinear).
+        fn resize_image(
+            &mut self,
+            width: i64,
+            height: i64,
+            resample: ResampleMode,
+        ) -> Result<(), CommandError>;
+        /// Expand or crop canvas bounds using the 9-grid anchor.
+        fn resize_canvas(
+            &mut self,
+            width: i64,
+            height: i64,
+            anchor: CanvasAnchor,
+        ) -> Result<(), CommandError>;
+
+        // --- 14 Filters & Cel Algorithms ---
+        /// Start a real-time preview session for one of the 12 layer filters.
+        fn begin_filter(&mut self, kind: FilterKind) -> Result<(), CommandError>;
+        /// Update filter parameters and immediately re-render live preview on the layer.
+        #[idempotent]
+        fn update_filter_params(&mut self, session: FilterSessionState) -> Result<(), CommandError>;
+        /// Set scalar filter parameters (`p1`, `p2`, `p3`, `int_param`) for the active filter kind and immediately re-render live preview.
+        #[idempotent]
+        fn set_filter_params(
+            &mut self,
+            p1: f64,
+            p2: f64,
+            p3: f64,
+            int_param: i64,
+        ) -> Result<(), CommandError>;
+        /// Commit the active filter preview to undo history.
+        fn commit_filter(&mut self) -> Result<(), CommandError>;
+        /// Cancel the active filter preview and restore original layer pixels.
+        fn cancel_filter(&mut self) -> Result<(), CommandError>;
+        /// Apply color inversion immediately to the selected layer.
+        fn apply_invert_immediately(&mut self) -> Result<(), CommandError>;
+
+        // --- View & Perspective Ruler ---
+        #[idempotent]
+        fn set_view_zoom(&mut self, zoom: f64) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_view_zoom_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_view_pan(&mut self, pan_x: f64, pan_y: f64) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_view_rotation(&mut self, rotation_deg: f64) -> Result<(), CommandError>;
+        fn reset_view(&mut self) -> Result<(), CommandError>;
+        fn toggle_pixel_grid(&mut self) -> Result<(), CommandError>;
+        fn toggle_black_white_preview(&mut self) -> Result<(), CommandError>;
+        fn toggle_mirror_preview(&mut self) -> Result<(), CommandError>;
+        fn toggle_tile_preview(&mut self) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_perspective_mode(&mut self, mode: PerspectiveMode) -> Result<(), CommandError>;
+        fn toggle_perspective_visible(&mut self) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_perspective_horizon(&mut self, horizon_y: f64) -> Result<(), CommandError>;
+        /// Move vanishing point `index` (1, 2, or 3) to `(x, y)`.
+        #[idempotent]
+        fn set_perspective_vp(&mut self, index: i64, x: f64, y: f64) -> Result<(), CommandError>;
+        fn reset_perspective(&mut self) -> Result<(), CommandError>;
+
+        // --- Color, Picker & Floating Palettes ---
+        #[idempotent]
+        fn set_primary_color_argb(&mut self, argb: i64) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_primary_color_hsv(
+            &mut self,
+            h: f64,
+            s: f64,
+            v: f64,
+            alpha: i64,
+        ) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_primary_color_hex(&mut self, hex: String) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_secondary_color_argb(&mut self, argb: i64) -> Result<(), CommandError>;
+        fn swap_primary_secondary_colors(&mut self) -> Result<(), CommandError>;
+        /// Reset primary color to `#141416`, secondary color to `#FFFFFF`, and disable transparent brush mode.
+        fn reset_default_colors(&mut self) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_color_picker_mode(&mut self, mode: ColorPickerMode) -> Result<(), CommandError>;
+        /// Select one of the cel color line presets (`0` = red, `1` = blue, `2` = green).
+        #[idempotent]
+        fn select_cel_color_line(&mut self, preset_index: i64) -> Result<(), CommandError>;
+        /// Extract 2–32 dominant colors from the active canvas into a floating palette card.
+        fn extract_palette_from_canvas(&mut self, color_count: i64) -> Result<(), CommandError>;
+        /// Generate a gradient swatch card from the current primary color.
+        fn generate_gradient_palette(&mut self) -> Result<(), CommandError>;
+        /// Import a `.gpl` / `.ase` / `.aseprite` / `.json` palette file.
+        fn import_palette_file(&mut self, path: String) -> Result<(), CommandError>;
+        /// Export a floating palette card to `.gpl` / `.ase` / `.json`.
+        fn export_palette_file(
+            &mut self,
+            card_id: String,
+            format: PaletteExportFormat,
+            path: String,
+        ) -> Result<(), CommandError>;
+        fn remove_palette_card(&mut self, card_id: String) -> Result<(), CommandError>;
+        #[idempotent]
+        fn move_palette_card(&mut self, card_id: String, x: f64, y: f64)
+            -> Result<(), CommandError>;
+
+        // --- Manga Horizontal / Vertical Text Tool ---
+        #[idempotent]
+        fn update_text_tool(&mut self, draft: TextToolState) -> Result<(), CommandError>;
+        /// Set manga text content and font family.
+        #[idempotent]
+        fn set_text_tool_content(
+            &mut self,
+            text: String,
+            font_family: String,
+        ) -> Result<(), CommandError>;
+        /// Set manga text layout, orientation, antialias and stroke parameters.
+        #[idempotent]
+        fn set_text_tool_style(
+            &mut self,
+            font_size: f64,
+            line_height: f64,
+            letter_spacing: f64,
+            align: TextAlign,
+            orientation: TextOrientation,
+            antialias: bool,
+            stroke_enabled: bool,
+            stroke_color_argb: i64,
+            stroke_width: f64,
+        ) -> Result<(), CommandError>;
+        /// Set active text tool font family.
+        #[idempotent]
+        fn set_text_tool_font(&mut self, font_family: String) -> Result<(), CommandError>;
+        /// Set active text tool bold, italic, underline, and strikethrough decorations.
+        #[idempotent]
+        fn set_text_tool_decorations(
+            &mut self,
+            bold: bool,
+            italic: bool,
+            underline: bool,
+            strikethrough: bool,
+        ) -> Result<(), CommandError>;
+        /// Set active text tool rotation angle in degrees.
+        #[idempotent]
+        fn set_text_tool_rotation(&mut self, rotation_deg: f64) -> Result<(), CommandError>;
+        /// Set active text tool color (synced with primary color) as ARGB.
+        #[idempotent]
+        fn set_text_tool_color(&mut self, argb: i64) -> Result<(), CommandError>;
+        /// Toggle active text session between point text and area text box mode.
+        fn toggle_text_box_mode(&mut self) -> Result<(), CommandError>;
+        /// Create a new editable text layer or update the currently edited text layer.
+        fn create_or_update_text_layer(&mut self) -> Result<(), CommandError>;
+        /// Commit the active live text preview session onto the canvas (cancels silently if empty).
+        fn commit_text_session(&mut self) -> Result<(), CommandError>;
+        /// Cancel the active live text preview session and restore the original layer pixels.
+        fn cancel_text_session(&mut self) -> Result<(), CommandError>;
+        /// Load an existing text layer into the text tool for re-editing.
+        fn edit_text_layer(&mut self, layer_id: String) -> Result<(), CommandError>;
+
+        // --- Floating Reference Image Cards ---
+        /// Snapshot the current composite canvas into a new floating reference card.
+        fn add_reference_from_canvas(&mut self) -> Result<(), CommandError>;
+        /// Import a local image file as a floating reference card.
+        fn import_reference_image(&mut self, path: String) -> Result<(), CommandError>;
+        /// Move, resize, zoom or pan a floating reference card.
+        #[idempotent]
+        fn update_reference_card(
+            &mut self,
+            card_id: String,
+            pos_x: f64,
+            pos_y: f64,
+            width: f64,
+            height: f64,
+            zoom: f64,
+            pan_x: f64,
+            pan_y: f64,
+        ) -> Result<(), CommandError>;
+        fn close_reference_card(&mut self, card_id: String) -> Result<(), CommandError>;
+        /// Sample a pixel color from a floating reference card at normalized `(u, v)` in `0..=1`.
+        fn eyedrop_reference_card(
+            &mut self,
+            card_id: String,
+            u: f64,
+            v: f64,
+        ) -> Result<(), CommandError>;
+
+        // --- Minecraft Bedrock 3D Reference Model & Offline Bake ---
+        fn select_bedrock_model(&mut self, kind: BedrockModelKind) -> Result<(), CommandError>;
+        fn import_bedrock_model_json(&mut self, path: String) -> Result<(), CommandError>;
+        fn select_bedrock_animation(&mut self, animation_name: String) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_bedrock_playback(&mut self, playing: bool, time_sec: f64)
+            -> Result<(), CommandError>;
+        fn step_bedrock_animation(&mut self, delta_sec: f64) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_bedrock_camera(
+            &mut self,
+            yaw_deg: f64,
+            pitch_deg: f64,
+            zoom: f64,
+        ) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_bedrock_view_mode(&mut self, mode: BedrockViewMode) -> Result<(), CommandError>;
+        #[idempotent]
+        fn update_bedrock_bake_options(&mut self, bake: BedrockBakeState)
+            -> Result<(), CommandError>;
+        /// Set scalar Bedrock 3D offline bake options (preset, 24h time, clouds/sky/ground/transparent, brightness/contrast, resolution).
+        #[idempotent]
+        fn set_bedrock_bake_params(
+            &mut self,
+            preset: BakePreset,
+            time_hours: f64,
+            animate_time: bool,
+            show_clouds: bool,
+            show_sky: bool,
+            show_ground: bool,
+            transparent_bg: bool,
+            brightness: f64,
+            contrast: f64,
+            resolution: BakeResolution,
+            custom_width: i64,
+            custom_height: i64,
+        ) -> Result<(), CommandError>;
+        /// Render an offline bake preview using `BedrockRenderer::bake_render`.
+        fn render_bedrock_bake_preview(&mut self) -> Result<(), CommandError>;
+        /// Bake at configured resolution (up to 8192px) and export PNG to disk.
+        fn export_bedrock_bake_png(&mut self, output_path: String) -> Result<(), CommandError>;
+
+        // --- 3D Art Text Generator (Cube 3D Text) ---
+        fn cube3d_add_object(&mut self, content: String) -> Result<(), CommandError>;
+        fn cube3d_remove_object(&mut self, object_id: String) -> Result<(), CommandError>;
+        #[idempotent]
+        fn cube3d_select_object(&mut self, object_id: String) -> Result<(), CommandError>;
+        #[idempotent]
+        fn cube3d_update_object(&mut self, object: CubeTextObjectState)
+            -> Result<(), CommandError>;
+        #[idempotent]
+        fn cube3d_update_material_face(
+            &mut self,
+            object_id: String,
+            face: CubeMaterialFace,
+            slot: CubeMaterialSlotState,
+        ) -> Result<(), CommandError>;
+        /// Set active Cube 3D text object's text content and font id.
+        #[idempotent]
+        fn cube3d_set_active_text_font(
+            &mut self,
+            content: String,
+            font_id: String,
+        ) -> Result<(), CommandError>;
+        /// Set active Cube 3D text object's size, depth, outline, spacing and highlight overlay.
+        #[idempotent]
+        fn cube3d_set_active_geometry(
+            &mut self,
+            size: f64,
+            depth: f64,
+            outline_width: f64,
+            letter_spacing: f64,
+            spacing_width: f64,
+            overlay: CubeOverlayKind,
+        ) -> Result<(), CommandError>;
+        /// Set active Cube 3D text object's 3D position and rotation (degrees).
+        #[idempotent]
+        fn cube3d_set_active_transform(
+            &mut self,
+            x: f64,
+            y: f64,
+            z: f64,
+            rot_x: f64,
+            rot_y: f64,
+            rot_z: f64,
+        ) -> Result<(), CommandError>;
+        /// Select which of the 7 material faces is currently being edited in the UI.
+        #[idempotent]
+        fn cube3d_select_material_face(&mut self, face: CubeMaterialFace)
+            -> Result<(), CommandError>;
+        /// Update the active material face's fill mode, color, gradient stops, texture repeat & offset.
+        #[idempotent]
+        fn cube3d_set_active_face_material(
+            &mut self,
+            face: CubeMaterialFace,
+            mode: CubeMaterialMode,
+            color_hex: String,
+            gradient_start_hex: String,
+            gradient_end_hex: String,
+            repeat: f64,
+            offset: f64,
+        ) -> Result<(), CommandError>;
+        fn cube3d_apply_material_preset(&mut self, preset_name: String)
+            -> Result<(), CommandError>;
+        #[idempotent]
+        fn cube3d_set_camera(
+            &mut self,
+            yaw_deg: f64,
+            pitch_deg: f64,
+            zoom: f64,
+        ) -> Result<(), CommandError>;
+        #[idempotent]
+        fn cube3d_set_export_flags(
+            &mut self,
+            transparent_bg: bool,
+            ssaa_2x: bool,
+            trim_transparent: bool,
+        ) -> Result<(), CommandError>;
+        /// Convert a `.ttf`/`.otf` font file into Cube 3D Text font JSON and select it.
+        fn cube3d_convert_ttf_font(&mut self, path: String) -> Result<(), CommandError>;
+        /// Re-render the Cube 3D Text preview image into `cube3d.preview_url`.
+        fn cube3d_render_preview(&mut self) -> Result<(), CommandError>;
+        /// Rasterize the Cube 3D Text scene and insert it as a new layer on the active canvas.
+        fn cube3d_insert_to_canvas_layer(&mut self) -> Result<(), CommandError>;
+        /// Export Cube 3D Text as PNG, GLB, glTF, OBJ, or STL.
+        fn cube3d_export_file(
+            &mut self,
+            format: CubeExportFormat,
+            output_path: String,
+        ) -> Result<(), CommandError>;
+        fn cube3d_export_workspace_json(&mut self, output_path: String)
+            -> Result<(), CommandError>;
+        fn cube3d_import_workspace_json(&mut self, input_path: String) -> Result<(), CommandError>;
+        fn cube3d_export_material_json(&mut self, output_path: String) -> Result<(), CommandError>;
+        fn cube3d_import_material_json(&mut self, input_path: String) -> Result<(), CommandError>;
+
+        // --- File I/O, Project Management & Autosave ---
+        /// Save active document as `.rin` v9 (to current path or autosave dir).
+        fn save_project(&mut self) -> Result<(), CommandError>;
+        /// Save active document as `.rin` v9 to a specific path.
+        fn save_project_as(&mut self, path: String) -> Result<(), CommandError>;
+        /// Open `.rin`, `.psd`, `.sai2`, PNG/JPG/BMP/GIF/WebP, or SVG file.
+        fn open_file(&mut self, path: String) -> Result<(), CommandError>;
+        /// Handle one or more files dropped onto the application window.
+        fn drop_files(&mut self, paths: Vec<String>) -> Result<(), CommandError>;
+        /// Confirm SVG rasterization longest-edge size and import pending SVG.
+        fn confirm_svg_raster_import(&mut self, raster_size_px: i64) -> Result<(), CommandError>;
+        /// Update export dialog options.
+        #[idempotent]
+        fn update_export_options(&mut self, options: ExportDialogState)
+            -> Result<(), CommandError>;
+        /// Set scalar artwork export options (bitmap/vector mode, format, scale, resample, WebP quality/lossless, edge softening 0–9, SVG colors & simplify ε).
+        #[idempotent]
+        fn set_export_params(
+            &mut self,
+            mode: ExportModeKind,
+            bitmap_format: BitmapExportFormat,
+            scale: f64,
+            resample: ResampleMode,
+            webp_lossless: bool,
+            webp_quality: i64,
+            edge_softening_enabled: bool,
+            edge_softening_level: i64,
+            vector_max_colors: i64,
+            vector_simplify_epsilon: f64,
+        ) -> Result<(), CommandError>;
+        /// Export artwork as PNG, WebP (lossy/lossless + 0–9 softening), or vectorized SVG.
+        fn export_artwork(&mut self, output_path: String) -> Result<(), CommandError>;
+        /// Export active document as multi-layer `.psd` (8BPS).
+        fn export_psd(&mut self, output_path: String) -> Result<(), CommandError>;
+        /// Export active document as `.sai2`.
+        fn export_sai2(&mut self, output_path: String) -> Result<(), CommandError>;
+        /// Trigger an immediate `.rin` autosave and threshold cleanup check.
+        fn trigger_autosave(&mut self) -> Result<(), CommandError>;
+        /// Reload recent projects and autosave project lists from disk.
+        fn refresh_projects(&mut self) -> Result<(), CommandError>;
+        /// Batch-delete selected autosave `.rin` project files.
+        fn delete_autosave_projects(&mut self, paths: Vec<String>) -> Result<(), CommandError>;
+        /// Run autosave storage cleanup using the configured MB threshold.
+        fn cleanup_autosaves(&mut self) -> Result<(), CommandError>;
+        /// Reveal a recent or autosave project file in the OS file manager.
+        fn reveal_project(&mut self, path_or_id: String) -> Result<(), CommandError>;
+
+        // --- Preferences (v45) ---
+        #[idempotent]
+        fn set_preferences_tab(&mut self, tab: PreferencesTab) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_locale(&mut self, locale: AppLocale) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_theme_mode(&mut self, theme: AppThemeMode) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_dark_theme_tone(&mut self, tone: DarkThemeTone) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_dark_brightness(&mut self, brightness: f64) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_history_limit(&mut self, limit: i64) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_autosave_cleanup_threshold(&mut self, threshold_mb: i64)
+            -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_default_new_canvas(
+            &mut self,
+            width: i64,
+            height: i64,
+            bg_argb: i64,
+        ) -> Result<(), CommandError>;
+        fn clear_stylus_diagnostics(&mut self) -> Result<(), CommandError>;
+        fn reset_preferences_to_default(&mut self) -> Result<(), CommandError>;
+    }
+
+    #[queries]
+    pub trait Queries {
+        /// Search installed system fonts by case-insensitive substring; returns a bounded list
+        /// (always including the active font when the query is empty) so FontPicker stays instant.
+        #[reads(text_tool)]
+        fn search_fonts(&self, query: String, answer: Answer<Vec<NamedOption>>);
+    }
+}

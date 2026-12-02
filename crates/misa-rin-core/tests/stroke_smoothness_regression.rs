@@ -1,0 +1,580 @@
+//! Regression tests verifying root-cause fixes for `stabilizer == 0` stroke smoothness:
+//! 1. Cross-segment `stroke_residual` arc-length phase accumulation (`cpu_brush_sample_segment_points_with_residual`
+//!    + `CoreState` Pen/Eraser pipeline) eliminates 3–5× micro-segment ink stacking / beading.
+//! 2. Windows 150% DPI mouse stair-step input `(0,0)->(0.67,0)->(1.33,0)->(1.33,0.67)...` at `stabilizer == 0`
+//!    produces smooth Krita cubic-Bezier curves without 90° hard kinks or tail drop on `POINTER_UP`.
+//! 3. Same-timestamp (`dt == 0`) batched pointer input does not decay `VelocitySmoother::avg_delta_time`
+//!    or jump back to `16.0ms`, keeping simulated pressure / auto sharp peak radius smooth.
+//! 4. Pixel-art (`snap_to_pixel == true`) brush preserves crisp binary pixels without blurring,
+//!    and Undo/Redo + `stabilizer > 0` + `streamline > 0` remain regression-free.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use misa_rin_core::{
+    core_state::{DEVICE_MOUSE, DEVICE_STYLUS, POINTER_DOWN, POINTER_MOVE, POINTER_UP},
+    MisaRinEngine,
+};
+use misa_rin_creative::{Point2, VelocitySmoother};
+use misa_rin_engine::cpu_brush::{
+    cpu_brush_sample_segment_points, cpu_brush_sample_segment_points_with_residual, StampPoint,
+};
+use misa_rin_protocol::misarin::{CanvasTool, Commands};
+
+static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "misarin2-smoothness-reg-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+#[test]
+fn test_residual_sampling_eliminates_micro_segment_beading() {
+    // Simulate 90 micro-segments of 0.67px each (60.3px total) with radius=5.0, spacing=0.20 (step=2.0px).
+    let radius = 5.0f32;
+    let spacing = 0.20f32;
+    let expected_step = radius * 2.0 * spacing; // 2.0px
+
+    let mut legacy_pts: Vec<StampPoint> = Vec::new();
+    let mut residual_pts: Vec<StampPoint> = Vec::new();
+    let mut residual = 0.0f32;
+
+    let mut x = 10.0f32;
+    let y = 50.0f32;
+    for i in 0..90u32 {
+        let next_x = x + 0.67;
+        cpu_brush_sample_segment_points(
+            &mut legacy_pts,
+            x,
+            y,
+            next_x,
+            y,
+            radius,
+            radius,
+            0,
+            i == 0,
+            false,
+            false,
+            i + 1,
+            0.0,
+            spacing,
+            0.0,
+            false,
+            None,
+        );
+        cpu_brush_sample_segment_points_with_residual(
+            &mut residual_pts,
+            x,
+            y,
+            next_x,
+            y,
+            radius,
+            radius,
+            0,
+            i == 0,
+            false,
+            false,
+            i + 1,
+            0.0,
+            spacing,
+            0.0,
+            false,
+            None,
+            &mut residual,
+        );
+        x = next_x;
+    }
+
+    // Legacy emits 1 stamp per 0.67px micro-segment (~91 stamps, ~3x over-stamping).
+    assert!(legacy_pts.len() >= 90, "legacy count={}", legacy_pts.len());
+    // Residual sampling emits strictly uniform 2.0px spacing (~31 stamps: start + 30 steps).
+    assert!(
+        (29..=32).contains(&residual_pts.len()),
+        "residual stamp count should match total_len/step (~31), got {}",
+        residual_pts.len()
+    );
+    for pair in residual_pts.windows(2) {
+        let d = ((pair[1].x - pair[0].x).powi(2) + (pair[1].y - pair[0].y).powi(2)).sqrt();
+        assert!(
+            (d - expected_step).abs() < 0.02,
+            "every consecutive residual stamp distance must be ~{expected_step}px, got {d}"
+        );
+    }
+}
+
+#[test]
+fn test_windows_150dpi_mouse_stairstep_smooth_and_uniform_at_stabilizer_zero() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("win150_stairstep");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine
+        .new_canvas_with_options("阶梯平滑测试".into(), 256, 256, 0xFFFF_FFFFu32 as i64)
+        .unwrap();
+
+    // Semi-transparent black brush (`alpha = 0x55`) makes 3-5x over-stamping immediately visible in pixel alpha!
+    engine.set_primary_color_argb(0x5500_0000u32 as i64).unwrap();
+    engine.set_pen_size(12.0).unwrap();
+    engine.set_pen_antialias_level(2).unwrap();
+    engine.set_streamline_strength(0.0).unwrap();
+    engine.set_auto_sharp_peak(false).unwrap();
+    engine.select_tool(CanvasTool::Pen).unwrap();
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        g.prefs.stroke_stabilizer_strength = 0.0;
+        g.prefs.simulate_pen_pressure = false;
+        g.active_doc_mut().view_zoom = 1.0;
+    }
+
+    // Build Windows 150% DPI diagonal stair-step sequence:
+    // (20,20) -> (20.67,20) -> (21.33,20) -> (21.33,20.67) -> (22.0,20.67) -> ...
+    let mut pts: Vec<(f64, f64)> = Vec::new();
+    let mut cx = 20.0f64;
+    let mut cy = 20.0f64;
+    pts.push((cx, cy));
+    for _ in 0..45 {
+        cx += 2.0 / 3.0;
+        pts.push((cx, cy));
+        cx += 2.0 / 3.0;
+        pts.push((cx, cy));
+        cy += 2.0 / 3.0;
+        pts.push((cx, cy));
+    }
+    let end_pt = *pts.last().unwrap();
+
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            pts[0].0,
+            pts[0].1,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            100.0,
+        );
+        for (i, &(px, py)) in pts.iter().enumerate().skip(1) {
+            let _ = g.handle_pointer_event(
+                POINTER_MOVE,
+                px,
+                py,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                100.0 + i as f64 * 4.0,
+            );
+        }
+        let _ = g.handle_pointer_event(
+            POINTER_UP,
+            end_pt.0,
+            end_pt.1,
+            0.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            100.0 + pts.len() as f64 * 4.0,
+        );
+    }
+
+    // Inspect centerline alpha & vertical cross-section across the middle interior of the diagonal.
+    let (center_alphas, col_heights, end_alpha) = {
+        let core = engine.shared_core();
+        let g = core.lock().unwrap();
+        let doc = g.active_doc();
+        let w = doc.width as usize;
+        let layer = doc.selected_layer().unwrap();
+
+        let mut alphas = Vec::new();
+        let mut heights = Vec::new();
+        for x in 32usize..=68 {
+            // Ideal diagonal: slope = (1/3) / (2/3) = 0.5 -> y = 20 + (x - 20) * 0.5
+            let ideal_y = (20.0 + (x as f64 - 20.0) * 0.5).round() as usize;
+            let a = (layer.pixels[ideal_y * w + x] >> 24) & 0xff;
+            alphas.push(a);
+
+            let mut min_y = usize::MAX;
+            let mut max_y = 0usize;
+            for y in ideal_y.saturating_sub(14)..=(ideal_y + 14).min(255) {
+                if ((layer.pixels[y * w + x] >> 24) & 0xff) >= 24 {
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+            }
+            if max_y >= min_y {
+                heights.push((max_y - min_y + 1) as i32);
+            }
+        }
+        let ex = end_pt.0.round() as usize;
+        let ey = end_pt.1.round() as usize;
+        let end_a = (layer.pixels[ey * w + ex] >> 24) & 0xff;
+        (alphas, heights, end_a)
+    };
+
+    assert!(end_alpha > 40, "抬笔端点必须完整落墨不断尾, got alpha={end_alpha}");
+    assert!(!center_alphas.is_empty());
+    let min_a = *center_alphas.iter().min().unwrap();
+    let max_a = *center_alphas.iter().max().unwrap();
+    assert!(min_a > 60, "线条中段不得断裂, min_a={min_a}");
+    // Uniform spacing keeps semi-transparent alpha buildup tight without 3-5x beaded dark blobs.
+    assert!(
+        max_a - min_a <= 45,
+        "跨段 residual 采样应消除叠墨念珠尖峰: min_a={min_a}, max_a={max_a}, profile={center_alphas:?}"
+    );
+    let min_h = *col_heights.iter().min().unwrap();
+    let max_h = *col_heights.iter().max().unwrap();
+    assert!(
+        max_h - min_h <= 2,
+        "对角线中段粗细应平滑无锯齿凹凸: min_h={min_h}, max_h={max_h}, heights={col_heights:?}"
+    );
+
+    // Also verify a very short mouse stroke (< min_step = 1.5px) still lands its tail cleanly on POINTER_UP.
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        let _ = g.handle_pointer_event(POINTER_DOWN, 180.0, 180.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 900.0);
+        let _ = g.handle_pointer_event(POINTER_MOVE, 180.67, 180.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 904.0);
+        let _ = g.handle_pointer_event(POINTER_MOVE, 181.33, 180.67, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 908.0);
+        let _ = g.handle_pointer_event(POINTER_UP, 181.33, 180.67, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 912.0);
+
+        let doc = g.active_doc();
+        let layer = doc.selected_layer().unwrap();
+        let tail_a = (layer.pixels[181 * doc.width as usize + 181] >> 24) & 0xff;
+        assert!(tail_a > 40, "短促微步抬笔不得断尾: tail_a={tail_a}");
+    }
+
+    // Verify Eraser + stabilizer > 0 + streamline > 0 also remain regression-free.
+    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine.select_tool(CanvasTool::Eraser).unwrap();
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        g.prefs.eraser_stroke_width = 16.0;
+        g.prefs.stroke_stabilizer_strength = 0.4;
+        g.prefs.streamline_strength = 0.3;
+        let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 30.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 1200.0);
+        for i in 1..=12 {
+            let x = 40.0 + i as f64 * 2.0;
+            let y = 30.0 + i as f64 * 1.0;
+            let _ = g.handle_pointer_event(
+                POINTER_MOVE,
+                x,
+                y,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                1200.0 + i as f64 * 8.0,
+            );
+        }
+        let _ = g.handle_pointer_event(POINTER_UP, 64.0, 42.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 1310.0);
+
+        let doc = g.active_doc();
+        let layer = doc.selected_layer().unwrap();
+        let erased_a = (layer.pixels[36 * doc.width as usize + 52] >> 24) & 0xff;
+        assert!(erased_a < 20, "橡皮擦应平滑擦除中心区域, got alpha={erased_a}");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_dt_zero_batch_velocity_smoother_and_radius_stability() {
+    // 1. Direct VelocitySmoother test: 8ms cadence followed by 30 same-timestamp (`dt == 0`) samples.
+    let mut smoother = VelocitySmoother::default();
+    assert_eq!(smoother.add_sample(Point2::new(0.0, 0.0), 100.0), 0.0);
+    let mut steady_speed = 0.0;
+    for i in 1..=6 {
+        steady_speed = smoother.add_sample(Point2::new(i as f64 * 4.0, 0.0), 100.0 + i as f64 * 8.0);
+    }
+    assert!(steady_speed > 0.05 && steady_speed < 0.6, "steady_speed={steady_speed}");
+
+    let base_raw = smoother.last_raw_speed();
+    let mut max_burst_raw = 0.0f64;
+    let base_x = 24.0;
+    let burst_ts = 148.0;
+    for i in 1..=30 {
+        let _ = smoother.add_sample(Point2::new(base_x + i as f64 * 4.0, 0.0), burst_ts);
+        max_burst_raw = max_burst_raw.max(smoother.last_raw_speed());
+    }
+    assert!(
+        max_burst_raw <= base_raw * 1.35 + 1e-6,
+        "dt==0 批次不得衰减 avg_dt 导致速度算爆: base_raw={base_raw}, max_burst_raw={max_burst_raw}"
+    );
+
+    // Also test stroke starting with dt==0 samples before first real 8ms sample.
+    let mut cold_smoother = VelocitySmoother::default();
+    cold_smoother.add_sample(Point2::new(0.0, 0.0), 50.0);
+    assert_eq!(cold_smoother.add_sample(Point2::new(3.0, 0.0), 50.0), 0.0);
+    assert_eq!(cold_smoother.add_sample(Point2::new(6.0, 0.0), 50.0), 0.0);
+    let after_real = cold_smoother.add_sample(Point2::new(10.0, 0.0), 58.0);
+    assert!(
+        after_real < 0.4,
+        "首帧 dt==0 不得将 avg_dt 污染为 0 导致后续首帧速度飙升: after_real={after_real}"
+    );
+
+    // 2. End-to-end CoreState Pen stroke with simulated pressure + auto sharp peak + dense dt==0 bursts.
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("dt_zero_batch");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine
+        .new_canvas_with_options("同时间戳压感稳定".into(), 320, 128, 0xFFFF_FFFFu32 as i64)
+        .unwrap();
+    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine.set_pen_size(14.0).unwrap();
+    engine.set_pen_antialias_level(1).unwrap();
+    engine.set_auto_sharp_peak(true).unwrap();
+    engine.select_tool(CanvasTool::Pen).unwrap();
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        g.prefs.stroke_stabilizer_strength = 0.0;
+        g.prefs.simulate_pen_pressure = true;
+    }
+
+    // Feed 50 horizontal moves at 4px/step: every 4th event advances +4ms, the other 3 arrive with dt == 0.
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        let mut ts = 1000.0;
+        let _ = g.handle_pointer_event(POINTER_DOWN, 30.0, 64.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts);
+        for i in 1..=50 {
+            if i % 4 == 1 {
+                ts += 4.0;
+            }
+            let x = 30.0 + i as f64 * 4.0;
+            let _ = g.handle_pointer_event(POINTER_MOVE, x, 64.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts);
+        }
+        let _ = g.handle_pointer_event(POINTER_UP, 230.0, 64.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts + 4.0);
+    }
+
+    // Measure vertical stroke height across the steady middle region [70..=190].
+    let heights: Vec<i32> = {
+        let core = engine.shared_core();
+        let g = core.lock().unwrap();
+        let doc = g.active_doc();
+        let w = doc.width as usize;
+        let layer = doc.selected_layer().unwrap();
+        (70..=190)
+            .step_by(2)
+            .map(|x| {
+                let mut min_y = usize::MAX;
+                let mut max_y = 0usize;
+                for y in 20..108 {
+                    if ((layer.pixels[y * w + x] >> 24) & 0xff) >= 128 {
+                        min_y = min_y.min(y);
+                        max_y = max_y.max(y);
+                    }
+                }
+                if max_y >= min_y {
+                    (max_y - min_y + 1) as i32
+                } else {
+                    0
+                }
+            })
+            .collect()
+    };
+
+    assert!(heights.iter().all(|&h| h >= 4), "中段线条不应断裂: {heights:?}");
+    let max_step_jump = heights
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_step_jump <= 3,
+        "dt==0 密集批次下线条粗细应平滑过渡无突变尖峰: max_step_jump={max_step_jump}, heights={heights:?}"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_pixel_brush_snap_and_undo_redo_zero_regression() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("pixel_and_undo");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine
+        .new_canvas_with_options("像素与撤销回归".into(), 64, 64, 0xFFFF_FFFFu32 as i64)
+        .unwrap();
+    engine.set_primary_color_argb(0xFFCC_1122u32 as i64).unwrap();
+    engine.select_tool(CanvasTool::Pen).unwrap();
+
+    // Select built-in pixel brush preset (`snap_to_pixel == true`, crisp binary pixels).
+    let pixel_id = {
+        let core = engine.shared_core();
+        let g = core.lock().unwrap();
+        g.brush_library
+            .presets()
+            .iter()
+            .find(|p| p.snap_to_pixel)
+            .map(|p| p.id.clone())
+    }
+    .unwrap_or_else(|| "pixel".to_string());
+    engine.select_brush(pixel_id).unwrap();
+    engine.set_pen_size(1.0).unwrap();
+    engine.set_pen_antialias_level(0).unwrap();
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        g.prefs.stroke_stabilizer_strength = 0.0;
+        g.prefs.simulate_pen_pressure = false;
+        g.prefs.auto_sharp_peak_enabled = false;
+    }
+
+    let snapshot_before = {
+        let core = engine.shared_core();
+        let g = core.lock().unwrap();
+        g.active_doc().selected_layer().unwrap().pixels.as_ref().clone()
+    };
+
+    // Draw exact 1px stair-step pixel stroke (10,10)->(11,10)->(11,11)->(12,11)->(12,12)->(13,12).
+    let pixel_path = [
+        (10.2, 10.2),
+        (11.2, 10.2),
+        (11.2, 11.2),
+        (12.2, 11.2),
+        (12.2, 12.2),
+        (13.2, 12.2),
+    ];
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        let _ = g.handle_pointer_event(
+            POINTER_DOWN,
+            pixel_path[0].0,
+            pixel_path[0].1,
+            1.0,
+            0.0,
+            0.0,
+            DEVICE_MOUSE,
+            0,
+            10.0,
+        );
+        for (i, &(x, y)) in pixel_path.iter().enumerate().skip(1) {
+            let _ = g.handle_pointer_event(
+                POINTER_MOVE,
+                x,
+                y,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                10.0 + i as f64 * 10.0,
+            );
+        }
+        let last = *pixel_path.last().unwrap();
+        let _ = g.handle_pointer_event(POINTER_UP, last.0, last.1, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 80.0);
+    }
+
+    let snapshot_after = {
+        let core = engine.shared_core();
+        let g = core.lock().unwrap();
+        let doc = g.active_doc();
+        let w = doc.width as usize;
+        let layer = doc.selected_layer().unwrap();
+
+        // Every pixel must be binary alpha (0 or 255) — no AA halo or cubic blur.
+        let semi_transparent = layer
+            .pixels
+            .iter()
+            .filter(|&&px| {
+                let a = (px >> 24) & 0xff;
+                a > 0 && a < 255
+            })
+            .count();
+        assert_eq!(semi_transparent, 0, "像素画笔刷不得出现半透明糊化像素");
+
+        for &(x, y) in &pixel_path {
+            let px = layer.pixels[(y.floor() as usize) * w + (x.floor() as usize)];
+            assert_eq!(
+                (px >> 24) & 0xff,
+                255,
+                "像素画路径点 ({}, {}) 必须精确落点",
+                x.floor(),
+                y.floor()
+            );
+        }
+        layer.pixels.as_ref().clone()
+    };
+
+    // Undo restores exact clean snapshot; Redo restores exact painted pixel snapshot.
+    engine.undo().unwrap();
+    {
+        let core = engine.shared_core();
+        let g = core.lock().unwrap();
+        assert_eq!(
+            *g.active_doc().selected_layer().unwrap().pixels,
+            snapshot_before,
+            "Undo 必须精确恢复原始空白像素"
+        );
+    }
+    engine.redo().unwrap();
+    {
+        let core = engine.shared_core();
+        let g = core.lock().unwrap();
+        assert_eq!(
+            *g.active_doc().selected_layer().unwrap().pixels,
+            snapshot_after,
+            "Redo 必须精确恢复像素画笔触"
+        );
+    }
+
+    // Stylus stroke with smooth cubic curve also Undo/Redoes cleanly.
+    let smooth_id = {
+        let core = engine.shared_core();
+        let g = core.lock().unwrap();
+        g.brush_library
+            .presets()
+            .iter()
+            .find(|p| !p.snap_to_pixel)
+            .map(|p| p.id.clone())
+    }
+    .unwrap_or_else(|| "pen".to_string());
+    engine.select_brush(smooth_id).unwrap();
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        g.prefs.pen_stroke_width = 6.0;
+        let _ = g.handle_pointer_event(POINTER_DOWN, 20.0, 40.0, 0.7, 0.0, 0.0, DEVICE_STYLUS, 0, 200.0);
+        let _ = g.handle_pointer_event(POINTER_MOVE, 32.0, 36.0, 0.85, 0.0, 0.0, DEVICE_STYLUS, 0, 208.0);
+        let _ = g.handle_pointer_event(POINTER_MOVE, 46.0, 42.0, 0.65, 0.0, 0.0, DEVICE_STYLUS, 0, 216.0);
+        let _ = g.handle_pointer_event(POINTER_UP, 46.0, 42.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 224.0);
+    }
+    let after_stylus = {
+        let core = engine.shared_core();
+        let g = core.lock().unwrap();
+        g.active_doc().selected_layer().unwrap().pixels.as_ref().clone()
+    };
+    assert_ne!(after_stylus, snapshot_after);
+    engine.undo().unwrap();
+    {
+        let core = engine.shared_core();
+        let g = core.lock().unwrap();
+        assert_eq!(*g.active_doc().selected_layer().unwrap().pixels, snapshot_after);
+    }
+    engine.redo().unwrap();
+    {
+        let core = engine.shared_core();
+        let g = core.lock().unwrap();
+        assert_eq!(*g.active_doc().selected_layer().unwrap().pixels, after_stylus);
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

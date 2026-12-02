@@ -1,0 +1,252 @@
+//! Local UI session draft state and UI-only enums for MisaRin2.
+
+use bern::prelude::*;
+use misa_rin_protocol::misarin::{
+    CanvasAnchor, CubeExportFormat, PaletteExportFormat, ResampleMode, WorkspaceLayout,
+};
+
+/// Right inspector dock tab (used by iPad collapsible dock).
+#[bern::value]
+pub enum InspectorTab {
+    #[label(tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" })]
+    Layers,
+    #[label(tr! { "zh-Hans" => "色轮与笔刷", "zh-Hant" => "色輪與筆刷", "en" => "Color & Brush", "ja" => "カラー・ブラシ", "ko" => "색상/브러시" })]
+    ColorBrush,
+    #[label(tr! { "zh-Hans" => "参考与 3D", "zh-Hant" => "參考與 3D", "en" => "Ref & 3D", "ja" => "資料・3D", "ko" => "레퍼런스/3D" })]
+    Reference3d,
+}
+
+/// Desktop inner dock column switcher (default Studio = Navigator + Color Wheel + Brushes).
+#[bern::value]
+pub enum DesktopInnerTab {
+    #[label(tr! { "zh-Hans" => "画室", "zh-Hant" => "畫室", "en" => "Studio", "ja" => "アトリエ", "ko" => "스튜디오" })]
+    Studio,
+    #[label(tr! { "zh-Hans" => "3D·参考", "zh-Hant" => "3D·參考", "en" => "3D & Ref", "ja" => "3D・資料", "ko" => "3D/참고" })]
+    Reference3d,
+}
+
+/// Compact (iPhone) bottom sheet page.
+#[bern::value]
+pub enum CompactSheet {
+    #[label(tr! { "zh-Hans" => "无", "zh-Hant" => "無", "en" => "None", "ja" => "なし", "ko" => "없음" })]
+    None,
+    #[label(tr! { "zh-Hans" => "工具参数", "zh-Hant" => "工具參數", "en" => "Tool", "ja" => "ツール設定", "ko" => "도구 설정" })]
+    ToolParams,
+    #[label(tr! { "zh-Hans" => "颜色", "zh-Hant" => "顏色", "en" => "Color", "ja" => "カラー", "ko" => "색상" })]
+    Color,
+    #[label(tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" })]
+    Layers,
+    #[label(tr! { "zh-Hans" => "画布与 3D", "zh-Hant" => "畫布與 3D", "en" => "Canvas & 3D", "ja" => "キャンバス・3D", "ko" => "캔버스/3D" })]
+    Canvas3d,
+}
+
+/// New canvas background choice (4 presets matching MisaRin).
+#[bern::value]
+pub enum NewCanvasBg {
+    #[label(tr! { "zh-Hans" => "透明", "zh-Hant" => "透明", "en" => "Transparent", "ja" => "透明", "ko" => "투명" })]
+    Transparent,
+    #[label(tr! { "zh-Hans" => "纯白", "zh-Hant" => "純白", "en" => "White", "ja" => "白", "ko" => "흰색" })]
+    White,
+    #[label(tr! { "zh-Hans" => "纯黑", "zh-Hant" => "純黑", "en" => "Black", "ja" => "黒", "ko" => "검정" })]
+    Black,
+    #[label(tr! { "zh-Hans" => "中性灰", "zh-Hant" => "中性灰", "en" => "Neutral Gray", "ja" => "グレー", "ko" => "회색" })]
+    Gray,
+}
+
+/// Command palette category filter for phone & tablet quick command search.
+#[bern::value]
+pub enum CommandCategory {
+    #[label(tr! { "zh-Hans" => "全部", "zh-Hant" => "全部", "en" => "All", "ja" => "すべて", "ko" => "전체" })]
+    All,
+    #[label(tr! { "zh-Hans" => "文件与图像", "zh-Hant" => "檔案與圖像", "en" => "File & Image", "ja" => "ファイル・画像", "ko" => "파일/이미지" })]
+    FileImage,
+    #[label(tr! { "zh-Hans" => "图层与选区", "zh-Hant" => "圖層與選區", "en" => "Layer & Select", "ja" => "レイヤー・選択", "ko" => "레이어/선택" })]
+    LayerSelect,
+    #[label(tr! { "zh-Hans" => "滤镜与调整", "zh-Hant" => "濾鏡與調整", "en" => "Filters", "ja" => "フィルター", "ko" => "필터" })]
+    Filters,
+    #[label(tr! { "zh-Hans" => "视图与 3D", "zh-Hant" => "檢視與 3D", "en" => "View & 3D", "ja" => "表示・3D", "ko" => "보기/3D" })]
+    View3d,
+}
+
+/// Main window session draft shared across the menu bar, workspace, panels, and modals.
+#[bern::session]
+pub struct StudioDraft {
+    // --- File pick / save / drop handles ---
+    pub open_file: Option<MediaSource>,
+    pub drop_file: Option<MediaSource>,
+    pub ref_image_file: Option<MediaSource>,
+    pub brush_import_file: Option<MediaSource>,
+    pub brush_shape_file: Option<MediaSource>,
+    pub palette_import_file: Option<MediaSource>,
+    pub bedrock_json_file: Option<MediaSource>,
+    pub cube3d_ttf_file: Option<MediaSource>,
+    pub cube3d_json_in: Option<MediaSource>,
+    pub pick_trigger: bool,
+    pub save_project_path: String,
+    pub export_artwork_path: String,
+    pub export_psd_path: String,
+    pub export_sai2_path: String,
+    pub export_brush_path: String,
+    pub export_palette_path: String,
+    pub export_bedrock_path: String,
+    pub export_cube3d_path: String,
+    pub export_cube3d_json_path: String,
+    pub drop_hover: bool,
+
+    // --- Workspace shell & adaptive UI state ---
+    pub inspector_tab: InspectorTab,
+    pub desktop_inner_tab: DesktopInnerTab,
+    pub color_sliders_open: bool,
+    #[initial(true)]
+    pub ipad_inspector_open: bool,
+    pub compact_sheet: CompactSheet,
+    pub compact_all_tools_open: bool,
+    pub command_palette_open: bool,
+    pub command_query: String,
+    pub command_category: CommandCategory,
+    #[initial(0.68)]
+    pub main_split_ratio: f64,
+    #[initial(0.76)]
+    pub ipad_split_ratio: f64,
+    #[initial(0.45)]
+    pub right_split_ratio: f64,
+    pub palette_dialog_open: bool,
+    pub tablet_diag_open: bool,
+    pub layer_rename_open: bool,
+
+    // --- Reorderable drag indices ---
+    pub layer_move_from: i64,
+    pub layer_move_to: i64,
+    pub tab_move_from: i64,
+    pub tab_move_to: i64,
+
+    // --- Layer rename & color hex / palette ---
+    pub layer_rename_text: String,
+    pub color_hex_input: String,
+    #[initial(8.0)]
+    pub palette_extract_count: f64,
+    pub palette_export_format: PaletteExportFormat,
+
+    // --- New Canvas dialog draft ---
+    #[initial("Untitled")]
+    pub new_title: String,
+    #[initial(2048.0)]
+    pub new_width: f64,
+    #[initial(2048.0)]
+    pub new_height: f64,
+    pub new_bg: NewCanvasBg,
+    pub new_workspace_preset: WorkspaceLayout,
+
+    // --- Canvas Size & Image Size dialog drafts ---
+    #[initial(2048.0)]
+    pub resize_width: f64,
+    #[initial(2048.0)]
+    pub resize_height: f64,
+    pub resize_anchor: CanvasAnchor,
+    #[initial(true)]
+    pub resize_lock_aspect: bool,
+    pub resize_resample: ResampleMode,
+
+    // --- SVG rasterization size draft ---
+    #[initial(1024.0)]
+    pub svg_raster_size: f64,
+
+    // --- Font picker local search & preview ---
+    pub font_search_query: String,
+    #[initial(28.0)]
+    pub font_preview_size: f64,
+
+    // --- Cube 3D Art Text local add/export controls ---
+    pub cube3d_new_text: String,
+    pub cube3d_export_format: CubeExportFormat,
+
+    // --- Autosave project manager multi-selection ---
+    pub selected_autosaves: Vec<String>,
+
+    // --- Top bar precision scrub tracks & drag-active guards ---
+    #[initial(40.0)]
+    pub scrub_pen_size: f64,
+    pub scrub_pen_size_active: bool,
+    #[initial(0.3)]
+    pub scrub_stabilizer: f64,
+    pub scrub_stabilizer_active: bool,
+    #[initial(0.0)]
+    pub scrub_streamline: f64,
+    pub scrub_streamline_active: bool,
+    #[initial(50.0)]
+    pub scrub_eraser_size: f64,
+    pub scrub_eraser_size_active: bool,
+    #[initial(50.0)]
+    pub scrub_spray_size: f64,
+    pub scrub_spray_size_active: bool,
+    #[initial(12.0)]
+    pub scrub_wand_tol: f64,
+    pub scrub_wand_tol_active: bool,
+    #[initial(12.0)]
+    pub scrub_bucket_tol: f64,
+    pub scrub_bucket_tol_active: bool,
+    #[initial(0.0)]
+    pub scrub_bucket_gap: f64,
+    pub scrub_bucket_gap_active: bool,
+    #[initial(35.0)]
+    pub scrub_smudge_size: f64,
+    pub scrub_smudge_size_active: bool,
+    #[initial(0.5)]
+    pub scrub_smudge_str: f64,
+    pub scrub_smudge_str_active: bool,
+    #[initial(0.5)]
+    pub scrub_smudge_soft: f64,
+    pub scrub_smudge_soft_active: bool,
+    #[initial(35.0)]
+    pub scrub_liquify_size: f64,
+    pub scrub_liquify_size_active: bool,
+    #[initial(0.5)]
+    pub scrub_liquify_str: f64,
+    pub scrub_liquify_str_active: bool,
+    #[initial(0.5)]
+    pub scrub_liquify_soft: f64,
+    pub scrub_liquify_soft_active: bool,
+    #[initial(0.5)]
+    pub scrub_liquify_blend: f64,
+    pub scrub_liquify_blend_active: bool,
+    #[initial(40.0)]
+    pub scrub_sel_pen_size: f64,
+    pub scrub_sel_pen_size_active: bool,
+    #[initial(100.0)]
+    pub scrub_layer_opacity: f64,
+    pub scrub_layer_opacity_active: bool,
+    #[initial(0.0)]
+    pub scrub_view_rotation: f64,
+    pub scrub_view_rotation_active: bool,
+    #[initial(36.0)]
+    pub scrub_text_font_size: f64,
+    pub scrub_text_font_size_active: bool,
+    #[initial(1.3)]
+    pub scrub_text_line_height: f64,
+    pub scrub_text_line_height_active: bool,
+    #[initial(0.0)]
+    pub scrub_text_letter_spacing: f64,
+    pub scrub_text_letter_spacing_active: bool,
+    #[initial(2.0)]
+    pub scrub_text_stroke_width: f64,
+    pub scrub_text_stroke_width_active: bool,
+
+    // --- Top bar popovers & exact numeric inputs ---
+    pub pen_size_pop_open: bool,
+    #[initial(12.0)]
+    pub pen_size_input: f64,
+    pub eraser_size_pop_open: bool,
+    #[initial(24.0)]
+    pub eraser_size_input: f64,
+    pub spray_size_pop_open: bool,
+    #[initial(32.0)]
+    pub spray_size_input: f64,
+    pub text_size_pop_open: bool,
+    #[initial(36.0)]
+    pub text_size_input: f64,
+    pub aa_pop_open: bool,
+    pub bkt_aa_pop_open: bool,
+    pub dynamics_pop_open: bool,
+    pub persp_pop_open: bool,
+    pub brush_pop_open: bool,
+}

@@ -1,0 +1,2677 @@
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Paint
+import android.graphics.Typeface
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import org.json.JSONArray
+import org.json.JSONObject
+import java.nio.ByteBuffer
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+// In-process JNI bridge backed by `misa-rin-core/src/native_bridge.rs` inside `libbern_app.so`.
+internal object MisaRinCanvasBridge {
+    external fun nativeCanvasDimensions(): IntArray
+    external fun nativeRenderCompositeRgba(buffer: ByteBuffer): LongArray
+    external fun nativePointerEvent(
+        kind: Int,
+        x: Double,
+        y: Double,
+        pressure: Double,
+        tiltX: Double,
+        tiltY: Double,
+        deviceType: Int,
+        modifiers: Int,
+        timestampMs: Double,
+    ): Int
+    external fun nativeGesture(
+        kind: Int,
+        scale: Double,
+        rotationRad: Double,
+        dx: Double,
+        dy: Double,
+    ): Int
+    external fun nativeGestureAt(
+        kind: Int,
+        scale: Double,
+        rotationRad: Double,
+        dx: Double,
+        dy: Double,
+        focalDx: Double,
+        focalDy: Double,
+    ): Int
+    external fun nativeSprayTick(timestampMs: Double): Int
+    external fun nativeOverlayJson(): ByteArray
+    external fun nativeRevision(): Long
+    external fun nativePixelRevision(): Long
+    external fun nativeOverlayRevision(): Long
+    external fun nativeTextIsEditing(): Int
+    external fun nativeTextInsert(utf8Bytes: ByteArray): Int
+    external fun nativeTextSetPreedit(utf8Bytes: ByteArray, selStartUtf16: Int, selLenUtf16: Int): Int
+    external fun nativeTextClearPreedit(): Int
+    external fun nativeTextKeyAction(actionCode: Int, modifiers: Int): Int
+    external fun nativeTextPointerClick(
+        canvasX: Double,
+        canvasY: Double,
+        clickCount: Int,
+        modifiers: Int,
+    ): Int
+    external fun nativeTextCopySelection(cut: Int): ByteArray
+    external fun nativeTextGetContent(): ByteArray
+    external fun nativeTextSetSelectionUtf16(loc: Int, len: Int): Int
+    external fun nativeTextGetImeState(): DoubleArray
+
+    @Volatile
+    private var gestureAtLinked: Boolean = true
+
+    @Volatile
+    private var sprayTickLinked: Boolean = true
+
+    @Volatile
+    private var overlayRevisionLinked: Boolean = true
+
+    @Volatile
+    private var textBridgeLinked: Boolean = true
+
+    /**
+     * Dispatch a focal gesture via `nativeGestureAt` when exported by `native_bridge.rs`,
+     * or seamlessly fall back to `nativeGesture` with exact focal `dx/dy` compensation.
+     */
+    fun gestureAt(
+        kind: Int,
+        scale: Double,
+        rotationRad: Double,
+        dx: Double,
+        dy: Double,
+        focalDx: Double,
+        focalDy: Double,
+        currentZoom: Double,
+    ): Int {
+        if (gestureAtLinked) {
+            try {
+                return nativeGestureAt(kind, scale, rotationRad, dx, dy, focalDx, focalDy)
+            } catch (_: UnsatisfiedLinkError) {
+                gestureAtLinked = false
+            }
+        }
+        if (kind != GESTURE_PINCH_PAN_ROTATE) {
+            return nativeGesture(kind, scale, rotationRad, dx, dy)
+        }
+        val safeOldZoom = max(0.05, currentZoom)
+        val newZoom = if (scale.isFinite() && scale > 0.0) {
+            (safeOldZoom * scale).coerceIn(0.05, 64.0)
+        } else {
+            safeOldZoom
+        }
+        val ratio = newZoom / safeOldZoom
+        val fx = if (focalDx.isFinite()) focalDx else 0.0
+        val fy = if (focalDy.isFinite()) focalDy else 0.0
+        val rot = if (rotationRad.isFinite() && abs(rotationRad) > 1e-6) rotationRad else 0.0
+        val cosR = cos(rot)
+        val sinR = sin(rot)
+        val safeDx = if (dx.isFinite()) dx else 0.0
+        val safeDy = if (dy.isFinite()) dy else 0.0
+        val compDx = safeDx + fx - (fx * cosR - fy * sinR) * ratio
+        val compDy = safeDy + fy - (fx * sinR + fy * cosR) * ratio
+        return nativeGesture(kind, scale, rotationRad, compDx, compDy)
+    }
+
+    /**
+     * Invoke `nativeSprayTick` when exported by `native_bridge.rs`; returns `null` if the
+     * JNI symbol is not yet linked so the caller can fall back to stationary `PTR_MOVE`.
+     */
+    fun sprayTick(timestampMs: Double): Int? {
+        if (!sprayTickLinked) return null
+        return try {
+            nativeSprayTick(timestampMs)
+        } catch (_: UnsatisfiedLinkError) {
+            sprayTickLinked = false
+            null
+        }
+    }
+
+    /**
+     * Invoke `nativeOverlayRevision` when exported by `native_bridge.rs`; returns `null` if
+     * not yet linked so the caller can fall back to fast byte-equality gating on `nativeOverlayJson`.
+     */
+    fun overlayRevision(): Long? {
+        if (!overlayRevisionLinked) return null
+        return try {
+            nativeOverlayRevision()
+        } catch (_: UnsatisfiedLinkError) {
+            overlayRevisionLinked = false
+            null
+        }
+    }
+
+    fun textIsEditing(): Boolean {
+        if (!textBridgeLinked) return false
+        return runCatching { nativeTextIsEditing() != 0 }
+            .onFailure { if (it is UnsatisfiedLinkError) textBridgeLinked = false }
+            .getOrDefault(false)
+    }
+
+    fun textInsert(text: String): Boolean {
+        if (!textBridgeLinked) return false
+        return runCatching { nativeTextInsert(text.encodeToByteArray()) != 0 }
+            .onFailure { if (it is UnsatisfiedLinkError) textBridgeLinked = false }
+            .getOrDefault(false)
+    }
+
+    fun textSetPreedit(text: String, selStartUtf16: Int, selLenUtf16: Int): Boolean {
+        if (!textBridgeLinked) return false
+        return runCatching {
+            nativeTextSetPreedit(
+                text.encodeToByteArray(),
+                selStartUtf16.coerceAtLeast(0),
+                selLenUtf16.coerceAtLeast(0),
+            ) != 0
+        }.onFailure { if (it is UnsatisfiedLinkError) textBridgeLinked = false }
+            .getOrDefault(false)
+    }
+
+    fun textClearPreedit(): Boolean {
+        if (!textBridgeLinked) return false
+        return runCatching { nativeTextClearPreedit() != 0 }
+            .onFailure { if (it is UnsatisfiedLinkError) textBridgeLinked = false }
+            .getOrDefault(false)
+    }
+
+    fun textKeyAction(actionCode: Int, modifiers: Int = 0): Boolean {
+        if (!textBridgeLinked) return false
+        return runCatching { nativeTextKeyAction(actionCode, modifiers) != 0 }
+            .onFailure { if (it is UnsatisfiedLinkError) textBridgeLinked = false }
+            .getOrDefault(false)
+    }
+
+    fun textPointerClick(
+        canvasX: Double,
+        canvasY: Double,
+        clickCount: Int,
+        modifiers: Int = 0,
+    ): Boolean {
+        if (!textBridgeLinked) return false
+        return runCatching {
+            nativeTextPointerClick(canvasX, canvasY, clickCount.coerceAtLeast(1), modifiers) != 0
+        }.onFailure { if (it is UnsatisfiedLinkError) textBridgeLinked = false }
+            .getOrDefault(false)
+    }
+
+    fun textCopySelection(cut: Boolean): String? {
+        if (!textBridgeLinked) return null
+        return runCatching {
+            val bytes = nativeTextCopySelection(if (cut) 1 else 0)
+            if (bytes.isEmpty()) null else bytes.decodeToString()
+        }.onFailure { if (it is UnsatisfiedLinkError) textBridgeLinked = false }
+            .getOrNull()
+    }
+
+    fun textGetContent(): String {
+        if (!textBridgeLinked) return ""
+        return runCatching {
+            val bytes = nativeTextGetContent()
+            if (bytes.isEmpty()) "" else bytes.decodeToString()
+        }.onFailure { if (it is UnsatisfiedLinkError) textBridgeLinked = false }
+            .getOrDefault("")
+    }
+
+    fun textSetSelectionUtf16(loc: Int, len: Int): Boolean {
+        if (!textBridgeLinked) return false
+        return runCatching {
+            nativeTextSetSelectionUtf16(loc.coerceAtLeast(0), len.coerceAtLeast(0)) != 0
+        }.onFailure { if (it is UnsatisfiedLinkError) textBridgeLinked = false }
+            .getOrDefault(false)
+    }
+
+    fun textGetImeState(): DoubleArray? {
+        if (!textBridgeLinked) return null
+        return runCatching {
+            val state = nativeTextGetImeState()
+            if (state.size >= 8) state else null
+        }.onFailure { if (it is UnsatisfiedLinkError) textBridgeLinked = false }
+            .getOrNull()
+    }
+}
+
+private const val PTR_DOWN = 0
+private const val PTR_MOVE = 1
+private const val PTR_UP = 2
+private const val PTR_CANCEL = 3
+private const val PTR_HOVER = 4
+
+private const val DEV_MOUSE = 0
+private const val DEV_STYLUS = 1
+private const val DEV_TOUCH = 2
+private const val DEV_STYLUS_ERASER = 3
+
+private const val GESTURE_PINCH_PAN_ROTATE = 0
+private const val GESTURE_TWO_FINGER_TAP_UNDO = 1
+private const val GESTURE_THREE_FINGER_TAP_REDO = 4
+
+// Cross-platform text editor action codes & modifier masks (1:1 with `text_editor.rs`)
+private const val TEXT_ACTION_LEFT = 1
+private const val TEXT_ACTION_RIGHT = 2
+private const val TEXT_ACTION_UP = 3
+private const val TEXT_ACTION_DOWN = 4
+private const val TEXT_ACTION_HOME = 5
+private const val TEXT_ACTION_END = 6
+private const val TEXT_ACTION_DOC_START = 7
+private const val TEXT_ACTION_DOC_END = 8
+private const val TEXT_ACTION_BACKSPACE = 9
+private const val TEXT_ACTION_DELETE = 10
+private const val TEXT_ACTION_NEWLINE = 11
+private const val TEXT_ACTION_TAB = 12
+private const val TEXT_ACTION_SELECT_ALL = 13
+private const val TEXT_ACTION_UNDO = 14
+private const val TEXT_ACTION_REDO = 15
+private const val TEXT_ACTION_COMMIT = 16
+private const val TEXT_ACTION_CANCEL = 17
+private const val TEXT_ACTION_TOGGLE_BOLD = 18
+private const val TEXT_ACTION_TOGGLE_ITALIC = 19
+private const val TEXT_ACTION_TOGGLE_UNDERLINE = 20
+private const val TEXT_ACTION_INCREASE_FONT_SIZE = 21
+private const val TEXT_ACTION_DECREASE_FONT_SIZE = 22
+private const val TEXT_ACTION_INCREASE_LETTER_SPACING = 23
+private const val TEXT_ACTION_DECREASE_LETTER_SPACING = 24
+private const val TEXT_ACTION_INCREASE_LINE_HEIGHT = 25
+private const val TEXT_ACTION_DECREASE_LINE_HEIGHT = 26
+private const val TEXT_ACTION_TOGGLE_STRIKETHROUGH = 27
+
+private const val MOD_SHIFT = 1
+private const val MOD_ALT = 2
+private const val MOD_CTRL = 4
+private const val MOD_CMD = 8
+
+private const val IME_SENTINEL = "\u200B"
+private const val CARET_BLINK_INTERVAL_NS = 530_000_000L
+
+private fun wrapAngleRad(rad: Double): Double {
+    var a = rad
+    while (a > PI) a -= 2.0 * PI
+    while (a <= -PI) a += 2.0 * PI
+    return a
+}
+
+private data class PerspectiveLineData(
+    val x0: Double,
+    val y0: Double,
+    val x1: Double,
+    val y1: Double,
+    val isHorizon: Boolean,
+)
+
+private data class SelectionPreviewData(
+    val shape: String,
+    val additive: Boolean,
+    val closed: Boolean,
+    val bounds: DoubleArray,
+    val points: List<Pair<Double, Double>>,
+    val hover: Pair<Double, Double>?,
+)
+
+private data class ShapePreviewData(
+    val variant: String,
+    val filled: Boolean,
+    val strokeWidth: Double,
+    val colorArgb: Int,
+    val start: Pair<Double, Double>,
+    val end: Pair<Double, Double>,
+    val points: List<Pair<Double, Double>>,
+)
+
+private data class PerspectivePenPreviewData(
+    val anchor: Pair<Double, Double>,
+    val target: Pair<Double, Double>,
+    val snapped: Pair<Double, Double>,
+    val valid: Boolean,
+)
+
+private data class CurvePenData(
+    val active: Boolean = false,
+    val placing: Boolean = false,
+    val anchor: Pair<Double, Double>? = null,
+    val end: Pair<Double, Double>? = null,
+    val control: Pair<Double, Double>? = null,
+    val previewPoints: List<Pair<Double, Double>> = emptyList(),
+)
+
+private data class TextHandleData(
+    val kind: String,
+    val pos: Pair<Double, Double>,
+)
+
+private data class TextHoverData(
+    val bounds: DoubleArray,
+    val corners: List<Pair<Double, Double>>,
+)
+
+private data class TextPreviewData(
+    val active: Boolean,
+    val sessionSeq: Long,
+    val origin: Pair<Double, Double>,
+    val bounds: DoubleArray,
+    val corners: List<Pair<Double, Double>>,
+    val caret: Pair<Pair<Double, Double>, Pair<Double, Double>>?,
+    val selectionQuads: List<List<Pair<Double, Double>>>,
+    val preeditUnderlines: List<Pair<Pair<Double, Double>, Pair<Double, Double>>>,
+    val handles: List<TextHandleData>,
+    val hoverCursor: String,
+    val isBoxMode: Boolean,
+    val rotationDeg: Double,
+    val hasPreedit: Boolean,
+    val hasSelection: Boolean,
+    val creatingBox: DoubleArray?,
+    val caretRev: Long,
+    val vertical: Boolean,
+)
+
+private data class OverlayState(
+    val activeTool: String = "pen",
+    val cursorKind: String = "brush",
+    val zoom: Double = 1.0,
+    val panX: Double = 0.0,
+    val panY: Double = 0.0,
+    val rotationDeg: Double = 0.0,
+    val pixelGridVisible: Boolean = false,
+    val mirrorPreview: Boolean = false,
+    val cursorVisible: Boolean = false,
+    val cursorX: Double = 0.0,
+    val cursorY: Double = 0.0,
+    val cursorDiameter: Double = 8.0,
+    val selectionPolygons: List<List<Pair<Double, Double>>> = emptyList(),
+    val selectionPreview: SelectionPreviewData? = null,
+    val shapePreview: ShapePreviewData? = null,
+    val perspectiveVisible: Boolean = false,
+    val perspectiveLines: List<PerspectiveLineData> = emptyList(),
+    val perspectiveHandles: List<Pair<Double, Double>> = emptyList(),
+    val perspectivePenPreview: PerspectivePenPreviewData? = null,
+    val freeTransformCorners: List<Pair<Double, Double>> = emptyList(),
+    val freeTransformHandles: List<Triple<Double, Double, Boolean>> = emptyList(),
+    val curvePoints: List<Pair<Double, Double>> = emptyList(),
+    val curvePen: CurvePenData = CurvePenData(),
+    val textHover: TextHoverData? = null,
+    val textPreview: TextPreviewData? = null,
+)
+
+private class SprayTickState {
+    var active: Boolean = false
+    var canvasX: Double = 0.0
+    var canvasY: Double = 0.0
+    var pressure: Double = 1.0
+    var deviceType: Int = DEV_TOUCH
+    var lastFallbackMs: Double = 0.0
+}
+
+private fun parsePt2(arr: JSONArray?): Pair<Double, Double>? {
+    if (arr == null || arr.length() < 2) return null
+    val x = arr.optDouble(0, Double.NaN)
+    val y = arr.optDouble(1, Double.NaN)
+    if (!x.isFinite() || !y.isFinite()) return null
+    return Pair(x, y)
+}
+
+private fun parsePt2List(arr: JSONArray?): List<Pair<Double, Double>> {
+    if (arr == null) return emptyList()
+    val out = ArrayList<Pair<Double, Double>>(arr.length())
+    for (i in 0 until arr.length()) {
+        val pt = parsePt2(arr.optJSONArray(i))
+        if (pt != null) out.add(pt)
+    }
+    return out
+}
+
+private fun parseSeg2(arr: JSONArray?): Pair<Pair<Double, Double>, Pair<Double, Double>>? {
+    if (arr == null || arr.length() < 2) return null
+    val p0 = parsePt2(arr.optJSONArray(0)) ?: return null
+    val p1 = parsePt2(arr.optJSONArray(1)) ?: return null
+    return Pair(p0, p1)
+}
+
+private fun parseRect4(arr: JSONArray?): DoubleArray? {
+    if (arr == null || arr.length() < 4) return null
+    val l = arr.optDouble(0, Double.NaN)
+    val t = arr.optDouble(1, Double.NaN)
+    val r = arr.optDouble(2, Double.NaN)
+    val b = arr.optDouble(3, Double.NaN)
+    if (!l.isFinite() || !t.isFinite() || !r.isFinite() || !b.isFinite()) return null
+    return doubleArrayOf(l, t, r, b)
+}
+
+private class CanvasSurfaceHolder {
+    var directBuffer: ByteBuffer = ByteBuffer.allocateDirect(4)
+    var bitmap: Bitmap? = null
+    var imageBitmap: ImageBitmap? = null
+    var canvasWidth: Int = 1024
+    var canvasHeight: Int = 1024
+    var lastBridgeRevision: Long = -1L
+    var lastPixelRevision: Long = -1L
+    var lastOverlayRevision: Long = -1L
+    var hasOverlay: Boolean = false
+    var lastOverlayJsonBytes: ByteArray? = null
+    var overlay: OverlayState = OverlayState()
+
+    fun syncIfNeeded(force: Boolean): Boolean {
+        val rev = runCatching { MisaRinCanvasBridge.nativeRevision() }.getOrElse { return false }
+        val pixRev = runCatching { MisaRinCanvasBridge.nativePixelRevision() }.getOrElse { rev }
+        val ovRev = MisaRinCanvasBridge.overlayRevision()
+        val overlayStale = !hasOverlay || (ovRev != null && ovRev != lastOverlayRevision)
+        val pixelsStale = imageBitmap == null || pixRev != lastPixelRevision
+        if (!force && rev == lastBridgeRevision && !pixelsStale && !overlayStale) {
+            return false
+        }
+
+        var changed = false
+        if (pixelsStale) {
+            var meta = runCatching { MisaRinCanvasBridge.nativeRenderCompositeRgba(directBuffer) }
+                .getOrElse { return false }
+            if (meta.size < 4) return false
+            var status = meta[0]
+            if (status < 0L) {
+                val required = (-status).toInt()
+                if (required > 0) {
+                    directBuffer = ByteBuffer.allocateDirect(required)
+                    meta = runCatching { MisaRinCanvasBridge.nativeRenderCompositeRgba(directBuffer) }
+                        .getOrElse { return false }
+                    if (meta.size < 4) return false
+                    status = meta[0]
+                }
+            }
+            val w = meta[1].toInt()
+            val h = meta[2].toInt()
+            if (status > 0L && w > 0 && h > 0) {
+                canvasWidth = w
+                canvasHeight = h
+                val existing = bitmap
+                val bmp = if (existing != null && existing.width == w && existing.height == h) {
+                    existing
+                } else {
+                    Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                        bitmap = it
+                        imageBitmap = it.asImageBitmap()
+                    }
+                }
+                directBuffer.rewind()
+                bmp.copyPixelsFromBuffer(directBuffer)
+                if (imageBitmap == null) {
+                    imageBitmap = bmp.asImageBitmap()
+                }
+                lastPixelRevision = pixRev
+                changed = true
+            }
+        }
+
+        if (syncOverlayIfNeeded(force = force, preloadedOvRev = ovRev)) {
+            changed = true
+        }
+        lastBridgeRevision = rev
+        return changed || force
+    }
+
+    fun syncOverlayIfNeeded(force: Boolean, preloadedOvRev: Long? = MisaRinCanvasBridge.overlayRevision()): Boolean {
+        if (preloadedOvRev != null && !force && hasOverlay && preloadedOvRev == lastOverlayRevision) {
+            return false
+        }
+        val bytes = runCatching { MisaRinCanvasBridge.nativeOverlayJson() }.getOrNull() ?: return false
+        if (bytes.isEmpty()) return false
+        // Skip UTF-8 decoding and JSONObject tree construction when payload bytes are unchanged.
+        if (!force && hasOverlay && preloadedOvRev == null) {
+            val prev = lastOverlayJsonBytes
+            if (prev != null && prev.size == bytes.size && prev.contentEquals(bytes)) {
+                return false
+            }
+        }
+        lastOverlayJsonBytes = bytes
+        val parsed = parseOverlayJson(bytes)
+        if (parsed) {
+            hasOverlay = true
+            if (preloadedOvRev != null) {
+                lastOverlayRevision = preloadedOvRev
+            }
+        }
+        return parsed
+    }
+
+    private fun parseOverlayJson(bytes: ByteArray): Boolean {
+        val json = runCatching { JSONObject(bytes.decodeToString()) }.getOrNull() ?: return false
+        val view = json.optJSONObject("view")
+        val cursor = json.optJSONObject("cursor")
+        val persp = json.optJSONObject("perspective")
+
+        val activeTool = if (!json.isNull("active_tool")) {
+            json.optString("active_tool", "pen").ifEmpty { "pen" }
+        } else {
+            "pen"
+        }
+        val cursorKind = when {
+            !json.isNull("cursor_kind") -> json.optString("cursor_kind", "brush").ifEmpty { "brush" }
+            cursor != null && !cursor.isNull("kind") -> cursor.optString("kind", "brush").ifEmpty { "brush" }
+            else -> "brush"
+        }
+
+        val polys = mutableListOf<List<Pair<Double, Double>>>()
+        val rawPolys = json.optJSONArray("selection_polygons")
+        if (rawPolys != null) {
+            for (i in 0 until rawPolys.length()) {
+                val pts = parsePt2List(rawPolys.optJSONArray(i))
+                if (pts.size >= 2) polys.add(pts)
+            }
+        }
+
+        val selPreviewObj = json.optJSONObject("selection_preview")
+        val selectionPreview = selPreviewObj?.let { sp ->
+            SelectionPreviewData(
+                shape = sp.optString("shape", "rectangle"),
+                additive = sp.optBoolean("additive", false),
+                closed = sp.optBoolean("closed", true),
+                bounds = parseRect4(sp.optJSONArray("bounds")) ?: doubleArrayOf(0.0, 0.0, 0.0, 0.0),
+                points = parsePt2List(sp.optJSONArray("points")),
+                hover = parsePt2(sp.optJSONArray("hover")),
+            )
+        }
+
+        val shapePreviewObj = json.optJSONObject("shape_preview")
+        val shapePreview = shapePreviewObj?.let { sp ->
+            ShapePreviewData(
+                variant = sp.optString("variant", "rectangle"),
+                filled = sp.optBoolean("filled", false),
+                strokeWidth = sp.optDouble("stroke_width", 2.0),
+                colorArgb = sp.optLong("color_argb", 0xFF000000L).toInt(),
+                start = parsePt2(sp.optJSONArray("start")) ?: Pair(0.0, 0.0),
+                end = parsePt2(sp.optJSONArray("end")) ?: Pair(0.0, 0.0),
+                points = parsePt2List(sp.optJSONArray("points")),
+            )
+        }
+
+        val pLines = mutableListOf<PerspectiveLineData>()
+        val pHandles = mutableListOf<Pair<Double, Double>>()
+        val pVisible = persp?.optBoolean("visible", false) ?: false
+        if (pVisible && persp != null) {
+            val lArr = persp.optJSONArray("lines")
+            if (lArr != null) {
+                for (i in 0 until lArr.length()) {
+                    val l = lArr.optJSONObject(i) ?: continue
+                    pLines.add(
+                        PerspectiveLineData(
+                            x0 = l.optDouble("x0"),
+                            y0 = l.optDouble("y0"),
+                            x1 = l.optDouble("x1"),
+                            y1 = l.optDouble("y1"),
+                            isHorizon = l.optBoolean("is_horizon", false),
+                        ),
+                    )
+                }
+            }
+            val hArr = persp.optJSONArray("handles")
+            if (hArr != null) {
+                for (i in 0 until hArr.length()) {
+                    val hObj = hArr.optJSONObject(i) ?: continue
+                    pHandles.add(Pair(hObj.optDouble("x"), hObj.optDouble("y")))
+                }
+            }
+        }
+
+        val perspPenObj = json.optJSONObject("perspective_pen_preview")
+        val perspectivePenPreview = perspPenObj?.let { pp ->
+            val anchor = parsePt2(pp.optJSONArray("anchor"))
+            val target = parsePt2(pp.optJSONArray("target"))
+            val snapped = parsePt2(pp.optJSONArray("snapped"))
+            if (anchor != null && target != null && snapped != null) {
+                PerspectivePenPreviewData(
+                    anchor = anchor,
+                    target = target,
+                    snapped = snapped,
+                    valid = pp.optBoolean("valid", false),
+                )
+            } else {
+                null
+            }
+        }
+
+        val ftCorners = mutableListOf<Pair<Double, Double>>()
+        val ftHandles = mutableListOf<Triple<Double, Double, Boolean>>()
+        val ft = json.optJSONObject("free_transform")
+        if (ft != null && ft.optBoolean("active", false)) {
+            ftCorners.addAll(parsePt2List(ft.optJSONArray("corners")))
+            val hArr = ft.optJSONArray("handles")
+            if (hArr != null) {
+                for (i in 0 until hArr.length()) {
+                    val hObj = hArr.optJSONObject(i) ?: continue
+                    ftHandles.add(
+                        Triple(
+                            hObj.optDouble("x"),
+                            hObj.optDouble("y"),
+                            hObj.optString("kind") == "Rotation",
+                        ),
+                    )
+                }
+            }
+        }
+
+        val cPts = mutableListOf<Pair<Double, Double>>()
+        val rawCurve = json.optJSONArray("curve_points")
+        if (rawCurve != null) {
+            for (i in 0 until rawCurve.length()) {
+                val pt = rawCurve.optJSONObject(i) ?: continue
+                cPts.add(Pair(pt.optDouble("x"), pt.optDouble("y")))
+            }
+        }
+
+        val curvePenObj = json.optJSONObject("curve_pen")
+        val curvePen = if (curvePenObj != null) {
+            CurvePenData(
+                active = curvePenObj.optBoolean("active", false),
+                placing = curvePenObj.optBoolean("placing", false),
+                anchor = parsePt2(curvePenObj.optJSONArray("anchor")),
+                end = parsePt2(curvePenObj.optJSONArray("end")),
+                control = parsePt2(curvePenObj.optJSONArray("control")),
+                previewPoints = parsePt2List(curvePenObj.optJSONArray("preview_points")),
+            )
+        } else {
+            CurvePenData()
+        }
+
+        val textHover = json.optJSONObject("text_hover")?.let { th ->
+            val bounds = parseRect4(th.optJSONArray("bounds"))
+            val corners = parsePt2List(th.optJSONArray("corners")).takeIf { it.size == 4 } ?: emptyList()
+            if (bounds == null && corners.isEmpty()) {
+                null
+            } else {
+                val safeBounds = bounds ?: doubleArrayOf(
+                    corners.minOf { it.first },
+                    corners.minOf { it.second },
+                    corners.maxOf { it.first },
+                    corners.maxOf { it.second },
+                )
+                TextHoverData(bounds = safeBounds, corners = corners)
+            }
+        }
+
+        val textPreviewObj = json.optJSONObject("text_preview")
+        val textPreview = textPreviewObj?.takeIf { it.optBoolean("active", false) }?.let { tp ->
+            val origin = parsePt2(tp.optJSONArray("origin")) ?: Pair(0.0, 0.0)
+            val bounds = parseRect4(tp.optJSONArray("bounds"))
+                ?: doubleArrayOf(origin.first, origin.second, origin.first + 48.0, origin.second + 24.0)
+            val corners = parsePt2List(tp.optJSONArray("corners")).takeIf { it.size == 4 } ?: emptyList()
+            val caret = parseSeg2(tp.optJSONArray("caret"))
+            val selQuads = mutableListOf<List<Pair<Double, Double>>>()
+            val rawSelQuads = tp.optJSONArray("selection_quads")
+            if (rawSelQuads != null) {
+                for (i in 0 until rawSelQuads.length()) {
+                    val q = parsePt2List(rawSelQuads.optJSONArray(i))
+                    if (q.size == 4) selQuads.add(q)
+                }
+            }
+            val preeditUnderlines = mutableListOf<Pair<Pair<Double, Double>, Pair<Double, Double>>>()
+            val rawUnderlines = tp.optJSONArray("preedit_underlines")
+            if (rawUnderlines != null) {
+                for (i in 0 until rawUnderlines.length()) {
+                    val seg = parseSeg2(rawUnderlines.optJSONArray(i))
+                    if (seg != null) preeditUnderlines.add(seg)
+                }
+            }
+            val textHandles = mutableListOf<TextHandleData>()
+            val rawHandles = tp.optJSONArray("handles")
+            if (rawHandles != null) {
+                for (i in 0 until rawHandles.length()) {
+                    val hObj = rawHandles.optJSONObject(i) ?: continue
+                    val kind = hObj.optString("kind", "")
+                    val pos = parsePt2(hObj.optJSONArray("pos"))
+                    if (kind.isNotEmpty() && pos != null) {
+                        textHandles.add(TextHandleData(kind = kind, pos = pos))
+                    }
+                }
+            }
+            val hoverCursor = if (!tp.isNull("hover_cursor")) {
+                tp.optString("hover_cursor", "ibeam").ifEmpty { "ibeam" }
+            } else {
+                "ibeam"
+            }
+            TextPreviewData(
+                active = true,
+                sessionSeq = tp.optLong("session_seq", 0L),
+                origin = origin,
+                bounds = bounds,
+                corners = corners,
+                caret = caret,
+                selectionQuads = selQuads,
+                preeditUnderlines = preeditUnderlines,
+                handles = textHandles,
+                hoverCursor = hoverCursor,
+                isBoxMode = tp.optBoolean("is_box_mode", false),
+                rotationDeg = tp.optDouble("rotation_deg", 0.0),
+                hasPreedit = tp.optBoolean("has_preedit", false),
+                hasSelection = tp.optBoolean("has_selection", false),
+                creatingBox = if (tp.isNull("creating_box")) null else parseRect4(tp.optJSONArray("creating_box")),
+                caretRev = tp.optLong("caret_rev", 0L),
+                vertical = tp.optBoolean("vertical", false),
+            )
+        }
+
+        val ovW = json.optInt("canvas_width", 0)
+        val ovH = json.optInt("canvas_height", 0)
+        if (ovW > 0 && ovH > 0) {
+            canvasWidth = ovW
+            canvasHeight = ovH
+        }
+
+        overlay = OverlayState(
+            activeTool = activeTool,
+            cursorKind = cursorKind,
+            zoom = max(0.05, view?.optDouble("zoom", overlay.zoom) ?: overlay.zoom),
+            panX = view?.optDouble("pan_x", overlay.panX) ?: overlay.panX,
+            panY = view?.optDouble("pan_y", overlay.panY) ?: overlay.panY,
+            rotationDeg = view?.optDouble("rotation_deg", overlay.rotationDeg) ?: overlay.rotationDeg,
+            pixelGridVisible = view?.optBoolean("pixel_grid_visible", false) ?: false,
+            mirrorPreview = view?.optBoolean("mirror_preview", false) ?: false,
+            cursorVisible = cursor?.optBoolean("visible", false) ?: false,
+            cursorX = cursor?.optDouble("x", 0.0) ?: 0.0,
+            cursorY = cursor?.optDouble("y", 0.0) ?: 0.0,
+            cursorDiameter = cursor?.optDouble("diameter", 8.0) ?: 8.0,
+            selectionPolygons = polys,
+            selectionPreview = selectionPreview,
+            shapePreview = shapePreview,
+            perspectiveVisible = pVisible,
+            perspectiveLines = pLines,
+            perspectiveHandles = pHandles,
+            perspectivePenPreview = perspectivePenPreview,
+            freeTransformCorners = ftCorners,
+            freeTransformHandles = ftHandles,
+            curvePoints = cPts,
+            curvePen = curvePen,
+            textHover = textHover,
+            textPreview = textPreview,
+        )
+        return true
+    }
+
+    fun viewToCanvas(pos: Offset, viewSize: IntSize, rulerPx: Float): Pair<Double, Double> {
+        val ov = overlay
+        val r = rulerPx.toDouble()
+        val paintW = max(1.0, viewSize.width - r)
+        val paintH = max(1.0, viewSize.height - r)
+        val cx = r + paintW * 0.5 + ov.panX
+        val cy = r + paintH * 0.5 + ov.panY
+        val dx = pos.x - cx
+        val dy = pos.y - cy
+        val rad = -ov.rotationDeg * PI / 180.0
+        val cosR = cos(rad)
+        val sinR = sin(rad)
+        val invZ = 1.0 / max(0.05, ov.zoom)
+        val rx = (dx * cosR - dy * sinR) * invZ
+        val ry = (dx * sinR + dy * cosR) * invZ
+        var x = rx + canvasWidth * 0.5
+        val y = ry + canvasHeight * 0.5
+        if (ov.mirrorPreview) {
+            x = canvasWidth - x
+        }
+        return Pair(x, y)
+    }
+
+    fun canvasToView(px: Double, py: Double, viewSize: Size, rulerPx: Float): Offset {
+        val ov = overlay
+        val r = rulerPx.toDouble()
+        val paintW = max(1.0, viewSize.width - r)
+        val paintH = max(1.0, viewSize.height - r)
+        val lx = if (ov.mirrorPreview) (canvasWidth - px) else px
+        val ox = (lx - canvasWidth * 0.5) * ov.zoom
+        val oy = (py - canvasHeight * 0.5) * ov.zoom
+        val rad = ov.rotationDeg * PI / 180.0
+        val cosR = cos(rad)
+        val sinR = sin(rad)
+        val vx = r + paintW * 0.5 + ov.panX + (ox * cosR - oy * sinR)
+        val vy = r + paintH * 0.5 + ov.panY + (ox * sinR + oy * cosR)
+        return Offset(vx.toFloat(), vy.toFloat())
+    }
+}
+
+private fun selectRulerStep(zoom: Double, density: Float): Double {
+    val steps = doubleArrayOf(
+        1.0, 2.0, 5.0, 10.0, 20.0, 25.0, 50.0, 100.0, 200.0, 400.0, 500.0, 800.0, 1000.0, 2000.0,
+        4000.0, 8000.0,
+    )
+    val minSpacingPx = 72.0 * density.coerceAtLeast(1f)
+    val safeZ = max(0.05, zoom)
+    for (s in steps) {
+        if (s * safeZ >= minSpacingPx) return s
+    }
+    return 8000.0
+}
+
+private fun interpolateNeutralGray(brightness: Double, anchors: IntArray): Int {
+    val b = if (brightness.isFinite()) brightness.coerceIn(0.0, 1.0) else 0.50
+    val knots = doubleArrayOf(0.0, 0.25, 0.50, 0.80, 1.0)
+    val i0 = when {
+        b <= knots[1] -> 0
+        b <= knots[2] -> 1
+        b <= knots[3] -> 2
+        else -> 3
+    }
+    val i1 = i0 + 1
+    val span = knots[i1] - knots[i0]
+    val t = if (span <= 0.0) 0.0 else ((b - knots[i0]) / span).coerceIn(0.0, 1.0)
+    return (anchors[i0] + (anchors[i1] - anchors[i0]) * t).roundToInt().coerceIn(0, 255)
+}
+
+private fun neutralGrayColor(v: Int): Color {
+    val c = v.coerceIn(0, 255)
+    return Color((0xFF shl 24) or (c shl 16) or (c shl 8) or c)
+}
+
+private fun neutralGrayArgb(v: Int): Int {
+    val c = v.coerceIn(0, 255)
+    return (0xFF shl 24) or (c shl 16) or (c shl 8) or c
+}
+
+@Composable
+fun NativeContent(props: Props, actions: Actions, theme: Theme) {
+    val holder = remember { CanvasSurfaceHolder() }
+    val sprayState = remember { SprayTickState() }
+    val density = LocalDensity.current
+    val context = LocalContext.current
+    val clipboard = remember(context) {
+        runCatching { context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager }.getOrNull()
+    }
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val imeFocusRequester = remember { FocusRequester() }
+    val rulerPx = with(density) { 18.dp.toPx() }
+    val rulerFontPx = with(density) { 8.5.dp.toPx() }
+    val cornerFontPx = with(density) { 8.dp.toPx() }
+    val darkCanvasGray = interpolateNeutralGray(props.darkBrightness, intArrayOf(0x14, 0x1E, 0x28, 0x34, 0x3C))
+    val darkRulerGray = interpolateNeutralGray(props.darkBrightness, intArrayOf(0x1C, 0x27, 0x32, 0x3F, 0x48))
+    val rulerTextArgb = if (theme.dark) neutralGrayArgb((darkRulerGray + 128).coerceAtMost(255)) else 0xFF52525C.toInt()
+    val rulerPaint = remember(rulerFontPx, rulerTextArgb) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = rulerFontPx
+            color = rulerTextArgb
+        }
+    }
+    val cornerPaint = remember(cornerFontPx, rulerTextArgb) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = cornerFontPx
+            color = rulerTextArgb
+        }
+    }
+    var frameCounter by remember { mutableLongStateOf(0L) }
+    var marchingPhase by remember { mutableFloatStateOf(0f) }
+    var viewSize by remember { mutableStateOf(IntSize(1, 1)) }
+    var hoverViewPos by remember { mutableStateOf<Offset?>(null) }
+    var spacePressed by remember { mutableStateOf(false) }
+
+    // Direct canvas text editing, 0.53s caret blink & transparent IME proxy state
+    var caretVisible by remember { mutableStateOf(true) }
+    var lastCaretBlinkNanos by remember { mutableLongStateOf(System.nanoTime()) }
+    var textEditingActive by remember { mutableStateOf(false) }
+    var activeTextSessionSeq by remember { mutableLongStateOf(0L) }
+    var lastTextCaretRev by remember { mutableLongStateOf(-1L) }
+    var imeFieldValue by remember {
+        mutableStateOf(TextFieldValue(text = IME_SENTINEL, selection = TextRange(IME_SENTINEL.length)))
+    }
+    var imeHasPreedit by remember { mutableStateOf(false) }
+    var imeCommittedPrefixLen by remember { mutableStateOf(0) }
+    var lastTextTapMs by remember { mutableStateOf(0.0) }
+    var lastTextTapPos by remember { mutableStateOf(Offset.Zero) }
+    var textTapCount by remember { mutableStateOf(0) }
+
+    val latestProps by rememberUpdatedState(props)
+    val latestActions by rememberUpdatedState(actions)
+
+    fun syncAfterTextMutation(changed: Boolean) {
+        caretVisible = true
+        lastCaretBlinkNanos = System.nanoTime()
+        if (changed) {
+            holder.syncIfNeeded(force = false)
+            val tp = holder.overlay.textPreview
+            val editing = tp?.active == true && MisaRinCanvasBridge.textIsEditing()
+            textEditingActive = editing
+            if (editing && tp != null) {
+                activeTextSessionSeq = tp.sessionSeq
+                lastTextCaretRev = tp.caretRev
+            }
+        }
+        frameCounter++
+    }
+
+    // Automatically focus the transparent IME proxy and open the soft keyboard when text editing
+    // starts, and clear focus / dismiss the keyboard when text editing ends.
+    LaunchedEffect(textEditingActive, activeTextSessionSeq) {
+        if (textEditingActive) {
+            spacePressed = false
+            imeHasPreedit = false
+            imeCommittedPrefixLen = 0
+            imeFieldValue = TextFieldValue(
+                text = IME_SENTINEL,
+                selection = TextRange(IME_SENTINEL.length),
+            )
+            runCatching { imeFocusRequester.requestFocus() }
+            keyboardController?.show()
+        } else {
+            if (imeHasPreedit) {
+                imeHasPreedit = false
+                MisaRinCanvasBridge.textClearPreedit()
+            }
+            imeCommittedPrefixLen = 0
+            imeFieldValue = TextFieldValue(
+                text = IME_SENTINEL,
+                selection = TextRange(IME_SENTINEL.length),
+            )
+            keyboardController?.hide()
+            runCatching { focusManager.clearFocus(force = false) }
+        }
+    }
+
+    // Sync on Bern prop revision changes (never overwrite authoritative overlay zoom/rotation).
+    LaunchedEffect(
+        props.revision,
+        props.canvasWidth,
+        props.canvasHeight,
+        props.zoom,
+        props.rotationDeg,
+        props.mirrorPreview,
+        props.monochromePreview,
+        props.darkBrightness,
+        props.showPixelGrid,
+    ) {
+        if (props.canvasWidth > 0) holder.canvasWidth = props.canvasWidth.toInt()
+        if (props.canvasHeight > 0) holder.canvasHeight = props.canvasHeight.toInt()
+        if (holder.syncIfNeeded(force = true)) {
+            val tp = holder.overlay.textPreview
+            val editing = tp?.active == true && MisaRinCanvasBridge.textIsEditing()
+            textEditingActive = editing
+            if (editing && tp != null) {
+                activeTextSessionSeq = tp.sessionSeq
+                lastTextCaretRev = tp.caretRev
+            }
+            frameCounter++
+        }
+    }
+
+    // 60-120Hz Choreographer dirty-frame, 0.53s caret blink & continuous spray tick polling loop.
+    LaunchedEffect(Unit) {
+        while (true) {
+            withFrameNanos { frameTimeNanos ->
+                var sprayDirty = false
+                if (sprayState.active && holder.overlay.activeTool == "spray") {
+                    val nowMs = System.nanoTime() / 1_000_000.0
+                    val tickRes = MisaRinCanvasBridge.sprayTick(nowMs)
+                    if (tickRes != null) {
+                        if (tickRes != 0) sprayDirty = true
+                    } else if (nowMs - sprayState.lastFallbackMs >= 45.0) {
+                        // Compatible stationary-hold fallback when `nativeSprayTick` JNI is absent.
+                        sprayState.lastFallbackMs = nowMs
+                        val fallbackRes = runCatching {
+                            MisaRinCanvasBridge.nativePointerEvent(
+                                PTR_MOVE,
+                                sprayState.canvasX,
+                                sprayState.canvasY,
+                                sprayState.pressure,
+                                0.0,
+                                0.0,
+                                sprayState.deviceType,
+                                0,
+                                nowMs,
+                            )
+                        }.getOrDefault(0)
+                        if (fallbackRes != 0) sprayDirty = true
+                    }
+                }
+                val dirty = holder.syncIfNeeded(force = false) || sprayDirty
+                val hasAnts = holder.overlay.selectionPolygons.isNotEmpty() ||
+                    holder.overlay.selectionPreview != null
+                if (hasAnts) {
+                    marchingPhase = (marchingPhase + 0.5f) % 12f
+                }
+
+                var caretDirty = false
+                val tp = holder.overlay.textPreview
+                val editing = tp?.active == true && MisaRinCanvasBridge.textIsEditing()
+                if (editing != textEditingActive) {
+                    textEditingActive = editing
+                    if (editing && tp != null) {
+                        spacePressed = false
+                        activeTextSessionSeq = tp.sessionSeq
+                        lastTextCaretRev = tp.caretRev
+                        caretVisible = true
+                        lastCaretBlinkNanos = frameTimeNanos
+                        caretDirty = true
+                    } else {
+                        if (!caretVisible) {
+                            caretVisible = true
+                            caretDirty = true
+                        }
+                    }
+                } else if (editing && tp != null) {
+                    if (tp.sessionSeq != activeTextSessionSeq || tp.caretRev != lastTextCaretRev) {
+                        activeTextSessionSeq = tp.sessionSeq
+                        lastTextCaretRev = tp.caretRev
+                        if (!caretVisible) caretDirty = true
+                        caretVisible = true
+                        lastCaretBlinkNanos = frameTimeNanos
+                    } else if (tp.hasSelection && !tp.hasPreedit) {
+                        if (!caretVisible) {
+                            caretVisible = true
+                            caretDirty = true
+                        }
+                        lastCaretBlinkNanos = frameTimeNanos
+                    } else if (frameTimeNanos - lastCaretBlinkNanos >= CARET_BLINK_INTERVAL_NS) {
+                        caretVisible = !caretVisible
+                        lastCaretBlinkNanos = frameTimeNanos
+                        caretDirty = true
+                    }
+                } else if (!caretVisible) {
+                    caretVisible = true
+                    caretDirty = true
+                }
+
+                if (dirty || hasAnts || caretDirty) {
+                    frameCounter++
+                }
+            }
+        }
+    }
+
+    fun handleCanvasKeyEvent(ev: KeyEvent, fromImeProxy: Boolean): Boolean {
+        val editing = MisaRinCanvasBridge.textIsEditing()
+        if (editing) {
+            if (ev.type != KeyEventType.KeyDown) {
+                if (ev.key == Key.Spacebar && spacePressed) {
+                    spacePressed = false
+                }
+                return false
+            }
+            val shift = ev.isShiftPressed
+            val alt = ev.isAltPressed
+            val ctrl = ev.isCtrlPressed
+            val meta = ev.isMetaPressed
+            val primaryMod = ctrl || meta
+            var mods = 0
+            if (shift) mods = mods or MOD_SHIFT
+            if (alt) mods = mods or MOD_ALT
+            if (ctrl) mods = mods or MOD_CTRL
+            if (meta) mods = mods or MOD_CMD
+
+            val preeditActive = imeHasPreedit || (holder.overlay.textPreview?.hasPreedit == true)
+            // During active IME composition, let the IME consume navigation / Space / Enter / Backspace / Esc.
+            if (preeditActive && !primaryMod) {
+                return false
+            }
+
+            // Spacebar: never hijack for Hand pan while editing text.
+            if (ev.key == Key.Spacebar && !primaryMod && !alt) {
+                if (fromImeProxy) {
+                    return false
+                }
+                syncAfterTextMutation(MisaRinCanvasBridge.textInsert(" "))
+                return true
+            }
+
+            // Keypad Enter commits text session
+            if (ev.key == Key.NumPadEnter && !shift && !alt) {
+                syncAfterTextMutation(MisaRinCanvasBridge.textKeyAction(TEXT_ACTION_COMMIT, mods))
+                return true
+            }
+
+            // Ctrl/Meta + Alt + Arrow -> letter spacing / line height
+            if (primaryMod && alt) {
+                val spacingAction = when (ev.key) {
+                    Key.DirectionLeft -> TEXT_ACTION_DECREASE_LETTER_SPACING
+                    Key.DirectionRight -> TEXT_ACTION_INCREASE_LETTER_SPACING
+                    Key.DirectionUp -> TEXT_ACTION_DECREASE_LINE_HEIGHT
+                    Key.DirectionDown -> TEXT_ACTION_INCREASE_LINE_HEIGHT
+                    else -> 0
+                }
+                if (spacingAction != 0) {
+                    syncAfterTextMutation(MisaRinCanvasBridge.textKeyAction(spacingAction, mods))
+                    return true
+                }
+            }
+
+            // Ctrl / Meta editing, clipboard & style shortcuts
+            if (primaryMod && !alt) {
+                if (ev.key == Key.Enter || ev.key == Key.NumPadEnter) {
+                    syncAfterTextMutation(MisaRinCanvasBridge.textKeyAction(TEXT_ACTION_COMMIT, mods))
+                    return true
+                }
+                if (shift) {
+                    val shiftAction = when (ev.key) {
+                        Key.Z -> TEXT_ACTION_REDO
+                        Key.Comma -> TEXT_ACTION_DECREASE_FONT_SIZE
+                        Key.Period -> TEXT_ACTION_INCREASE_FONT_SIZE
+                        else -> 0
+                    }
+                    if (shiftAction != 0) {
+                        syncAfterTextMutation(MisaRinCanvasBridge.textKeyAction(shiftAction, mods))
+                        return true
+                    }
+                } else {
+                    when (ev.key) {
+                        Key.A -> {
+                            syncAfterTextMutation(MisaRinCanvasBridge.textKeyAction(TEXT_ACTION_SELECT_ALL, mods))
+                            return true
+                        }
+                        Key.Z -> {
+                            syncAfterTextMutation(MisaRinCanvasBridge.textKeyAction(TEXT_ACTION_UNDO, mods))
+                            return true
+                        }
+                        Key.Y -> {
+                            syncAfterTextMutation(MisaRinCanvasBridge.textKeyAction(TEXT_ACTION_REDO, mods))
+                            return true
+                        }
+                        Key.B -> {
+                            syncAfterTextMutation(MisaRinCanvasBridge.textKeyAction(TEXT_ACTION_TOGGLE_BOLD, mods))
+                            return true
+                        }
+                        Key.I -> {
+                            syncAfterTextMutation(MisaRinCanvasBridge.textKeyAction(TEXT_ACTION_TOGGLE_ITALIC, mods))
+                            return true
+                        }
+                        Key.U -> {
+                            syncAfterTextMutation(MisaRinCanvasBridge.textKeyAction(TEXT_ACTION_TOGGLE_UNDERLINE, mods))
+                            return true
+                        }
+                        Key.C -> {
+                            val copied = MisaRinCanvasBridge.textCopySelection(cut = false)
+                            if (!copied.isNullOrEmpty()) {
+                                runCatching {
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText("text", copied))
+                                }
+                            }
+                            syncAfterTextMutation(false)
+                            return true
+                        }
+                        Key.X -> {
+                            val cutText = MisaRinCanvasBridge.textCopySelection(cut = true)
+                            if (!cutText.isNullOrEmpty()) {
+                                runCatching {
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText("text", cutText))
+                                }
+                            }
+                            syncAfterTextMutation(cutText != null)
+                            return true
+                        }
+                        Key.V -> {
+                            val pasted = runCatching {
+                                val clip = clipboard?.primaryClip
+                                if (clip != null && clip.itemCount > 0) {
+                                    clip.getItemAt(0)?.coerceToText(context)?.toString()
+                                } else {
+                                    null
+                                }
+                            }.getOrNull()
+                            if (!pasted.isNullOrEmpty()) {
+                                val normalized = pasted.replace("\r\n", "\n").replace("\r", "\n")
+                                syncAfterTextMutation(MisaRinCanvasBridge.textInsert(normalized))
+                            }
+                            return true
+                        }
+                    }
+                }
+            }
+
+            // Navigation & editing keys
+            val navAction = when (ev.key) {
+                Key.DirectionLeft -> TEXT_ACTION_LEFT
+                Key.DirectionRight -> TEXT_ACTION_RIGHT
+                Key.DirectionUp -> TEXT_ACTION_UP
+                Key.DirectionDown -> TEXT_ACTION_DOWN
+                Key.MoveHome -> if (primaryMod) TEXT_ACTION_DOC_START else TEXT_ACTION_HOME
+                Key.MoveEnd -> if (primaryMod) TEXT_ACTION_DOC_END else TEXT_ACTION_END
+                Key.Backspace -> TEXT_ACTION_BACKSPACE
+                Key.Delete -> TEXT_ACTION_DELETE
+                Key.Enter -> if (primaryMod) TEXT_ACTION_COMMIT else TEXT_ACTION_NEWLINE
+                Key.Tab -> TEXT_ACTION_TAB
+                Key.Escape -> TEXT_ACTION_CANCEL
+                else -> 0
+            }
+            if (navAction != 0) {
+                syncAfterTextMutation(MisaRinCanvasBridge.textKeyAction(navAction, mods))
+                return true
+            }
+
+            // Hardware keyboard printable character fallback when Canvas itself holds focus
+            if (!fromImeProxy && !primaryMod && !alt) {
+                val cp = ev.utf16CodePoint
+                if (cp >= 0x20 && cp != 0x7F) {
+                    val str = String(Character.toChars(cp))
+                    syncAfterTextMutation(MisaRinCanvasBridge.textInsert(str))
+                    return true
+                }
+            }
+            return false
+        }
+
+        if (ev.key == Key.Spacebar && !ev.isCtrlPressed && !ev.isAltPressed && !ev.isMetaPressed) {
+            return when (ev.type) {
+                KeyEventType.KeyDown -> {
+                    spacePressed = true
+                    true
+                }
+                KeyEventType.KeyUp -> {
+                    if (spacePressed) {
+                        spacePressed = false
+                        runCatching {
+                            MisaRinCanvasBridge.gestureAt(
+                                GESTURE_PINCH_PAN_ROTATE,
+                                1.0,
+                                0.0,
+                                0.0,
+                                0.0,
+                                0.0,
+                                0.0,
+                                holder.overlay.zoom,
+                            )
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                else -> false
+            }
+        }
+        return false
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Transparent zero-interference BasicTextField focus proxy mounted ONLY while canvas text
+        // editing is active so Android soft keyboard & CJK IME work seamlessly on top of Canvas.
+        if (textEditingActive) {
+            BasicTextField(
+                value = imeFieldValue,
+                onValueChange = { next ->
+                    if (!MisaRinCanvasBridge.textIsEditing()) {
+                        imeFieldValue = TextFieldValue(
+                            text = IME_SENTINEL,
+                            selection = TextRange(IME_SENTINEL.length),
+                        )
+                        imeHasPreedit = false
+                        imeCommittedPrefixLen = 0
+                        return@BasicTextField
+                    }
+                    val comp = next.composition
+                    if (comp != null && !comp.collapsed) {
+                        val safeStart = comp.start.coerceIn(0, next.text.length)
+                        val safeEnd = comp.end.coerceIn(safeStart, next.text.length)
+                        // Forward any newly committed prefix before the active composition range.
+                        val rawPrefix = next.text.substring(0, safeStart).replace(IME_SENTINEL, "")
+                        var mutated = false
+                        if (rawPrefix.length > imeCommittedPrefixLen) {
+                            val delta = rawPrefix.substring(imeCommittedPrefixLen)
+                                .replace("\r\n", "\n")
+                                .replace("\r", "\n")
+                            if (delta.isNotEmpty()) {
+                                mutated = MisaRinCanvasBridge.textInsert(delta) || mutated
+                            }
+                            imeCommittedPrefixLen = rawPrefix.length
+                        }
+                        val preeditRaw = next.text.substring(safeStart, safeEnd)
+                        val preedit = preeditRaw.replace(IME_SENTINEL, "")
+                        val relStart = (next.selection.min - safeStart).coerceIn(0, preedit.length)
+                        val relEnd = (next.selection.max - safeStart).coerceIn(relStart, preedit.length)
+                        imeFieldValue = next
+                        if (preedit.isNotEmpty()) {
+                            imeHasPreedit = true
+                            mutated = MisaRinCanvasBridge.textSetPreedit(
+                                preedit,
+                                relStart,
+                                relEnd - relStart,
+                            ) || mutated
+                        } else if (imeHasPreedit) {
+                            imeHasPreedit = false
+                            mutated = MisaRinCanvasBridge.textClearPreedit() || mutated
+                        }
+                        syncAfterTextMutation(mutated)
+                    } else {
+                        val wasPreedit = imeHasPreedit
+                        imeHasPreedit = false
+                        var mutated = false
+                        if (next.text.isEmpty()) {
+                            // Sentinel character was deleted -> soft keyboard Backspace
+                            mutated = MisaRinCanvasBridge.textKeyAction(TEXT_ACTION_BACKSPACE, 0)
+                        } else {
+                            val cleaned = next.text.replace(IME_SENTINEL, "")
+                            val remaining = if (cleaned.length > imeCommittedPrefixLen) {
+                                cleaned.substring(imeCommittedPrefixLen)
+                            } else {
+                                ""
+                            }
+                            if (remaining.isNotEmpty()) {
+                                val normalized = remaining.replace("\r\n", "\n").replace("\r", "\n")
+                                mutated = MisaRinCanvasBridge.textInsert(normalized)
+                            } else if (wasPreedit) {
+                                mutated = MisaRinCanvasBridge.textClearPreedit()
+                            }
+                        }
+                        imeCommittedPrefixLen = 0
+                        imeFieldValue = TextFieldValue(
+                            text = IME_SENTINEL,
+                            selection = TextRange(IME_SENTINEL.length),
+                        )
+                        syncAfterTextMutation(mutated)
+                    }
+                },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Text,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Default,
+                ),
+                singleLine = false,
+                modifier = Modifier
+                    .size(1.dp)
+                    .alpha(0f)
+                    .focusRequester(imeFocusRequester)
+                    .onPreviewKeyEvent { ev -> handleCanvasKeyEvent(ev, fromImeProxy = true) },
+            )
+        }
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .focusable()
+                .onPreviewKeyEvent { ev -> handleCanvasKeyEvent(ev, fromImeProxy = false) }
+                .pointerInput(Unit) {
+                awaitEachGesture {
+                    var activeStrokeId: Long? = null
+                    var activeStrokeDev = DEV_TOUCH
+                    var viewPanning = false
+                    var viewRotating = false
+                    var multiClickHold = false
+                    var lastPanPos = Offset.Zero
+                    var lastRotateAngle: Double? = null
+                    var multiActive = false
+                    var multiMaxCount = 0
+                    var multiStartMs = 0L
+                    var multiMoved = 0f
+                    var prevCentroid = Offset.Zero
+                    var prevSpan = 0f
+                    var prevAngle = 0f
+
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val changes = event.changes
+                            val pressed = changes.filter { it.pressed }
+                            val nowMs = System.nanoTime() / 1_000_000.0
+                            val paintW = max(1.0, viewSize.width - rulerPx.toDouble())
+                            val paintH = max(1.0, viewSize.height - rulerPx.toDouble())
+                            val centerX = rulerPx.toDouble() + paintW * 0.5
+                            val centerY = rulerPx.toDouble() + paintH * 0.5
+
+                            // Mouse wheel focal zoom anchored at pointer relative to viewport center.
+                            if (event.type == PointerEventType.Scroll) {
+                                val first = changes.firstOrNull()
+                                val scrollY = first?.scrollDelta?.y?.toDouble() ?: 0.0
+                                if (first != null && abs(scrollY) > 1e-4) {
+                                    val factor = 1.12.pow(-scrollY.coerceIn(-3.0, 3.0))
+                                    val focalDx = first.position.x.toDouble() - centerX
+                                    val focalDy = first.position.y.toDouble() - centerY
+                                    runCatching {
+                                        if (MisaRinCanvasBridge.gestureAt(
+                                                GESTURE_PINCH_PAN_ROTATE,
+                                                factor,
+                                                0.0,
+                                                0.0,
+                                                0.0,
+                                                focalDx,
+                                                focalDy,
+                                                holder.overlay.zoom,
+                                            ) != 0
+                                        ) {
+                                            if (holder.syncIfNeeded(force = false)) frameCounter++
+                                        }
+                                    }
+                                    first.consume()
+                                }
+                                if (pressed.isEmpty()) break
+                                continue
+                            }
+
+                            if (pressed.size >= 2) {
+                                // Cancel any active finger stroke and switch to focal pinch/rotate/pan.
+                                sprayState.active = false
+                                if (activeStrokeId != null && activeStrokeDev == DEV_TOUCH && !viewPanning && !viewRotating) {
+                                    runCatching {
+                                        MisaRinCanvasBridge.nativePointerEvent(
+                                            PTR_CANCEL, 0.0, 0.0, 0.0, 0.0, 0.0, DEV_TOUCH, 0, nowMs,
+                                        )
+                                    }
+                                    activeStrokeId = null
+                                }
+                                viewPanning = false
+                                viewRotating = false
+                                lastRotateAngle = null
+
+                                val p0 = pressed[0].position
+                                val p1 = pressed[1].position
+                                val centroid = Offset((p0.x + p1.x) * 0.5f, (p0.y + p1.y) * 0.5f)
+                                val dx = p1.x - p0.x
+                                val dy = p1.y - p0.y
+                                val span = max(1f, hypot(dx, dy))
+                                val angle = atan2(dy, dx)
+
+                                if (!multiActive) {
+                                    multiActive = true
+                                    multiStartMs = System.currentTimeMillis()
+                                    multiMoved = 0f
+                                    prevCentroid = centroid
+                                    prevSpan = span
+                                    prevAngle = angle
+                                } else {
+                                    val panDx = (centroid.x - prevCentroid.x).toDouble()
+                                    val panDy = (centroid.y - prevCentroid.y).toDouble()
+                                    multiMoved += hypot(panDx.toFloat(), panDy.toFloat())
+                                    val scale = if (prevSpan > 1f) (span / prevSpan).toDouble() else 1.0
+                                    val dAngle = wrapAngleRad((angle - prevAngle).toDouble())
+                                    val focalDx = prevCentroid.x.toDouble() - centerX
+                                    val focalDy = prevCentroid.y.toDouble() - centerY
+                                    prevCentroid = centroid
+                                    prevSpan = span
+                                    prevAngle = angle
+                                    runCatching {
+                                        if (MisaRinCanvasBridge.gestureAt(
+                                                GESTURE_PINCH_PAN_ROTATE,
+                                                scale,
+                                                dAngle,
+                                                panDx,
+                                                panDy,
+                                                focalDx,
+                                                focalDy,
+                                                holder.overlay.zoom,
+                                            ) != 0
+                                        ) {
+                                            if (holder.syncIfNeeded(force = false)) frameCounter++
+                                        }
+                                    }
+                                }
+                                multiMaxCount = max(multiMaxCount, pressed.size)
+                                pressed.forEach { it.consume() }
+                                continue
+                            }
+
+                            if (multiActive) {
+                                if (pressed.isEmpty()) {
+                                    val elapsed = System.currentTimeMillis() - multiStartMs
+                                    if (elapsed < 280L && multiMoved < 24f) {
+                                        if (multiMaxCount == 2) {
+                                            runCatching {
+                                                MisaRinCanvasBridge.nativeGesture(
+                                                    GESTURE_TWO_FINGER_TAP_UNDO, 1.0, 0.0, 0.0, 0.0,
+                                                )
+                                            }
+                                            latestActions.undo()
+                                            if (holder.syncIfNeeded(force = false)) frameCounter++
+                                        } else if (multiMaxCount >= 3) {
+                                            runCatching {
+                                                MisaRinCanvasBridge.nativeGesture(
+                                                    GESTURE_THREE_FINGER_TAP_REDO, 1.0, 0.0, 0.0, 0.0,
+                                                )
+                                            }
+                                            latestActions.redo()
+                                            if (holder.syncIfNeeded(force = false)) frameCounter++
+                                        }
+                                    } else {
+                                        runCatching {
+                                            MisaRinCanvasBridge.gestureAt(
+                                                GESTURE_PINCH_PAN_ROTATE,
+                                                1.0,
+                                                0.0,
+                                                0.0,
+                                                0.0,
+                                                0.0,
+                                                0.0,
+                                                holder.overlay.zoom,
+                                            )
+                                        }
+                                        if (holder.syncIfNeeded(force = false)) frameCounter++
+                                    }
+                                    break
+                                }
+                                continue
+                            }
+
+                            val primary = changes.firstOrNull() ?: break
+                            val dev = when (primary.type) {
+                                PointerType.Stylus -> DEV_STYLUS
+                                PointerType.Eraser -> DEV_STYLUS_ERASER
+                                PointerType.Mouse -> DEV_MOUSE
+                                else -> DEV_TOUCH
+                            }
+                            val activeTool = holder.overlay.activeTool
+                            val isTextEditing = MisaRinCanvasBridge.textIsEditing()
+                            val effectiveSpace = spacePressed && !isTextEditing
+                            val isHandTool = effectiveSpace || activeTool == "hand"
+                            val isRotateTool = !effectiveSpace && activeTool == "rotate"
+
+                            // Respect touchDrawingEnabled palm/finger rejection toggle (except Hand/Rotate pan/rotate).
+                            if (dev == DEV_TOUCH && !latestProps.touchDrawingEnabled && !isHandTool && !isRotateTool) {
+                                if (pressed.isEmpty()) break
+                                continue
+                            }
+
+                            val pressure = if ((dev == DEV_STYLUS || dev == DEV_STYLUS_ERASER) &&
+                                latestProps.stylusPressureEnabled
+                            ) {
+                                primary.pressure.toDouble().coerceIn(0.0, 1.0)
+                            } else {
+                                1.0
+                            }
+
+                            if (activeStrokeId == null && primary.pressed) {
+                                if (primary.position.x < rulerPx || primary.position.y < rulerPx) {
+                                    break
+                                }
+                                if (dev != DEV_STYLUS_ERASER && isHandTool) {
+                                    activeStrokeId = primary.id.value
+                                    viewPanning = true
+                                    lastPanPos = primary.position
+                                    hoverViewPos = primary.position
+                                    primary.consume()
+                                    continue
+                                }
+                                if (dev != DEV_STYLUS_ERASER && isRotateTool) {
+                                    activeStrokeId = primary.id.value
+                                    viewRotating = true
+                                    lastRotateAngle = atan2(
+                                        primary.position.y.toDouble() - centerY,
+                                        primary.position.x.toDouble() - centerX,
+                                    )
+                                    hoverViewPos = primary.position
+                                    primary.consume()
+                                    continue
+                                }
+                                activeStrokeId = primary.id.value
+                                activeStrokeDev = dev
+                                hoverViewPos = primary.position
+                                val (cx, cy) = holder.viewToCanvas(primary.position, viewSize, rulerPx)
+
+                                // Multi-click selection in active text session (2=word, 3=line/column, 4=select all)
+                                if (activeTool == "text" && isTextEditing) {
+                                    val tapDist = hypot(
+                                        primary.position.x - lastTextTapPos.x,
+                                        primary.position.y - lastTextTapPos.y,
+                                    )
+                                    val tapDt = nowMs - lastTextTapMs
+                                    val maxTapSlop = 28f * density.density.coerceAtLeast(1f)
+                                    textTapCount = if (tapDt in 0.0..380.0 && tapDist <= maxTapSlop) {
+                                        (textTapCount + 1).coerceAtMost(4)
+                                    } else {
+                                        1
+                                    }
+                                    lastTextTapMs = nowMs
+                                    lastTextTapPos = primary.position
+                                    if (textTapCount >= 2) {
+                                        if (MisaRinCanvasBridge.textPointerClick(cx, cy, textTapCount, 0)) {
+                                            multiClickHold = true
+                                            syncAfterTextMutation(true)
+                                            primary.consume()
+                                            continue
+                                        }
+                                    }
+                                } else {
+                                    textTapCount = 0
+                                }
+
+                                sprayState.active = (activeTool == "spray")
+                                sprayState.canvasX = cx
+                                sprayState.canvasY = cy
+                                sprayState.pressure = pressure
+                                sprayState.deviceType = dev
+                                sprayState.lastFallbackMs = nowMs
+                                runCatching {
+                                    MisaRinCanvasBridge.nativePointerEvent(
+                                        PTR_DOWN, cx, cy, pressure, 0.0, 0.0, dev, 0, nowMs,
+                                    )
+                                }
+                                if (holder.syncIfNeeded(force = false)) frameCounter++
+                                if (activeTool == "text") {
+                                    val tp = holder.overlay.textPreview
+                                    val nowEditing = tp?.active == true && MisaRinCanvasBridge.textIsEditing()
+                                    textEditingActive = nowEditing
+                                    if (nowEditing) {
+                                        runCatching { imeFocusRequester.requestFocus() }
+                                        keyboardController?.show()
+                                    }
+                                }
+                                primary.consume()
+                            } else if (activeStrokeId == primary.id.value) {
+                                if (multiClickHold) {
+                                    primary.consume()
+                                    if (!primary.pressed) {
+                                        multiClickHold = false
+                                        activeStrokeId = null
+                                        break
+                                    }
+                                    continue
+                                }
+                                if (viewPanning) {
+                                    if (primary.pressed) {
+                                        val dx = (primary.position.x - lastPanPos.x).toDouble()
+                                        val dy = (primary.position.y - lastPanPos.y).toDouble()
+                                        lastPanPos = primary.position
+                                        hoverViewPos = primary.position
+                                        runCatching {
+                                            if (MisaRinCanvasBridge.gestureAt(
+                                                    GESTURE_PINCH_PAN_ROTATE,
+                                                    1.0,
+                                                    0.0,
+                                                    dx,
+                                                    dy,
+                                                    0.0,
+                                                    0.0,
+                                                    holder.overlay.zoom,
+                                                ) != 0
+                                            ) {
+                                                if (holder.syncIfNeeded(force = false)) frameCounter++
+                                            }
+                                        }
+                                        primary.consume()
+                                    } else {
+                                        viewPanning = false
+                                        activeStrokeId = null
+                                        runCatching {
+                                            MisaRinCanvasBridge.gestureAt(
+                                                GESTURE_PINCH_PAN_ROTATE,
+                                                1.0,
+                                                0.0,
+                                                0.0,
+                                                0.0,
+                                                0.0,
+                                                0.0,
+                                                holder.overlay.zoom,
+                                            )
+                                        }
+                                        if (holder.syncIfNeeded(force = false)) frameCounter++
+                                        primary.consume()
+                                        break
+                                    }
+                                    continue
+                                }
+                                if (viewRotating) {
+                                    if (primary.pressed) {
+                                        hoverViewPos = primary.position
+                                        val rx = primary.position.x.toDouble() - centerX
+                                        val ry = primary.position.y.toDouble() - centerY
+                                        if (hypot(rx, ry) >= 4.0) {
+                                            val angle = atan2(ry, rx)
+                                            val prev = lastRotateAngle
+                                            if (prev != null) {
+                                                val dAngle = wrapAngleRad(angle - prev)
+                                                if (abs(dAngle) > 1e-6) {
+                                                    runCatching {
+                                                        if (MisaRinCanvasBridge.gestureAt(
+                                                                GESTURE_PINCH_PAN_ROTATE,
+                                                                1.0,
+                                                                dAngle,
+                                                                0.0,
+                                                                0.0,
+                                                                0.0,
+                                                                0.0,
+                                                                holder.overlay.zoom,
+                                                            ) != 0
+                                                        ) {
+                                                            if (holder.syncIfNeeded(force = false)) frameCounter++
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            lastRotateAngle = angle
+                                        }
+                                        primary.consume()
+                                    } else {
+                                        viewRotating = false
+                                        lastRotateAngle = null
+                                        activeStrokeId = null
+                                        runCatching {
+                                            MisaRinCanvasBridge.gestureAt(
+                                                GESTURE_PINCH_PAN_ROTATE,
+                                                1.0,
+                                                0.0,
+                                                0.0,
+                                                0.0,
+                                                0.0,
+                                                0.0,
+                                                holder.overlay.zoom,
+                                            )
+                                        }
+                                        if (holder.syncIfNeeded(force = false)) frameCounter++
+                                        primary.consume()
+                                        break
+                                    }
+                                    continue
+                                }
+                                // Drain high-rate historical coalesced stylus samples.
+                                for (hist in primary.historical) {
+                                    val (hx, hy) = holder.viewToCanvas(hist.position, viewSize, rulerPx)
+                                    runCatching {
+                                        MisaRinCanvasBridge.nativePointerEvent(
+                                            PTR_MOVE, hx, hy, pressure, 0.0, 0.0, activeStrokeDev, 0,
+                                            hist.uptimeMillis.toDouble(),
+                                        )
+                                    }
+                                }
+                                val (cx, cy) = holder.viewToCanvas(primary.position, viewSize, rulerPx)
+                                val kind = if (primary.pressed) PTR_MOVE else PTR_UP
+                                hoverViewPos = if (primary.pressed) primary.position else null
+                                if (primary.pressed) {
+                                    sprayState.canvasX = cx
+                                    sprayState.canvasY = cy
+                                    sprayState.pressure = pressure
+                                } else {
+                                    sprayState.active = false
+                                }
+                                runCatching {
+                                    MisaRinCanvasBridge.nativePointerEvent(
+                                        kind, cx, cy, if (primary.pressed) pressure else 0.0,
+                                        0.0, 0.0, activeStrokeDev, 0, nowMs,
+                                    )
+                                }
+                                if (holder.syncIfNeeded(force = false)) frameCounter++
+                                primary.consume()
+                                if (!primary.pressed) {
+                                    activeStrokeId = null
+                                    break
+                                }
+                            } else if (!primary.pressed) {
+                                // Hover stylus/mouse position update.
+                                hoverViewPos = if (primary.position.x >= rulerPx && primary.position.y >= rulerPx) {
+                                    primary.position
+                                } else {
+                                    null
+                                }
+                                val (cx, cy) = holder.viewToCanvas(primary.position, viewSize, rulerPx)
+                                runCatching {
+                                    MisaRinCanvasBridge.nativePointerEvent(
+                                        PTR_HOVER, cx, cy, 0.0, 0.0, 0.0, dev, 0, nowMs,
+                                    )
+                                }
+                                holder.syncOverlayIfNeeded(force = false)
+                                frameCounter++
+                                break
+                            }
+                        }
+                    } finally {
+                        sprayState.active = false
+                    }
+                }
+            },
+    ) {
+        // Read frameCounter so Compose redraws whenever revision or marching ants update.
+        val _tick = frameCounter
+        viewSize = IntSize(size.width.toInt().coerceAtLeast(1), size.height.toInt().coerceAtLeast(1))
+
+        val backdrop = if (theme.dark) neutralGrayColor(darkCanvasGray) else Color(0xFFECECEF)
+        drawRect(color = backdrop, size = size)
+
+        val ov = holder.overlay
+        val d = density.density.coerceAtLeast(1f)
+        val paintW = max(1f, size.width - rulerPx)
+        val paintH = max(1f, size.height - rulerPx)
+        val cw = holder.canvasWidth.coerceAtLeast(1).toFloat()
+        val ch = holder.canvasHeight.coerceAtLeast(1).toFloat()
+        val z = max(0.05, ov.zoom).toFloat()
+
+        clipRect(rulerPx, rulerPx, size.width, size.height) {
+            withTransform({
+                translate(
+                    left = rulerPx + paintW * 0.5f + ov.panX.toFloat(),
+                    top = rulerPx + paintH * 0.5f + ov.panY.toFloat(),
+                )
+                rotate(degrees = ov.rotationDeg.toFloat(), pivot = Offset.Zero)
+                scale(scaleX = z, scaleY = z, pivot = Offset.Zero)
+                translate(left = -cw * 0.5f, top = -ch * 0.5f)
+            }) {
+                clipRect(0f, 0f, cw, ch) {
+                    // Transparent checkerboard
+                    drawRect(color = Color(0xFFF2F2F5), size = Size(cw, ch))
+                    val tile = max(4f, ceil(12f / z))
+                    var y = 0f
+                    var row = 0
+                    while (y < ch) {
+                        var x = if (row % 2 == 0) 0f else tile
+                        while (x < cw) {
+                            drawRect(
+                                color = Color(0xFFD1D1D9),
+                                topLeft = Offset(x, y),
+                                size = Size(tile, tile),
+                            )
+                            x += tile * 2f
+                        }
+                        y += tile
+                        row++
+                    }
+
+                    // Composited RGBA8 canvas bitmap
+                    holder.imageBitmap?.let { bmp ->
+                        drawImage(
+                            image = bmp,
+                            srcOffset = IntOffset.Zero,
+                            srcSize = IntSize(bmp.width, bmp.height),
+                            dstOffset = IntOffset.Zero,
+                            dstSize = IntSize(cw.toInt(), ch.toInt()),
+                            filterQuality = if (z >= 1f) FilterQuality.None else FilterQuality.Low,
+                        )
+                    }
+
+                    // Pixel grid when zoomed >= 4x
+                    if ((props.showPixelGrid || ov.pixelGridVisible) && z >= 4f) {
+                        val gridColor = Color(0x5580808C)
+                        val strokeW = 1f / z
+                        for (gx in 1 until holder.canvasWidth) {
+                            val fx = gx.toFloat()
+                            drawLine(gridColor, Offset(fx, 0f), Offset(fx, ch), strokeWidth = strokeW)
+                        }
+                        for (gy in 1 until holder.canvasHeight) {
+                            val fy = gy.toFloat()
+                            drawLine(gridColor, Offset(0f, fy), Offset(cw, fy), strokeWidth = strokeW)
+                        }
+                    }
+                }
+                drawRect(
+                    color = if (theme.dark) neutralGrayColor((darkCanvasGray + 46).coerceAtMost(255)) else Color(0xFFBCBCC6),
+                    topLeft = Offset.Zero,
+                    size = Size(cw, ch),
+                    style = Stroke(width = 1f / z),
+                )
+            }
+
+            // Crisp screen-space vector overlays
+            // 1. Perspective guide lines & VP handles
+            if (ov.perspectiveVisible) {
+                for (line in ov.perspectiveLines) {
+                    val p0 = holder.canvasToView(line.x0, line.y0, size, rulerPx)
+                    val p1 = holder.canvasToView(line.x1, line.y1, size, rulerPx)
+                    drawLine(
+                        color = if (line.isHorizon) Color(0xD9FFAE38) else Color(0x7342C7FF),
+                        start = p0,
+                        end = p1,
+                        strokeWidth = if (line.isHorizon) 2f else 1.25f,
+                    )
+                }
+                for ((hx, hy) in ov.perspectiveHandles) {
+                    val p = holder.canvasToView(hx, hy, size, rulerPx)
+                    drawCircle(color = Color(0xEB24A8FF), radius = 10f, center = p)
+                    drawCircle(color = Color.White, radius = 10f, center = p, style = Stroke(width = 2f))
+                }
+            }
+
+            // 2. Animated marching ants selection polygons
+            if (ov.selectionPolygons.isNotEmpty()) {
+                val path = Path()
+                for (poly in ov.selectionPolygons) {
+                    if (poly.size < 2) continue
+                    val first = holder.canvasToView(poly[0].first, poly[0].second, size, rulerPx)
+                    path.moveTo(first.x, first.y)
+                    for (idx in 1 until poly.size) {
+                        val pt = holder.canvasToView(poly[idx].first, poly[idx].second, size, rulerPx)
+                        path.lineTo(pt.x, pt.y)
+                    }
+                    path.close()
+                }
+                drawPath(path, color = Color(0xF2FFFFFF), style = Stroke(width = 2f))
+                drawPath(
+                    path,
+                    color = Color(0xF20D0D14),
+                    style = Stroke(
+                        width = 2f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f), marchingPhase * 2f),
+                    ),
+                )
+            }
+
+            // 3. Live selection preview (rectangle / ellipse / polygon rubber-band)
+            ov.selectionPreview?.let { sp ->
+                val canvasPts = if (sp.points.size >= 2) {
+                    sp.points
+                } else {
+                    val minX = sp.bounds[0]
+                    val minY = sp.bounds[1]
+                    val maxX = sp.bounds[2]
+                    val maxY = sp.bounds[3]
+                    if (abs(maxX - minX) > 0.01 || abs(maxY - minY) > 0.01) {
+                        if (sp.shape == "ellipse") {
+                            val ecx = (minX + maxX) * 0.5
+                            val ecy = (minY + maxY) * 0.5
+                            val rx = abs(maxX - minX) * 0.5
+                            val ry = abs(maxY - minY) * 0.5
+                            List(48) { idx ->
+                                val a = (idx / 48.0) * 2.0 * PI
+                                Pair(ecx + rx * cos(a), ecy + ry * sin(a))
+                            }
+                        } else {
+                            listOf(
+                                Pair(minX, minY),
+                                Pair(maxX, minY),
+                                Pair(maxX, maxY),
+                                Pair(minX, maxY),
+                            )
+                        }
+                    } else {
+                        emptyList()
+                    }
+                }
+                if (canvasPts.size >= 2) {
+                    val viewPts = canvasPts.map { holder.canvasToView(it.first, it.second, size, rulerPx) }
+                    val path = Path().apply {
+                        moveTo(viewPts[0].x, viewPts[0].y)
+                        for (idx in 1 until viewPts.size) {
+                            lineTo(viewPts[idx].x, viewPts[idx].y)
+                        }
+                        if (sp.closed) close()
+                    }
+                    if (sp.closed && viewPts.size >= 3) {
+                        val tint = if (sp.additive) Color(0x2433CC94) else Color(0x243D9EFF)
+                        drawPath(path, color = tint)
+                    }
+                    val accent = if (sp.additive) Color(0xF51FB87A) else Color(0xF52485FA)
+                    drawPath(path, color = Color(0xEBFFFFFF), style = Stroke(width = 2.2f))
+                    drawPath(
+                        path,
+                        color = accent,
+                        style = Stroke(
+                            width = 2.0f,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(9f, 9f), marchingPhase * 1.8f),
+                        ),
+                    )
+                    if (sp.shape == "polygon" && !sp.closed) {
+                        val vertexCount = if (sp.hover != null) max(0, viewPts.size - 1) else viewPts.size
+                        for (i in 0 until vertexCount) {
+                            val r = if (i == 0) 6.5f else 4.5f
+                            drawCircle(color = Color.White, radius = r, center = viewPts[i])
+                            drawCircle(
+                                color = Color(0xFF2485FA),
+                                radius = r,
+                                center = viewPts[i],
+                                style = Stroke(width = 2f),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4. Live shape tool preview (rectangle / ellipse / triangle / line)
+            ov.shapePreview?.let { shp ->
+                val canvasPts = if (shp.points.size >= 2) shp.points else listOf(shp.start, shp.end)
+                val viewPts = canvasPts.map { holder.canvasToView(it.first, it.second, size, rulerPx) }
+                if (viewPts.size >= 2) {
+                    val argb = shp.colorArgb
+                    val rawAlpha = ((argb ushr 24) and 0xFF) / 255f
+                    val alpha = max(0.45f, rawAlpha)
+                    val baseColor = Color(
+                        red = ((argb ushr 16) and 0xFF) / 255f,
+                        green = ((argb ushr 8) and 0xFF) / 255f,
+                        blue = (argb and 0xFF) / 255f,
+                        alpha = alpha,
+                    )
+                    val isLine = shp.variant == "line"
+                    val path = Path().apply {
+                        moveTo(viewPts[0].x, viewPts[0].y)
+                        for (idx in 1 until viewPts.size) {
+                            lineTo(viewPts[idx].x, viewPts[idx].y)
+                        }
+                        if (!isLine) close()
+                    }
+                    if (!isLine && shp.filled) {
+                        drawPath(path, color = baseColor.copy(alpha = (alpha * 0.72f).coerceIn(0.18f, 0.85f)))
+                    }
+                    val strokeW = (shp.strokeWidth * z).toFloat().coerceIn(1.5f, 256f)
+                    drawPath(
+                        path,
+                        color = baseColor.copy(alpha = alpha * 0.85f),
+                        style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                    drawPath(
+                        path,
+                        color = Color(0xE63DADFF),
+                        style = Stroke(
+                            width = 1.4f,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 7f), 0f),
+                        ),
+                    )
+                }
+            }
+
+            // 5. Perspective pen live alignment preview (green valid / red invalid)
+            ov.perspectivePenPreview?.let { pp ->
+                val a = holder.canvasToView(pp.anchor.first, pp.anchor.second, size, rulerPx)
+                val t = holder.canvasToView(pp.target.first, pp.target.second, size, rulerPx)
+                val s = holder.canvasToView(pp.snapped.first, pp.snapped.second, size, rulerPx)
+                val lineColor = if (pp.valid) Color(0xF52ED66B) else Color(0xF5F54747)
+                if (hypot(t.x - s.x, t.y - s.y) > 2f) {
+                    drawLine(
+                        color = lineColor.copy(alpha = 0.42f),
+                        start = a,
+                        end = t,
+                        strokeWidth = 1.5f,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 7f), 0f),
+                    )
+                }
+                drawLine(
+                    color = Color(0x8C000000),
+                    start = a,
+                    end = s,
+                    strokeWidth = 4.5f,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = lineColor,
+                    start = a,
+                    end = s,
+                    strokeWidth = 2.5f,
+                    cap = StrokeCap.Round,
+                )
+                drawCircle(color = Color.White, radius = 6.5f, center = a)
+                drawCircle(color = lineColor, radius = 6.5f, center = a, style = Stroke(width = 2.2f))
+                drawCircle(color = lineColor, radius = 5.5f, center = s)
+                drawCircle(color = Color.White, radius = 5.5f, center = s, style = Stroke(width = 1.8f))
+            }
+
+            // 6. Free transform quad & handles
+            if (ov.freeTransformCorners.size == 4) {
+                val pts = ov.freeTransformCorners.map { holder.canvasToView(it.first, it.second, size, rulerPx) }
+                val box = Path().apply {
+                    moveTo(pts[0].x, pts[0].y)
+                    lineTo(pts[1].x, pts[1].y)
+                    lineTo(pts[2].x, pts[2].y)
+                    lineTo(pts[3].x, pts[3].y)
+                    close()
+                }
+                drawPath(box, color = Color(0xF2409EFF), style = Stroke(width = 2.5f))
+                for ((hx, hy, isRot) in ov.freeTransformHandles) {
+                    val p = holder.canvasToView(hx, hy, size, rulerPx)
+                    if (isRot) {
+                        drawCircle(color = Color.White, radius = 8f, center = p)
+                        drawCircle(
+                            color = Color(0xFF2A86FA),
+                            radius = 8f,
+                            center = p,
+                            style = Stroke(width = 2f),
+                        )
+                    } else {
+                        drawRect(
+                            color = Color.White,
+                            topLeft = Offset(p.x - 6f, p.y - 6f),
+                            size = Size(12f, 12f),
+                        )
+                        drawRect(
+                            color = Color(0xFF2A86FA),
+                            topLeft = Offset(p.x - 6f, p.y - 6f),
+                            size = Size(12f, 12f),
+                            style = Stroke(width = 2f),
+                        )
+                    }
+                }
+            }
+
+            // 7. Curve pen committed nodes & interactive smooth curve preview
+            if (ov.curvePoints.isNotEmpty()) {
+                val pts = ov.curvePoints.map { holder.canvasToView(it.first, it.second, size, rulerPx) }
+                if (pts.size >= 2) {
+                    val path = Path().apply {
+                        moveTo(pts[0].x, pts[0].y)
+                        for (pt in pts.drop(1)) lineTo(pt.x, pt.y)
+                    }
+                    drawPath(path, color = Color(0xB8FA7A2E), style = Stroke(width = 2.0f))
+                }
+                for (pt in pts) {
+                    drawCircle(color = Color.White, radius = 5.5f, center = pt)
+                    drawCircle(
+                        color = Color(0xFFFA7A2E),
+                        radius = 5.5f,
+                        center = pt,
+                        style = Stroke(width = 2f),
+                    )
+                }
+            }
+            val cp = ov.curvePen
+            if (cp.active || cp.previewPoints.isNotEmpty()) {
+                val smoothPts = cp.previewPoints.map { holder.canvasToView(it.first, it.second, size, rulerPx) }
+                if (smoothPts.size >= 2) {
+                    val path = Path().apply {
+                        moveTo(smoothPts[0].x, smoothPts[0].y)
+                        for (pt in smoothPts.drop(1)) lineTo(pt.x, pt.y)
+                    }
+                    drawPath(
+                        path,
+                        color = Color(0x73000000),
+                        style = Stroke(width = 4.2f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                    drawPath(
+                        path,
+                        color = Color(0xF5FA7A2E),
+                        style = Stroke(width = 2.5f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                }
+                val anchorV = cp.anchor?.let { holder.canvasToView(it.first, it.second, size, rulerPx) }
+                val endV = cp.end?.let { holder.canvasToView(it.first, it.second, size, rulerPx) }
+                val ctrlV = cp.control?.let { holder.canvasToView(it.first, it.second, size, rulerPx) }
+                if (ctrlV != null) {
+                    val dashEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 7f), 0f)
+                    if (anchorV != null) {
+                        drawLine(
+                            color = Color(0xD947BDFF),
+                            start = anchorV,
+                            end = ctrlV,
+                            strokeWidth = 1.6f,
+                            pathEffect = dashEffect,
+                        )
+                    }
+                    if (endV != null) {
+                        drawLine(
+                            color = Color(0xD947BDFF),
+                            start = endV,
+                            end = ctrlV,
+                            strokeWidth = 1.6f,
+                            pathEffect = dashEffect,
+                        )
+                    }
+                    drawCircle(color = Color(0xF23DB8FF), radius = 6f, center = ctrlV)
+                    drawCircle(
+                        color = Color.White,
+                        radius = 6f,
+                        center = ctrlV,
+                        style = Stroke(width = 2f),
+                    )
+                }
+                anchorV?.let {
+                    drawCircle(color = Color.White, radius = 6.5f, center = it)
+                    drawCircle(
+                        color = Color(0xFFFA7A2E),
+                        radius = 6.5f,
+                        center = it,
+                        style = Stroke(width = 2.2f),
+                    )
+                }
+                endV?.let {
+                    drawCircle(color = Color.White, radius = 6.5f, center = it)
+                    drawCircle(
+                        color = Color(0xFFFA7A2E),
+                        radius = 6.5f,
+                        center = it,
+                        style = Stroke(width = 2.2f),
+                    )
+                }
+            }
+
+            // 8. Text hover highlight border (rotated-aware 1px crisp contrasting solid frame)
+            ov.textHover?.let { th ->
+                val hoverCorners = if (th.corners.size == 4) {
+                    th.corners.map { holder.canvasToView(it.first, it.second, size, rulerPx) }
+                } else {
+                    val hb = th.bounds
+                    listOf(
+                        holder.canvasToView(hb[0], hb[1], size, rulerPx),
+                        holder.canvasToView(hb[2], hb[1], size, rulerPx),
+                        holder.canvasToView(hb[2], hb[3], size, rulerPx),
+                        holder.canvasToView(hb[0], hb[3], size, rulerPx),
+                    )
+                }
+                val hBox = Path().apply {
+                    moveTo(hoverCorners[0].x, hoverCorners[0].y)
+                    lineTo(hoverCorners[1].x, hoverCorners[1].y)
+                    lineTo(hoverCorners[2].x, hoverCorners[2].y)
+                    lineTo(hoverCorners[3].x, hoverCorners[3].y)
+                    close()
+                }
+                drawPath(hBox, color = Color(0xB8FFFFFF), style = Stroke(width = 2.2f * d))
+                drawPath(hBox, color = Color(0xF538BDF8), style = Stroke(width = 1.0f * d))
+            }
+
+            // 8b. Active text session Photoshop-grade vector overlay:
+            // creatingBox, selectionQuads, rotated box frame, IME preedit underlines, 8+1 handles, blinking caret.
+            // (True text pixels are composited directly by Core `ActiveTextPreview`.)
+            ov.textPreview?.takeIf { it.active }?.let { tp ->
+                // 1. Live rubber-band creation box when dragging to create an area text box
+                tp.creatingBox?.takeIf { it.size >= 4 }?.let { cb ->
+                    val cPts = listOf(
+                        holder.canvasToView(cb[0], cb[1], size, rulerPx),
+                        holder.canvasToView(cb[2], cb[1], size, rulerPx),
+                        holder.canvasToView(cb[2], cb[3], size, rulerPx),
+                        holder.canvasToView(cb[0], cb[3], size, rulerPx),
+                    )
+                    val createPath = Path().apply {
+                        moveTo(cPts[0].x, cPts[0].y)
+                        lineTo(cPts[1].x, cPts[1].y)
+                        lineTo(cPts[2].x, cPts[2].y)
+                        lineTo(cPts[3].x, cPts[3].y)
+                        close()
+                    }
+                    drawPath(createPath, color = Color(0x1A3B82F6))
+                    drawPath(createPath, color = Color(0xE0FFFFFF), style = Stroke(width = 2.0f * d))
+                    drawPath(
+                        createPath,
+                        color = Color(0xFA2563EB),
+                        style = Stroke(
+                            width = 1.25f * d,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f * d, 4f * d), 0f),
+                        ),
+                    )
+                }
+
+                // Resolve 4 view-space corners (prefer rotated `corners`, fallback to `bounds`)
+                val viewCorners = if (tp.corners.size == 4) {
+                    tp.corners.map { holder.canvasToView(it.first, it.second, size, rulerPx) }
+                } else {
+                    val l = tp.bounds[0]
+                    val t = tp.bounds[1]
+                    val r = tp.bounds[2]
+                    val b = tp.bounds[3]
+                    listOf(
+                        holder.canvasToView(l, t, size, rulerPx),
+                        holder.canvasToView(r, t, size, rulerPx),
+                        holder.canvasToView(r, b, size, rulerPx),
+                        holder.canvasToView(l, b, size, rulerPx),
+                    )
+                }
+
+                // 2. Multi-line / multi-column selection quads (rotated-aware translucent Photoshop blue)
+                if (tp.selectionQuads.isNotEmpty()) {
+                    val selColor = Color(0x472563EB)
+                    for (quad in tp.selectionQuads) {
+                        if (quad.size < 4) continue
+                        val qp0 = holder.canvasToView(quad[0].first, quad[0].second, size, rulerPx)
+                        val qp1 = holder.canvasToView(quad[1].first, quad[1].second, size, rulerPx)
+                        val qp2 = holder.canvasToView(quad[2].first, quad[2].second, size, rulerPx)
+                        val qp3 = holder.canvasToView(quad[3].first, quad[3].second, size, rulerPx)
+                        val selPath = Path().apply {
+                            moveTo(qp0.x, qp0.y)
+                            lineTo(qp1.x, qp1.y)
+                            lineTo(qp2.x, qp2.y)
+                            lineTo(qp3.x, qp3.y)
+                            close()
+                        }
+                        drawPath(selPath, color = selColor)
+                    }
+                }
+
+                // 3. Text box boundary frame
+                val box = Path().apply {
+                    moveTo(viewCorners[0].x, viewCorners[0].y)
+                    lineTo(viewCorners[1].x, viewCorners[1].y)
+                    lineTo(viewCorners[2].x, viewCorners[2].y)
+                    lineTo(viewCorners[3].x, viewCorners[3].y)
+                    close()
+                }
+                if (tp.isBoxMode) {
+                    drawPath(box, color = Color(0x083B82F6))
+                    drawPath(box, color = Color(0xE0FFFFFF), style = Stroke(width = 2.0f * d))
+                    drawPath(
+                        box,
+                        color = Color(0xF52563EB),
+                        style = Stroke(
+                            width = 1.2f * d,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f * d, 3f * d), 0f),
+                        ),
+                    )
+                } else {
+                    drawPath(box, color = Color(0xCCFFFFFF), style = Stroke(width = 1.6f * d))
+                    drawPath(
+                        box,
+                        color = Color(0xE03B82F6),
+                        style = Stroke(
+                            width = 1.0f * d,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f * d, 4f * d), 0f),
+                        ),
+                    )
+                }
+
+                // 4. IME preedit underlines (white halo + crisp accent line)
+                if (tp.preeditUnderlines.isNotEmpty()) {
+                    for ((p0, p1) in tp.preeditUnderlines) {
+                        val u0 = holder.canvasToView(p0.first, p0.second, size, rulerPx)
+                        val u1 = holder.canvasToView(p1.first, p1.second, size, rulerPx)
+                        drawLine(
+                            color = Color(0xDBFFFFFF),
+                            start = u0,
+                            end = u1,
+                            strokeWidth = 3.2f * d,
+                            cap = StrokeCap.Round,
+                        )
+                        drawLine(
+                            color = Color(0xFA2563EB),
+                            start = u0,
+                            end = u1,
+                            strokeWidth = 2.0f * d,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+
+                // 5. 8+1 vector transform handles (square scale handles + stalked circular rotation handle)
+                if (tp.handles.isNotEmpty()) {
+                    val topMid = Offset(
+                        (viewCorners[0].x + viewCorners[1].x) * 0.5f,
+                        (viewCorners[0].y + viewCorners[1].y) * 0.5f,
+                    )
+                    tp.handles.firstOrNull { it.kind == "rotate" }?.let { rotH ->
+                        val rp = holder.canvasToView(rotH.pos.first, rotH.pos.second, size, rulerPx)
+                        drawLine(
+                            color = Color(0xD6FFFFFF),
+                            start = topMid,
+                            end = rp,
+                            strokeWidth = 2.4f * d,
+                        )
+                        drawLine(
+                            color = Color(0xF02563EB),
+                            start = topMid,
+                            end = rp,
+                            strokeWidth = 1.1f * d,
+                        )
+                    }
+                    val handleHalf = 3.5f * d
+                    val handleSize = Size(handleHalf * 2f, handleHalf * 2f)
+                    for (handle in tp.handles) {
+                        val hp = holder.canvasToView(handle.pos.first, handle.pos.second, size, rulerPx)
+                        if (handle.kind == "rotate") {
+                            drawCircle(color = Color.White, radius = 4.5f * d, center = hp)
+                            drawCircle(
+                                color = Color(0xFF2563EB),
+                                radius = 4.5f * d,
+                                center = hp,
+                                style = Stroke(width = 1.4f * d),
+                            )
+                            drawCircle(color = Color(0xFF2563EB), radius = 1.4f * d, center = hp)
+                        } else {
+                            val topLeft = Offset(hp.x - handleHalf, hp.y - handleHalf)
+                            drawRect(color = Color.White, topLeft = topLeft, size = handleSize)
+                            drawRect(
+                                color = Color(0xFF2563EB),
+                                topLeft = topLeft,
+                                size = handleSize,
+                                style = Stroke(width = 1.3f * d),
+                            )
+                        }
+                    }
+                } else {
+                    val handleHalf = 3.5f * d
+                    val handleSize = Size(handleHalf * 2f, handleHalf * 2f)
+                    for (corner in viewCorners) {
+                        val topLeft = Offset(corner.x - handleHalf, corner.y - handleHalf)
+                        drawRect(color = Color.White, topLeft = topLeft, size = handleSize)
+                        drawRect(
+                            color = Color(0xFF2563EB),
+                            topLeft = topLeft,
+                            size = handleSize,
+                            style = Stroke(width = 1.3f * d),
+                        )
+                    }
+                }
+
+                // 6. Blinking vector caret (0.53s cycle; visible when no selection or during IME preedit)
+                if ((!tp.hasSelection || tp.hasPreedit) && caretVisible) {
+                    tp.caret?.let { (c0, c1) ->
+                        val p0 = holder.canvasToView(c0.first, c0.second, size, rulerPx)
+                        val p1 = holder.canvasToView(c1.first, c1.second, size, rulerPx)
+                        drawLine(
+                            color = Color(0xE6FFFFFF),
+                            start = p0,
+                            end = p1,
+                            strokeWidth = 3.2f * d,
+                            cap = StrokeCap.Round,
+                        )
+                        drawLine(
+                            color = Color(0xFF185CE8),
+                            start = p0,
+                            end = p1,
+                            strokeWidth = 1.8f * d,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+            }
+
+            // 9. Tool-aware cursor overlay (uses local hover position so pure hover skips JSON parsing)
+            val cursorCenter = hoverViewPos ?: if (ov.cursorVisible) {
+                holder.canvasToView(ov.cursorX, ov.cursorY, size, rulerPx)
+            } else {
+                null
+            }
+            if (cursorCenter != null && !spacePressed) {
+                if (ov.cursorKind == "brush") {
+                    val radius = max(4f, (ov.cursorDiameter * z * 0.5).toFloat())
+                    drawCircle(
+                        color = Color(0xB8000000),
+                        radius = radius,
+                        center = cursorCenter,
+                        style = Stroke(width = 2.5f),
+                    )
+                    drawCircle(
+                        color = Color(0xEBFFFFFF),
+                        radius = radius,
+                        center = cursorCenter,
+                        style = Stroke(width = 1.25f),
+                    )
+                } else if (ov.cursorKind == "crosshair" ||
+                    ov.cursorKind == "eyedropper" ||
+                    ov.cursorKind == "bucket" ||
+                    ov.cursorKind == "wand"
+                ) {
+                    val gap = 3.0f * d
+                    val arm = 10.0f * d
+                    for ((col, w) in listOf(Color(0xC7000000) to 2.5f * d, Color(0xF5FFFFFF) to 1.1f * d)) {
+                        drawLine(col, Offset(cursorCenter.x - arm, cursorCenter.y), Offset(cursorCenter.x - gap, cursorCenter.y), strokeWidth = w)
+                        drawLine(col, Offset(cursorCenter.x + gap, cursorCenter.y), Offset(cursorCenter.x + arm, cursorCenter.y), strokeWidth = w)
+                        drawLine(col, Offset(cursorCenter.x, cursorCenter.y - arm), Offset(cursorCenter.x, cursorCenter.y - gap), strokeWidth = w)
+                        drawLine(col, Offset(cursorCenter.x, cursorCenter.y + gap), Offset(cursorCenter.x, cursorCenter.y + arm), strokeWidth = w)
+                    }
+                    drawCircle(color = Color(0xF5FFFFFF), radius = 1.25f * d, center = cursorCenter)
+                }
+            }
+        }
+
+        // 18dp Studio Darkroom Pixel Rulers (top + left + "px" corner + hover indicator hairlines)
+        if (size.width > rulerPx && size.height > rulerPx) {
+            val rulerBg = if (theme.dark) neutralGrayColor(darkRulerGray) else Color(0xFFE5E5E9)
+            val rulerBorder = if (theme.dark) neutralGrayColor((darkRulerGray + 36).coerceAtMost(255)) else Color(0xFFBCBCC6)
+            val majorTick = if (theme.dark) neutralGrayColor((darkRulerGray + 64).coerceAtMost(255)) else Color(0xFF8E8E98)
+            val minorTick = if (theme.dark) neutralGrayColor((darkRulerGray + 30).coerceAtMost(255)) else Color(0xFFB8B8C2)
+            val indicatorColor = if (theme.dark) Color(0xF0FFFFFF) else Color(0xEB111115)
+            val step = selectRulerStep(ov.zoom, d)
+            val subCount = if (step >= 4.0) (if (step.toInt() % 4 == 0) 4 else 5) else 1
+            val subStep = step / subCount.toDouble()
+            val originX = rulerPx.toDouble() + paintW * 0.5 + ov.panX - holder.canvasWidth * 0.5 * ov.zoom
+            val originY = rulerPx.toDouble() + paintH * 0.5 + ov.panY - holder.canvasHeight * 0.5 * ov.zoom
+
+            // Top ruler
+            clipRect(rulerPx, 0f, size.width, rulerPx) {
+                drawRect(color = rulerBg, topLeft = Offset(rulerPx, 0f), size = Size(paintW, rulerPx))
+                val minCX = (rulerPx - originX) / max(0.05, ov.zoom)
+                val maxCX = (size.width - originX) / max(0.05, ov.zoom)
+                var cxVal = floor(minCX / step) * step - step
+                val endCX = ceil(maxCX / step) * step + step
+                while (cxVal <= endCX) {
+                    for (s in 0 until subCount) {
+                        val tc = cxVal + s * subStep
+                        val sx = (originX + tc * ov.zoom).toFloat()
+                        if (sx < rulerPx - d || sx > size.width + d) continue
+                        val isMajor = s == 0
+                        val isMid = !isMajor && subCount == 4 && s == 2
+                        val tickH = (if (isMajor) 7f else if (isMid) 5f else 3f) * d
+                        drawLine(
+                            color = if (isMajor) majorTick else minorTick,
+                            start = Offset(sx, rulerPx - tickH),
+                            end = Offset(sx, rulerPx),
+                            strokeWidth = d,
+                        )
+                        if (isMajor) {
+                            val displayVal = if (ov.mirrorPreview) (holder.canvasWidth - tc) else tc
+                            drawContext.canvas.nativeCanvas.drawText(
+                                displayVal.roundToInt().toString(),
+                                sx + 2.5f * d,
+                                9.5f * d,
+                                rulerPaint,
+                            )
+                        }
+                    }
+                    cxVal += step
+                }
+                drawLine(
+                    color = rulerBorder,
+                    start = Offset(rulerPx, rulerPx - 0.5f * d),
+                    end = Offset(size.width, rulerPx - 0.5f * d),
+                    strokeWidth = d,
+                )
+            }
+
+            // Left ruler
+            clipRect(0f, rulerPx, rulerPx, size.height) {
+                drawRect(color = rulerBg, topLeft = Offset(0f, rulerPx), size = Size(rulerPx, paintH))
+                val minCY = (rulerPx - originY) / max(0.05, ov.zoom)
+                val maxCY = (size.height - originY) / max(0.05, ov.zoom)
+                var cyVal = floor(minCY / step) * step - step
+                val endCY = ceil(maxCY / step) * step + step
+                while (cyVal <= endCY) {
+                    for (s in 0 until subCount) {
+                        val tc = cyVal + s * subStep
+                        val sy = (originY + tc * ov.zoom).toFloat()
+                        if (sy < rulerPx - d || sy > size.height + d) continue
+                        val isMajor = s == 0
+                        val isMid = !isMajor && subCount == 4 && s == 2
+                        val tickW = (if (isMajor) 7f else if (isMid) 5f else 3f) * d
+                        drawLine(
+                            color = if (isMajor) majorTick else minorTick,
+                            start = Offset(rulerPx - tickW, sy),
+                            end = Offset(rulerPx, sy),
+                            strokeWidth = d,
+                        )
+                        if (isMajor) {
+                            val nc = drawContext.canvas.nativeCanvas
+                            nc.save()
+                            nc.translate(9.5f * d, sy - 2.5f * d)
+                            nc.rotate(-90f)
+                            nc.drawText(tc.roundToInt().toString(), 0f, 0f, rulerPaint)
+                            nc.restore()
+                        }
+                    }
+                    cyVal += step
+                }
+                drawLine(
+                    color = rulerBorder,
+                    start = Offset(rulerPx - 0.5f * d, rulerPx),
+                    end = Offset(rulerPx - 0.5f * d, size.height),
+                    strokeWidth = d,
+                )
+            }
+
+            // 1px bright white real-time hover/active cursor hairlines
+            val indicatorPt = hoverViewPos ?: if (ov.cursorVisible) {
+                holder.canvasToView(ov.cursorX, ov.cursorY, size, rulerPx)
+            } else {
+                null
+            }
+            if (indicatorPt != null) {
+                if (indicatorPt.x in rulerPx..size.width) {
+                    drawLine(
+                        color = indicatorColor,
+                        start = Offset(indicatorPt.x, 0f),
+                        end = Offset(indicatorPt.x, rulerPx),
+                        strokeWidth = d,
+                    )
+                }
+                if (indicatorPt.y in rulerPx..size.height) {
+                    drawLine(
+                        color = indicatorColor,
+                        start = Offset(0f, indicatorPt.y),
+                        end = Offset(rulerPx, indicatorPt.y),
+                        strokeWidth = d,
+                    )
+                }
+            }
+
+            // Top-left 18dp corner box with micro "px" label
+            drawRect(color = rulerBg, topLeft = Offset.Zero, size = Size(rulerPx, rulerPx))
+            drawLine(
+                color = rulerBorder,
+                start = Offset(rulerPx - 0.5f * d, 0f),
+                end = Offset(rulerPx - 0.5f * d, rulerPx),
+                strokeWidth = d,
+            )
+            drawLine(
+                color = rulerBorder,
+                start = Offset(0f, rulerPx - 0.5f * d),
+                end = Offset(rulerPx, rulerPx - 0.5f * d),
+                strokeWidth = d,
+            )
+            val unitText = "px" // bern-ignore-l10n
+            drawContext.canvas.nativeCanvas.drawText(
+                unitText,
+                3.5f * d,
+                11.5f * d,
+                cornerPaint,
+            )
+        }
+        }
+    }
+}

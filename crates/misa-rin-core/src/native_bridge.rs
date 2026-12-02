@@ -1,0 +1,2152 @@
+//! In-process C ABI & Android JNI bridge for cross-platform `NativeView` zero-copy canvas connection
+//! (macOS/iOS Swift `@_silgen_name`, Windows C++ `extern "C"`, GTK 4 Rust, Android JNI).
+//!
+//! C ABI Exports:
+//! - `misarin_bridge_canvas_dimensions(out_w, out_h) -> i32`
+//! - `misarin_bridge_render_composite_rgba(out_buf, buf_len, out_w, out_h, out_rev) -> i32`
+//! - `misarin_bridge_gpu_engine_handle() -> u64`
+//! - `misarin_bridge_pointer_event(kind, x, y, pressure, tilt_x, tilt_y, device_type, modifiers, timestamp_ms) -> i32`
+//! - `misarin_bridge_gesture(kind, scale, rotation_rad, dx, dy) -> i32`
+//! - `misarin_bridge_gesture_at(kind, scale, rotation_rad, dx, dy, focal_dx, focal_dy) -> i32`
+//! - `misarin_bridge_spray_tick(timestamp_ms) -> i32`
+//! - `misarin_bridge_fit_view(view_w, view_h) -> i32`
+//! - `misarin_bridge_set_hsv(h, s, v) -> i32`
+//! - `misarin_bridge_overlay_json(out_buf, buf_len) -> i32`
+//! - `misarin_bridge_revision() -> u64`
+//! - `misarin_bridge_viewport_revision() -> u64`
+//! - `misarin_bridge_read_viewport(out_vp) -> i32`
+//! - `misarin_bridge_report_perf(fps_x10, frame_time_us)`
+//!
+//! Android JNI Exports (`#[cfg(target_os = "android")]`):
+//! - `nativeCanvasDimensions`
+//! - `nativeRenderCompositeRgba`
+//! - `nativePointerEvent`
+//! - `nativeGesture`
+//! - `nativeOverlayJson`
+//! - `nativeRevision`
+
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant};
+
+use bern::wake::Waker;
+
+use crate::core_state::{self, CoreState};
+
+static ACTIVE_CORE: OnceLock<RwLock<Option<Arc<Mutex<CoreState>>>>> = OnceLock::new();
+static ACTIVE_WAKER: OnceLock<RwLock<Option<Waker>>> = OnceLock::new();
+static BRIDGE_REVISION: AtomicU64 = AtomicU64::new(1);
+static BRIDGE_PIXEL_REVISION: AtomicU64 = AtomicU64::new(1);
+static BRIDGE_OVERLAY_REVISION: AtomicU64 = AtomicU64::new(1);
+static BRIDGE_VIEWPORT_REVISION: AtomicU64 = AtomicU64::new(1);
+static BRIDGE_TEXT_EDITING: AtomicBool = AtomicBool::new(false);
+static DARK_CANVAS_BG_RGB: AtomicU32 = AtomicU32::new(0x0028_2828);
+static DARK_RULER_BG_RGB: AtomicU32 = AtomicU32::new(0x0032_3232);
+static BRIDGE_EPOCH: OnceLock<Instant> = OnceLock::new();
+static GESTURE_UI_SYNC_NEEDED: AtomicBool = AtomicBool::new(false);
+static LIVE_FPS_X10: AtomicU32 = AtomicU32::new(0);
+static LIVE_FRAME_TIME_US: AtomicU32 = AtomicU32::new(0);
+static PERF_OVERLAY_ENABLED: AtomicBool = AtomicBool::new(false);
+static LAST_PERF_WAKE_MS: AtomicU64 = AtomicU64::new(0);
+static PERF_WAKE_PENDING: AtomicBool = AtomicBool::new(false);
+const PERF_WAKE_THROTTLE_MS: u64 = 500;
+static LAST_HSV_WAKE_MS: AtomicU64 = AtomicU64::new(0);
+static HSV_TRAILING_SCHEDULED: AtomicBool = AtomicBool::new(false);
+const HSV_WAKE_THROTTLE_MS: u64 = 70;
+
+pub const VIEWPORT_FLAG_SHOW_RULERS: u32 = 1 << 0;
+pub const VIEWPORT_FLAG_SHOW_PIXEL_GRID: u32 = 1 << 1;
+pub const VIEWPORT_FLAG_MIRROR_PREVIEW: u32 = 1 << 2;
+pub const VIEWPORT_FLAG_BLACK_WHITE_PREVIEW: u32 = 1 << 3;
+pub const VIEWPORT_FLAG_HAS_ACTIVE_OVERLAY: u32 = 1 << 4;
+pub const VIEWPORT_FLAG_IS_SPRAYING: u32 = 1 << 5;
+pub const VIEWPORT_FLAG_PERF_OVERLAY_ENABLED: u32 = 1 << 6;
+
+/// Zero-copy, fixed-layout C ABI viewport snapshot read at display refresh rate (120Hz/240Hz)
+/// without JSON serialization or heap allocation.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MisarinBridgeViewport {
+    pub zoom: f64,
+    pub pan_x: f64,
+    pub pan_y: f64,
+    pub rotation_deg: f64,
+    pub canvas_w: u32,
+    pub canvas_h: u32,
+    /// bit 0: show_rulers, bit 1: show_pixel_grid, bit 2: mirror_preview,
+    /// bit 3: black_white_preview, bit 4: has_active_overlay, bit 5: is_spraying,
+    /// bit 6: perf_overlay_enabled
+    pub flags: u32,
+    pub _pad: u32,
+    pub viewport_rev: u64,
+    pub overlay_rev: u64,
+    pub pixel_rev: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ViewportStateFingerprint {
+    zoom_bits: u64,
+    pan_x_bits: u64,
+    pan_y_bits: u64,
+    rotation_deg_bits: u64,
+    canvas_w: u32,
+    canvas_h: u32,
+    flags: u32,
+}
+
+#[inline]
+fn compute_viewport_flags(core: &CoreState) -> u32 {
+    let doc = core.active_doc();
+    let mut flags = VIEWPORT_FLAG_SHOW_RULERS;
+    if doc.pixel_grid_visible {
+        flags |= VIEWPORT_FLAG_SHOW_PIXEL_GRID;
+    }
+    if doc.mirror_preview {
+        flags |= VIEWPORT_FLAG_MIRROR_PREVIEW;
+    }
+    if doc.black_white_preview {
+        flags |= VIEWPORT_FLAG_BLACK_WHITE_PREVIEW;
+    }
+    if core.has_active_overlay() {
+        flags |= VIEWPORT_FLAG_HAS_ACTIVE_OVERLAY;
+    }
+    if core.is_spraying() {
+        flags |= VIEWPORT_FLAG_IS_SPRAYING;
+    }
+    if core.prefs.show_fps_overlay {
+        flags |= VIEWPORT_FLAG_PERF_OVERLAY_ENABLED;
+    }
+    flags
+}
+
+#[inline]
+fn capture_viewport_fingerprint(core: &CoreState) -> ViewportStateFingerprint {
+    let doc = core.active_doc();
+    ViewportStateFingerprint {
+        zoom_bits: doc.view_zoom.to_bits(),
+        pan_x_bits: doc.view_pan_x.to_bits(),
+        pan_y_bits: doc.view_pan_y.to_bits(),
+        rotation_deg_bits: doc.view_rotation_deg.to_bits(),
+        canvas_w: doc.width,
+        canvas_h: doc.height,
+        flags: compute_viewport_flags(core),
+    }
+}
+
+fn monotonic_ms() -> u64 {
+    let start = BRIDGE_EPOCH.get_or_init(Instant::now);
+    start.elapsed().as_millis().min(u64::MAX as u128) as u64
+}
+
+fn core_slot() -> &'static RwLock<Option<Arc<Mutex<CoreState>>>> {
+    ACTIVE_CORE.get_or_init(|| RwLock::new(None))
+}
+
+fn waker_slot() -> &'static RwLock<Option<Waker>> {
+    ACTIVE_WAKER.get_or_init(|| RwLock::new(None))
+}
+
+/// Register the active `CoreState` instance for the in-process `NativeView` bridge.
+pub fn register_core(core: Arc<Mutex<CoreState>>) {
+    let (dark_brightness, show_fps_overlay, text_editing) = {
+        let guard = core
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        (
+            guard.appearance_tuning.dark_brightness,
+            guard.prefs.show_fps_overlay,
+            guard.is_text_editing_active(),
+        )
+    };
+    sync_dark_palette_colors(dark_brightness);
+    set_perf_overlay_enabled(show_fps_overlay);
+    sync_text_editing_flag_value(text_editing);
+    GESTURE_UI_SYNC_NEEDED.store(false, Ordering::Release);
+    *core_slot()
+        .write()
+        .unwrap_or_else(|poison| poison.into_inner()) = Some(core);
+    bump_revision();
+    bump_pixel_revision();
+    bump_overlay_revision();
+    bump_viewport_revision();
+}
+
+/// Lock-free update of the active text-editing state flag.
+#[inline]
+pub(crate) fn sync_text_editing_flag_value(active: bool) {
+    BRIDGE_TEXT_EDITING.store(active, Ordering::Release);
+}
+
+/// Synchronize `BRIDGE_TEXT_EDITING` from the active `CoreState`.
+pub fn sync_text_editing_flag() {
+    let active = active_core()
+        .map(|core_arc| {
+            let guard = core_arc
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.is_text_editing_active()
+        })
+        .unwrap_or(false);
+    BRIDGE_TEXT_EDITING.store(active, Ordering::Release);
+}
+
+/// Lock-free check whether an interactive canvas text editing session is currently active.
+#[inline]
+pub fn text_is_editing() -> bool {
+    BRIDGE_TEXT_EDITING.load(Ordering::Acquire)
+}
+
+/// Synchronize the lock-free darkroom canvas & ruler RGB caches from `dark_brightness`.
+pub fn sync_dark_palette_colors(brightness: f64) {
+    DARK_CANVAS_BG_RGB.store(core_state::dark_canvas_bg_rgb(brightness), Ordering::Release);
+    DARK_RULER_BG_RGB.store(core_state::dark_ruler_bg_rgb(brightness), Ordering::Release);
+}
+
+/// Read the active pure-neutral darkroom canvas surround color (`0x00RRGGBB`) without locking.
+pub fn dark_canvas_bg_rgb() -> u32 {
+    DARK_CANVAS_BG_RGB.load(Ordering::Acquire)
+}
+
+/// Read the active pure-neutral darkroom 18px ruler strip color (`0x00RRGGBB`) without locking.
+pub fn dark_ruler_bg_rgb() -> u32 {
+    DARK_RULER_BG_RGB.load(Ordering::Acquire)
+}
+
+/// Store the current Bern engine `Waker` so pointer/gesture FFI calls wake the UI loop.
+pub fn set_waker(waker: Option<Waker>) {
+    if let Some(w) = waker {
+        *waker_slot()
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(w);
+    }
+}
+
+/// Increment and return the monotonic canvas revision counter.
+pub fn bump_revision() -> u64 {
+    BRIDGE_REVISION.fetch_add(1, Ordering::AcqRel) + 1
+}
+
+/// Read the current monotonic revision without locking.
+pub fn current_revision() -> u64 {
+    BRIDGE_REVISION.load(Ordering::Acquire)
+}
+
+/// Increment and return the monotonic pixel-content revision counter.
+pub fn bump_pixel_revision() -> u64 {
+    BRIDGE_PIXEL_REVISION.fetch_add(1, Ordering::AcqRel) + 1
+}
+
+/// Read the current monotonic pixel-content revision without locking.
+pub fn current_pixel_revision() -> u64 {
+    BRIDGE_PIXEL_REVISION.load(Ordering::Acquire)
+}
+
+/// Increment and return the monotonic overlay-state revision counter.
+pub fn bump_overlay_revision() -> u64 {
+    BRIDGE_OVERLAY_REVISION.fetch_add(1, Ordering::AcqRel) + 1
+}
+
+/// Read the current monotonic overlay-state revision without locking.
+pub fn current_overlay_revision() -> u64 {
+    BRIDGE_OVERLAY_REVISION.load(Ordering::Acquire)
+}
+
+/// Increment and return the monotonic viewport-state revision counter.
+pub fn bump_viewport_revision() -> u64 {
+    BRIDGE_VIEWPORT_REVISION.fetch_add(1, Ordering::AcqRel) + 1
+}
+
+/// Read the current monotonic viewport-state revision without locking.
+pub fn current_viewport_revision() -> u64 {
+    BRIDGE_VIEWPORT_REVISION.load(Ordering::Acquire)
+}
+
+/// Mirror `prefs.show_fps_overlay` into a lock-free atomic so `misarin_bridge_report_perf`
+/// performs zero engine wakeups when the perf overlay is disabled.
+pub fn set_perf_overlay_enabled(enabled: bool) {
+    PERF_OVERLAY_ENABLED.store(enabled, Ordering::Release);
+    if !enabled {
+        PERF_WAKE_PENDING.store(false, Ordering::Release);
+    }
+}
+
+/// Read the latest live presenter FPS reported by the native canvas (`fps_x10 / 10.0`).
+#[inline]
+pub fn live_fps() -> f64 {
+    (LIVE_FPS_X10.load(Ordering::Acquire) as f64) / 10.0
+}
+
+/// Read the latest live presenter frame time in microseconds.
+#[inline]
+pub fn live_frame_time_us() -> u32 {
+    LIVE_FRAME_TIME_US.load(Ordering::Acquire)
+}
+
+/// Consume the lock-free pending perf-overlay refresh flag inside `MisaRinEngine::wake()`.
+#[inline]
+pub(crate) fn take_perf_wake_pending() -> bool {
+    PERF_WAKE_PENDING.swap(false, Ordering::AcqRel)
+}
+
+/// Record real-time presenter FPS (`fps * 10`) and frame time (`µs`) lock-free.
+/// Wakes `bern-engine` at most once per 500ms only when the performance overlay is enabled.
+pub fn report_perf(fps_x10: u32, frame_time_us: u32) {
+    LIVE_FPS_X10.store(fps_x10, Ordering::Release);
+    LIVE_FRAME_TIME_US.store(frame_time_us, Ordering::Release);
+    if PERF_OVERLAY_ENABLED.load(Ordering::Acquire) {
+        let now = monotonic_ms().max(1);
+        let prev = LAST_PERF_WAKE_MS.load(Ordering::Relaxed);
+        if (prev == 0 || now.saturating_sub(prev) >= PERF_WAKE_THROTTLE_MS)
+            && LAST_PERF_WAKE_MS
+                .compare_exchange(prev, now, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+        {
+            PERF_WAKE_PENDING.store(true, Ordering::Release);
+            wake_engine();
+        }
+    }
+}
+
+/// Read the authoritative viewport matrix, canvas dimensions, display flags, and monotonic
+/// revision counters under a minimal (< 5 µs) lock with zero allocations.
+pub fn read_viewport() -> Option<MisarinBridgeViewport> {
+    let core_arc = active_core()?;
+    let guard = core_arc
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let doc = guard.active_doc();
+    let flags = compute_viewport_flags(&guard);
+    Some(MisarinBridgeViewport {
+        zoom: doc.view_zoom,
+        pan_x: doc.view_pan_x,
+        pan_y: doc.view_pan_y,
+        rotation_deg: doc.view_rotation_deg,
+        canvas_w: doc.width,
+        canvas_h: doc.height,
+        flags,
+        _pad: 0,
+        viewport_rev: current_viewport_revision(),
+        overlay_rev: current_overlay_revision(),
+        pixel_rev: current_pixel_revision(),
+    })
+}
+
+fn wake_engine() {
+    if let Some(waker) = waker_slot()
+        .read()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone()
+    {
+        waker.wake();
+    }
+}
+
+/// Wake the Bern engine loop from a background worker thread after updating `CoreState`.
+pub(crate) fn wake_ui() {
+    wake_engine();
+}
+
+fn active_core() -> Option<Arc<Mutex<CoreState>>> {
+    core_slot()
+        .read()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone()
+}
+
+// =============================================================================
+// Safe Rust API (used directly by GTK 4 `canvas.gtk.rs` and Android JNI)
+// =============================================================================
+
+/// Read the active canvas dimensions in pixels without unsafe FFI.
+pub fn canvas_dimensions() -> Option<(u32, u32)> {
+    let core_arc = active_core()?;
+    let guard = core_arc
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let doc = guard.active_doc();
+    Some((doc.width, doc.height))
+}
+
+/// Zero-allocation composite pull into a caller-provided RGBA8 slice.
+///
+/// Returns `Some((width, height, revision, required_or_written))`:
+/// - When `out_buf.len() >= width * height * 4`, writes pixels in-place and returns `Ok((w, h, rev, written))`.
+/// - When `out_buf.len() < width * height * 4`, writes nothing and returns `Err((w, h, rev, required))`.
+/// - Returns `Ok((0, 0, rev, 0))` if no engine is registered.
+pub fn render_composite_rgba_into(
+    out_buf: &mut [u8],
+) -> Result<(u32, u32, u64, usize), (u32, u32, u64, usize)> {
+    let Some(core_arc) = active_core() else {
+        return Ok((0, 0, current_revision(), 0));
+    };
+    let mut guard = core_arc
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let rev = current_revision();
+    let doc = guard.active_doc_mut();
+    let w = doc.width;
+    let h = doc.height;
+    let required = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+    if out_buf.len() < required {
+        return Err((w, h, rev, required));
+    }
+    let written = doc.write_composite_rgba_into(&mut out_buf[..required], true);
+    Ok((w, h, rev, written))
+}
+
+/// Dispatch a pointer / stylus / touch event directly into the active engine.
+#[allow(clippy::too_many_arguments)]
+pub fn dispatch_pointer_event(
+    kind: u32,
+    x: f64,
+    y: f64,
+    pressure: f64,
+    tilt_x: f64,
+    tilt_y: f64,
+    device_type: u32,
+    modifiers: u32,
+    timestamp_ms: f64,
+) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let (changed, should_wake_ui, overlay_changed, viewport_changed, pixel_changed) = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let vp_before = capture_viewport_fingerprint(&guard);
+        let pixel_before = guard.active_doc().pixel_revision;
+        let (changed, should_wake_ui, overlay_changed) = guard.handle_pointer_event_detailed(
+            kind,
+            x,
+            y,
+            pressure,
+            tilt_x,
+            tilt_y,
+            device_type,
+            modifiers,
+            timestamp_ms,
+        );
+        let vp_after = capture_viewport_fingerprint(&guard);
+        let pixel_after = guard.active_doc().pixel_revision;
+        sync_text_editing_flag_value(guard.is_text_editing_active());
+        (
+            changed,
+            should_wake_ui,
+            overlay_changed,
+            vp_before != vp_after,
+            pixel_before != pixel_after,
+        )
+    };
+    if viewport_changed {
+        bump_viewport_revision();
+    }
+    if changed {
+        if pixel_changed || overlay_changed || !viewport_changed {
+            bump_revision();
+        }
+        if overlay_changed {
+            bump_overlay_revision();
+        }
+        if should_wake_ui {
+            wake_engine();
+        }
+        true
+    } else {
+        false
+    }
+}
+
+/// Automatically fit the active document centered inside `(view_w, view_h)` if it has not
+/// been manually adjusted or auto-fitted yet.
+pub fn dispatch_fit_view(view_w: f64, view_h: f64) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let changed = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.fit_active_view_to_viewport(view_w, view_h)
+    };
+    if changed {
+        bump_viewport_revision();
+        bump_revision();
+        bump_overlay_revision();
+        wake_engine();
+        true
+    } else {
+        false
+    }
+}
+
+/// Update the active primary color from HSV (`h`: 0–360, `s`: 0–1, `v`: 0–1) and wake the UI loop
+/// (throttled to ~70ms with a trailing flush so 120Hz wheel dragging stays silky smooth).
+pub fn dispatch_set_hsv(h: f64, s: f64, v: f64) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let (changed, text_session_active) = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let ok = guard.set_primary_color_hsv_bridge(h, s, v);
+        (ok, guard.text_tool.session_active)
+    };
+    if changed {
+        if text_session_active {
+            bump_revision();
+            bump_overlay_revision();
+        }
+        let now = monotonic_ms();
+        let last = LAST_HSV_WAKE_MS.load(Ordering::Relaxed);
+        if now.saturating_sub(last) >= HSV_WAKE_THROTTLE_MS {
+            LAST_HSV_WAKE_MS.store(now, Ordering::Relaxed);
+            wake_engine();
+        } else if !HSV_TRAILING_SCHEDULED.swap(true, Ordering::AcqRel) {
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_millis(HSV_WAKE_THROTTLE_MS));
+                HSV_TRAILING_SCHEDULED.store(false, Ordering::Release);
+                LAST_HSV_WAKE_MS.store(monotonic_ms(), Ordering::Relaxed);
+                wake_engine();
+            });
+        }
+        true
+    } else {
+        false
+    }
+}
+
+/// Dispatch a multi-touch or Apple Pencil gesture directly into the active engine
+/// (default focal point at viewport center `(0.0, 0.0)`).
+pub fn dispatch_gesture(
+    kind: u32,
+    scale: f64,
+    rotation_rad: f64,
+    dx: f64,
+    dy: f64,
+) -> bool {
+    dispatch_gesture_at(kind, scale, rotation_rad, dx, dy, 0.0, 0.0)
+}
+
+/// Dispatch a multi-touch, trackpad, wheel, or screen-space Hand/Rotate gesture anchored at
+/// viewport-center-relative focal point `(focal_dx, focal_dy)`.
+#[allow(clippy::too_many_arguments)]
+pub fn dispatch_gesture_at(
+    kind: u32,
+    scale: f64,
+    rotation_rad: f64,
+    dx: f64,
+    dy: f64,
+    focal_dx: f64,
+    focal_dy: f64,
+) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let is_end_flush = kind == 0
+        && (scale - 1.0).abs() < 1e-9
+        && rotation_rad.abs() < 1e-9
+        && dx.abs() < 1e-9
+        && dy.abs() < 1e-9;
+    let is_pure_pan = kind == 0
+        && !is_end_flush
+        && (scale - 1.0).abs() < 1e-6
+        && rotation_rad.abs() < 1e-6;
+    let (changed, viewport_changed, overlay_changed) = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let vp_before = capture_viewport_fingerprint(&guard);
+        let ov_before = guard.active_doc().overlay_revision;
+        let ok = guard.handle_gesture_at(kind, scale, rotation_rad, dx, dy, focal_dx, focal_dy);
+        let vp_after = capture_viewport_fingerprint(&guard);
+        let ov_after = guard.active_doc().overlay_revision;
+        (ok, vp_before != vp_after, ov_before != ov_after)
+    };
+    if changed {
+        if kind != 0 {
+            bump_revision();
+            if viewport_changed {
+                bump_viewport_revision();
+            }
+            if overlay_changed {
+                bump_overlay_revision();
+            }
+            wake_engine();
+        } else if is_end_flush {
+            if viewport_changed {
+                bump_viewport_revision();
+            }
+            // Only wake UI once at gesture end if zoom or rotation changed during the gesture.
+            // Pure pan never updates any UI widget so it causes zero wakeups.
+            if GESTURE_UI_SYNC_NEEDED.swap(false, Ordering::AcqRel) {
+                wake_engine();
+            }
+        } else {
+            // Continuous pan / zoom / rotate: bump ONLY viewport_rev — never overlay_rev,
+            // never doc.revision, and zero periodic UI wakeups while the gesture is in flight.
+            bump_viewport_revision();
+            if !is_pure_pan {
+                GESTURE_UI_SYNC_NEEDED.store(true, Ordering::Release);
+            }
+        }
+        true
+    } else {
+        false
+    }
+}
+
+/// Advance continuous `SprayMode::Splatter` particle emission while holding pointer stationary.
+pub fn dispatch_spray_tick(timestamp_ms: f64) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let changed = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.handle_spray_tick(timestamp_ms)
+    };
+    if changed {
+        bump_revision();
+        true
+    } else {
+        false
+    }
+}
+
+/// Typed lightweight 120Hz overlay snapshot for direct Rust consumers (e.g. GTK 4 `canvas.gtk.rs`)
+/// without JSON serialization/deserialization overhead.
+#[derive(Clone, Debug, Default)]
+pub struct OverlaySnapshot {
+    pub revision: u64,
+    pub canvas_width: u32,
+    pub canvas_height: u32,
+    pub active_tool: String,
+    pub cursor_kind: String,
+    pub zoom: f64,
+    pub pan_x: f64,
+    pub pan_y: f64,
+    pub rotation_deg: f64,
+    pub pixel_grid_visible: bool,
+    pub black_white_preview: bool,
+    pub mirror_preview: bool,
+    pub cursor_visible: bool,
+    pub cursor_x: f64,
+    pub cursor_y: f64,
+    pub cursor_diameter: f64,
+    pub selection_polygons: Vec<Vec<[u32; 2]>>,
+    pub perspective_visible: bool,
+    pub perspective_lines: Vec<(f64, f64, f64, f64, bool)>,
+    pub perspective_handles: Vec<(f64, f64)>,
+    pub free_transform_corners: Option<[[f64; 2]; 4]>,
+    pub free_transform_handles: Vec<(f64, f64, bool)>,
+    pub curve_points: Vec<(f64, f64)>,
+    pub dark_canvas_bg_rgb: u32,
+    pub dark_ruler_bg_rgb: u32,
+}
+
+/// Read the current overlay state directly as a typed Rust struct (used by GTK 4 `canvas.gtk.rs`).
+pub fn overlay_snapshot() -> Option<OverlaySnapshot> {
+    let core_arc = active_core()?;
+    let guard = core_arc
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let doc = guard.active_doc();
+    let perspective_visible = doc.perspective.visible
+        && doc.perspective.mode != misa_rin_creative::PerspectiveGuideMode::Off;
+    let perspective_lines = if perspective_visible {
+        doc.perspective
+            .generate_guide_lines(doc.width as f64, doc.height as f64)
+            .into_iter()
+            .map(|seg| (seg.start.x, seg.start.y, seg.end.x, seg.end.y, seg.is_horizon))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut perspective_handles = Vec::new();
+    if perspective_visible {
+        perspective_handles.push((doc.perspective.vp1.x, doc.perspective.vp1.y));
+        if doc.perspective.mode != misa_rin_creative::PerspectiveGuideMode::OnePoint {
+            if let Some(vp2) = doc.perspective.vp2 {
+                perspective_handles.push((vp2.x, vp2.y));
+            }
+        }
+        if doc.perspective.mode == misa_rin_creative::PerspectiveGuideMode::ThreePoint {
+            if let Some(vp3) = doc.perspective.vp3 {
+                perspective_handles.push((vp3.x, vp3.y));
+            }
+        }
+    }
+    let (free_transform_corners, free_transform_handles) = if let Some(ft) = doc.free_transform.as_ref() {
+        let c = ft.state.corners();
+        let corners = [
+            [c[0].x, c[0].y],
+            [c[1].x, c[1].y],
+            [c[2].x, c[2].y],
+            [c[3].x, c[3].y],
+        ];
+        let rot_dist = ft.state.rotation_handle_distance(doc.view_zoom);
+        let handles = [
+            misa_rin_creative::FreeTransformHandle::TopLeft,
+            misa_rin_creative::FreeTransformHandle::Top,
+            misa_rin_creative::FreeTransformHandle::TopRight,
+            misa_rin_creative::FreeTransformHandle::Right,
+            misa_rin_creative::FreeTransformHandle::BottomRight,
+            misa_rin_creative::FreeTransformHandle::Bottom,
+            misa_rin_creative::FreeTransformHandle::BottomLeft,
+            misa_rin_creative::FreeTransformHandle::Left,
+            misa_rin_creative::FreeTransformHandle::Rotation,
+        ]
+        .into_iter()
+        .map(|h| {
+            let pt = ft.state.handle_position(h, Some(rot_dist));
+            let is_rot = matches!(h, misa_rin_creative::FreeTransformHandle::Rotation);
+            (pt.x, pt.y, is_rot)
+        })
+        .collect();
+        (Some(corners), handles)
+    } else {
+        (None, Vec::new())
+    };
+    let curve_points = doc
+        .curve_pen
+        .points()
+        .iter()
+        .map(|pt| (pt.position.x, pt.position.y))
+        .collect();
+    let cursor_diameter = match guard.active_tool {
+        misa_rin_protocol::misarin::CanvasTool::Eraser => guard.prefs.eraser_stroke_width,
+        misa_rin_protocol::misarin::CanvasTool::Spray => guard.prefs.spray_stroke_width,
+        misa_rin_protocol::misarin::CanvasTool::Smudge => guard.prefs.smudge_stroke_width,
+        misa_rin_protocol::misarin::CanvasTool::Liquify => guard.prefs.liquify_stroke_width,
+        misa_rin_protocol::misarin::CanvasTool::SelectionPen => guard.selection_pen_size,
+        _ => guard.prefs.pen_stroke_width,
+    };
+
+    Some(OverlaySnapshot {
+        revision: current_revision(),
+        canvas_width: doc.width,
+        canvas_height: doc.height,
+        active_tool: CoreState::active_tool_id(&guard.active_tool).to_string(),
+        cursor_kind: CoreState::cursor_kind_id(&guard.active_tool, doc.free_transform.is_some())
+            .to_string(),
+        zoom: doc.view_zoom,
+        pan_x: doc.view_pan_x,
+        pan_y: doc.view_pan_y,
+        rotation_deg: doc.view_rotation_deg,
+        pixel_grid_visible: doc.pixel_grid_visible,
+        black_white_preview: doc.black_white_preview,
+        mirror_preview: doc.mirror_preview,
+        cursor_visible: guard.hover_active,
+        cursor_x: guard.hover_x,
+        cursor_y: guard.hover_y,
+        cursor_diameter,
+        selection_polygons: doc.selection_ant_polygons(),
+        perspective_visible,
+        perspective_lines,
+        perspective_handles,
+        free_transform_corners,
+        free_transform_handles,
+        curve_points,
+        dark_canvas_bg_rgb: dark_canvas_bg_rgb(),
+        dark_ruler_bg_rgb: dark_ruler_bg_rgb(),
+    })
+}
+
+/// Serialize lightweight 120Hz overlay instructions as a JSON string.
+pub fn overlay_json_string() -> String {
+    let Some(core_arc) = active_core() else {
+        return String::new();
+    };
+    let guard = core_arc
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    guard.build_overlay_json()
+}
+
+// --- Safe Rust Direct Canvas Text Editing API (GTK 4 / Android JNI / Tests) ---
+
+fn finish_text_bridge_mutation(
+    changed: bool,
+    wake_ui: bool,
+    pixel_changed: bool,
+    overlay_changed: bool,
+    viewport_changed: bool,
+) -> bool {
+    if viewport_changed {
+        bump_viewport_revision();
+    }
+    if changed {
+        if pixel_changed {
+            bump_pixel_revision();
+        }
+        if overlay_changed || pixel_changed {
+            bump_overlay_revision();
+        }
+        bump_revision();
+        if wake_ui {
+            wake_engine();
+        }
+        true
+    } else {
+        false
+    }
+}
+
+/// Insert committed UTF-8 text into the active canvas text session.
+pub fn dispatch_text_insert(text: &str) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let (changed, pixel_changed, overlay_changed, viewport_changed) = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let vp_before = capture_viewport_fingerprint(&guard);
+        let pix_before = guard.active_doc().pixel_revision;
+        let ov_before = guard.active_doc().overlay_revision;
+        let ok = guard.text_insert(text);
+        sync_text_editing_flag_value(guard.is_text_editing_active());
+        let vp_after = capture_viewport_fingerprint(&guard);
+        let pix_after = guard.active_doc().pixel_revision;
+        let ov_after = guard.active_doc().overlay_revision;
+        (ok, pix_before != pix_after, ov_before != ov_after, vp_before != vp_after)
+    };
+    finish_text_bridge_mutation(changed, changed, pixel_changed, overlay_changed, viewport_changed)
+}
+
+/// Set active IME preedit (marked text) and selection within preedit (UTF-16 offsets).
+pub fn dispatch_text_set_preedit(text: &str, sel_start_utf16: u32, sel_len_utf16: u32) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let (changed, pixel_changed, overlay_changed, viewport_changed) = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let vp_before = capture_viewport_fingerprint(&guard);
+        let pix_before = guard.active_doc().pixel_revision;
+        let ov_before = guard.active_doc().overlay_revision;
+        let ok = guard.text_set_preedit(text, sel_start_utf16, sel_len_utf16);
+        sync_text_editing_flag_value(guard.is_text_editing_active());
+        let vp_after = capture_viewport_fingerprint(&guard);
+        let pix_after = guard.active_doc().pixel_revision;
+        let ov_after = guard.active_doc().overlay_revision;
+        (ok, pix_before != pix_after, ov_before != ov_after, vp_before != vp_after)
+    };
+    finish_text_bridge_mutation(changed, changed, pixel_changed, overlay_changed, viewport_changed)
+}
+
+/// Clear active IME preedit text without committing it.
+pub fn dispatch_text_clear_preedit() -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let (changed, pixel_changed, overlay_changed, viewport_changed) = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let vp_before = capture_viewport_fingerprint(&guard);
+        let pix_before = guard.active_doc().pixel_revision;
+        let ov_before = guard.active_doc().overlay_revision;
+        let ok = guard.text_clear_preedit();
+        sync_text_editing_flag_value(guard.is_text_editing_active());
+        let vp_after = capture_viewport_fingerprint(&guard);
+        let pix_after = guard.active_doc().pixel_revision;
+        let ov_after = guard.active_doc().overlay_revision;
+        (ok, pix_before != pix_after, ov_before != ov_after, vp_before != vp_after)
+    };
+    finish_text_bridge_mutation(changed, changed, pixel_changed, overlay_changed, viewport_changed)
+}
+
+/// Dispatch a cross-platform keyboard editing / navigation / style action (`TEXT_ACTION_*`).
+pub fn dispatch_text_key_action(action_code: u32, modifiers: u32) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let (changed, wake_ui, pixel_changed, overlay_changed, viewport_changed) = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let vp_before = capture_viewport_fingerprint(&guard);
+        let pix_before = guard.active_doc().pixel_revision;
+        let ov_before = guard.active_doc().overlay_revision;
+        let (ok, should_wake) = guard.text_key_action(action_code, modifiers);
+        sync_text_editing_flag_value(guard.is_text_editing_active());
+        let vp_after = capture_viewport_fingerprint(&guard);
+        let pix_after = guard.active_doc().pixel_revision;
+        let ov_after = guard.active_doc().overlay_revision;
+        (
+            ok,
+            should_wake,
+            pix_before != pix_after,
+            ov_before != ov_after,
+            vp_before != vp_after,
+        )
+    };
+    finish_text_bridge_mutation(changed, wake_ui, pixel_changed, overlay_changed, viewport_changed)
+}
+
+/// Dispatch a multi-click selection event (1=caret, 2=word, 3=line/column, 4+=all).
+pub fn dispatch_text_pointer_click(
+    canvas_x: f64,
+    canvas_y: f64,
+    click_count: u32,
+    modifiers: u32,
+) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let (changed, wake_ui, pixel_changed, overlay_changed, viewport_changed) = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let vp_before = capture_viewport_fingerprint(&guard);
+        let pix_before = guard.active_doc().pixel_revision;
+        let ov_before = guard.active_doc().overlay_revision;
+        let (ok, should_wake) =
+            guard.text_pointer_click(canvas_x, canvas_y, click_count, modifiers);
+        sync_text_editing_flag_value(guard.is_text_editing_active());
+        let vp_after = capture_viewport_fingerprint(&guard);
+        let pix_after = guard.active_doc().pixel_revision;
+        let ov_after = guard.active_doc().overlay_revision;
+        (
+            ok,
+            should_wake,
+            pix_before != pix_after,
+            ov_before != ov_after,
+            vp_before != vp_after,
+        )
+    };
+    finish_text_bridge_mutation(changed, wake_ui, pixel_changed, overlay_changed, viewport_changed)
+}
+
+/// Copy (or cut when `cut == true`) the active text selection.
+pub fn dispatch_text_copy_selection(cut: bool) -> Option<String> {
+    let core_arc = active_core()?;
+    let (selected, wake_ui, pixel_changed, overlay_changed, viewport_changed) = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let vp_before = capture_viewport_fingerprint(&guard);
+        let pix_before = guard.active_doc().pixel_revision;
+        let ov_before = guard.active_doc().overlay_revision;
+        let (sel, mutated) = guard.text_copy_selection(cut);
+        sync_text_editing_flag_value(guard.is_text_editing_active());
+        let vp_after = capture_viewport_fingerprint(&guard);
+        let pix_after = guard.active_doc().pixel_revision;
+        let ov_after = guard.active_doc().overlay_revision;
+        (
+            sel,
+            mutated,
+            pix_before != pix_after,
+            ov_before != ov_after,
+            vp_before != vp_after,
+        )
+    };
+    if wake_ui {
+        finish_text_bridge_mutation(true, true, pixel_changed, overlay_changed, viewport_changed);
+    }
+    selected
+}
+
+/// Read the active display text content (including IME preedit) as UTF-8.
+pub fn text_content_utf8() -> Option<String> {
+    let core_arc = active_core()?;
+    let guard = core_arc
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    guard.text_get_display_content()
+}
+
+/// Set active text selection using UTF-16 code-unit `(loc, len)` offsets.
+pub fn dispatch_text_set_selection_utf16(loc: u32, len: u32) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let (changed, pixel_changed, overlay_changed, viewport_changed) = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let vp_before = capture_viewport_fingerprint(&guard);
+        let pix_before = guard.active_doc().pixel_revision;
+        let ov_before = guard.active_doc().overlay_revision;
+        let ok = guard.text_set_selection_utf16(loc, len);
+        let vp_after = capture_viewport_fingerprint(&guard);
+        let pix_after = guard.active_doc().pixel_revision;
+        let ov_after = guard.active_doc().overlay_revision;
+        (ok, pix_before != pix_after, ov_before != ov_after, vp_before != vp_after)
+    };
+    finish_text_bridge_mutation(changed, false, pixel_changed, overlay_changed, viewport_changed)
+}
+
+/// Read IME caret segment (canvas coordinates) and UTF-16 selected/marked ranges.
+pub fn text_ime_state() -> Option<(f32, f32, f32, f32, u32, u32, u32, u32)> {
+    let core_arc = active_core()?;
+    let mut guard = core_arc
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    guard.text_get_ime_state()
+}
+
+// =============================================================================
+// C ABI Exports (macOS/iOS SwiftUI, Windows WinUI 3 / XAML Islands)
+// =============================================================================
+
+/// Read the active canvas dimensions in pixels.
+/// Returns `1` on success, `0` when no active engine is registered.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_canvas_dimensions(out_w: *mut u32, out_h: *mut u32) -> i32 {
+    let Some((w, h)) = canvas_dimensions() else {
+        return 0;
+    };
+    if !out_w.is_null() {
+        // SAFETY: caller provides a valid writable pointer.
+        unsafe {
+            *out_w = w;
+        }
+    }
+    if !out_h.is_null() {
+        // SAFETY: caller provides a valid writable pointer.
+        unsafe {
+            *out_h = h;
+        }
+    }
+    1
+}
+
+/// Pull the latest composited RGBA8 frame (with all 27 blend modes, clipping masks,
+/// live filter preview, B&W proof, and horizontal mirror preview) directly into `out_buf`
+/// with zero intermediate pixel buffer allocation.
+///
+/// If `out_buf` is null or `buf_len` is smaller than `width * height * 4`, writes
+/// `out_w`/`out_h`/`out_rev` and returns the required byte length as negative (`-(required as i32)`),
+/// or `0` if unavailable. On success, copies pixels into `out_buf` and returns bytes written (`> 0`).
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_render_composite_rgba(
+    out_buf: *mut u8,
+    buf_len: usize,
+    out_w: *mut u32,
+    out_h: *mut u32,
+    out_rev: *mut u64,
+) -> i32 {
+    let Some(core_arc) = active_core() else {
+        return 0;
+    };
+    let mut guard = core_arc
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let rev = current_revision();
+    let doc = guard.active_doc_mut();
+    let w = doc.width;
+    let h = doc.height;
+    let required = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+
+    if !out_w.is_null() {
+        // SAFETY: caller provides a valid writable pointer.
+        unsafe {
+            *out_w = w;
+        }
+    }
+    if !out_h.is_null() {
+        // SAFETY: caller provides a valid writable pointer.
+        unsafe {
+            *out_h = h;
+        }
+    }
+    if !out_rev.is_null() {
+        // SAFETY: caller provides a valid writable pointer.
+        unsafe {
+            *out_rev = rev;
+        }
+    }
+
+    if out_buf.is_null() || buf_len < required {
+        return -(required.min(i32::MAX as usize) as i32);
+    }
+
+    // SAFETY: `out_buf` is non-null and holds at least `buf_len >= required` writable bytes.
+    let out_slice = unsafe { std::slice::from_raw_parts_mut(out_buf, required) };
+    let written = doc.write_composite_rgba_into(out_slice, true);
+    written.min(i32::MAX as usize) as i32
+}
+
+/// Return the underlying wgpu `misa-rin-engine` GPU canvas engine handle (0 when CPU-only/headless).
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_gpu_engine_handle() -> u64 {
+    let Some(core_arc) = active_core() else {
+        return 0;
+    };
+    let mut guard = core_arc
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    guard.ensure_gpu_engine_handle()
+}
+
+/// Dispatch a native pointer / stylus / touch event directly into the painting engine.
+///
+/// - `kind`: 0=Down, 1=Move, 2=Up, 3=Cancel, 4=Hover
+/// - `device_type`: 0=Mouse, 1=Stylus, 2=Touch, 3=StylusEraser
+/// - `modifiers`: bitmask (1=Shift, 2=Alt, 4=Ctrl, 8=Meta, 16=Space)
+/// Returns `1` if the canvas or engine state changed, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_pointer_event(
+    kind: u32,
+    x: f64,
+    y: f64,
+    pressure: f64,
+    tilt_x: f64,
+    tilt_y: f64,
+    device_type: u32,
+    modifiers: u32,
+    timestamp_ms: f64,
+) -> i32 {
+    if dispatch_pointer_event(
+        kind,
+        x,
+        y,
+        pressure,
+        tilt_x,
+        tilt_y,
+        device_type,
+        modifiers,
+        timestamp_ms,
+    ) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Dispatch a multi-touch or Apple Pencil gesture directly into the engine.
+///
+/// - `kind`: 0=Pinch/Pan/Rotate, 1=TwoFingerTapUndo, 2=TwoFingerFlickReset,
+///   3=ApplePencilDoubleTap, 4=ThreeFingerTapRedo
+/// Returns `1` if handled/changed, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_gesture(
+    kind: u32,
+    scale: f64,
+    rotation_rad: f64,
+    dx: f64,
+    dy: f64,
+) -> i32 {
+    if dispatch_gesture(kind, scale, rotation_rad, dx, dy) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Dispatch a multi-touch, trackpad, wheel, or screen-space Hand/Rotate gesture anchored at
+/// viewport-center-relative focal point `(focal_dx, focal_dy)`.
+///
+/// Returns `1` if handled/changed, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_gesture_at(
+    kind: u32,
+    scale: f64,
+    rotation_rad: f64,
+    dx: f64,
+    dy: f64,
+    focal_dx: f64,
+    focal_dy: f64,
+) -> i32 {
+    if dispatch_gesture_at(kind, scale, rotation_rad, dx, dy, focal_dx, focal_dy) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Advance continuous `SprayMode::Splatter` particle emission while holding pointer stationary.
+/// Returns `1` if new spray particles were drawn, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_spray_tick(timestamp_ms: f64) -> i32 {
+    if dispatch_spray_tick(timestamp_ms) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Fit the active canvas centered into `(view_w, view_h)` on first open or canvas size change.
+/// Returns `1` if `view_zoom` was updated, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_fit_view(view_w: f64, view_h: f64) -> i32 {
+    if dispatch_fit_view(view_w, view_h) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Update the active primary color from HSV (`h`: 0–360, `s`: 0–1, `v`: 0–1) at 120Hz
+/// from the native color wheel and wake the Bern UI loop.
+/// Returns `1` if the color or hue changed, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_set_hsv(h: f64, s: f64, v: f64) -> i32 {
+    if dispatch_set_hsv(h, s, v) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Serialize lightweight 120Hz overlay instructions (marching ants polygons, 1/2/3-point
+/// perspective lines & VP handles, free-transform 10 handles, curve pen points, brush cursor,
+/// pixel grid) as UTF-8 JSON into `out_buf`.
+///
+/// Returns bytes written on success, negative required length if `out_buf` is too small or null,
+/// or `0` if no active engine is registered.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_overlay_json(out_buf: *mut u8, buf_len: usize) -> i32 {
+    let json = overlay_json_string();
+    if json.is_empty() {
+        return 0;
+    }
+    let json_bytes = json.as_bytes();
+    let required = json_bytes.len();
+    if out_buf.is_null() || buf_len < required {
+        return -(required.min(i32::MAX as usize) as i32);
+    }
+    // SAFETY: `out_buf` is non-null with at least `required` writable bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(json_bytes.as_ptr(), out_buf, required);
+    }
+    required.min(i32::MAX as usize) as i32
+}
+
+/// Atomic monotonically increasing revision number for zero-overhead dirty-frame checks
+/// from `CADisplayLink` / `SwapChain` / `Choreographer` / `GtkGLArea`.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_revision() -> u64 {
+    current_revision()
+}
+
+/// Atomic monotonically increasing pixel-only revision number (does NOT advance on
+/// viewport pan/zoom/rotate/hover).
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_pixel_revision() -> u64 {
+    current_pixel_revision()
+}
+
+/// Atomic monotonically increasing overlay-state revision number (does NOT advance on
+/// pure brush strokes, hover, or local pan/zoom gestures).
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_overlay_revision() -> u64 {
+    current_overlay_revision()
+}
+
+/// Atomic monotonically increasing viewport-state revision number (advances on pan/zoom/rotate,
+/// canvas resize/tab switch, display flag toggles, and active-overlay/spray state transitions).
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_viewport_revision() -> u64 {
+    current_viewport_revision()
+}
+
+/// Zero-copy read of the authoritative viewport transform, canvas dimensions, display flags,
+/// and monotonic revision counters into `out_vp`.
+/// Returns `1` on success, `0` when `out_vp` is null or no engine is registered.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_read_viewport(out_vp: *mut MisarinBridgeViewport) -> i32 {
+    if out_vp.is_null() {
+        return 0;
+    }
+    let Some(vp) = read_viewport() else {
+        return 0;
+    };
+    // SAFETY: caller provides a valid writable pointer to `MisarinBridgeViewport`.
+    unsafe {
+        *out_vp = vp;
+    }
+    1
+}
+
+/// Report real-time native canvas presenter FPS (`fps * 10`) and frame duration (`µs`).
+/// Lock-free write; wakes `bern-engine` at most every 500ms only when the perf overlay is enabled.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_report_perf(fps_x10: u32, frame_time_us: u32) {
+    report_perf(fps_x10, frame_time_us);
+}
+
+/// Lock-free active pure-neutral darkroom canvas surround color (`0x00RRGGBB`, e.g. `0x282828` for Scheme B).
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_dark_canvas_bg_rgb() -> u32 {
+    dark_canvas_bg_rgb()
+}
+
+/// Lock-free active pure-neutral darkroom 18px ruler strip color (`0x00RRGGBB`, e.g. `0x323232` for Scheme B).
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_dark_ruler_bg_rgb() -> u32 {
+    dark_ruler_bg_rgb()
+}
+
+/// Mark the active document's presenter dirty state as requiring a full-canvas upload
+/// (e.g., after Direct3D device loss or when a new canvas surface mounts).
+/// Returns `1` on success, `0` when no engine is registered.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_invalidate_present() -> i32 {
+    let Some(core_arc) = active_core() else {
+        return 0;
+    };
+    let mut guard = core_arc
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let doc = guard.active_doc_mut();
+    doc.present_full_dirty = true;
+    doc.present_dirty_rect = Some((0, 0, doc.width, doc.height));
+    1
+}
+
+/// Pull either the accumulated localized dirty rectangle or the full canvas as tightly packed
+/// Premultiplied BGRA8 (`stride = rw * 4`) directly into `out_buf`.
+///
+/// Return value:
+/// - `1`: localized dirty rectangle `[out_x..out_x+out_rw) × [out_y..out_y+out_rh)` written
+/// - `2`: full canvas `(0, 0, out_w, out_h)` written
+/// - `0`: no pending pixel change (or no active engine)
+/// - `< 0`: `-(required_bytes as i32)` when `out_buf` is null or smaller than `rw * rh * 4`
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn misarin_bridge_pull_dirty_bgra_premul(
+    out_buf: *mut u8,
+    buf_len: usize,
+    out_w: *mut u32,
+    out_h: *mut u32,
+    out_x: *mut u32,
+    out_y: *mut u32,
+    out_rw: *mut u32,
+    out_rh: *mut u32,
+    out_pixel_rev: *mut u64,
+) -> i32 {
+    let Some(core_arc) = active_core() else {
+        return 0;
+    };
+    let mut guard = core_arc
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let pixel_rev = current_pixel_revision();
+    let doc = guard.active_doc_mut();
+    let out_slice = if out_buf.is_null() || buf_len == 0 {
+        None
+    } else {
+        // SAFETY: caller provides a valid writable buffer of `buf_len` bytes.
+        Some(unsafe { std::slice::from_raw_parts_mut(out_buf, buf_len) })
+    };
+    let (status, w, h, x, y, rw, rh) = doc.write_dirty_bgra_premul_into(out_slice, false);
+    if !out_w.is_null() {
+        unsafe { *out_w = w; }
+    }
+    if !out_h.is_null() {
+        unsafe { *out_h = h; }
+    }
+    if !out_x.is_null() {
+        unsafe { *out_x = x; }
+    }
+    if !out_y.is_null() {
+        unsafe { *out_y = y; }
+    }
+    if !out_rw.is_null() {
+        unsafe { *out_rw = rw; }
+    }
+    if !out_rh.is_null() {
+        unsafe { *out_rh = rh; }
+    }
+    if !out_pixel_rev.is_null() {
+        unsafe { *out_pixel_rev = pixel_rev; }
+    }
+    status
+}
+
+// --- Direct Canvas Text Editing C ABI Exports ---
+
+/// Lock-free check whether an interactive canvas text editing session is currently active.
+/// Returns `1` when active, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_text_is_editing() -> i32 {
+    if text_is_editing() { 1 } else { 0 }
+}
+
+/// Insert committed UTF-8 text into the active canvas text editing session.
+/// Returns `1` if handled/changed, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_text_insert(utf8_ptr: *const u8, utf8_len: usize) -> i32 {
+    let text = if utf8_ptr.is_null() || utf8_len == 0 {
+        ""
+    } else {
+        // SAFETY: caller provides a valid readable buffer of `utf8_len` bytes.
+        let bytes = unsafe { std::slice::from_raw_parts(utf8_ptr, utf8_len) };
+        match std::str::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(_) => return 0,
+        }
+    };
+    if dispatch_text_insert(text) { 1 } else { 0 }
+}
+
+/// Update active IME preedit (marked text) and selection within preedit (in UTF-16 code units).
+/// Returns `1` if handled/changed, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_text_set_preedit(
+    utf8_ptr: *const u8,
+    utf8_len: usize,
+    sel_start_utf16: u32,
+    sel_len_utf16: u32,
+) -> i32 {
+    let text = if utf8_ptr.is_null() || utf8_len == 0 {
+        ""
+    } else {
+        // SAFETY: caller provides a valid readable buffer of `utf8_len` bytes.
+        let bytes = unsafe { std::slice::from_raw_parts(utf8_ptr, utf8_len) };
+        match std::str::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(_) => return 0,
+        }
+    };
+    if dispatch_text_set_preedit(text, sel_start_utf16, sel_len_utf16) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Clear active IME preedit text without committing it.
+/// Returns `1` if preedit was cleared, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_text_clear_preedit() -> i32 {
+    if dispatch_text_clear_preedit() { 1 } else { 0 }
+}
+
+/// Dispatch a cross-platform keyboard editing / navigation / style action (`TEXT_ACTION_*`).
+/// Returns `1` if handled/changed, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_text_key_action(action_code: u32, modifiers: u32) -> i32 {
+    if dispatch_text_key_action(action_code, modifiers) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Dispatch a canvas multi-click selection event (1=caret, 2=word, 3=line/column, 4+=select all).
+/// Returns `1` if handled/changed, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_text_pointer_click(
+    canvas_x: f64,
+    canvas_y: f64,
+    click_count: u32,
+    modifiers: u32,
+) -> i32 {
+    if dispatch_text_pointer_click(canvas_x, canvas_y, click_count, modifiers) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Copy (or cut when `cut != 0`) the active text selection into `out_buf`.
+///
+/// Buffer protocol (matching `misarin_bridge_overlay_json`):
+/// - Returns `0` when no selection exists or no text session is active.
+/// - Returns `-(required as i32)` when `out_buf` is null or `buf_len < required` (without cutting!).
+/// - Returns bytes written (`> 0`) on success (performing cut when `cut != 0`).
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_text_copy_selection(
+    out_buf: *mut u8,
+    buf_len: usize,
+    cut: i32,
+) -> i32 {
+    let Some(preview) = dispatch_text_copy_selection(false) else {
+        return 0;
+    };
+    let required = preview.len();
+    if required == 0 {
+        return 0;
+    }
+    if out_buf.is_null() || buf_len < required {
+        return -(required.min(i32::MAX as usize) as i32);
+    }
+    let final_text = if cut != 0 {
+        match dispatch_text_copy_selection(true) {
+            Some(s) => s,
+            None => return 0,
+        }
+    } else {
+        preview
+    };
+    let bytes = final_text.as_bytes();
+    let written = bytes.len();
+    if buf_len < written {
+        return -(written.min(i32::MAX as usize) as i32);
+    }
+    // SAFETY: `out_buf` is non-null with at least `written` writable bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, written);
+    }
+    written.min(i32::MAX as usize) as i32
+}
+
+/// Read the active display text content (including IME preedit) as UTF-8 into `out_buf`.
+///
+/// Buffer protocol:
+/// - Returns `0` when no session is active or display text is empty.
+/// - Returns `-(required as i32)` when `out_buf` is null or `buf_len < required`.
+/// - Returns bytes written (`> 0`) on success.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_text_get_content_utf8(
+    out_buf: *mut u8,
+    buf_len: usize,
+) -> i32 {
+    let Some(text) = text_content_utf8() else {
+        return 0;
+    };
+    let bytes = text.as_bytes();
+    let required = bytes.len();
+    if required == 0 {
+        return 0;
+    }
+    if out_buf.is_null() || buf_len < required {
+        return -(required.min(i32::MAX as usize) as i32);
+    }
+    // SAFETY: `out_buf` is non-null with at least `required` writable bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), out_buf, required);
+    }
+    required.min(i32::MAX as usize) as i32
+}
+
+/// Set active text selection using UTF-16 code-unit `(loc, len)` offsets.
+/// Returns `1` on success, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_text_set_selection_utf16(loc: u32, len: u32) -> i32 {
+    if dispatch_text_set_selection_utf16(loc, len) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Query IME caret segment in canvas space and UTF-16 selected/marked ranges.
+/// Returns `1` and writes all non-null output pointers when a text session is active, or `0` otherwise.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn misarin_bridge_text_get_ime_state(
+    out_x0: *mut f32,
+    out_y0: *mut f32,
+    out_x1: *mut f32,
+    out_y1: *mut f32,
+    out_sel_loc: *mut u32,
+    out_sel_len: *mut u32,
+    out_marked_loc: *mut u32,
+    out_marked_len: *mut u32,
+) -> i32 {
+    let Some((x0, y0, x1, y1, sel_loc, sel_len, marked_loc, marked_len)) = text_ime_state() else {
+        return 0;
+    };
+    if !out_x0.is_null() {
+        unsafe { *out_x0 = x0; }
+    }
+    if !out_y0.is_null() {
+        unsafe { *out_y0 = y0; }
+    }
+    if !out_x1.is_null() {
+        unsafe { *out_x1 = x1; }
+    }
+    if !out_y1.is_null() {
+        unsafe { *out_y1 = y1; }
+    }
+    if !out_sel_loc.is_null() {
+        unsafe { *out_sel_loc = sel_loc; }
+    }
+    if !out_sel_len.is_null() {
+        unsafe { *out_sel_len = sel_len; }
+    }
+    if !out_marked_loc.is_null() {
+        unsafe { *out_marked_loc = marked_loc; }
+    }
+    if !out_marked_len.is_null() {
+        unsafe { *out_marked_len = marked_len; }
+    }
+    1
+}
+
+// =============================================================================
+// Android JNI Exports (`canvas.compose.kt` -> `libbern_app.so`)
+// =============================================================================
+
+#[cfg(target_os = "android")]
+mod android_jni {
+    use super::*;
+    use jni_sys::{
+        JNIEnv, jbyte, jbyteArray, jdouble, jdoubleArray, jint, jintArray, jlong, jlongArray,
+        jobject, jsize,
+    };
+
+    unsafe fn jni_read_utf8_bytes(env: *mut JNIEnv, arr: jbyteArray) -> Option<String> {
+        if arr.is_null() {
+            return Some(String::new());
+        }
+        unsafe {
+            let len = ((**env).v1_6.GetArrayLength)(env, arr);
+            if len <= 0 {
+                return Some(String::new());
+            }
+            let mut buf = vec![0u8; len as usize];
+            ((**env).v1_6.GetByteArrayRegion)(
+                env,
+                arr,
+                0,
+                len,
+                buf.as_mut_ptr() as *mut jbyte,
+            );
+            String::from_utf8(buf).ok()
+        }
+    }
+
+    unsafe fn jni_make_byte_array(env: *mut JNIEnv, bytes: &[u8]) -> jbyteArray {
+        let len = bytes.len().min(i32::MAX as usize) as jsize;
+        unsafe {
+            let arr = ((**env).v1_6.NewByteArray)(env, len);
+            if !arr.is_null() && len > 0 {
+                ((**env).v1_6.SetByteArrayRegion)(
+                    env,
+                    arr,
+                    0,
+                    len,
+                    bytes.as_ptr() as *const jbyte,
+                );
+            }
+            arr
+        }
+    }
+
+    unsafe fn jni_text_copy_selection(env: *mut JNIEnv, cut: jint) -> jbyteArray {
+        let text = dispatch_text_copy_selection(cut != 0).unwrap_or_default();
+        unsafe { jni_make_byte_array(env, text.as_bytes()) }
+    }
+
+    unsafe fn jni_text_get_content(env: *mut JNIEnv) -> jbyteArray {
+        let text = text_content_utf8().unwrap_or_default();
+        unsafe { jni_make_byte_array(env, text.as_bytes()) }
+    }
+
+    unsafe fn jni_text_get_ime_state(env: *mut JNIEnv) -> jdoubleArray {
+        unsafe {
+            if let Some((x0, y0, x1, y1, sl, slen, ml, mlen)) = text_ime_state() {
+                let values: [jdouble; 8] = [
+                    x0 as jdouble,
+                    y0 as jdouble,
+                    x1 as jdouble,
+                    y1 as jdouble,
+                    sl as jdouble,
+                    slen as jdouble,
+                    ml as jdouble,
+                    mlen as jdouble,
+                ];
+                let arr = ((**env).v1_6.NewDoubleArray)(env, 8);
+                if !arr.is_null() {
+                    ((**env).v1_6.SetDoubleArrayRegion)(env, arr, 0, 8, values.as_ptr());
+                }
+                arr
+            } else {
+                ((**env).v1_6.NewDoubleArray)(env, 0)
+            }
+        }
+    }
+
+    unsafe fn jni_canvas_dimensions(env: *mut JNIEnv) -> jintArray {
+        let (w, h) = canvas_dimensions().unwrap_or((0, 0));
+        let values: [jint; 2] = [w as jint, h as jint];
+        // SAFETY: `env` is a valid JNI environment pointer from the JVM.
+        unsafe {
+            let arr = ((**env).v1_6.NewIntArray)(env, 2);
+            if !arr.is_null() {
+                ((**env).v1_6.SetIntArrayRegion)(env, arr, 0, 2, values.as_ptr());
+            }
+            arr
+        }
+    }
+
+    unsafe fn jni_render_composite_rgba(env: *mut JNIEnv, direct_buffer: jobject) -> jlongArray {
+        // Returns `[status_or_bytes, width, height, revision]`:
+        // - `status_or_bytes > 0`: bytes written directly into `direct_buffer`
+        // - `status_or_bytes < 0`: `-required_bytes` (caller should reallocate DirectByteBuffer)
+        // - `status_or_bytes == 0`: no active canvas engine
+        let mut out_w: u32 = 0;
+        let mut out_h: u32 = 0;
+        let mut out_rev: u64 = 0;
+
+        let (ptr, cap) = if direct_buffer.is_null() {
+            (std::ptr::null_mut(), 0usize)
+        } else {
+            // SAFETY: caller passes a `java.nio.ByteBuffer` allocated with `allocateDirect`.
+            unsafe {
+                let addr = ((**env).v1_6.GetDirectBufferAddress)(env, direct_buffer) as *mut u8;
+                let capacity = ((**env).v1_6.GetDirectBufferCapacity)(env, direct_buffer);
+                if addr.is_null() || capacity <= 0 {
+                    (std::ptr::null_mut(), 0usize)
+                } else {
+                    (addr, capacity as usize)
+                }
+            }
+        };
+
+        let status = misarin_bridge_render_composite_rgba(
+            ptr,
+            cap,
+            &mut out_w,
+            &mut out_h,
+            &mut out_rev,
+        );
+        let values: [jlong; 4] = [
+            status as jlong,
+            out_w as jlong,
+            out_h as jlong,
+            out_rev as jlong,
+        ];
+        // SAFETY: `env` is a valid JNI environment pointer from the JVM.
+        unsafe {
+            let arr = ((**env).v1_6.NewLongArray)(env, 4);
+            if !arr.is_null() {
+                ((**env).v1_6.SetLongArrayRegion)(env, arr, 0, 4, values.as_ptr());
+            }
+            arr
+        }
+    }
+
+    unsafe fn jni_overlay_json(env: *mut JNIEnv) -> jbyteArray {
+        let json = overlay_json_string();
+        let bytes = json.as_bytes();
+        let len = bytes.len().min(i32::MAX as usize) as jsize;
+        // SAFETY: `env` is a valid JNI environment pointer from the JVM.
+        unsafe {
+            let arr = ((**env).v1_6.NewByteArray)(env, len);
+            if !arr.is_null() && len > 0 {
+                ((**env).v1_6.SetByteArrayRegion)(
+                    env,
+                    arr,
+                    0,
+                    len,
+                    bytes.as_ptr() as *const jbyte,
+                );
+            }
+            arr
+        }
+    }
+
+    macro_rules! export_jni_bridge_for_class {
+        (
+            $dim_fn:ident,
+            $render_fn:ident,
+            $ptr_fn:ident,
+            $gest_fn:ident,
+            $overlay_fn:ident,
+            $rev_fn:ident,
+            $pixel_rev_fn:ident,
+            $text_is_editing_fn:ident,
+            $text_insert_fn:ident,
+            $text_set_preedit_fn:ident,
+            $text_clear_preedit_fn:ident,
+            $text_key_action_fn:ident,
+            $text_pointer_click_fn:ident,
+            $text_copy_sel_fn:ident,
+            $text_get_content_fn:ident,
+            $text_set_sel_utf16_fn:ident,
+            $text_get_ime_state_fn:ident
+        ) => {
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $dim_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+            ) -> jintArray {
+                unsafe { jni_canvas_dimensions(env) }
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $render_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                direct_buffer: jobject,
+            ) -> jlongArray {
+                unsafe { jni_render_composite_rgba(env, direct_buffer) }
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $ptr_fn(
+                _env: *mut JNIEnv,
+                _this: jobject,
+                kind: jint,
+                x: jdouble,
+                y: jdouble,
+                pressure: jdouble,
+                tilt_x: jdouble,
+                tilt_y: jdouble,
+                device_type: jint,
+                modifiers: jint,
+                timestamp_ms: jdouble,
+            ) -> jint {
+                misarin_bridge_pointer_event(
+                    kind as u32,
+                    x,
+                    y,
+                    pressure,
+                    tilt_x,
+                    tilt_y,
+                    device_type as u32,
+                    modifiers as u32,
+                    timestamp_ms,
+                ) as jint
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $gest_fn(
+                _env: *mut JNIEnv,
+                _this: jobject,
+                kind: jint,
+                scale: jdouble,
+                rotation_rad: jdouble,
+                dx: jdouble,
+                dy: jdouble,
+            ) -> jint {
+                misarin_bridge_gesture(kind as u32, scale, rotation_rad, dx, dy) as jint
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $overlay_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+            ) -> jbyteArray {
+                unsafe { jni_overlay_json(env) }
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $rev_fn(_env: *mut JNIEnv, _this: jobject) -> jlong {
+                misarin_bridge_revision() as jlong
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $pixel_rev_fn(_env: *mut JNIEnv, _this: jobject) -> jlong {
+                misarin_bridge_pixel_revision() as jlong
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $text_is_editing_fn(
+                _env: *mut JNIEnv,
+                _this: jobject,
+            ) -> jint {
+                misarin_bridge_text_is_editing() as jint
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $text_insert_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                utf8_bytes: jbyteArray,
+            ) -> jint {
+                let Some(text) = (unsafe { jni_read_utf8_bytes(env, utf8_bytes) }) else {
+                    return 0;
+                };
+                if dispatch_text_insert(&text) { 1 } else { 0 }
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $text_set_preedit_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                utf8_bytes: jbyteArray,
+                sel_start_utf16: jint,
+                sel_len_utf16: jint,
+            ) -> jint {
+                let Some(text) = (unsafe { jni_read_utf8_bytes(env, utf8_bytes) }) else {
+                    return 0;
+                };
+                if dispatch_text_set_preedit(
+                    &text,
+                    sel_start_utf16.max(0) as u32,
+                    sel_len_utf16.max(0) as u32,
+                ) {
+                    1
+                } else {
+                    0
+                }
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $text_clear_preedit_fn(
+                _env: *mut JNIEnv,
+                _this: jobject,
+            ) -> jint {
+                misarin_bridge_text_clear_preedit() as jint
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $text_key_action_fn(
+                _env: *mut JNIEnv,
+                _this: jobject,
+                action_code: jint,
+                modifiers: jint,
+            ) -> jint {
+                misarin_bridge_text_key_action(action_code as u32, modifiers as u32) as jint
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $text_pointer_click_fn(
+                _env: *mut JNIEnv,
+                _this: jobject,
+                canvas_x: jdouble,
+                canvas_y: jdouble,
+                click_count: jint,
+                modifiers: jint,
+            ) -> jint {
+                misarin_bridge_text_pointer_click(
+                    canvas_x,
+                    canvas_y,
+                    click_count.max(0) as u32,
+                    modifiers as u32,
+                ) as jint
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $text_copy_sel_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                cut: jint,
+            ) -> jbyteArray {
+                unsafe { jni_text_copy_selection(env, cut) }
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $text_get_content_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+            ) -> jbyteArray {
+                unsafe { jni_text_get_content(env) }
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $text_set_sel_utf16_fn(
+                _env: *mut JNIEnv,
+                _this: jobject,
+                loc: jint,
+                len: jint,
+            ) -> jint {
+                misarin_bridge_text_set_selection_utf16(
+                    loc.max(0) as u32,
+                    len.max(0) as u32,
+                ) as jint
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $text_get_ime_state_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+            ) -> jdoubleArray {
+                unsafe { jni_text_get_ime_state(env) }
+            }
+        };
+    }
+
+    // Export JNI symbols for `MisaRinCanvasBridge` across Bern's generated `native_<scope>_canvas_surface`
+    // sub-packages (underscore in Java package names is JNI-mangled as `_1`).
+    export_jni_bridge_for_class!(
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeCanvasDimensions,
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeRenderCompositeRgba,
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativePointerEvent,
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeGesture,
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeOverlayJson,
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeRevision,
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeTextClearPreedit,
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeTextKeyAction,
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeTextPointerClick,
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeTextCopySelection,
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetContent,
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetSelectionUtf16,
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState
+    );
+    export_jni_bridge_for_class!(
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeCanvasDimensions,
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeRenderCompositeRgba,
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativePointerEvent,
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeGesture,
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeOverlayJson,
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeRevision,
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeTextClearPreedit,
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeTextKeyAction,
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeTextPointerClick,
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeTextCopySelection,
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetContent,
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetSelectionUtf16,
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState
+    );
+    export_jni_bridge_for_class!(
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeCanvasDimensions,
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeRenderCompositeRgba,
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativePointerEvent,
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeGesture,
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeOverlayJson,
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeRevision,
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeTextClearPreedit,
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeTextKeyAction,
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeTextPointerClick,
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeTextCopySelection,
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetContent,
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetSelectionUtf16,
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState
+    );
+    export_jni_bridge_for_class!(
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeCanvasDimensions,
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeRenderCompositeRgba,
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativePointerEvent,
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeGesture,
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeOverlayJson,
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeRevision,
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeTextClearPreedit,
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeTextKeyAction,
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeTextPointerClick,
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeTextCopySelection,
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetContent,
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetSelectionUtf16,
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState
+    );
+    export_jni_bridge_for_class!(
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeCanvasDimensions,
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeRenderCompositeRgba,
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativePointerEvent,
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeGesture,
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeOverlayJson,
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeRevision,
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeTextClearPreedit,
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeTextKeyAction,
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeTextPointerClick,
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeTextCopySelection,
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetContent,
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetSelectionUtf16,
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState
+    );
+    export_jni_bridge_for_class!(
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeCanvasDimensions,
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeRenderCompositeRgba,
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativePointerEvent,
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeGesture,
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeOverlayJson,
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeRevision,
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeTextClearPreedit,
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeTextKeyAction,
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeTextPointerClick,
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeTextCopySelection,
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetContent,
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetSelectionUtf16,
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState
+    );
+    export_jni_bridge_for_class!(
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeCanvasDimensions,
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeRenderCompositeRgba,
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativePointerEvent,
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeGesture,
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeOverlayJson,
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeRevision,
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeTextClearPreedit,
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeTextKeyAction,
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeTextPointerClick,
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeTextCopySelection,
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetContent,
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetSelectionUtf16,
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState
+    );
+    export_jni_bridge_for_class!(
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeCanvasDimensions,
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeRenderCompositeRgba,
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativePointerEvent,
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeGesture,
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeOverlayJson,
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeRevision,
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextClearPreedit,
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextKeyAction,
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextPointerClick,
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextCopySelection,
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetContent,
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetSelectionUtf16,
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState
+    );
+
+    macro_rules! export_jni_color_wheel_for_class {
+        ($set_hsv_fn:ident) => {
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $set_hsv_fn(
+                _env: *mut JNIEnv,
+                _this: jobject,
+                h: jdouble,
+                s: jdouble,
+                v: jdouble,
+            ) -> jint {
+                misarin_bridge_set_hsv(h, s, v) as jint
+            }
+        };
+    }
+
+    export_jni_color_wheel_for_class!(
+        Java_com_misarin_studio_native_1color_1wheel_MisaRinColorWheelBridge_nativeSetHsv
+    );
+    export_jni_color_wheel_for_class!(
+        Java_com_misarin_studio_native_1color_1wheel_1section_1color_1wheel_MisaRinColorWheelBridge_nativeSetHsv
+    );
+    export_jni_color_wheel_for_class!(
+        Java_com_misarin_studio_native_1navigator_1and_1color_1panel_1color_1wheel_MisaRinColorWheelBridge_nativeSetHsv
+    );
+    export_jni_color_wheel_for_class!(
+        Java_com_misarin_studio_native_1panels_1color_1wheel_MisaRinColorWheelBridge_nativeSetHsv
+    );
+    export_jni_color_wheel_for_class!(
+        Java_com_misarin_studio_native_1color_1panel_1color_1wheel_MisaRinColorWheelBridge_nativeSetHsv
+    );
+    export_jni_color_wheel_for_class!(
+        Java_com_misarin_studio_native_1right_1inspector_1dock_1color_1wheel_MisaRinColorWheelBridge_nativeSetHsv
+    );
+    export_jni_color_wheel_for_class!(
+        Java_com_misarin_studio_native_1main_1color_1wheel_MisaRinColorWheelBridge_nativeSetHsv
+    );
+    export_jni_color_wheel_for_class!(
+        Java_com_misarin_studio_native_1app_1color_1wheel_MisaRinColorWheelBridge_nativeSetHsv
+    );
+    export_jni_color_wheel_for_class!(
+        Java_com_misarin_studio_native_1workspace_1color_1wheel_MisaRinColorWheelBridge_nativeSetHsv
+    );
+    export_jni_color_wheel_for_class!(
+        Java_com_misarin_studio_native_1studio_1color_1wheel_MisaRinColorWheelBridge_nativeSetHsv
+    );
+}

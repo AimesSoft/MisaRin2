@@ -1,0 +1,7480 @@
+import SwiftUI
+import CoreGraphics
+import CoreText
+import Foundation
+import Metal
+import QuartzCore
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
+import UIKit
+#endif
+
+// MARK: - In-process Rust C ABI Bridge (`misa-rin-core/src/native_bridge.rs`)
+
+@_silgen_name("misarin_bridge_canvas_dimensions")
+private func misarin_bridge_canvas_dimensions(
+    _ outW: UnsafeMutablePointer<UInt32>?,
+    _ outH: UnsafeMutablePointer<UInt32>?
+) -> Int32
+
+@_silgen_name("misarin_bridge_pull_dirty_bgra_premul")
+private func misarin_bridge_pull_dirty_bgra_premul(
+    _ outBuf: UnsafeMutablePointer<UInt8>?,
+    _ bufLen: Int,
+    _ outW: UnsafeMutablePointer<UInt32>?,
+    _ outH: UnsafeMutablePointer<UInt32>?,
+    _ outX: UnsafeMutablePointer<UInt32>?,
+    _ outY: UnsafeMutablePointer<UInt32>?,
+    _ outRw: UnsafeMutablePointer<UInt32>?,
+    _ outRh: UnsafeMutablePointer<UInt32>?,
+    _ outPixelRev: UnsafeMutablePointer<UInt64>?
+) -> Int32
+
+@_silgen_name("misarin_bridge_invalidate_present")
+private func misarin_bridge_invalidate_present() -> Int32
+
+@_silgen_name("misarin_bridge_render_composite_rgba")
+private func misarin_bridge_render_composite_rgba(
+    _ outBuf: UnsafeMutablePointer<UInt8>?,
+    _ bufLen: Int,
+    _ outW: UnsafeMutablePointer<UInt32>?,
+    _ outH: UnsafeMutablePointer<UInt32>?,
+    _ outRev: UnsafeMutablePointer<UInt64>?
+) -> Int32
+
+@_silgen_name("misarin_bridge_gpu_engine_handle")
+private func misarin_bridge_gpu_engine_handle() -> UInt64
+
+@_silgen_name("misarin_bridge_pointer_event")
+private func misarin_bridge_pointer_event(
+    _ kind: UInt32,
+    _ x: Double,
+    _ y: Double,
+    _ pressure: Double,
+    _ tiltX: Double,
+    _ tiltY: Double,
+    _ deviceType: UInt32,
+    _ modifiers: UInt32,
+    _ timestampMs: Double
+) -> Int32
+
+@_silgen_name("misarin_bridge_gesture")
+private func misarin_bridge_gesture(
+    _ kind: UInt32,
+    _ scale: Double,
+    _ rotationRad: Double,
+    _ dx: Double,
+    _ dy: Double
+) -> Int32
+
+@_silgen_name("misarin_bridge_gesture_at")
+private func misarin_bridge_gesture_at(
+    _ kind: UInt32,
+    _ scale: Double,
+    _ rotationRad: Double,
+    _ dx: Double,
+    _ dy: Double,
+    _ focalDx: Double,
+    _ focalDy: Double
+) -> Int32
+
+@_silgen_name("misarin_bridge_spray_tick")
+private func misarin_bridge_spray_tick(
+    _ timestampMs: Double
+) -> Int32
+
+@_silgen_name("misarin_bridge_fit_view")
+private func misarin_bridge_fit_view(
+    _ viewW: Double,
+    _ viewH: Double
+) -> Int32
+
+@_silgen_name("misarin_bridge_overlay_json")
+private func misarin_bridge_overlay_json(
+    _ outBuf: UnsafeMutablePointer<UInt8>?,
+    _ bufLen: Int
+) -> Int32
+
+@_silgen_name("misarin_bridge_revision")
+private func misarin_bridge_revision() -> UInt64
+
+@_silgen_name("misarin_bridge_pixel_revision")
+private func misarin_bridge_pixel_revision() -> UInt64
+
+@_silgen_name("misarin_bridge_overlay_revision")
+private func misarin_bridge_overlay_revision() -> UInt64
+
+@_silgen_name("misarin_bridge_dark_canvas_bg_rgb")
+private func misarin_bridge_dark_canvas_bg_rgb() -> UInt32
+
+@_silgen_name("misarin_bridge_dark_ruler_bg_rgb")
+private func misarin_bridge_dark_ruler_bg_rgb() -> UInt32
+
+private struct MisarinBridgeViewport {
+    var zoom: Double = 1.0
+    var pan_x: Double = 0.0
+    var pan_y: Double = 0.0
+    var rotation_deg: Double = 0.0
+    var canvas_w: UInt32 = 0
+    var canvas_h: UInt32 = 0
+    var flags: UInt32 = 0 // bit 0: show_rulers, bit 1: show_pixel_grid, bit 2: mirror_preview, bit 3: black_white_preview, bit 4: has_active_overlay, bit 5: is_spraying, bit 6: perf_overlay_enabled
+    var _pad: UInt32 = 0
+    var viewport_rev: UInt64 = 0
+    var overlay_rev: UInt64 = 0
+    var pixel_rev: UInt64 = 0
+}
+
+@_silgen_name("misarin_bridge_viewport_revision")
+private func misarin_bridge_viewport_revision() -> UInt64
+
+@_silgen_name("misarin_bridge_read_viewport")
+private func misarin_bridge_read_viewport(
+    _ outVp: UnsafeMutablePointer<MisarinBridgeViewport>
+) -> Int32
+
+@_silgen_name("misarin_bridge_report_perf")
+private func misarin_bridge_report_perf(
+    _ fpsX10: UInt32,
+    _ frameTimeUs: UInt32
+)
+
+// MARK: - Direct Canvas Text Editing C ABI (`misa-rin-core/src/native_bridge.rs`)
+
+@_silgen_name("misarin_bridge_text_is_editing")
+private func misarin_bridge_text_is_editing() -> Int32
+
+@_silgen_name("misarin_bridge_text_insert")
+private func misarin_bridge_text_insert(
+    _ utf8Ptr: UnsafePointer<UInt8>?,
+    _ utf8Len: Int
+) -> Int32
+
+@_silgen_name("misarin_bridge_text_set_preedit")
+private func misarin_bridge_text_set_preedit(
+    _ utf8Ptr: UnsafePointer<UInt8>?,
+    _ utf8Len: Int,
+    _ selStartUtf16: UInt32,
+    _ selLenUtf16: UInt32
+) -> Int32
+
+@_silgen_name("misarin_bridge_text_clear_preedit")
+private func misarin_bridge_text_clear_preedit() -> Int32
+
+@_silgen_name("misarin_bridge_text_key_action")
+private func misarin_bridge_text_key_action(
+    _ actionCode: UInt32,
+    _ modifiers: UInt32
+) -> Int32
+
+@_silgen_name("misarin_bridge_text_pointer_click")
+private func misarin_bridge_text_pointer_click(
+    _ canvasX: Double,
+    _ canvasY: Double,
+    _ clickCount: UInt32,
+    _ modifiers: UInt32
+) -> Int32
+
+@_silgen_name("misarin_bridge_text_copy_selection")
+private func misarin_bridge_text_copy_selection(
+    _ outBuf: UnsafeMutablePointer<UInt8>?,
+    _ bufLen: Int,
+    _ cut: Int32
+) -> Int32
+
+@_silgen_name("misarin_bridge_text_get_content_utf8")
+private func misarin_bridge_text_get_content_utf8(
+    _ outBuf: UnsafeMutablePointer<UInt8>?,
+    _ bufLen: Int
+) -> Int32
+
+@_silgen_name("misarin_bridge_text_set_selection_utf16")
+private func misarin_bridge_text_set_selection_utf16(
+    _ loc: UInt32,
+    _ len: UInt32
+) -> Int32
+
+@_silgen_name("misarin_bridge_text_get_ime_state")
+private func misarin_bridge_text_get_ime_state(
+    _ outX0: UnsafeMutablePointer<Float>?,
+    _ outY0: UnsafeMutablePointer<Float>?,
+    _ outX1: UnsafeMutablePointer<Float>?,
+    _ outY1: UnsafeMutablePointer<Float>?,
+    _ outSelLoc: UnsafeMutablePointer<UInt32>?,
+    _ outSelLen: UnsafeMutablePointer<UInt32>?,
+    _ outMarkedLoc: UnsafeMutablePointer<UInt32>?,
+    _ outMarkedLen: UnsafeMutablePointer<UInt32>?
+) -> Int32
+
+// MARK: - Bridge Constants
+
+private enum BridgeTextAction {
+    static let left: UInt32 = 1
+    static let right: UInt32 = 2
+    static let up: UInt32 = 3
+    static let down: UInt32 = 4
+    static let home: UInt32 = 5
+    static let end: UInt32 = 6
+    static let docStart: UInt32 = 7
+    static let docEnd: UInt32 = 8
+    static let backspace: UInt32 = 9
+    static let delete: UInt32 = 10
+    static let newline: UInt32 = 11
+    static let tab: UInt32 = 12
+    static let selectAll: UInt32 = 13
+    static let undo: UInt32 = 14
+    static let redo: UInt32 = 15
+    static let commit: UInt32 = 16
+    static let cancel: UInt32 = 17
+    static let toggleBold: UInt32 = 18
+    static let toggleItalic: UInt32 = 19
+    static let toggleUnderline: UInt32 = 20
+    static let increaseFontSize: UInt32 = 21
+    static let decreaseFontSize: UInt32 = 22
+    static let increaseLetterSpacing: UInt32 = 23
+    static let decreaseLetterSpacing: UInt32 = 24
+    static let increaseLineHeight: UInt32 = 25
+    static let decreaseLineHeight: UInt32 = 26
+    static let toggleStrikethrough: UInt32 = 27
+}
+
+private struct BridgeTextImeState {
+    let x0: Float
+    let y0: Float
+    let x1: Float
+    let y1: Float
+    let selLoc: UInt32
+    let selLen: UInt32
+    let markedLoc: UInt32
+    let markedLen: UInt32
+}
+
+@discardableResult
+private func bridgeTextInsert(_ text: String) -> Bool {
+    if text.isEmpty {
+        return misarin_bridge_text_insert(nil, 0) != 0
+    }
+    var mutable = text
+    return mutable.withUTF8 { buf in
+        misarin_bridge_text_insert(buf.baseAddress, buf.count) != 0
+    }
+}
+
+@discardableResult
+private func bridgeTextSetPreedit(_ text: String, selStartUtf16: UInt32, selLenUtf16: UInt32) -> Bool {
+    if text.isEmpty {
+        return misarin_bridge_text_set_preedit(nil, 0, selStartUtf16, selLenUtf16) != 0
+    }
+    var mutable = text
+    return mutable.withUTF8 { buf in
+        misarin_bridge_text_set_preedit(buf.baseAddress, buf.count, selStartUtf16, selLenUtf16) != 0
+    }
+}
+
+private func bridgeTextCopySelection(cut: Bool) -> String? {
+    let probe = misarin_bridge_text_copy_selection(nil, 0, 0)
+    guard probe < 0 else { return nil }
+    let required = Int(-probe)
+    guard required > 0 else { return nil }
+    var buf = [UInt8](repeating: 0, count: required)
+    let written = buf.withUnsafeMutableBufferPointer { ptr in
+        misarin_bridge_text_copy_selection(ptr.baseAddress, ptr.count, cut ? 1 : 0)
+    }
+    guard written > 0 else { return nil }
+    return String(decoding: buf.prefix(Int(written)), as: UTF8.self)
+}
+
+private func bridgeTextGetContentUtf8() -> String {
+    let probe = misarin_bridge_text_get_content_utf8(nil, 0)
+    guard probe < 0 else { return "" }
+    let required = Int(-probe)
+    guard required > 0 else { return "" }
+    var buf = [UInt8](repeating: 0, count: required)
+    let written = buf.withUnsafeMutableBufferPointer { ptr in
+        misarin_bridge_text_get_content_utf8(ptr.baseAddress, ptr.count)
+    }
+    guard written > 0 else { return "" }
+    return String(decoding: buf.prefix(Int(written)), as: UTF8.self)
+}
+
+private func bridgeTextGetImeState() -> BridgeTextImeState? {
+    var x0: Float = 0
+    var y0: Float = 0
+    var x1: Float = 0
+    var y1: Float = 0
+    var selLoc: UInt32 = 0
+    var selLen: UInt32 = 0
+    var markedLoc: UInt32 = 0
+    var markedLen: UInt32 = 0
+    let ok = misarin_bridge_text_get_ime_state(
+        &x0,
+        &y0,
+        &x1,
+        &y1,
+        &selLoc,
+        &selLen,
+        &markedLoc,
+        &markedLen
+    )
+    guard ok != 0 else { return nil }
+    return BridgeTextImeState(
+        x0: x0,
+        y0: y0,
+        x1: x1,
+        y1: y1,
+        selLoc: selLoc,
+        selLen: selLen,
+        markedLoc: markedLoc,
+        markedLen: markedLen
+    )
+}
+
+private enum BridgeViewportFlags {
+    static let showRulers: UInt32 = 1 << 0
+    static let showPixelGrid: UInt32 = 1 << 1
+    static let mirrorPreview: UInt32 = 1 << 2
+    static let blackWhitePreview: UInt32 = 1 << 3
+    static let hasActiveOverlay: UInt32 = 1 << 4
+    static let isSpraying: UInt32 = 1 << 5
+    static let perfOverlayEnabled: UInt32 = 1 << 6
+}
+
+private enum BridgePointerKind {
+    static let down: UInt32 = 0
+    static let move: UInt32 = 1
+    static let up: UInt32 = 2
+    static let cancel: UInt32 = 3
+    static let hover: UInt32 = 4
+}
+
+private enum BridgeDeviceType {
+    static let mouse: UInt32 = 0
+    static let stylus: UInt32 = 1
+    static let touch: UInt32 = 2
+    static let stylusEraser: UInt32 = 3
+}
+
+private enum BridgeModifiers {
+    static let shift: UInt32 = 1
+    static let alt: UInt32 = 2
+    static let ctrl: UInt32 = 4
+    static let meta: UInt32 = 8
+    static let space: UInt32 = 16
+}
+
+private enum BridgeGestureKind {
+    static let pinchPanRotate: UInt32 = 0
+    static let twoFingerTapUndo: UInt32 = 1
+    static let twoFingerFlickReset: UInt32 = 2
+    static let pencilDoubleTap: UInt32 = 3
+    static let threeFingerTapRedo: UInt32 = 4
+}
+
+// MARK: - Overlay JSON Model (Sendable)
+
+private struct CanvasOverlayPayload: Decodable, Sendable {
+    struct ViewInfo: Decodable, Sendable {
+        let zoom: Double
+        let pan_x: Double
+        let pan_y: Double
+        let rotation_deg: Double
+        let pixel_grid_visible: Bool
+        let pixel_grid_step: Double
+        let black_white_preview: Bool
+        let mirror_preview: Bool
+        let tile_preview: Bool
+    }
+
+    struct CursorInfo: Decodable, Sendable {
+        let visible: Bool
+        let x: Double
+        let y: Double
+        let diameter: Double
+        let kind: String?
+    }
+
+    struct PerspectiveLine: Decodable, Sendable {
+        let x0: Double
+        let y0: Double
+        let x1: Double
+        let y1: Double
+        let is_horizon: Bool
+    }
+
+    struct PerspectiveHandle: Decodable, Sendable {
+        let id: String
+        let x: Double
+        let y: Double
+    }
+
+    struct PerspectiveInfo: Decodable, Sendable {
+        let visible: Bool
+        let horizon_y: Double
+        let lines: [PerspectiveLine]
+        let handles: [PerspectiveHandle]
+    }
+
+    struct TransformHandle: Decodable, Sendable {
+        let kind: String
+        let x: Double
+        let y: Double
+    }
+
+    struct FreeTransformInfo: Decodable, Sendable {
+        let active: Bool
+        let corners: [[Double]]
+        let handles: [TransformHandle]
+    }
+
+    struct CurvePoint: Decodable, Sendable {
+        let x: Double
+        let y: Double
+        let pressure: Double
+    }
+
+    struct SelectionPreviewInfo: Decodable, Sendable {
+        let shape: String
+        let additive: Bool
+        let closed: Bool
+        let bounds: [Double]
+        let points: [[Double]]
+        let hover: [Double]?
+    }
+
+    struct ShapePreviewInfo: Decodable, Sendable {
+        let variant: String
+        let filled: Bool
+        let stroke_width: Double
+        let color_argb: UInt32
+        let start: [Double]
+        let end: [Double]
+        let points: [[Double]]
+    }
+
+    struct PerspectivePenPreviewInfo: Decodable, Sendable {
+        let anchor: [Double]
+        let target: [Double]
+        let snapped: [Double]
+        let valid: Bool
+    }
+
+    struct CurvePenInfo: Decodable, Sendable {
+        let active: Bool
+        let placing: Bool
+        let anchor: [Double]?
+        let end: [Double]?
+        let control: [Double]?
+        let preview_points: [[Double]]
+    }
+
+    struct TextHandle: Decodable, Sendable {
+        let kind: String
+        let pos: [Double]
+    }
+
+    struct TextHoverInfo: Decodable, Sendable {
+        let layer_id: String?
+        let bounds: [Double]
+        let corners: [[Double]]?
+    }
+
+    struct TextPreviewInfo: Decodable, Sendable {
+        let active: Bool
+        let session_seq: UInt64?
+        let editing_layer_id: String?
+        let origin: [Double]
+        let bounds: [Double]
+        let corners: [[Double]]?
+        let caret: [[Double]]?
+        let selection_quads: [[[Double]]]?
+        let preedit_underlines: [[[Double]]]?
+        let handles: [TextHandle]?
+        let hover_cursor: String?
+        let is_box_mode: Bool?
+        let rotation_deg: Double?
+        let has_preedit: Bool?
+        let has_selection: Bool?
+        let creating_box: [Double]?
+        let caret_rev: UInt64?
+        let text: String
+        let font_size: Double
+        let vertical: Bool
+    }
+
+    let doc_id: String?
+    let revision: UInt64
+    let canvas_width: Int
+    let canvas_height: Int
+    let active_tool: String?
+    let cursor_kind: String?
+    let view: ViewInfo
+    let cursor: CursorInfo
+    let selection_polygons: [[[Double]]]
+    let selection_preview: SelectionPreviewInfo?
+    let shape_preview: ShapePreviewInfo?
+    let perspective: PerspectiveInfo
+    let perspective_pen_preview: PerspectivePenPreviewInfo?
+    let free_transform: FreeTransformInfo?
+    let curve_points: [CurvePoint]
+    let curve_pen: CurvePenInfo?
+    let text_hover: TextHoverInfo?
+    let text_preview: TextPreviewInfo?
+}
+
+// MARK: - Zero-Copy Aligned Persistent Pixel Buffer (Software Fallback)
+
+private final class PersistentPixelBuffer {
+    let pointer: UnsafeMutableRawPointer
+    let capacity: Int
+    let width: Int
+    let height: Int
+
+    init(width: Int, height: Int) {
+        let safeW = max(1, width)
+        let safeH = max(1, height)
+        let bytes = safeW * safeH * 4
+        self.pointer = UnsafeMutableRawPointer.allocate(byteCount: bytes, alignment: 64)
+        self.capacity = bytes
+        self.width = safeW
+        self.height = safeH
+    }
+
+    deinit {
+        pointer.deallocate()
+    }
+}
+
+// MARK: - Metal GPU Canvas Backend (Single-Pass Canvas + 1px Border + Glyph-Atlas Rulers)
+
+private struct MetalCanvasVertex {
+    var ndcX: Float
+    var ndcY: Float
+    var u: Float
+    var v: Float
+}
+
+private struct MetalUiVertex {
+    var ndcX: Float
+    var ndcY: Float
+    var u: Float
+    var v: Float
+    var r: Float
+    var g: Float
+    var b: Float
+    var a: Float
+}
+
+private struct MetalCanvasUniforms {
+    var canvasWidth: Float
+    var canvasHeight: Float
+    var checkerTile: Float
+    var shadowAlpha: Float
+    var halfViewW: Float
+    var halfViewH: Float
+    var blurPts: Float
+    var pad: Float
+}
+
+private struct MetalRulerGlyph {
+    var u0: Float = 0
+    var v0: Float = 0
+    var u1: Float = 0
+    var v1: Float = 0
+    var widthPts: Double = 0
+    var heightPts: Double = 0
+    var anchorOffsetX: Double = 0
+    var anchorOffsetY: Double = 0
+    var advancePts: Double = 0
+}
+
+@MainActor
+private final class MetalCanvasBackend {
+    private struct AtlasCacheKey: Equatable {
+        let scaleQ: Int
+        let isDark: Bool
+        let darkRulerRgb: UInt32
+    }
+
+    private struct VertexSlice {
+        var start: Int = 0
+        var count: Int = 0
+    }
+
+    private static let shaderSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct CanvasVertex {
+        float2 ndc;
+        float2 uv;
+    };
+
+    struct UiVertex {
+        float2 ndc;
+        float2 uv;
+        float4 color;
+    };
+
+    struct CanvasUniforms {
+        float2 canvasSize;
+        float checkerTile;
+        float shadowAlpha;
+        float2 halfViewSize;
+        float blurPts;
+        float pad;
+    };
+
+    struct VertexOut {
+        float4 position [[position]];
+        float2 uv;
+    };
+
+    struct UiVertexOut {
+        float4 position [[position]];
+        float2 uv;
+        float4 color;
+    };
+
+    vertex VertexOut misarin_canvas_vs(
+        const device CanvasVertex* vertices [[buffer(0)]],
+        uint vid [[vertex_id]]
+    ) {
+        VertexOut out;
+        out.position = float4(vertices[vid].ndc, 0.0, 1.0);
+        out.uv = vertices[vid].uv;
+        return out;
+    }
+
+    fragment float4 misarin_canvas_fs(
+        VertexOut in [[stage_in]],
+        texture2d<float> canvasTex [[texture(0)]],
+        sampler canvasSampler [[sampler(0)]],
+        constant CanvasUniforms& u [[buffer(0)]]
+    ) {
+        float2 px = in.uv * u.canvasSize;
+        float tile = max(1.0, u.checkerTile);
+        int tx = int(floor(px.x / tile));
+        int ty = int(floor(px.y / tile));
+        bool alt = (((tx + ty) & 1) != 0);
+        float3 checker = alt ? float3(0.82, 0.82, 0.85) : float3(0.95, 0.95, 0.96);
+        float4 src = canvasTex.sample(canvasSampler, in.uv);
+        // Texture pixels are Premultiplied BGRA8.
+        float3 rgb = src.rgb + checker * (1.0 - src.a);
+        return float4(rgb, 1.0);
+    }
+
+    fragment float4 misarin_shadow_fs(
+        VertexOut in [[stage_in]],
+        constant CanvasUniforms& u [[buffer(0)]]
+    ) {
+        float2 q = abs(in.uv) - u.halfViewSize;
+        float outside = length(max(q, float2(0.0)));
+        float t = clamp(1.0 - outside / max(1.0, u.blurPts), 0.0, 1.0);
+        float a = t * t * t * u.shadowAlpha;
+        return float4(0.0, 0.0, 0.0, a);
+    }
+
+    vertex UiVertexOut misarin_ui_vs(
+        const device UiVertex* vertices [[buffer(0)]],
+        uint vid [[vertex_id]]
+    ) {
+        UiVertexOut out;
+        out.position = float4(vertices[vid].ndc, 0.0, 1.0);
+        out.uv = vertices[vid].uv;
+        out.color = vertices[vid].color;
+        return out;
+    }
+
+    fragment float4 misarin_solid_fs(
+        UiVertexOut in [[stage_in]]
+    ) {
+        return in.color;
+    }
+
+    fragment float4 misarin_glyph_fs(
+        UiVertexOut in [[stage_in]],
+        texture2d<float> atlasTex [[texture(0)]],
+        sampler atlasSampler [[sampler(0)]]
+    ) {
+        // Atlas texels are Premultiplied BGRA8 baked via CoreText.
+        return atlasTex.sample(atlasSampler, in.uv) * in.color;
+    }
+    """
+
+    let device: MTLDevice
+    private let commandQueue: MTLCommandQueue
+    private let canvasPipeline: MTLRenderPipelineState
+    private let shadowPipeline: MTLRenderPipelineState
+    private let solidPipeline: MTLRenderPipelineState
+    private let glyphPipeline: MTLRenderPipelineState
+    private let nearestSampler: MTLSamplerState
+    private let linearSampler: MTLSamplerState
+    private let linearMipmapSampler: MTLSamplerState
+
+    private(set) var texture: MTLTexture?
+    private(set) var textureWidth: Int = 0
+    private(set) var textureHeight: Int = 0
+    private var mipmapsDirty: Bool = false
+
+    // Pre-baked ruler glyph atlas (rebuilt only when scale / isDark / darkRulerRgb changes).
+    private let rulerFont: CTFont = CTFontCreateUIFontForLanguage(.userFixedPitch, 8.5, nil)
+        ?? CTFontCreateWithName("Menlo" as CFString, 8.5, nil)
+    private let cornerFont: CTFont = CTFontCreateUIFontForLanguage(.userFixedPitch, 8.0, nil)
+        ?? CTFontCreateWithName("Menlo" as CFString, 8.0, nil)
+    private var atlasCacheKey: AtlasCacheKey?
+    private var glyphAtlasTexture: MTLTexture?
+    private var horizontalGlyphs: [MetalRulerGlyph] = Array(repeating: MetalRulerGlyph(), count: 11)
+    private var verticalGlyphs: [MetalRulerGlyph] = Array(repeating: MetalRulerGlyph(), count: 11)
+    private var cornerPxGlyph = MetalRulerGlyph()
+
+    // Triple-buffered reusable vertex buffer ring for 1px border + ruler geometry (zero per-frame heap churn).
+    private var uiVertexBuffers: [MTLBuffer?] = [nil, nil, nil]
+    private var uiVertexBufferIndex: Int = 0
+    private var uiVertices: [MetalUiVertex] = []
+    private var labelAsciiScratch: [UInt8] = []
+
+    init?() {
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let queue = device.makeCommandQueue(),
+              let library = try? device.makeLibrary(source: Self.shaderSource, options: nil),
+              let vs = library.makeFunction(name: "misarin_canvas_vs"),
+              let canvasFs = library.makeFunction(name: "misarin_canvas_fs"),
+              let shadowFs = library.makeFunction(name: "misarin_shadow_fs"),
+              let uiVs = library.makeFunction(name: "misarin_ui_vs"),
+              let solidFs = library.makeFunction(name: "misarin_solid_fs"),
+              let glyphFs = library.makeFunction(name: "misarin_glyph_fs") else {
+            return nil
+        }
+
+        let canvasDesc = MTLRenderPipelineDescriptor()
+        canvasDesc.vertexFunction = vs
+        canvasDesc.fragmentFunction = canvasFs
+        canvasDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+
+        let shadowDesc = MTLRenderPipelineDescriptor()
+        shadowDesc.vertexFunction = vs
+        shadowDesc.fragmentFunction = shadowFs
+        shadowDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+        shadowDesc.colorAttachments[0].isBlendingEnabled = true
+        shadowDesc.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
+        shadowDesc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+        shadowDesc.colorAttachments[0].sourceAlphaBlendFactor = .one
+        shadowDesc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+
+        let solidDesc = MTLRenderPipelineDescriptor()
+        solidDesc.vertexFunction = uiVs
+        solidDesc.fragmentFunction = solidFs
+        solidDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+        solidDesc.colorAttachments[0].isBlendingEnabled = true
+        solidDesc.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
+        solidDesc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+        solidDesc.colorAttachments[0].sourceAlphaBlendFactor = .one
+        solidDesc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+
+        let glyphDesc = MTLRenderPipelineDescriptor()
+        glyphDesc.vertexFunction = uiVs
+        glyphDesc.fragmentFunction = glyphFs
+        glyphDesc.colorAttachments[0].pixelFormat = .bgra8Unorm
+        glyphDesc.colorAttachments[0].isBlendingEnabled = true
+        // Premultiplied alpha blending (matches CoreText premultipliedFirst BGRA8 output).
+        glyphDesc.colorAttachments[0].sourceRGBBlendFactor = .one
+        glyphDesc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+        glyphDesc.colorAttachments[0].sourceAlphaBlendFactor = .one
+        glyphDesc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+
+        let nearestDesc = MTLSamplerDescriptor()
+        nearestDesc.minFilter = .nearest
+        nearestDesc.magFilter = .nearest
+        nearestDesc.mipFilter = .notMipmapped
+        nearestDesc.sAddressMode = .clampToEdge
+        nearestDesc.tAddressMode = .clampToEdge
+
+        let linearDesc = MTLSamplerDescriptor()
+        linearDesc.minFilter = .linear
+        linearDesc.magFilter = .linear
+        linearDesc.mipFilter = .notMipmapped
+        linearDesc.sAddressMode = .clampToEdge
+        linearDesc.tAddressMode = .clampToEdge
+
+        let mipDesc = MTLSamplerDescriptor()
+        mipDesc.minFilter = .linear
+        mipDesc.magFilter = .linear
+        mipDesc.mipFilter = .linear
+        mipDesc.sAddressMode = .clampToEdge
+        mipDesc.tAddressMode = .clampToEdge
+
+        guard let canvasPipeline = try? device.makeRenderPipelineState(descriptor: canvasDesc),
+              let shadowPipeline = try? device.makeRenderPipelineState(descriptor: shadowDesc),
+              let solidPipeline = try? device.makeRenderPipelineState(descriptor: solidDesc),
+              let glyphPipeline = try? device.makeRenderPipelineState(descriptor: glyphDesc),
+              let nearestSampler = device.makeSamplerState(descriptor: nearestDesc),
+              let linearSampler = device.makeSamplerState(descriptor: linearDesc),
+              let linearMipmapSampler = device.makeSamplerState(descriptor: mipDesc) else {
+            return nil
+        }
+
+        self.device = device
+        self.commandQueue = queue
+        self.canvasPipeline = canvasPipeline
+        self.shadowPipeline = shadowPipeline
+        self.solidPipeline = solidPipeline
+        self.glyphPipeline = glyphPipeline
+        self.nearestSampler = nearestSampler
+        self.linearSampler = linearSampler
+        self.linearMipmapSampler = linearMipmapSampler
+        self.uiVertices.reserveCapacity(4096)
+        self.labelAsciiScratch.reserveCapacity(16)
+    }
+
+    var hasTexture: Bool { texture != nil }
+
+    func hasValidTexture(width: Int, height: Int) -> Bool {
+        texture != nil && textureWidth == width && textureHeight == height
+    }
+
+    func uploadDirty(
+        bytes: UnsafeRawPointer,
+        width: Int,
+        height: Int,
+        x: Int,
+        y: Int,
+        rw: Int,
+        rh: Int,
+        isFull: Bool
+    ) -> Bool {
+        guard width > 0, height > 0, rw > 0, rh > 0 else { return false }
+        if texture == nil || textureWidth != width || textureHeight != height {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm,
+                width: width,
+                height: height,
+                mipmapped: (width > 1 || height > 1)
+            )
+            desc.usage = [.shaderRead]
+            guard let created = device.makeTexture(descriptor: desc) else {
+                return false
+            }
+            created.replace(
+                region: MTLRegionMake2D(0, 0, width, height),
+                mipmapLevel: 0,
+                withBytes: bytes,
+                bytesPerRow: width * 4
+            )
+            texture = created
+            textureWidth = width
+            textureHeight = height
+            mipmapsDirty = true
+            return true
+        }
+        guard let tex = texture else { return false }
+        if isFull {
+            tex.replace(
+                region: MTLRegionMake2D(0, 0, width, height),
+                mipmapLevel: 0,
+                withBytes: bytes,
+                bytesPerRow: width * 4
+            )
+            mipmapsDirty = true
+            return true
+        }
+        let clampedX = min(max(0, x), width - 1)
+        let clampedY = min(max(0, y), height - 1)
+        let clampedW = min(rw, width - clampedX)
+        let clampedH = min(rh, height - clampedY)
+        guard clampedW > 0, clampedH > 0 else { return false }
+        tex.replace(
+            region: MTLRegionMake2D(clampedX, clampedY, clampedW, clampedH),
+            mipmapLevel: 0,
+            withBytes: bytes,
+            bytesPerRow: rw * 4
+        )
+        mipmapsDirty = true
+        return true
+    }
+
+    private func ensureGlyphAtlas(scale: CGFloat, isDark: Bool, darkRulerRgb: UInt32) -> MTLTexture? {
+        let clampedScale = max(1.0, min(4.0, scale))
+        let key = AtlasCacheKey(
+            scaleQ: Int((clampedScale * 4.0).rounded()),
+            isDark: isDark,
+            darkRulerRgb: isDark ? darkRulerRgb : 0
+        )
+        if key == atlasCacheKey, let existing = glyphAtlasTexture {
+            return existing
+        }
+
+        let textColor: CGColor
+        if isDark {
+            let rulerGray = Double(darkRulerRgb & 0xFF)
+            let darkText = CGFloat(min(255.0, rulerGray + 128.0) / 255.0)
+            textColor = CGColor(red: darkText, green: darkText, blue: darkText, alpha: 1.0)
+        } else {
+            textColor = CGColor(red: 82.0 / 255.0, green: 82.0 / 255.0, blue: 92.0 / 255.0, alpha: 1.0)
+        }
+
+        let chars: [String] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "-"]
+        let rulerAttrs: [CFString: Any] = [
+            kCTFontAttributeName: rulerFont,
+            kCTForegroundColorAttributeName: textColor,
+        ]
+        let cornerAttrs: [CFString: Any] = [
+            kCTFontAttributeName: cornerFont,
+            kCTForegroundColorAttributeName: textColor,
+        ]
+
+        struct MeasuredGlyph {
+            let line: CTLine
+            let advance: Double
+            let ascent: Double
+            let descent: Double
+        }
+
+        func measure(_ text: String, attrs: [CFString: Any]) -> MeasuredGlyph? {
+            guard let attrStr = CFAttributedStringCreate(
+                kCFAllocatorDefault,
+                text as CFString,
+                attrs as CFDictionary
+            ) else { return nil }
+            let line = CTLineCreateWithAttributedString(attrStr)
+            var asc: CGFloat = 0
+            var desc: CGFloat = 0
+            var lead: CGFloat = 0
+            let adv = CGFloat(CTLineGetTypographicBounds(line, &asc, &desc, &lead))
+            return MeasuredGlyph(
+                line: line,
+                advance: max(1.0, Double(adv)),
+                ascent: max(1.0, Double(asc)),
+                descent: max(0.0, Double(desc))
+            )
+        }
+
+        var measuredChars: [MeasuredGlyph] = []
+        measuredChars.reserveCapacity(chars.count)
+        for ch in chars {
+            guard let m = measure(ch, attrs: rulerAttrs) else { return nil }
+            measuredChars.append(m)
+        }
+        let unitText = "px" // bern-ignore-l10n
+        guard let measuredPx = measure(unitText, attrs: cornerAttrs) else { return nil }
+
+        let pad = 2.0
+        let gutter = 2.0
+
+        struct CellPlacement {
+            let x: Double
+            let y: Double
+            let w: Double
+            let h: Double
+            let anchorX: Double
+            let anchorY: Double
+            let advance: Double
+            let line: CTLine
+            let vertical: Bool
+        }
+
+        var placements: [CellPlacement] = []
+        placements.reserveCapacity(23)
+
+        // Row 0: 11 horizontal digits/minus + "px" corner badge
+        var penX = gutter
+        var row0Height = 0.0
+        for m in measuredChars {
+            let cw = ceil(m.advance) + pad * 2.0
+            let ch = ceil(m.ascent + m.descent) + pad * 2.0
+            placements.append(CellPlacement(
+                x: penX,
+                y: gutter,
+                w: cw,
+                h: ch,
+                anchorX: pad,
+                anchorY: pad + ceil(m.ascent),
+                advance: m.advance,
+                line: m.line,
+                vertical: false
+            ))
+            penX += cw + gutter
+            row0Height = max(row0Height, ch)
+        }
+        let pxW = ceil(measuredPx.advance) + pad * 2.0
+        let pxH = ceil(measuredPx.ascent + measuredPx.descent) + pad * 2.0
+        placements.append(CellPlacement(
+            x: penX,
+            y: gutter,
+            w: pxW,
+            h: pxH,
+            anchorX: pad,
+            anchorY: pad + ceil(measuredPx.ascent),
+            advance: measuredPx.advance,
+            line: measuredPx.line,
+            vertical: false
+        ))
+        let row0Width = penX + pxW + gutter
+        row0Height = max(row0Height, pxH)
+
+        // Row 1: 11 vertical pre-rotated (-90 deg) digits/minus for left ruler
+        let row1Y = gutter + row0Height + gutter
+        var penX1 = gutter
+        var row1Height = 0.0
+        for m in measuredChars {
+            let cw = ceil(m.ascent + m.descent) + pad * 2.0
+            let ch = ceil(m.advance) + pad * 2.0
+            placements.append(CellPlacement(
+                x: penX1,
+                y: row1Y,
+                w: cw,
+                h: ch,
+                anchorX: pad + ceil(m.ascent),
+                anchorY: pad + ceil(m.advance),
+                advance: m.advance,
+                line: m.line,
+                vertical: true
+            ))
+            penX1 += cw + gutter
+            row1Height = max(row1Height, ch)
+        }
+        let row1Width = penX1
+
+        let totalPtsW = max(row0Width, row1Width)
+        let totalPtsH = row1Y + row1Height + gutter
+        let atlasPxW = max(1, Int(ceil(totalPtsW * Double(clampedScale))))
+        let atlasPxH = max(1, Int(ceil(totalPtsH * Double(clampedScale))))
+        let atlasPtsW = Double(atlasPxW) / Double(clampedScale)
+        let atlasPtsH = Double(atlasPxH) / Double(clampedScale)
+
+        let bytesPerRow = atlasPxW * 4
+        var pixels = [UInt8](repeating: 0, count: bytesPerRow * atlasPxH)
+        let bitmapInfo = CGBitmapInfo(
+            rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        )
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+
+        let drawn: Bool = pixels.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress,
+                  let ctx = CGContext(
+                      data: base,
+                      width: atlasPxW,
+                      height: atlasPxH,
+                      bitsPerComponent: 8,
+                      bytesPerRow: bytesPerRow,
+                      space: colorSpace,
+                      bitmapInfo: bitmapInfo.rawValue
+                  ) else {
+                return false
+            }
+            ctx.setAllowsAntialiasing(true)
+            ctx.setShouldAntialias(true)
+            ctx.setAllowsFontSmoothing(false)
+            ctx.setShouldSmoothFonts(false)
+
+            // Flip to top-left origin in logical points so row 0 in memory matches UV v = 0 (upright in Metal).
+            ctx.translateBy(x: 0, y: CGFloat(atlasPxH))
+            ctx.scaleBy(x: clampedScale, y: -clampedScale)
+
+            for p in placements {
+                ctx.saveGState()
+                ctx.translateBy(x: CGFloat(p.x + p.anchorX), y: CGFloat(p.y + p.anchorY))
+                if p.vertical {
+                    ctx.rotate(by: -.pi / 2.0)
+                }
+                ctx.scaleBy(x: 1.0, y: -1.0)
+                ctx.textMatrix = .identity
+                ctx.textPosition = .zero
+                CTLineDraw(p.line, ctx)
+                ctx.restoreGState()
+            }
+            return true
+        }
+        guard drawn else { return nil }
+
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm,
+            width: atlasPxW,
+            height: atlasPxH,
+            mipmapped: false
+        )
+        desc.usage = [.shaderRead]
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+        pixels.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            tex.replace(
+                region: MTLRegionMake2D(0, 0, atlasPxW, atlasPxH),
+                mipmapLevel: 0,
+                withBytes: base,
+                bytesPerRow: bytesPerRow
+            )
+        }
+
+        for i in 0..<11 {
+            let p = placements[i]
+            horizontalGlyphs[i] = MetalRulerGlyph(
+                u0: Float(p.x / atlasPtsW),
+                v0: Float(p.y / atlasPtsH),
+                u1: Float((p.x + p.w) / atlasPtsW),
+                v1: Float((p.y + p.h) / atlasPtsH),
+                widthPts: p.w,
+                heightPts: p.h,
+                anchorOffsetX: p.anchorX,
+                anchorOffsetY: p.anchorY,
+                advancePts: p.advance
+            )
+        }
+        do {
+            let p = placements[11]
+            cornerPxGlyph = MetalRulerGlyph(
+                u0: Float(p.x / atlasPtsW),
+                v0: Float(p.y / atlasPtsH),
+                u1: Float((p.x + p.w) / atlasPtsW),
+                v1: Float((p.y + p.h) / atlasPtsH),
+                widthPts: p.w,
+                heightPts: p.h,
+                anchorOffsetX: p.anchorX,
+                anchorOffsetY: p.anchorY,
+                advancePts: p.advance
+            )
+        }
+        for i in 0..<11 {
+            let p = placements[12 + i]
+            verticalGlyphs[i] = MetalRulerGlyph(
+                u0: Float(p.x / atlasPtsW),
+                v0: Float(p.y / atlasPtsH),
+                u1: Float((p.x + p.w) / atlasPtsW),
+                v1: Float((p.y + p.h) / atlasPtsH),
+                widthPts: p.w,
+                heightPts: p.h,
+                anchorOffsetX: p.anchorX,
+                anchorOffsetY: p.anchorY,
+                advancePts: p.advance
+            )
+        }
+
+        glyphAtlasTexture = tex
+        atlasCacheKey = key
+        return tex
+    }
+
+    @inline(__always)
+    private static func glyphIndex(forAscii byte: UInt8) -> Int? {
+        if byte >= 48 && byte <= 57 {
+            return Int(byte - 48)
+        }
+        if byte == 45 {
+            return 10
+        }
+        return nil
+    }
+
+    private func formatIntAscii(_ value: Int) {
+        labelAsciiScratch.removeAll(keepingCapacity: true)
+        if value == 0 {
+            labelAsciiScratch.append(48)
+            return
+        }
+        let negative = value < 0
+        if negative {
+            labelAsciiScratch.append(45)
+        }
+        let startIdx = labelAsciiScratch.count
+        var n: UInt64 = negative ? UInt64(bitPattern: -Int64(value)) : UInt64(value)
+        while n > 0 {
+            labelAsciiScratch.append(UInt8(48 + (n % 10)))
+            n /= 10
+        }
+        var lo = startIdx
+        var hi = labelAsciiScratch.count - 1
+        while lo < hi {
+            labelAsciiScratch.swapAt(lo, hi)
+            lo += 1
+            hi -= 1
+        }
+    }
+
+    private func ensureUiVertexBuffer(byteCount: Int) -> MTLBuffer? {
+        guard byteCount > 0 else { return nil }
+        let idx = uiVertexBufferIndex
+        uiVertexBufferIndex = (uiVertexBufferIndex + 1) % uiVertexBuffers.count
+        if let existing = uiVertexBuffers[idx], existing.length >= byteCount {
+            return existing
+        }
+        var allocSize = 16384
+        while allocSize < byteCount {
+            allocSize *= 2
+        }
+        let buf = device.makeBuffer(length: allocSize, options: .storageModeShared)
+        uiVertexBuffers[idx] = buf
+        return buf
+    }
+
+    private func encodeRenderPass(
+        into cmdBuf: MTLCommandBuffer,
+        targetTexture: MTLTexture,
+        viewSize: CGSize,
+        scale: CGFloat,
+        renderer: CanvasSurfaceRenderer
+    ) -> Bool {
+        let vw = Double(viewSize.width)
+        let vh = Double(viewSize.height)
+        guard vw >= 1.0, vh >= 1.0 else { return false }
+        let safeScale = max(1.0, scale)
+        let drawableW = targetTexture.width
+        let drawableH = targetTexture.height
+        guard drawableW >= 1, drawableH >= 1 else { return false }
+
+        let z = max(0.05, renderer.zoom)
+        if z < 1.0, mipmapsDirty, let tex = texture, tex.mipmapLevelCount > 1 {
+            if let blit = cmdBuf.makeBlitCommandEncoder() {
+                blit.generateMipmaps(for: tex)
+                blit.endEncoding()
+                mipmapsDirty = false
+            }
+        }
+
+        let darkCanvasRgb = misarin_bridge_dark_canvas_bg_rgb()
+        let canvasGray = Double(darkCanvasRgb & 0xFF) / 255.0
+        let clearColor: MTLClearColor = renderer.isDark
+            ? MTLClearColor(red: canvasGray, green: canvasGray, blue: canvasGray, alpha: 1.0)
+            : MTLClearColor(red: 236.0 / 255.0, green: 236.0 / 255.0, blue: 239.0 / 255.0, alpha: 1.0)
+
+        let r = CanvasSurfaceRenderer.rulerThicknessDouble
+        let paintW = max(1.0, vw - r)
+        let paintH = max(1.0, vh - r)
+        let showRulers = renderer.showRulers && vw > r && vh > r
+
+        let rulerPxX = min(drawableW, max(0, Int((r * Double(safeScale)).rounded(.down))))
+        let rulerPxY = min(drawableH, max(0, Int((r * Double(safeScale)).rounded(.down))))
+        let scissorX = showRulers ? rulerPxX : 0
+        let scissorY = showRulers ? rulerPxY : 0
+        let scissorW = max(0, drawableW - scissorX)
+        let scissorH = max(0, drawableH - scissorY)
+
+        let cw = Double(max(1, renderer.canvasWidth))
+        let ch = Double(max(1, renderer.canvasHeight))
+        let rotRad = renderer.rotationDeg * .pi / 180.0
+        let cosR = cos(rotRad)
+        let sinR = sin(rotRad)
+        let centerX = r + paintW * 0.5 + renderer.panX
+        let centerY = r + paintH * 0.5 + renderer.panY
+        let halfViewW = cw * 0.5 * z
+        let halfViewH = ch * 0.5 * z
+
+        @inline(__always)
+        func toNdc(_ vx: Double, _ vy: Double) -> (Float, Float) {
+            (Float((vx / vw) * 2.0 - 1.0), Float(1.0 - (vy / vh) * 2.0))
+        }
+
+        @inline(__always)
+        func appendRect(
+            x0: Double, y0: Double, x1: Double, y1: Double,
+            u0: Float = 0, v0: Float = 0, u1: Float = 0, v1: Float = 0,
+            cr: Float, cg: Float, cb: Float, ca: Float = 1.0
+        ) {
+            let (nx0, ny0) = toNdc(x0, y0)
+            let (nx1, ny1) = toNdc(x1, y1)
+            let vTL = MetalUiVertex(ndcX: nx0, ndcY: ny0, u: u0, v: v0, r: cr, g: cg, b: cb, a: ca)
+            let vTR = MetalUiVertex(ndcX: nx1, ndcY: ny0, u: u1, v: v0, r: cr, g: cg, b: cb, a: ca)
+            let vBL = MetalUiVertex(ndcX: nx0, ndcY: ny1, u: u0, v: v1, r: cr, g: cg, b: cb, a: ca)
+            let vBR = MetalUiVertex(ndcX: nx1, ndcY: ny1, u: u1, v: v1, r: cr, g: cg, b: cb, a: ca)
+            uiVertices.append(vTL)
+            uiVertices.append(vTR)
+            uiVertices.append(vBL)
+            uiVertices.append(vTR)
+            uiVertices.append(vBR)
+            uiVertices.append(vBL)
+        }
+
+        @inline(__always)
+        func appendRotatedCanvasEdge(
+            ox0: Double, oy0: Double, ox1: Double, oy1: Double,
+            cr: Float, cg: Float, cb: Float
+        ) {
+            let p00x = centerX + (ox0 * cosR - oy0 * sinR)
+            let p00y = centerY + (ox0 * sinR + oy0 * cosR)
+            let p10x = centerX + (ox1 * cosR - oy0 * sinR)
+            let p10y = centerY + (ox1 * sinR + oy0 * cosR)
+            let p01x = centerX + (ox0 * cosR - oy1 * sinR)
+            let p01y = centerY + (ox0 * sinR + oy1 * cosR)
+            let p11x = centerX + (ox1 * cosR - oy1 * sinR)
+            let p11y = centerY + (ox1 * sinR + oy1 * cosR)
+            let (n00x, n00y) = toNdc(p00x, p00y)
+            let (n10x, n10y) = toNdc(p10x, p10y)
+            let (n01x, n01y) = toNdc(p01x, p01y)
+            let (n11x, n11y) = toNdc(p11x, p11y)
+            let vTL = MetalUiVertex(ndcX: n00x, ndcY: n00y, u: 0, v: 0, r: cr, g: cg, b: cb, a: 1.0)
+            let vTR = MetalUiVertex(ndcX: n10x, ndcY: n10y, u: 0, v: 0, r: cr, g: cg, b: cb, a: 1.0)
+            let vBL = MetalUiVertex(ndcX: n01x, ndcY: n01y, u: 0, v: 0, r: cr, g: cg, b: cb, a: 1.0)
+            let vBR = MetalUiVertex(ndcX: n11x, ndcY: n11y, u: 0, v: 0, r: cr, g: cg, b: cb, a: 1.0)
+            uiVertices.append(vTL)
+            uiVertices.append(vTR)
+            uiVertices.append(vBL)
+            uiVertices.append(vTR)
+            uiVertices.append(vBR)
+            uiVertices.append(vBL)
+        }
+
+        uiVertices.removeAll(keepingCapacity: true)
+
+        // A. 1px Canvas Frame Border (exact same transform as canvas quad -> 0-frame phase tearing)
+        var borderSlice = VertexSlice()
+        if scissorW > 0, scissorH > 0, texture != nil {
+            borderSlice.start = uiVertices.count
+            let frameR: Float
+            let frameG: Float
+            let frameB: Float
+            if renderer.isDark {
+                let g = Float(min(255.0, Double(darkCanvasRgb & 0xFF) + 46.0) / 255.0)
+                frameR = g
+                frameG = g
+                frameB = g
+            } else {
+                frameR = Float(188.0 / 255.0)
+                frameG = Float(188.0 / 255.0)
+                frameB = Float(198.0 / 255.0)
+            }
+            let halfT = 0.5
+            // Top edge
+            appendRotatedCanvasEdge(
+                ox0: -halfViewW - halfT, oy0: -halfViewH - halfT,
+                ox1: halfViewW + halfT, oy1: -halfViewH + halfT,
+                cr: frameR, cg: frameG, cb: frameB
+            )
+            // Bottom edge
+            appendRotatedCanvasEdge(
+                ox0: -halfViewW - halfT, oy0: halfViewH - halfT,
+                ox1: halfViewW + halfT, oy1: halfViewH + halfT,
+                cr: frameR, cg: frameG, cb: frameB
+            )
+            // Left edge
+            appendRotatedCanvasEdge(
+                ox0: -halfViewW - halfT, oy0: -halfViewH + halfT,
+                ox1: -halfViewW + halfT, oy1: halfViewH - halfT,
+                cr: frameR, cg: frameG, cb: frameB
+            )
+            // Right edge
+            appendRotatedCanvasEdge(
+                ox0: halfViewW - halfT, oy0: -halfViewH + halfT,
+                ox1: halfViewW + halfT, oy1: halfViewH - halfT,
+                cr: frameR, cg: frameG, cb: frameB
+            )
+            borderSlice.count = uiVertices.count - borderSlice.start
+        }
+
+        // B. Single-pass GPU Rulers (top 18pt, left 18pt, top-left 18x18 "px" corner)
+        var topSolidSlice = VertexSlice()
+        var topGlyphSlice = VertexSlice()
+        var leftSolidSlice = VertexSlice()
+        var leftGlyphSlice = VertexSlice()
+        var cornerSolidSlice = VertexSlice()
+        var cornerGlyphSlice = VertexSlice()
+        var activeAtlasTex: MTLTexture?
+
+        if showRulers {
+            let darkRulerRgb = misarin_bridge_dark_ruler_bg_rgb()
+            activeAtlasTex = ensureGlyphAtlas(
+                scale: safeScale,
+                isDark: renderer.isDark,
+                darkRulerRgb: darkRulerRgb
+            )
+
+            let rulerGray = Double(darkRulerRgb & 0xFF)
+            let bgR: Float = renderer.isDark ? Float(rulerGray / 255.0) : Float(229.0 / 255.0)
+            let bgG: Float = renderer.isDark ? Float(rulerGray / 255.0) : Float(229.0 / 255.0)
+            let bgB: Float = renderer.isDark ? Float(rulerGray / 255.0) : Float(233.0 / 255.0)
+            let borderR: Float = renderer.isDark ? Float(min(255.0, rulerGray + 36.0) / 255.0) : Float(188.0 / 255.0)
+            let borderG: Float = renderer.isDark ? Float(min(255.0, rulerGray + 36.0) / 255.0) : Float(188.0 / 255.0)
+            let borderB: Float = renderer.isDark ? Float(min(255.0, rulerGray + 36.0) / 255.0) : Float(198.0 / 255.0)
+            let majorR: Float = renderer.isDark ? Float(min(255.0, rulerGray + 64.0) / 255.0) : Float(142.0 / 255.0)
+            let majorG: Float = renderer.isDark ? Float(min(255.0, rulerGray + 64.0) / 255.0) : Float(142.0 / 255.0)
+            let majorB: Float = renderer.isDark ? Float(min(255.0, rulerGray + 64.0) / 255.0) : Float(152.0 / 255.0)
+            let minorR: Float = renderer.isDark ? Float(min(255.0, rulerGray + 30.0) / 255.0) : Float(184.0 / 255.0)
+            let minorG: Float = renderer.isDark ? Float(min(255.0, rulerGray + 30.0) / 255.0) : Float(184.0 / 255.0)
+            let minorB: Float = renderer.isDark ? Float(min(255.0, rulerGray + 30.0) / 255.0) : Float(194.0 / 255.0)
+
+            let step = CanvasSurfaceRenderer.selectRulerStep(zoom: z)
+            let subCount: Int = step >= 4.0 ? (Int(step) % 4 == 0 ? 4 : 5) : 1
+            let subStep = step / Double(subCount)
+            let invScale = 1.0 / Double(safeScale)
+
+            @inline(__always)
+            func snapPt(_ v: Double) -> Double {
+                (v * Double(safeScale)).rounded() * invScale
+            }
+
+            // 1. Top ruler solid geometry (bg + ticks + bottom 1px hairline)
+            let originX = r + paintW * 0.5 + renderer.panX - cw * 0.5 * z
+            let minCanvasX = (r - originX) / z
+            let maxCanvasX = (vw - originX) / z
+            let startMajorX = floor(minCanvasX / step) * step - step
+            let endMajorX = ceil(maxCanvasX / step) * step + step
+
+            topSolidSlice.start = uiVertices.count
+            appendRect(x0: r, y0: 0.0, x1: vw, y1: r, cr: bgR, cg: bgG, cb: bgB)
+            var cxVal = startMajorX
+            while cxVal <= endMajorX {
+                for s in 0..<subCount {
+                    let tickCanvas = cxVal + Double(s) * subStep
+                    let sx = (originX + tickCanvas * z).rounded()
+                    if sx < r - 1.0 || sx > vw + 1.0 { continue }
+                    let isMajor = (s == 0)
+                    let isMid = (!isMajor && subCount == 4 && s == 2)
+                    let tickH = isMajor ? 7.0 : (isMid ? 5.0 : 3.0)
+                    appendRect(
+                        x0: sx,
+                        y0: r - tickH,
+                        x1: sx + 1.0,
+                        y1: r,
+                        cr: isMajor ? majorR : minorR,
+                        cg: isMajor ? majorG : minorG,
+                        cb: isMajor ? majorB : minorB
+                    )
+                }
+                cxVal += step
+            }
+            appendRect(x0: r, y0: r - 1.0, x1: vw, y1: r, cr: borderR, cg: borderG, cb: borderB)
+            topSolidSlice.count = uiVertices.count - topSolidSlice.start
+
+            // 2. Top ruler horizontal digit labels (from pre-baked glyph atlas)
+            if activeAtlasTex != nil {
+                topGlyphSlice.start = uiVertices.count
+                cxVal = startMajorX
+                while cxVal <= endMajorX {
+                    let sx = (originX + cxVal * z).rounded() + 0.5
+                    if sx >= r - 48.0 && sx <= vw + 1.0 {
+                        let displayVal = renderer.mirrorPreview ? (cw - cxVal) : cxVal
+                        formatIntAscii(Int(displayVal.rounded()))
+                        var cursorX = sx + 2.5
+                        let baselineY = 9.5
+                        for byte in labelAsciiScratch {
+                            guard let gi = Self.glyphIndex(forAscii: byte) else { continue }
+                            let g = horizontalGlyphs[gi]
+                            let vx0 = snapPt(cursorX - g.anchorOffsetX)
+                            let vy0 = snapPt(baselineY - g.anchorOffsetY)
+                            appendRect(
+                                x0: vx0,
+                                y0: vy0,
+                                x1: vx0 + g.widthPts,
+                                y1: vy0 + g.heightPts,
+                                u0: g.u0, v0: g.v0, u1: g.u1, v1: g.v1,
+                                cr: 1.0, cg: 1.0, cb: 1.0, ca: 1.0
+                            )
+                            cursorX += g.advancePts
+                        }
+                    }
+                    cxVal += step
+                }
+                topGlyphSlice.count = uiVertices.count - topGlyphSlice.start
+            }
+
+            // 3. Left ruler solid geometry (bg + ticks + right 1px hairline)
+            let originY = r + paintH * 0.5 + renderer.panY - ch * 0.5 * z
+            let minCanvasY = (r - originY) / z
+            let maxCanvasY = (vh - originY) / z
+            let startMajorY = floor(minCanvasY / step) * step - step
+            let endMajorY = ceil(maxCanvasY / step) * step + step
+
+            leftSolidSlice.start = uiVertices.count
+            appendRect(x0: 0.0, y0: r, x1: r, y1: vh, cr: bgR, cg: bgG, cb: bgB)
+            var cyVal = startMajorY
+            while cyVal <= endMajorY {
+                for s in 0..<subCount {
+                    let tickCanvas = cyVal + Double(s) * subStep
+                    let sy = (originY + tickCanvas * z).rounded()
+                    if sy < r - 1.0 || sy > vh + 1.0 { continue }
+                    let isMajor = (s == 0)
+                    let isMid = (!isMajor && subCount == 4 && s == 2)
+                    let tickW = isMajor ? 7.0 : (isMid ? 5.0 : 3.0)
+                    appendRect(
+                        x0: r - tickW,
+                        y0: sy,
+                        x1: r,
+                        y1: sy + 1.0,
+                        cr: isMajor ? majorR : minorR,
+                        cg: isMajor ? majorG : minorG,
+                        cb: isMajor ? majorB : minorB
+                    )
+                }
+                cyVal += step
+            }
+            appendRect(x0: r - 1.0, y0: r, x1: r, y1: vh, cr: borderR, cg: borderG, cb: borderB)
+            leftSolidSlice.count = uiVertices.count - leftSolidSlice.start
+
+            // 4. Left ruler vertical (-90 deg) digit labels (reads bottom-to-top, matching CoreText)
+            if activeAtlasTex != nil {
+                leftGlyphSlice.start = uiVertices.count
+                cyVal = startMajorY
+                while cyVal <= endMajorY {
+                    let sy = (originY + cyVal * z).rounded() + 0.5
+                    if sy >= r - 1.0 && sy <= vh + 48.0 {
+                        formatIntAscii(Int(cyVal.rounded()))
+                        let baselineX = 9.5
+                        var cursorY = sy - 2.5
+                        for byte in labelAsciiScratch {
+                            guard let gi = Self.glyphIndex(forAscii: byte) else { continue }
+                            let g = verticalGlyphs[gi]
+                            let vx0 = snapPt(baselineX - g.anchorOffsetX)
+                            let vy0 = snapPt(cursorY - g.anchorOffsetY)
+                            appendRect(
+                                x0: vx0,
+                                y0: vy0,
+                                x1: vx0 + g.widthPts,
+                                y1: vy0 + g.heightPts,
+                                u0: g.u0, v0: g.v0, u1: g.u1, v1: g.v1,
+                                cr: 1.0, cg: 1.0, cb: 1.0, ca: 1.0
+                            )
+                            cursorY -= g.advancePts
+                        }
+                    }
+                    cyVal += step
+                }
+                leftGlyphSlice.count = uiVertices.count - leftGlyphSlice.start
+            }
+
+            // 5. Top-left 18x18 corner box + "px" badge
+            cornerSolidSlice.start = uiVertices.count
+            appendRect(x0: 0.0, y0: 0.0, x1: r, y1: r, cr: bgR, cg: bgG, cb: bgB)
+            appendRect(x0: r - 1.0, y0: 0.0, x1: r, y1: r, cr: borderR, cg: borderG, cb: borderB)
+            appendRect(x0: 0.0, y0: r - 1.0, x1: r, y1: r, cr: borderR, cg: borderG, cb: borderB)
+            cornerSolidSlice.count = uiVertices.count - cornerSolidSlice.start
+
+            if activeAtlasTex != nil {
+                cornerGlyphSlice.start = uiVertices.count
+                let g = cornerPxGlyph
+                let vx0 = snapPt(3.5 - g.anchorOffsetX)
+                let vy0 = snapPt(11.5 - g.anchorOffsetY)
+                appendRect(
+                    x0: vx0,
+                    y0: vy0,
+                    x1: vx0 + g.widthPts,
+                    y1: vy0 + g.heightPts,
+                    u0: g.u0, v0: g.v0, u1: g.u1, v1: g.v1,
+                    cr: 1.0, cg: 1.0, cb: 1.0, ca: 1.0
+                )
+                cornerGlyphSlice.count = uiVertices.count - cornerGlyphSlice.start
+            }
+        }
+
+        // Upload batched UI vertices once into triple-buffered MTLBuffer (no 4KB setVertexBytes limit).
+        var uiVertexBuf: MTLBuffer?
+        if !uiVertices.isEmpty {
+            let byteCount = uiVertices.count * MemoryLayout<MetalUiVertex>.stride
+            if let buf = ensureUiVertexBuffer(byteCount: byteCount) {
+                uiVertices.withUnsafeBytes { raw in
+                    if let base = raw.baseAddress {
+                        memcpy(buf.contents(), base, byteCount)
+                    }
+                }
+                uiVertexBuf = buf
+            }
+        }
+
+        let passDesc = MTLRenderPassDescriptor()
+        passDesc.colorAttachments[0].texture = targetTexture
+        passDesc.colorAttachments[0].loadAction = .clear
+        passDesc.colorAttachments[0].storeAction = .store
+        passDesc.colorAttachments[0].clearColor = clearColor
+
+        guard let encoder = cmdBuf.makeRenderCommandEncoder(descriptor: passDesc) else {
+            return false
+        }
+
+        // 1. Paintable viewport: ambient drop shadow + canvas texture + 1px border (0-frame phase tearing)
+        if scissorW > 0, scissorH > 0, let tex = texture {
+            encoder.setScissorRect(MTLScissorRect(
+                x: scissorX,
+                y: scissorY,
+                width: scissorW,
+                height: scissorH
+            ))
+
+            let blurPts = 24.0
+            let checkerTile = max(4.0, (12.0 / z).rounded(.up))
+            var uniforms = MetalCanvasUniforms(
+                canvasWidth: Float(cw),
+                canvasHeight: Float(ch),
+                checkerTile: Float(checkerTile),
+                shadowAlpha: renderer.isDark ? 0.52 : 0.22,
+                halfViewW: Float(halfViewW),
+                halfViewH: Float(halfViewH),
+                blurPts: Float(blurPts),
+                pad: 0.0
+            )
+
+            // 1a. Ambient drop shadow quad behind paper edge
+            let shHalfW = halfViewW + blurPts
+            let shHalfH = halfViewH + blurPts
+            let shadowOffsetY = 6.0
+            let shadowCorners: [(Double, Double)] = [
+                (-shHalfW, -shHalfH),
+                (shHalfW, -shHalfH),
+                (-shHalfW, shHalfH),
+                (shHalfW, shHalfH),
+            ]
+            var shadowVerts: [MetalCanvasVertex] = shadowCorners.map { ox, oy in
+                let vx = centerX + (ox * cosR - oy * sinR)
+                let vy = centerY + shadowOffsetY + (ox * sinR + oy * cosR)
+                let (nx, ny) = toNdc(vx, vy)
+                return MetalCanvasVertex(ndcX: nx, ndcY: ny, u: Float(ox), v: Float(oy))
+            }
+            encoder.setRenderPipelineState(shadowPipeline)
+            encoder.setVertexBytes(&shadowVerts, length: MemoryLayout<MetalCanvasVertex>.stride * 4, index: 0)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<MetalCanvasUniforms>.stride, index: 0)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+
+            // 1b. Canvas quad (checkerboard + premultiplied BGRA8 MTLTexture)
+            let canvasCorners: [(Double, Double, Float, Float)] = [
+                (-halfViewW, -halfViewH, 0.0, 0.0),
+                (halfViewW, -halfViewH, 1.0, 0.0),
+                (-halfViewW, halfViewH, 0.0, 1.0),
+                (halfViewW, halfViewH, 1.0, 1.0),
+            ]
+            var canvasVerts: [MetalCanvasVertex] = canvasCorners.map { ox, oy, u, v in
+                let vx = centerX + (ox * cosR - oy * sinR)
+                let vy = centerY + (ox * sinR + oy * cosR)
+                let (nx, ny) = toNdc(vx, vy)
+                return MetalCanvasVertex(ndcX: nx, ndcY: ny, u: u, v: v)
+            }
+            let activeCanvasSampler: MTLSamplerState
+            if z >= 1.0 {
+                activeCanvasSampler = nearestSampler
+            } else if tex.mipmapLevelCount > 1 && !mipmapsDirty {
+                activeCanvasSampler = linearMipmapSampler
+            } else {
+                activeCanvasSampler = linearSampler
+            }
+            encoder.setRenderPipelineState(canvasPipeline)
+            encoder.setVertexBytes(&canvasVerts, length: MemoryLayout<MetalCanvasVertex>.stride * 4, index: 0)
+            encoder.setFragmentTexture(tex, index: 0)
+            encoder.setFragmentSamplerState(activeCanvasSampler, index: 0)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<MetalCanvasUniforms>.stride, index: 0)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+
+            // 1c. 1px Canvas Frame Border inside same paintRect scissor
+            if let buf = uiVertexBuf, borderSlice.count > 0 {
+                encoder.setRenderPipelineState(solidPipeline)
+                encoder.setVertexBuffer(buf, offset: 0, index: 0)
+                encoder.drawPrimitives(
+                    type: .triangle,
+                    vertexStart: borderSlice.start,
+                    vertexCount: borderSlice.count
+                )
+            }
+        }
+
+        // 2. Single-pass GPU Rulers & "px" corner badge
+        if showRulers, let buf = uiVertexBuf {
+            encoder.setVertexBuffer(buf, offset: 0, index: 0)
+
+            let topW = max(0, drawableW - rulerPxX)
+            if topW > 0, rulerPxY > 0 {
+                encoder.setScissorRect(MTLScissorRect(
+                    x: rulerPxX,
+                    y: 0,
+                    width: topW,
+                    height: rulerPxY
+                ))
+                if topSolidSlice.count > 0 {
+                    encoder.setRenderPipelineState(solidPipeline)
+                    encoder.drawPrimitives(
+                        type: .triangle,
+                        vertexStart: topSolidSlice.start,
+                        vertexCount: topSolidSlice.count
+                    )
+                }
+                if topGlyphSlice.count > 0, let atlas = activeAtlasTex {
+                    encoder.setRenderPipelineState(glyphPipeline)
+                    encoder.setFragmentTexture(atlas, index: 0)
+                    encoder.setFragmentSamplerState(linearSampler, index: 0)
+                    encoder.drawPrimitives(
+                        type: .triangle,
+                        vertexStart: topGlyphSlice.start,
+                        vertexCount: topGlyphSlice.count
+                    )
+                }
+            }
+
+            let leftH = max(0, drawableH - rulerPxY)
+            if rulerPxX > 0, leftH > 0 {
+                encoder.setScissorRect(MTLScissorRect(
+                    x: 0,
+                    y: rulerPxY,
+                    width: rulerPxX,
+                    height: leftH
+                ))
+                if leftSolidSlice.count > 0 {
+                    encoder.setRenderPipelineState(solidPipeline)
+                    encoder.drawPrimitives(
+                        type: .triangle,
+                        vertexStart: leftSolidSlice.start,
+                        vertexCount: leftSolidSlice.count
+                    )
+                }
+                if leftGlyphSlice.count > 0, let atlas = activeAtlasTex {
+                    encoder.setRenderPipelineState(glyphPipeline)
+                    encoder.setFragmentTexture(atlas, index: 0)
+                    encoder.setFragmentSamplerState(linearSampler, index: 0)
+                    encoder.drawPrimitives(
+                        type: .triangle,
+                        vertexStart: leftGlyphSlice.start,
+                        vertexCount: leftGlyphSlice.count
+                    )
+                }
+            }
+
+            if rulerPxX > 0, rulerPxY > 0 {
+                encoder.setScissorRect(MTLScissorRect(
+                    x: 0,
+                    y: 0,
+                    width: rulerPxX,
+                    height: rulerPxY
+                ))
+                if cornerSolidSlice.count > 0 {
+                    encoder.setRenderPipelineState(solidPipeline)
+                    encoder.drawPrimitives(
+                        type: .triangle,
+                        vertexStart: cornerSolidSlice.start,
+                        vertexCount: cornerSolidSlice.count
+                    )
+                }
+                if cornerGlyphSlice.count > 0, let atlas = activeAtlasTex {
+                    encoder.setRenderPipelineState(glyphPipeline)
+                    encoder.setFragmentTexture(atlas, index: 0)
+                    encoder.setFragmentSamplerState(linearSampler, index: 0)
+                    encoder.drawPrimitives(
+                        type: .triangle,
+                        vertexStart: cornerGlyphSlice.start,
+                        vertexCount: cornerGlyphSlice.count
+                    )
+                }
+            }
+        }
+
+        encoder.endEncoding()
+        return true
+    }
+
+    @discardableResult
+    func render(
+        to metalLayer: CAMetalLayer,
+        viewSize: CGSize,
+        scale: CGFloat,
+        renderer: CanvasSurfaceRenderer
+    ) -> Bool {
+        let vw = Double(viewSize.width)
+        let vh = Double(viewSize.height)
+        guard vw >= 1.0, vh >= 1.0 else { return false }
+
+        let safeScale = max(1.0, scale)
+        let drawableW = max(1, Int((vw * Double(safeScale)).rounded()))
+        let drawableH = max(1, Int((vh * Double(safeScale)).rounded()))
+        if metalLayer.device !== device {
+            metalLayer.device = device
+        }
+        if metalLayer.contentsScale != safeScale {
+            metalLayer.contentsScale = safeScale
+        }
+        let desiredDrawableSize = CGSize(width: drawableW, height: drawableH)
+        if metalLayer.drawableSize != desiredDrawableSize {
+            metalLayer.drawableSize = desiredDrawableSize
+        }
+
+        guard let drawable = metalLayer.nextDrawable(),
+              let cmdBuf = commandQueue.makeCommandBuffer() else {
+            return false
+        }
+        guard encodeRenderPass(
+            into: cmdBuf,
+            targetTexture: drawable.texture,
+            viewSize: viewSize,
+            scale: safeScale,
+            renderer: renderer
+        ) else {
+            return false
+        }
+        cmdBuf.present(drawable)
+        cmdBuf.commit()
+        return true
+    }
+
+    /// Offscreen snapshot path (used only when AppKit `cacheDisplay` / printing draws offscreen,
+    /// since `CAMetalLayer` drawables are composited by WindowServer and omitted by `cacheDisplay`).
+    func renderOffscreenCGImage(
+        viewSize: CGSize,
+        scale: CGFloat,
+        renderer: CanvasSurfaceRenderer
+    ) -> CGImage? {
+        let vw = Double(viewSize.width)
+        let vh = Double(viewSize.height)
+        guard vw >= 1.0, vh >= 1.0 else { return nil }
+        let safeScale = max(1.0, scale)
+        let w = max(1, Int((vw * Double(safeScale)).rounded()))
+        let h = max(1, Int((vh * Double(safeScale)).rounded()))
+
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm,
+            width: w,
+            height: h,
+            mipmapped: false
+        )
+        desc.usage = [.renderTarget, .shaderRead]
+        #if os(macOS)
+        desc.storageMode = device.hasUnifiedMemory ? .shared : .managed
+        #else
+        desc.storageMode = .shared
+        #endif
+        guard let targetTex = device.makeTexture(descriptor: desc),
+              let cmdBuf = commandQueue.makeCommandBuffer(),
+              encodeRenderPass(
+                into: cmdBuf,
+                targetTexture: targetTex,
+                viewSize: viewSize,
+                scale: safeScale,
+                renderer: renderer
+              ) else {
+            return nil
+        }
+        #if os(macOS)
+        if targetTex.storageMode == .managed, let blit = cmdBuf.makeBlitCommandEncoder() {
+            blit.synchronize(resource: targetTex)
+            blit.endEncoding()
+        }
+        #endif
+        cmdBuf.commit()
+        cmdBuf.waitUntilCompleted()
+
+        let bytesPerRow = w * 4
+        var data = Data(count: bytesPerRow * h)
+        data.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            targetTex.getBytes(
+                base,
+                bytesPerRow: bytesPerRow,
+                from: MTLRegionMake2D(0, 0, w, h),
+                mipmapLevel: 0
+            )
+        }
+        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+        let bitmapInfo = CGBitmapInfo(
+            rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        )
+        return CGImage(
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: bytesPerRow,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: bitmapInfo,
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
+        )
+    }
+}
+
+// MARK: - Metal Canvas Layer with Offscreen `render(in:)` Snapshot Support
+
+private final class CanvasMetalLayer: CAMetalLayer {
+    nonisolated(unsafe) weak var renderer: CanvasSurfaceRenderer?
+
+    override func render(in ctx: CGContext) {
+        let rect = bounds
+        let scale = max(1.0, contentsScale)
+        let isTopLeftOrigin = contentsAreFlipped()
+        let targetRenderer = renderer
+        nonisolated(unsafe) let targetCtx = ctx
+        MainActor.assumeIsolated {
+            guard let targetRenderer,
+                  let img = targetRenderer.metalBackend?.renderOffscreenCGImage(
+                      viewSize: rect.size,
+                      scale: scale,
+                      renderer: targetRenderer
+                  ) else {
+                return
+            }
+            if isTopLeftOrigin {
+                targetCtx.saveGState()
+                targetCtx.translateBy(x: 0, y: rect.height)
+                targetCtx.scaleBy(x: 1.0, y: -1.0)
+                targetCtx.draw(img, in: rect)
+                targetCtx.restoreGState()
+            } else {
+                targetCtx.draw(img, in: rect)
+            }
+        }
+    }
+}
+
+// MARK: - Narrow 18px Pixel Ruler Strip CALayer (Top + Left Strips, ~0.4 MB vs 25.6 MB Fullscreen)
+
+private final class CanvasRulerStripLayer: CALayer {
+    enum Strip {
+        case top
+        case left
+    }
+
+    let strip: Strip
+    nonisolated(unsafe) weak var renderer: CanvasSurfaceRenderer?
+    nonisolated(unsafe) var fullViewSize: CGSize = .zero
+
+    init(strip: Strip) {
+        self.strip = strip
+        super.init()
+    }
+
+    override init(layer: Any) {
+        if let other = layer as? CanvasRulerStripLayer {
+            self.strip = other.strip
+            self.renderer = other.renderer
+            self.fullViewSize = other.fullViewSize
+        } else {
+            self.strip = .top
+        }
+        super.init(layer: layer)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func draw(in ctx: CGContext) {
+        let localSize = bounds.size
+        let capturedViewSize = fullViewSize
+        let fallbackSize = superlayer?.bounds.size ?? localSize
+        let viewSize = (capturedViewSize.width >= 1.0 && capturedViewSize.height >= 1.0)
+            ? capturedViewSize
+            : fallbackSize
+        let isTopLeftOrigin = contentsAreFlipped()
+        let targetRenderer = renderer
+        let stripKind = strip
+        nonisolated(unsafe) let targetCtx = ctx
+        MainActor.assumeIsolated {
+            guard let targetRenderer else { return }
+            if !isTopLeftOrigin {
+                // Guarantee top-left-origin (y-down) coordinates even if rendered in a non-flipped layer tree.
+                targetCtx.saveGState()
+                targetCtx.translateBy(x: 0, y: localSize.height)
+                targetCtx.scaleBy(x: 1.0, y: -1.0)
+            }
+            switch stripKind {
+            case .top:
+                targetRenderer.drawTopPixelRuler(in: targetCtx, viewSize: viewSize)
+            case .left:
+                targetRenderer.drawLeftPixelRuler(in: targetCtx, viewSize: viewSize)
+            }
+            if !isTopLeftOrigin {
+                targetCtx.restoreGState()
+            }
+        }
+    }
+}
+
+// MARK: - Lightweight GPU Canvas Border (`CAShapeLayer`, Zero Backing Bitmap)
+
+@MainActor
+private final class CanvasBorderLayerController {
+    private struct BorderKey: Equatable {
+        let widthQ: Int
+        let heightQ: Int
+        let canvasWidth: Int
+        let canvasHeight: Int
+        let zoomBits: UInt64
+        let panXBits: UInt64
+        let panYBits: UInt64
+        let rotationBits: UInt64
+        let isDark: Bool
+        let darkCanvasRgb: UInt32
+    }
+
+    // Clipping container aligned strictly to `paintRect` (x >= 18, y >= 18) so the canvas frame
+    // border never bleeds over the 18px studio rulers.
+    let clipLayer = CALayer()
+    let borderLayer = CAShapeLayer()
+    private var lastKey: BorderKey?
+
+    func attach(to rootLayer: CALayer, bounds: CGRect, scale: CGFloat) {
+        // Keep `isGeometryFlipped = false` on every sublayer so macOS `isFlipped == true` rootLayer
+        // is NEVER double-flipped back to bottom-left origin.
+        clipLayer.isOpaque = false
+        clipLayer.backgroundColor = nil
+        clipLayer.masksToBounds = true
+        clipLayer.isGeometryFlipped = false
+        clipLayer.zPosition = 0.5
+
+        borderLayer.fillColor = nil
+        borderLayer.lineWidth = 1.0
+        borderLayer.isOpaque = false
+        borderLayer.backgroundColor = nil
+        borderLayer.isGeometryFlipped = false
+        borderLayer.bounds = .zero
+        borderLayer.position = .zero
+
+        clipLayer.addSublayer(borderLayer)
+        rootLayer.addSublayer(clipLayer)
+        updateLayout(bounds: bounds, scale: scale)
+    }
+
+    func updateLayout(bounds: CGRect, scale: CGFloat) {
+        let r = CanvasSurfaceRenderer.rulerThickness
+        clipLayer.frame = CGRect(
+            x: r,
+            y: r,
+            width: max(0.0, bounds.width - r),
+            height: max(0.0, bounds.height - r)
+        )
+        clipLayer.contentsScale = scale
+        borderLayer.contentsScale = scale
+    }
+
+    func sync(renderer: CanvasSurfaceRenderer, viewSize: CGSize) {
+        let darkCanvasRgb = misarin_bridge_dark_canvas_bg_rgb()
+        let key = BorderKey(
+            widthQ: Int((viewSize.width * 2.0).rounded()),
+            heightQ: Int((viewSize.height * 2.0).rounded()),
+            canvasWidth: renderer.canvasWidth,
+            canvasHeight: renderer.canvasHeight,
+            zoomBits: renderer.zoom.bitPattern,
+            panXBits: renderer.panX.bitPattern,
+            panYBits: renderer.panY.bitPattern,
+            rotationBits: renderer.rotationDeg.bitPattern,
+            isDark: renderer.isDark,
+            darkCanvasRgb: darkCanvasRgb
+        )
+        guard key != lastKey else { return }
+        lastKey = key
+
+        let r = CanvasSurfaceRenderer.rulerThickness
+        let cw = CGFloat(max(1, renderer.canvasWidth))
+        let ch = CGFloat(max(1, renderer.canvasHeight))
+        let p0 = renderer.canvasToView(CGPoint(x: 0, y: 0), viewSize: viewSize)
+        let p1 = renderer.canvasToView(CGPoint(x: cw, y: 0), viewSize: viewSize)
+        let p2 = renderer.canvasToView(CGPoint(x: cw, y: ch), viewSize: viewSize)
+        let p3 = renderer.canvasToView(CGPoint(x: 0, y: ch), viewSize: viewSize)
+
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: p0.x - r, y: p0.y - r))
+        path.addLine(to: CGPoint(x: p1.x - r, y: p1.y - r))
+        path.addLine(to: CGPoint(x: p2.x - r, y: p2.y - r))
+        path.addLine(to: CGPoint(x: p3.x - r, y: p3.y - r))
+        path.closeSubpath()
+
+        let strokeColor: CGColor
+        if renderer.isDark {
+            let canvasGray = Double(darkCanvasRgb & 0xFF)
+            let frameG = CGFloat(min(255.0, canvasGray + 46.0) / 255.0)
+            strokeColor = CGColor(red: frameG, green: frameG, blue: frameG, alpha: 1.0)
+        } else {
+            strokeColor = CGColor(red: 188.0 / 255.0, green: 188.0 / 255.0, blue: 198.0 / 255.0, alpha: 1.0)
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        borderLayer.path = path
+        borderLayer.strokeColor = strokeColor
+        CATransaction.commit()
+    }
+}
+
+// MARK: - Transparent Vector Overlay CALayer (Sits Above Ruler Layer, Zero Rulers / Zero Cursor / Zero Border)
+
+private final class CanvasOverlayLayer: CALayer {
+    nonisolated(unsafe) weak var renderer: CanvasSurfaceRenderer?
+
+    override func draw(in ctx: CGContext) {
+        let size = bounds.size
+        let isTopLeftOrigin = contentsAreFlipped()
+        let targetRenderer = renderer
+        nonisolated(unsafe) let targetCtx = ctx
+        MainActor.assumeIsolated {
+            guard let targetRenderer else { return }
+            if isTopLeftOrigin {
+                targetRenderer.drawVectorOverlays(in: targetCtx, viewSize: size, includeCanvasBorder: false)
+            } else {
+                // Guarantee top-left-origin (y-down) coordinates even if rendered in a non-flipped layer tree.
+                targetCtx.saveGState()
+                targetCtx.translateBy(x: 0, y: size.height)
+                targetCtx.scaleBy(x: 1.0, y: -1.0)
+                targetRenderer.drawVectorOverlays(in: targetCtx, viewSize: size, includeCanvasBorder: false)
+                targetCtx.restoreGState()
+            }
+        }
+    }
+}
+
+// MARK: - Lightweight GPU Cursor (`CAShapeLayer`) & Ruler Hover Hairline Controller
+
+@MainActor
+private final class CanvasCursorLayerController {
+    private struct ShapeKey: Equatable {
+        let mode: UInt8 // 0 = hidden, 1 = brush ring, 2 = crosshair
+        let radiusQ: Int
+    }
+
+    // Clipping container aligned strictly to `paintRect` (x >= 18, y >= 18) so large brush circles
+    // never bleed over the 18px studio rulers.
+    let clipLayer = CALayer()
+    // Outer dark stroke CAShapeLayer; positioned in O(1) GPU coordinates on hover/drag.
+    let cursorLayer = CAShapeLayer()
+    private let innerLayer = CAShapeLayer()
+    private let dotLayer = CAShapeLayer()
+
+    // 1px GPU hairline indicators on top & left rulers (zero CoreGraphics / CoreText redraws).
+    let rulerIndicatorXLayer = CALayer()
+    let rulerIndicatorYLayer = CALayer()
+
+    private var lastShapeKey = ShapeKey(mode: 0, radiusQ: 0)
+    private var lastCursorVisible: Bool = false
+    private var lastCursorPos = CGPoint(x: -10000, y: -10000)
+    private var lastIndicatorXVisible: Bool = false
+    private var lastIndicatorX: CGFloat = -10000
+    private var lastIndicatorYVisible: Bool = false
+    private var lastIndicatorY: CGFloat = -10000
+    private var lastIndicatorDark: Bool?
+
+    func attach(to rootLayer: CALayer, bounds: CGRect, scale: CGFloat) {
+        let r = CanvasSurfaceRenderer.rulerThickness
+
+        // Keep `isGeometryFlipped = false` on every sublayer so macOS `isFlipped == true` rootLayer
+        // is NEVER double-flipped back to bottom-left origin.
+        clipLayer.isOpaque = false
+        clipLayer.backgroundColor = nil
+        clipLayer.masksToBounds = true
+        clipLayer.isGeometryFlipped = false
+        clipLayer.zPosition = 3
+
+        cursorLayer.fillColor = nil
+        cursorLayer.isOpaque = false
+        cursorLayer.backgroundColor = nil
+        cursorLayer.isGeometryFlipped = false
+        cursorLayer.bounds = .zero
+        cursorLayer.isHidden = true
+
+        innerLayer.fillColor = nil
+        innerLayer.isOpaque = false
+        innerLayer.backgroundColor = nil
+        innerLayer.isGeometryFlipped = false
+        innerLayer.bounds = .zero
+        innerLayer.position = .zero
+
+        dotLayer.strokeColor = nil
+        dotLayer.fillColor = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.96)
+        dotLayer.path = CGPath(ellipseIn: CGRect(x: -1.25, y: -1.25, width: 2.5, height: 2.5), transform: nil)
+        dotLayer.isOpaque = false
+        dotLayer.backgroundColor = nil
+        dotLayer.isGeometryFlipped = false
+        dotLayer.bounds = .zero
+        dotLayer.position = .zero
+        dotLayer.isHidden = true
+
+        cursorLayer.addSublayer(innerLayer)
+        cursorLayer.addSublayer(dotLayer)
+        clipLayer.addSublayer(cursorLayer)
+        rootLayer.addSublayer(clipLayer)
+
+        rulerIndicatorXLayer.isOpaque = false
+        rulerIndicatorXLayer.isGeometryFlipped = false
+        rulerIndicatorXLayer.zPosition = 3
+        rulerIndicatorXLayer.bounds = CGRect(x: 0, y: 0, width: 1.0, height: r)
+        rulerIndicatorXLayer.isHidden = true
+        rootLayer.addSublayer(rulerIndicatorXLayer)
+
+        rulerIndicatorYLayer.isOpaque = false
+        rulerIndicatorYLayer.isGeometryFlipped = false
+        rulerIndicatorYLayer.zPosition = 3
+        rulerIndicatorYLayer.bounds = CGRect(x: 0, y: 0, width: r, height: 1.0)
+        rulerIndicatorYLayer.isHidden = true
+        rootLayer.addSublayer(rulerIndicatorYLayer)
+
+        updateLayout(bounds: bounds, scale: scale)
+    }
+
+    /// Updates clipping bounds and `contentsScale`. Call inside the caller's disabled-action `CATransaction`.
+    func updateLayout(bounds: CGRect, scale: CGFloat) {
+        let r = CanvasSurfaceRenderer.rulerThickness
+        clipLayer.frame = CGRect(
+            x: r,
+            y: r,
+            width: max(0.0, bounds.width - r),
+            height: max(0.0, bounds.height - r)
+        )
+        clipLayer.contentsScale = scale
+        cursorLayer.contentsScale = scale
+        innerLayer.contentsScale = scale
+        dotLayer.contentsScale = scale
+        rulerIndicatorXLayer.contentsScale = scale
+        rulerIndicatorYLayer.contentsScale = scale
+    }
+
+    /// O(1) GPU update for brush/crosshair cursor and ruler hover hairlines.
+    /// Rebuilds `CGPath` ONLY when radius or cursor mode changes; skips `CATransaction` entirely when unchanged.
+    func sync(renderer: CanvasSurfaceRenderer, viewSize: CGSize) {
+        let r = CanvasSurfaceRenderer.rulerThickness
+        let indicatorPt: CGPoint? = renderer.hoverViewPoint ?? renderer.overlay.flatMap { ov in
+            ov.cursor.visible
+                ? renderer.canvasToView(CGPoint(x: ov.cursor.x, y: ov.cursor.y), viewSize: viewSize)
+                : nil
+        }
+
+        var wantCursorVisible = false
+        var wantMode: UInt8 = 0
+        var wantRadiusQ = 0
+        var wantCursorPos = lastCursorPos
+
+        if !renderer.suppressCursorOverlay, let ov = renderer.overlay {
+            let kind = ov.cursor_kind ?? ov.cursor.kind ?? "brush"
+            if kind == "brush" || kind == "crosshair" || kind == "eyedropper" || kind == "bucket" || kind == "wand" {
+                let center: CGPoint?
+                if let hoverPt = renderer.hoverViewPoint {
+                    center = hoverPt
+                } else if ov.cursor.visible {
+                    center = renderer.canvasToView(
+                        CGPoint(x: ov.cursor.x, y: ov.cursor.y),
+                        viewSize: viewSize
+                    )
+                } else {
+                    center = nil
+                }
+                if let c = center {
+                    wantCursorVisible = true
+                    wantCursorPos = CGPoint(x: c.x - r, y: c.y - r)
+                    if kind == "brush" {
+                        wantMode = 1
+                        let radius = max(2.5, CGFloat(ov.cursor.diameter * renderer.zoom * 0.5))
+                        wantRadiusQ = Int((radius * 4.0).rounded())
+                    } else {
+                        wantMode = 2
+                        wantRadiusQ = 0
+                    }
+                }
+            }
+        }
+        let wantShapeKey = ShapeKey(mode: wantMode, radiusQ: wantRadiusQ)
+
+        let wantIndXVisible: Bool
+        let wantIndX: CGFloat
+        let wantIndYVisible: Bool
+        let wantIndY: CGFloat
+        if renderer.showRulers, let pt = indicatorPt, viewSize.width > r, viewSize.height > r {
+            if pt.x >= r && pt.x <= viewSize.width {
+                wantIndXVisible = true
+                wantIndX = pt.x.rounded() + 0.5
+            } else {
+                wantIndXVisible = false
+                wantIndX = lastIndicatorX
+            }
+            if pt.y >= r && pt.y <= viewSize.height {
+                wantIndYVisible = true
+                wantIndY = pt.y.rounded() + 0.5
+            } else {
+                wantIndYVisible = false
+                wantIndY = lastIndicatorY
+            }
+        } else {
+            wantIndXVisible = false
+            wantIndX = lastIndicatorX
+            wantIndYVisible = false
+            wantIndY = lastIndicatorY
+        }
+
+        let shapeChanged = wantCursorVisible && (wantShapeKey != lastShapeKey)
+        let cursorVisChanged = (wantCursorVisible != lastCursorVisible)
+        let cursorPosChanged = wantCursorVisible
+            && (abs(wantCursorPos.x - lastCursorPos.x) > 0.01 || abs(wantCursorPos.y - lastCursorPos.y) > 0.01)
+        let indXVisChanged = (wantIndXVisible != lastIndicatorXVisible)
+        let indXPosChanged = wantIndXVisible && (abs(wantIndX - lastIndicatorX) > 0.01)
+        let indYVisChanged = (wantIndYVisible != lastIndicatorYVisible)
+        let indYPosChanged = wantIndYVisible && (abs(wantIndY - lastIndicatorY) > 0.01)
+        let indColorChanged = (lastIndicatorDark != renderer.isDark)
+
+        guard shapeChanged
+            || cursorVisChanged
+            || cursorPosChanged
+            || indXVisChanged
+            || indXPosChanged
+            || indYVisChanged
+            || indYPosChanged
+            || indColorChanged
+        else {
+            return
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        if shapeChanged {
+            if wantMode == 1 {
+                let radius = CGFloat(wantRadiusQ) * 0.25
+                let ellipse = CGRect(
+                    x: -radius,
+                    y: -radius,
+                    width: radius * 2.0,
+                    height: radius * 2.0
+                )
+                let circlePath = CGPath(ellipseIn: ellipse, transform: nil)
+                cursorLayer.path = circlePath
+                cursorLayer.strokeColor = CGColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.72)
+                cursorLayer.lineWidth = 2.0
+                innerLayer.path = circlePath
+                innerLayer.strokeColor = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.92)
+                innerLayer.lineWidth = 1.0
+                dotLayer.isHidden = true
+            } else if wantMode == 2 {
+                let gap: CGFloat = 3.0
+                let arm: CGFloat = 10.0
+                let cross = CGMutablePath()
+                cross.move(to: CGPoint(x: -arm, y: 0))
+                cross.addLine(to: CGPoint(x: -gap, y: 0))
+                cross.move(to: CGPoint(x: gap, y: 0))
+                cross.addLine(to: CGPoint(x: arm, y: 0))
+                cross.move(to: CGPoint(x: 0, y: -arm))
+                cross.addLine(to: CGPoint(x: 0, y: -gap))
+                cross.move(to: CGPoint(x: 0, y: gap))
+                cross.addLine(to: CGPoint(x: 0, y: arm))
+                cursorLayer.path = cross
+                cursorLayer.strokeColor = CGColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.78)
+                cursorLayer.lineWidth = 2.5
+                innerLayer.path = cross
+                innerLayer.strokeColor = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.96)
+                innerLayer.lineWidth = 1.1
+                dotLayer.isHidden = false
+            }
+            lastShapeKey = wantShapeKey
+        }
+
+        if cursorVisChanged {
+            cursorLayer.isHidden = !wantCursorVisible
+            lastCursorVisible = wantCursorVisible
+        }
+        if cursorPosChanged {
+            cursorLayer.position = wantCursorPos
+            lastCursorPos = wantCursorPos
+        }
+
+        if indColorChanged {
+            let color = renderer.isDark
+                ? CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.94)
+                : CGColor(red: 17.0 / 255.0, green: 17.0 / 255.0, blue: 21.0 / 255.0, alpha: 0.92)
+            rulerIndicatorXLayer.backgroundColor = color
+            rulerIndicatorYLayer.backgroundColor = color
+            lastIndicatorDark = renderer.isDark
+        }
+        if indXVisChanged {
+            rulerIndicatorXLayer.isHidden = !wantIndXVisible
+            lastIndicatorXVisible = wantIndXVisible
+        }
+        if indXPosChanged {
+            rulerIndicatorXLayer.position = CGPoint(x: wantIndX, y: r * 0.5)
+            lastIndicatorX = wantIndX
+        }
+        if indYVisChanged {
+            rulerIndicatorYLayer.isHidden = !wantIndYVisible
+            lastIndicatorYVisible = wantIndYVisible
+        }
+        if indYPosChanged {
+            rulerIndicatorYLayer.position = CGPoint(x: r * 0.5, y: wantIndY)
+            lastIndicatorY = wantIndY
+        }
+
+        CATransaction.commit()
+    }
+}
+
+// MARK: - 500ms Sliding-Window Real FPS & Frame-Time Sampler
+
+@MainActor
+private final class CanvasPerfMonitor {
+    private var frameTimestamps: [CFTimeInterval] = []
+    private var frameTimesUs: [UInt32] = []
+    private var lastReportTime: CFTimeInterval = 0.0
+    private let windowSec: CFTimeInterval = 0.50
+    private let reportIntervalSec: CFTimeInterval = 0.20
+
+    init() {
+        frameTimestamps.reserveCapacity(160)
+        frameTimesUs.reserveCapacity(160)
+    }
+
+    func recordPresentedFrame(frameStartTime: CFTimeInterval, presentTime: CFTimeInterval) {
+        let elapsedUs = UInt32(
+            min(Double(UInt32.max), max(1.0, (presentTime - frameStartTime) * 1_000_000.0).rounded())
+        )
+        frameTimestamps.append(presentTime)
+        frameTimesUs.append(elapsedUs)
+
+        let cutoff = presentTime - windowSec
+        var dropCount = 0
+        while dropCount < frameTimestamps.count && frameTimestamps[dropCount] < cutoff {
+            dropCount += 1
+        }
+        if dropCount > 0 {
+            frameTimestamps.removeFirst(dropCount)
+            frameTimesUs.removeFirst(dropCount)
+        }
+
+        if presentTime - lastReportTime >= reportIntervalSec {
+            lastReportTime = presentTime
+            let count = frameTimestamps.count
+            let fps: Double
+            if count >= 2 {
+                let span = frameTimestamps[count - 1] - frameTimestamps[0]
+                fps = span > 0.002 ? Double(count - 1) / span : 0.0
+            } else if count == 1 {
+                fps = 1.0 / windowSec
+            } else {
+                fps = 0.0
+            }
+            var sumUs: UInt64 = 0
+            for us in frameTimesUs {
+                sumUs += UInt64(us)
+            }
+            let avgUs = count > 0 ? UInt32(min(UInt64(UInt32.max), sumUs / UInt64(count))) : elapsedUs
+            let fpsX10 = UInt32(min(9999.0, max(0.0, (fps * 10.0).rounded())))
+            misarin_bridge_report_perf(fpsX10, avgUs)
+        }
+    }
+}
+
+// MARK: - Shared High-Refresh Canvas State, Metal Texture Sync & Vector Overlay Renderer
+
+@MainActor
+private final class CanvasSurfaceRenderer {
+    struct RulerSignature: Equatable {
+        let widthQ: Int
+        let heightQ: Int
+        let scaleQ: Int
+        let zoomBits: UInt64
+        let panXBits: UInt64
+        let panYBits: UInt64
+        let rotationBits: UInt64
+        let canvasWidth: Int
+        let canvasHeight: Int
+        let showRulers: Bool
+        let isDark: Bool
+        let darkRulerRgb: UInt32
+        let mirrorPreview: Bool
+    }
+
+    struct PropsChange {
+        var viewportOrAppearanceChanged: Bool = false
+        var revisionChanged: Bool = false
+        var needsSync: Bool { viewportOrAppearanceChanged || revisionChanged }
+    }
+
+    struct OverlayRefreshResult {
+        var overlayChanged: Bool = false
+        var viewportChanged: Bool = false
+    }
+
+    struct ViewportFastSyncResult {
+        var didRead: Bool = false
+        var viewportChanged: Bool = false
+        var overlayRevChanged: Bool = false
+        var pixelRevChanged: Bool = false
+    }
+
+    struct PollSyncResult {
+        var pixelsChanged: Bool = false
+        var overlayChanged: Bool = false
+        var viewportChanged: Bool = false
+        var canvasPaletteChanged: Bool = false
+        var rulerPaletteChanged: Bool = false
+        var marchingAntsTicked: Bool = false
+
+        var needsMetal: Bool {
+            pixelsChanged || viewportChanged || canvasPaletteChanged || rulerPaletteChanged
+        }
+        var needsOverlay: Bool { overlayChanged || viewportChanged || canvasPaletteChanged || marchingAntsTicked }
+        var needsRulerCheck: Bool { viewportChanged || rulerPaletteChanged || overlayChanged }
+        var anyChanged: Bool { needsMetal || needsOverlay || needsRulerCheck }
+    }
+
+    static let rulerThickness: CGFloat = 18.0
+    static let rulerThicknessDouble: Double = 18.0
+
+    let metalBackend: MetalCanvasBackend? = MetalCanvasBackend()
+    let perfMonitor = CanvasPerfMonitor()
+    var hasMetalBackend: Bool { metalBackend != nil }
+
+    // Reusable scratch buffer for localized dirty-rect BGRA8 Premul pulls (typically a few KB).
+    private var dirtyBuffer: [UInt8] = []
+    // Software fallback persistent BGRA8 Premul buffer (only allocated if Metal is unavailable).
+    private var fallbackBuffer: PersistentPixelBuffer?
+    private var jsonBuffer: [UInt8] = []
+    private let colorSpace = CGColorSpaceCreateDeviceRGB()
+    private let decoder = JSONDecoder()
+    private struct RulerLabelCacheKey: Hashable {
+        let text: String
+        let isDark: Bool
+        let darkRulerRgb: UInt32
+        let isCorner: Bool
+        let vertical: Bool
+    }
+
+    private struct CachedRulerLine {
+        let line: CTLine
+        let width: CGFloat
+        let height: CGFloat
+    }
+
+    private let rulerFont: CTFont = CTFontCreateUIFontForLanguage(.userFixedPitch, 8.5, nil)
+        ?? CTFontCreateWithName("Menlo" as CFString, 8.5, nil)
+    private let cornerFont: CTFont = CTFontCreateUIFontForLanguage(.userFixedPitch, 8.0, nil)
+        ?? CTFontCreateWithName("Menlo" as CFString, 8.0, nil)
+    private var rulerLabelCache: [RulerLabelCacheKey: CachedRulerLine] = [:]
+
+    var lastBridgeRevision: UInt64 = 0
+    var lastPropRevision: Int64 = -1
+    private var lastViewportRevision: UInt64 = 0
+    private var lastPixelRevision: UInt64 = 0
+    private var lastOverlayRevision: UInt64 = 0
+    private(set) var hasActiveOverlayFromBridge: Bool = false
+    private(set) var isSprayingFromBridge: Bool = false
+    private(set) var perfOverlayEnabled: Bool = false
+    private(set) var hasAutoFitted: Bool = false
+    private var lastAutoFitDocId: String = ""
+    private var lastAutoFitWidth: Int = 0
+    private var lastAutoFitHeight: Int = 0
+
+    var cachedImage: CGImage?
+    var canvasWidth: Int = 1024
+    var canvasHeight: Int = 1024
+    var overlay: CanvasOverlayPayload?
+    var marchingPhase: CGFloat = 0
+    var hoverViewPoint: CGPoint?
+    var suppressCursorOverlay: Bool = false
+    var caretVisible: Bool = true
+
+    var activeTool: String { overlay?.active_tool ?? "pen" }
+    var cursorKind: String { overlay?.cursor_kind ?? overlay?.cursor.kind ?? "brush" }
+    var textHoverCursor: String { overlay?.text_preview?.hover_cursor ?? "ibeam" }
+    var hasSurface: Bool { metalBackend?.hasTexture ?? (cachedImage != nil) }
+    var hasMarchingAnts: Bool { !(overlay?.selection_polygons.isEmpty ?? true) }
+
+    /// Returns `true` only when `CanvasOverlayLayer` actually has pixel grid or dynamic vector
+    /// overlays to draw. When `false`, the 1px canvas outline is rendered by GPU `CAShapeLayer`
+    /// (`CanvasBorderLayerController`) so zooming/panning a normal canvas triggers ZERO 25.6 MB
+    /// overlay backing-store redraws.
+    var hasActiveVectorOverlay: Bool {
+        let effectiveGrid = showPixelGrid || (overlay?.view.pixel_grid_visible ?? false)
+        if effectiveGrid && zoom >= 4.0 {
+            return true
+        }
+        guard let ov = overlay else { return false }
+        if ov.perspective.visible { return true }
+        if !ov.selection_polygons.isEmpty { return true }
+        if ov.selection_preview != nil { return true }
+        if ov.shape_preview != nil { return true }
+        if let ft = ov.free_transform, ft.active, ft.corners.count == 4 { return true }
+        if let pp = ov.perspective_pen_preview, pp.anchor.count >= 2, pp.snapped.count >= 2 {
+            return true
+        }
+        if !ov.curve_points.isEmpty || ov.curve_pen?.active == true { return true }
+        if let th = ov.text_hover, th.bounds.count >= 4 || (th.corners?.count == 4) { return true }
+        if let tp = ov.text_preview,
+           tp.active,
+           tp.bounds.count >= 4 || tp.corners?.count == 4 || tp.creating_box?.count == 4 {
+            return true
+        }
+        return false
+    }
+
+    func isHoveringActiveTextBounds(viewSize: CGSize) -> Bool {
+        guard let hoverPt = hoverViewPoint,
+              let tp = overlay?.text_preview,
+              tp.active,
+              tp.bounds.count >= 4 else {
+            return false
+        }
+        let canvasPt = viewToCanvas(hoverPt, viewSize: viewSize)
+        let minX = min(tp.bounds[0], tp.bounds[2])
+        let maxX = max(tp.bounds[0], tp.bounds[2])
+        let minY = min(tp.bounds[1], tp.bounds[3])
+        let maxY = max(tp.bounds[1], tp.bounds[3])
+        return Double(canvasPt.x) >= minX && Double(canvasPt.x) <= maxX
+            && Double(canvasPt.y) >= minY && Double(canvasPt.y) <= maxY
+    }
+
+    func focalOffset(for point: CGPoint, viewSize: CGSize) -> (Double, Double) {
+        let r = Self.rulerThicknessDouble
+        let paintW = max(1.0, Double(viewSize.width) - r)
+        let paintH = max(1.0, Double(viewSize.height) - r)
+        let focalDx = Double(point.x) - (r + paintW * 0.5)
+        let focalDy = Double(point.y) - (r + paintH * 0.5)
+        return (focalDx, focalDy)
+    }
+
+    // Effective viewport parameters synced from props & overlay.
+    var zoom: Double = 1.0
+    var panX: Double = 0.0
+    var panY: Double = 0.0
+    var rotationDeg: Double = 0.0
+    var showPixelGrid: Bool = false
+    var showRulers: Bool = true
+    var monochromePreview: Bool = false
+    var mirrorPreview: Bool = false
+    var touchDrawingEnabled: Bool = true
+    var stylusPressureEnabled: Bool = true
+    var isDark: Bool = true
+    var darkBrightness: Double = 0.50
+    private var lastDarkCanvasRgb: UInt32 = 0x282828
+    private var lastDarkRulerRgb: UInt32 = 0x323232
+
+    func currentRulerSignature(viewSize: CGSize, scale: CGFloat) -> RulerSignature {
+        RulerSignature(
+            widthQ: Int((viewSize.width * 2.0).rounded()),
+            heightQ: Int((viewSize.height * 2.0).rounded()),
+            scaleQ: Int((max(1.0, scale) * 4.0).rounded()),
+            zoomBits: zoom.bitPattern,
+            panXBits: panX.bitPattern,
+            panYBits: panY.bitPattern,
+            rotationBits: rotationDeg.bitPattern,
+            canvasWidth: canvasWidth,
+            canvasHeight: canvasHeight,
+            showRulers: showRulers,
+            isDark: isDark,
+            darkRulerRgb: misarin_bridge_dark_ruler_bg_rgb(),
+            mirrorPreview: mirrorPreview
+        )
+    }
+
+    /// Lock-free atomic revision check for the idle fast-path (zero heap allocations).
+    func hasBridgeChanges() -> Bool {
+        if !hasSurface || overlay == nil {
+            return true
+        }
+        if misarin_bridge_viewport_revision() != lastViewportRevision {
+            return true
+        }
+        if misarin_bridge_revision() != lastBridgeRevision {
+            return true
+        }
+        if misarin_bridge_pixel_revision() != lastPixelRevision {
+            return true
+        }
+        if misarin_bridge_overlay_revision() != lastOverlayRevision {
+            return true
+        }
+        if misarin_bridge_dark_canvas_bg_rgb() != lastDarkCanvasRgb {
+            return true
+        }
+        if misarin_bridge_dark_ruler_bg_rgb() != lastDarkRulerRgb {
+            return true
+        }
+        return false
+    }
+
+    /// Zero-JSON `< 5 µs` C ABI viewport read: updates `zoom / panX / panY / rotationDeg`,
+    /// dimensions, and boolean flags without touching `overlay_json` or `JSONDecoder`.
+    @discardableResult
+    func syncViewportFast(force: Bool = false) -> ViewportFastSyncResult {
+        var res = ViewportFastSyncResult()
+        var vp = MisarinBridgeViewport()
+        guard misarin_bridge_read_viewport(&vp) != 0 else {
+            return res
+        }
+        res.didRead = true
+
+        let newZoom = max(0.05, vp.zoom)
+        let newPanX = vp.pan_x
+        let newPanY = vp.pan_y
+        let newRot = vp.rotation_deg
+        let newW = vp.canvas_w > 0 ? Int(vp.canvas_w) : canvasWidth
+        let newH = vp.canvas_h > 0 ? Int(vp.canvas_h) : canvasHeight
+        let newShowRulers = (vp.flags & BridgeViewportFlags.showRulers) != 0
+        let newShowPixelGrid = (vp.flags & BridgeViewportFlags.showPixelGrid) != 0
+        let newMirror = (vp.flags & BridgeViewportFlags.mirrorPreview) != 0
+        let newMono = (vp.flags & BridgeViewportFlags.blackWhitePreview) != 0
+        hasActiveOverlayFromBridge = (vp.flags & BridgeViewportFlags.hasActiveOverlay) != 0
+        isSprayingFromBridge = (vp.flags & BridgeViewportFlags.isSpraying) != 0
+        perfOverlayEnabled = (vp.flags & BridgeViewportFlags.perfOverlayEnabled) != 0
+
+        let changed = force
+            || (vp.viewport_rev != lastViewportRevision)
+            || (newZoom != zoom)
+            || (newPanX != panX)
+            || (newPanY != panY)
+            || (newRot != rotationDeg)
+            || (newW != canvasWidth)
+            || (newH != canvasHeight)
+            || (newShowRulers != showRulers)
+            || (newShowPixelGrid != showPixelGrid)
+            || (newMirror != mirrorPreview)
+            || (newMono != monochromePreview)
+
+        zoom = newZoom
+        panX = newPanX
+        panY = newPanY
+        rotationDeg = newRot
+        canvasWidth = newW
+        canvasHeight = newH
+        showRulers = newShowRulers
+        showPixelGrid = newShowPixelGrid
+        mirrorPreview = newMirror
+        monochromePreview = newMono
+        lastViewportRevision = vp.viewport_rev
+
+        res.viewportChanged = changed
+        res.overlayRevChanged = (overlay == nil) || (vp.overlay_rev != lastOverlayRevision)
+        res.pixelRevChanged = !hasSurface || (vp.pixel_rev != lastPixelRevision)
+        return res
+    }
+
+    func applyProps(_ props: CanvasSurfaceNativeProps, dark: Bool) -> PropsChange {
+        var change = PropsChange()
+        if props.canvasWidth > 0 && Int(props.canvasWidth) != canvasWidth {
+            canvasWidth = Int(props.canvasWidth)
+            change.viewportOrAppearanceChanged = true
+        }
+        if props.canvasHeight > 0 && Int(props.canvasHeight) != canvasHeight {
+            canvasHeight = Int(props.canvasHeight)
+            change.viewportOrAppearanceChanged = true
+        }
+        if abs(props.zoom - zoom) > 1e-6 && overlay == nil {
+            zoom = max(0.05, props.zoom)
+            change.viewportOrAppearanceChanged = true
+        }
+        if abs(props.rotationDeg - rotationDeg) > 1e-6 && overlay == nil {
+            rotationDeg = props.rotationDeg
+            change.viewportOrAppearanceChanged = true
+        }
+        if props.showPixelGrid != showPixelGrid {
+            showPixelGrid = props.showPixelGrid
+            change.viewportOrAppearanceChanged = true
+        }
+        if props.monochromePreview != monochromePreview {
+            monochromePreview = props.monochromePreview
+            change.viewportOrAppearanceChanged = true
+        }
+        if props.mirrorPreview != mirrorPreview {
+            mirrorPreview = props.mirrorPreview
+            change.viewportOrAppearanceChanged = true
+        }
+        touchDrawingEnabled = props.touchDrawingEnabled
+        stylusPressureEnabled = props.stylusPressureEnabled
+        if dark != isDark {
+            isDark = dark
+            change.viewportOrAppearanceChanged = true
+        }
+        if abs(props.darkBrightness - darkBrightness) > 1e-6 {
+            darkBrightness = props.darkBrightness
+            change.viewportOrAppearanceChanged = true
+        }
+        if props.revision != lastPropRevision {
+            lastPropRevision = props.revision
+            change.revisionChanged = true
+        }
+        return change
+    }
+
+    private func makeZeroCopyBgraPremulCGImage(from buffer: PersistentPixelBuffer) -> CGImage? {
+        let retained = Unmanaged.passRetained(buffer).toOpaque()
+        guard let provider = CGDataProvider(
+            dataInfo: retained,
+            data: buffer.pointer,
+            size: buffer.capacity,
+            releaseData: { info, _, _ in
+                if let info {
+                    Unmanaged<PersistentPixelBuffer>.fromOpaque(info).release()
+                }
+            }
+        ) else {
+            Unmanaged<PersistentPixelBuffer>.fromOpaque(retained).release()
+            return nil
+        }
+        // Native little-endian Premultiplied BGRA8: zero CPU swizzle in CoreGraphics.
+        let bitmapInfo = CGBitmapInfo(
+            rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        )
+        return CGImage(
+            width: buffer.width,
+            height: buffer.height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: buffer.width * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo,
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        )
+    }
+
+    private func updateFallbackBgraPremul(
+        bytes: UnsafeRawPointer,
+        width: Int,
+        height: Int,
+        x: Int,
+        y: Int,
+        rw: Int,
+        rh: Int,
+        isFull: Bool
+    ) {
+        let buf: PersistentPixelBuffer
+        if let existing = fallbackBuffer, existing.width == width, existing.height == height {
+            buf = existing
+        } else {
+            let created = PersistentPixelBuffer(width: width, height: height)
+            fallbackBuffer = created
+            buf = created
+        }
+        if isFull {
+            memcpy(buf.pointer, bytes, width * height * 4)
+        } else {
+            let clampedX = min(max(0, x), width - 1)
+            let clampedY = min(max(0, y), height - 1)
+            let copyW = min(rw, width - clampedX)
+            let copyH = min(rh, height - clampedY)
+            let srcStride = rw * 4
+            let dstStride = width * 4
+            let copyBytes = copyW * 4
+            for row in 0..<copyH {
+                let srcPtr = bytes.advanced(by: row * srcStride)
+                let dstPtr = buf.pointer.advanced(by: (clampedY + row) * dstStride + clampedX * 4)
+                memcpy(dstPtr, srcPtr, copyBytes)
+            }
+        }
+        cachedImage = makeZeroCopyBgraPremulCGImage(from: buf)
+    }
+
+    /// On first valid viewport layout (or when switching documents / canvas dimensions),
+    /// ask Rust to compute and store the authoritative Fit-to-Viewport zoom for the
+    /// paintable area inside the 18px pixel rulers so status bar, scroll zoom, and
+    /// viewToCanvas / canvasToView stay 100% single-source-of-truth.
+    func maybeAutoFitViewport(viewSize: CGSize) -> Bool {
+        let vw = Double(viewSize.width) - Self.rulerThicknessDouble
+        let vh = Double(viewSize.height) - Self.rulerThicknessDouble
+        guard vw > 64.0, vh > 64.0 else { return false }
+        if overlay == nil {
+            _ = refreshOverlayDetailed(force: true)
+        }
+        let docId = overlay?.doc_id ?? ""
+        if hasAutoFitted
+            && docId == lastAutoFitDocId
+            && canvasWidth == lastAutoFitWidth
+            && canvasHeight == lastAutoFitHeight
+        {
+            return false
+        }
+        hasAutoFitted = true
+        lastAutoFitDocId = docId
+        lastAutoFitWidth = canvasWidth
+        lastAutoFitHeight = canvasHeight
+        if misarin_bridge_fit_view(vw, vh) != 0 {
+            _ = syncViewportFast(force: true)
+            _ = refreshOverlayDetailed(force: true)
+            lastAutoFitDocId = overlay?.doc_id ?? docId
+            lastAutoFitWidth = canvasWidth
+            lastAutoFitHeight = canvasHeight
+            return true
+        }
+        return false
+    }
+
+    /// Reads the compact C ABI viewport struct in `< 5 µs` every active frame;
+    /// parses `overlay_json` ONLY when `vp.overlay_rev != lastOverlayRevision` (zero JSON during
+    /// pan/zoom/rotate/brush strokes) and pulls dirty BGRA8 pixels ONLY when `pixel_rev` advances.
+    func pollAndSyncDetailed(force: Bool = false) -> PollSyncResult {
+        var result = PollSyncResult()
+        let rev = misarin_bridge_revision()
+        let curCanvasRgb = misarin_bridge_dark_canvas_bg_rgb()
+        let curRulerRgb = misarin_bridge_dark_ruler_bg_rgb()
+        if curCanvasRgb != lastDarkCanvasRgb {
+            lastDarkCanvasRgb = curCanvasRgb
+            result.canvasPaletteChanged = true
+        }
+        if curRulerRgb != lastDarkRulerRgb {
+            lastDarkRulerRgb = curRulerRgb
+            result.rulerPaletteChanged = true
+        }
+        if hasMarchingAnts {
+            marchingPhase = (marchingPhase + 0.45).truncatingRemainder(dividingBy: 12.0)
+            result.marchingAntsTicked = true
+        }
+
+        let vpSync = syncViewportFast(force: force)
+        if vpSync.didRead {
+            if vpSync.viewportChanged {
+                result.viewportChanged = true
+            }
+            if force || vpSync.overlayRevChanged {
+                let ovRes = refreshOverlayDetailed(force: force)
+                result.overlayChanged = ovRes.overlayChanged
+                if ovRes.viewportChanged {
+                    result.viewportChanged = true
+                }
+            }
+            if force || vpSync.pixelRevChanged {
+                let prevW = canvasWidth
+                let prevH = canvasHeight
+                result.pixelsChanged = syncCanvasPixelsIfDirty()
+                if canvasWidth != prevW || canvasHeight != prevH {
+                    result.viewportChanged = true
+                }
+            }
+            lastBridgeRevision = rev
+            if force {
+                result.pixelsChanged = true
+                result.overlayChanged = true
+                result.viewportChanged = true
+            }
+            return result
+        }
+
+        // Fallback if bridge viewport read returned 0 (e.g. engine not yet registered).
+        let pixRev = misarin_bridge_pixel_revision()
+        let ovRev = misarin_bridge_overlay_revision()
+        if !force
+            && !result.canvasPaletteChanged
+            && !result.rulerPaletteChanged
+            && rev == lastBridgeRevision
+            && pixRev == lastPixelRevision
+            && ovRev == lastOverlayRevision
+            && hasSurface
+            && overlay != nil
+        {
+            return result
+        }
+
+        let ovRes = refreshOverlayDetailed(force: force)
+        result.overlayChanged = ovRes.overlayChanged
+        result.viewportChanged = ovRes.viewportChanged
+
+        let prevW = canvasWidth
+        let prevH = canvasHeight
+        result.pixelsChanged = syncCanvasPixelsIfDirty()
+        if canvasWidth != prevW || canvasHeight != prevH {
+            result.viewportChanged = true
+        }
+        lastBridgeRevision = rev
+
+        if force {
+            result.pixelsChanged = true
+            result.overlayChanged = true
+            result.viewportChanged = true
+        }
+        return result
+    }
+
+    /// Pull localized dirty rectangle (or full frame on first mount / resize) as Premultiplied BGRA8
+    /// and upload only `[x..x+rw) × [y..y+rh)` directly to the persistent `MTLTexture`.
+    @discardableResult
+    func syncCanvasPixelsIfDirty() -> Bool {
+        let pixRev = misarin_bridge_pixel_revision()
+        let surfaceReady = hasSurface
+        if surfaceReady && pixRev == lastPixelRevision {
+            return false
+        }
+        if !surfaceReady {
+            _ = misarin_bridge_invalidate_present()
+        }
+
+        var outW: UInt32 = 0
+        var outH: UInt32 = 0
+        var rx: UInt32 = 0
+        var ry: UInt32 = 0
+        var rw: UInt32 = 0
+        var rh: UInt32 = 0
+        var outPixRev: UInt64 = pixRev
+
+        func pullOnce() -> Int32 {
+            if dirtyBuffer.isEmpty {
+                return misarin_bridge_pull_dirty_bgra_premul(
+                    nil, 0, &outW, &outH, &rx, &ry, &rw, &rh, &outPixRev
+                )
+            }
+            let cap = dirtyBuffer.count
+            return dirtyBuffer.withUnsafeMutableBytes { raw in
+                misarin_bridge_pull_dirty_bgra_premul(
+                    raw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                    cap,
+                    &outW, &outH, &rx, &ry, &rw, &rh, &outPixRev
+                )
+            }
+        }
+
+        var status = pullOnce()
+        if status < 0 {
+            let required = Int(-status)
+            if required > dirtyBuffer.count {
+                dirtyBuffer = [UInt8](repeating: 0, count: required)
+            }
+            status = pullOnce()
+        }
+
+        if status == 0 {
+            lastPixelRevision = outPixRev
+            return false
+        }
+        guard status > 0, outW > 0, outH > 0, rw > 0, rh > 0 else {
+            return false
+        }
+
+        let w = Int(outW)
+        let h = Int(outH)
+        let sizeChanged: Bool
+        if let metal = metalBackend {
+            sizeChanged = !metal.hasValidTexture(width: w, height: h)
+        } else {
+            sizeChanged = (fallbackBuffer == nil || fallbackBuffer?.width != w || fallbackBuffer?.height != h)
+        }
+
+        if sizeChanged && status == 1 {
+            // Canvas dimensions changed; request a full frame so the new texture is completely populated.
+            _ = misarin_bridge_invalidate_present()
+            status = pullOnce()
+            if status < 0 {
+                let required = Int(-status)
+                if required > dirtyBuffer.count {
+                    dirtyBuffer = [UInt8](repeating: 0, count: required)
+                }
+                status = pullOnce()
+            }
+            guard status > 0, outW > 0, outH > 0, rw > 0, rh > 0 else {
+                return false
+            }
+        }
+
+        let finalW = Int(outW)
+        let finalH = Int(outH)
+        let isFull = (status == 2)
+        let uploaded: Bool = dirtyBuffer.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return false }
+            if let metal = metalBackend {
+                return metal.uploadDirty(
+                    bytes: base,
+                    width: finalW,
+                    height: finalH,
+                    x: Int(rx),
+                    y: Int(ry),
+                    rw: Int(rw),
+                    rh: Int(rh),
+                    isFull: isFull
+                )
+            } else {
+                updateFallbackBgraPremul(
+                    bytes: base,
+                    width: finalW,
+                    height: finalH,
+                    x: Int(rx),
+                    y: Int(ry),
+                    rw: Int(rw),
+                    rh: Int(rh),
+                    isFull: isFull
+                )
+                return true
+            }
+        }
+        if uploaded {
+            canvasWidth = finalW
+            canvasHeight = finalH
+            lastPixelRevision = outPixRev
+            return true
+        }
+        return false
+    }
+
+    /// Pull & parse `overlay_json` strictly when `misarin_bridge_overlay_revision()` advances
+    /// (zero JSON fetching or decoding during pure 120Hz brush strokes).
+    @discardableResult
+    func refreshOverlayDetailed(force: Bool = false) -> OverlayRefreshResult {
+        let ovRev = misarin_bridge_overlay_revision()
+        if !force && overlay != nil && ovRev == lastOverlayRevision {
+            return OverlayRefreshResult()
+        }
+        var needed: Int32 = 0
+        if jsonBuffer.isEmpty {
+            needed = misarin_bridge_overlay_json(nil, 0)
+        } else {
+            let cap = jsonBuffer.count
+            needed = jsonBuffer.withUnsafeMutableBytes { raw in
+                misarin_bridge_overlay_json(
+                    raw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                    cap
+                )
+            }
+        }
+        if needed < 0 {
+            let required = Int(-needed)
+            if required > 0 {
+                jsonBuffer = [UInt8](repeating: 0, count: required)
+                needed = jsonBuffer.withUnsafeMutableBytes { raw in
+                    misarin_bridge_overlay_json(
+                        raw.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                        required
+                    )
+                }
+            }
+        }
+        if needed > 0 {
+            let count = Int(needed)
+            let parsed: CanvasOverlayPayload? = jsonBuffer.withUnsafeMutableBytes { raw in
+                guard let base = raw.baseAddress else { return nil }
+                let slice = Data(bytesNoCopy: base, count: count, deallocator: .none)
+                return try? decoder.decode(CanvasOverlayPayload.self, from: slice)
+            }
+            if let parsed {
+                let prevZoom = zoom
+                let prevPanX = panX
+                let prevPanY = panY
+                let prevRot = rotationDeg
+                let prevW = canvasWidth
+                let prevH = canvasHeight
+                let prevMirror = mirrorPreview
+
+                overlay = parsed
+                zoom = max(0.05, parsed.view.zoom)
+                panX = parsed.view.pan_x
+                panY = parsed.view.pan_y
+                rotationDeg = parsed.view.rotation_deg
+                showPixelGrid = parsed.view.pixel_grid_visible || showPixelGrid
+                mirrorPreview = parsed.view.mirror_preview
+                monochromePreview = parsed.view.black_white_preview
+                if parsed.canvas_width > 0 && parsed.canvas_height > 0 {
+                    canvasWidth = parsed.canvas_width
+                    canvasHeight = parsed.canvas_height
+                }
+                lastOverlayRevision = ovRev
+
+                let viewportChanged = (zoom != prevZoom)
+                    || (panX != prevPanX)
+                    || (panY != prevPanY)
+                    || (rotationDeg != prevRot)
+                    || (canvasWidth != prevW)
+                    || (canvasHeight != prevH)
+                    || (mirrorPreview != prevMirror)
+                return OverlayRefreshResult(overlayChanged: true, viewportChanged: viewportChanged)
+            }
+        }
+        return OverlayRefreshResult()
+    }
+
+    @discardableResult
+    func renderMetal(
+        to metalLayer: CAMetalLayer,
+        viewSize: CGSize,
+        scale: CGFloat,
+        frameStartTime: CFTimeInterval = CACurrentMediaTime()
+    ) -> Bool {
+        let presented = metalBackend?.render(
+            to: metalLayer,
+            viewSize: viewSize,
+            scale: scale,
+            renderer: self
+        ) ?? false
+        if presented {
+            perfMonitor.recordPresentedFrame(
+                frameStartTime: frameStartTime,
+                presentTime: CACurrentMediaTime()
+            )
+        }
+        return presented
+    }
+
+    /// Map a point in view coordinates (top-left origin, logical points) into canvas pixel coordinates,
+    /// aligned strictly to the paintable viewport inside the 18px top & left pixel rulers.
+    func viewToCanvas(_ point: CGPoint, viewSize: CGSize) -> CGPoint {
+        let r = Self.rulerThicknessDouble
+        let paintW = max(1.0, Double(viewSize.width) - r)
+        let paintH = max(1.0, Double(viewSize.height) - r)
+        let cx = r + paintW * 0.5 + panX
+        let cy = r + paintH * 0.5 + panY
+        let dx = Double(point.x) - cx
+        let dy = Double(point.y) - cy
+        let rad = -rotationDeg * .pi / 180.0
+        let cosR = cos(rad)
+        let sinR = sin(rad)
+        let invZoom = 1.0 / max(0.05, zoom)
+        let rx = (dx * cosR - dy * sinR) * invZoom
+        let ry = (dx * sinR + dy * cosR) * invZoom
+        var canvasX = rx + Double(canvasWidth) * 0.5
+        let canvasY = ry + Double(canvasHeight) * 0.5
+        if mirrorPreview {
+            canvasX = Double(canvasWidth) - canvasX
+        }
+        return CGPoint(x: canvasX, y: canvasY)
+    }
+
+    /// Map a point in canvas coordinates into view coordinates (top-left origin),
+    /// aligned strictly to the paintable viewport inside the 18px top & left pixel rulers.
+    func canvasToView(_ pt: CGPoint, viewSize: CGSize) -> CGPoint {
+        let r = Self.rulerThicknessDouble
+        let paintW = max(1.0, Double(viewSize.width) - r)
+        let paintH = max(1.0, Double(viewSize.height) - r)
+        var lx = Double(pt.x)
+        if mirrorPreview {
+            lx = Double(canvasWidth) - lx
+        }
+        let ox = (lx - Double(canvasWidth) * 0.5) * zoom
+        let oy = (Double(pt.y) - Double(canvasHeight) * 0.5) * zoom
+        let rad = rotationDeg * .pi / 180.0
+        let cosR = cos(rad)
+        let sinR = sin(rad)
+        let vx = r + paintW * 0.5 + panX + (ox * cosR - oy * sinR)
+        let vy = r + paintH * 0.5 + panY + (ox * sinR + oy * cosR)
+        return CGPoint(x: vx, y: vy)
+    }
+
+    /// Render ONLY pixel grid, optional software canvas frame border, and dynamic vector overlays onto `CanvasOverlayLayer`.
+    /// Static pixel rulers live in narrow `topRulerLayer` / `leftRulerLayer`; 1px border lives in GPU `CAShapeLayer`
+    /// (`CanvasBorderLayerController`); brush/crosshair cursor lives in GPU `CAShapeLayer`.
+    func drawVectorOverlays(in ctx: CGContext, viewSize: CGSize, includeCanvasBorder: Bool = true) {
+        let r = Self.rulerThickness
+        let paintW = max(1.0, viewSize.width - r)
+        let paintH = max(1.0, viewSize.height - r)
+        let paintRect = CGRect(x: r, y: r, width: paintW, height: paintH)
+        let cw = CGFloat(max(1, canvasWidth))
+        let ch = CGFloat(max(1, canvasHeight))
+        let z = CGFloat(max(0.05, zoom))
+        let rotRad = CGFloat(rotationDeg * .pi / 180.0)
+
+        ctx.saveGState()
+        ctx.clip(to: paintRect)
+
+        // Canvas-space pixel grid (viewport-culled) & optional software 1px frame border
+        let effectiveGrid = showPixelGrid || (overlay?.view.pixel_grid_visible ?? false)
+        let drawGrid = effectiveGrid && z >= 4.0
+        if drawGrid || includeCanvasBorder {
+            ctx.saveGState()
+            ctx.translateBy(
+                x: r + paintW * 0.5 + CGFloat(panX),
+                y: r + paintH * 0.5 + CGFloat(panY)
+            )
+            ctx.rotate(by: rotRad)
+            ctx.scaleBy(x: z, y: z)
+            ctx.translateBy(x: -cw * 0.5, y: -ch * 0.5)
+
+            let canvasRect = CGRect(x: 0, y: 0, width: cw, height: ch)
+            if drawGrid {
+                ctx.saveGState()
+                ctx.clip(to: canvasRect)
+                drawPixelGrid(in: ctx, width: canvasWidth, height: canvasHeight, zoom: z, viewSize: viewSize)
+                ctx.restoreGState()
+            }
+
+            if includeCanvasBorder {
+                let darkCanvasRgb = misarin_bridge_dark_canvas_bg_rgb()
+                let canvasGray = Double(darkCanvasRgb & 0xFF)
+                if isDark {
+                    let frameG = CGFloat(min(255.0, canvasGray + 46.0) / 255.0)
+                    ctx.setStrokeColor(red: frameG, green: frameG, blue: frameG, alpha: 1.0)
+                } else {
+                    ctx.setStrokeColor(red: 188.0 / 255.0, green: 188.0 / 255.0, blue: 198.0 / 255.0, alpha: 1.0)
+                }
+                ctx.setLineWidth(1.0 / z)
+                ctx.stroke(canvasRect)
+            }
+            ctx.restoreGState()
+        }
+
+        // View-space crisp vector overlays (no brush cursor, no pixel rulers)
+        if let ov = overlay {
+            drawPerspectiveOverlay(in: ctx, overlay: ov, viewSize: viewSize)
+            drawSelectionAnts(in: ctx, overlay: ov, viewSize: viewSize)
+            drawSelectionPreviewOverlay(in: ctx, overlay: ov, viewSize: viewSize)
+            drawShapePreviewOverlay(in: ctx, overlay: ov, viewSize: viewSize)
+            drawFreeTransformOverlay(in: ctx, overlay: ov, viewSize: viewSize)
+            drawPerspectivePenPreviewOverlay(in: ctx, overlay: ov, viewSize: viewSize)
+            drawCurvePenOverlay(in: ctx, overlay: ov, viewSize: viewSize)
+            drawTextHoverOverlay(in: ctx, overlay: ov, viewSize: viewSize)
+            drawTextPreviewOverlay(in: ctx, overlay: ov, viewSize: viewSize)
+        }
+
+        ctx.restoreGState() // End paintRect clip
+    }
+
+    /// Software fallback renderer (used only when Metal device is unavailable): renders darkroom
+    /// backdrop, checkerboard, composited BGRA8 canvas, overlays, brush cursor, and 18px rulers into `CGContext`.
+    func draw(in ctx: CGContext, viewSize: CGSize) {
+        let bounds = CGRect(origin: .zero, size: viewSize)
+        let r = Self.rulerThickness
+        let paintW = max(1.0, viewSize.width - r)
+        let paintH = max(1.0, viewSize.height - r)
+        let paintRect = CGRect(x: r, y: r, width: paintW, height: paintH)
+
+        // 1. Neutral darkroom backdrop driven live by `misarin_bridge_dark_canvas_bg_rgb()`
+        let darkCanvasRgb = misarin_bridge_dark_canvas_bg_rgb()
+        let canvasGray = Double(darkCanvasRgb & 0xFF)
+        if isDark {
+            let g = CGFloat(canvasGray / 255.0)
+            ctx.setFillColor(red: g, green: g, blue: g, alpha: 1.0)
+        } else {
+            ctx.setFillColor(red: 236.0 / 255.0, green: 236.0 / 255.0, blue: 239.0 / 255.0, alpha: 1.0)
+        }
+        ctx.fill(bounds)
+
+        let cw = CGFloat(max(1, canvasWidth))
+        let ch = CGFloat(max(1, canvasHeight))
+        let z = CGFloat(max(0.05, zoom))
+        let rotRad = CGFloat(rotationDeg * .pi / 180.0)
+
+        // Clip canvas & overlays strictly inside the paintable region (right/below 18px rulers).
+        ctx.saveGState()
+        ctx.clip(to: paintRect)
+
+        // 2. Transformed canvas space (checkerboard + composited pixels)
+        ctx.saveGState()
+        ctx.translateBy(
+            x: r + paintW * 0.5 + CGFloat(panX),
+            y: r + paintH * 0.5 + CGFloat(panY)
+        )
+        ctx.rotate(by: rotRad)
+        ctx.scaleBy(x: z, y: z)
+        ctx.translateBy(x: -cw * 0.5, y: -ch * 0.5)
+
+        let canvasRect = CGRect(x: 0, y: 0, width: cw, height: ch)
+
+        // Refined darkroom ambient drop shadow behind paper edge
+        ctx.saveGState()
+        ctx.setShadow(
+            offset: CGSize(width: 0, height: 6),
+            blur: 24,
+            color: CGColor(red: 0, green: 0, blue: 0, alpha: isDark ? 0.65 : 0.28)
+        )
+        ctx.setFillColor(red: 0.94, green: 0.94, blue: 0.95, alpha: 1.0)
+        ctx.fill(canvasRect)
+        ctx.restoreGState()
+
+        // Checkerboard transparency backdrop clipped to canvas bounds
+        ctx.saveGState()
+        ctx.clip(to: canvasRect)
+        drawCheckerboard(in: ctx, rect: canvasRect, zoom: z)
+
+        // Composited Premultiplied BGRA8 bitmap (crisp nearest-neighbor at >= 100% zoom)
+        if let cgImage = cachedImage {
+            ctx.saveGState()
+            ctx.interpolationQuality = z >= 1.0 ? .none : .low
+            // Flip locally so row 0 renders at top-left in a top-left-origin context.
+            ctx.translateBy(x: 0, y: ch)
+            ctx.scaleBy(x: 1.0, y: -1.0)
+            ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: cw, height: ch))
+            ctx.restoreGState()
+        }
+        ctx.restoreGState()
+        ctx.restoreGState()
+        ctx.restoreGState() // End paintRect clip
+
+        // 3 & 4. Pixel grid, canvas border, vector overlays, cursor, and 18px pixel rulers
+        drawVectorOverlays(in: ctx, viewSize: viewSize)
+        if let ov = overlay {
+            ctx.saveGState()
+            ctx.clip(to: paintRect)
+            drawBrushCursor(in: ctx, overlay: ov, viewSize: viewSize)
+            ctx.restoreGState()
+        }
+        drawStaticPixelRulers(in: ctx, viewSize: viewSize)
+        drawRulerHoverIndicators(in: ctx, viewSize: viewSize)
+    }
+
+    static func selectRulerStep(zoom: Double) -> Double {
+        let candidates: [Double] = [
+            1, 2, 5, 10, 20, 25, 50, 100, 200, 400, 500, 800, 1000, 2000, 4000, 8000,
+        ]
+        let z = max(0.05, zoom)
+        for step in candidates {
+            if step * z >= 72.0 {
+                return step
+            }
+        }
+        return 8000.0
+    }
+
+    private func drawRulerLabel(
+        _ text: String,
+        at point: CGPoint,
+        vertical: Bool,
+        isCorner: Bool,
+        darkRulerRgb: UInt32,
+        font: CTFont,
+        color: CGColor,
+        in ctx: CGContext
+    ) {
+        let key = RulerLabelCacheKey(
+            text: text,
+            isDark: isDark,
+            darkRulerRgb: isDark ? darkRulerRgb : 0,
+            isCorner: isCorner,
+            vertical: vertical
+        )
+        let entry: CachedRulerLine
+        if let cached = rulerLabelCache[key] {
+            entry = cached
+        } else {
+            let attrs: [CFString: Any] = [
+                kCTFontAttributeName: font,
+                kCTForegroundColorAttributeName: color,
+            ]
+            guard let attrStr = CFAttributedStringCreate(
+                kCFAllocatorDefault,
+                text as CFString,
+                attrs as CFDictionary
+            ) else { return }
+            let line = CTLineCreateWithAttributedString(attrStr)
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            var leading: CGFloat = 0
+            let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+            let height = ascent + descent
+            let created = CachedRulerLine(line: line, width: width, height: height)
+            if rulerLabelCache.count >= 256 {
+                rulerLabelCache.removeAll(keepingCapacity: true)
+            }
+            rulerLabelCache[key] = created
+            entry = created
+        }
+        ctx.saveGState()
+        ctx.translateBy(x: point.x, y: point.y)
+        if vertical {
+            ctx.rotate(by: -.pi / 2.0)
+        }
+        ctx.scaleBy(x: 1.0, y: -1.0)
+        ctx.textMatrix = .identity
+        ctx.textPosition = .zero
+        CTLineDraw(entry.line, ctx)
+        ctx.restoreGState()
+    }
+
+    private struct RulerPalette {
+        let darkRulerRgb: UInt32
+        let bgR: CGFloat
+        let bgG: CGFloat
+        let bgB: CGFloat
+        let borderR: CGFloat
+        let borderG: CGFloat
+        let borderB: CGFloat
+        let majorR: CGFloat
+        let majorG: CGFloat
+        let majorB: CGFloat
+        let minorR: CGFloat
+        let minorG: CGFloat
+        let minorB: CGFloat
+        let textColor: CGColor
+    }
+
+    private func resolveRulerPalette() -> RulerPalette {
+        let darkRulerRgb = misarin_bridge_dark_ruler_bg_rgb()
+        let rulerGray = Double(darkRulerRgb & 0xFF)
+        let darkBg = CGFloat(rulerGray / 255.0)
+        let darkBorder = CGFloat(min(255.0, rulerGray + 36.0) / 255.0)
+        let darkMajor = CGFloat(min(255.0, rulerGray + 64.0) / 255.0)
+        let darkMinor = CGFloat(min(255.0, rulerGray + 30.0) / 255.0)
+        let darkText = CGFloat(min(255.0, rulerGray + 128.0) / 255.0)
+
+        return RulerPalette(
+            darkRulerRgb: darkRulerRgb,
+            bgR: isDark ? darkBg : 229.0 / 255.0,
+            bgG: isDark ? darkBg : 229.0 / 255.0,
+            bgB: isDark ? darkBg : 233.0 / 255.0,
+            borderR: isDark ? darkBorder : 188.0 / 255.0,
+            borderG: isDark ? darkBorder : 188.0 / 255.0,
+            borderB: isDark ? darkBorder : 198.0 / 255.0,
+            majorR: isDark ? darkMajor : 142.0 / 255.0,
+            majorG: isDark ? darkMajor : 142.0 / 255.0,
+            majorB: isDark ? darkMajor : 152.0 / 255.0,
+            minorR: isDark ? darkMinor : 184.0 / 255.0,
+            minorG: isDark ? darkMinor : 184.0 / 255.0,
+            minorB: isDark ? darkMinor : 194.0 / 255.0,
+            textColor: isDark
+                ? CGColor(red: darkText, green: darkText, blue: darkText, alpha: 1.0)
+                : CGColor(red: 82.0 / 255.0, green: 82.0 / 255.0, blue: 92.0 / 255.0, alpha: 1.0)
+        )
+    }
+
+    /// Render the narrow top 18px ruler strip (`x: 18..<viewSize.width, y: 0..<18`) together with
+    /// the top-left 18×18 `"px"` corner box (`0..<18, 0..<18`) into `topRulerLayer`.
+    func drawTopPixelRuler(in ctx: CGContext, viewSize: CGSize) {
+        guard showRulers else { return }
+        let r = Self.rulerThickness
+        guard viewSize.width > r && viewSize.height > r else { return }
+
+        let paintW = Double(viewSize.width - r)
+        let z = max(0.05, zoom)
+        let step = Self.selectRulerStep(zoom: z)
+        let subCount: Int = step >= 4.0 ? (Int(step) % 4 == 0 ? 4 : 5) : 1
+        let subStep = step / Double(subCount)
+        let pal = resolveRulerPalette()
+
+        let originX = Double(r) + paintW * 0.5 + panX - Double(canvasWidth) * 0.5 * z
+
+        // 1. Top Ruler Strip
+        let topRect = CGRect(x: r, y: 0, width: viewSize.width - r, height: r)
+        ctx.saveGState()
+        ctx.clip(to: topRect)
+        ctx.setFillColor(red: pal.bgR, green: pal.bgG, blue: pal.bgB, alpha: 1.0)
+        ctx.fill(topRect)
+
+        let minCanvasX = (Double(r) - originX) / z
+        let maxCanvasX = (Double(viewSize.width) - originX) / z
+        let startMajorX = floor(minCanvasX / step) * step - step
+        let endMajorX = ceil(maxCanvasX / step) * step + step
+
+        var cxVal = startMajorX
+        while cxVal <= endMajorX {
+            for s in 0..<subCount {
+                let tickCanvas = cxVal + Double(s) * subStep
+                let sx = CGFloat((originX + tickCanvas * z).rounded()) + 0.5
+                if sx < r - 1.0 || sx > viewSize.width + 1.0 { continue }
+                let isMajor = (s == 0)
+                let isMid = (!isMajor && subCount == 4 && s == 2)
+                let tickH: CGFloat = isMajor ? 7.0 : (isMid ? 5.0 : 3.0)
+                ctx.setStrokeColor(
+                    red: isMajor ? pal.majorR : pal.minorR,
+                    green: isMajor ? pal.majorG : pal.minorG,
+                    blue: isMajor ? pal.majorB : pal.minorB,
+                    alpha: 1.0
+                )
+                ctx.setLineWidth(1.0)
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: sx, y: r - tickH))
+                ctx.addLine(to: CGPoint(x: sx, y: r))
+                ctx.strokePath()
+                if isMajor {
+                    let displayVal = mirrorPreview ? (Double(canvasWidth) - tickCanvas) : tickCanvas
+                    let label = "\(Int(displayVal.rounded()))"
+                    drawRulerLabel(
+                        label,
+                        at: CGPoint(x: sx + 2.5, y: 9.5),
+                        vertical: false,
+                        isCorner: false,
+                        darkRulerRgb: pal.darkRulerRgb,
+                        font: rulerFont,
+                        color: pal.textColor,
+                        in: ctx
+                    )
+                }
+            }
+            cxVal += step
+        }
+
+        // Top ruler bottom hairline (#26262C)
+        ctx.setStrokeColor(red: pal.borderR, green: pal.borderG, blue: pal.borderB, alpha: 1.0)
+        ctx.setLineWidth(1.0)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: r, y: r - 0.5))
+        ctx.addLine(to: CGPoint(x: viewSize.width, y: r - 0.5))
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        // 2. Top-Left 18x18 Corner Box with micro "px" badge
+        let cornerRect = CGRect(x: 0, y: 0, width: r, height: r)
+        ctx.saveGState()
+        ctx.setFillColor(red: pal.bgR, green: pal.bgG, blue: pal.bgB, alpha: 1.0)
+        ctx.fill(cornerRect)
+        ctx.setStrokeColor(red: pal.borderR, green: pal.borderG, blue: pal.borderB, alpha: 1.0)
+        ctx.setLineWidth(1.0)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: r - 0.5, y: 0))
+        ctx.addLine(to: CGPoint(x: r - 0.5, y: r - 0.5))
+        ctx.addLine(to: CGPoint(x: 0, y: r - 0.5))
+        ctx.strokePath()
+        let unitText = "px" // bern-ignore-l10n
+        drawRulerLabel(
+            unitText,
+            at: CGPoint(x: 3.5, y: 11.5),
+            vertical: false,
+            isCorner: true,
+            darkRulerRgb: pal.darkRulerRgb,
+            font: cornerFont,
+            color: pal.textColor,
+            in: ctx
+        )
+        ctx.restoreGState()
+    }
+
+    /// Render the narrow left 18px ruler strip in local layer coordinates
+    /// (`x: 0..<18, y: 0..<(viewSize.height - 18)`) into `leftRulerLayer`.
+    func drawLeftPixelRuler(in ctx: CGContext, viewSize: CGSize) {
+        guard showRulers else { return }
+        let r = Self.rulerThickness
+        guard viewSize.width > r && viewSize.height > r else { return }
+
+        let paintH = Double(viewSize.height - r)
+        let stripH = viewSize.height - r
+        let z = max(0.05, zoom)
+        let step = Self.selectRulerStep(zoom: z)
+        let subCount: Int = step >= 4.0 ? (Int(step) % 4 == 0 ? 4 : 5) : 1
+        let subStep = step / Double(subCount)
+        let pal = resolveRulerPalette()
+
+        // Local originY = viewOriginY - r so local y = 0 aligns with view y = r (18px).
+        let localOriginY = paintH * 0.5 + panY - Double(canvasHeight) * 0.5 * z
+
+        let leftRect = CGRect(x: 0, y: 0, width: r, height: stripH)
+        ctx.saveGState()
+        ctx.clip(to: leftRect)
+        ctx.setFillColor(red: pal.bgR, green: pal.bgG, blue: pal.bgB, alpha: 1.0)
+        ctx.fill(leftRect)
+
+        let minCanvasY = (0.0 - localOriginY) / z
+        let maxCanvasY = (paintH - localOriginY) / z
+        let startMajorY = floor(minCanvasY / step) * step - step
+        let endMajorY = ceil(maxCanvasY / step) * step + step
+
+        var cyVal = startMajorY
+        while cyVal <= endMajorY {
+            for s in 0..<subCount {
+                let tickCanvas = cyVal + Double(s) * subStep
+                let sy = CGFloat((localOriginY + tickCanvas * z).rounded()) + 0.5
+                if sy < -1.0 || sy > stripH + 1.0 { continue }
+                let isMajor = (s == 0)
+                let isMid = (!isMajor && subCount == 4 && s == 2)
+                let tickW: CGFloat = isMajor ? 7.0 : (isMid ? 5.0 : 3.0)
+                ctx.setStrokeColor(
+                    red: isMajor ? pal.majorR : pal.minorR,
+                    green: isMajor ? pal.majorG : pal.minorG,
+                    blue: isMajor ? pal.majorB : pal.minorB,
+                    alpha: 1.0
+                )
+                ctx.setLineWidth(1.0)
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: r - tickW, y: sy))
+                ctx.addLine(to: CGPoint(x: r, y: sy))
+                ctx.strokePath()
+                if isMajor {
+                    let label = "\(Int(tickCanvas.rounded()))"
+                    drawRulerLabel(
+                        label,
+                        at: CGPoint(x: 9.5, y: sy - 2.5),
+                        vertical: true,
+                        isCorner: false,
+                        darkRulerRgb: pal.darkRulerRgb,
+                        font: rulerFont,
+                        color: pal.textColor,
+                        in: ctx
+                    )
+                }
+            }
+            cyVal += step
+        }
+
+        // Left ruler right hairline (#26262C)
+        ctx.setStrokeColor(red: pal.borderR, green: pal.borderG, blue: pal.borderB, alpha: 1.0)
+        ctx.setLineWidth(1.0)
+        ctx.beginPath()
+        ctx.move(to: CGPoint(x: r - 0.5, y: 0))
+        ctx.addLine(to: CGPoint(x: r - 0.5, y: stripH))
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    /// Software fallback helper: render top + left 18px pixel rulers into a full-viewport `CGContext`.
+    func drawStaticPixelRulers(in ctx: CGContext, viewSize: CGSize) {
+        guard showRulers else { return }
+        let r = Self.rulerThickness
+        guard viewSize.width > r && viewSize.height > r else { return }
+        drawTopPixelRuler(in: ctx, viewSize: viewSize)
+        ctx.saveGState()
+        ctx.translateBy(x: 0, y: r)
+        drawLeftPixelRuler(in: ctx, viewSize: viewSize)
+        ctx.restoreGState()
+    }
+
+    /// Software fallback helper: draws the 1px bright hover coordinate hairlines onto rulers.
+    /// In the Metal path, these are handled by GPU `CALayer`s in `CanvasCursorLayerController`.
+    private func drawRulerHoverIndicators(in ctx: CGContext, viewSize: CGSize) {
+        guard showRulers else { return }
+        let r = Self.rulerThickness
+        guard viewSize.width > r && viewSize.height > r else { return }
+        let indicatorPt: CGPoint? = hoverViewPoint ?? overlay.flatMap { ov in
+            ov.cursor.visible
+                ? canvasToView(CGPoint(x: ov.cursor.x, y: ov.cursor.y), viewSize: viewSize)
+                : nil
+        }
+        guard let pt = indicatorPt else { return }
+        ctx.saveGState()
+        if isDark {
+            ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.94)
+        } else {
+            ctx.setStrokeColor(red: 17.0 / 255.0, green: 17.0 / 255.0, blue: 21.0 / 255.0, alpha: 0.92)
+        }
+        ctx.setLineWidth(1.0)
+        if pt.x >= r && pt.x <= viewSize.width {
+            let ix = pt.x.rounded() + 0.5
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: ix, y: 0))
+            ctx.addLine(to: CGPoint(x: ix, y: r))
+            ctx.strokePath()
+        }
+        if pt.y >= r && pt.y <= viewSize.height {
+            let iy = pt.y.rounded() + 0.5
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: 0, y: iy))
+            ctx.addLine(to: CGPoint(x: r, y: iy))
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawCheckerboard(in ctx: CGContext, rect: CGRect, zoom: CGFloat) {
+        let tile = max(4.0, (12.0 / zoom).rounded(.up))
+        ctx.setFillColor(red: 0.95, green: 0.95, blue: 0.96, alpha: 1.0)
+        ctx.fill(rect)
+        ctx.setFillColor(red: 0.82, green: 0.82, blue: 0.85, alpha: 1.0)
+        var y = rect.minY
+        var row = 0
+        while y < rect.maxY {
+            var x = rect.minX + ((row % 2 == 0) ? 0 : tile)
+            while x < rect.maxX {
+                ctx.fill(CGRect(x: x, y: y, width: tile, height: tile))
+                x += tile * 2.0
+            }
+            y += tile
+            row += 1
+        }
+    }
+
+    private func drawPixelGrid(
+        in ctx: CGContext,
+        width: Int,
+        height: Int,
+        zoom: CGFloat,
+        viewSize: CGSize
+    ) {
+        let r = Self.rulerThickness
+        let c0 = viewToCanvas(CGPoint(x: r, y: r), viewSize: viewSize)
+        let c1 = viewToCanvas(CGPoint(x: viewSize.width, y: r), viewSize: viewSize)
+        let c2 = viewToCanvas(CGPoint(x: r, y: viewSize.height), viewSize: viewSize)
+        let c3 = viewToCanvas(CGPoint(x: viewSize.width, y: viewSize.height), viewSize: viewSize)
+
+        let minX = min(min(c0.x, c1.x), min(c2.x, c3.x))
+        let maxX = max(max(c0.x, c1.x), max(c2.x, c3.x))
+        let minY = min(min(c0.y, c1.y), min(c2.y, c3.y))
+        let maxY = max(max(c0.y, c1.y), max(c2.y, c3.y))
+
+        let minGx = max(1, Int(floor(minX)))
+        let maxGx = min(width - 1, Int(ceil(maxX)))
+        let minGy = max(1, Int(floor(minY)))
+        let maxGy = min(height - 1, Int(ceil(maxY)))
+        guard minGx <= maxGx || minGy <= maxGy else { return }
+
+        let lineY0 = max(CGFloat(0), floor(minY))
+        let lineY1 = min(CGFloat(height), ceil(maxY))
+        let lineX0 = max(CGFloat(0), floor(minX))
+        let lineX1 = min(CGFloat(width), ceil(maxX))
+
+        ctx.setStrokeColor(red: 0.5, green: 0.5, blue: 0.55, alpha: 0.32)
+        ctx.setLineWidth(1.0 / zoom)
+        ctx.beginPath()
+        if minGx <= maxGx {
+            for x in minGx...maxGx {
+                let fx = CGFloat(x)
+                ctx.move(to: CGPoint(x: fx, y: lineY0))
+                ctx.addLine(to: CGPoint(x: fx, y: lineY1))
+            }
+        }
+        if minGy <= maxGy {
+            for y in minGy...maxGy {
+                let fy = CGFloat(y)
+                ctx.move(to: CGPoint(x: lineX0, y: fy))
+                ctx.addLine(to: CGPoint(x: lineX1, y: fy))
+            }
+        }
+        ctx.strokePath()
+    }
+
+    private func drawPerspectiveOverlay(
+        in ctx: CGContext,
+        overlay: CanvasOverlayPayload,
+        viewSize: CGSize
+    ) {
+        guard overlay.perspective.visible else { return }
+        ctx.saveGState()
+        for line in overlay.perspective.lines {
+            let p0 = canvasToView(CGPoint(x: line.x0, y: line.y0), viewSize: viewSize)
+            let p1 = canvasToView(CGPoint(x: line.x1, y: line.y1), viewSize: viewSize)
+            if line.is_horizon {
+                // High-contrast monochrome horizon: dark backing + light silver-gray dashed line
+                ctx.setLineDash(phase: 0, lengths: [7.0, 5.0])
+                ctx.setStrokeColor(red: 0.04, green: 0.04, blue: 0.05, alpha: 0.72)
+                ctx.setLineWidth(2.5)
+                ctx.beginPath()
+                ctx.move(to: p0)
+                ctx.addLine(to: p1)
+                ctx.strokePath()
+
+                ctx.setStrokeColor(red: 0.83, green: 0.83, blue: 0.85, alpha: 0.94)
+                ctx.setLineWidth(1.25)
+                ctx.beginPath()
+                ctx.move(to: p0)
+                ctx.addLine(to: p1)
+                ctx.strokePath()
+            } else {
+                // Perspective guide rays: subtle black 1px outer contour + crisp white solid line
+                ctx.setLineDash(phase: 0, lengths: [])
+                ctx.setStrokeColor(red: 0.04, green: 0.04, blue: 0.05, alpha: 0.42)
+                ctx.setLineWidth(2.0)
+                ctx.beginPath()
+                ctx.move(to: p0)
+                ctx.addLine(to: p1)
+                ctx.strokePath()
+
+                ctx.setStrokeColor(red: 0.94, green: 0.94, blue: 0.96, alpha: 0.76)
+                ctx.setLineWidth(1.0)
+                ctx.beginPath()
+                ctx.move(to: p0)
+                ctx.addLine(to: p1)
+                ctx.strokePath()
+            }
+        }
+
+        ctx.setLineDash(phase: 0, lengths: [])
+        for handle in overlay.perspective.handles {
+            let p = canvasToView(CGPoint(x: handle.x, y: handle.y), viewSize: viewSize)
+            let r: CGFloat = 6.5
+            let circle = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
+            ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.96)
+            ctx.fillEllipse(in: circle)
+            ctx.setStrokeColor(red: 0.05, green: 0.05, blue: 0.07, alpha: 0.96)
+            ctx.setLineWidth(1.8)
+            ctx.strokeEllipse(in: circle)
+            let dotR: CGFloat = 2.0
+            let dot = CGRect(x: p.x - dotR, y: p.y - dotR, width: dotR * 2, height: dotR * 2)
+            ctx.setFillColor(red: 0.08, green: 0.08, blue: 0.10, alpha: 1.0)
+            ctx.fillEllipse(in: dot)
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawSelectionAnts(
+        in ctx: CGContext,
+        overlay: CanvasOverlayPayload,
+        viewSize: CGSize
+    ) {
+        guard !overlay.selection_polygons.isEmpty else { return }
+        ctx.saveGState()
+        let path = CGMutablePath()
+        for poly in overlay.selection_polygons where poly.count >= 2 {
+            let first = canvasToView(CGPoint(x: poly[0][0], y: poly[0][1]), viewSize: viewSize)
+            path.move(to: first)
+            for idx in 1..<poly.count {
+                let pt = canvasToView(CGPoint(x: poly[idx][0], y: poly[idx][1]), viewSize: viewSize)
+                path.addLine(to: pt)
+            }
+            path.closeSubpath()
+        }
+        ctx.setLineWidth(1.25)
+        ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.95)
+        ctx.addPath(path)
+        ctx.strokePath()
+
+        ctx.setStrokeColor(red: 0.05, green: 0.05, blue: 0.08, alpha: 0.95)
+        ctx.setLineDash(phase: marchingPhase, lengths: [6.0, 6.0])
+        ctx.addPath(path)
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    private func drawSelectionPreviewOverlay(
+        in ctx: CGContext,
+        overlay: CanvasOverlayPayload,
+        viewSize: CGSize
+    ) {
+        guard let sp = overlay.selection_preview else { return }
+        ctx.saveGState()
+        let rawPts: [CGPoint] = sp.points.compactMap { pair in
+            guard pair.count >= 2 else { return nil }
+            return CGPoint(x: pair[0], y: pair[1])
+        }
+        let hoverCanvasPt: CGPoint? = sp.hover.flatMap { h in
+            h.count >= 2 ? CGPoint(x: h[0], y: h[1]) : nil
+        }
+
+        if sp.shape == "polygon" {
+            var committedCount = rawPts.count
+            if let hp = hoverCanvasPt, committedCount >= 2 {
+                let last = rawPts[committedCount - 1]
+                if abs(last.x - hp.x) < 1e-3 && abs(last.y - hp.y) < 1e-3 {
+                    committedCount -= 1
+                }
+            }
+            let viewPts = rawPts.map { canvasToView($0, viewSize: viewSize) }
+            if viewPts.count >= 3 {
+                let fillPath = CGMutablePath()
+                fillPath.move(to: viewPts[0])
+                for pt in viewPts.dropFirst() {
+                    fillPath.addLine(to: pt)
+                }
+                fillPath.closeSubpath()
+                ctx.setFillColor(red: 138.0 / 255.0, green: 92.0 / 255.0, blue: 246.0 / 255.0, alpha: 0.16)
+                ctx.addPath(fillPath)
+                ctx.fillPath()
+            }
+            if committedCount >= 2 {
+                let linePath = CGMutablePath()
+                linePath.move(to: viewPts[0])
+                for i in 1..<committedCount {
+                    linePath.addLine(to: viewPts[i])
+                }
+                if sp.closed {
+                    linePath.closeSubpath()
+                }
+                ctx.setLineWidth(1.5)
+                ctx.setLineDash(phase: 0, lengths: [])
+                ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.90)
+                ctx.addPath(linePath)
+                ctx.strokePath()
+
+                ctx.setLineDash(phase: 0, lengths: [5.0, 4.0])
+                ctx.setStrokeColor(red: 138.0 / 255.0, green: 92.0 / 255.0, blue: 246.0 / 255.0, alpha: 0.98)
+                ctx.addPath(linePath)
+                ctx.strokePath()
+            }
+            if let hp = hoverCanvasPt, committedCount >= 1 {
+                let pFrom = viewPts[committedCount - 1]
+                let pHover = canvasToView(hp, viewSize: viewSize)
+                ctx.setLineWidth(1.25)
+                ctx.setLineDash(phase: 0, lengths: [])
+                ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.85)
+                ctx.beginPath()
+                ctx.move(to: pFrom)
+                ctx.addLine(to: pHover)
+                ctx.strokePath()
+
+                ctx.setLineDash(phase: 0, lengths: [5.0, 4.0])
+                ctx.setStrokeColor(red: 167.0 / 255.0, green: 139.0 / 255.0, blue: 250.0 / 255.0, alpha: 0.96)
+                ctx.beginPath()
+                ctx.move(to: pFrom)
+                ctx.addLine(to: pHover)
+                ctx.strokePath()
+            }
+            ctx.setLineDash(phase: 0, lengths: [])
+            for i in 0..<committedCount {
+                let p = viewPts[i]
+                let r: CGFloat = (i == 0) ? 4.0 : 3.0
+                let dot = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
+                ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                ctx.fillEllipse(in: dot)
+                ctx.setStrokeColor(red: 138.0 / 255.0, green: 92.0 / 255.0, blue: 246.0 / 255.0, alpha: 1.0)
+                ctx.setLineWidth(1.5)
+                ctx.strokeEllipse(in: dot)
+            }
+        } else {
+            let polyCanvasPts: [CGPoint]
+            if rawPts.count >= 3 {
+                polyCanvasPts = rawPts
+            } else if sp.bounds.count >= 4 {
+                let x0 = sp.bounds[0], y0 = sp.bounds[1], x1 = sp.bounds[2], y1 = sp.bounds[3]
+                polyCanvasPts = [
+                    CGPoint(x: x0, y: y0),
+                    CGPoint(x: x1, y: y0),
+                    CGPoint(x: x1, y: y1),
+                    CGPoint(x: x0, y: y1),
+                ]
+            } else {
+                ctx.restoreGState()
+                return
+            }
+            let viewPts = polyCanvasPts.map { canvasToView($0, viewSize: viewSize) }
+            let path = CGMutablePath()
+            path.move(to: viewPts[0])
+            for pt in viewPts.dropFirst() {
+                path.addLine(to: pt)
+            }
+            path.closeSubpath()
+
+            ctx.setFillColor(red: 138.0 / 255.0, green: 92.0 / 255.0, blue: 246.0 / 255.0, alpha: 0.16)
+            ctx.addPath(path)
+            ctx.fillPath()
+
+            ctx.setLineWidth(1.5)
+            ctx.setLineDash(phase: 0, lengths: [])
+            ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.90)
+            ctx.addPath(path)
+            ctx.strokePath()
+
+            ctx.setLineDash(phase: 0, lengths: [5.0, 4.0])
+            ctx.setStrokeColor(red: 138.0 / 255.0, green: 92.0 / 255.0, blue: 246.0 / 255.0, alpha: 0.98)
+            ctx.addPath(path)
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawShapePreviewOverlay(
+        in ctx: CGContext,
+        overlay: CanvasOverlayPayload,
+        viewSize: CGSize
+    ) {
+        guard let sp = overlay.shape_preview else { return }
+        ctx.saveGState()
+        let argb = sp.color_argb
+        let a = CGFloat((argb >> 24) & 0xFF) / 255.0
+        let rCol = CGFloat((argb >> 16) & 0xFF) / 255.0
+        let gCol = CGFloat((argb >> 8) & 0xFF) / 255.0
+        let bCol = CGFloat(argb & 0xFF) / 255.0
+        let strokeW = max(1.0, CGFloat(sp.stroke_width * zoom))
+        let isLine = (sp.variant == "line")
+
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        let viewPts: [CGPoint] = sp.points.compactMap { pair in
+            guard pair.count >= 2 else { return nil }
+            return canvasToView(CGPoint(x: pair[0], y: pair[1]), viewSize: viewSize)
+        }
+
+        if viewPts.count >= 2 {
+            let path = CGMutablePath()
+            path.move(to: viewPts[0])
+            for pt in viewPts.dropFirst() {
+                path.addLine(to: pt)
+            }
+            if !isLine {
+                path.closeSubpath()
+            }
+            if !isLine && sp.filled {
+                ctx.setFillColor(red: rCol, green: gCol, blue: bCol, alpha: max(0.25, a * 0.78))
+                ctx.addPath(path)
+                ctx.fillPath()
+                ctx.setStrokeColor(red: rCol, green: gCol, blue: bCol, alpha: max(0.6, a))
+                ctx.setLineWidth(1.25)
+                ctx.addPath(path)
+                ctx.strokePath()
+            } else {
+                ctx.setStrokeColor(red: rCol, green: gCol, blue: bCol, alpha: max(0.55, a * 0.90))
+                ctx.setLineWidth(strokeW)
+                ctx.addPath(path)
+                ctx.strokePath()
+            }
+        } else if isLine && sp.start.count >= 2 && sp.end.count >= 2 {
+            let p0 = canvasToView(CGPoint(x: sp.start[0], y: sp.start[1]), viewSize: viewSize)
+            let p1 = canvasToView(CGPoint(x: sp.end[0], y: sp.end[1]), viewSize: viewSize)
+            ctx.setStrokeColor(red: rCol, green: gCol, blue: bCol, alpha: max(0.55, a * 0.90))
+            ctx.setLineWidth(strokeW)
+            ctx.beginPath()
+            ctx.move(to: p0)
+            ctx.addLine(to: p1)
+            ctx.strokePath()
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawPerspectivePenPreviewOverlay(
+        in ctx: CGContext,
+        overlay: CanvasOverlayPayload,
+        viewSize: CGSize
+    ) {
+        guard let pp = overlay.perspective_pen_preview,
+              pp.anchor.count >= 2,
+              pp.snapped.count >= 2 else { return }
+        ctx.saveGState()
+        let pAnchor = canvasToView(CGPoint(x: pp.anchor[0], y: pp.anchor[1]), viewSize: viewSize)
+        let pEnd = canvasToView(CGPoint(x: pp.snapped[0], y: pp.snapped[1]), viewSize: viewSize)
+        let lr: CGFloat = pp.valid ? (52.0 / 255.0) : (248.0 / 255.0)
+        let lg: CGFloat = pp.valid ? (211.0 / 255.0) : (113.0 / 255.0)
+        let lb: CGFloat = pp.valid ? (153.0 / 255.0) : (113.0 / 255.0)
+
+        ctx.setStrokeColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.55)
+        ctx.setLineWidth(3.2)
+        ctx.beginPath()
+        ctx.move(to: pAnchor)
+        ctx.addLine(to: pEnd)
+        ctx.strokePath()
+
+        ctx.setStrokeColor(red: lr, green: lg, blue: lb, alpha: 0.96)
+        ctx.setLineWidth(1.75)
+        ctx.beginPath()
+        ctx.move(to: pAnchor)
+        ctx.addLine(to: pEnd)
+        ctx.strokePath()
+
+        let ar: CGFloat = 5.5
+        let anchorRect = CGRect(x: pAnchor.x - ar, y: pAnchor.y - ar, width: ar * 2, height: ar * 2)
+        ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.96)
+        ctx.fillEllipse(in: anchorRect)
+        ctx.setStrokeColor(red: lr, green: lg, blue: lb, alpha: 0.96)
+        ctx.setLineWidth(2.0)
+        ctx.strokeEllipse(in: anchorRect)
+
+        let er: CGFloat = 3.5
+        let endRect = CGRect(x: pEnd.x - er, y: pEnd.y - er, width: er * 2, height: er * 2)
+        ctx.setFillColor(red: lr, green: lg, blue: lb, alpha: 0.96)
+        ctx.fillEllipse(in: endRect)
+        ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.95)
+        ctx.setLineWidth(1.2)
+        ctx.strokeEllipse(in: endRect)
+        ctx.restoreGState()
+    }
+
+    private func drawFreeTransformOverlay(
+        in ctx: CGContext,
+        overlay: CanvasOverlayPayload,
+        viewSize: CGSize
+    ) {
+        guard let ft = overlay.free_transform, ft.active, ft.corners.count == 4 else { return }
+        ctx.saveGState()
+        let pts = ft.corners.map { canvasToView(CGPoint(x: $0[0], y: $0[1]), viewSize: viewSize) }
+        let quad = CGMutablePath()
+        quad.move(to: pts[0])
+        quad.addLine(to: pts[1])
+        quad.addLine(to: pts[2])
+        quad.addLine(to: pts[3])
+        quad.closeSubpath()
+
+        // High-contrast monochrome frame: 1px black outer contour + crisp white solid line
+        ctx.setStrokeColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 0.90)
+        ctx.setLineWidth(3.0)
+        ctx.addPath(quad)
+        ctx.strokePath()
+
+        ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.96)
+        ctx.setLineWidth(1.25)
+        ctx.addPath(quad)
+        ctx.strokePath()
+
+        for handle in ft.handles {
+            let hp = canvasToView(CGPoint(x: handle.x, y: handle.y), viewSize: viewSize)
+            let isRotation = handle.kind == "Rotation"
+            let r: CGFloat = isRotation ? 6.0 : 4.5
+            let box = CGRect(x: hp.x - r, y: hp.y - r, width: r * 2, height: r * 2)
+            ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+            ctx.setStrokeColor(red: 0.05, green: 0.05, blue: 0.07, alpha: 0.96)
+            ctx.setLineWidth(1.5)
+            if isRotation {
+                ctx.fillEllipse(in: box)
+                ctx.strokeEllipse(in: box)
+                let dotR: CGFloat = 1.8
+                let dot = CGRect(x: hp.x - dotR, y: hp.y - dotR, width: dotR * 2, height: dotR * 2)
+                ctx.setFillColor(red: 0.05, green: 0.05, blue: 0.07, alpha: 1.0)
+                ctx.fillEllipse(in: dot)
+            } else {
+                ctx.fill(box)
+                ctx.stroke(box)
+            }
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawCurvePenOverlay(
+        in ctx: CGContext,
+        overlay: CanvasOverlayPayload,
+        viewSize: CGSize
+    ) {
+        let hasLegacy = !overlay.curve_points.isEmpty
+        let activeCurve = overlay.curve_pen?.active == true
+        guard hasLegacy || activeCurve else { return }
+        ctx.saveGState()
+
+        if hasLegacy {
+            let pts = overlay.curve_points.map {
+                canvasToView(CGPoint(x: $0.x, y: $0.y), viewSize: viewSize)
+            }
+            if pts.count >= 2 {
+                let path = CGMutablePath()
+                path.move(to: pts[0])
+                for pt in pts.dropFirst() {
+                    path.addLine(to: pt)
+                }
+                ctx.setStrokeColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 0.88)
+                ctx.setLineWidth(2.8)
+                ctx.addPath(path)
+                ctx.strokePath()
+
+                ctx.setStrokeColor(red: 250.0 / 255.0, green: 122.0 / 255.0, blue: 46.0 / 255.0, alpha: 0.96)
+                ctx.setLineWidth(1.5)
+                ctx.addPath(path)
+                ctx.strokePath()
+            }
+            for pt in pts {
+                let r: CGFloat = 4.0
+                let rect = CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)
+                ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                ctx.setStrokeColor(red: 250.0 / 255.0, green: 122.0 / 255.0, blue: 46.0 / 255.0, alpha: 0.96)
+                ctx.setLineWidth(1.5)
+                ctx.fillEllipse(in: rect)
+                ctx.strokeEllipse(in: rect)
+            }
+        }
+
+        if let cp = overlay.curve_pen, cp.active {
+            let previewPts: [CGPoint] = cp.preview_points.compactMap { pair in
+                guard pair.count >= 2 else { return nil }
+                return canvasToView(CGPoint(x: pair[0], y: pair[1]), viewSize: viewSize)
+            }
+            if previewPts.count >= 2 {
+                let path = CGMutablePath()
+                path.move(to: previewPts[0])
+                for pt in previewPts.dropFirst() {
+                    path.addLine(to: pt)
+                }
+                ctx.setLineCap(.round)
+                ctx.setLineJoin(.round)
+                ctx.setStrokeColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.60)
+                ctx.setLineWidth(3.2)
+                ctx.addPath(path)
+                ctx.strokePath()
+
+                ctx.setStrokeColor(red: 250.0 / 255.0, green: 122.0 / 255.0, blue: 46.0 / 255.0, alpha: 0.98)
+                ctx.setLineWidth(1.75)
+                ctx.addPath(path)
+                ctx.strokePath()
+            }
+
+            let anchorPt: CGPoint? = cp.anchor.flatMap { $0.count >= 2 ? canvasToView(CGPoint(x: $0[0], y: $0[1]), viewSize: viewSize) : nil }
+            let endPt: CGPoint? = cp.end.flatMap { $0.count >= 2 ? canvasToView(CGPoint(x: $0[0], y: $0[1]), viewSize: viewSize) : nil }
+            let controlPt: CGPoint? = cp.control.flatMap { $0.count >= 2 ? canvasToView(CGPoint(x: $0[0], y: $0[1]), viewSize: viewSize) : nil }
+
+            if let ctrl = controlPt {
+                ctx.setLineDash(phase: 0, lengths: [4.0, 3.0])
+                ctx.setStrokeColor(red: 56.0 / 255.0, green: 189.0 / 255.0, blue: 248.0 / 255.0, alpha: 0.88)
+                ctx.setLineWidth(1.1)
+                if let anc = anchorPt {
+                    ctx.beginPath()
+                    ctx.move(to: anc)
+                    ctx.addLine(to: ctrl)
+                    ctx.strokePath()
+                }
+                if let end = endPt {
+                    ctx.beginPath()
+                    ctx.move(to: end)
+                    ctx.addLine(to: ctrl)
+                    ctx.strokePath()
+                }
+                ctx.setLineDash(phase: 0, lengths: [])
+                let box = CGRect(x: ctrl.x - 3.5, y: ctrl.y - 3.5, width: 7.0, height: 7.0)
+                ctx.setFillColor(red: 56.0 / 255.0, green: 189.0 / 255.0, blue: 248.0 / 255.0, alpha: 1.0)
+                ctx.fill(box)
+                ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                ctx.setLineWidth(1.2)
+                ctx.stroke(box)
+            }
+
+            let drawNode: (CGPoint) -> Void = { p in
+                let r: CGFloat = 4.5
+                let rect = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
+                ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                ctx.fillEllipse(in: rect)
+                ctx.setStrokeColor(red: 250.0 / 255.0, green: 122.0 / 255.0, blue: 46.0 / 255.0, alpha: 1.0)
+                ctx.setLineWidth(1.6)
+                ctx.strokeEllipse(in: rect)
+            }
+            if let anc = anchorPt { drawNode(anc) }
+            if let end = endPt { drawNode(end) }
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawTextHoverOverlay(
+        in ctx: CGContext,
+        overlay: CanvasOverlayPayload,
+        viewSize: CGSize
+    ) {
+        guard let th = overlay.text_hover else { return }
+        let viewCorners: [CGPoint]
+        if let rawCorners = th.corners,
+           rawCorners.count == 4,
+           rawCorners.allSatisfy({ $0.count >= 2 }) {
+            viewCorners = rawCorners.map {
+                canvasToView(CGPoint(x: $0[0], y: $0[1]), viewSize: viewSize)
+            }
+        } else if th.bounds.count >= 4 {
+            let x0 = th.bounds[0], y0 = th.bounds[1], x1 = th.bounds[2], y1 = th.bounds[3]
+            viewCorners = [
+                canvasToView(CGPoint(x: x0, y: y0), viewSize: viewSize),
+                canvasToView(CGPoint(x: x1, y: y0), viewSize: viewSize),
+                canvasToView(CGPoint(x: x1, y: y1), viewSize: viewSize),
+                canvasToView(CGPoint(x: x0, y: y1), viewSize: viewSize),
+            ]
+        } else {
+            return
+        }
+
+        ctx.saveGState()
+        let box = CGMutablePath()
+        box.move(to: viewCorners[0])
+        box.addLine(to: viewCorners[1])
+        box.addLine(to: viewCorners[2])
+        box.addLine(to: viewCorners[3])
+        box.closeSubpath()
+
+        ctx.setLineDash(phase: 0, lengths: [])
+        ctx.setLineJoin(.miter)
+        ctx.setLineWidth(2.2)
+        ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.72)
+        ctx.addPath(box)
+        ctx.strokePath()
+
+        ctx.setLineWidth(1.0)
+        ctx.setStrokeColor(red: 56.0 / 255.0, green: 189.0 / 255.0, blue: 248.0 / 255.0, alpha: 0.96)
+        ctx.addPath(box)
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    private func drawTextPreviewOverlay(
+        in ctx: CGContext,
+        overlay: CanvasOverlayPayload,
+        viewSize: CGSize
+    ) {
+        guard let tp = overlay.text_preview, tp.active else { return }
+
+        ctx.saveGState()
+
+        // 1. Live rubber-band creation box when dragging to create an area text box
+        if let cb = tp.creating_box, cb.count >= 4 {
+            let cx0 = cb[0], cy0 = cb[1], cx1 = cb[2], cy1 = cb[3]
+            let cPts = [
+                canvasToView(CGPoint(x: cx0, y: cy0), viewSize: viewSize),
+                canvasToView(CGPoint(x: cx1, y: cy0), viewSize: viewSize),
+                canvasToView(CGPoint(x: cx1, y: cy1), viewSize: viewSize),
+                canvasToView(CGPoint(x: cx0, y: cy1), viewSize: viewSize),
+            ]
+            let createPath = CGMutablePath()
+            createPath.move(to: cPts[0])
+            createPath.addLine(to: cPts[1])
+            createPath.addLine(to: cPts[2])
+            createPath.addLine(to: cPts[3])
+            createPath.closeSubpath()
+
+            ctx.setFillColor(red: 59.0 / 255.0, green: 130.0 / 255.0, blue: 246.0 / 255.0, alpha: 0.10)
+            ctx.addPath(createPath)
+            ctx.fillPath()
+
+            ctx.setLineDash(phase: 0, lengths: [])
+            ctx.setLineWidth(2.0)
+            ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.88)
+            ctx.addPath(createPath)
+            ctx.strokePath()
+
+            ctx.setLineDash(phase: 0, lengths: [5.0, 4.0])
+            ctx.setLineWidth(1.25)
+            ctx.setStrokeColor(red: 37.0 / 255.0, green: 99.0 / 255.0, blue: 235.0 / 255.0, alpha: 0.98)
+            ctx.addPath(createPath)
+            ctx.strokePath()
+        }
+
+        // Resolve 4 view-space corners (prefer rotated `corners`, fallback to `bounds`)
+        let viewCorners: [CGPoint]
+        if let rawCorners = tp.corners,
+           rawCorners.count == 4,
+           rawCorners.allSatisfy({ $0.count >= 2 }) {
+            viewCorners = rawCorners.map {
+                canvasToView(CGPoint(x: $0[0], y: $0[1]), viewSize: viewSize)
+            }
+        } else if tp.bounds.count >= 4 {
+            let x0 = tp.bounds[0], y0 = tp.bounds[1], x1 = tp.bounds[2], y1 = tp.bounds[3]
+            viewCorners = [
+                canvasToView(CGPoint(x: x0, y: y0), viewSize: viewSize),
+                canvasToView(CGPoint(x: x1, y: y0), viewSize: viewSize),
+                canvasToView(CGPoint(x: x1, y: y1), viewSize: viewSize),
+                canvasToView(CGPoint(x: x0, y: y1), viewSize: viewSize),
+            ]
+        } else {
+            ctx.restoreGState()
+            return
+        }
+
+        // 2. Multi-line / multi-column selection quads (rotated-aware translucent Photoshop blue)
+        if let quads = tp.selection_quads, !quads.isEmpty {
+            ctx.setFillColor(red: 37.0 / 255.0, green: 99.0 / 255.0, blue: 235.0 / 255.0, alpha: 0.28)
+            for quad in quads where quad.count == 4 && quad.allSatisfy({ $0.count >= 2 }) {
+                let qp0 = canvasToView(CGPoint(x: quad[0][0], y: quad[0][1]), viewSize: viewSize)
+                let qp1 = canvasToView(CGPoint(x: quad[1][0], y: quad[1][1]), viewSize: viewSize)
+                let qp2 = canvasToView(CGPoint(x: quad[2][0], y: quad[2][1]), viewSize: viewSize)
+                let qp3 = canvasToView(CGPoint(x: quad[3][0], y: quad[3][1]), viewSize: viewSize)
+                let selPath = CGMutablePath()
+                selPath.move(to: qp0)
+                selPath.addLine(to: qp1)
+                selPath.addLine(to: qp2)
+                selPath.addLine(to: qp3)
+                selPath.closeSubpath()
+                ctx.addPath(selPath)
+                ctx.fillPath()
+            }
+        }
+
+        // 3. Text box boundary frame (subtle fill + soft white under-stroke + crisp dashed accent)
+        let box = CGMutablePath()
+        box.move(to: viewCorners[0])
+        box.addLine(to: viewCorners[1])
+        box.addLine(to: viewCorners[2])
+        box.addLine(to: viewCorners[3])
+        box.closeSubpath()
+
+        let isBoxMode = tp.is_box_mode ?? false
+        if isBoxMode {
+            ctx.setFillColor(red: 59.0 / 255.0, green: 130.0 / 255.0, blue: 246.0 / 255.0, alpha: 0.03)
+            ctx.addPath(box)
+            ctx.fillPath()
+        }
+
+        ctx.setLineJoin(.miter)
+        ctx.setLineDash(phase: 0, lengths: [])
+        ctx.setLineWidth(isBoxMode ? 2.0 : 1.6)
+        ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: isBoxMode ? 0.88 : 0.80)
+        ctx.addPath(box)
+        ctx.strokePath()
+
+        if isBoxMode {
+            ctx.setLineDash(phase: 0, lengths: [6.0, 3.0])
+            ctx.setLineWidth(1.2)
+            ctx.setStrokeColor(red: 37.0 / 255.0, green: 99.0 / 255.0, blue: 235.0 / 255.0, alpha: 0.96)
+        } else {
+            ctx.setLineDash(phase: 0, lengths: [4.0, 4.0])
+            ctx.setLineWidth(1.0)
+            ctx.setStrokeColor(red: 59.0 / 255.0, green: 130.0 / 255.0, blue: 246.0 / 255.0, alpha: 0.88)
+        }
+        ctx.addPath(box)
+        ctx.strokePath()
+
+        // 4. IME preedit underlines (thin white halo + 2.0pt crisp accent line)
+        if let underlines = tp.preedit_underlines, !underlines.isEmpty {
+            ctx.setLineDash(phase: 0, lengths: [])
+            ctx.setLineCap(.round)
+            for seg in underlines where seg.count >= 2 && seg[0].count >= 2 && seg[1].count >= 2 {
+                let u0 = canvasToView(CGPoint(x: seg[0][0], y: seg[0][1]), viewSize: viewSize)
+                let u1 = canvasToView(CGPoint(x: seg[1][0], y: seg[1][1]), viewSize: viewSize)
+                ctx.setLineWidth(3.2)
+                ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.86)
+                ctx.beginPath()
+                ctx.move(to: u0)
+                ctx.addLine(to: u1)
+                ctx.strokePath()
+
+                ctx.setLineWidth(2.0)
+                ctx.setStrokeColor(red: 37.0 / 255.0, green: 99.0 / 255.0, blue: 235.0 / 255.0, alpha: 0.98)
+                ctx.beginPath()
+                ctx.move(to: u0)
+                ctx.addLine(to: u1)
+                ctx.strokePath()
+            }
+        }
+
+        // 5. 8+1 vector transform handles (square scale handles + stalked circular rotation handle)
+        ctx.setLineDash(phase: 0, lengths: [])
+        ctx.setLineCap(.butt)
+        if let handles = tp.handles, !handles.isEmpty {
+            let topMid = CGPoint(
+                x: (viewCorners[0].x + viewCorners[1].x) * 0.5,
+                y: (viewCorners[0].y + viewCorners[1].y) * 0.5
+            )
+            // Draw rotation stem first so handles render cleanly on top
+            if let rotHandle = handles.first(where: { $0.kind == "rotate" }), rotHandle.pos.count >= 2 {
+                let rp = canvasToView(CGPoint(x: rotHandle.pos[0], y: rotHandle.pos[1]), viewSize: viewSize)
+                ctx.setLineWidth(2.4)
+                ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.84)
+                ctx.beginPath()
+                ctx.move(to: topMid)
+                ctx.addLine(to: rp)
+                ctx.strokePath()
+
+                ctx.setLineWidth(1.1)
+                ctx.setStrokeColor(red: 37.0 / 255.0, green: 99.0 / 255.0, blue: 235.0 / 255.0, alpha: 0.94)
+                ctx.beginPath()
+                ctx.move(to: topMid)
+                ctx.addLine(to: rp)
+                ctx.strokePath()
+            }
+
+            for handle in handles where handle.pos.count >= 2 {
+                let hp = canvasToView(CGPoint(x: handle.pos[0], y: handle.pos[1]), viewSize: viewSize)
+                if handle.kind == "rotate" {
+                    let r: CGFloat = 4.5
+                    let circle = CGRect(x: hp.x - r, y: hp.y - r, width: r * 2.0, height: r * 2.0)
+                    ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                    ctx.fillEllipse(in: circle)
+                    ctx.setLineWidth(1.4)
+                    ctx.setStrokeColor(red: 37.0 / 255.0, green: 99.0 / 255.0, blue: 235.0 / 255.0, alpha: 1.0)
+                    ctx.strokeEllipse(in: circle)
+
+                    let dotR: CGFloat = 1.4
+                    let dot = CGRect(x: hp.x - dotR, y: hp.y - dotR, width: dotR * 2.0, height: dotR * 2.0)
+                    ctx.setFillColor(red: 37.0 / 255.0, green: 99.0 / 255.0, blue: 235.0 / 255.0, alpha: 1.0)
+                    ctx.fillEllipse(in: dot)
+                } else {
+                    let size: CGFloat = 7.0
+                    let half = size * 0.5
+                    let rect = CGRect(x: hp.x - half, y: hp.y - half, width: size, height: size)
+                    ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                    ctx.fill(rect)
+                    ctx.setLineWidth(1.3)
+                    ctx.setStrokeColor(red: 37.0 / 255.0, green: 99.0 / 255.0, blue: 235.0 / 255.0, alpha: 1.0)
+                    ctx.stroke(rect)
+                }
+            }
+        } else {
+            // Legacy fallback: 4 corner handles
+            ctx.setLineWidth(1.3)
+            for corner in viewCorners {
+                let rect = CGRect(x: corner.x - 3.5, y: corner.y - 3.5, width: 7.0, height: 7.0)
+                ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                ctx.fill(rect)
+                ctx.setStrokeColor(red: 37.0 / 255.0, green: 99.0 / 255.0, blue: 235.0 / 255.0, alpha: 1.0)
+                ctx.stroke(rect)
+            }
+        }
+
+        // 6. Blinking vector caret (visible when no selection, or during IME preedit)
+        let hasSelection = tp.has_selection ?? false
+        let hasPreedit = tp.has_preedit ?? false
+        if (!hasSelection || hasPreedit),
+           caretVisible,
+           let caretSeg = tp.caret,
+           caretSeg.count >= 2,
+           caretSeg[0].count >= 2,
+           caretSeg[1].count >= 2 {
+            let p0 = canvasToView(CGPoint(x: caretSeg[0][0], y: caretSeg[0][1]), viewSize: viewSize)
+            let p1 = canvasToView(CGPoint(x: caretSeg[1][0], y: caretSeg[1][1]), viewSize: viewSize)
+            ctx.setLineCap(.round)
+            ctx.setLineWidth(3.2)
+            ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.90)
+            ctx.beginPath()
+            ctx.move(to: p0)
+            ctx.addLine(to: p1)
+            ctx.strokePath()
+
+            ctx.setLineWidth(1.8)
+            ctx.setStrokeColor(red: 24.0 / 255.0, green: 92.0 / 255.0, blue: 232.0 / 255.0, alpha: 1.0)
+            ctx.beginPath()
+            ctx.move(to: p0)
+            ctx.addLine(to: p1)
+            ctx.strokePath()
+        }
+
+        ctx.restoreGState()
+    }
+
+    private func drawBrushCursor(
+        in ctx: CGContext,
+        overlay: CanvasOverlayPayload,
+        viewSize: CGSize
+    ) {
+        guard !suppressCursorOverlay else { return }
+        let kind = overlay.cursor_kind ?? overlay.cursor.kind ?? "brush"
+        if kind == "hand" || kind == "rotate" || kind == "text" {
+            return
+        }
+        let center: CGPoint
+        if let hoverPt = hoverViewPoint {
+            center = hoverPt
+        } else if overlay.cursor.visible {
+            center = canvasToView(
+                CGPoint(x: overlay.cursor.x, y: overlay.cursor.y),
+                viewSize: viewSize
+            )
+        } else {
+            return
+        }
+
+        ctx.saveGState()
+        if kind == "brush" {
+            let radius = max(2.5, CGFloat(overlay.cursor.diameter * zoom * 0.5))
+            let outer = CGRect(
+                x: center.x - radius,
+                y: center.y - radius,
+                width: radius * 2,
+                height: radius * 2
+            )
+            ctx.setStrokeColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.72)
+            ctx.setLineWidth(2.0)
+            ctx.strokeEllipse(in: outer)
+            ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.92)
+            ctx.setLineWidth(1.0)
+            ctx.strokeEllipse(in: outer)
+        } else if kind == "crosshair" || kind == "eyedropper" || kind == "bucket" || kind == "wand" {
+            let gap: CGFloat = 3.0
+            let arm: CGFloat = 10.0
+            let strokeCross: (CGFloat, CGFloat, CGFloat, CGFloat, CGFloat) -> Void = { r, g, b, a, w in
+                ctx.setStrokeColor(red: r, green: g, blue: b, alpha: a)
+                ctx.setLineWidth(w)
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: center.x - arm, y: center.y))
+                ctx.addLine(to: CGPoint(x: center.x - gap, y: center.y))
+                ctx.move(to: CGPoint(x: center.x + gap, y: center.y))
+                ctx.addLine(to: CGPoint(x: center.x + arm, y: center.y))
+                ctx.move(to: CGPoint(x: center.x, y: center.y - arm))
+                ctx.addLine(to: CGPoint(x: center.x, y: center.y - gap))
+                ctx.move(to: CGPoint(x: center.x, y: center.y + gap))
+                ctx.addLine(to: CGPoint(x: center.x, y: center.y + arm))
+                ctx.strokePath()
+            }
+            strokeCross(0.0, 0.0, 0.0, 0.78, 2.5)
+            strokeCross(1.0, 1.0, 1.0, 0.96, 1.1)
+            let dot = CGRect(x: center.x - 1.25, y: center.y - 1.25, width: 2.5, height: 2.5)
+            ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.96)
+            ctx.fillEllipse(in: dot)
+        }
+        ctx.restoreGState()
+    }
+}
+
+// MARK: - macOS AppKit Native VSync CADisplayLink Canvas (`NSViewRepresentable` + `NSView`)
+
+#if os(macOS)
+@MainActor
+private final class MacCanvasSurfaceView: NSView {
+    private static let idleFramesBeforePause: Int = 15
+
+    let renderer = CanvasSurfaceRenderer()
+    var onUndo: (@MainActor () -> Void)?
+    var onRedo: (@MainActor () -> Void)?
+    var onResetView: (@MainActor () -> Void)?
+
+    private nonisolated(unsafe) var displayLink: CADisplayLink?
+    private nonisolated(unsafe) var idleWakeTimer: Timer?
+    private nonisolated(unsafe) var caretBlinkTimer: Timer?
+    private nonisolated(unsafe) var screenChangeObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var localKeyMonitor: Any?
+    private var metalLayer: CanvasMetalLayer?
+    private var overlayLayer: CanvasOverlayLayer?
+    private let cursorController = CanvasCursorLayerController()
+    private var lastLayoutBounds: CGRect = .zero
+    private var lastLayoutScale: CGFloat = 0.0
+    private var overlayLayerHasContent: Bool = false
+    private var hasRenderedOnce: Bool = false
+    private var pendingBridgeSync: Bool = true
+    private var metalNeedsRender: Bool = true
+    private var rulerNeedsRender: Bool = true
+    private var overlayNeedsRender: Bool = true
+    private var cursorNeedsSync: Bool = true
+    private var consecutiveIdleFrames: Int = 0
+    private var lastTickMediaTime: CFTimeInterval = 0.0
+
+    // VSync frame-batched viewport inputs (committed once per DisplayLink tick; zero JSON).
+    private var pendingPanDx: Double = 0.0
+    private var pendingPanDy: Double = 0.0
+    private var pendingDirectZoomFactor: Double = 1.0
+    private var pendingDirectZoomFocalDx: Double = 0.0
+    private var pendingDirectZoomFocalDy: Double = 0.0
+    private var pendingRotateRad: Double = 0.0
+    private var pendingRotateFocalDx: Double = 0.0
+    private var pendingRotateFocalDy: Double = 0.0
+    private var pendingGestureEndFlush: Bool = false
+
+    // Exponential damped smooth zoom for discrete mouse wheel (`!event.hasPreciseScrollingDeltas`).
+    private var dampedZoomRemainingFactor: Double = 1.0
+    private var dampedZoomFocalDx: Double = 0.0
+    private var dampedZoomFocalDy: Double = 0.0
+    private var dampedZoomNeedsEndFlush: Bool = false
+
+    private var trackingArea: NSTrackingArea?
+    private var spacePressed = false
+    private var middlePanning = false
+    private var toolPanning = false
+    private var toolRotating = false
+    private var pointerDown = false
+    private var lastPanPoint: CGPoint = .zero
+    private var rotateStartDeg: Double = 0.0
+    private var rotateDragAccumRad: Double = 0.0
+    private var lastCursorKind: String = "brush"
+    private var lastHoverInTextBounds: Bool = false
+    private var lastTextHoverCursor: String = "ibeam"
+    private var lastTextSessionActive: Bool = false
+    private var lastTextSessionSeq: UInt64 = 0
+    private var lastTextCaretRev: UInt64 = 0
+    private var lastDispatchTsMs: Double = 0.0
+    private var lastDispatchUptimeMs: Double = 0.0
+    private var isTabletProximityActive = false
+    private var isTabletEraser = false
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+
+    private var currentBackingScale: CGFloat {
+        window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+    }
+
+    private var hasPendingViewportAnimation: Bool {
+        abs(pendingPanDx) > 1e-6
+            || abs(pendingPanDy) > 1e-6
+            || abs(pendingDirectZoomFactor - 1.0) > 1e-6
+            || abs(pendingRotateRad) > 1e-6
+            || abs(dampedZoomRemainingFactor - 1.0) > 0.0005
+            || dampedZoomNeedsEndFlush
+            || pendingGestureEndFlush
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.drawsAsynchronously = false
+        setupLayers()
+    }
+
+    private func setupLayers() {
+        guard renderer.hasMetalBackend, let rootLayer = layer else { return }
+        let scale = currentBackingScale
+
+        // `MacCanvasSurfaceView.isFlipped == true` means AppKit's backing `rootLayer` already has
+        // `contentsAreFlipped() == true` (top-left origin). Every sublayer MUST keep
+        // `isGeometryFlipped = false` so CoreAnimation NEVER double-flips back to bottom-left.
+        // Note: Rulers & 1px canvas border are rendered directly inside the single Metal pass,
+        // so `topRulerLayer` / `leftRulerLayer` / `CanvasBorderLayerController` are not attached.
+        let ml = CanvasMetalLayer()
+        ml.renderer = renderer
+        ml.device = renderer.metalBackend?.device
+        ml.pixelFormat = .bgra8Unorm
+        ml.framebufferOnly = true
+        ml.presentsWithTransaction = false
+        ml.isOpaque = true
+        ml.isGeometryFlipped = false
+        ml.zPosition = 0
+        ml.frame = bounds
+        ml.contentsScale = scale
+        rootLayer.addSublayer(ml)
+        metalLayer = ml
+
+        let ol = CanvasOverlayLayer()
+        ol.renderer = renderer
+        ol.isOpaque = false
+        ol.backgroundColor = nil
+        ol.isGeometryFlipped = false
+        ol.zPosition = 2
+        ol.frame = bounds
+        ol.contentsScale = scale
+        ol.isHidden = true
+        rootLayer.addSublayer(ol)
+        overlayLayer = ol
+        overlayLayerHasContent = false
+
+        cursorController.attach(to: rootLayer, bounds: bounds, scale: scale)
+        lastLayoutBounds = bounds
+        lastLayoutScale = scale
+    }
+
+    @discardableResult
+    private func syncLayerFrames() -> Bool {
+        guard let ml = metalLayer,
+              let ol = overlayLayer else { return false }
+        let scale = currentBackingScale
+        if bounds == lastLayoutBounds && scale == lastLayoutScale {
+            return false
+        }
+        lastLayoutBounds = bounds
+        lastLayoutScale = scale
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        ml.frame = bounds
+        ml.contentsScale = scale
+        ol.frame = bounds
+        ol.contentsScale = scale
+        cursorController.updateLayout(bounds: bounds, scale: scale)
+        CATransaction.commit()
+        return true
+    }
+
+    func markPendingSync() {
+        pendingBridgeSync = true
+        resumeDisplayLink()
+    }
+
+    func markPropsAppearanceDirty() {
+        pendingBridgeSync = true
+        requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
+    }
+
+    func requestRedraw(
+        metal: Bool = true,
+        overlay: Bool = false,
+        ruler: Bool = false,
+        cursor: Bool = false
+    ) {
+        if renderer.hasMetalBackend {
+            if metal || ruler { metalNeedsRender = true }
+            if overlay { overlayNeedsRender = true }
+            if ruler { rulerNeedsRender = true }
+            if cursor { cursorNeedsSync = true }
+            if metal || overlay || ruler || cursor {
+                resumeDisplayLink()
+            }
+        } else if metal || overlay || ruler || cursor {
+            needsDisplay = true
+            resumeDisplayLink()
+        }
+    }
+
+    func flushFrameNow(frameStartTime: CFTimeInterval = CACurrentMediaTime()) {
+        guard bounds.width >= 1.0, bounds.height >= 1.0 else { return }
+        if renderer.hasMetalBackend {
+            let layoutChanged = syncLayerFrames()
+            if layoutChanged {
+                metalNeedsRender = true
+                rulerNeedsRender = true
+                overlayNeedsRender = true
+                cursorNeedsSync = true
+            }
+            if rulerNeedsRender {
+                rulerNeedsRender = false
+                metalNeedsRender = true
+            }
+            if metalNeedsRender, let ml = metalLayer {
+                metalNeedsRender = false
+                if renderer.renderMetal(
+                    to: ml,
+                    viewSize: bounds.size,
+                    scale: currentBackingScale,
+                    frameStartTime: frameStartTime
+                ) {
+                    hasRenderedOnce = true
+                }
+            }
+            if overlayNeedsRender {
+                overlayNeedsRender = false
+                if renderer.hasActiveVectorOverlay {
+                    if !overlayLayerHasContent {
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        overlayLayer?.isHidden = false
+                        CATransaction.commit()
+                        overlayLayerHasContent = true
+                    }
+                    overlayLayer?.setNeedsDisplay()
+                } else if overlayLayerHasContent {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    overlayLayer?.isHidden = true
+                    overlayLayer?.contents = nil
+                    CATransaction.commit()
+                    overlayLayerHasContent = false
+                }
+            }
+            if cursorNeedsSync {
+                cursorNeedsSync = false
+                cursorController.sync(renderer: renderer, viewSize: bounds.size)
+            }
+        } else if metalNeedsRender || overlayNeedsRender || rulerNeedsRender || cursorNeedsSync {
+            metalNeedsRender = false
+            overlayNeedsRender = false
+            rulerNeedsRender = false
+            cursorNeedsSync = false
+            needsDisplay = true
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        displayLink?.invalidate()
+        displayLink = nil
+        idleWakeTimer?.invalidate()
+        idleWakeTimer = nil
+        caretBlinkTimer?.invalidate()
+        caretBlinkTimer = nil
+        if let observer = screenChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+            screenChangeObserver = nil
+        }
+        if let monitor = localKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+            localKeyMonitor = nil
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            teardownDisplayLink()
+            stopIdleWakeTimer()
+            stopCaretBlinkTimer()
+            detachScreenObserver()
+            detachKeyMonitor()
+            spacePressed = false
+            middlePanning = false
+            toolPanning = false
+            toolRotating = false
+            pointerDown = false
+            pendingPanDx = 0.0
+            pendingPanDy = 0.0
+            pendingDirectZoomFactor = 1.0
+            pendingRotateRad = 0.0
+            pendingGestureEndFlush = false
+            dampedZoomRemainingFactor = 1.0
+            dampedZoomNeedsEndFlush = false
+            renderer.suppressCursorOverlay = false
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    private func updateCursor() {
+        renderer.suppressCursorOverlay = spacePressed || middlePanning || toolPanning || toolRotating
+        let kind = renderer.cursorKind
+        let inTextBounds = renderer.isHoveringActiveTextBounds(viewSize: bounds.size)
+        lastHoverInTextBounds = inTextBounds
+        let textPreview = renderer.overlay?.text_preview
+        let textHoverCursor = textPreview?.hover_cursor ?? "ibeam"
+        lastTextHoverCursor = textHoverCursor
+
+        if middlePanning || toolPanning || toolRotating {
+            NSCursor.closedHand.set()
+        } else if spacePressed || kind == "hand" || kind == "rotate" {
+            NSCursor.openHand.set()
+        } else if let tp = textPreview, tp.active {
+            switch textHoverCursor {
+            case "move":
+                (pointerDown ? NSCursor.closedHand : NSCursor.openHand).set()
+            case "resize_ew":
+                NSCursor.resizeLeftRight.set()
+            case "resize_ns":
+                NSCursor.resizeUpDown.set()
+            case "resize_nwse", "resize_nesw":
+                NSCursor.crosshair.set()
+            case "rotate":
+                (pointerDown ? NSCursor.closedHand : NSCursor.openHand).set()
+            default:
+                if tp.vertical {
+                    NSCursor.iBeamCursorForVerticalLayout.set()
+                } else {
+                    NSCursor.iBeam.set()
+                }
+            }
+        } else if kind == "text" {
+            if inTextBounds {
+                if pointerDown {
+                    NSCursor.closedHand.set()
+                } else {
+                    NSCursor.openHand.set()
+                }
+            } else {
+                NSCursor.iBeam.set()
+            }
+        } else if kind == "crosshair" || kind == "eyedropper" || kind == "bucket" || kind == "wand" {
+            NSCursor.crosshair.set()
+        } else {
+            NSCursor.arrow.set()
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            attachKeyMonitor()
+            attachScreenObserver()
+            installDisplayLink()
+            _ = syncLayerFrames()
+            pendingBridgeSync = true
+            requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
+        } else {
+            teardownDisplayLink()
+            stopIdleWakeTimer()
+            stopCaretBlinkTimer()
+            detachScreenObserver()
+            detachKeyMonitor()
+        }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        _ = syncLayerFrames()
+        requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
+    }
+
+    fileprivate func isCanvasTextEditingActive() -> Bool {
+        misarin_bridge_text_is_editing() != 0
+    }
+
+    private func isTextInputFocused() -> Bool {
+        if isCanvasTextEditingActive() {
+            return true
+        }
+        guard let fr = window?.firstResponder else { return false }
+        return fr is NSText || fr is NSTextView || fr is NSTextField
+    }
+
+    private func redrawOverlayForCaretBlink() {
+        if renderer.hasMetalBackend {
+            if renderer.hasActiveVectorOverlay {
+                if !overlayLayerHasContent {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    overlayLayer?.isHidden = false
+                    CATransaction.commit()
+                    overlayLayerHasContent = true
+                }
+                overlayLayer?.setNeedsDisplay()
+            }
+        } else {
+            needsDisplay = true
+        }
+    }
+
+    private func startCaretBlinkTimer() {
+        stopCaretBlinkTimer()
+        guard window != nil, isCanvasTextEditingActive() else { return }
+        let timer = Timer(timeInterval: 0.53, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard self.window != nil, self.isCanvasTextEditingActive() else {
+                    self.stopCaretBlinkTimer()
+                    if !self.renderer.caretVisible {
+                        self.renderer.caretVisible = true
+                        self.redrawOverlayForCaretBlink()
+                    }
+                    return
+                }
+                let tp = self.renderer.overlay?.text_preview
+                let hasSel = tp?.has_selection ?? false
+                let hasPreedit = tp?.has_preedit ?? false
+                if hasSel && !hasPreedit {
+                    if !self.renderer.caretVisible {
+                        self.renderer.caretVisible = true
+                        self.redrawOverlayForCaretBlink()
+                    }
+                    return
+                }
+                self.renderer.caretVisible.toggle()
+                self.redrawOverlayForCaretBlink()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        caretBlinkTimer = timer
+    }
+
+    private func stopCaretBlinkTimer() {
+        caretBlinkTimer?.invalidate()
+        caretBlinkTimer = nil
+    }
+
+    fileprivate func resetCaretBlink() {
+        let wasHidden = !renderer.caretVisible
+        renderer.caretVisible = true
+        if wasHidden {
+            redrawOverlayForCaretBlink()
+        }
+        if isCanvasTextEditingActive() {
+            let tp = renderer.overlay?.text_preview
+            let hasSel = tp?.has_selection ?? false
+            let hasPreedit = tp?.has_preedit ?? false
+            if !hasSel || hasPreedit {
+                startCaretBlinkTimer()
+            } else {
+                stopCaretBlinkTimer()
+            }
+        } else {
+            stopCaretBlinkTimer()
+        }
+    }
+
+    fileprivate func syncTextEditingStateFromOverlay() {
+        let tp = renderer.overlay?.text_preview
+        let active = (tp?.active == true) && isCanvasTextEditingActive()
+        if active {
+            let seq = tp?.session_seq ?? 0
+            let rev = tp?.caret_rev ?? 0
+            let newlyActivated = !lastTextSessionActive || (seq != 0 && seq != lastTextSessionSeq)
+            if newlyActivated {
+                spacePressed = false
+                if let win = window, win.firstResponder !== self {
+                    win.makeFirstResponder(self)
+                }
+                lastTextCaretRev = rev
+                resetCaretBlink()
+            } else if rev != lastTextCaretRev {
+                lastTextCaretRev = rev
+                resetCaretBlink()
+            } else {
+                let hasSel = tp?.has_selection ?? false
+                let hasPreedit = tp?.has_preedit ?? false
+                if hasSel && !hasPreedit {
+                    stopCaretBlinkTimer()
+                    if !renderer.caretVisible {
+                        renderer.caretVisible = true
+                        redrawOverlayForCaretBlink()
+                    }
+                } else if caretBlinkTimer == nil {
+                    startCaretBlinkTimer()
+                }
+            }
+            lastTextSessionActive = true
+            lastTextSessionSeq = seq
+        } else if lastTextSessionActive {
+            lastTextSessionActive = false
+            stopCaretBlinkTimer()
+            renderer.caretVisible = true
+            inputContext?.discardMarkedText()
+        }
+    }
+
+    fileprivate func didMutateCanvasText() {
+        let res = renderer.pollAndSyncDetailed(force: false)
+        syncTextEditingStateFromOverlay()
+        resetCaretBlink()
+        pendingBridgeSync = true
+        requestRedraw(
+            metal: res.needsMetal,
+            overlay: true,
+            ruler: res.needsRulerCheck,
+            cursor: false
+        )
+        if renderer.hoverViewPoint != nil {
+            updateCursor()
+        }
+    }
+
+    private func attachScreenObserver() {
+        detachScreenObserver()
+        guard let win = window else { return }
+        screenChangeObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeScreenNotification,
+            object: win,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.window != nil else { return }
+                self.installDisplayLink()
+                _ = self.syncLayerFrames()
+                self.requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
+            }
+        }
+    }
+
+    private func detachScreenObserver() {
+        if let observer = screenChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+            screenChangeObserver = nil
+        }
+    }
+
+    private func updateDisplayLinkFrameRate(_ link: CADisplayLink) {
+        let rawMax = window?.screen?.maximumFramesPerSecond
+            ?? NSScreen.main?.maximumFramesPerSecond
+            ?? 120
+        let maxFps = Float(max(60, rawMax))
+        link.preferredFrameRateRange = CAFrameRateRange(
+            minimum: min(60.0, maxFps),
+            maximum: maxFps,
+            preferred: maxFps
+        )
+    }
+
+    private func installDisplayLink() {
+        teardownDisplayLink()
+        guard window != nil else { return }
+        let link = self.displayLink(target: self, selector: #selector(onMacDisplayLink(_:)))
+        updateDisplayLinkFrameRate(link)
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+        consecutiveIdleFrames = 0
+        lastTickMediaTime = CACurrentMediaTime()
+        stopIdleWakeTimer()
+    }
+
+    private func teardownDisplayLink() {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    private func startIdleWakeTimer() {
+        guard idleWakeTimer == nil, window != nil else { return }
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.window != nil else { return }
+                if self.pendingBridgeSync
+                    || self.metalNeedsRender
+                    || self.rulerNeedsRender
+                    || self.overlayNeedsRender
+                    || self.cursorNeedsSync
+                    || self.hasPendingViewportAnimation
+                    || self.renderer.hasMarchingAnts
+                    || self.renderer.hasBridgeChanges()
+                {
+                    self.resumeDisplayLink()
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        idleWakeTimer = timer
+    }
+
+    private func stopIdleWakeTimer() {
+        idleWakeTimer?.invalidate()
+        idleWakeTimer = nil
+    }
+
+    private func pauseDisplayLinkForIdle() {
+        displayLink?.isPaused = true
+        startIdleWakeTimer()
+    }
+
+    func resumeDisplayLink() {
+        consecutiveIdleFrames = 0
+        stopIdleWakeTimer()
+        if let link = displayLink {
+            if link.isPaused {
+                lastTickMediaTime = CACurrentMediaTime()
+                link.isPaused = false
+            }
+        } else if window != nil {
+            installDisplayLink()
+        }
+    }
+
+    private func attachKeyMonitor() {
+        detachKeyMonitor()
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            guard let self, let win = self.window, event.window === win else {
+                return event
+            }
+            guard event.keyCode == 49 else { return event } // Spacebar
+            if win.attachedSheet != nil || self.isTextInputFocused() {
+                return event
+            }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if flags.contains(.command) || flags.contains(.control) || flags.contains(.option) {
+                return event
+            }
+            if event.type == .keyDown {
+                if !self.spacePressed {
+                    self.spacePressed = true
+                    self.updateCursor()
+                    if self.renderer.hasMetalBackend {
+                        self.cursorController.sync(renderer: self.renderer, viewSize: self.bounds.size)
+                    } else {
+                        self.requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
+                    }
+                }
+                return nil
+            } else if event.type == .keyUp {
+                if self.spacePressed || self.middlePanning {
+                    let wasPanning = self.middlePanning
+                    self.spacePressed = false
+                    self.middlePanning = false
+                    self.updateCursor()
+                    if wasPanning {
+                        self.pendingGestureEndFlush = true
+                        self.cursorNeedsSync = true
+                        self.resumeDisplayLink()
+                    } else if self.renderer.hasMetalBackend {
+                        self.cursorController.sync(renderer: self.renderer, viewSize: self.bounds.size)
+                    } else {
+                        self.requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
+                    }
+                    return nil
+                }
+            }
+            return event
+        }
+    }
+
+    private func detachKeyMonitor() {
+        if let monitor = localKeyMonitor {
+            NSEvent.removeMonitor(monitor)
+            localKeyMonitor = nil
+        }
+    }
+
+    @discardableResult
+    private func commitBatchedGestures(dt: Double) -> Bool {
+        var committed = false
+
+        // 1. VSync-batched pan (Hand / Space drag / middle drag / trackpad two-finger scroll)
+        if abs(pendingPanDx) > 1e-6 || abs(pendingPanDy) > 1e-6 {
+            let dx = pendingPanDx
+            let dy = pendingPanDy
+            pendingPanDx = 0.0
+            pendingPanDy = 0.0
+            if misarin_bridge_gesture_at(BridgeGestureKind.pinchPanRotate, 1.0, 0.0, dx, dy, 0.0, 0.0) != 0 {
+                committed = true
+            }
+        }
+
+        // 2. VSync-batched 1:1 direct trackpad pinch / precision scroll-zoom
+        if abs(pendingDirectZoomFactor - 1.0) > 1e-6 {
+            let factor = pendingDirectZoomFactor
+            let fdx = pendingDirectZoomFocalDx
+            let fdy = pendingDirectZoomFocalDy
+            pendingDirectZoomFactor = 1.0
+            if misarin_bridge_gesture_at(BridgeGestureKind.pinchPanRotate, factor, 0.0, 0.0, 0.0, fdx, fdy) != 0 {
+                committed = true
+            }
+        }
+
+        // 3. VSync-batched rotation (trackpad rotate / rotate tool)
+        if abs(pendingRotateRad) > 1e-6 {
+            let rad = pendingRotateRad
+            let fdx = pendingRotateFocalDx
+            let fdy = pendingRotateFocalDy
+            pendingRotateRad = 0.0
+            if misarin_bridge_gesture_at(BridgeGestureKind.pinchPanRotate, 1.0, rad, 0.0, 0.0, fdx, fdy) != 0 {
+                committed = true
+            }
+        }
+
+        // 4. Exponential damped smooth zoom for discrete mouse wheel (`1 - exp(-dt / 0.045)`)
+        if abs(dampedZoomRemainingFactor - 1.0) > 0.0005 {
+            let alpha = 1.0 - exp(-dt / 0.045)
+            let logRem = log(dampedZoomRemainingFactor)
+            let stepLog = logRem * alpha
+            let stepFactor = exp(stepLog)
+            let nextRem = exp(logRem - stepLog)
+            if abs(nextRem - 1.0) <= 0.0005 {
+                let finalFactor = dampedZoomRemainingFactor
+                dampedZoomRemainingFactor = 1.0
+                if misarin_bridge_gesture_at(
+                    BridgeGestureKind.pinchPanRotate,
+                    finalFactor,
+                    0.0,
+                    0.0,
+                    0.0,
+                    dampedZoomFocalDx,
+                    dampedZoomFocalDy
+                ) != 0 {
+                    committed = true
+                }
+                if dampedZoomNeedsEndFlush {
+                    dampedZoomNeedsEndFlush = false
+                    _ = misarin_bridge_gesture_at(BridgeGestureKind.pinchPanRotate, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+                }
+            } else {
+                dampedZoomRemainingFactor = nextRem
+                if misarin_bridge_gesture_at(
+                    BridgeGestureKind.pinchPanRotate,
+                    stepFactor,
+                    0.0,
+                    0.0,
+                    0.0,
+                    dampedZoomFocalDx,
+                    dampedZoomFocalDy
+                ) != 0 {
+                    committed = true
+                }
+            }
+        } else if dampedZoomNeedsEndFlush {
+            dampedZoomRemainingFactor = 1.0
+            dampedZoomNeedsEndFlush = false
+            _ = misarin_bridge_gesture_at(BridgeGestureKind.pinchPanRotate, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        }
+
+        // 5. Gesture end-flush (triggers status bar refresh cleanly on gesture release)
+        if pendingGestureEndFlush {
+            pendingGestureEndFlush = false
+            _ = misarin_bridge_gesture_at(BridgeGestureKind.pinchPanRotate, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        }
+
+        return committed
+    }
+
+    @objc private func onMacDisplayLink(_ link: CADisplayLink) {
+        guard window != nil, bounds.width >= 1.0, bounds.height >= 1.0 else { return }
+
+        let frameStart = CACurrentMediaTime()
+        let rawDt = (lastTickMediaTime > 0.0)
+            ? (frameStart - lastTickMediaTime)
+            : max(1.0 / 240.0, link.targetTimestamp - link.timestamp)
+        lastTickMediaTime = frameStart
+        let dt = min(max(rawDt, 1.0 / 300.0), 0.1)
+
+        let hasPendingGesture = hasPendingViewportAnimation
+        let isSpraying = (pointerDown && renderer.activeTool == "spray") || renderer.isSprayingFromBridge
+        let hasMarchingAnts = renderer.hasMarchingAnts
+        let needsAutoFit = !renderer.hasAutoFitted && bounds.width > 82.0 && bounds.height > 82.0
+        let bridgeDirty = renderer.hasBridgeChanges()
+
+        // Idle fast-path: pause CADisplayLink after 15 consecutive idle frames (zero battery drain).
+        if !hasPendingGesture
+            && !isSpraying
+            && !hasMarchingAnts
+            && !needsAutoFit
+            && !pendingBridgeSync
+            && !metalNeedsRender
+            && !rulerNeedsRender
+            && !overlayNeedsRender
+            && !cursorNeedsSync
+            && !bridgeDirty
+        {
+            consecutiveIdleFrames += 1
+            if consecutiveIdleFrames >= Self.idleFramesBeforePause {
+                pauseDisplayLinkForIdle()
+            }
+            return
+        }
+
+        consecutiveIdleFrames = 0
+        pendingBridgeSync = false
+
+        let gestureCommitted = hasPendingGesture ? commitBatchedGestures(dt: dt) : false
+
+        var sprayChanged = false
+        if isSpraying {
+            let nowUptimeMs = ProcessInfo.processInfo.systemUptime * 1000.0
+            let sprayTsMs = lastDispatchTsMs + max(0.0, nowUptimeMs - lastDispatchUptimeMs)
+            if misarin_bridge_spray_tick(sprayTsMs) != 0 {
+                sprayChanged = true
+            }
+        }
+
+        var fitted = needsAutoFit ? renderer.maybeAutoFitViewport(viewSize: bounds.size) : false
+        let syncResult = renderer.pollAndSyncDetailed(force: false)
+
+        if syncResult.overlayChanged || syncResult.viewportChanged || fitted {
+            syncTextEditingStateFromOverlay()
+            let curKind = renderer.cursorKind
+            let curInText = renderer.isHoveringActiveTextBounds(viewSize: bounds.size)
+            let curTextCursor = renderer.textHoverCursor
+            if curKind != lastCursorKind
+                || curInText != lastHoverInTextBounds
+                || curTextCursor != lastTextHoverCursor
+            {
+                lastCursorKind = curKind
+                lastHoverInTextBounds = curInText
+                lastTextHoverCursor = curTextCursor
+                if renderer.hoverViewPoint != nil {
+                    updateCursor()
+                }
+            }
+            if !fitted && renderer.maybeAutoFitViewport(viewSize: bounds.size) {
+                fitted = true
+            }
+        } else if lastTextSessionActive != isCanvasTextEditingActive() {
+            syncTextEditingStateFromOverlay()
+        }
+
+        if fitted {
+            requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
+        } else {
+            let needMetal = syncResult.needsMetal || sprayChanged || gestureCommitted
+            let needOverlay = syncResult.needsOverlay
+            let needRuler = syncResult.needsRulerCheck
+            let needCursor = syncResult.overlayChanged
+                || syncResult.viewportChanged
+                || syncResult.rulerPaletteChanged
+                || gestureCommitted
+            if needMetal || needOverlay || needRuler || needCursor {
+                requestRedraw(
+                    metal: needMetal,
+                    overlay: needOverlay,
+                    ruler: needRuler,
+                    cursor: needCursor
+                )
+            }
+        }
+
+        flushFrameNow(frameStartTime: frameStart)
+    }
+
+    override func layout() {
+        super.layout()
+        guard bounds.width >= 1.0, bounds.height >= 1.0 else { return }
+        let layoutChanged = syncLayerFrames()
+        guard layoutChanged || !hasRenderedOnce else { return }
+        let frameStart = CACurrentMediaTime()
+        let fitted = renderer.maybeAutoFitViewport(viewSize: bounds.size)
+        if !renderer.hasSurface || fitted {
+            _ = renderer.pollAndSyncDetailed(force: !renderer.hasSurface)
+        }
+        requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
+        flushFrameNow(frameStartTime: frameStart)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        guard newSize.width >= 1.0, newSize.height >= 1.0 else { return }
+        let layoutChanged = syncLayerFrames()
+        guard layoutChanged || !hasRenderedOnce else { return }
+        let frameStart = CACurrentMediaTime()
+        let fitted = renderer.maybeAutoFitViewport(viewSize: newSize)
+        if !renderer.hasSurface || fitted {
+            _ = renderer.pollAndSyncDetailed(force: !renderer.hasSurface)
+        }
+        requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
+        flushFrameNow(frameStartTime: frameStart)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let frameStart = CACurrentMediaTime()
+        if renderer.hasMetalBackend {
+            guard !hasRenderedOnce else { return }
+            _ = renderer.maybeAutoFitViewport(viewSize: bounds.size)
+            _ = renderer.pollAndSyncDetailed(force: !renderer.hasSurface)
+            requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
+            flushFrameNow(frameStartTime: frameStart)
+            return
+        }
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        _ = renderer.maybeAutoFitViewport(viewSize: bounds.size)
+        _ = renderer.pollAndSyncDetailed(force: false)
+        renderer.draw(in: ctx, viewSize: bounds.size)
+        renderer.perfMonitor.recordPresentedFrame(
+            frameStartTime: frameStart,
+            presentTime: CACurrentMediaTime()
+        )
+    }
+
+    private func modifierMask(for event: NSEvent) -> UInt32 {
+        let flags = event.modifierFlags
+        var mask: UInt32 = 0
+        if flags.contains(.shift) { mask |= BridgeModifiers.shift }
+        if flags.contains(.option) { mask |= BridgeModifiers.alt }
+        if flags.contains(.control) { mask |= BridgeModifiers.ctrl }
+        if flags.contains(.command) { mask |= BridgeModifiers.meta }
+        if spacePressed { mask |= BridgeModifiers.space }
+        return mask
+    }
+
+    private func deviceType(for event: NSEvent) -> UInt32 {
+        if event.subtype == .tabletPoint || event.subtype == .tabletProximity || isTabletProximityActive {
+            if event.pointingDeviceType == .eraser || isTabletEraser {
+                return BridgeDeviceType.stylusEraser
+            }
+            if event.pointingDeviceType == .pen || event.pointingDeviceType == .cursor || isTabletProximityActive {
+                return BridgeDeviceType.stylus
+            }
+        }
+        return BridgeDeviceType.mouse
+    }
+
+    private func normalizedPressure(for event: NSEvent, device: UInt32) -> Double {
+        if device == BridgeDeviceType.stylus || device == BridgeDeviceType.stylusEraser {
+            if !renderer.stylusPressureEnabled {
+                return 1.0
+            }
+            return min(max(Double(event.pressure), 0.0), 1.0)
+        }
+        return 1.0
+    }
+
+    private func sendPointer(_ kind: UInt32, event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        renderer.hoverViewPoint = (local.x >= CanvasSurfaceRenderer.rulerThickness
+            && local.y >= CanvasSurfaceRenderer.rulerThickness) ? local : nil
+        if renderer.hasMetalBackend {
+            // O(1) GPU cursor & ruler hairline update (zero CoreGraphics / CoreText redraws).
+            cursorController.sync(renderer: renderer, viewSize: bounds.size)
+        }
+        let canvasPt = renderer.viewToCanvas(local, viewSize: bounds.size)
+        let dev = deviceType(for: event)
+        let pressure = normalizedPressure(for: event, device: dev)
+        let tiltX = (dev == BridgeDeviceType.stylus || dev == BridgeDeviceType.stylusEraser)
+            ? Double(event.tilt.x) : 0.0
+        let tiltY = (dev == BridgeDeviceType.stylus || dev == BridgeDeviceType.stylusEraser)
+            ? Double(event.tilt.y) : 0.0
+        let mods = modifierMask(for: event)
+        let tsMs = event.timestamp * 1000.0
+        if kind == BridgePointerKind.down || kind == BridgePointerKind.move {
+            lastDispatchTsMs = tsMs
+            lastDispatchUptimeMs = ProcessInfo.processInfo.systemUptime * 1000.0
+        }
+        let changed = misarin_bridge_pointer_event(
+            kind,
+            Double(canvasPt.x),
+            Double(canvasPt.y),
+            pressure,
+            tiltX,
+            tiltY,
+            dev,
+            mods,
+            tsMs
+        )
+        if kind == BridgePointerKind.hover {
+            let ov = renderer.refreshOverlayDetailed(force: false)
+            if ov.overlayChanged {
+                syncTextEditingStateFromOverlay()
+            }
+            let curKind = renderer.cursorKind
+            let curInText = renderer.isHoveringActiveTextBounds(viewSize: bounds.size)
+            let curTextCursor = renderer.textHoverCursor
+            if ov.overlayChanged
+                || curKind != lastCursorKind
+                || curInText != lastHoverInTextBounds
+                || curTextCursor != lastTextHoverCursor
+            {
+                lastCursorKind = curKind
+                lastHoverInTextBounds = curInText
+                lastTextHoverCursor = curTextCursor
+                updateCursor()
+            }
+            if ov.overlayChanged {
+                requestRedraw(
+                    metal: ov.viewportChanged,
+                    overlay: true,
+                    ruler: ov.viewportChanged,
+                    cursor: true
+                )
+            } else if !renderer.hasMetalBackend {
+                requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
+            }
+        } else if changed != 0 {
+            // Never synchronously copy pixels or redraw overlays inside mouseDragged:
+            // let the VSync CADisplayLink pull dirty pixels and ONLY redraw overlay if overlay_rev advanced.
+            pendingBridgeSync = true
+            requestRedraw(metal: true, overlay: false, ruler: false, cursor: false)
+        }
+    }
+
+    override func tabletProximity(with event: NSEvent) {
+        isTabletProximityActive = event.isEnteringProximity
+        isTabletEraser = event.isEnteringProximity && event.pointingDeviceType == .eraser
+        super.tabletProximity(with: event)
+    }
+
+    override func tabletPoint(with event: NSEvent) {
+        if event.pressure > 0 {
+            sendPointer(BridgePointerKind.move, event: event)
+        } else {
+            sendPointer(BridgePointerKind.hover, event: event)
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        let local = convert(event.locationInWindow, from: nil)
+        if local.x < CanvasSurfaceRenderer.rulerThickness || local.y < CanvasSurfaceRenderer.rulerThickness {
+            return
+        }
+        // Ensure activeTool / cursorKind are current before routing click (zero work if overlay_rev unchanged).
+        _ = renderer.refreshOverlayDetailed(force: false)
+        if spacePressed {
+            middlePanning = true
+            lastPanPoint = local
+            updateCursor()
+            if renderer.hasMetalBackend {
+                cursorController.sync(renderer: renderer, viewSize: bounds.size)
+            } else {
+                requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
+            }
+            return
+        }
+        if renderer.activeTool == "hand" {
+            toolPanning = true
+            lastPanPoint = local
+            updateCursor()
+            if renderer.hasMetalBackend {
+                cursorController.sync(renderer: renderer, viewSize: bounds.size)
+            } else {
+                requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
+            }
+            return
+        }
+        if renderer.activeTool == "rotate" {
+            toolRotating = true
+            lastPanPoint = local
+            rotateStartDeg = renderer.rotationDeg
+            rotateDragAccumRad = 0.0
+            updateCursor()
+            if renderer.hasMetalBackend {
+                cursorController.sync(renderer: renderer, viewSize: bounds.size)
+            } else {
+                requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
+            }
+            return
+        }
+        if isCanvasTextEditingActive() && event.clickCount >= 2 {
+            let canvasPt = renderer.viewToCanvas(local, viewSize: bounds.size)
+            let mods = modifierMask(for: event)
+            if misarin_bridge_text_pointer_click(
+                Double(canvasPt.x),
+                Double(canvasPt.y),
+                UInt32(event.clickCount),
+                mods
+            ) != 0 {
+                didMutateCanvasText()
+                inputContext?.invalidateCharacterCoordinates()
+            }
+            return
+        }
+        pointerDown = true
+        sendPointer(BridgePointerKind.down, event: event)
+        if renderer.cursorKind == "text" || isCanvasTextEditingActive() {
+            _ = renderer.refreshOverlayDetailed(force: false)
+            syncTextEditingStateFromOverlay()
+            if isCanvasTextEditingActive() {
+                resetCaretBlink()
+                requestRedraw(metal: false, overlay: true, ruler: false, cursor: false)
+            }
+            updateCursor()
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        if middlePanning || toolPanning {
+            let cur = convert(event.locationInWindow, from: nil)
+            let dx = Double(cur.x - lastPanPoint.x)
+            let dy = Double(cur.y - lastPanPoint.y)
+            lastPanPoint = cur
+            renderer.hoverViewPoint = (cur.x >= CanvasSurfaceRenderer.rulerThickness
+                && cur.y >= CanvasSurfaceRenderer.rulerThickness) ? cur : nil
+            if renderer.hasMetalBackend {
+                cursorController.sync(renderer: renderer, viewSize: bounds.size)
+            }
+            pendingPanDx += dx
+            pendingPanDy += dy
+            resumeDisplayLink()
+            return
+        }
+        if toolRotating {
+            let cur = convert(event.locationInWindow, from: nil)
+            let dx = Double(cur.x - lastPanPoint.x)
+            lastPanPoint = cur
+            renderer.hoverViewPoint = (cur.x >= CanvasSurfaceRenderer.rulerThickness
+                && cur.y >= CanvasSurfaceRenderer.rulerThickness) ? cur : nil
+            if renderer.hasMetalBackend {
+                cursorController.sync(renderer: renderer, viewSize: bounds.size)
+            }
+            let dRad = dx * 0.005
+            rotateDragAccumRad += dRad
+            if event.modifierFlags.contains(.shift) {
+                let rawDeg = rotateStartDeg + rotateDragAccumRad * (180.0 / .pi)
+                let snappedDeg = (rawDeg / 15.0).rounded() * 15.0
+                let effectiveDeg = renderer.rotationDeg + pendingRotateRad * (180.0 / .pi)
+                var deltaDeg = (snappedDeg - effectiveDeg).truncatingRemainder(dividingBy: 360.0)
+                if deltaDeg > 180.0 { deltaDeg -= 360.0 }
+                if deltaDeg < -180.0 { deltaDeg += 360.0 }
+                if abs(deltaDeg) > 1e-4 {
+                    pendingRotateRad += deltaDeg * (.pi / 180.0)
+                    pendingRotateFocalDx = 0.0
+                    pendingRotateFocalDy = 0.0
+                    resumeDisplayLink()
+                }
+            } else if abs(dRad) > 1e-6 {
+                pendingRotateRad += dRad
+                pendingRotateFocalDx = 0.0
+                pendingRotateFocalDy = 0.0
+                resumeDisplayLink()
+            }
+            return
+        }
+        sendPointer(BridgePointerKind.move, event: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if middlePanning || toolPanning {
+            middlePanning = false
+            toolPanning = false
+            pendingGestureEndFlush = true
+            updateCursor()
+            cursorNeedsSync = true
+            resumeDisplayLink()
+            return
+        }
+        if toolRotating {
+            toolRotating = false
+            pendingGestureEndFlush = true
+            updateCursor()
+            cursorNeedsSync = true
+            resumeDisplayLink()
+            return
+        }
+        pointerDown = false
+        sendPointer(BridgePointerKind.up, event: event)
+        if renderer.cursorKind == "text" || isCanvasTextEditingActive() {
+            _ = renderer.refreshOverlayDetailed(force: false)
+            syncTextEditingStateFromOverlay()
+            updateCursor()
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        let local = convert(event.locationInWindow, from: nil)
+        renderer.hoverViewPoint = (local.x >= CanvasSurfaceRenderer.rulerThickness
+            && local.y >= CanvasSurfaceRenderer.rulerThickness) ? local : nil
+        if renderer.hasMetalBackend {
+            cursorController.sync(renderer: renderer, viewSize: bounds.size)
+        }
+        let canvasPt = renderer.viewToCanvas(local, viewSize: bounds.size)
+        // Right-click triggers temporary eyedropper via Alt modifier bit.
+        let mods = modifierMask(for: event) | BridgeModifiers.alt
+        _ = misarin_bridge_pointer_event(
+            BridgePointerKind.down,
+            Double(canvasPt.x),
+            Double(canvasPt.y),
+            1.0,
+            0.0,
+            0.0,
+            BridgeDeviceType.mouse,
+            mods,
+            event.timestamp * 1000.0
+        )
+        pendingBridgeSync = true
+        resumeDisplayLink()
+    }
+
+    override func rightMouseDragged(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        renderer.hoverViewPoint = (local.x >= CanvasSurfaceRenderer.rulerThickness
+            && local.y >= CanvasSurfaceRenderer.rulerThickness) ? local : nil
+        if renderer.hasMetalBackend {
+            cursorController.sync(renderer: renderer, viewSize: bounds.size)
+        }
+        let canvasPt = renderer.viewToCanvas(local, viewSize: bounds.size)
+        let mods = modifierMask(for: event) | BridgeModifiers.alt
+        _ = misarin_bridge_pointer_event(
+            BridgePointerKind.move,
+            Double(canvasPt.x),
+            Double(canvasPt.y),
+            1.0,
+            0.0,
+            0.0,
+            BridgeDeviceType.mouse,
+            mods,
+            event.timestamp * 1000.0
+        )
+        pendingBridgeSync = true
+        resumeDisplayLink()
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        renderer.hoverViewPoint = (local.x >= CanvasSurfaceRenderer.rulerThickness
+            && local.y >= CanvasSurfaceRenderer.rulerThickness) ? local : nil
+        if renderer.hasMetalBackend {
+            cursorController.sync(renderer: renderer, viewSize: bounds.size)
+        }
+        let canvasPt = renderer.viewToCanvas(local, viewSize: bounds.size)
+        let mods = modifierMask(for: event) | BridgeModifiers.alt
+        _ = misarin_bridge_pointer_event(
+            BridgePointerKind.up,
+            Double(canvasPt.x),
+            Double(canvasPt.y),
+            0.0,
+            0.0,
+            0.0,
+            BridgeDeviceType.mouse,
+            mods,
+            event.timestamp * 1000.0
+        )
+        pendingBridgeSync = true
+        resumeDisplayLink()
+    }
+
+    override func otherMouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        middlePanning = true
+        lastPanPoint = convert(event.locationInWindow, from: nil)
+        updateCursor()
+        if renderer.hasMetalBackend {
+            cursorController.sync(renderer: renderer, viewSize: bounds.size)
+        } else {
+            requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
+        }
+    }
+
+    override func otherMouseDragged(with event: NSEvent) {
+        guard middlePanning else { return }
+        let cur = convert(event.locationInWindow, from: nil)
+        let dx = Double(cur.x - lastPanPoint.x)
+        let dy = Double(cur.y - lastPanPoint.y)
+        lastPanPoint = cur
+        renderer.hoverViewPoint = (cur.x >= CanvasSurfaceRenderer.rulerThickness
+            && cur.y >= CanvasSurfaceRenderer.rulerThickness) ? cur : nil
+        if renderer.hasMetalBackend {
+            cursorController.sync(renderer: renderer, viewSize: bounds.size)
+        }
+        pendingPanDx += dx
+        pendingPanDy += dy
+        resumeDisplayLink()
+    }
+
+    override func otherMouseUp(with event: NSEvent) {
+        if middlePanning {
+            middlePanning = false
+            pendingGestureEndFlush = true
+            updateCursor()
+            cursorNeedsSync = true
+            resumeDisplayLink()
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        sendPointer(BridgePointerKind.hover, event: event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        renderer.hoverViewPoint = nil
+        lastHoverInTextBounds = false
+        NSCursor.arrow.set()
+        if renderer.hasMetalBackend {
+            cursorController.sync(renderer: renderer, viewSize: bounds.size)
+        }
+        _ = misarin_bridge_pointer_event(
+            BridgePointerKind.cancel,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            BridgeDeviceType.mouse,
+            0,
+            event.timestamp * 1000.0
+        )
+        pendingBridgeSync = true
+        if !renderer.hasMetalBackend {
+            requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
+        } else {
+            resumeDisplayLink()
+        }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        let flags = event.modifierFlags
+        let isDiscreteWheel = !event.hasPreciseScrollingDeltas
+        let local = convert(event.locationInWindow, from: nil)
+        let (focalDx, focalDy) = renderer.focalOffset(for: local, viewSize: bounds.size)
+        if isDiscreteWheel {
+            let delta = Double(event.scrollingDeltaY)
+            guard abs(delta) > 1e-4 else { return }
+            let step = delta > 0 ? 1.12 : (1.0 / 1.12)
+            dampedZoomRemainingFactor = max(0.05, min(20.0, dampedZoomRemainingFactor * step))
+            dampedZoomFocalDx = focalDx
+            dampedZoomFocalDy = focalDy
+            dampedZoomNeedsEndFlush = true
+            resumeDisplayLink()
+        } else if flags.contains(.command) || flags.contains(.control) || flags.contains(.option) {
+            let delta = Double(event.scrollingDeltaY)
+            guard abs(delta) > 1e-4 else { return }
+            let step = pow(1.008, delta)
+            pendingDirectZoomFactor = max(0.1, min(10.0, pendingDirectZoomFactor * step))
+            pendingDirectZoomFocalDx = focalDx
+            pendingDirectZoomFocalDy = focalDy
+            if event.phase == .ended || event.momentumPhase == .ended {
+                pendingGestureEndFlush = true
+            }
+            resumeDisplayLink()
+        } else {
+            let dx = Double(event.scrollingDeltaX)
+            let dy = Double(event.scrollingDeltaY)
+            pendingPanDx += dx
+            pendingPanDy += dy
+            if event.phase == .ended || event.momentumPhase == .ended {
+                pendingGestureEndFlush = true
+            }
+            resumeDisplayLink()
+        }
+    }
+
+    override func magnify(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        let (focalDx, focalDy) = renderer.focalOffset(for: local, viewSize: bounds.size)
+        let scale = max(0.25, min(4.0, 1.0 + Double(event.magnification)))
+        pendingDirectZoomFactor = max(0.1, min(10.0, pendingDirectZoomFactor * scale))
+        pendingDirectZoomFocalDx = focalDx
+        pendingDirectZoomFocalDy = focalDy
+        if event.phase == .ended || event.phase == .cancelled {
+            pendingGestureEndFlush = true
+        }
+        resumeDisplayLink()
+    }
+
+    override func rotate(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        let (focalDx, focalDy) = renderer.focalOffset(for: local, viewSize: bounds.size)
+        let rad = -Double(event.rotation) * .pi / 180.0
+        pendingRotateRad += rad
+        pendingRotateFocalDx = focalDx
+        pendingRotateFocalDy = focalDy
+        if event.phase == .ended || event.phase == .cancelled {
+            pendingGestureEndFlush = true
+        }
+        resumeDisplayLink()
+    }
+
+    @discardableResult
+    private func dispatchTextKeyAction(_ action: UInt32, modifiers: UInt32 = 0) -> Bool {
+        let changed = misarin_bridge_text_key_action(action, modifiers) != 0
+        if changed {
+            didMutateCanvasText()
+            inputContext?.invalidateCharacterCoordinates()
+        } else {
+            resetCaretBlink()
+        }
+        return changed
+    }
+
+    private func handleCanvasTextShortcut(_ event: NSEvent) -> Bool {
+        guard isCanvasTextEditingActive() else { return false }
+        // Never bypass active IME composition (e.g. Esc / Return must reach the input method).
+        if hasMarkedText() {
+            return false
+        }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        // Keypad Enter commits the active text session (Photoshop convention)
+        if event.keyCode == 76 && !flags.contains(.shift) && !flags.contains(.option) {
+            _ = dispatchTextKeyAction(BridgeTextAction.commit)
+            return true
+        }
+
+        // Option+Cmd+Arrow or Ctrl+Option+Arrow -> letter spacing / line height adjustments
+        // (keeps Option+Left/Right free for macOS native word navigation via interpretKeyEvents)
+        if flags.contains(.option) && (flags.contains(.command) || flags.contains(.control)) {
+            switch event.keyCode {
+            case 123: // Left
+                _ = dispatchTextKeyAction(BridgeTextAction.decreaseLetterSpacing)
+                return true
+            case 124: // Right
+                _ = dispatchTextKeyAction(BridgeTextAction.increaseLetterSpacing)
+                return true
+            case 126: // Up
+                _ = dispatchTextKeyAction(BridgeTextAction.decreaseLineHeight)
+                return true
+            case 125: // Down
+                _ = dispatchTextKeyAction(BridgeTextAction.increaseLineHeight)
+                return true
+            default:
+                break
+            }
+        }
+
+        guard flags.contains(.command), !flags.contains(.option), !flags.contains(.control) else {
+            return false
+        }
+
+        // Cmd+Return commits the active text session
+        if event.keyCode == 36 || event.keyCode == 76 {
+            _ = dispatchTextKeyAction(BridgeTextAction.commit)
+            return true
+        }
+
+        let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if flags.contains(.shift) {
+            if chars == "z" {
+                _ = dispatchTextKeyAction(BridgeTextAction.redo)
+                return true
+            }
+            if chars == "," || chars == "<" || event.keyCode == 43 {
+                _ = dispatchTextKeyAction(BridgeTextAction.decreaseFontSize)
+                return true
+            }
+            if chars == "." || chars == ">" || event.keyCode == 47 {
+                _ = dispatchTextKeyAction(BridgeTextAction.increaseFontSize)
+                return true
+            }
+            return false
+        }
+
+        switch chars {
+        case "a":
+            _ = dispatchTextKeyAction(BridgeTextAction.selectAll)
+            return true
+        case "c":
+            if let text = bridgeTextCopySelection(cut: false) {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+            resetCaretBlink()
+            return true
+        case "x":
+            if let text = bridgeTextCopySelection(cut: true) {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+                didMutateCanvasText()
+                inputContext?.invalidateCharacterCoordinates()
+            } else {
+                resetCaretBlink()
+            }
+            return true
+        case "v":
+            if let pasted = NSPasteboard.general.string(forType: .string), !pasted.isEmpty {
+                let normalized = pasted
+                    .replacingOccurrences(of: "\r\n", with: "\n")
+                    .replacingOccurrences(of: "\r", with: "\n")
+                if bridgeTextInsert(normalized) {
+                    didMutateCanvasText()
+                    inputContext?.invalidateCharacterCoordinates()
+                }
+            }
+            return true
+        case "z":
+            _ = dispatchTextKeyAction(BridgeTextAction.undo)
+            return true
+        case "b":
+            _ = dispatchTextKeyAction(BridgeTextAction.toggleBold)
+            return true
+        case "i":
+            _ = dispatchTextKeyAction(BridgeTextAction.toggleItalic)
+            return true
+        case "u":
+            _ = dispatchTextKeyAction(BridgeTextAction.toggleUnderline)
+            return true
+        default:
+            return false
+        }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if isCanvasTextEditingActive(), window?.firstResponder === self {
+            if handleCanvasTextShortcut(event) {
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if isCanvasTextEditingActive() {
+            if handleCanvasTextShortcut(event) {
+                return
+            }
+            interpretKeyEvents([event])
+            return
+        }
+        if event.keyCode == 49 { // Space -> temporary Hand pan
+            if !spacePressed {
+                spacePressed = true
+                updateCursor()
+                if renderer.hasMetalBackend {
+                    cursorController.sync(renderer: renderer, viewSize: bounds.size)
+                } else {
+                    requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
+                }
+            }
+            return
+        }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags.contains(.command) {
+            let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
+            if chars == "z" {
+                if flags.contains(.shift) {
+                    onRedo?()
+                } else {
+                    onUndo?()
+                }
+                return
+            }
+            if chars == "0" {
+                onResetView?()
+                return
+            }
+        }
+        super.keyDown(with: event)
+    }
+
+    override func keyUp(with event: NSEvent) {
+        if event.keyCode == 49 {
+            if isCanvasTextEditingActive() && !spacePressed && !middlePanning {
+                super.keyUp(with: event)
+                return
+            }
+            let wasPanning = middlePanning
+            spacePressed = false
+            middlePanning = false
+            updateCursor()
+            if wasPanning {
+                pendingGestureEndFlush = true
+                cursorNeedsSync = true
+                resumeDisplayLink()
+            } else if renderer.hasMetalBackend {
+                cursorController.sync(renderer: renderer, viewSize: bounds.size)
+            } else {
+                requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
+            }
+            return
+        }
+        super.keyUp(with: event)
+    }
+
+    override func doCommand(by selector: Selector) {
+        guard isCanvasTextEditingActive() else {
+            return
+        }
+        switch selector {
+        case #selector(NSResponder.moveLeft(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.left, modifiers: 0)
+        case #selector(NSResponder.moveRight(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.right, modifiers: 0)
+        case #selector(NSResponder.moveUp(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.up, modifiers: 0)
+        case #selector(NSResponder.moveDown(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.down, modifiers: 0)
+        case #selector(NSResponder.moveLeftAndModifySelection(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.left, modifiers: BridgeModifiers.shift)
+        case #selector(NSResponder.moveRightAndModifySelection(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.right, modifiers: BridgeModifiers.shift)
+        case #selector(NSResponder.moveUpAndModifySelection(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.up, modifiers: BridgeModifiers.shift)
+        case #selector(NSResponder.moveDownAndModifySelection(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.down, modifiers: BridgeModifiers.shift)
+        case #selector(NSResponder.moveWordLeft(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.left, modifiers: BridgeModifiers.alt)
+        case #selector(NSResponder.moveWordRight(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.right, modifiers: BridgeModifiers.alt)
+        case #selector(NSResponder.moveWordLeftAndModifySelection(_:)):
+            _ = dispatchTextKeyAction(
+                BridgeTextAction.left,
+                modifiers: BridgeModifiers.alt | BridgeModifiers.shift
+            )
+        case #selector(NSResponder.moveWordRightAndModifySelection(_:)):
+            _ = dispatchTextKeyAction(
+                BridgeTextAction.right,
+                modifiers: BridgeModifiers.alt | BridgeModifiers.shift
+            )
+        case #selector(NSResponder.moveToBeginningOfLine(_:)),
+             #selector(NSResponder.moveToLeftEndOfLine(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.home, modifiers: 0)
+        case #selector(NSResponder.moveToEndOfLine(_:)),
+             #selector(NSResponder.moveToRightEndOfLine(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.end, modifiers: 0)
+        case #selector(NSResponder.moveToBeginningOfLineAndModifySelection(_:)),
+             #selector(NSResponder.moveToLeftEndOfLineAndModifySelection(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.home, modifiers: BridgeModifiers.shift)
+        case #selector(NSResponder.moveToEndOfLineAndModifySelection(_:)),
+             #selector(NSResponder.moveToRightEndOfLineAndModifySelection(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.end, modifiers: BridgeModifiers.shift)
+        case #selector(NSResponder.moveToBeginningOfDocument(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.docStart, modifiers: 0)
+        case #selector(NSResponder.moveToEndOfDocument(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.docEnd, modifiers: 0)
+        case #selector(NSResponder.moveToBeginningOfDocumentAndModifySelection(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.docStart, modifiers: BridgeModifiers.shift)
+        case #selector(NSResponder.moveToEndOfDocumentAndModifySelection(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.docEnd, modifiers: BridgeModifiers.shift)
+        case #selector(NSResponder.deleteBackward(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.backspace, modifiers: 0)
+        case #selector(NSResponder.deleteForward(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.delete, modifiers: 0)
+        case #selector(NSResponder.deleteWordBackward(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.backspace, modifiers: BridgeModifiers.alt)
+        case #selector(NSResponder.deleteWordForward(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.delete, modifiers: BridgeModifiers.alt)
+        case #selector(NSResponder.deleteToBeginningOfLine(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.backspace, modifiers: BridgeModifiers.meta)
+        case #selector(NSResponder.insertNewline(_:)),
+             #selector(NSResponder.insertLineBreak(_:)),
+             #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.newline, modifiers: 0)
+        case #selector(NSResponder.insertTab(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.tab, modifiers: 0)
+        case #selector(NSResponder.selectAll(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.selectAll, modifiers: 0)
+        case #selector(NSResponder.cancelOperation(_:)):
+            _ = dispatchTextKeyAction(BridgeTextAction.cancel, modifiers: 0)
+        default:
+            break
+        }
+    }
+}
+
+extension MacCanvasSurfaceView: @preconcurrency NSTextInputClient {
+    private func extractInputString(_ string: Any) -> String {
+        if let s = string as? String {
+            return s
+        }
+        if let attr = string as? NSAttributedString {
+            return attr.string
+        }
+        return ""
+    }
+
+    func insertText(_ string: Any, replacementRange: NSRange) {
+        guard isCanvasTextEditingActive() else { return }
+        if replacementRange.location != NSNotFound {
+            let loc = UInt32(max(0, replacementRange.location))
+            let len = UInt32(max(0, replacementRange.length))
+            _ = misarin_bridge_text_set_selection_utf16(loc, len)
+        }
+        let text = extractInputString(string)
+        _ = bridgeTextInsert(text)
+        didMutateCanvasText()
+        inputContext?.invalidateCharacterCoordinates()
+    }
+
+    func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        guard isCanvasTextEditingActive() else { return }
+        if replacementRange.location != NSNotFound {
+            let loc = UInt32(max(0, replacementRange.location))
+            let len = UInt32(max(0, replacementRange.length))
+            _ = misarin_bridge_text_set_selection_utf16(loc, len)
+        }
+        let text = extractInputString(string)
+        let selLoc: UInt32
+        let selLen: UInt32
+        if selectedRange.location == NSNotFound {
+            selLoc = UInt32(text.utf16.count)
+            selLen = 0
+        } else {
+            selLoc = UInt32(max(0, selectedRange.location))
+            selLen = UInt32(max(0, selectedRange.length))
+        }
+        _ = bridgeTextSetPreedit(text, selStartUtf16: selLoc, selLenUtf16: selLen)
+        didMutateCanvasText()
+        inputContext?.invalidateCharacterCoordinates()
+    }
+
+    func unmarkText() {
+        guard isCanvasTextEditingActive() else { return }
+        _ = misarin_bridge_text_clear_preedit()
+        didMutateCanvasText()
+        inputContext?.invalidateCharacterCoordinates()
+    }
+
+    func selectedRange() -> NSRange {
+        guard let state = bridgeTextGetImeState() else {
+            return NSRange(location: NSNotFound, length: 0)
+        }
+        return NSRange(location: Int(state.selLoc), length: Int(state.selLen))
+    }
+
+    func markedRange() -> NSRange {
+        guard let state = bridgeTextGetImeState(), state.markedLen > 0 else {
+            return NSRange(location: NSNotFound, length: 0)
+        }
+        return NSRange(location: Int(state.markedLoc), length: Int(state.markedLen))
+    }
+
+    func hasMarkedText() -> Bool {
+        markedRange().location != NSNotFound
+    }
+
+    func attributedSubstring(
+        forProposedRange range: NSRange,
+        actualRange: NSRangePointer?
+    ) -> NSAttributedString? {
+        guard isCanvasTextEditingActive(), range.location != NSNotFound else {
+            return nil
+        }
+        let full = bridgeTextGetContentUtf8()
+        let nsStr = full as NSString
+        let totalLen = nsStr.length
+        let start = min(max(0, range.location), totalLen)
+        let end = min(max(start, range.location + max(0, range.length)), totalLen)
+        let clamped = NSRange(location: start, length: end - start)
+        actualRange?.pointee = clamped
+        return NSAttributedString(string: nsStr.substring(with: clamped))
+    }
+
+    func validAttributesForMarkedText() -> [NSAttributedString.Key] {
+        []
+    }
+
+    func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        guard let win = window, let state = bridgeTextGetImeState() else {
+            return .zero
+        }
+        actualRange?.pointee = range
+        let p0 = renderer.canvasToView(
+            CGPoint(x: CGFloat(state.x0), y: CGFloat(state.y0)),
+            viewSize: bounds.size
+        )
+        let p1 = renderer.canvasToView(
+            CGPoint(x: CGFloat(state.x1), y: CGFloat(state.y1)),
+            viewSize: bounds.size
+        )
+        let minX = min(p0.x, p1.x)
+        let minY = min(p0.y, p1.y)
+        let width = max(2.0, abs(p1.x - p0.x))
+        let height = max(14.0, abs(p1.y - p0.y))
+        let viewRect = NSRect(x: minX, y: minY, width: width, height: height)
+        let winRect = convert(viewRect, to: nil)
+        return win.convertToScreen(winRect)
+    }
+
+    func characterIndex(for point: NSPoint) -> Int {
+        0
+    }
+}
+
+private struct MacCanvasSurfaceRepresentable: NSViewRepresentable {
+    let props: CanvasSurfaceNativeProps
+    let actions: CanvasSurfaceNativeActions
+    let dark: Bool
+
+    func makeNSView(context: Context) -> MacCanvasSurfaceView {
+        let view = MacCanvasSurfaceView(frame: .zero)
+        view.onUndo = actions.undo
+        view.onRedo = actions.redo
+        view.onResetView = actions.resetView
+        _ = view.renderer.applyProps(props, dark: dark)
+        _ = view.renderer.pollAndSyncDetailed(force: true)
+        view.requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
+        return view
+    }
+
+    func updateNSView(_ view: MacCanvasSurfaceView, context: Context) {
+        view.onUndo = actions.undo
+        view.onRedo = actions.redo
+        view.onResetView = actions.resetView
+        let change = view.renderer.applyProps(props, dark: dark)
+        // NEVER perform synchronous pixel pulls or Metal/CG rendering inside SwiftUI's updateNSView
+        // transaction — coalesce onto the next CADisplayLink VSync tick so sliders & RunLoop stay responsive.
+        if change.viewportOrAppearanceChanged {
+            view.markPropsAppearanceDirty()
+        } else if change.revisionChanged {
+            view.markPendingSync()
+        }
+    }
+}
+#endif
+
+// MARK: - iPadOS / iOS UIKit High-Refresh Canvas (`UIViewRepresentable` + `UIView`)
+
+#if os(iOS)
+@MainActor
+private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, UIKeyInput {
+    private static let idleFramesBeforePause: Int = 15
+
+    let renderer = CanvasSurfaceRenderer()
+    var onUndo: (@MainActor () -> Void)?
+    var onRedo: (@MainActor () -> Void)?
+    var onResetView: (@MainActor () -> Void)?
+
+    private nonisolated(unsafe) var displayLink: CADisplayLink?
+    private nonisolated(unsafe) var idleWakeTimer: Timer?
+    private nonisolated(unsafe) var caretBlinkTimer: Timer?
+    private var metalLayer: CanvasMetalLayer?
+    private var overlayLayer: CanvasOverlayLayer?
+    private let cursorController = CanvasCursorLayerController()
+    private var lastLayoutBounds: CGRect = .zero
+    private var lastLayoutScale: CGFloat = 0.0
+    private var overlayLayerHasContent: Bool = false
+    private var hasRenderedOnce: Bool = false
+    private var pendingBridgeSync: Bool = true
+    private var metalNeedsRender: Bool = true
+    private var rulerNeedsRender: Bool = true
+    private var overlayNeedsRender: Bool = true
+    private var cursorNeedsSync: Bool = true
+    private var consecutiveIdleFrames: Int = 0
+    private var lastTextSessionActive: Bool = false
+    private var lastTextSessionSeq: UInt64 = 0
+    private var lastTextCaretRev: UInt64 = 0
+
+    // VSync frame-batched touch gesture accumulators (zero JSON during pan/pinch/rotate).
+    private var pendingPanDx: Double = 0.0
+    private var pendingPanDy: Double = 0.0
+    private var pendingZoomFactor: Double = 1.0
+    private var pendingRotateRad: Double = 0.0
+    private var pendingFocalDx: Double = 0.0
+    private var pendingFocalDy: Double = 0.0
+    private var pendingGestureEndFlush: Bool = false
+
+    private var activeTouchOrder: [UITouch] = []
+    private var activeStrokeTouch: UITouch?
+    private var activeToolTouch: UITouch?
+    private var toolPanning = false
+    private var toolRotating = false
+    private var lastToolTouchPoint: CGPoint = .zero
+    private var lastDispatchTsMs: Double = 0.0
+    private var lastDispatchMediaMs: Double = 0.0
+    private var multiTouchStartTime: TimeInterval = 0
+    private var multiTouchMaxCount: Int = 0
+    private var multiTouchMovedDistance: CGFloat = 0
+    private var prevMultiCentroid: CGPoint = .zero
+    private var prevMultiSpan: CGFloat = 0
+    private var prevMultiAngle: CGFloat = 0
+    private var isMultiTouchGestureActive = false
+
+    private var currentDisplayScale: CGFloat {
+        let s = traitCollection.displayScale
+        return s > 0 ? s : UIScreen.main.scale
+    }
+
+    private var hasPendingViewportGesture: Bool {
+        abs(pendingPanDx) > 1e-6
+            || abs(pendingPanDy) > 1e-6
+            || abs(pendingZoomFactor - 1.0) > 1e-6
+            || abs(pendingRotateRad) > 1e-6
+            || pendingGestureEndFlush
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isMultipleTouchEnabled = true
+        contentMode = .redraw
+        backgroundColor = .clear
+        setupLayers()
+        installInteractions()
+    }
+
+    private func setupLayers() {
+        guard renderer.hasMetalBackend else { return }
+        let scale = currentDisplayScale
+
+        // Rulers & 1px canvas border are rendered directly inside the single Metal pass.
+        let ml = CanvasMetalLayer()
+        ml.renderer = renderer
+        ml.device = renderer.metalBackend?.device
+        ml.pixelFormat = .bgra8Unorm
+        ml.framebufferOnly = true
+        ml.presentsWithTransaction = false
+        ml.isOpaque = true
+        ml.isGeometryFlipped = false
+        ml.zPosition = 0
+        ml.frame = bounds
+        ml.contentsScale = scale
+        layer.addSublayer(ml)
+        metalLayer = ml
+
+        let ol = CanvasOverlayLayer()
+        ol.renderer = renderer
+        ol.isOpaque = false
+        ol.backgroundColor = nil
+        ol.isGeometryFlipped = false
+        ol.zPosition = 2
+        ol.frame = bounds
+        ol.contentsScale = scale
+        ol.isHidden = true
+        layer.addSublayer(ol)
+        overlayLayer = ol
+        overlayLayerHasContent = false
+
+        cursorController.attach(to: layer, bounds: bounds, scale: scale)
+        lastLayoutBounds = bounds
+        lastLayoutScale = scale
+    }
+
+    @discardableResult
+    private func syncLayerFrames() -> Bool {
+        guard let ml = metalLayer,
+              let ol = overlayLayer else { return false }
+        let scale = currentDisplayScale
+        if bounds == lastLayoutBounds && scale == lastLayoutScale {
+            return false
+        }
+        lastLayoutBounds = bounds
+        lastLayoutScale = scale
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        ml.frame = bounds
+        ml.contentsScale = scale
+        ol.frame = bounds
+        ol.contentsScale = scale
+        cursorController.updateLayout(bounds: bounds, scale: scale)
+        CATransaction.commit()
+        return true
+    }
+
+    func markPendingSync() {
+        pendingBridgeSync = true
+        resumeDisplayLink()
+    }
+
+    func markPropsAppearanceDirty() {
+        pendingBridgeSync = true
+        requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
+    }
+
+    func requestRedraw(
+        metal: Bool = true,
+        overlay: Bool = false,
+        ruler: Bool = false,
+        cursor: Bool = false
+    ) {
+        if renderer.hasMetalBackend {
+            if metal || ruler { metalNeedsRender = true }
+            if overlay { overlayNeedsRender = true }
+            if ruler { rulerNeedsRender = true }
+            if cursor { cursorNeedsSync = true }
+            if metal || overlay || ruler || cursor {
+                resumeDisplayLink()
+            }
+        } else if metal || overlay || ruler || cursor {
+            setNeedsDisplay()
+            resumeDisplayLink()
+        }
+    }
+
+    func flushFrameNow(frameStartTime: CFTimeInterval = CACurrentMediaTime()) {
+        guard bounds.width >= 1.0, bounds.height >= 1.0 else { return }
+        if renderer.hasMetalBackend {
+            let layoutChanged = syncLayerFrames()
+            if layoutChanged {
+                metalNeedsRender = true
+                rulerNeedsRender = true
+                overlayNeedsRender = true
+                cursorNeedsSync = true
+            }
+            if rulerNeedsRender {
+                rulerNeedsRender = false
+                metalNeedsRender = true
+            }
+            if metalNeedsRender, let ml = metalLayer {
+                metalNeedsRender = false
+                if renderer.renderMetal(
+                    to: ml,
+                    viewSize: bounds.size,
+                    scale: currentDisplayScale,
+                    frameStartTime: frameStartTime
+                ) {
+                    hasRenderedOnce = true
+                }
+            }
+            if overlayNeedsRender {
+                overlayNeedsRender = false
+                if renderer.hasActiveVectorOverlay {
+                    if !overlayLayerHasContent {
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        overlayLayer?.isHidden = false
+                        CATransaction.commit()
+                        overlayLayerHasContent = true
+                    }
+                    overlayLayer?.setNeedsDisplay()
+                } else if overlayLayerHasContent {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    overlayLayer?.isHidden = true
+                    overlayLayer?.contents = nil
+                    CATransaction.commit()
+                    overlayLayerHasContent = false
+                }
+            }
+            if cursorNeedsSync {
+                cursorNeedsSync = false
+                cursorController.sync(renderer: renderer, viewSize: bounds.size)
+            }
+        } else if metalNeedsRender || overlayNeedsRender || rulerNeedsRender || cursorNeedsSync {
+            metalNeedsRender = false
+            overlayNeedsRender = false
+            rulerNeedsRender = false
+            cursorNeedsSync = false
+            setNeedsDisplay()
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        displayLink?.invalidate()
+        displayLink = nil
+        idleWakeTimer?.invalidate()
+        idleWakeTimer = nil
+        caretBlinkTimer?.invalidate()
+        caretBlinkTimer = nil
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            startDisplayLink()
+            _ = syncLayerFrames()
+            pendingBridgeSync = true
+            requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
+        } else {
+            displayLink?.invalidate()
+            displayLink = nil
+            stopIdleWakeTimer()
+            stopCaretBlinkTimer()
+        }
+    }
+
+    // MARK: UIKeyInput (Direct On-Canvas Text Input)
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    var hasText: Bool {
+        misarin_bridge_text_is_editing() != 0
+    }
+
+    func insertText(_ text: String) {
+        guard isCanvasTextEditingActive() else { return }
+        if text == "\n" || text == "\r" {
+            _ = misarin_bridge_text_key_action(BridgeTextAction.newline, 0)
+        } else {
+            let normalized = text
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+            _ = bridgeTextInsert(normalized)
+        }
+        didMutateCanvasText()
+    }
+
+    func deleteBackward() {
+        guard isCanvasTextEditingActive() else { return }
+        _ = misarin_bridge_text_key_action(BridgeTextAction.backspace, 0)
+        didMutateCanvasText()
+    }
+
+    private func isCanvasTextEditingActive() -> Bool {
+        misarin_bridge_text_is_editing() != 0
+    }
+
+    private func redrawOverlayForCaretBlink() {
+        if renderer.hasMetalBackend {
+            if renderer.hasActiveVectorOverlay {
+                if !overlayLayerHasContent {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    overlayLayer?.isHidden = false
+                    CATransaction.commit()
+                    overlayLayerHasContent = true
+                }
+                overlayLayer?.setNeedsDisplay()
+            }
+        } else {
+            setNeedsDisplay()
+        }
+    }
+
+    private func startCaretBlinkTimer() {
+        stopCaretBlinkTimer()
+        guard window != nil, isCanvasTextEditingActive() else { return }
+        let timer = Timer(timeInterval: 0.53, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                guard self.window != nil, self.isCanvasTextEditingActive() else {
+                    self.stopCaretBlinkTimer()
+                    if !self.renderer.caretVisible {
+                        self.renderer.caretVisible = true
+                        self.redrawOverlayForCaretBlink()
+                    }
+                    return
+                }
+                let tp = self.renderer.overlay?.text_preview
+                let hasSel = tp?.has_selection ?? false
+                let hasPreedit = tp?.has_preedit ?? false
+                if hasSel && !hasPreedit {
+                    if !self.renderer.caretVisible {
+                        self.renderer.caretVisible = true
+                        self.redrawOverlayForCaretBlink()
+                    }
+                    return
+                }
+                self.renderer.caretVisible.toggle()
+                self.redrawOverlayForCaretBlink()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        caretBlinkTimer = timer
+    }
+
+    private func stopCaretBlinkTimer() {
+        caretBlinkTimer?.invalidate()
+        caretBlinkTimer = nil
+    }
+
+    private func resetCaretBlink() {
+        let wasHidden = !renderer.caretVisible
+        renderer.caretVisible = true
+        if wasHidden {
+            redrawOverlayForCaretBlink()
+        }
+        if isCanvasTextEditingActive() {
+            let tp = renderer.overlay?.text_preview
+            let hasSel = tp?.has_selection ?? false
+            let hasPreedit = tp?.has_preedit ?? false
+            if !hasSel || hasPreedit {
+                startCaretBlinkTimer()
+            } else {
+                stopCaretBlinkTimer()
+            }
+        } else {
+            stopCaretBlinkTimer()
+        }
+    }
+
+    private func syncTextEditingStateFromOverlay() {
+        let tp = renderer.overlay?.text_preview
+        let active = (tp?.active == true) && isCanvasTextEditingActive()
+        if active {
+            let seq = tp?.session_seq ?? 0
+            let rev = tp?.caret_rev ?? 0
+            let newlyActivated = !lastTextSessionActive || (seq != 0 && seq != lastTextSessionSeq)
+            if newlyActivated {
+                if !isFirstResponder {
+                    _ = becomeFirstResponder()
+                }
+                lastTextCaretRev = rev
+                resetCaretBlink()
+            } else if rev != lastTextCaretRev {
+                lastTextCaretRev = rev
+                resetCaretBlink()
+            } else {
+                let hasSel = tp?.has_selection ?? false
+                let hasPreedit = tp?.has_preedit ?? false
+                if hasSel && !hasPreedit {
+                    stopCaretBlinkTimer()
+                    if !renderer.caretVisible {
+                        renderer.caretVisible = true
+                        redrawOverlayForCaretBlink()
+                    }
+                } else if caretBlinkTimer == nil {
+                    startCaretBlinkTimer()
+                }
+            }
+            lastTextSessionActive = true
+            lastTextSessionSeq = seq
+        } else if lastTextSessionActive {
+            lastTextSessionActive = false
+            stopCaretBlinkTimer()
+            renderer.caretVisible = true
+            if isFirstResponder {
+                _ = resignFirstResponder()
+            }
+        }
+    }
+
+    private func didMutateCanvasText() {
+        let res = renderer.pollAndSyncDetailed(force: false)
+        syncTextEditingStateFromOverlay()
+        resetCaretBlink()
+        pendingBridgeSync = true
+        requestRedraw(
+            metal: res.needsMetal,
+            overlay: true,
+            ruler: res.needsRulerCheck,
+            cursor: false
+        )
+    }
+
+    private func installInteractions() {
+        let pencilInteraction = UIPencilInteraction()
+        pencilInteraction.delegate = self
+        addInteraction(pencilInteraction)
+
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHover(_:)))
+        addGestureRecognizer(hover)
+    }
+
+    private func startDisplayLink() {
+        displayLink?.invalidate()
+        let link = CADisplayLink(target: self, selector: #selector(onDisplayLinkTick))
+        let rawMax = window?.windowScene?.screen.maximumFramesPerSecond
+            ?? UIScreen.main.maximumFramesPerSecond
+        let maxFps = Float(max(60, rawMax))
+        link.preferredFrameRateRange = CAFrameRateRange(
+            minimum: min(60.0, maxFps),
+            maximum: maxFps,
+            preferred: maxFps
+        )
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+        consecutiveIdleFrames = 0
+        stopIdleWakeTimer()
+    }
+
+    private func startIdleWakeTimer() {
+        guard idleWakeTimer == nil, window != nil else { return }
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.window != nil else { return }
+                if self.pendingBridgeSync
+                    || self.metalNeedsRender
+                    || self.rulerNeedsRender
+                    || self.overlayNeedsRender
+                    || self.cursorNeedsSync
+                    || self.hasPendingViewportGesture
+                    || self.renderer.hasMarchingAnts
+                    || self.renderer.hasBridgeChanges()
+                {
+                    self.resumeDisplayLink()
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        idleWakeTimer = timer
+    }
+
+    private func stopIdleWakeTimer() {
+        idleWakeTimer?.invalidate()
+        idleWakeTimer = nil
+    }
+
+    private func pauseDisplayLinkForIdle() {
+        displayLink?.isPaused = true
+        startIdleWakeTimer()
+    }
+
+    func resumeDisplayLink() {
+        consecutiveIdleFrames = 0
+        stopIdleWakeTimer()
+        if let link = displayLink {
+            if link.isPaused {
+                link.isPaused = false
+            }
+        } else if window != nil {
+            startDisplayLink()
+        }
+    }
+
+    @discardableResult
+    private func commitBatchedTouchGestures() -> Bool {
+        var committed = false
+        if abs(pendingPanDx) > 1e-6
+            || abs(pendingPanDy) > 1e-6
+            || abs(pendingZoomFactor - 1.0) > 1e-6
+            || abs(pendingRotateRad) > 1e-6
+        {
+            let dx = pendingPanDx
+            let dy = pendingPanDy
+            let scale = pendingZoomFactor
+            let rot = pendingRotateRad
+            let fdx = pendingFocalDx
+            let fdy = pendingFocalDy
+            pendingPanDx = 0.0
+            pendingPanDy = 0.0
+            pendingZoomFactor = 1.0
+            pendingRotateRad = 0.0
+            if misarin_bridge_gesture_at(
+                BridgeGestureKind.pinchPanRotate,
+                scale,
+                rot,
+                dx,
+                dy,
+                fdx,
+                fdy
+            ) != 0 {
+                committed = true
+            }
+        }
+        if pendingGestureEndFlush {
+            pendingGestureEndFlush = false
+            _ = misarin_bridge_gesture_at(BridgeGestureKind.pinchPanRotate, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        }
+        return committed
+    }
+
+    @objc private func onDisplayLinkTick() {
+        guard window != nil, bounds.width >= 1.0, bounds.height >= 1.0 else { return }
+        let frameStart = CACurrentMediaTime()
+
+        let hasGesture = hasPendingViewportGesture
+        let isSpraying = (activeStrokeTouch != nil && renderer.activeTool == "spray") || renderer.isSprayingFromBridge
+        let hasMarchingAnts = renderer.hasMarchingAnts
+        let needsAutoFit = !renderer.hasAutoFitted && bounds.width > 82.0 && bounds.height > 82.0
+        let bridgeDirty = renderer.hasBridgeChanges()
+
+        // Idle fast-path: pause CADisplayLink after 15 consecutive idle frames.
+        if !hasGesture
+            && !isSpraying
+            && !hasMarchingAnts
+            && !needsAutoFit
+            && !pendingBridgeSync
+            && !metalNeedsRender
+            && !rulerNeedsRender
+            && !overlayNeedsRender
+            && !cursorNeedsSync
+            && !bridgeDirty
+        {
+            consecutiveIdleFrames += 1
+            if consecutiveIdleFrames >= Self.idleFramesBeforePause {
+                pauseDisplayLinkForIdle()
+            }
+            return
+        }
+
+        consecutiveIdleFrames = 0
+        pendingBridgeSync = false
+
+        let gestureCommitted = hasGesture ? commitBatchedTouchGestures() : false
+
+        var sprayChanged = false
+        if isSpraying {
+            let nowMediaMs = CACurrentMediaTime() * 1000.0
+            let sprayTsMs = lastDispatchTsMs + max(0.0, nowMediaMs - lastDispatchMediaMs)
+            if misarin_bridge_spray_tick(sprayTsMs) != 0 {
+                sprayChanged = true
+            }
+        }
+
+        var fitted = needsAutoFit ? renderer.maybeAutoFitViewport(viewSize: bounds.size) : false
+        let syncResult = renderer.pollAndSyncDetailed(force: false)
+        if syncResult.overlayChanged || syncResult.viewportChanged || fitted {
+            syncTextEditingStateFromOverlay()
+            if !fitted {
+                fitted = renderer.maybeAutoFitViewport(viewSize: bounds.size)
+            }
+        } else if lastTextSessionActive != isCanvasTextEditingActive() {
+            syncTextEditingStateFromOverlay()
+        }
+
+        if fitted {
+            requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
+        } else {
+            let needMetal = syncResult.needsMetal || sprayChanged || gestureCommitted
+            let needOverlay = syncResult.needsOverlay
+            let needRuler = syncResult.needsRulerCheck
+            let needCursor = syncResult.overlayChanged
+                || syncResult.viewportChanged
+                || syncResult.rulerPaletteChanged
+                || gestureCommitted
+            if needMetal || needOverlay || needRuler || needCursor {
+                requestRedraw(
+                    metal: needMetal,
+                    overlay: needOverlay,
+                    ruler: needRuler,
+                    cursor: needCursor
+                )
+            }
+        }
+        flushFrameNow(frameStartTime: frameStart)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width >= 1.0, bounds.height >= 1.0 else { return }
+        let layoutChanged = syncLayerFrames()
+        guard layoutChanged || !hasRenderedOnce else { return }
+        let frameStart = CACurrentMediaTime()
+        let fitted = renderer.maybeAutoFitViewport(viewSize: bounds.size)
+        if !renderer.hasSurface || fitted {
+            _ = renderer.pollAndSyncDetailed(force: !renderer.hasSurface)
+        }
+        requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
+        flushFrameNow(frameStartTime: frameStart)
+    }
+
+    override func draw(_ rect: CGRect) {
+        let frameStart = CACurrentMediaTime()
+        if renderer.hasMetalBackend {
+            guard !hasRenderedOnce else { return }
+            _ = renderer.maybeAutoFitViewport(viewSize: bounds.size)
+            _ = renderer.pollAndSyncDetailed(force: !renderer.hasSurface)
+            requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
+            flushFrameNow(frameStartTime: frameStart)
+            return
+        }
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        _ = renderer.maybeAutoFitViewport(viewSize: bounds.size)
+        _ = renderer.pollAndSyncDetailed(force: false)
+        renderer.draw(in: ctx, viewSize: bounds.size)
+        renderer.perfMonitor.recordPresentedFrame(
+            frameStartTime: frameStart,
+            presentTime: CACurrentMediaTime()
+        )
+    }
+
+    // MARK: UIPencilInteractionDelegate (Apple Pencil Double-Tap -> Toggle Pen/Eraser)
+
+    func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+        if misarin_bridge_gesture(BridgeGestureKind.pencilDoubleTap, 1.0, 0.0, 0.0, 0.0) != 0 {
+            let res = renderer.pollAndSyncDetailed(force: false)
+            requestRedraw(
+                metal: res.needsMetal,
+                overlay: res.needsOverlay,
+                ruler: res.needsRulerCheck,
+                cursor: true
+            )
+        }
+    }
+
+    // MARK: Hover Cursor (Apple Pencil Hover / iPad Trackpad)
+
+    @objc private func handleHover(_ recognizer: UIHoverGestureRecognizer) {
+        switch recognizer.state {
+        case .began, .changed:
+            let pt = recognizer.location(in: self)
+            renderer.hoverViewPoint = (pt.x >= CanvasSurfaceRenderer.rulerThickness
+                && pt.y >= CanvasSurfaceRenderer.rulerThickness) ? pt : nil
+            if renderer.hasMetalBackend {
+                cursorController.sync(renderer: renderer, viewSize: bounds.size)
+            }
+            let canvasPt = renderer.viewToCanvas(pt, viewSize: bounds.size)
+            _ = misarin_bridge_pointer_event(
+                BridgePointerKind.hover,
+                Double(canvasPt.x),
+                Double(canvasPt.y),
+                0.0,
+                0.0,
+                0.0,
+                BridgeDeviceType.stylus,
+                0,
+                CACurrentMediaTime() * 1000.0
+            )
+            let ov = renderer.refreshOverlayDetailed(force: false)
+            if ov.overlayChanged {
+                requestRedraw(
+                    metal: ov.viewportChanged,
+                    overlay: true,
+                    ruler: ov.viewportChanged,
+                    cursor: true
+                )
+            } else if !renderer.hasMetalBackend {
+                requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
+            }
+        case .ended, .cancelled:
+            renderer.hoverViewPoint = nil
+            if renderer.hasMetalBackend {
+                cursorController.sync(renderer: renderer, viewSize: bounds.size)
+            }
+            _ = misarin_bridge_pointer_event(
+                BridgePointerKind.cancel,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                BridgeDeviceType.stylus,
+                0,
+                CACurrentMediaTime() * 1000.0
+            )
+            pendingBridgeSync = true
+            if !renderer.hasMetalBackend {
+                requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
+            } else {
+                resumeDisplayLink()
+            }
+        default:
+            break
+        }
+    }
+
+    // MARK: UITouch + 240Hz Apple Pencil Coalesced Sampling + Multi-Touch Gestures
+
+    private func normalizedPressure(for touch: UITouch) -> Double {
+        if touch.type == .pencil && !renderer.stylusPressureEnabled {
+            return 1.0
+        }
+        let maxForce = Double(touch.maximumPossibleForce)
+        guard maxForce > 0.0001 else { return 1.0 }
+        let force = Double(touch.force)
+        if !force.isFinite || !maxForce.isFinite {
+            return 1.0
+        }
+        return min(max(force / maxForce, 0.0), 1.0)
+    }
+
+    private func tiltComponents(for touch: UITouch) -> (Double, Double) {
+        guard touch.type == .pencil else { return (0.0, 0.0) }
+        let unit = touch.azimuthUnitVector(in: self)
+        let cosAlt = cos(Double(touch.altitudeAngle))
+        return (Double(unit.dx) * cosAlt, Double(unit.dy) * cosAlt)
+    }
+
+    private func dispatchTouchSample(_ touch: UITouch, kind: UInt32) {
+        let loc = touch.preciseLocation(in: self)
+        renderer.hoverViewPoint = (kind == BridgePointerKind.up || kind == BridgePointerKind.cancel)
+            ? nil
+            : ((loc.x >= CanvasSurfaceRenderer.rulerThickness && loc.y >= CanvasSurfaceRenderer.rulerThickness) ? loc : nil)
+        let canvasPt = renderer.viewToCanvas(loc, viewSize: bounds.size)
+        let dev: UInt32 = (touch.type == .pencil) ? BridgeDeviceType.stylus : BridgeDeviceType.touch
+        let pressure = normalizedPressure(for: touch)
+        let (tiltX, tiltY) = tiltComponents(for: touch)
+        let tsMs = touch.timestamp * 1000.0
+        if kind == BridgePointerKind.down || kind == BridgePointerKind.move {
+            lastDispatchTsMs = tsMs
+            lastDispatchMediaMs = CACurrentMediaTime() * 1000.0
+        }
+        _ = misarin_bridge_pointer_event(
+            kind,
+            Double(canvasPt.x),
+            Double(canvasPt.y),
+            pressure,
+            tiltX,
+            tiltY,
+            dev,
+            0,
+            tsMs
+        )
+    }
+
+    private func multiTouchMetrics() -> (centroid: CGPoint, span: CGFloat, angle: CGFloat)? {
+        guard activeTouchOrder.count >= 2 else { return nil }
+        let p0 = activeTouchOrder[0].location(in: self)
+        let p1 = activeTouchOrder[1].location(in: self)
+        let centroid = CGPoint(x: (p0.x + p1.x) * 0.5, y: (p0.y + p1.y) * 0.5)
+        let dx = p1.x - p0.x
+        let dy = p1.y - p0.y
+        let span = max(1.0, hypot(dx, dy))
+        let angle = atan2(dy, dx)
+        return (centroid, span, angle)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for t in touches where !activeTouchOrder.contains(t) {
+            activeTouchOrder.append(t)
+        }
+        _ = renderer.refreshOverlayDetailed(force: false)
+
+        let isScreenHand = (renderer.activeTool == "hand")
+        let isScreenRotate = (renderer.activeTool == "rotate")
+
+        // Two or more finger touches -> cancel any accidental finger stroke / tool nav and begin multi-touch gesture.
+        if activeTouchOrder.count >= 2 && !touches.contains(where: { $0.type == .pencil }) {
+            if let stroke = activeStrokeTouch, stroke.type != .pencil {
+                dispatchTouchSample(stroke, kind: BridgePointerKind.cancel)
+                activeStrokeTouch = nil
+            }
+            if activeToolTouch != nil {
+                activeToolTouch = nil
+                toolPanning = false
+                toolRotating = false
+                renderer.suppressCursorOverlay = false
+            }
+            if !isMultiTouchGestureActive {
+                isMultiTouchGestureActive = true
+                multiTouchStartTime = CACurrentMediaTime()
+                multiTouchMovedDistance = 0
+            }
+            multiTouchMaxCount = max(multiTouchMaxCount, activeTouchOrder.count)
+            if let m = multiTouchMetrics() {
+                prevMultiCentroid = m.centroid
+                prevMultiSpan = m.span
+                prevMultiAngle = m.angle
+            }
+            return
+        }
+
+        // Apple Pencil (240Hz coalesced, or screen-space Hand/Rotate when active tool is hand/rotate).
+        if let pencil = touches.first(where: { $0.type == .pencil }) {
+            let pLoc = pencil.preciseLocation(in: self)
+            if pLoc.x < CanvasSurfaceRenderer.rulerThickness || pLoc.y < CanvasSurfaceRenderer.rulerThickness {
+                return
+            }
+            isMultiTouchGestureActive = false
+            if isScreenHand || isScreenRotate {
+                activeToolTouch = pencil
+                toolPanning = isScreenHand
+                toolRotating = isScreenRotate
+                lastToolTouchPoint = pLoc
+                renderer.suppressCursorOverlay = true
+                if renderer.hasMetalBackend {
+                    cursorController.sync(renderer: renderer, viewSize: bounds.size)
+                }
+                return
+            }
+            activeStrokeTouch = pencil
+            let samples = event?.coalescedTouches(for: pencil) ?? [pencil]
+            for (idx, sample) in samples.enumerated() {
+                dispatchTouchSample(sample, kind: idx == 0 ? BridgePointerKind.down : BridgePointerKind.move)
+            }
+            if renderer.hasMetalBackend {
+                cursorController.sync(renderer: renderer, viewSize: bounds.size)
+            }
+            pendingBridgeSync = true
+            requestRedraw(metal: true, overlay: false, ruler: false, cursor: false)
+            return
+        }
+
+        // Single finger touch: screen-space Hand/Rotate always works (navigation, not drawing);
+        // otherwise obey `touchDrawingEnabled` (palm/finger rejection when false).
+        if let finger = activeTouchOrder.first {
+            let fLoc = finger.preciseLocation(in: self)
+            if fLoc.x < CanvasSurfaceRenderer.rulerThickness || fLoc.y < CanvasSurfaceRenderer.rulerThickness {
+                return
+            }
+            if isScreenHand || isScreenRotate {
+                activeToolTouch = finger
+                toolPanning = isScreenHand
+                toolRotating = isScreenRotate
+                lastToolTouchPoint = fLoc
+                renderer.suppressCursorOverlay = true
+                if renderer.hasMetalBackend {
+                    cursorController.sync(renderer: renderer, viewSize: bounds.size)
+                }
+                return
+            }
+            if renderer.touchDrawingEnabled || renderer.activeTool == "text" {
+                if isCanvasTextEditingActive() && finger.tapCount >= 2 {
+                    let canvasPt = renderer.viewToCanvas(fLoc, viewSize: bounds.size)
+                    if misarin_bridge_text_pointer_click(
+                        Double(canvasPt.x),
+                        Double(canvasPt.y),
+                        UInt32(finger.tapCount),
+                        0
+                    ) != 0 {
+                        didMutateCanvasText()
+                    }
+                    return
+                }
+                activeStrokeTouch = finger
+                dispatchTouchSample(finger, kind: BridgePointerKind.down)
+                if renderer.hasMetalBackend {
+                    cursorController.sync(renderer: renderer, viewSize: bounds.size)
+                }
+                if renderer.activeTool == "text" || isCanvasTextEditingActive() {
+                    _ = renderer.refreshOverlayDetailed(force: false)
+                    syncTextEditingStateFromOverlay()
+                }
+                pendingBridgeSync = true
+                requestRedraw(metal: true, overlay: false, ruler: false, cursor: false)
+            }
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let toolTouch = activeToolTouch, touches.contains(toolTouch) {
+            let cur = toolTouch.preciseLocation(in: self)
+            let dx = Double(cur.x - lastToolTouchPoint.x)
+            let dy = Double(cur.y - lastToolTouchPoint.y)
+            lastToolTouchPoint = cur
+            if toolPanning {
+                pendingPanDx += dx
+                pendingPanDy += dy
+                pendingFocalDx = 0.0
+                pendingFocalDy = 0.0
+                resumeDisplayLink()
+            } else if toolRotating {
+                let dRad = dx * 0.005
+                if abs(dRad) > 1e-6 {
+                    pendingRotateRad += dRad
+                    pendingFocalDx = 0.0
+                    pendingFocalDy = 0.0
+                    resumeDisplayLink()
+                }
+            }
+            return
+        }
+
+        if let stroke = activeStrokeTouch, touches.contains(stroke) {
+            let samples = event?.coalescedTouches(for: stroke) ?? [stroke]
+            for sample in samples {
+                dispatchTouchSample(sample, kind: BridgePointerKind.move)
+            }
+            if renderer.hasMetalBackend {
+                cursorController.sync(renderer: renderer, viewSize: bounds.size)
+            }
+            pendingBridgeSync = true
+            requestRedraw(metal: true, overlay: false, ruler: false, cursor: false)
+            return
+        }
+
+        if isMultiTouchGestureActive, let m = multiTouchMetrics() {
+            let dx = m.centroid.x - prevMultiCentroid.x
+            let dy = m.centroid.y - prevMultiCentroid.y
+            multiTouchMovedDistance += hypot(dx, dy)
+            let scale = prevMultiSpan > 1.0 ? Double(m.span / prevMultiSpan) : 1.0
+            var dAngle = m.angle - prevMultiAngle
+            if dAngle > .pi { dAngle -= 2 * .pi }
+            if dAngle < -.pi { dAngle += 2 * .pi }
+            let (focalDx, focalDy) = renderer.focalOffset(for: m.centroid, viewSize: bounds.size)
+            prevMultiCentroid = m.centroid
+            prevMultiSpan = m.span
+            prevMultiAngle = m.angle
+
+            pendingPanDx += Double(dx)
+            pendingPanDy += Double(dy)
+            pendingZoomFactor = max(0.1, min(10.0, pendingZoomFactor * scale))
+            pendingRotateRad += Double(dAngle)
+            pendingFocalDx = focalDx
+            pendingFocalDy = focalDy
+            resumeDisplayLink()
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let toolTouch = activeToolTouch, touches.contains(toolTouch) {
+            activeToolTouch = nil
+            toolPanning = false
+            toolRotating = false
+            renderer.suppressCursorOverlay = false
+            pendingGestureEndFlush = true
+            cursorNeedsSync = true
+            resumeDisplayLink()
+        }
+
+        if let stroke = activeStrokeTouch, touches.contains(stroke) {
+            let samples = event?.coalescedTouches(for: stroke) ?? [stroke]
+            for sample in samples.dropLast() {
+                dispatchTouchSample(sample, kind: BridgePointerKind.move)
+            }
+            dispatchTouchSample(samples.last ?? stroke, kind: BridgePointerKind.up)
+            activeStrokeTouch = nil
+            if renderer.hasMetalBackend {
+                cursorController.sync(renderer: renderer, viewSize: bounds.size)
+            }
+            if renderer.activeTool == "text" || isCanvasTextEditingActive() {
+                _ = renderer.refreshOverlayDetailed(force: false)
+                syncTextEditingStateFromOverlay()
+            }
+            pendingBridgeSync = true
+            requestRedraw(metal: true, overlay: false, ruler: false, cursor: false)
+        }
+
+        activeTouchOrder.removeAll { touches.contains($0) }
+
+        if isMultiTouchGestureActive && activeTouchOrder.isEmpty {
+            let duration = CACurrentMediaTime() - multiTouchStartTime
+            let count = multiTouchMaxCount
+            let moved = multiTouchMovedDistance
+            isMultiTouchGestureActive = false
+            multiTouchMaxCount = 0
+            multiTouchMovedDistance = 0
+
+            if duration < 0.28 && moved < 20.0 {
+                if count == 2 {
+                    _ = misarin_bridge_gesture(BridgeGestureKind.twoFingerTapUndo, 1.0, 0.0, 0.0, 0.0)
+                    onUndo?()
+                    pendingBridgeSync = true
+                    requestRedraw(metal: true, overlay: false, ruler: false, cursor: true)
+                } else if count >= 3 {
+                    _ = misarin_bridge_gesture(BridgeGestureKind.threeFingerTapRedo, 1.0, 0.0, 0.0, 0.0)
+                    onRedo?()
+                    pendingBridgeSync = true
+                    requestRedraw(metal: true, overlay: false, ruler: false, cursor: true)
+                }
+            } else {
+                pendingGestureEndFlush = true
+                cursorNeedsSync = true
+                resumeDisplayLink()
+            }
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if let toolTouch = activeToolTouch, touches.contains(toolTouch) {
+            activeToolTouch = nil
+            toolPanning = false
+            toolRotating = false
+            renderer.suppressCursorOverlay = false
+            pendingGestureEndFlush = true
+            cursorNeedsSync = true
+            resumeDisplayLink()
+        }
+        if let stroke = activeStrokeTouch, touches.contains(stroke) {
+            dispatchTouchSample(stroke, kind: BridgePointerKind.cancel)
+            activeStrokeTouch = nil
+            if renderer.hasMetalBackend {
+                cursorController.sync(renderer: renderer, viewSize: bounds.size)
+            }
+            pendingBridgeSync = true
+            requestRedraw(metal: true, overlay: false, ruler: false, cursor: true)
+        }
+        activeTouchOrder.removeAll { touches.contains($0) }
+        if activeTouchOrder.isEmpty {
+            isMultiTouchGestureActive = false
+            multiTouchMaxCount = 0
+            multiTouchMovedDistance = 0
+        }
+    }
+}
+
+private struct IOSCanvasSurfaceRepresentable: UIViewRepresentable {
+    let props: CanvasSurfaceNativeProps
+    let actions: CanvasSurfaceNativeActions
+    let dark: Bool
+
+    func makeUIView(context: Context) -> IOSCanvasSurfaceView {
+        let view = IOSCanvasSurfaceView(frame: .zero)
+        view.onUndo = actions.undo
+        view.onRedo = actions.redo
+        view.onResetView = actions.resetView
+        _ = view.renderer.applyProps(props, dark: dark)
+        _ = view.renderer.pollAndSyncDetailed(force: true)
+        view.requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
+        return view
+    }
+
+    func updateUIView(_ view: IOSCanvasSurfaceView, context: Context) {
+        view.onUndo = actions.undo
+        view.onRedo = actions.redo
+        view.onResetView = actions.resetView
+        let change = view.renderer.applyProps(props, dark: dark)
+        // NEVER perform synchronous pixel pulls or Metal/CG rendering inside SwiftUI's updateUIView
+        // transaction — coalesce onto the next CADisplayLink frame.
+        if change.viewportOrAppearanceChanged {
+            view.markPropsAppearanceDirty()
+        } else if change.revisionChanged {
+            view.markPendingSync()
+        }
+    }
+}
+#endif
+
+// MARK: - Bern NativeView Entry Point (`id: canvas_surface`)
+
+struct CanvasSurfaceNativeView: View {
+    let props: CanvasSurfaceNativeProps
+    let actions: CanvasSurfaceNativeActions
+    let theme: BernNativeTheme
+
+    var body: some View {
+        #if os(macOS)
+        MacCanvasSurfaceRepresentable(props: props, actions: actions, dark: theme.dark)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+        #elseif os(iOS)
+        IOSCanvasSurfaceRepresentable(props: props, actions: actions, dark: theme.dark)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+        #else
+        Color.clear
+        #endif
+    }
+}

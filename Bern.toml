@@ -1,0 +1,64 @@
+# MisaRin2 Bern application manifest.
+
+[app]
+id = "misarin2"
+bundle_id = "com.misarin.studio"
+version = "0.1.0"
+icon = "assets/app_icon.png"
+photos = true
+name = { "zh-Hans" = "MisaRin2", "zh-Hant" = "MisaRin2", "en" = "MisaRin2", "ja" = "MisaRin2", "ko" = "MisaRin2" }
+
+[[app.opens]]
+files = [".rin", ".psd", ".sai2", "picture", ".svg"]
+menu = { "zh-Hans" = "在 MisaRin2 中打开", "zh-Hant" = "在 MisaRin2 中開啟", "en" = "Open in MisaRin2", "ja" = "MisaRin2 で開く", "ko" = "MisaRin2에서 열기" }
+
+[resources]
+paths = ["assets"]
+
+[languages]
+supported = ["zh-Hans", "zh-Hant", "en", "ja", "ko"]
+default = "zh-Hans"
+strict = true
+
+[theme]
+mode = "dark"
+brand_seed = "#EAEAEA"
+
+[layouts]
+compact_below = 700
+medium_below = 1120
+expanded_below = 1480
+
+[protocol]
+package = "misa-rin-protocol"
+source = "crates/misa-rin-protocol/src/lib.rs"
+
+[engine]
+package = "misa-rin-core"
+type = "misa_rin_core::MisaRinEngine"
+path = "crates/misa-rin-core"
+
+[ui]
+package = "misa-rin-ui"
+sources = "crates/misa-rin-ui/src"
+root = "app"
+
+[targets.macos]
+platform = "macos"
+channels = ["ipc"]
+
+[targets.ios]
+platform = "ios"
+channels = ["ipc"]
+
+[targets.windows]
+platform = "windows"
+channels = ["ipc"]
+
+[targets.linux]
+platform = "linux"
+channels = ["ipc"]
+
+[targets.android]
+platform = "android"
+channels = ["ipc"]

@@ -1,0 +1,19 @@
+[package]
+name = "misa-rin-creative"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+misa-rin-engine.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+glam = "0.30"
+rayon = "1.12"
+image = { version = "0.25", default-features = false, features = ["png"] }
+png = "0.18"
+thiserror = "2.0"
+fontdb = "0.23"
+swash = "0.2"

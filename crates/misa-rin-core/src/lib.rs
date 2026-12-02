@@ -1,0 +1,26 @@
+//! MisaRin2 Bern engine orchestrating `misa-rin-engine`, `misa-rin-formats`,
+//! `misa-rin-creative`, in-memory `bern::files::serve("misarin-mem", ...)`,
+//! and in-process `NativeView` C ABI bridge (`native_bridge`).
+
+pub mod bedrock_host;
+pub mod core_state;
+pub mod cube3d_host;
+pub mod document;
+pub mod engine;
+pub mod mem_images;
+pub mod native_bridge;
+pub mod text_editor;
+
+pub use core_state::build_runtime_palette_json;
+pub use engine::MisaRinEngine;
+pub use native_bridge::{
+    misarin_bridge_canvas_dimensions, misarin_bridge_dark_canvas_bg_rgb,
+    misarin_bridge_dark_ruler_bg_rgb, misarin_bridge_gesture, misarin_bridge_gpu_engine_handle,
+    misarin_bridge_overlay_json, misarin_bridge_pointer_event,
+    misarin_bridge_render_composite_rgba, misarin_bridge_revision,
+    misarin_bridge_text_clear_preedit, misarin_bridge_text_copy_selection,
+    misarin_bridge_text_get_content_utf8, misarin_bridge_text_get_ime_state,
+    misarin_bridge_text_insert, misarin_bridge_text_is_editing, misarin_bridge_text_key_action,
+    misarin_bridge_text_pointer_click, misarin_bridge_text_set_preedit,
+    misarin_bridge_text_set_selection_utf16,
+};

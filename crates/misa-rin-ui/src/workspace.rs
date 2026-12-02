@@ -1,0 +1,920 @@
+//! Unified 3-tier Studio Graphite Native responsive darkroom workspace shell:
+//! - Desktop (`expanded` / `large`): compact 2-row top bar on macOS (tab strip lifted into traffic-light
+//!   bar) and native horizontal `MenuBar` + 28px tab strip on Windows/Linux, 34px tool options bar,
+//!   52px single-column tool rail (32×32 cells), GPU canvas, side-by-side 2-column right dock
+//!   (212px Navigator/ColorWheel/Brushes + 1px divider + 236px permanent Layers), and 24px micro status bar.
+//! - Tablet / iPad (`medium`): 1:1 r3/ipad.png homologous docked workspace with top-left cascading menu,
+//!   50px tool rail, collapsible 244px right inspector, and 24px micro status bar.
+//! - Phone / iPhone (`compact`): 1:1 r3/iphone.png single-hand folded workspace with compact top bar,
+//!   info strip, 46px tool rail, quick size strip, and 4-tab bottom bar driving native `BottomSheet`s.
+
+use crate::canvas_view::*;
+use crate::dialogs::*;
+use crate::menu::*;
+use crate::panels::*;
+use crate::state::{CompactSheet, StudioDraft};
+use crate::tool_bar::*;
+use bern::prelude::*;
+use misa_rin_protocol::misarin::{self, CanvasTool, DialogKind, WorkspaceLayout};
+
+#[component]
+pub fn studio_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Stack {
+            Drop(
+                id: canvas_file_drop,
+                label: tr! {
+                    "zh-Hans" => "拖入工程或图像文件",
+                    "zh-Hant" => "拖入專案或圖像檔案",
+                    "en" => "Drop Project or Image File",
+                    "ja" => "プロジェクトや画像をドロップ",
+                    "ko" => "프로젝트 또는 이미지 파일 놓기"
+                },
+                value: draft.drop_file,
+                files: ".rin .psd .sai2 picture .svg",
+                over: draft.drop_hover,
+                opens: true,
+            ) {
+                Adaptive(id: studio_shell) {
+                    Layout(size: expanded) {
+                        desktop_workspace(app: app)
+                    }
+                    Layout(size: medium) {
+                        tablet_workspace(app: app)
+                    }
+                    Layout(size: compact) {
+                        phone_workspace(app: app)
+                    }
+                }
+            } => draft.pick_trigger.toggle()
+
+            // Reactive file-pick & drag-drop dispatchers
+            if let Some(src) = draft.open_file {
+                Watch(value: src.url) => app.open_file(src.url)
+            }
+            if let Some(src) = draft.drop_file {
+                Watch(value: src.url) => app.open_file(src.url)
+            }
+            if let Some(src) = draft.ref_image_file {
+                Watch(value: src.url) => app.import_reference_image(src.url)
+            }
+            if let Some(src) = draft.brush_import_file {
+                Watch(value: src.url) => app.import_brush_file(src.url)
+            }
+            if let Some(src) = draft.brush_shape_file {
+                Watch(value: src.url) => app.import_brush_shape_file(src.url)
+            }
+            if let Some(src) = draft.palette_import_file {
+                Watch(value: src.url) => app.import_palette_file(src.url)
+            }
+            if let Some(src) = draft.bedrock_json_file {
+                Watch(value: src.url) => app.import_bedrock_model_json(src.url)
+            }
+            if let Some(src) = draft.cube3d_ttf_file {
+                Watch(value: src.url) => app.cube3d_convert_ttf_font(src.url)
+            }
+            if let Some(src) = draft.cube3d_json_in {
+                Watch(value: src.url) => app.cube3d_import_workspace_json(src.url)
+            }
+
+            // Permanently mounted global shortcuts (toggled via `enabled:` to avoid teardown/rebuild on modal toggle)
+            workspace_shortcuts(app: app)
+
+            // All 14+ application modals routed from engine state
+            dialog_host(app: app)
+
+            // Floating Palette Manager modal
+            if draft.palette_dialog_open {
+                palette_manager_modal(app: app)
+            }
+
+            // Phone / Tablet Command Palette modal
+            if draft.command_palette_open {
+                command_palette_modal(app: app)
+            }
+        }
+    }
+}
+
+/// Permanently mounted global tool, view-proof, color, and escape shortcuts.
+/// Keeping all shortcuts mounted and toggling `enabled:` avoids destroying/rebuilding
+/// 23+ shortcut views and invalidating the root `studio_workspace` tree on modal open/close.
+#[component]
+pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Stack {
+            // Global single-key tool shortcuts (all 17 tools) + 3 view proof keys + colors + command palette
+            Shortcut(key: "v", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::LayerAdjust)
+            Shortcut(key: "b", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Pen)
+            Shortcut(key: "y", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::PerspectivePen)
+            Shortcut(key: "j", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Spray)
+            Shortcut(key: "u", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Smudge)
+            Shortcut(key: "l", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Liquify)
+            Shortcut(key: "p", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::CurvePen)
+            Shortcut(key: "r", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Shape)
+            Shortcut(key: "e", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Eraser)
+            Shortcut(key: "g", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Bucket)
+            Shortcut(key: "w", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::MagicWand)
+            Shortcut(key: "i", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Eyedropper)
+            Shortcut(key: "m", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Selection)
+            Shortcut(key: "s", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::SelectionPen)
+            Shortcut(key: "t", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Text)
+            Shortcut(key: "h", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Hand)
+            Shortcut(key: "o", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Rotate)
+            Shortcut(key: "q", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.toggle_pixel_grid()
+            Shortcut(key: "k", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.toggle_black_white_preview()
+            Shortcut(key: "f", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.toggle_mirror_preview()
+            Shortcut(key: "x", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.swap_primary_secondary_colors()
+            Shortcut(key: "d", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.reset_default_colors()
+            Shortcut(key: "cmd+k", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => draft.command_palette_open.toggle()
+
+            Shortcut(key: "return", enabled: app.free_transform.active && app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active) => app.apply_free_transform()
+            Shortcut(key: "escape", enabled: app.active_dialog != DialogKind::None) => app.close_dialog()
+            Shortcut(key: "escape", enabled: app.free_transform.active && app.active_dialog == DialogKind::None) => app.cancel_free_transform()
+            Shortcut(key: "escape", enabled: app.filter_session.active && app.active_dialog == DialogKind::None) => app.cancel_filter()
+            Shortcut(key: "escape", enabled: app.tools.active_tool == CanvasTool::Text && app.text_tool.session_active && app.active_dialog == DialogKind::None && !draft.command_palette_open) => app.cancel_text_session()
+            Shortcut(key: "cmd+return", enabled: app.tools.active_tool == CanvasTool::Text && app.text_tool.session_active && app.active_dialog == DialogKind::None && !draft.command_palette_open) => app.commit_text_session()
+            Shortcut(key: "escape", enabled: app.tools.active_tool == CanvasTool::CurvePen && app.tools.curve_point_count > 0 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.free_transform.active && !app.filter_session.active) => app.curve_pen_clear()
+            Shortcut(key: "delete", enabled: app.selection.has_selection && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.free_transform.active && !app.text_tool.session_active) => app.delete_selection_pixels()
+            Shortcut(key: "delete", enabled: !app.selection.has_selection && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.free_transform.active && app.tools.active_tool != CanvasTool::Text && !app.text_tool.session_active) => app.clear_layer(app.selected_layer_id)
+        }
+    }
+}
+
+/// Desktop (`expanded` / `large`) darkroom workspace matching r3/pc.png:
+/// - macOS: wraps the body in `Stack(under_bars: true)` to lift `document_tab_bar` into the traffic-light bar.
+/// - Windows / Linux: omits `under_bars` so the native horizontal `MenuBar` stays visible in the title bar.
+#[component]
+pub fn desktop_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        if app.is_macos {
+            Stack(under_bars: true) {
+                desktop_workspace_body(app: app)
+            }
+        } else {
+            desktop_workspace_body(app: app)
+        }
+    }
+}
+
+/// Shared desktop workspace body (`main_split_ratio = 0.68` -> ~970px canvas+rail on left,
+/// ~448px 2-column dock on right (`min_second: 420`)).
+#[component]
+pub fn desktop_workspace_body(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Stack(variant: darkroom_root) {
+            Column(gap: 0) {
+                document_tab_bar(app: app)
+                Divider
+                tool_options_bar(app: app)
+                Divider
+
+                if app.panels.right_panel_open {
+                    SplitPane(
+                        id: main_dock_split,
+                        axis: horizontal,
+                        ratio: draft.main_split_ratio,
+                        min_first: 500,
+                        min_second: 420,
+                    ) {
+                        Row(gap: 0) {
+                            if app.panels.left_panel_open {
+                                left_tool_rail(app: app)
+                                Divider
+                            }
+                            if app.panels.layout == WorkspaceLayout::Sai2 {
+                                Stack(variant: dock_column, width: 212) {
+                                    ScrollView(indicators: hidden) {
+                                        Column(gap: 0) {
+                                            navigator_and_color_panel(app: app)
+                                            Divider
+                                            brush_quick_panel(app: app)
+                                        }
+                                    }
+                                }
+                                Divider
+                            }
+                            canvas_stage(app: app)
+                        }
+                        if app.panels.layout == WorkspaceLayout::Sai2 {
+                            layers_panel_docked(app: app)
+                        } else {
+                            right_desktop_dock(app: app)
+                        }
+                    }
+                } else {
+                    Row(gap: 0) {
+                        if app.panels.left_panel_open {
+                            left_tool_rail(app: app)
+                            Divider
+                        }
+                        canvas_stage(app: app)
+                    }
+                }
+
+                Divider
+                micro_status_bar(app: app)
+            }
+        }
+    }
+}
+
+/// iPad (`medium`) homologous docked workspace matching r3/ipad.png:
+/// top merged bar + tool options + 50px tool rail + canvas + collapsible 244px right dock + micro status bar.
+#[component]
+pub fn tablet_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Stack(variant: darkroom_root) {
+            Column(gap: 0) {
+                Stack(variant: tab_strip, height: 32) {
+                    Row(gap: 4, padding_x: 6, padding_y: 0, height: 32, align: center) {
+                        if !window.menu_bar {
+                            Tooltip(
+                                content: tr! {
+                                    "zh-Hans" => "主菜单",
+                                    "zh-Hant" => "主選單",
+                                    "en" => "Main Menu",
+                                    "ja" => "メインメニュー",
+                                    "ko" => "메인 메뉴"
+                                },
+                                detail: tr! {
+                                    "zh-Hans" => "打开文件、编辑、图像、图层、滤镜与视图等完整应用菜单。",
+                                    "zh-Hant" => "開啟檔案、編輯、圖像、圖層、濾鏡與檢視等完整應用選單。",
+                                    "en" => "Open the full application menu for File, Edit, Image, Layer, Filter, and View.",
+                                    "ja" => "ファイル・編集・画像・レイヤー・フィルター・表示の全メニューを開きます。",
+                                    "ko" => "파일, 편집, 이미지, 레이어, 필터 및 보기 등 전체 앱 메뉴를 엽니다."
+                                },
+                            ) {
+                                compact_main_menu(app: app)
+                            }
+                        }
+                        tablet_document_tab_bar(app: app)
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "命令搜索面板",
+                                "zh-Hant" => "命令搜尋面板",
+                                "en" => "Command Palette",
+                                "ja" => "コマンド検索パネル",
+                                "ko" => "명령 검색 패널"
+                            },
+                            keys: "cmd+k",
+                            detail: tr! {
+                                "zh-Hans" => "快速检索并执行绘图工具、滤镜、图层与视图等各项命令。",
+                                "zh-Hant" => "快速檢索並執行繪圖工具、濾鏡、圖層與檢視等各項命令。",
+                                "en" => "Quickly search and run tools, filters, layer actions, and view commands.",
+                                "ja" => "ツール・フィルター・レイヤー操作・表示コマンドを素早く検索して実行します。",
+                                "ko" => "그리기 도구, 필터, 레이어 작업 및 보기 명령을 빠르게 검색해 실행합니다."
+                            },
+                        ) {
+                            IconButton(
+                                id: ipad_cmd_search,
+                                icon: "assets/icons/search.svg",
+                                font_size: 12,
+                                height: 24,
+                                prominence: plain,
+                                variant: sharp_tool,
+                                label: tr! { "zh-Hans" => "命令搜索", "zh-Hant" => "命令搜尋", "en" => "Commands", "ja" => "コマンド", "ko" => "명령 검색" },
+                            ) => draft.command_palette_open.set(true)
+                        }
+                        if draft.ipad_inspector_open {
+                            Tooltip(
+                                content: tr! {
+                                    "zh-Hans" => "隐藏右侧检查器",
+                                    "zh-Hant" => "隱藏右側檢查器",
+                                    "en" => "Hide Right Inspector",
+                                    "ja" => "右インスペクタを隠す",
+                                    "ko" => "오른쪽 패널 숨기기"
+                                },
+                                detail: tr! {
+                                    "zh-Hans" => "收起右侧停靠的图层、色轮与参考面板，扩大画布绘画区域。",
+                                    "zh-Hant" => "收合右側停靠的圖層、色輪與參考面板，擴大畫布繪畫區域。",
+                                    "en" => "Collapse the docked layers, color, and reference panel to maximize canvas space.",
+                                    "ja" => "右側のレイヤー・カラー・資料ドックを折りたたんでキャンバス領域を広げます。",
+                                    "ko" => "오른쪽 레이어·색상·레퍼런스 패널을 접어 캔버스 작업 공간을 넓힙니다."
+                                },
+                            ) {
+                                IconButton(
+                                    id: ipad_toggle_inspector_on,
+                                    icon: "assets/icons/sidebar_right.svg",
+                                    font_size: 12,
+                                    height: 24,
+                                    variant: sharp_tool_active,
+                                    label: tr! { "zh-Hans" => "隐藏侧栏", "zh-Hant" => "隱藏側欄", "en" => "Hide Inspector", "ja" => "インスペクタを隠す", "ko" => "패널 숨기기" },
+                                ) => draft.ipad_inspector_open.toggle()
+                            }
+                        } else {
+                            Tooltip(
+                                content: tr! {
+                                    "zh-Hans" => "显示右侧检查器",
+                                    "zh-Hant" => "顯示右側檢查器",
+                                    "en" => "Show Right Inspector",
+                                    "ja" => "右インスペクタを表示",
+                                    "ko" => "오른쪽 패널 표시"
+                                },
+                                detail: tr! {
+                                    "zh-Hans" => "展开右侧停靠的图层、色轮、常用笔刷与 3D 参考面板。",
+                                    "zh-Hant" => "展開右側停靠的圖層、色輪、常用筆刷與 3D 參考面板。",
+                                    "en" => "Expand the docked layers, color wheel, quick brushes, and 3D reference panel.",
+                                    "ja" => "右側のレイヤー・色輪・ブラシ・3D 資料パネルを展開します。",
+                                    "ko" => "오른쪽 레이어, 색상환, 브러시 및 3D 레퍼런스 패널을 펼칩니다."
+                                },
+                            ) {
+                                IconButton(
+                                    id: ipad_toggle_inspector_off,
+                                    icon: "assets/icons/sidebar_right.svg",
+                                    font_size: 12,
+                                    height: 24,
+                                    prominence: plain,
+                                    variant: sharp_tool,
+                                    label: tr! { "zh-Hans" => "显示侧栏", "zh-Hant" => "顯示側欄", "en" => "Show Inspector", "ja" => "インスペクタを表示", "ko" => "패널 표시" },
+                                ) => draft.ipad_inspector_open.toggle()
+                            }
+                        }
+                    }
+                }
+                Divider
+                tool_options_bar(app: app)
+                Divider
+
+                if draft.ipad_inspector_open {
+                    SplitPane(
+                        id: ipad_dock_split,
+                        axis: horizontal,
+                        ratio: draft.ipad_split_ratio,
+                        min_first: 340,
+                        min_second: 244,
+                    ) {
+                        Row(gap: 0) {
+                            tablet_tool_rail(app: app)
+                            Divider
+                            canvas_stage(app: app)
+                        }
+                        right_inspector_dock(app: app)
+                    }
+                } else {
+                    Row(gap: 0) {
+                        tablet_tool_rail(app: app)
+                        Divider
+                        canvas_stage(app: app)
+                    }
+                }
+
+                Divider
+                micro_status_bar(app: app)
+            }
+        }
+    }
+}
+
+/// iPhone (`compact`) single-hand folded darkroom workspace matching r3/iphone.png.
+#[component]
+pub fn phone_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Stack(variant: darkroom_root) {
+            Column(gap: 0) {
+                // Compact top bar
+                Stack(variant: tab_strip, height: 36) {
+                    Row(gap: 4, padding_x: 8, padding_y: 0, height: 36, align: center) {
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "主菜单",
+                                "zh-Hant" => "主選單",
+                                "en" => "Main Menu",
+                                "ja" => "メインメニュー",
+                                "ko" => "메인 메뉴"
+                            },
+                            detail: tr! {
+                                "zh-Hans" => "打开文件、编辑、图像、图层、滤镜与视图等完整应用菜单。",
+                                "zh-Hant" => "開啟檔案、編輯、圖像、圖層、濾鏡與檢視等完整應用選單。",
+                                "en" => "Open the full application menu for File, Edit, Image, Layer, Filter, and View.",
+                                "ja" => "ファイル・編集・画像・レイヤー・フィルター・表示の全メニューを開きます。",
+                                "ko" => "파일, 편집, 이미지, 레이어, 필터 및 보기 등 전체 앱 메뉴를 엽니다."
+                            },
+                        ) {
+                            compact_main_menu(app: app)
+                        }
+                        Text(content: app.document_title, style: caption, bold: true, lines: 1)
+                        Spacer
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "撤销",
+                                "zh-Hant" => "還原",
+                                "en" => "Undo",
+                                "ja" => "取り消す",
+                                "ko" => "실행 취소"
+                            },
+                            keys: "cmd+z",
+                            detail: tr! {
+                                "zh-Hans" => "回退上一步画布绘制、变换或图层修改操作，支持多步连续撤销。",
+                                "zh-Hant" => "回退上一步畫布繪製、變形或圖層修改操作，支援多步連續還原。",
+                                "en" => "Revert the most recent stroke, transform, or layer change in history.",
+                                "ja" => "直前の描画・変形・レイヤー変更を履歴に沿って一段階戻します。",
+                                "ko" => "방금 실행한 그리기, 변형 또는 레이어 수정 작업을 이전 단계로 되돌립니다."
+                            },
+                        ) {
+                            IconButton(
+                                id: ph_undo,
+                                icon: "assets/icons/undo.svg",
+                                font_size: 13,
+                                height: 26,
+                                prominence: plain,
+                                variant: sharp_tool,
+                                enabled: app.can_undo,
+                                label: tr! { "zh-Hans" => "撤销", "zh-Hant" => "還原", "en" => "Undo", "ja" => "取り消す", "ko" => "실행 취소" },
+                            ) => app.undo()
+                        }
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "重做",
+                                "zh-Hant" => "重做",
+                                "en" => "Redo",
+                                "ja" => "やり直す",
+                                "ko" => "다시 실행"
+                            },
+                            keys: "cmd+shift+z",
+                            detail: tr! {
+                                "zh-Hans" => "恢复刚刚撤销的绘制或编辑步骤，重新应用历史记录中的改动。",
+                                "zh-Hant" => "恢復剛剛還原的繪製或編輯步驟，重新套用歷史記錄中的改動。",
+                                "en" => "Reapply the most recently undone drawing or editing action.",
+                                "ja" => "直前に取り消した描画や編集操作を履歴から再び適用します。",
+                                "ko" => "방금 취소한 그리기 또는 편집 단계를 기록에서 다시 적용합니다."
+                            },
+                        ) {
+                            IconButton(
+                                id: ph_redo,
+                                icon: "assets/icons/redo.svg",
+                                font_size: 13,
+                                height: 26,
+                                prominence: plain,
+                                variant: sharp_tool,
+                                enabled: app.can_redo,
+                                label: tr! { "zh-Hans" => "重做", "zh-Hant" => "重做", "en" => "Redo", "ja" => "やり直す", "ko" => "다시 실행" },
+                            ) => app.redo()
+                        }
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "水平镜像预览",
+                                "zh-Hant" => "水平鏡像預覽",
+                                "en" => "Horizontal Mirror Preview",
+                                "ja" => "左右反転プレビュー",
+                                "ko" => "좌우 반전 미리보기"
+                            },
+                            keys: "f",
+                            detail: tr! {
+                                "zh-Hans" => "左右翻转画布显示用于检查构图与人体比例，不改变实际像素。",
+                                "zh-Hant" => "左右翻轉畫布顯示用於檢查構圖與人體比例，不改變實際像素。",
+                                "en" => "Flip the canvas display horizontally to check balance and anatomy without altering pixels.",
+                                "ja" => "ピクセルを変更せず表示だけ左右反転し、構図やデッサンの崩れを確認します。",
+                                "ko" => "실제 픽셀을 바꾸지 않고 화면만 좌우 반전해 구도와 인체 균형을 점검합니다."
+                            },
+                        ) {
+                            IconButton(
+                                id: ph_mirror,
+                                icon: "assets/icons/mirror_h.svg",
+                                font_size: 13,
+                                height: 26,
+                                prominence: plain,
+                                variant: sharp_tool,
+                                label: tr! { "zh-Hans" => "水平镜像", "zh-Hant" => "水平鏡像", "en" => "Mirror", "ja" => "左右反転", "ko" => "좌우반전" },
+                            ) => app.toggle_mirror_preview()
+                        }
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "导出作品",
+                                "zh-Hant" => "匯出作品",
+                                "en" => "Export Artwork",
+                                "ja" => "作品を書き出す",
+                                "ko" => "작품 내보내기"
+                            },
+                            keys: "cmd+e",
+                            detail: tr! {
+                                "zh-Hans" => "打开导出设置，将当前画布导出为 PNG、WebP 或矢量 SVG 成品图。",
+                                "zh-Hant" => "開啟匯出設定，將目前畫布匯出為 PNG、WebP 或向量 SVG 成品圖。",
+                                "en" => "Open export settings to save the canvas as PNG, WebP, or vector SVG.",
+                                "ja" => "書き出し設定を開き、PNG・WebP・ベクター SVG 形式で出力します。",
+                                "ko" => "내보내기 설정을 열어 현재 캔버스를 PNG, WebP 또는 SVG 이미지로 저장합니다."
+                            },
+                        ) {
+                            IconButton(
+                                id: ph_export,
+                                icon: "assets/icons/export.svg",
+                                font_size: 13,
+                                height: 26,
+                                prominence: plain,
+                                variant: sharp_tool,
+                                label: tr! { "zh-Hans" => "导出", "zh-Hant" => "匯出", "en" => "Export", "ja" => "書き出し", "ko" => "내보내기" },
+                            ) => app.open_dialog(DialogKind::Export)
+                        }
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "命令搜索面板",
+                                "zh-Hant" => "命令搜尋面板",
+                                "en" => "Command Palette",
+                                "ja" => "コマンド検索パネル",
+                                "ko" => "명령 검색 패널"
+                            },
+                            keys: "cmd+k",
+                            detail: tr! {
+                                "zh-Hans" => "快速检索并执行绘图工具、滤镜、图层与视图等各项命令。",
+                                "zh-Hant" => "快速檢索並執行繪圖工具、濾鏡、圖層與檢視等各項命令。",
+                                "en" => "Quickly search and run tools, filters, layer actions, and view commands.",
+                                "ja" => "ツール・フィルター・レイヤー操作・表示コマンドを素早く検索して実行します。",
+                                "ko" => "그리기 도구, 필터, 레이어 작업 및 보기 명령을 빠르게 검색해 실행합니다."
+                            },
+                        ) {
+                            IconButton(
+                                id: ph_cmd,
+                                icon: "assets/icons/search.svg",
+                                font_size: 13,
+                                height: 26,
+                                prominence: plain,
+                                variant: sharp_tool,
+                                label: tr! { "zh-Hans" => "命令搜索", "zh-Hant" => "命令搜尋", "en" => "Search", "ja" => "検索", "ko" => "검색" },
+                            ) => draft.command_palette_open.set(true)
+                        }
+                    }
+                }
+                Divider
+
+                // Compact sub-info strip (zoom · resolution | tool)
+                Stack(variant: status_strip, height: 22) {
+                    Row(gap: 6, padding_x: 8, padding_y: 0, height: 22, align: center) {
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "{z}× · {w}×{h}",
+                                "zh-Hant" => "{z}× · {w}×{h}",
+                                "en" => "{z}× · {w}×{h}",
+                                "ja" => "{z}× · {w}×{h}",
+                                "ko" => "{z}× · {w}×{h}";
+                                z: app.view.zoom,
+                                w: app.canvas_width,
+                                h: app.canvas_height
+                            },
+                            style: code,
+                            emphasis: secondary,
+                            lines: 1,
+                        )
+                        Spacer
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "{t}",
+                                "zh-Hant" => "{t}",
+                                "en" => "{t}",
+                                "ja" => "{t}",
+                                "ko" => "{t}";
+                                t: app.tools.active_tool
+                            },
+                            style: caption2,
+                            emphasis: secondary,
+                            lines: 1,
+                        )
+                    }
+                }
+                Divider
+
+                Row(gap: 0) {
+                    compact_tool_rail(app: app)
+                    Divider
+                    canvas_stage(app: app)
+                }
+
+                Divider
+
+                // Compact inline brush size slider strip matching r3/iphone.png
+                Stack(variant: tool_strip, height: 28) {
+                    Row(gap: 8, padding_x: 10, padding_y: 0, height: 28, align: center) {
+                        Text(
+                            content: tr! { "zh-Hans" => "尺寸", "zh-Hant" => "尺寸", "en" => "Size", "ja" => "サイズ", "ko" => "크기" },
+                            style: caption2,
+                            emphasis: secondary,
+                            lines: 1,
+                        )
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "笔刷尺寸",
+                                "zh-Hant" => "筆刷尺寸",
+                                "en" => "Brush Size",
+                                "ja" => "ブラシサイズ",
+                                "ko" => "브러시 크기"
+                            },
+                            detail: tr! {
+                                "zh-Hans" => "拖动调节当前画笔直径像素大小，方便单手绘画时快速改变线宽。",
+                                "zh-Hant" => "拖曳調節目前畫筆直徑像素大小，方便單手繪畫時快速改變線寬。",
+                                "en" => "Drag to adjust the active brush diameter in pixels for fast single-hand stroke width control.",
+                                "ja" => "ドラッグで現在のブラシ径（px）を調整し、片手操作でも素早く線幅を変えます。",
+                                "ko" => "드래그하여 현재 브러시 픽셀 직경을 조절하고 한 손 작업 중 빠르게 선 굵기를 바꿉니다."
+                            },
+                        ) {
+                            Slider(
+                                id: ph_pen_sz,
+                                label: tr! { "zh-Hans" => "笔刷尺寸", "zh-Hant" => "筆刷尺寸", "en" => "Brush Size", "ja" => "ブラシサイズ", "ko" => "브러시 크기" },
+                                label_hidden: true,
+                                current: app.tools.pen_size,
+                                continuous: true,
+                                min: 1,
+                                max: 200,
+                                step: 1,
+                            ) => app.set_pen_size(app.tools.pen_size)
+                        }
+                        Text(
+                            content: tr! { "zh-Hans" => "{v}px", "zh-Hant" => "{v}px", "en" => "{v}px", "ja" => "{v}px", "ko" => "{v}px"; v: app.tools.pen_size },
+                            style: code,
+                            lines: 1,
+                        )
+                    }
+                }
+                Divider
+
+                // 4-tab homologous bottom dock bar driving native BottomSheets
+                Stack(variant: status_strip, height: 38) {
+                    Row(gap: 0, padding_x: 4, padding_y: 0, height: 38, align: center) {
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "笔刷与参数面板",
+                                "zh-Hant" => "筆刷與參數面板",
+                                "en" => "Brushes & Tool Options",
+                                "ja" => "ブラシ・ツール設定",
+                                "ko" => "브러시 및 도구 설정"
+                            },
+                            detail: tr! {
+                                "zh-Hans" => "展开底部抽屉，调节当前工具参数并切换常用笔刷预设。",
+                                "zh-Hant" => "展開底部抽屜，調節目前工具參數並切換常用筆刷預設。",
+                                "en" => "Open the bottom sheet to adjust active tool parameters and switch brush presets.",
+                                "ja" => "ボトムシートを開き、現在のツール設定や常用ブラシプリセットを切り替えます。",
+                                "ko" => "하단 시트를 열어 현재 도구 매개변수를 조절하고 브러시 프리셋을 전환합니다."
+                            },
+                        ) {
+                            Button(
+                                id: ph_sheet_tool,
+                                label: tr! { "zh-Hans" => "笔刷", "zh-Hant" => "筆刷", "en" => "Brush", "ja" => "ブラシ", "ko" => "브러시" },
+                                width: fill,
+                                height: 32,
+                                prominence: plain,
+                                variant: bare_tab_active,
+                            ) => draft.compact_sheet.set(CompactSheet::ToolParams)
+                        }
+                        Divider
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "色轮与取色面板",
+                                "zh-Hant" => "色輪與取色面板",
+                                "en" => "Color Wheel & Swatches",
+                                "ja" => "カラーホイール・色選択",
+                                "ko" => "색상환 및 색상 패널"
+                            },
+                            detail: tr! {
+                                "zh-Hans" => "展开底部抽屉，使用 HSV 色轮、赛璐璐快捷色块与调色滑块选色。",
+                                "zh-Hant" => "展開底部抽屜，使用 HSV 色輪、賽璐璐快捷色塊與調色滑桿選色。",
+                                "en" => "Open the bottom sheet to pick colors with the HSV wheel, cel swatches, and sliders.",
+                                "ja" => "ボトムシートを開き、HSV 色輪・トレース線色見本・スライダーで色を選びます。",
+                                "ko" => "하단 시트를 열어 HSV 색상환, 셀 색상칩 및 슬라이더로 색상을 선택합니다."
+                            },
+                        ) {
+                            Button(
+                                id: ph_sheet_color,
+                                label: tr! { "zh-Hans" => "颜色", "zh-Hant" => "顏色", "en" => "Color", "ja" => "カラー", "ko" => "색상" },
+                                width: fill,
+                                height: 32,
+                                prominence: plain,
+                                variant: bare_tab_active,
+                            ) => draft.compact_sheet.set(CompactSheet::Color)
+                        }
+                        Divider
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "图层管理面板",
+                                "zh-Hant" => "圖層管理面板",
+                                "en" => "Layers Panel",
+                                "ja" => "レイヤー管理パネル",
+                                "ko" => "레이어 관리 패널"
+                            },
+                            detail: tr! {
+                                "zh-Hans" => "展开底部抽屉，管理图层显隐、混合模式、不透明度与层级排序。",
+                                "zh-Hant" => "展開底部抽屜，管理圖層顯隱、混合模式、不透明度與層級排序。",
+                                "en" => "Open the bottom sheet to manage layer visibility, blend modes, opacity, and stacking order.",
+                                "ja" => "ボトムシートを開き、レイヤーの表示・合成モード・不透明度・順序を管理します。",
+                                "ko" => "하단 시트를 열어 레이어 표시, 블렌드 모드, 불투명도 및 순서를 관리합니다."
+                            },
+                        ) {
+                            Button(
+                                id: ph_sheet_layers,
+                                label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
+                                width: fill,
+                                height: 32,
+                                prominence: plain,
+                                variant: bare_tab_active,
+                            ) => draft.compact_sheet.set(CompactSheet::Layers)
+                        }
+                        Divider
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "画布与 3D 参考面板",
+                                "zh-Hant" => "畫布與 3D 參考面板",
+                                "en" => "Canvas & 3D Reference",
+                                "ja" => "キャンバス・3D 資料パネル",
+                                "ko" => "캔버스 및 3D 레퍼런스"
+                            },
+                            detail: tr! {
+                                "zh-Hans" => "展开底部抽屉，查看导航器、参考图卡片、3D 模型与透视尺设置。",
+                                "zh-Hant" => "展開底部抽屜，檢視導覽器、參考圖卡片、3D 模型與透視尺設定。",
+                                "en" => "Open the bottom sheet for the navigator, reference cards, 3D pose model, and perspective ruler.",
+                                "ja" => "ボトムシートを開き、ナビゲーター・参照画像・3D モデル・パース定規を操作します。",
+                                "ko" => "하단 시트를 열어 내비게이터, 참고 이미지, 3D 모델 및 투시 자를 조작합니다."
+                            },
+                        ) {
+                            Button(
+                                id: ph_sheet_3d,
+                                label: tr! { "zh-Hans" => "画布", "zh-Hant" => "畫布", "en" => "Canvas", "ja" => "キャンバス", "ko" => "캔버스" },
+                                width: fill,
+                                height: 32,
+                                prominence: plain,
+                                variant: bare_tab_active,
+                            ) => draft.compact_sheet.set(CompactSheet::Canvas3d)
+                        }
+                    }
+                }
+
+                if draft.compact_sheet != CompactSheet::None {
+                    BottomSheet(detents: both, drag_indicator: true) {
+                        Stack(variant: dock_panel) {
+                            Column(gap: 8, padding: 12) {
+                                Row(gap: 8, align: center) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "{s}", "zh-Hant" => "{s}", "en" => "{s}", "ja" => "{s}", "ko" => "{s}"; s: draft.compact_sheet },
+                                        style: headline,
+                                    )
+                                    Spacer
+                                    Tooltip(
+                                        content: tr! {
+                                            "zh-Hans" => "关闭面板",
+                                            "zh-Hant" => "關閉面板",
+                                            "en" => "Close Panel",
+                                            "ja" => "パネルを閉じる",
+                                            "ko" => "패널 닫기"
+                                        },
+                                        detail: tr! {
+                                            "zh-Hans" => "收起当前底部功能抽屉，返回全屏画布绘画视野。",
+                                            "zh-Hant" => "收合目前底部功能抽屜，返回全螢幕畫布繪畫視野。",
+                                            "en" => "Dismiss the active bottom sheet and return to the full canvas workspace.",
+                                            "ja" => "現在開いているボトムシートを閉じてキャンバス表示へ戻ります。",
+                                            "ko" => "현재 열린 하단 시트를 닫고 전체 캔버스 작업 화면으로 돌아갑니다."
+                                        },
+                                    ) {
+                                        IconButton(
+                                            id: ph_sheet_close,
+                                            icon: "xmark",
+                                            prominence: plain,
+                                            variant: sharp_tool,
+                                            label: tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Close", "ja" => "閉じる", "ko" => "닫기" },
+                                        ) => draft.compact_sheet.set(CompactSheet::None)
+                                    }
+                                }
+                                Divider
+                                ScrollView(indicators: hidden) {
+                                    Column(gap: 8) {
+                                        match draft.compact_sheet {
+                                            CompactSheet::None => {}
+                                            CompactSheet::ToolParams => {
+                                                tool_options_bar(app: app)
+                                                Divider
+                                                brush_quick_panel(app: app)
+                                            }
+                                            CompactSheet::Color => {
+                                                color_wheel_section(app: app)
+                                            }
+                                            CompactSheet::Layers => {
+                                                layers_panel(app: app)
+                                            }
+                                            CompactSheet::Canvas3d => {
+                                                navigator_section(app: app)
+                                                Divider
+                                                reference_and_3d_panel(app: app)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } => draft.compact_sheet.set(CompactSheet::None)
+                }
+            }
+        }
+    }
+}
+
+/// Bottom 26px micro status bar matching r3/pc.png & r3/ipad.png:
+/// `{zoom}× · {w} × {h} px · {deg}°` | `历史 {u}/{r}` | status notice | right bare `轮盘` `色卡` `双栏`.
+#[component]
+pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Stack(variant: status_strip, height: 26) {
+            Row(gap: 10, padding_x: 10, padding_y: 0, height: 26, align: center) {
+                Text(
+                    content: tr! {
+                        "zh-Hans" => "{z}× · {w} × {h} px · {deg}°",
+                        "zh-Hant" => "{z}× · {w} × {h} px · {deg}°",
+                        "en" => "{z}× · {w} × {h} px · {deg}°",
+                        "ja" => "{z}× · {w} × {h} px · {deg}°",
+                        "ko" => "{z}× · {w} × {h} px · {deg}°";
+                        z: app.view.zoom,
+                        w: app.canvas_width,
+                        h: app.canvas_height,
+                        deg: app.view.rotation_deg
+                    },
+                    style: code,
+                    emphasis: secondary,
+                    lines: 1,
+                )
+                Divider
+                Text(
+                    content: tr! {
+                        "zh-Hans" => "历史 {u}/{r}",
+                        "zh-Hant" => "歷史 {u}/{r}",
+                        "en" => "History {u}/{r}",
+                        "ja" => "履歴 {u}/{r}",
+                        "ko" => "기록 {u}/{r}";
+                        u: app.undo_count,
+                        r: app.redo_count
+                    },
+                    style: code,
+                    emphasis: secondary,
+                    lines: 1,
+                )
+                Text(content: app.status_notice, style: caption2, emphasis: secondary, lines: 1)
+                Spacer
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "快捷笔刷轮盘",
+                        "zh-Hant" => "快捷筆刷輪盤",
+                        "en" => "Quick Brush Wheel",
+                        "ja" => "クイックブラシホイール",
+                        "ko" => "빠른 브러시 휠"
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "开启或关闭画布上方的快捷笔刷轮盘，便于创作中快速切换常用笔刷。",
+                        "zh-Hant" => "開啟或關閉畫布上方的快捷筆刷輪盤，便於創作中快速切換常用筆刷。",
+                        "en" => "Toggle the floating quick brush wheel overlay for rapid preset switching while drawing.",
+                        "ja" => "キャンバス上にブラシ切替ホイールを表示・非表示にし、描画中に素早く持ち替えます。",
+                        "ko" => "캔버스 위 빠른 브러시 휠을 켜거나 꺼 작업 중 자주 쓰는 브러시를 즉시 전환합니다."
+                    },
+                ) {
+                    Button(
+                        id: status_wheel,
+                        label: tr! { "zh-Hans" => "轮盘", "zh-Hant" => "輪盤", "en" => "Wheel", "ja" => "ホイール", "ko" => "휠" },
+                        height: 22,
+                        prominence: plain,
+                        variant: sharp_toggle_off,
+                    ) => app.set_brush_wheel_open(!app.panels.brush_wheel_open)
+                }
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "浮动调色卡管理",
+                        "zh-Hant" => "浮動調色卡管理",
+                        "en" => "Floating Palette Manager",
+                        "ja" => "フローティング色見本管理",
+                        "ko" => "플로팅 색상 카드 관리"
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "打开调色板管理器，导入色卡、从画布提色或管理浮动调色卡。",
+                        "zh-Hant" => "開啟調色盤管理器，匯入色卡、從畫布提色或管理浮動調色卡。",
+                        "en" => "Open the palette manager to import palettes, sample canvas colors, or manage swatch cards.",
+                        "ja" => "パレット管理を開き、色見本の読み込みやキャンバスからの配色抽出を行います。",
+                        "ko" => "팔레트 관리자를 열어 팔레트 가져오기, 캔버스 색 추출 및 색상 카드를 관리합니다."
+                    },
+                ) {
+                    Button(
+                        id: status_palette,
+                        label: tr! { "zh-Hans" => "色卡", "zh-Hant" => "色卡", "en" => "Palettes", "ja" => "パレット", "ko" => "팔레트" },
+                        height: 22,
+                        prominence: plain,
+                        variant: sharp_toggle_off,
+                    ) => draft.palette_dialog_open.set(true)
+                }
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "右侧双栏停靠栏",
+                        "zh-Hant" => "右側雙欄停靠欄",
+                        "en" => "Right Dual-Column Dock",
+                        "ja" => "右サイド2カラムドック",
+                        "ko" => "오른쪽 이중 도크 패널"
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "展开或折叠右侧画室与图层双栏停靠面板，灵活平衡工具区与画布空间。",
+                        "zh-Hant" => "展開或收合右側畫室與圖層雙欄停靠面板，靈活平衡工具區與畫布空間。",
+                        "en" => "Expand or collapse the right Studio and Layers dock to balance tool access and canvas area.",
+                        "ja" => "右側のアトリエ＆レイヤードックを開閉し、作業領域とパネル表示を切り替えます。",
+                        "ko" => "오른쪽 스튜디오 및 레이어 도크를 펼치거나 접어 도구 접근성과 캔버스 공간을 조절합니다."
+                    },
+                ) {
+                    Button(
+                        id: status_right_toggle,
+                        label: tr! { "zh-Hans" => "双栏", "zh-Hant" => "雙欄", "en" => "Dock", "ja" => "ドック", "ko" => "도크" },
+                        height: 22,
+                        prominence: plain,
+                        variant: sharp_toggle_off,
+                    ) => app.toggle_panel("right")
+                }
+            }
+        }
+    }
+}

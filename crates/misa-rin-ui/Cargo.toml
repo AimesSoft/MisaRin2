@@ -1,0 +1,12 @@
+[package]
+name = "misa-rin-ui"
+description = "MisaRin2 Bern UI definitions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+bern.workspace = true
+misa-rin-protocol.workspace = true

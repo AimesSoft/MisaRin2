@@ -1,0 +1,5230 @@
+// Co-located WinUI 3 (`BERN_WINUI == 1`) / XAML Islands (`BERN_WINUI == 0`) native 240Hz
+// high-refresh painting canvas surface (`id: canvas_surface`) powered by:
+//   1. Dedicated above-normal-priority Direct3D 11 + Direct2D 1.1 render thread with
+//      triple-buffered `IDXGISwapChain2` (`DXGI_SWAP_EFFECT_FLIP_DISCARD`,
+//      `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT`, `SetMaximumFrameLatency(1)`)
+//      for true 240Hz VBlank pacing and zero UI-thread GPU blocking.
+//   2. Zero-JSON pan/zoom/rotate pipeline with per-VBlank input coalescing, exponentially
+//      damped smooth mouse-wheel zoom, horizontal wheel pan, and 1:1 precision touchpad tracking.
+//   3. Single-pass GPU glyph-atlas rulers (`rulerGlyphAtlas`) with pre-rotated -90° vertical
+//      digits: 0 offscreen `SetTarget` switches, 0 `DrawTextLayout`, 0 `SetTransform(Rotation)`,
+//      and 0 heap allocations per frame.
+//   4. `overlay_rev`-gated JSON parsing + canvas-space cached `ID2D1PathGeometry` and
+//      fixed-width `ID2D1StrokeStyle1` ring for zero-allocation 240Hz marching ants.
+//   5. Real presented FPS (500ms sliding window) + QPC frame time telemetry reported via
+//      `misarin_bridge_report_perf` (plus optional GPU atlas FPS pill when HUD is enabled).
+//
+// Compiled inside `namespace bern::winui::native_*` (and `bern::islands::native_*`),
+// so `bern_pch.h` already brings in `<windows.h>`, `<d3d11.h>`, `<dxgi1_6.h>`, `<d2d1_3.h>`,
+// `<dwrite.h>`, `<thread>`, `<mutex>`, `<atomic>`, `<chrono>`, `<cmath>`, `<algorithm>`,
+// `<array>`, `<vector>`, `<string>`, `<memory>`, `<cstring>`, `xaml::*`, `controls::*`,
+// `media::*`, `dispatching::*`, `Reactive::Run`, `BERN_WINUI`, `Props`, `Actions`, `Theme`,
+// `IBernWinUISwapChainPanelNative`, and `IBernIslandsSwapChainPanelNative`.
+// Do NOT add `#include <...>` inside this file because it is included inside a namespace.
+
+struct MisarinBridgeViewport {
+    double zoom;
+    double pan_x;
+    double pan_y;
+    double rotation_deg;
+    uint32_t canvas_w;
+    uint32_t canvas_h;
+    uint32_t flags;       // bit 0: show_rulers, bit 1: show_pixel_grid, bit 2: mirror_preview, bit 3: black_white_preview, bit 4: has_active_overlay, bit 5: is_spraying, bit 6: perf_overlay_enabled
+    uint32_t _pad;
+    uint64_t viewport_rev;
+    uint64_t overlay_rev;
+    uint64_t pixel_rev;
+};
+static_assert(sizeof(MisarinBridgeViewport) == 72, "MisarinBridgeViewport ABI layout mismatch");
+
+extern "C" {
+int32_t misarin_bridge_canvas_dimensions(uint32_t* out_w, uint32_t* out_h);
+int32_t misarin_bridge_pull_dirty_bgra_premul(
+    uint8_t* out_buf,
+    size_t buf_len,
+    uint32_t* out_w,
+    uint32_t* out_h,
+    uint32_t* out_x,
+    uint32_t* out_y,
+    uint32_t* out_rw,
+    uint32_t* out_rh,
+    uint64_t* out_pixel_rev
+);
+int32_t misarin_bridge_invalidate_present();
+int32_t misarin_bridge_pointer_event(
+    uint32_t kind,
+    double x,
+    double y,
+    double pressure,
+    double tilt_x,
+    double tilt_y,
+    uint32_t device_type,
+    uint32_t modifiers,
+    double timestamp_ms
+);
+int32_t misarin_bridge_gesture(
+    uint32_t kind,
+    double scale,
+    double rotation_rad,
+    double dx,
+    double dy
+);
+int32_t misarin_bridge_gesture_at(
+    uint32_t kind,
+    double scale,
+    double rotation_rad,
+    double dx,
+    double dy,
+    double focal_dx,
+    double focal_dy
+);
+int32_t misarin_bridge_spray_tick(double timestamp_ms);
+int32_t misarin_bridge_fit_view(double view_w, double view_h);
+int32_t misarin_bridge_overlay_json(uint8_t* out_buf, size_t buf_len);
+uint64_t misarin_bridge_revision();
+uint64_t misarin_bridge_pixel_revision();
+uint64_t misarin_bridge_overlay_revision();
+uint32_t misarin_bridge_dark_canvas_bg_rgb();
+uint32_t misarin_bridge_dark_ruler_bg_rgb();
+uint64_t misarin_bridge_viewport_revision();
+int32_t  misarin_bridge_read_viewport(MisarinBridgeViewport* out_vp);
+void     misarin_bridge_report_perf(uint32_t fps_x10, uint32_t frame_time_us);
+int32_t  misarin_bridge_text_is_editing();
+int32_t  misarin_bridge_text_insert(uint8_t const* utf8_ptr, size_t utf8_len);
+int32_t  misarin_bridge_text_set_preedit(
+    uint8_t const* utf8_ptr,
+    size_t utf8_len,
+    uint32_t sel_start_utf16,
+    uint32_t sel_len_utf16
+);
+int32_t  misarin_bridge_text_clear_preedit();
+int32_t  misarin_bridge_text_key_action(uint32_t action_code, uint32_t modifiers);
+int32_t  misarin_bridge_text_pointer_click(
+    double canvas_x,
+    double canvas_y,
+    uint32_t click_count,
+    uint32_t modifiers
+);
+int32_t  misarin_bridge_text_copy_selection(
+    uint8_t* out_buf,
+    size_t buf_len,
+    int32_t cut
+);
+int32_t  misarin_bridge_text_get_content_utf8(
+    uint8_t* out_buf,
+    size_t buf_len
+);
+int32_t  misarin_bridge_text_set_selection_utf16(uint32_t loc, uint32_t len);
+int32_t  misarin_bridge_text_get_ime_state(
+    float* out_x0,
+    float* out_y0,
+    float* out_x1,
+    float* out_y1,
+    uint32_t* out_sel_loc,
+    uint32_t* out_sel_len,
+    uint32_t* out_marked_loc,
+    uint32_t* out_marked_len
+);
+}
+
+static constexpr uint32_t TEXT_ACTION_LEFT = 1;
+static constexpr uint32_t TEXT_ACTION_RIGHT = 2;
+static constexpr uint32_t TEXT_ACTION_UP = 3;
+static constexpr uint32_t TEXT_ACTION_DOWN = 4;
+static constexpr uint32_t TEXT_ACTION_HOME = 5;
+static constexpr uint32_t TEXT_ACTION_END = 6;
+static constexpr uint32_t TEXT_ACTION_DOC_START = 7;
+static constexpr uint32_t TEXT_ACTION_DOC_END = 8;
+static constexpr uint32_t TEXT_ACTION_BACKSPACE = 9;
+static constexpr uint32_t TEXT_ACTION_DELETE = 10;
+static constexpr uint32_t TEXT_ACTION_NEWLINE = 11;
+static constexpr uint32_t TEXT_ACTION_TAB = 12;
+static constexpr uint32_t TEXT_ACTION_SELECT_ALL = 13;
+static constexpr uint32_t TEXT_ACTION_UNDO = 14;
+static constexpr uint32_t TEXT_ACTION_REDO = 15;
+static constexpr uint32_t TEXT_ACTION_COMMIT = 16;
+static constexpr uint32_t TEXT_ACTION_CANCEL = 17;
+static constexpr uint32_t TEXT_ACTION_TOGGLE_BOLD = 18;
+static constexpr uint32_t TEXT_ACTION_TOGGLE_ITALIC = 19;
+static constexpr uint32_t TEXT_ACTION_TOGGLE_UNDERLINE = 20;
+static constexpr uint32_t TEXT_ACTION_INCREASE_FONT_SIZE = 21;
+static constexpr uint32_t TEXT_ACTION_DECREASE_FONT_SIZE = 22;
+static constexpr uint32_t TEXT_ACTION_INCREASE_LETTER_SPACING = 23;
+static constexpr uint32_t TEXT_ACTION_DECREASE_LETTER_SPACING = 24;
+static constexpr uint32_t TEXT_ACTION_INCREASE_LINE_HEIGHT = 25;
+static constexpr uint32_t TEXT_ACTION_DECREASE_LINE_HEIGHT = 26;
+static constexpr uint32_t TEXT_ACTION_TOGGLE_STRIKETHROUGH = 27;
+
+// Local declaration of ID3D11Multithread (same IID as ID3D10Multithread in d3d11_4.h)
+// so we can enable D3D11 multithread protection without needing `<d3d11_4.h>` in pch.
+struct __declspec(uuid("9B7E4E00-342C-4106-A19F-4F2704F689F0")) IMisarinD3D11Multithread : ::IUnknown {
+    virtual void __stdcall Enter() = 0;
+    virtual void __stdcall Leave() = 0;
+    virtual BOOL __stdcall SetMultithreadProtected(BOOL bMTProtect) = 0;
+    virtual BOOL __stdcall GetMultithreadProtected() = 0;
+};
+
+#if BERN_WINUI
+using CanvasSwapChainPanelNative = IBernWinUISwapChainPanelNative;
+#else
+using CanvasSwapChainPanelNative = IBernIslandsSwapChainPanelNative;
+#endif
+
+struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
+    static constexpr double kRulerSize = 18.0;
+    static constexpr double kPi = 3.14159265358979323846;
+
+    // Viewport flags bitmask (strictly aligned with Rust `MisarinBridgeViewport.flags`).
+    static constexpr uint32_t kFlagShowRulers        = 1u << 0;
+    static constexpr uint32_t kFlagShowPixelGrid     = 1u << 1;
+    static constexpr uint32_t kFlagMirrorPreview     = 1u << 2;
+    static constexpr uint32_t kFlagBlackWhitePreview = 1u << 3;
+    static constexpr uint32_t kFlagHasActiveOverlay  = 1u << 4;
+    static constexpr uint32_t kFlagIsSpraying        = 1u << 5;
+    static constexpr uint32_t kFlagPerfOverlay       = 1u << 6;
+
+    // GPU glyph atlas layout (256x64 DIP, 16x16 cells).
+    static constexpr float kAtlasDipW = 256.0f;
+    static constexpr float kAtlasDipH = 64.0f;
+    static constexpr float kAtlasCellW = 16.0f;
+    static constexpr float kAtlasCellH = 16.0f;
+    static constexpr size_t kAtlasGlyphCount = 12; // '0'..'9', '-', '.'
+    static constexpr size_t kMarchingDashSlots = 40; // 0.25 DIP step over 10.0 DIP dash cycle
+
+    struct SrwGuard {
+        SRWLOCK* lock;
+        explicit SrwGuard(SRWLOCK& l) : lock(&l) { AcquireSRWLockExclusive(lock); }
+        ~SrwGuard() { ReleaseSRWLockExclusive(lock); }
+        SrwGuard(SrwGuard const&) = delete;
+        SrwGuard& operator=(SrwGuard const&) = delete;
+    };
+
+    struct ComApartmentGuard {
+        ComApartmentGuard() { winrt::init_apartment(winrt::apartment_type::multi_threaded); }
+        ~ComApartmentGuard() { winrt::uninit_apartment(); }
+        ComApartmentGuard(ComApartmentGuard const&) = delete;
+        ComApartmentGuard& operator=(ComApartmentGuard const&) = delete;
+    };
+
+    // Lightweight cached overlay structs (parsed ONLY on render thread when `overlay_rev` advances).
+    struct PerspLine {
+        double x0 = 0.0;
+        double y0 = 0.0;
+        double x1 = 0.0;
+        double y1 = 0.0;
+        bool isHorizon = false;
+    };
+    struct Pt2 {
+        double x = 0.0;
+        double y = 0.0;
+    };
+    struct FtHandle {
+        double x = 0.0;
+        double y = 0.0;
+        bool isRotation = false;
+    };
+    struct SelectionPreview {
+        bool active = false;
+        std::wstring shape;
+        bool additive = true;
+        bool closed = false;
+        double bounds[4] = {0.0, 0.0, 0.0, 0.0};
+        std::vector<Pt2> points;
+        bool hasHover = false;
+        Pt2 hover{};
+    };
+    struct ShapePreview {
+        bool active = false;
+        std::wstring variant;
+        bool filled = false;
+        double strokeWidth = 2.0;
+        uint32_t colorArgb = 0xFF000000u;
+        Pt2 start{};
+        Pt2 end{};
+        std::vector<Pt2> points;
+    };
+    struct PerspectivePenPreview {
+        bool active = false;
+        Pt2 anchor{};
+        Pt2 target{};
+        Pt2 snapped{};
+        bool valid = false;
+    };
+    struct CurvePenState {
+        bool active = false;
+        bool placing = false;
+        bool hasAnchor = false;
+        Pt2 anchor{};
+        bool hasEnd = false;
+        Pt2 end{};
+        bool hasControl = false;
+        Pt2 control{};
+        std::vector<Pt2> previewPoints;
+    };
+    struct TextHandle {
+        std::wstring kind;
+        Pt2 pos{};
+    };
+    struct TextQuad {
+        std::array<Pt2, 4> pts{};
+    };
+    struct TextSegment {
+        Pt2 p0{};
+        Pt2 p1{};
+    };
+    struct TextPreview {
+        bool active = false;
+        uint64_t sessionSeq = 0;
+        Pt2 origin{};
+        double bounds[4] = {0.0, 0.0, 0.0, 0.0};
+        bool hasBounds = false;
+        bool hasCorners = false;
+        std::array<Pt2, 4> corners{};
+        bool hasCaret = false;
+        TextSegment caret{};
+        std::vector<TextQuad> selectionQuads;
+        std::vector<TextSegment> preeditUnderlines;
+        std::vector<TextHandle> handles;
+        std::wstring hoverCursor = L"ibeam";
+        bool isBoxMode = false;
+        double rotationDeg = 0.0;
+        bool hasPreedit = false;
+        bool hasSelection = false;
+        bool hasCreatingBox = false;
+        double creatingBox[4] = {0.0, 0.0, 0.0, 0.0};
+        uint64_t caretRev = 0;
+        bool vertical = false;
+    };
+    struct TextHover {
+        bool active = false;
+        double bounds[4] = {0.0, 0.0, 0.0, 0.0};
+        bool hasCorners = false;
+        std::array<Pt2, 4> corners{};
+    };
+
+    struct GlyphAtlasKey {
+        uint64_t dpiScaleBits = 0;
+        bool isDark = true;
+        uint32_t darkRulerRgb = 0;
+
+        bool operator==(GlyphAtlasKey const& o) const {
+            return dpiScaleBits == o.dpiScaleBits &&
+                   isDark == o.isDark &&
+                   darkRulerRgb == o.darkRulerRgb;
+        }
+        bool operator!=(GlyphAtlasKey const& o) const { return !(*this == o); }
+    };
+
+    // Short-lock shared mailbox between UI thread and independent 240Hz render thread.
+    struct SharedInputState {
+        // Panel metrics (written on UI thread: Loaded / SizeChanged / CompositionScaleChanged)
+        double panelWidth = 0.0;
+        double panelHeight = 0.0;
+        float scaleX = 1.0f;
+        float scaleY = 1.0f;
+
+        // Theme & reactive props (written on UI thread: Reactive::Run / ActualThemeChanged)
+        bool isDark = true;
+        bool propShowPixelGrid = false;
+        bool propMonochromePreview = false;
+        bool propMirrorPreview = false;
+        uint32_t propCanvasWidth = 1024;
+        uint32_t propCanvasHeight = 1024;
+        double propZoom = 1.0;
+        double propRotationDeg = 0.0;
+        bool propDirty = true;
+
+        // Hover & interaction state (written on UI thread, consumed on render thread)
+        bool hoverValid = false;
+        double hoverViewX = 0.0;
+        double hoverViewY = 0.0;
+        bool navOverlayHidden = false;
+        bool pointerDown = false;
+        bool isSpraying = false;
+        double lastDispatchTsMs = 0.0;
+        double lastDispatchNowMs = 0.0;
+
+        // Zero-JSON frame-batched pan/rotate/touchpad-zoom deltas
+        double pendingPanDx = 0.0;
+        double pendingPanDy = 0.0;
+        double pendingRotateRad = 0.0;
+        double pendingImmediateZoom = 1.0;
+        double immediateZoomFocalDx = 0.0;
+        double immediateZoomFocalDy = 0.0;
+
+        // Exponentially damped smooth mouse-wheel zoom state
+        double dampedZoomRemaining = 1.0;
+        double dampedZoomFocalDx = 0.0;
+        double dampedZoomFocalDy = 0.0;
+        bool dampedZoomActive = false;
+
+        // End-of-gesture status-bar flush & viewport auto-fit triggers
+        bool pendingGestureEndFlush = false;
+        bool pendingAutoFit = false;
+
+        // Wake & lifecycle flags
+        bool renderDirty = true;
+        bool stopRequested = false;
+
+        // Render -> UI readback cache (authoritative viewport/tool/cursor metadata)
+        double uiZoom = 1.0;
+        double uiPanX = 0.0;
+        double uiPanY = 0.0;
+        double uiRotationDeg = 0.0;
+        uint32_t uiCanvasWidth = 1024;
+        uint32_t uiCanvasHeight = 1024;
+        bool uiShowRulers = true;
+        bool uiMirrorPreview = false;
+        bool uiHasViewport = false;
+        std::wstring uiActiveTool = L"pen";
+        std::wstring uiCursorKind = L"brush";
+        bool uiTextPreviewActive = false;
+        uint64_t uiTextSessionSeq = 0;
+        uint64_t uiTextCaretRev = 0;
+        std::wstring uiTextHoverCursor = L"ibeam";
+        bool uiTextVertical = false;
+        bool uiTextHasCaret = false;
+        double uiTextCaretX0 = 0.0;
+        double uiTextCaretY0 = 0.0;
+        double uiTextCaretX1 = 0.0;
+        double uiTextCaretY1 = 0.0;
+        double uiTextPreviewBounds[4] = {0.0, 0.0, 0.0, 0.0};
+    };
+
+    // -------------------------------------------------------------------------
+    // UI-Thread-Owned XAML Objects & Synchronization Handles
+    // -------------------------------------------------------------------------
+    controls::ContentControl host;
+    controls::SwapChainPanel panel;
+    controls::Canvas imeCanvas;
+    controls::TextBox imeProxy;
+    dispatching::DispatcherQueue dispatcherQueue{nullptr};
+    std::weak_ptr<CanvasSurfaceState> selfWeak;
+
+    SRWLOCK sharedLock{};
+    CONDITION_VARIABLE wakeCv{};
+    HANDLE stopEvent = nullptr;
+    std::thread renderThread;
+    SharedInputState shared{};
+    std::atomic<bool> uiDisposed{false};
+    std::atomic<uint64_t> swapChainGeneration{0};
+
+    // UI-thread local state (never touched by render thread).
+    double uiCachedPanelWidth = 0.0;
+    double uiCachedPanelHeight = 0.0;
+    int64_t lastPropRevision = -1;
+    double lastPropZoom = -1.0;
+    double lastPropRot = -9999.0;
+    double lastPropDarkBrightness = -1.0;
+    bool uiIsDark = true;
+    bool uiTouchDrawingEnabled = true;
+    bool uiStylusPressureEnabled = true;
+#if BERN_WINUI
+    int lastAppliedCursorShape = -1;
+#endif
+    bool uiHoverValid = false;
+    double uiHoverViewX = 0.0;
+    double uiHoverViewY = 0.0;
+    double uiCursorCanvasX = 0.0;
+    double uiCursorCanvasY = 0.0;
+    bool lastHoverInTextBounds = false;
+    std::wstring lastTextHoverCursor = L"ibeam";
+    bool imeComposing = false;
+    bool suppressImeProxyEvents = false;
+    std::string lastSentPreeditUtf8;
+    bool uiLastTextSessionActive = false;
+    uint64_t uiLastTextSessionSeq = 0;
+    double lastImeProxyLeft = -10000.0;
+    double lastImeProxyTop = -10000.0;
+    double lastImeProxyHeight = -1.0;
+    double lastLeftClickMs = 0.0;
+    double lastLeftClickViewX = 0.0;
+    double lastLeftClickViewY = 0.0;
+    uint32_t leftClickCount = 0;
+    bool pointerDown = false;
+    bool middlePanning = false;
+    bool toolPanning = false;
+    bool toolRotating = false;
+    bool spacePressed = false;
+    uint32_t activePointerId = 0;
+    double lastPanX = 0.0;
+    double lastPanY = 0.0;
+    double rotateStartDeg = 0.0;
+    double rotateTrackedDeg = 0.0;
+    double rotateDragAccumRad = 0.0;
+    uint64_t lastStrokeTs = 0;
+    double lastStrokeViewX = 0.0;
+    double lastStrokeViewY = 0.0;
+    double lastStrokePressure = 1.0;
+    bool hasLastStrokePt = false;
+    double lastDispatchTsMs = 0.0;
+    double lastDispatchNowMs = 0.0;
+
+    // Window-level key hooks (UI thread only, unregistered in Unloaded).
+    winrt::weak_ref<xaml::UIElement> keyRootWeak;
+    winrt::event_token previewKeyDownToken{};
+    winrt::event_token previewKeyUpToken{};
+
+    // -------------------------------------------------------------------------
+    // Render-Thread-Exclusively-Owned GPU Resources & Render State
+    // -------------------------------------------------------------------------
+    winrt::com_ptr<ID3D11Device> d3dDevice;
+    winrt::com_ptr<IDXGIFactory2> dxgiFactory;
+    winrt::com_ptr<ID2D1Factory1> d2dFactory;
+    winrt::com_ptr<ID2D1Device> d2dDevice;
+    winrt::com_ptr<ID2D1DeviceContext> d2dContext;
+    winrt::com_ptr<IDWriteFactory> dwriteFactory;
+    winrt::com_ptr<IDWriteTextFormat> rulerTextFormat;
+    winrt::com_ptr<IDWriteTextFormat> cornerTextFormat;
+    winrt::com_ptr<IDXGISwapChain1> swapChain;
+    HANDLE waitableObject = nullptr;
+    UINT swapChainFlags = 0;
+    D2D1_ALPHA_MODE swapChainAlphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+    winrt::com_ptr<ID2D1Bitmap1> backBufferBitmap;
+    winrt::com_ptr<ID2D1Bitmap1> canvasBitmap;
+    winrt::com_ptr<ID2D1Bitmap1> rulerGlyphAtlas;
+    winrt::com_ptr<ID2D1BitmapBrush> checkerBrush;
+    winrt::com_ptr<ID2D1SolidColorBrush> solidBrush;
+
+    // Cached fixed-screen-width stroke styles & selection geometries (0 per-frame allocations).
+    winrt::com_ptr<ID2D1StrokeStyle1> selectionSolidStroke;
+    std::array<winrt::com_ptr<ID2D1StrokeStyle1>, kMarchingDashSlots> selectionDashStrokes{};
+    winrt::com_ptr<ID2D1StrokeStyle> selectionPreviewDashStroke;
+    winrt::com_ptr<ID2D1StrokeStyle> textPreviewDashStroke;
+    winrt::com_ptr<ID2D1StrokeStyle> textBoxDashStroke;
+    winrt::com_ptr<ID2D1StrokeStyle> textPointDashStroke;
+    winrt::com_ptr<ID2D1StrokeStyle> curveCtrlDashStroke;
+    winrt::com_ptr<ID2D1StrokeStyle> roundSolidStroke;
+    std::vector<winrt::com_ptr<ID2D1PathGeometry>> cachedSelectionGeometries;
+    bool selectionGeometriesDirty = true;
+
+    // Glyph atlas metadata (physical-pixel-snapped DIP advances & source rects).
+    GlyphAtlasKey glyphAtlasKey{};
+    bool glyphAtlasValid = false;
+    std::array<float, kAtlasGlyphCount> glyphAdvance{};
+    std::array<float, kAtlasGlyphCount> glyphCellX{};
+    std::array<float, kAtlasGlyphCount> glyphBoxW{};
+    std::array<float, kAtlasGlyphCount> glyphBoxHVert{};
+    float glyphRow1Bottom = kAtlasCellH * 2.0f;
+    float glyphLineH = 14.0f;
+    float glyphLineWVert = 14.0f;
+    D2D1_RECT_F cornerPxSrc{};
+    D2D1_RECT_F perfFpsLabelSrc{};
+    float perfFpsLabelW = 18.0f;
+
+    UINT chainWidth = 0;
+    UINT chainHeight = 0;
+    float lastScaleX = 1.0f;
+    float lastScaleY = 1.0f;
+    bool swapChainTransformDirty = true;
+    uint32_t bitmapWidth = 0;
+    uint32_t bitmapHeight = 0;
+
+    std::vector<uint8_t> dirtyBuffer;
+    std::vector<uint8_t> jsonBuffer;
+    uint64_t lastPixelRev = 0;
+    uint64_t lastViewportRev = 0;
+    uint64_t lastOverlayRev = 0;
+    bool hasSyncedOverlay = false;
+    bool triedInitialPixelPull = false;
+    bool autoFitted = false;
+    uint32_t lastAutoFitW = 0;
+    uint32_t lastAutoFitH = 0;
+
+    // Render-thread authoritative viewport & display state.
+    bool hasViewportData = false;
+    double zoom = 1.0;
+    double panX = 0.0;
+    double panY = 0.0;
+    double rotationDeg = 0.0;
+    uint32_t canvasWidth = 1024;
+    uint32_t canvasHeight = 1024;
+    bool showRulers = true;
+    bool showPixelGrid = false;
+    bool overlayPixelGrid = false;
+    bool monochromePreview = false;
+    bool mirrorPreview = false;
+    bool bridgeIsSpraying = false;
+    bool perfOverlayEnabled = false;
+    bool renderIsDark = true;
+    uint32_t lastDarkCanvasRgb = 0x282828;
+    uint32_t lastDarkRulerRgb = 0x323232;
+
+    // Render-thread snapshot of hover/interaction state for current frame.
+    bool frameHoverValid = false;
+    double frameHoverViewX = 0.0;
+    double frameHoverViewY = 0.0;
+    bool frameNavOverlayHidden = false;
+
+    // Render-thread cached overlay geometry (updated ONLY when `overlay_rev` changes).
+    std::wstring activeTool = L"pen";
+    std::wstring cursorKind = L"brush";
+    bool perspectiveVisible = false;
+    std::vector<PerspLine> perspectiveLines;
+    std::vector<Pt2> perspectiveHandles;
+    std::vector<std::vector<Pt2>> selectionPolygons;
+    SelectionPreview selectionPreview;
+    ShapePreview shapePreview;
+    PerspectivePenPreview perspectivePenPreview;
+    bool freeTransformActive = false;
+    std::array<Pt2, 4> freeTransformCorners{};
+    std::vector<FtHandle> freeTransformHandles;
+    std::vector<Pt2> curvePoints;
+    CurvePenState curvePen;
+    TextPreview textPreview;
+    TextHover textHover;
+    bool lastCaretBlinkActive = false;
+    uint64_t lastCaretBlinkSessionSeq = 0;
+    uint64_t lastCaretBlinkRev = 0;
+    double caretBlinkAnchorMs = 0.0;
+    float currentCaretAlpha = 1.0f;
+    float lastRenderedCaretAlpha = 1.0f;
+    bool overlayCursorVisible = false;
+    double cursorCanvasX = 0.0;
+    double cursorCanvasY = 0.0;
+    double cursorDiameter = 8.0;
+    double marchingPhase = 0.0;
+    bool hasMarchingAnts = false;
+
+    // Render-thread FPS & frame time telemetry (500ms sliding window).
+    static constexpr size_t kFpsRingCap = 512;
+    std::array<double, kFpsRingCap> presentRingMs{};
+    size_t presentRingHead = 0;
+    size_t presentRingCount = 0;
+    double lastPresentMs = 0.0;
+    double lastPerfReportMs = 0.0;
+    double smoothedFrameUs = 0.0;
+    uint32_t displayedFpsX10 = 0;
+    uint32_t displayedFrameTimeUs = 0;
+    bool reportedIdleZero = true;
+
+    static constexpr uint32_t kPtrDown = 0;
+    static constexpr uint32_t kPtrMove = 1;
+    static constexpr uint32_t kPtrUp = 2;
+    static constexpr uint32_t kPtrCancel = 3;
+    static constexpr uint32_t kPtrHover = 4;
+
+    static constexpr uint32_t kDevMouse = 0;
+    static constexpr uint32_t kDevStylus = 1;
+    static constexpr uint32_t kDevTouch = 2;
+    static constexpr uint32_t kDevStylusEraser = 3;
+
+    static constexpr uint32_t kModShift = 1;
+    static constexpr uint32_t kModAlt = 2;
+    static constexpr uint32_t kModCtrl = 4;
+    static constexpr uint32_t kModMeta = 8;
+    static constexpr uint32_t kModSpace = 16;
+
+    static constexpr uint32_t kGesturePinchPanRotate = 0;
+
+    CanvasSurfaceState() {
+        InitializeSRWLock(&sharedLock);
+        InitializeConditionVariable(&wakeCv);
+        stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    }
+
+    ~CanvasSurfaceState() {
+        StopRenderThread(false);
+        if (stopEvent) {
+            CloseHandle(stopEvent);
+            stopEvent = nullptr;
+        }
+    }
+
+    static LARGE_INTEGER QpcFreq() {
+        static LARGE_INTEGER freq = [] {
+            LARGE_INTEGER f{};
+            QueryPerformanceFrequency(&f);
+            return f;
+        }();
+        return freq;
+    }
+
+    static double NowMs() {
+        LARGE_INTEGER freq = QpcFreq();
+        LARGE_INTEGER counter{};
+        QueryPerformanceCounter(&counter);
+        return freq.QuadPart > 0
+            ? (static_cast<double>(counter.QuadPart) * 1000.0) / static_cast<double>(freq.QuadPart)
+            : 0.0;
+    }
+
+    static uint32_t FloatBits(float v) {
+        if (v == 0.0f) v = 0.0f;
+        uint32_t bits = 0;
+        static_assert(sizeof(bits) == sizeof(v), "float must be 32-bit");
+        std::memcpy(&bits, &v, sizeof(bits));
+        return bits;
+    }
+
+    static uint64_t PackDpiScaleBits(float sx, float sy) {
+        return (static_cast<uint64_t>(FloatBits(sx)) << 32) | static_cast<uint64_t>(FloatBits(sy));
+    }
+
+    // -------------------------------------------------------------------------
+    // Thread Lifecycle & Cross-Thread Coordination
+    // -------------------------------------------------------------------------
+
+    void WakeRenderThread() {
+        {
+            SrwGuard g(sharedLock);
+            shared.renderDirty = true;
+        }
+        WakeAllConditionVariable(&wakeCv);
+    }
+
+    void StartRenderThread() {
+        if (renderThread.joinable()) {
+            WakeRenderThread();
+            return;
+        }
+        dispatching::DispatcherQueue q{nullptr};
+#if BERN_WINUI
+        q = panel.DispatcherQueue();
+#endif
+        if (!q) {
+            q = dispatching::DispatcherQueue::GetForCurrentThread();
+        }
+        {
+            SrwGuard g(sharedLock);
+            dispatcherQueue = q;
+            shared.stopRequested = false;
+            shared.renderDirty = true;
+        }
+        if (stopEvent) {
+            ResetEvent(stopEvent);
+        }
+        uiDisposed.store(false, std::memory_order_release);
+        // Raw `this` is lifetime-safe because `StopRenderThread()` joins `renderThread`
+        // before `~CanvasSurfaceState()` destroys any member, avoiding shared_ptr cycles.
+        renderThread = std::thread([this]() {
+            this->RenderThreadMain();
+        });
+    }
+
+    void StopRenderThread(bool detachPanelFromUiThread) {
+        uiDisposed.store(true, std::memory_order_release);
+        swapChainGeneration.fetch_add(1, std::memory_order_acq_rel);
+        if (stopEvent) {
+            SetEvent(stopEvent);
+        }
+        {
+            SrwGuard g(sharedLock);
+            shared.stopRequested = true;
+            shared.renderDirty = true;
+        }
+        WakeAllConditionVariable(&wakeCv);
+        if (renderThread.joinable()) {
+            renderThread.join();
+        }
+        if (detachPanelFromUiThread && panel) {
+            if (auto native = panel.try_as<CanvasSwapChainPanelNative>()) {
+                native->SetSwapChain(nullptr);
+            }
+        }
+    }
+
+    void EnqueueSetSwapChainOnUi(winrt::com_ptr<IDXGISwapChain1> sc, uint64_t gen) {
+        dispatching::DispatcherQueue q{nullptr};
+        {
+            SrwGuard g(sharedLock);
+            q = dispatcherQueue;
+        }
+        if (!q) return;
+        auto weak = selfWeak;
+        q.TryEnqueue([weak, sc = std::move(sc), gen]() {
+            auto s = weak.lock();
+            if (!s || s->uiDisposed.load(std::memory_order_acquire)) return;
+            if (s->swapChainGeneration.load(std::memory_order_acquire) != gen) return;
+            if (auto native = s->panel.try_as<CanvasSwapChainPanelNative>()) {
+                native->SetSwapChain(sc ? sc.get() : nullptr);
+                if (sc) {
+                    s->WakeRenderThread();
+                }
+            }
+        });
+    }
+
+    void EnqueueCursorUpdateOnUi() {
+        dispatching::DispatcherQueue q{nullptr};
+        {
+            SrwGuard g(sharedLock);
+            q = dispatcherQueue;
+        }
+        if (!q) return;
+        auto weak = selfWeak;
+        q.TryEnqueue([weak]() {
+            auto s = weak.lock();
+            if (!s || s->uiDisposed.load(std::memory_order_acquire)) return;
+            s->UpdateCursor();
+        });
+    }
+
+    void EnqueueTextImeSyncOnUi(bool allowFocus) {
+        dispatching::DispatcherQueue q{nullptr};
+        {
+            SrwGuard g(sharedLock);
+            q = dispatcherQueue;
+        }
+        if (!q) return;
+        auto weak = selfWeak;
+        q.TryEnqueue([weak, allowFocus]() {
+            auto s = weak.lock();
+            if (!s || s->uiDisposed.load(std::memory_order_acquire)) return;
+            s->SyncTextImeFocusAndPositionOnUi(allowFocus);
+        });
+    }
+
+    // -------------------------------------------------------------------------
+    // UI-Thread Helpers (Zero D3D/D2D, Zero JSON)
+    // -------------------------------------------------------------------------
+
+    uint32_t CurrentModifiers() const {
+        uint32_t m = 0;
+        if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) m |= kModShift;
+        if ((GetKeyState(VK_MENU) & 0x8000) != 0) m |= kModAlt;
+        if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) m |= kModCtrl;
+        if ((GetKeyState(VK_LWIN) & 0x8000) != 0 || (GetKeyState(VK_RWIN) & 0x8000) != 0) m |= kModMeta;
+        if (spacePressed || (GetKeyState(VK_SPACE) & 0x8000) != 0) m |= kModSpace;
+        return m;
+    }
+
+    static bool HasCommandModifiersHeld() {
+        return (GetKeyState(VK_CONTROL) & 0x8000) != 0 ||
+               (GetKeyState(VK_MENU) & 0x8000) != 0 ||
+               (GetKeyState(VK_LWIN) & 0x8000) != 0 ||
+               (GetKeyState(VK_RWIN) & 0x8000) != 0;
+    }
+
+    bool HasOpenPopupOrDialog() const {
+        auto xr = host.XamlRoot();
+        if (!xr) return false;
+        auto popups = media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xr);
+        return popups && popups.Size() > 0;
+    }
+
+    bool IsImeProxyNode(winrt::Windows::Foundation::IInspectable const& obj) const {
+        if (!obj || !imeProxy) return false;
+        auto el = obj.try_as<xaml::DependencyObject>();
+        auto proxyEl = imeProxy.try_as<xaml::DependencyObject>();
+        if (!el || !proxyEl) return false;
+        if (el == proxyEl) return true;
+        for (auto node = media::VisualTreeHelper::GetParent(el); node;
+             node = media::VisualTreeHelper::GetParent(node)) {
+            if (node == proxyEl) return true;
+        }
+        return false;
+    }
+
+    bool IsImeProxyFocused() const {
+        auto xr = host.XamlRoot();
+        if (!xr) return false;
+        auto focused = xaml::Input::FocusManager::GetFocusedElement(xr);
+        return IsImeProxyNode(focused);
+    }
+
+    bool IsExternalTextControlFocused() const {
+        auto xr = host.XamlRoot();
+        if (!xr) return false;
+        auto focused = xaml::Input::FocusManager::GetFocusedElement(xr);
+        if (!focused || IsImeProxyNode(focused)) return false;
+        auto isEditableNode = [&](winrt::Windows::Foundation::IInspectable const& obj) -> bool {
+            if (!obj || IsImeProxyNode(obj)) return false;
+            if (obj.try_as<controls::TextBox>() ||
+                obj.try_as<controls::PasswordBox>() ||
+                obj.try_as<controls::RichEditBox>() ||
+                obj.try_as<controls::AutoSuggestBox>()) {
+                return true;
+            }
+            if (auto cb = obj.try_as<controls::ComboBox>()) {
+                if (cb.IsEditable()) return true;
+            }
+            return false;
+        };
+        if (isEditableNode(focused)) return true;
+        for (auto node = focused.try_as<xaml::DependencyObject>(); node;
+             node = media::VisualTreeHelper::GetParent(node)) {
+            if (isEditableNode(node)) return true;
+        }
+        return false;
+    }
+
+    bool IsTextInputFocused() const {
+        if (misarin_bridge_text_is_editing() != 0) {
+            return true;
+        }
+        return IsExternalTextControlFocused();
+    }
+
+    void RefreshPanelMetricsOnUi(bool requestAutoFit) {
+        double w = panel.ActualWidth();
+        double h = panel.ActualHeight();
+        float sx = (std::max)(0.5f, panel.CompositionScaleX());
+        float sy = (std::max)(0.5f, panel.CompositionScaleY());
+        if (w > 0.0) uiCachedPanelWidth = w;
+        if (h > 0.0) uiCachedPanelHeight = h;
+        {
+            SrwGuard g(sharedLock);
+            if (w > 0.0) shared.panelWidth = w;
+            if (h > 0.0) shared.panelHeight = h;
+            shared.scaleX = sx;
+            shared.scaleY = sy;
+            if (requestAutoFit) shared.pendingAutoFit = true;
+            shared.renderDirty = true;
+        }
+        WakeAllConditionVariable(&wakeCv);
+    }
+
+    // Ultra-fast zero-JSON viewport snapshot read for UI-thread input coordinate mapping.
+    void SyncUiViewportFromBridgeFast() {
+        MisarinBridgeViewport vp{};
+        if (misarin_bridge_read_viewport(&vp) != 0) {
+            SrwGuard g(sharedLock);
+            shared.uiZoom = (std::max)(0.05, vp.zoom);
+            shared.uiPanX = vp.pan_x;
+            shared.uiPanY = vp.pan_y;
+            shared.uiRotationDeg = vp.rotation_deg;
+            if (vp.canvas_w >= 1) shared.uiCanvasWidth = vp.canvas_w;
+            if (vp.canvas_h >= 1) shared.uiCanvasHeight = vp.canvas_h;
+            shared.uiShowRulers = (vp.flags & kFlagShowRulers) != 0;
+            shared.uiMirrorPreview = (vp.flags & kFlagMirrorPreview) != 0;
+            shared.uiHasViewport = true;
+        }
+    }
+
+    double UiEffectiveRulerSize() {
+        SrwGuard g(sharedLock);
+        return shared.uiShowRulers ? kRulerSize : 0.0;
+    }
+
+    bool IsHoveringActiveTextBoundsUi() {
+        bool active = false;
+        double bounds[4]{};
+        {
+            SrwGuard g(sharedLock);
+            active = shared.uiTextPreviewActive;
+            for (int i = 0; i < 4; ++i) bounds[i] = shared.uiTextPreviewBounds[i];
+        }
+        if (!active || !uiHoverValid) return false;
+        double minX = (std::min)(bounds[0], bounds[2]);
+        double maxX = (std::max)(bounds[0], bounds[2]);
+        double minY = (std::min)(bounds[1], bounds[3]);
+        double maxY = (std::max)(bounds[1], bounds[3]);
+        return uiCursorCanvasX >= minX && uiCursorCanvasX <= maxX &&
+               uiCursorCanvasY >= minY && uiCursorCanvasY <= maxY;
+    }
+
+    void UpdateCursor() {
+        std::wstring curKind;
+        bool textActive = false;
+        std::wstring textHoverCur;
+        {
+            SrwGuard g(sharedLock);
+            curKind = shared.uiCursorKind;
+            textActive = shared.uiTextPreviewActive;
+            textHoverCur = shared.uiTextHoverCursor;
+        }
+        bool inTextBounds = IsHoveringActiveTextBoundsUi();
+        lastHoverInTextBounds = inTextBounds;
+        lastTextHoverCursor = textHoverCur;
+#if BERN_WINUI
+        auto shape = winrt::Microsoft::UI::Input::InputSystemCursorShape::Arrow;
+        if (spacePressed || middlePanning || toolPanning || curKind == L"hand") {
+            shape = winrt::Microsoft::UI::Input::InputSystemCursorShape::Hand;
+        } else if (toolRotating || curKind == L"rotate") {
+            shape = winrt::Microsoft::UI::Input::InputSystemCursorShape::SizeAll;
+        } else if (textActive) {
+            if (textHoverCur == L"move") {
+                shape = winrt::Microsoft::UI::Input::InputSystemCursorShape::SizeAll;
+            } else if (textHoverCur == L"resize_ew") {
+                shape = winrt::Microsoft::UI::Input::InputSystemCursorShape::SizeWestEast;
+            } else if (textHoverCur == L"resize_ns") {
+                shape = winrt::Microsoft::UI::Input::InputSystemCursorShape::SizeNorthSouth;
+            } else if (textHoverCur == L"resize_nwse") {
+                shape = winrt::Microsoft::UI::Input::InputSystemCursorShape::SizeNorthwestSoutheast;
+            } else if (textHoverCur == L"resize_nesw") {
+                shape = winrt::Microsoft::UI::Input::InputSystemCursorShape::SizeNortheastSouthwest;
+            } else if (textHoverCur == L"rotate") {
+                shape = winrt::Microsoft::UI::Input::InputSystemCursorShape::Hand;
+            } else {
+                shape = winrt::Microsoft::UI::Input::InputSystemCursorShape::IBeam;
+            }
+        } else if (curKind == L"text") {
+            shape = inTextBounds
+                ? winrt::Microsoft::UI::Input::InputSystemCursorShape::SizeAll
+                : winrt::Microsoft::UI::Input::InputSystemCursorShape::IBeam;
+        } else if (curKind == L"crosshair" || curKind == L"eyedropper" ||
+                   curKind == L"bucket" || curKind == L"wand") {
+            shape = winrt::Microsoft::UI::Input::InputSystemCursorShape::Cross;
+        }
+        int shapeVal = static_cast<int>(shape);
+        if (shapeVal != lastAppliedCursorShape) {
+            lastAppliedCursorShape = shapeVal;
+            panel.as<xaml::IUIElementProtected>().ProtectedCursor(
+                winrt::Microsoft::UI::Input::InputSystemCursor::Create(shape)
+            );
+        }
+#else
+        LPCWSTR cur = IDC_ARROW;
+        if (spacePressed || middlePanning || toolPanning || curKind == L"hand") {
+            cur = IDC_HAND;
+        } else if (toolRotating || curKind == L"rotate") {
+            cur = IDC_SIZEALL;
+        } else if (textActive) {
+            if (textHoverCur == L"move") {
+                cur = IDC_SIZEALL;
+            } else if (textHoverCur == L"resize_ew") {
+                cur = IDC_SIZEWE;
+            } else if (textHoverCur == L"resize_ns") {
+                cur = IDC_SIZENS;
+            } else if (textHoverCur == L"resize_nwse") {
+                cur = IDC_SIZENWSE;
+            } else if (textHoverCur == L"resize_nesw") {
+                cur = IDC_SIZENESW;
+            } else if (textHoverCur == L"rotate") {
+                cur = IDC_HAND;
+            } else {
+                cur = IDC_IBEAM;
+            }
+        } else if (curKind == L"text") {
+            cur = inTextBounds ? IDC_SIZEALL : IDC_IBEAM;
+        } else if (curKind == L"crosshair" || curKind == L"eyedropper" ||
+                   curKind == L"bucket" || curKind == L"wand") {
+            cur = IDC_CROSS;
+        }
+        SetCursor(LoadCursorW(nullptr, cur));
+#endif
+    }
+
+    static void ComputeViewToCanvas(
+        double vx,
+        double vy,
+        double vw,
+        double vh,
+        double rulerInset,
+        double vpZoom,
+        double vpPanX,
+        double vpPanY,
+        double vpRotDeg,
+        uint32_t vpCanvasW,
+        uint32_t vpCanvasH,
+        bool vpMirror,
+        double& cxOut,
+        double& cyOut
+    ) {
+        double paintW = (std::max)(1.0, vw - rulerInset);
+        double paintH = (std::max)(1.0, vh - rulerInset);
+        double cx = rulerInset + paintW * 0.5 + vpPanX;
+        double cy = rulerInset + paintH * 0.5 + vpPanY;
+        double dx = vx - cx;
+        double dy = vy - cy;
+        double rad = -vpRotDeg * kPi / 180.0;
+        double cosR = std::cos(rad);
+        double sinR = std::sin(rad);
+        double invZ = 1.0 / (std::max)(0.05, vpZoom);
+        double rx = (dx * cosR - dy * sinR) * invZ;
+        double ry = (dx * sinR + dy * cosR) * invZ;
+        cxOut = rx + static_cast<double>(vpCanvasW) * 0.5;
+        cyOut = ry + static_cast<double>(vpCanvasH) * 0.5;
+        if (vpMirror) {
+            cxOut = static_cast<double>(vpCanvasW) - cxOut;
+        }
+    }
+
+    void UiViewToCanvas(double vx, double vy, double& cxOut, double& cyOut) {
+        double vw = uiCachedPanelWidth;
+        double vh = uiCachedPanelHeight;
+        if (vw < 1.0 || vh < 1.0) {
+            vw = panel.ActualWidth();
+            vh = panel.ActualHeight();
+            if (vw > 0.0) uiCachedPanelWidth = vw;
+            if (vh > 0.0) uiCachedPanelHeight = vh;
+        }
+        double z, px, py, rot, r;
+        uint32_t cw, ch;
+        bool mir;
+        {
+            SrwGuard g(sharedLock);
+            z = shared.uiZoom;
+            px = shared.uiPanX;
+            py = shared.uiPanY;
+            rot = shared.uiRotationDeg;
+            cw = shared.uiCanvasWidth;
+            ch = shared.uiCanvasHeight;
+            mir = shared.uiMirrorPreview;
+            r = shared.uiShowRulers ? kRulerSize : 0.0;
+        }
+        ComputeViewToCanvas(vx, vy, vw, vh, r, z, px, py, rot, cw, ch, mir, cxOut, cyOut);
+    }
+
+    void UiCanvasToView(double px, double py, double& vxOut, double& vyOut) {
+        double vw = uiCachedPanelWidth;
+        double vh = uiCachedPanelHeight;
+        if (vw < 1.0 || vh < 1.0) {
+            vw = panel.ActualWidth();
+            vh = panel.ActualHeight();
+            if (vw > 0.0) uiCachedPanelWidth = vw;
+            if (vh > 0.0) uiCachedPanelHeight = vh;
+        }
+        double z, pxPan, pyPan, rot, r;
+        uint32_t cw, ch;
+        bool mir;
+        {
+            SrwGuard g(sharedLock);
+            z = shared.uiZoom;
+            pxPan = shared.uiPanX;
+            pyPan = shared.uiPanY;
+            rot = shared.uiRotationDeg;
+            cw = shared.uiCanvasWidth;
+            ch = shared.uiCanvasHeight;
+            mir = shared.uiMirrorPreview;
+            r = shared.uiShowRulers ? kRulerSize : 0.0;
+        }
+        double paintW = (std::max)(1.0, vw - r);
+        double paintH = (std::max)(1.0, vh - r);
+        double lx = mir ? (static_cast<double>(cw) - px) : px;
+        double ox = (lx - static_cast<double>(cw) * 0.5) * z;
+        double oy = (py - static_cast<double>(ch) * 0.5) * z;
+        double rad = rot * kPi / 180.0;
+        double cosR = std::cos(rad);
+        double sinR = std::sin(rad);
+        vxOut = r + paintW * 0.5 + pxPan + (ox * cosR - oy * sinR);
+        vyOut = r + paintH * 0.5 + pyPan + (ox * sinR + oy * cosR);
+    }
+
+    // -------------------------------------------------------------------------
+    // UI-Thread In-Canvas Text Input, IME Proxy, Clipboard & Keyboard Shortcuts
+    // -------------------------------------------------------------------------
+
+    static std::string NormalizeLineEndingsToLf(std::string const& raw) {
+        std::string out;
+        out.reserve(raw.size());
+        for (size_t i = 0; i < raw.size(); ++i) {
+            char c = raw[i];
+            if (c == '\r') {
+                if (i + 1 < raw.size() && raw[i + 1] == '\n') {
+                    ++i;
+                }
+                out.push_back('\n');
+            } else {
+                out.push_back(c);
+            }
+        }
+        return out;
+    }
+
+    void ClearImeProxyBufferUi() {
+        if (!imeProxy) return;
+        suppressImeProxyEvents = true;
+        if (!imeProxy.Text().empty()) {
+            imeProxy.Text(L"");
+        }
+        suppressImeProxyEvents = false;
+    }
+
+    void UpdateImeProxyPositionOnUi() {
+        if (!imeProxy) return;
+        double vw = uiCachedPanelWidth;
+        double vh = uiCachedPanelHeight;
+        if (vw < 1.0 || vh < 1.0) {
+            vw = panel.ActualWidth();
+            vh = panel.ActualHeight();
+            if (vw > 0.0) uiCachedPanelWidth = vw;
+            if (vh > 0.0) uiCachedPanelHeight = vh;
+        }
+        if (vw < 1.0 || vh < 1.0) return;
+
+        float x0 = 0.0f, y0 = 0.0f, x1 = 0.0f, y1 = 0.0f;
+        uint32_t selLoc = 0, selLen = 0, markedLoc = 0, markedLen = 0;
+        bool hasCaret = misarin_bridge_text_get_ime_state(
+            &x0, &y0, &x1, &y1, &selLoc, &selLen, &markedLoc, &markedLen
+        ) != 0;
+        double cx0 = static_cast<double>(x0);
+        double cy0 = static_cast<double>(y0);
+        double cx1 = static_cast<double>(x1);
+        double cy1 = static_cast<double>(y1);
+        if (!hasCaret) {
+            SrwGuard g(sharedLock);
+            if (!shared.uiTextHasCaret) return;
+            cx0 = shared.uiTextCaretX0;
+            cy0 = shared.uiTextCaretY0;
+            cx1 = shared.uiTextCaretX1;
+            cy1 = shared.uiTextCaretY1;
+        }
+
+        double vx0 = 0.0, vy0 = 0.0, vx1 = 0.0, vy1 = 0.0;
+        UiCanvasToView(cx0, cy0, vx0, vy0);
+        UiCanvasToView(cx1, cy1, vx1, vy1);
+
+        double caretH = std::hypot(vx1 - vx0, vy1 - vy0);
+        double boxH = (std::clamp)(caretH, 14.0, 64.0);
+        double left = (std::clamp)((std::min)(vx0, vx1), 0.0, (std::max)(0.0, vw - 4.0));
+        double top = (std::clamp)((std::min)(vy0, vy1), 0.0, (std::max)(0.0, vh - boxH));
+
+        if (std::fabs(left - lastImeProxyLeft) > 0.5) {
+            controls::Canvas::SetLeft(imeProxy, left);
+            lastImeProxyLeft = left;
+        }
+        if (std::fabs(top - lastImeProxyTop) > 0.5) {
+            controls::Canvas::SetTop(imeProxy, top);
+            lastImeProxyTop = top;
+        }
+        if (std::fabs(boxH - lastImeProxyHeight) > 0.5) {
+            imeProxy.Height(boxH);
+            lastImeProxyHeight = boxH;
+        }
+    }
+
+    void SyncTextImeFocusAndPositionOnUi(bool forceFocusCanvas) {
+        if (!imeProxy || uiDisposed.load(std::memory_order_acquire)) return;
+        bool editing = misarin_bridge_text_is_editing() != 0;
+        uint64_t sessionSeq = 0;
+        {
+            SrwGuard g(sharedLock);
+            sessionSeq = shared.uiTextSessionSeq;
+        }
+
+        if (editing) {
+            bool newlyActivated = !uiLastTextSessionActive ||
+                                  (sessionSeq != 0 && sessionSeq != uiLastTextSessionSeq);
+            uiLastTextSessionActive = true;
+            uiLastTextSessionSeq = sessionSeq;
+
+            if (spacePressed) {
+                spacePressed = false;
+                UpdateCursor();
+                SyncNavOverlayHiddenToShared(false);
+            }
+
+            bool wasCollapsed = (imeProxy.Visibility() != xaml::Visibility::Visible);
+            if (wasCollapsed) {
+                imeProxy.Visibility(xaml::Visibility::Visible);
+            }
+            UpdateImeProxyPositionOnUi();
+
+            bool shouldFocus = !HasOpenPopupOrDialog() &&
+                               (forceFocusCanvas || (newlyActivated && !IsExternalTextControlFocused()));
+            if (shouldFocus && !IsImeProxyFocused()) {
+                bool focusedNow = imeProxy.Focus(xaml::FocusState::Programmatic);
+                if (!focusedNow || wasCollapsed) {
+                    dispatching::DispatcherQueue q{nullptr};
+                    {
+                        SrwGuard g(sharedLock);
+                        q = dispatcherQueue;
+                    }
+                    if (q) {
+                        auto weak = selfWeak;
+                        q.TryEnqueue([weak, forceFocusCanvas]() {
+                            auto s = weak.lock();
+                            if (!s || s->uiDisposed.load(std::memory_order_acquire)) return;
+                            if (misarin_bridge_text_is_editing() == 0) return;
+                            if (s->HasOpenPopupOrDialog()) return;
+                            if (!forceFocusCanvas && s->IsExternalTextControlFocused()) return;
+                            if (s->imeProxy && s->imeProxy.Visibility() == xaml::Visibility::Visible) {
+                                s->UpdateImeProxyPositionOnUi();
+                                if (!s->IsImeProxyFocused()) {
+                                    s->imeProxy.Focus(xaml::FocusState::Programmatic);
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+        } else {
+            bool wasActive = uiLastTextSessionActive;
+            uiLastTextSessionActive = false;
+            uiLastTextSessionSeq = 0;
+            imeComposing = false;
+            lastSentPreeditUtf8.clear();
+            ClearImeProxyBufferUi();
+            bool proxyHadFocus = IsImeProxyFocused();
+            if (imeProxy.Visibility() != xaml::Visibility::Collapsed) {
+                imeProxy.Visibility(xaml::Visibility::Collapsed);
+            }
+            if ((proxyHadFocus || wasActive) && !HasOpenPopupOrDialog() && !IsExternalTextControlFocused()) {
+                host.Focus(xaml::FocusState::Programmatic);
+            }
+        }
+    }
+
+    void SyncImeProxyPreedit(int32_t compStart, int32_t compLen) {
+        if (!imeProxy || misarin_bridge_text_is_editing() == 0) return;
+        winrt::hstring rawText = imeProxy.Text();
+        std::wstring wide(rawText.c_str(), rawText.size());
+
+        size_t totalLen = wide.size();
+        size_t startIdx = 0;
+        size_t subLen = totalLen;
+        if (compStart >= 0 && compLen >= 0 &&
+            static_cast<size_t>(compStart) <= totalLen &&
+            static_cast<size_t>(compStart + compLen) <= totalLen &&
+            compLen > 0) {
+            startIdx = static_cast<size_t>(compStart);
+            subLen = static_cast<size_t>(compLen);
+        }
+
+        std::wstring compWide = wide.substr(startIdx, subLen);
+        std::string utf8 = NormalizeLineEndingsToLf(winrt::to_string(winrt::hstring(compWide)));
+        if (utf8.empty()) {
+            if (!lastSentPreeditUtf8.empty()) {
+                lastSentPreeditUtf8.clear();
+                misarin_bridge_text_clear_preedit();
+                WakeRenderThread();
+            }
+            return;
+        }
+
+        int32_t rawSelStart = imeProxy.SelectionStart();
+        int32_t rawSelLen = imeProxy.SelectionLength();
+        uint32_t selStartUtf16 = 0;
+        if (rawSelStart > static_cast<int32_t>(startIdx)) {
+            selStartUtf16 = static_cast<uint32_t>((std::min)(
+                static_cast<size_t>(rawSelStart) - startIdx,
+                compWide.size()
+            ));
+        }
+        uint32_t selLenUtf16 = rawSelLen > 0
+            ? static_cast<uint32_t>((std::min)(
+                static_cast<size_t>(rawSelLen),
+                compWide.size() - selStartUtf16
+            ))
+            : 0u;
+
+        lastSentPreeditUtf8 = utf8;
+        if (misarin_bridge_text_set_preedit(
+                reinterpret_cast<uint8_t const*>(utf8.data()),
+                utf8.size(),
+                selStartUtf16,
+                selLenUtf16) != 0) {
+            WakeRenderThread();
+            UpdateImeProxyPositionOnUi();
+        }
+    }
+
+    void CommitImeProxyBuffer(bool clearPreeditWhenEmpty) {
+        if (!imeProxy || misarin_bridge_text_is_editing() == 0) {
+            ClearImeProxyBufferUi();
+            lastSentPreeditUtf8.clear();
+            return;
+        }
+        winrt::hstring rawText = imeProxy.Text();
+        ClearImeProxyBufferUi();
+        lastSentPreeditUtf8.clear();
+
+        if (rawText.empty()) {
+            if (clearPreeditWhenEmpty && misarin_bridge_text_clear_preedit() != 0) {
+                WakeRenderThread();
+                UpdateImeProxyPositionOnUi();
+            }
+            return;
+        }
+
+        std::string utf8 = NormalizeLineEndingsToLf(winrt::to_string(rawText));
+        if (utf8.empty()) {
+            if (clearPreeditWhenEmpty && misarin_bridge_text_clear_preedit() != 0) {
+                WakeRenderThread();
+            }
+            return;
+        }
+
+        if (misarin_bridge_text_insert(
+                reinterpret_cast<uint8_t const*>(utf8.data()),
+                utf8.size()) != 0) {
+            WakeRenderThread();
+            UpdateImeProxyPositionOnUi();
+        }
+    }
+
+    bool CopySelectionToClipboard(bool cut) {
+        int32_t probe = misarin_bridge_text_copy_selection(nullptr, 0, 0);
+        if (probe >= 0) {
+            return false;
+        }
+        size_t required = static_cast<size_t>(-probe);
+        std::string buf(required, '\0');
+        int32_t written = misarin_bridge_text_copy_selection(
+            reinterpret_cast<uint8_t*>(buf.data()),
+            buf.size(),
+            cut ? 1 : 0
+        );
+        if (written <= 0) {
+            return false;
+        }
+        buf.resize(static_cast<size_t>(written));
+        try {
+            winrt::Windows::ApplicationModel::DataTransfer::DataPackage pkg;
+            pkg.SetText(winrt::to_hstring(buf));
+            winrt::Windows::ApplicationModel::DataTransfer::Clipboard::SetContent(pkg);
+            winrt::Windows::ApplicationModel::DataTransfer::Clipboard::Flush();
+        } catch (...) {
+        }
+        if (cut) {
+            WakeRenderThread();
+            UpdateImeProxyPositionOnUi();
+        }
+        return true;
+    }
+
+    static winrt::fire_and_forget PasteFromClipboardAsync(std::weak_ptr<CanvasSurfaceState> weak) {
+        winrt::hstring pasted;
+        try {
+            auto content = winrt::Windows::ApplicationModel::DataTransfer::Clipboard::GetContent();
+            if (!content || !content.Contains(
+                    winrt::Windows::ApplicationModel::DataTransfer::StandardDataFormats::Text())) {
+                co_return;
+            }
+            pasted = co_await content.GetTextAsync();
+        } catch (...) {
+            co_return;
+        }
+        auto s = weak.lock();
+        if (!s || s->uiDisposed.load(std::memory_order_acquire)) co_return;
+        if (pasted.empty() || misarin_bridge_text_is_editing() == 0) co_return;
+        std::string utf8 = NormalizeLineEndingsToLf(winrt::to_string(pasted));
+        if (utf8.empty()) co_return;
+        if (misarin_bridge_text_insert(
+                reinterpret_cast<uint8_t const*>(utf8.data()),
+                utf8.size()) != 0) {
+            s->WakeRenderThread();
+            s->EnqueueTextImeSyncOnUi(false);
+        }
+    }
+
+    void DispatchTextKeyActionOnUi(uint32_t actionCode, uint32_t modifiers) {
+        int32_t changed = misarin_bridge_text_key_action(actionCode, modifiers);
+        if (changed != 0) {
+            WakeRenderThread();
+        }
+        SyncTextImeFocusAndPositionOnUi(false);
+        UpdateCursor();
+    }
+
+    bool HandleTextPreviewKeyDown(xaml::Input::KeyRoutedEventArgs const& e) {
+        if (misarin_bridge_text_is_editing() == 0) {
+            return false;
+        }
+        if (imeComposing) {
+            return false;
+        }
+        auto key = e.Key();
+        int vk = static_cast<int>(key);
+        if (vk == VK_PROCESSKEY) {
+            return false;
+        }
+
+        bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+        bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        bool meta = (GetKeyState(VK_LWIN) & 0x8000) != 0 || (GetKeyState(VK_RWIN) & 0x8000) != 0;
+
+        uint32_t mods = 0;
+        if (shift) mods |= kModShift;
+        if (alt) mods |= kModAlt;
+        if (ctrl) mods |= kModCtrl;
+        if (meta) mods |= kModMeta;
+
+        using VK = winrt::Windows::System::VirtualKey;
+
+        // Alt+Ctrl+Arrows: letter spacing (Left/Right) & line height (Up/Down)
+        if (alt && ctrl && !meta) {
+            if (key == VK::Left) {
+                DispatchTextKeyActionOnUi(TEXT_ACTION_DECREASE_LETTER_SPACING, mods);
+                return true;
+            }
+            if (key == VK::Right) {
+                DispatchTextKeyActionOnUi(TEXT_ACTION_INCREASE_LETTER_SPACING, mods);
+                return true;
+            }
+            if (key == VK::Up) {
+                DispatchTextKeyActionOnUi(TEXT_ACTION_DECREASE_LINE_HEIGHT, mods);
+                return true;
+            }
+            if (key == VK::Down) {
+                DispatchTextKeyActionOnUi(TEXT_ACTION_INCREASE_LINE_HEIGHT, mods);
+                return true;
+            }
+        }
+
+        // Ctrl shortcuts (clipboard, undo/redo, commit, select all, typography styles, font size)
+        if (ctrl && !alt && !meta) {
+            if (key == VK::Enter) {
+                DispatchTextKeyActionOnUi(TEXT_ACTION_COMMIT, 0);
+                return true;
+            }
+            if (shift) {
+                if (key == VK::Z) {
+                    DispatchTextKeyActionOnUi(TEXT_ACTION_REDO, 0);
+                    return true;
+                }
+                if (vk == VK_OEM_COMMA) {
+                    DispatchTextKeyActionOnUi(TEXT_ACTION_DECREASE_FONT_SIZE, 0);
+                    return true;
+                }
+                if (vk == VK_OEM_PERIOD) {
+                    DispatchTextKeyActionOnUi(TEXT_ACTION_INCREASE_FONT_SIZE, 0);
+                    return true;
+                }
+                if (key == VK::X) {
+                    DispatchTextKeyActionOnUi(TEXT_ACTION_TOGGLE_STRIKETHROUGH, 0);
+                    return true;
+                }
+            } else {
+                switch (key) {
+                case VK::A:
+                    DispatchTextKeyActionOnUi(TEXT_ACTION_SELECT_ALL, 0);
+                    return true;
+                case VK::C:
+                    CopySelectionToClipboard(false);
+                    return true;
+                case VK::X:
+                    CopySelectionToClipboard(true);
+                    return true;
+                case VK::V:
+                    PasteFromClipboardAsync(shared_from_this());
+                    return true;
+                case VK::Z:
+                    DispatchTextKeyActionOnUi(TEXT_ACTION_UNDO, 0);
+                    return true;
+                case VK::Y:
+                    DispatchTextKeyActionOnUi(TEXT_ACTION_REDO, 0);
+                    return true;
+                case VK::B:
+                    DispatchTextKeyActionOnUi(TEXT_ACTION_TOGGLE_BOLD, 0);
+                    return true;
+                case VK::I:
+                    DispatchTextKeyActionOnUi(TEXT_ACTION_TOGGLE_ITALIC, 0);
+                    return true;
+                case VK::U:
+                    DispatchTextKeyActionOnUi(TEXT_ACTION_TOGGLE_UNDERLINE, 0);
+                    return true;
+                default:
+                    break;
+                }
+            }
+        }
+
+        // Navigation & editing keys
+        if (!alt && !meta) {
+            switch (key) {
+            case VK::Left:
+                DispatchTextKeyActionOnUi(TEXT_ACTION_LEFT, mods);
+                return true;
+            case VK::Right:
+                DispatchTextKeyActionOnUi(TEXT_ACTION_RIGHT, mods);
+                return true;
+            case VK::Up:
+                DispatchTextKeyActionOnUi(TEXT_ACTION_UP, mods);
+                return true;
+            case VK::Down:
+                DispatchTextKeyActionOnUi(TEXT_ACTION_DOWN, mods);
+                return true;
+            case VK::Home:
+                DispatchTextKeyActionOnUi(ctrl ? TEXT_ACTION_DOC_START : TEXT_ACTION_HOME, mods);
+                return true;
+            case VK::End:
+                DispatchTextKeyActionOnUi(ctrl ? TEXT_ACTION_DOC_END : TEXT_ACTION_END, mods);
+                return true;
+            case VK::Back:
+                DispatchTextKeyActionOnUi(TEXT_ACTION_BACKSPACE, mods);
+                return true;
+            case VK::Delete:
+                DispatchTextKeyActionOnUi(TEXT_ACTION_DELETE, mods);
+                return true;
+            case VK::Enter:
+                if (e.KeyStatus().IsExtendedKey && !shift) {
+                    DispatchTextKeyActionOnUi(TEXT_ACTION_COMMIT, 0);
+                } else {
+                    DispatchTextKeyActionOnUi(TEXT_ACTION_NEWLINE, mods);
+                }
+                return true;
+            case VK::Tab:
+                if (!ctrl) {
+                    DispatchTextKeyActionOnUi(TEXT_ACTION_TAB, mods);
+                    return true;
+                }
+                break;
+            case VK::Escape:
+                DispatchTextKeyActionOnUi(TEXT_ACTION_CANCEL, 0);
+                return true;
+            default:
+                break;
+            }
+        }
+
+        return false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Render-Thread Coordinate Helpers
+    // -------------------------------------------------------------------------
+
+    double RenderRulerSize() const {
+        return showRulers ? kRulerSize : 0.0;
+    }
+
+    void RenderViewToCanvas(double vx, double vy, double vw, double vh, double& cxOut, double& cyOut) const {
+        ComputeViewToCanvas(
+            vx, vy, vw, vh, RenderRulerSize(),
+            zoom, panX, panY, rotationDeg, canvasWidth, canvasHeight, mirrorPreview,
+            cxOut, cyOut
+        );
+    }
+
+    D2D1_POINT_2F CanvasToView(double px, double py, double vw, double vh) const {
+        double r = RenderRulerSize();
+        double paintW = (std::max)(1.0, vw - r);
+        double paintH = (std::max)(1.0, vh - r);
+        double lx = mirrorPreview ? (static_cast<double>(canvasWidth) - px) : px;
+        double ox = (lx - static_cast<double>(canvasWidth) * 0.5) * zoom;
+        double oy = (py - static_cast<double>(canvasHeight) * 0.5) * zoom;
+        double rad = rotationDeg * kPi / 180.0;
+        double cosR = std::cos(rad);
+        double sinR = std::sin(rad);
+        float vx = static_cast<float>(r + paintW * 0.5 + panX + (ox * cosR - oy * sinR));
+        float vy = static_cast<float>(r + paintH * 0.5 + panY + (ox * sinR + oy * cosR));
+        return D2D1::Point2F(vx, vy);
+    }
+
+    bool MaybeAutoFitViewportRenderThread(double vw, double vh) {
+        double r = RenderRulerSize();
+        double paintW = vw - r;
+        double paintH = vh - r;
+        if (paintW <= 64.0 || paintH <= 64.0) return false;
+        if (autoFitted && lastAutoFitW == canvasWidth && lastAutoFitH == canvasHeight) {
+            return false;
+        }
+        autoFitted = true;
+        lastAutoFitW = canvasWidth;
+        lastAutoFitH = canvasHeight;
+        return misarin_bridge_fit_view(paintW, paintH) != 0;
+    }
+
+    // -------------------------------------------------------------------------
+    // Direct3D 11 / DXGI SwapChain2 (240Hz WaitableObject) / Direct2D 1.1 Setup
+    // Executed EXCLUSIVELY on the dedicated render thread.
+    // -------------------------------------------------------------------------
+
+    void ReleaseGpuResourcesRenderThread(bool detachPanelAsync) {
+        if (d2dContext) {
+            d2dContext->SetTarget(nullptr);
+        }
+        backBufferBitmap = nullptr;
+        rulerGlyphAtlas = nullptr;
+        glyphAtlasValid = false;
+        glyphAtlasKey = GlyphAtlasKey{};
+        solidBrush = nullptr;
+        checkerBrush = nullptr;
+        canvasBitmap = nullptr;
+        cachedSelectionGeometries.clear();
+        selectionGeometriesDirty = true;
+        selectionSolidStroke = nullptr;
+        for (auto& s : selectionDashStrokes) s = nullptr;
+        selectionPreviewDashStroke = nullptr;
+        textPreviewDashStroke = nullptr;
+        textBoxDashStroke = nullptr;
+        textPointDashStroke = nullptr;
+        curveCtrlDashStroke = nullptr;
+        roundSolidStroke = nullptr;
+
+        if (waitableObject) {
+            CloseHandle(waitableObject);
+            waitableObject = nullptr;
+        }
+        if (swapChain) {
+            swapChain = nullptr;
+            uint64_t gen = swapChainGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
+            if (detachPanelAsync && !uiDisposed.load(std::memory_order_acquire)) {
+                EnqueueSetSwapChainOnUi(nullptr, gen);
+            }
+        }
+        d2dContext = nullptr;
+        d2dDevice = nullptr;
+        d2dFactory = nullptr;
+        dxgiFactory = nullptr;
+        d3dDevice = nullptr;
+        swapChainFlags = 0;
+        swapChainAlphaMode = D2D1_ALPHA_MODE_PREMULTIPLIED;
+        chainWidth = 0;
+        chainHeight = 0;
+        swapChainTransformDirty = true;
+        bitmapWidth = 0;
+        bitmapHeight = 0;
+        lastPixelRev = 0;
+        triedInitialPixelPull = false;
+    }
+
+    bool EnsureGpuDeviceRenderThread() {
+        if (d3dDevice && d2dContext && dxgiFactory && d2dFactory && solidBrush && checkerBrush) {
+            return true;
+        }
+
+        if (!dwriteFactory) {
+            DWriteCreateFactory(
+                DWRITE_FACTORY_TYPE_SHARED,
+                __uuidof(IDWriteFactory),
+                reinterpret_cast<IUnknown**>(dwriteFactory.put())
+            );
+            if (dwriteFactory) {
+                dwriteFactory->CreateTextFormat(
+                    L"Consolas", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL, 9.0f, L"en-us", rulerTextFormat.put() // bern-ignore-l10n
+                );
+                dwriteFactory->CreateTextFormat(
+                    L"Consolas", nullptr, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL, 8.5f, L"en-us", cornerTextFormat.put() // bern-ignore-l10n
+                );
+            }
+        }
+
+        UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        HRESULT hr = D3D11CreateDevice(
+            nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
+            nullptr, 0, D3D11_SDK_VERSION, d3dDevice.put(), nullptr, nullptr
+        );
+        if (FAILED(hr)) {
+            d3dDevice = nullptr;
+            hr = D3D11CreateDevice(
+                nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags,
+                nullptr, 0, D3D11_SDK_VERSION, d3dDevice.put(), nullptr, nullptr
+            );
+        }
+        if (FAILED(hr) || !d3dDevice) {
+            ReleaseGpuResourcesRenderThread(true);
+            return false;
+        }
+
+        // Enable D3D11 multithread protection as a safety net alongside D2D1_FACTORY_TYPE_MULTI_THREADED.
+        if (auto mt = d3dDevice.try_as<IMisarinD3D11Multithread>()) {
+            mt->SetMultithreadProtected(TRUE);
+        }
+
+        auto dxgiDevice = d3dDevice.try_as<IDXGIDevice>();
+        if (!dxgiDevice) {
+            ReleaseGpuResourcesRenderThread(true);
+            return false;
+        }
+        winrt::com_ptr<IDXGIAdapter> adapter;
+        if (FAILED(dxgiDevice->GetAdapter(adapter.put())) ||
+            FAILED(adapter->GetParent(IID_PPV_ARGS(dxgiFactory.put())))) {
+            ReleaseGpuResourcesRenderThread(true);
+            return false;
+        }
+
+        D2D1_FACTORY_OPTIONS opts{};
+        if (FAILED(D2D1CreateFactory(
+                D2D1_FACTORY_TYPE_MULTI_THREADED,
+                __uuidof(ID2D1Factory1),
+                &opts,
+                d2dFactory.put_void()))) {
+            ReleaseGpuResourcesRenderThread(true);
+            return false;
+        }
+        if (FAILED(d2dFactory->CreateDevice(dxgiDevice.get(), d2dDevice.put())) ||
+            FAILED(d2dDevice->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, d2dContext.put()))) {
+            ReleaseGpuResourcesRenderThread(true);
+            return false;
+        }
+
+        if (FAILED(d2dContext->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f), solidBrush.put()))) {
+            ReleaseGpuResourcesRenderThread(true);
+            return false;
+        }
+
+        // Build 16x16 GPU checkerboard bitmap brush (two 8x8 tiles, premultiplied BGRA8).
+        uint8_t checkerPixels[16 * 16 * 4];
+        for (int y = 0; y < 16; ++y) {
+            for (int x = 0; x < 16; ++x) {
+                bool alt = (((x / 8) ^ (y / 8)) & 1) != 0;
+                uint8_t b = alt ? 217u : 245u;
+                uint8_t g = alt ? 209u : 242u;
+                uint8_t r = alt ? 209u : 242u;
+                size_t off = (static_cast<size_t>(y) * 16 + static_cast<size_t>(x)) * 4;
+                checkerPixels[off + 0] = b;
+                checkerPixels[off + 1] = g;
+                checkerPixels[off + 2] = r;
+                checkerPixels[off + 3] = 255u;
+            }
+        }
+        auto cbProps = D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_NONE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)
+        );
+        winrt::com_ptr<ID2D1Bitmap1> checkerBmp;
+        if (FAILED(d2dContext->CreateBitmap(D2D1::SizeU(16, 16), checkerPixels, 16 * 4, cbProps, checkerBmp.put()))) {
+            ReleaseGpuResourcesRenderThread(true);
+            return false;
+        }
+        auto brushProps = D2D1::BitmapBrushProperties(
+            D2D1_EXTEND_MODE_WRAP,
+            D2D1_EXTEND_MODE_WRAP,
+            D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+        );
+        if (FAILED(d2dContext->CreateBitmapBrush(checkerBmp.get(), brushProps, checkerBrush.put()))) {
+            ReleaseGpuResourcesRenderThread(true);
+            return false;
+        }
+
+        // Pre-create fixed-screen-width stroke styles for cached selection geometries (zero per-frame allocs).
+        auto solidFixedProps = D2D1::StrokeStyleProperties1(
+            D2D1_CAP_STYLE_FLAT,
+            D2D1_CAP_STYLE_FLAT,
+            D2D1_CAP_STYLE_FLAT,
+            D2D1_LINE_JOIN_MITER,
+            10.0f,
+            D2D1_DASH_STYLE_SOLID,
+            0.0f,
+            D2D1_STROKE_TRANSFORM_TYPE_FIXED
+        );
+        d2dFactory->CreateStrokeStyle(&solidFixedProps, nullptr, 0, selectionSolidStroke.put());
+
+        float marchingDashes[2] = {5.0f, 5.0f};
+        for (size_t i = 0; i < kMarchingDashSlots; ++i) {
+            float offset = static_cast<float>(i) * (10.0f / static_cast<float>(kMarchingDashSlots));
+            auto dashFixedProps = D2D1::StrokeStyleProperties1(
+                D2D1_CAP_STYLE_FLAT,
+                D2D1_CAP_STYLE_FLAT,
+                D2D1_CAP_STYLE_FLAT,
+                D2D1_LINE_JOIN_MITER,
+                10.0f,
+                D2D1_DASH_STYLE_CUSTOM,
+                offset,
+                D2D1_STROKE_TRANSFORM_TYPE_FIXED
+            );
+            d2dFactory->CreateStrokeStyle(&dashFixedProps, marchingDashes, 2, selectionDashStrokes[i].put());
+        }
+
+        float prevDashes[2] = {5.0f, 4.0f};
+        d2dFactory->CreateStrokeStyle(
+            D2D1::StrokeStyleProperties(
+                D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
+                D2D1_LINE_JOIN_ROUND, 10.0f, D2D1_DASH_STYLE_CUSTOM, 0.0f
+            ),
+            prevDashes, 2, selectionPreviewDashStroke.put()
+        );
+        d2dFactory->CreateStrokeStyle(
+            D2D1::StrokeStyleProperties(
+                D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
+                D2D1_LINE_JOIN_MITER, 10.0f, D2D1_DASH_STYLE_CUSTOM, 0.0f
+            ),
+            prevDashes, 2, textPreviewDashStroke.put()
+        );
+        float textBoxDashes[2] = {6.0f, 3.0f};
+        d2dFactory->CreateStrokeStyle(
+            D2D1::StrokeStyleProperties(
+                D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
+                D2D1_LINE_JOIN_MITER, 10.0f, D2D1_DASH_STYLE_CUSTOM, 0.0f
+            ),
+            textBoxDashes, 2, textBoxDashStroke.put()
+        );
+        float textPointDashes[2] = {4.0f, 4.0f};
+        d2dFactory->CreateStrokeStyle(
+            D2D1::StrokeStyleProperties(
+                D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
+                D2D1_LINE_JOIN_MITER, 10.0f, D2D1_DASH_STYLE_CUSTOM, 0.0f
+            ),
+            textPointDashes, 2, textPointDashStroke.put()
+        );
+        float ctrlDashes[2] = {4.0f, 3.0f};
+        d2dFactory->CreateStrokeStyle(
+            D2D1::StrokeStyleProperties(
+                D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
+                D2D1_LINE_JOIN_MITER, 10.0f, D2D1_DASH_STYLE_CUSTOM, 0.0f
+            ),
+            ctrlDashes, 2, curveCtrlDashStroke.put()
+        );
+        d2dFactory->CreateStrokeStyle(
+            D2D1::StrokeStyleProperties(
+                D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                D2D1_LINE_JOIN_ROUND, 10.0f, D2D1_DASH_STYLE_SOLID, 0.0f
+            ),
+            nullptr, 0, roundSolidStroke.put()
+        );
+
+        selectionGeometriesDirty = true;
+        misarin_bridge_invalidate_present();
+        lastPixelRev = 0;
+        return true;
+    }
+
+    bool EnsureBackBufferBitmapRenderThread() {
+        if (backBufferBitmap) return true;
+        if (!swapChain || !d2dContext) return false;
+        winrt::com_ptr<IDXGISurface> backBuffer;
+        if (FAILED(swapChain->GetBuffer(0, IID_PPV_ARGS(backBuffer.put())))) {
+            return false;
+        }
+        auto createWithAlpha = [&](D2D1_ALPHA_MODE alphaMode) -> bool {
+            auto targetProps = D2D1::BitmapProperties1(
+                D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode)
+            );
+            return SUCCEEDED(d2dContext->CreateBitmapFromDxgiSurface(
+                backBuffer.get(), &targetProps, backBufferBitmap.put()));
+        };
+        if (createWithAlpha(swapChainAlphaMode)) {
+            return true;
+        }
+        if (swapChainAlphaMode != D2D1_ALPHA_MODE_PREMULTIPLIED) {
+            backBufferBitmap = nullptr;
+            if (createWithAlpha(D2D1_ALPHA_MODE_PREMULTIPLIED)) {
+                return true;
+            }
+        }
+        backBufferBitmap = nullptr;
+        return false;
+    }
+
+    bool EnsureSwapChainRenderThread(double vw, double vh, float scaleX, float scaleY) {
+        if (vw < 1.0 || vh < 1.0) return false;
+        scaleX = (std::max)(0.5f, scaleX);
+        scaleY = (std::max)(0.5f, scaleY);
+        UINT pw = static_cast<UINT>((std::max)(1L, std::lround(vw * scaleX)));
+        UINT ph = static_cast<UINT>((std::max)(1L, std::lround(vh * scaleY)));
+
+        if (!swapChain) {
+            DXGI_SWAP_CHAIN_DESC1 desc{};
+            desc.Width = pw;
+            desc.Height = ph;
+            desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+            desc.SampleDesc.Count = 1;
+            desc.SampleDesc.Quality = 0;
+            desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+            desc.BufferCount = 3;
+            desc.Scaling = DXGI_SCALING_STRETCH;
+            desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+
+            auto tryCreate = [&](DXGI_ALPHA_MODE dxgiAlpha, D2D1_ALPHA_MODE d2dAlpha, UINT scFlags) -> bool {
+                desc.AlphaMode = dxgiAlpha;
+                desc.Flags = scFlags;
+                swapChain = nullptr;
+                if (FAILED(dxgiFactory->CreateSwapChainForComposition(
+                        d3dDevice.get(), &desc, nullptr, swapChain.put()))) {
+                    swapChain = nullptr;
+                    return false;
+                }
+                swapChainAlphaMode = d2dAlpha;
+                swapChainFlags = scFlags;
+                return true;
+            };
+
+            // Lowest-latency 240Hz configuration: BufferCount=3, FLIP_DISCARD, WAITABLE_OBJECT, ALPHA_MODE_IGNORE.
+            if (!tryCreate(DXGI_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_IGNORE, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) &&
+                !tryCreate(DXGI_ALPHA_MODE_PREMULTIPLIED, D2D1_ALPHA_MODE_PREMULTIPLIED, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) &&
+                !tryCreate(DXGI_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_IGNORE, 0) &&
+                !tryCreate(DXGI_ALPHA_MODE_PREMULTIPLIED, D2D1_ALPHA_MODE_PREMULTIPLIED, 0)) {
+                return false;
+            }
+
+            if (waitableObject) {
+                CloseHandle(waitableObject);
+                waitableObject = nullptr;
+            }
+            if (auto chain2 = swapChain.try_as<IDXGISwapChain2>()) {
+                if ((swapChainFlags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) != 0) {
+                    chain2->SetMaximumFrameLatency(1);
+                    waitableObject = chain2->GetFrameLatencyWaitableObject();
+                }
+            }
+
+            chainWidth = pw;
+            chainHeight = ph;
+            lastScaleX = scaleX;
+            lastScaleY = scaleY;
+            swapChainTransformDirty = true;
+            backBufferBitmap = nullptr;
+            if (!EnsureBackBufferBitmapRenderThread()) {
+                ReleaseGpuResourcesRenderThread(true);
+                return false;
+            }
+
+            // Attach the new SwapChain once on the UI thread via DispatcherQueue (non-blocking, deadlock-free).
+            uint64_t gen = swapChainGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
+            EnqueueSetSwapChainOnUi(swapChain, gen);
+        } else if (pw != chainWidth || ph != chainHeight) {
+            // Release all D2D references to the back buffer BEFORE ResizeBuffers.
+            d2dContext->SetTarget(nullptr);
+            backBufferBitmap = nullptr;
+            // Must preserve `swapChainFlags` (DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) on ResizeBuffers!
+            HRESULT hr = swapChain->ResizeBuffers(0, pw, ph, DXGI_FORMAT_UNKNOWN, swapChainFlags);
+            if (FAILED(hr)) {
+                ReleaseGpuResourcesRenderThread(true);
+                return false;
+            }
+            chainWidth = pw;
+            chainHeight = ph;
+            lastScaleX = scaleX;
+            lastScaleY = scaleY;
+            swapChainTransformDirty = true;
+            if (!EnsureBackBufferBitmapRenderThread()) {
+                ReleaseGpuResourcesRenderThread(true);
+                return false;
+            }
+        } else {
+            if (std::fabs(scaleX - lastScaleX) > 1e-4f || std::fabs(scaleY - lastScaleY) > 1e-4f) {
+                lastScaleX = scaleX;
+                lastScaleY = scaleY;
+                swapChainTransformDirty = true;
+            }
+            if (!backBufferBitmap && !EnsureBackBufferBitmapRenderThread()) {
+                ReleaseGpuResourcesRenderThread(true);
+                return false;
+            }
+        }
+
+        if (swapChainTransformDirty) {
+            if (auto chain2 = swapChain.try_as<IDXGISwapChain2>()) {
+                DXGI_MATRIX_3X2_F inv{1.0f / scaleX, 0.0f, 0.0f, 1.0f / scaleY, 0.0f, 0.0f};
+                chain2->SetMatrixTransform(&inv);
+            }
+            swapChainTransformDirty = false;
+        }
+        return true;
+    }
+
+    // -------------------------------------------------------------------------
+    // Incremental Dirty-Rectangle GPU Texture Upload (0 bytes on pan/zoom/hover)
+    // -------------------------------------------------------------------------
+
+    void SyncCanvasPixelsIfDirty() {
+        if (!d2dContext) return;
+        uint64_t pixRev = misarin_bridge_pixel_revision();
+        if (canvasBitmap && pixRev == lastPixelRev) {
+            return;
+        }
+        if (!canvasBitmap) {
+            misarin_bridge_invalidate_present();
+        }
+
+        uint32_t outW = 0, outH = 0, rx = 0, ry = 0, rw = 0, rh = 0;
+        uint64_t outPixRev = pixRev;
+        int32_t status = dirtyBuffer.empty()
+            ? misarin_bridge_pull_dirty_bgra_premul(
+                  nullptr, 0, &outW, &outH, &rx, &ry, &rw, &rh, &outPixRev)
+            : misarin_bridge_pull_dirty_bgra_premul(
+                  dirtyBuffer.data(), dirtyBuffer.size(), &outW, &outH, &rx, &ry, &rw, &rh, &outPixRev);
+        if (status < 0) {
+            size_t required = static_cast<size_t>(-status);
+            dirtyBuffer.resize(required);
+            status = misarin_bridge_pull_dirty_bgra_premul(
+                dirtyBuffer.data(), dirtyBuffer.size(), &outW, &outH, &rx, &ry, &rw, &rh, &outPixRev);
+        }
+
+        if (status == 0) {
+            lastPixelRev = outPixRev;
+            triedInitialPixelPull = true;
+            return;
+        }
+        if (status < 0 || outW == 0 || outH == 0 || rw == 0 || rh == 0) {
+            triedInitialPixelPull = true;
+            return;
+        }
+
+        canvasWidth = outW;
+        canvasHeight = outH;
+
+        bool sizeChanged = (!canvasBitmap || bitmapWidth != outW || bitmapHeight != outH);
+        if (sizeChanged && status == 1) {
+            misarin_bridge_invalidate_present();
+            status = misarin_bridge_pull_dirty_bgra_premul(
+                dirtyBuffer.data(), dirtyBuffer.size(), &outW, &outH, &rx, &ry, &rw, &rh, &outPixRev);
+            if (status < 0) {
+                dirtyBuffer.resize(static_cast<size_t>(-status));
+                status = misarin_bridge_pull_dirty_bgra_premul(
+                    dirtyBuffer.data(), dirtyBuffer.size(), &outW, &outH, &rx, &ry, &rw, &rh, &outPixRev);
+            }
+            if (status <= 0 || outW == 0 || outH == 0) return;
+        }
+
+        if (!canvasBitmap || bitmapWidth != outW || bitmapHeight != outH) {
+            auto props = D2D1::BitmapProperties1(
+                D2D1_BITMAP_OPTIONS_NONE,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)
+            );
+            winrt::com_ptr<ID2D1Bitmap1> created;
+            if (SUCCEEDED(d2dContext->CreateBitmap(
+                    D2D1::SizeU(outW, outH),
+                    dirtyBuffer.data(),
+                    outW * 4,
+                    props,
+                    created.put()))) {
+                canvasBitmap = created;
+                bitmapWidth = outW;
+                bitmapHeight = outH;
+                lastPixelRev = outPixRev;
+                triedInitialPixelPull = true;
+            }
+        } else if (status == 2) {
+            D2D1_RECT_U dstRect{0, 0, outW, outH};
+            if (SUCCEEDED(canvasBitmap->CopyFromMemory(&dstRect, dirtyBuffer.data(), outW * 4))) {
+                lastPixelRev = outPixRev;
+            }
+        } else if (status == 1) {
+            D2D1_RECT_U dstRect{rx, ry, rx + rw, ry + rh};
+            if (SUCCEEDED(canvasBitmap->CopyFromMemory(&dstRect, dirtyBuffer.data(), rw * 4))) {
+                lastPixelRev = outPixRev;
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Zero-JSON Viewport Fast Path + `overlay_rev`-Gated Overlay JSON Sync
+    // -------------------------------------------------------------------------
+
+    void PublishViewportAndToolToUi(bool publishOverlayMeta) {
+        SrwGuard g(sharedLock);
+        shared.uiZoom = zoom;
+        shared.uiPanX = panX;
+        shared.uiPanY = panY;
+        shared.uiRotationDeg = rotationDeg;
+        shared.uiCanvasWidth = canvasWidth;
+        shared.uiCanvasHeight = canvasHeight;
+        shared.uiShowRulers = showRulers;
+        shared.uiMirrorPreview = mirrorPreview;
+        shared.uiHasViewport = hasViewportData;
+        if (publishOverlayMeta) {
+            shared.uiActiveTool = activeTool;
+            shared.uiCursorKind = cursorKind;
+            shared.uiTextPreviewActive = textPreview.active;
+            shared.uiTextSessionSeq = textPreview.sessionSeq;
+            shared.uiTextCaretRev = textPreview.caretRev;
+            shared.uiTextHoverCursor = textPreview.hoverCursor;
+            shared.uiTextVertical = textPreview.vertical;
+            shared.uiTextHasCaret = textPreview.hasCaret;
+            shared.uiTextCaretX0 = textPreview.caret.p0.x;
+            shared.uiTextCaretY0 = textPreview.caret.p0.y;
+            shared.uiTextCaretX1 = textPreview.caret.p1.x;
+            shared.uiTextCaretY1 = textPreview.caret.p1.y;
+            for (int i = 0; i < 4; ++i) {
+                shared.uiTextPreviewBounds[i] = textPreview.bounds[i];
+            }
+        }
+    }
+
+    void SyncViewportFastRenderThread() {
+        MisarinBridgeViewport vp{};
+        if (misarin_bridge_read_viewport(&vp) != 0) {
+            bool vpChanged = (vp.viewport_rev != lastViewportRev);
+            zoom = (std::max)(0.05, vp.zoom);
+            panX = vp.pan_x;
+            panY = vp.pan_y;
+            rotationDeg = vp.rotation_deg;
+            if (vp.canvas_w >= 1) canvasWidth = vp.canvas_w;
+            if (vp.canvas_h >= 1) canvasHeight = vp.canvas_h;
+            showRulers = (vp.flags & kFlagShowRulers) != 0;
+            overlayPixelGrid = (vp.flags & kFlagShowPixelGrid) != 0;
+            mirrorPreview = (vp.flags & kFlagMirrorPreview) != 0;
+            monochromePreview = (vp.flags & kFlagBlackWhitePreview) != 0;
+            bridgeIsSpraying = (vp.flags & kFlagIsSpraying) != 0;
+            perfOverlayEnabled = (vp.flags & kFlagPerfOverlay) != 0;
+            hasViewportData = true;
+            lastViewportRev = vp.viewport_rev;
+            PublishViewportAndToolToUi(false);
+
+            // ONLY fetch and parse `overlay_json` when `overlay_rev` actually changed!
+            // Continuous pan / zoom / rotate NEVER advances `overlay_rev` -> 0 JSON parsing!
+            if (!hasSyncedOverlay || vp.overlay_rev != lastOverlayRev) {
+                SyncOverlayIfDirtyRenderThread(false, vp.overlay_rev);
+            } else if (vpChanged && textPreview.active) {
+                EnqueueTextImeSyncOnUi(false);
+            }
+        } else {
+            uint64_t ovRev = misarin_bridge_overlay_revision();
+            if (!hasSyncedOverlay || ovRev != lastOverlayRev) {
+                SyncOverlayIfDirtyRenderThread(false, ovRev);
+            }
+        }
+    }
+
+    static bool TryGetObject(
+        winrt::Windows::Data::Json::JsonObject const& obj,
+        winrt::hstring const& key,
+        winrt::Windows::Data::Json::JsonObject& out
+    ) {
+        if (!obj.HasKey(key)) return false;
+        auto val = obj.Lookup(key);
+        if (!val || val.ValueType() != winrt::Windows::Data::Json::JsonValueType::Object) {
+            return false;
+        }
+        out = val.GetObject();
+        return out != nullptr;
+    }
+
+    static bool TryGetArray(
+        winrt::Windows::Data::Json::JsonObject const& obj,
+        winrt::hstring const& key,
+        winrt::Windows::Data::Json::JsonArray& out
+    ) {
+        if (!obj.HasKey(key)) return false;
+        auto val = obj.Lookup(key);
+        if (!val || val.ValueType() != winrt::Windows::Data::Json::JsonValueType::Array) {
+            return false;
+        }
+        out = val.GetArray();
+        return out != nullptr;
+    }
+
+    static std::wstring GetStringOr(
+        winrt::Windows::Data::Json::JsonObject const& obj,
+        winrt::hstring const& key,
+        std::wstring const& fallback
+    ) {
+        if (!obj.HasKey(key)) return fallback;
+        auto val = obj.Lookup(key);
+        if (!val || val.ValueType() != winrt::Windows::Data::Json::JsonValueType::String) {
+            return fallback;
+        }
+        return std::wstring(val.GetString());
+    }
+
+    static double GetNumberOr(
+        winrt::Windows::Data::Json::JsonObject const& obj,
+        winrt::hstring const& key,
+        double fallback
+    ) {
+        if (!obj.HasKey(key)) return fallback;
+        auto val = obj.Lookup(key);
+        if (!val || val.ValueType() != winrt::Windows::Data::Json::JsonValueType::Number) {
+            return fallback;
+        }
+        return val.GetNumber();
+    }
+
+    static bool GetBoolOr(
+        winrt::Windows::Data::Json::JsonObject const& obj,
+        winrt::hstring const& key,
+        bool fallback
+    ) {
+        if (!obj.HasKey(key)) return fallback;
+        auto val = obj.Lookup(key);
+        if (!val || val.ValueType() != winrt::Windows::Data::Json::JsonValueType::Boolean) {
+            return fallback;
+        }
+        return val.GetBoolean();
+    }
+
+    static uint64_t GetUInt64Or(
+        winrt::Windows::Data::Json::JsonObject const& obj,
+        winrt::hstring const& key,
+        uint64_t fallback
+    ) {
+        if (!obj.HasKey(key)) return fallback;
+        auto val = obj.Lookup(key);
+        if (!val || val.ValueType() != winrt::Windows::Data::Json::JsonValueType::Number) {
+            return fallback;
+        }
+        double n = val.GetNumber();
+        return n >= 0.0 ? static_cast<uint64_t>(n) : fallback;
+    }
+
+    static bool TryReadPt2FromValue(
+        winrt::Windows::Data::Json::IJsonValue const& val,
+        Pt2& out
+    ) {
+        if (!val || val.ValueType() != winrt::Windows::Data::Json::JsonValueType::Array) {
+            return false;
+        }
+        auto arr = val.GetArray();
+        if (!arr || arr.Size() < 2) return false;
+        auto v0 = arr.GetAt(0);
+        auto v1 = arr.GetAt(1);
+        if (!v0 || !v1 ||
+            v0.ValueType() != winrt::Windows::Data::Json::JsonValueType::Number ||
+            v1.ValueType() != winrt::Windows::Data::Json::JsonValueType::Number) {
+            return false;
+        }
+        out.x = v0.GetNumber();
+        out.y = v1.GetNumber();
+        return true;
+    }
+
+    static bool TryReadCorners4(
+        winrt::Windows::Data::Json::JsonObject const& obj,
+        winrt::hstring const& key,
+        std::array<Pt2, 4>& out
+    ) {
+        winrt::Windows::Data::Json::JsonArray arr{nullptr};
+        if (!TryGetArray(obj, key, arr) || arr.Size() != 4) return false;
+        for (uint32_t i = 0; i < 4; ++i) {
+            if (!TryReadPt2FromValue(arr.GetAt(i), out[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static bool TryGetPt2(
+        winrt::Windows::Data::Json::JsonObject const& obj,
+        winrt::hstring const& key,
+        Pt2& out
+    ) {
+        winrt::Windows::Data::Json::JsonArray arr{nullptr};
+        if (!TryGetArray(obj, key, arr) || arr.Size() < 2) return false;
+        out.x = arr.GetNumberAt(0);
+        out.y = arr.GetNumberAt(1);
+        return true;
+    }
+
+    static void ReadPt2List(
+        winrt::Windows::Data::Json::JsonObject const& obj,
+        winrt::hstring const& key,
+        std::vector<Pt2>& out
+    ) {
+        out.clear();
+        winrt::Windows::Data::Json::JsonArray arr{nullptr};
+        if (!TryGetArray(obj, key, arr)) return;
+        out.reserve(arr.Size());
+        for (uint32_t i = 0; i < arr.Size(); ++i) {
+            auto item = arr.GetAt(i);
+            if (!item || item.ValueType() != winrt::Windows::Data::Json::JsonValueType::Array) continue;
+            auto pair = item.GetArray();
+            if (pair.Size() < 2) continue;
+            out.push_back(Pt2{pair.GetNumberAt(0), pair.GetNumberAt(1)});
+        }
+    }
+
+    void SyncOverlayIfDirtyRenderThread(bool force, uint64_t ovRev) {
+        if (!force && hasSyncedOverlay && ovRev == lastOverlayRev) {
+            return;
+        }
+        int32_t needed = jsonBuffer.empty()
+            ? misarin_bridge_overlay_json(nullptr, 0)
+            : misarin_bridge_overlay_json(jsonBuffer.data(), jsonBuffer.size());
+        if (needed < 0) {
+            jsonBuffer.resize(static_cast<size_t>(-needed));
+            needed = misarin_bridge_overlay_json(jsonBuffer.data(), jsonBuffer.size());
+        }
+        if (needed <= 0) {
+            hasSyncedOverlay = true;
+            lastOverlayRev = ovRev;
+            return;
+        }
+
+        std::string utf8(reinterpret_cast<char const*>(jsonBuffer.data()), static_cast<size_t>(needed));
+        winrt::Windows::Data::Json::JsonObject obj{nullptr};
+        if (!winrt::Windows::Data::Json::JsonObject::TryParse(winrt::to_hstring(utf8), obj) || !obj) {
+            hasSyncedOverlay = true;
+            lastOverlayRev = ovRev;
+            return;
+        }
+
+        if (obj.HasKey(L"canvas_width")) {
+            double cw = obj.GetNamedNumber(L"canvas_width", static_cast<double>(canvasWidth));
+            if (cw >= 1.0) canvasWidth = static_cast<uint32_t>(cw);
+        }
+        if (obj.HasKey(L"canvas_height")) {
+            double ch = obj.GetNamedNumber(L"canvas_height", static_cast<double>(canvasHeight));
+            if (ch >= 1.0) canvasHeight = static_cast<uint32_t>(ch);
+        }
+
+        std::wstring prevCursorKind = cursorKind;
+        bool prevTextActive = textPreview.active;
+        uint64_t prevTextSessionSeq = textPreview.sessionSeq;
+        uint64_t prevTextCaretRev = textPreview.caretRev;
+        std::wstring prevTextHoverCursor = textPreview.hoverCursor;
+        activeTool = GetStringOr(obj, L"active_tool", activeTool);
+        cursorKind = GetStringOr(obj, L"cursor_kind", cursorKind);
+
+        if (!hasViewportData) {
+            winrt::Windows::Data::Json::JsonObject v{nullptr};
+            if (TryGetObject(obj, L"view", v)) {
+                zoom = (std::max)(0.05, v.GetNamedNumber(L"zoom", zoom));
+                panX = v.GetNamedNumber(L"pan_x", panX);
+                panY = v.GetNamedNumber(L"pan_y", panY);
+                rotationDeg = v.GetNamedNumber(L"rotation_deg", rotationDeg);
+                overlayPixelGrid = v.GetNamedBoolean(L"pixel_grid_visible", overlayPixelGrid);
+                mirrorPreview = v.GetNamedBoolean(L"mirror_preview", mirrorPreview);
+                monochromePreview = v.GetNamedBoolean(L"black_white_preview", monochromePreview);
+                hasViewportData = true;
+            }
+        }
+
+        // Perspective lines & handles
+        perspectiveLines.clear();
+        perspectiveHandles.clear();
+        perspectiveVisible = false;
+        winrt::Windows::Data::Json::JsonObject persp{nullptr};
+        if (TryGetObject(obj, L"perspective", persp)) {
+            perspectiveVisible = persp.GetNamedBoolean(L"visible", false);
+            if (perspectiveVisible) {
+                winrt::Windows::Data::Json::JsonArray lines{nullptr};
+                if (TryGetArray(persp, L"lines", lines)) {
+                    perspectiveLines.reserve(lines.Size());
+                    for (uint32_t i = 0; i < lines.Size(); ++i) {
+                        auto l = lines.GetObjectAt(i);
+                        perspectiveLines.push_back(PerspLine{
+                            l.GetNamedNumber(L"x0", 0.0),
+                            l.GetNamedNumber(L"y0", 0.0),
+                            l.GetNamedNumber(L"x1", 0.0),
+                            l.GetNamedNumber(L"y1", 0.0),
+                            l.GetNamedBoolean(L"is_horizon", false)
+                        });
+                    }
+                }
+                winrt::Windows::Data::Json::JsonArray handles{nullptr};
+                if (TryGetArray(persp, L"handles", handles)) {
+                    perspectiveHandles.reserve(handles.Size());
+                    for (uint32_t i = 0; i < handles.Size(); ++i) {
+                        auto h = handles.GetObjectAt(i);
+                        perspectiveHandles.push_back(Pt2{
+                            h.GetNamedNumber(L"x", 0.0),
+                            h.GetNamedNumber(L"y", 0.0)
+                        });
+                    }
+                }
+            }
+        }
+
+        // Selection polygons (committed marching ants) -> rebuild cached canvas-space D2D geometries once.
+        selectionPolygons.clear();
+        hasMarchingAnts = false;
+        winrt::Windows::Data::Json::JsonArray polys{nullptr};
+        if (TryGetArray(obj, L"selection_polygons", polys)) {
+            selectionPolygons.reserve(polys.Size());
+            for (uint32_t pi = 0; pi < polys.Size(); ++pi) {
+                auto poly = polys.GetArrayAt(pi);
+                if (poly.Size() < 2) continue;
+                std::vector<Pt2> pts;
+                pts.reserve(poly.Size());
+                for (uint32_t vi = 0; vi < poly.Size(); ++vi) {
+                    auto pair = poly.GetArrayAt(vi);
+                    if (pair.Size() < 2) continue;
+                    pts.push_back(Pt2{pair.GetNumberAt(0), pair.GetNumberAt(1)});
+                }
+                if (pts.size() >= 2) {
+                    hasMarchingAnts = true;
+                    selectionPolygons.push_back(std::move(pts));
+                }
+            }
+        }
+        selectionGeometriesDirty = true;
+
+        // Live selection preview
+        selectionPreview = SelectionPreview{};
+        winrt::Windows::Data::Json::JsonObject spObj{nullptr};
+        if (TryGetObject(obj, L"selection_preview", spObj)) {
+            selectionPreview.active = true;
+            selectionPreview.shape = GetStringOr(spObj, L"shape", L"rectangle");
+            selectionPreview.additive = spObj.GetNamedBoolean(L"additive", true);
+            selectionPreview.closed = spObj.GetNamedBoolean(L"closed", false);
+            winrt::Windows::Data::Json::JsonArray bArr{nullptr};
+            if (TryGetArray(spObj, L"bounds", bArr) && bArr.Size() >= 4) {
+                for (uint32_t i = 0; i < 4; ++i) {
+                    selectionPreview.bounds[i] = bArr.GetNumberAt(i);
+                }
+            }
+            ReadPt2List(spObj, L"points", selectionPreview.points);
+            selectionPreview.hasHover = TryGetPt2(spObj, L"hover", selectionPreview.hover);
+        }
+
+        // Live shape preview
+        shapePreview = ShapePreview{};
+        winrt::Windows::Data::Json::JsonObject shpObj{nullptr};
+        if (TryGetObject(obj, L"shape_preview", shpObj)) {
+            shapePreview.active = true;
+            shapePreview.variant = GetStringOr(shpObj, L"variant", L"rectangle");
+            shapePreview.filled = shpObj.GetNamedBoolean(L"filled", false);
+            shapePreview.strokeWidth = (std::max)(1.0, shpObj.GetNamedNumber(L"stroke_width", 2.0));
+            shapePreview.colorArgb = static_cast<uint32_t>(shpObj.GetNamedNumber(L"color_argb", 4278190080.0));
+            TryGetPt2(shpObj, L"start", shapePreview.start);
+            TryGetPt2(shpObj, L"end", shapePreview.end);
+            ReadPt2List(shpObj, L"points", shapePreview.points);
+        }
+
+        // Perspective pen live alignment preview
+        perspectivePenPreview = PerspectivePenPreview{};
+        winrt::Windows::Data::Json::JsonObject ppObj{nullptr};
+        if (TryGetObject(obj, L"perspective_pen_preview", ppObj)) {
+            perspectivePenPreview.active = true;
+            TryGetPt2(ppObj, L"anchor", perspectivePenPreview.anchor);
+            TryGetPt2(ppObj, L"target", perspectivePenPreview.target);
+            TryGetPt2(ppObj, L"snapped", perspectivePenPreview.snapped);
+            perspectivePenPreview.valid = ppObj.GetNamedBoolean(L"valid", false);
+        }
+
+        // Free transform quad & handles
+        freeTransformActive = false;
+        freeTransformHandles.clear();
+        winrt::Windows::Data::Json::JsonObject ft{nullptr};
+        if (TryGetObject(obj, L"free_transform", ft)) {
+            if (ft.GetNamedBoolean(L"active", false)) {
+                winrt::Windows::Data::Json::JsonArray corners{nullptr};
+                if (TryGetArray(ft, L"corners", corners) && corners.Size() == 4) {
+                    freeTransformActive = true;
+                    for (uint32_t i = 0; i < 4; ++i) {
+                        auto c = corners.GetArrayAt(i);
+                        freeTransformCorners[i] = Pt2{c.GetNumberAt(0), c.GetNumberAt(1)};
+                    }
+                }
+                winrt::Windows::Data::Json::JsonArray handles{nullptr};
+                if (TryGetArray(ft, L"handles", handles)) {
+                    freeTransformHandles.reserve(handles.Size());
+                    for (uint32_t i = 0; i < handles.Size(); ++i) {
+                        auto h = handles.GetObjectAt(i);
+                        auto kind = h.GetNamedString(L"kind", L"");
+                        freeTransformHandles.push_back(FtHandle{
+                            h.GetNamedNumber(L"x", 0.0),
+                            h.GetNamedNumber(L"y", 0.0),
+                            kind == L"Rotation"
+                        });
+                    }
+                }
+            }
+        }
+
+        // Curve pen committed points
+        curvePoints.clear();
+        winrt::Windows::Data::Json::JsonArray cpts{nullptr};
+        if (TryGetArray(obj, L"curve_points", cpts)) {
+            curvePoints.reserve(cpts.Size());
+            for (uint32_t i = 0; i < cpts.Size(); ++i) {
+                auto pt = cpts.GetObjectAt(i);
+                curvePoints.push_back(Pt2{
+                    pt.GetNamedNumber(L"x", 0.0),
+                    pt.GetNamedNumber(L"y", 0.0)
+                });
+            }
+        }
+
+        // Interactive curve pen preview & handles
+        curvePen = CurvePenState{};
+        winrt::Windows::Data::Json::JsonObject cpObj{nullptr};
+        if (TryGetObject(obj, L"curve_pen", cpObj)) {
+            curvePen.active = cpObj.GetNamedBoolean(L"active", false);
+            curvePen.placing = cpObj.GetNamedBoolean(L"placing", false);
+            curvePen.hasAnchor = TryGetPt2(cpObj, L"anchor", curvePen.anchor);
+            curvePen.hasEnd = TryGetPt2(cpObj, L"end", curvePen.end);
+            curvePen.hasControl = TryGetPt2(cpObj, L"control", curvePen.control);
+            ReadPt2List(cpObj, L"preview_points", curvePen.previewPoints);
+        }
+
+        // Text hover highlight bounds / rotated corners
+        textHover = TextHover{};
+        winrt::Windows::Data::Json::JsonObject thObj{nullptr};
+        if (TryGetObject(obj, L"text_hover", thObj)) {
+            winrt::Windows::Data::Json::JsonArray bArr{nullptr};
+            if (TryGetArray(thObj, L"bounds", bArr) && bArr.Size() >= 4) {
+                textHover.active = true;
+                for (uint32_t i = 0; i < 4; ++i) {
+                    textHover.bounds[i] = bArr.GetNumberAt(i);
+                }
+            }
+            if (TryReadCorners4(thObj, L"corners", textHover.corners)) {
+                textHover.hasCorners = true;
+                textHover.active = true;
+            }
+        }
+
+        // Text tool full Photoshop-grade overlay state
+        textPreview = TextPreview{};
+        winrt::Windows::Data::Json::JsonObject tpObj{nullptr};
+        if (TryGetObject(obj, L"text_preview", tpObj)) {
+            textPreview.active = GetBoolOr(tpObj, L"active", false);
+            textPreview.sessionSeq = GetUInt64Or(tpObj, L"session_seq", 0);
+            TryGetPt2(tpObj, L"origin", textPreview.origin);
+            winrt::Windows::Data::Json::JsonArray bArr{nullptr};
+            if (TryGetArray(tpObj, L"bounds", bArr) && bArr.Size() >= 4) {
+                textPreview.hasBounds = true;
+                for (uint32_t i = 0; i < 4; ++i) {
+                    textPreview.bounds[i] = bArr.GetNumberAt(i);
+                }
+            }
+            textPreview.hasCorners = TryReadCorners4(tpObj, L"corners", textPreview.corners);
+
+            winrt::Windows::Data::Json::JsonArray caretArr{nullptr};
+            if (TryGetArray(tpObj, L"caret", caretArr) && caretArr.Size() >= 2) {
+                Pt2 c0{}, c1{};
+                if (TryReadPt2FromValue(caretArr.GetAt(0), c0) &&
+                    TryReadPt2FromValue(caretArr.GetAt(1), c1)) {
+                    textPreview.hasCaret = true;
+                    textPreview.caret = TextSegment{c0, c1};
+                }
+            }
+
+            winrt::Windows::Data::Json::JsonArray sqArr{nullptr};
+            if (TryGetArray(tpObj, L"selection_quads", sqArr)) {
+                textPreview.selectionQuads.reserve(sqArr.Size());
+                for (uint32_t i = 0; i < sqArr.Size(); ++i) {
+                    auto qVal = sqArr.GetAt(i);
+                    if (!qVal || qVal.ValueType() != winrt::Windows::Data::Json::JsonValueType::Array) continue;
+                    auto qArr = qVal.GetArray();
+                    if (!qArr || qArr.Size() != 4) continue;
+                    TextQuad quad{};
+                    bool ok = true;
+                    for (uint32_t k = 0; k < 4; ++k) {
+                        if (!TryReadPt2FromValue(qArr.GetAt(k), quad.pts[k])) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if (ok) {
+                        textPreview.selectionQuads.push_back(quad);
+                    }
+                }
+            }
+
+            winrt::Windows::Data::Json::JsonArray ulArr{nullptr};
+            if (TryGetArray(tpObj, L"preedit_underlines", ulArr)) {
+                textPreview.preeditUnderlines.reserve(ulArr.Size());
+                for (uint32_t i = 0; i < ulArr.Size(); ++i) {
+                    auto sVal = ulArr.GetAt(i);
+                    if (!sVal || sVal.ValueType() != winrt::Windows::Data::Json::JsonValueType::Array) continue;
+                    auto sArr = sVal.GetArray();
+                    if (!sArr || sArr.Size() < 2) continue;
+                    Pt2 u0{}, u1{};
+                    if (TryReadPt2FromValue(sArr.GetAt(0), u0) &&
+                        TryReadPt2FromValue(sArr.GetAt(1), u1)) {
+                        textPreview.preeditUnderlines.push_back(TextSegment{u0, u1});
+                    }
+                }
+            }
+
+            winrt::Windows::Data::Json::JsonArray hArr{nullptr};
+            if (TryGetArray(tpObj, L"handles", hArr)) {
+                textPreview.handles.reserve(hArr.Size());
+                for (uint32_t i = 0; i < hArr.Size(); ++i) {
+                    auto hVal = hArr.GetAt(i);
+                    if (!hVal || hVal.ValueType() != winrt::Windows::Data::Json::JsonValueType::Object) continue;
+                    auto hObj = hVal.GetObject();
+                    Pt2 hp{};
+                    if (TryGetPt2(hObj, L"pos", hp)) {
+                        textPreview.handles.push_back(TextHandle{
+                            GetStringOr(hObj, L"kind", L""),
+                            hp
+                        });
+                    }
+                }
+            }
+
+            textPreview.hoverCursor = GetStringOr(tpObj, L"hover_cursor", L"ibeam");
+            textPreview.isBoxMode = GetBoolOr(tpObj, L"is_box_mode", false);
+            textPreview.rotationDeg = GetNumberOr(tpObj, L"rotation_deg", 0.0);
+            textPreview.hasPreedit = GetBoolOr(tpObj, L"has_preedit", false);
+            textPreview.hasSelection = GetBoolOr(tpObj, L"has_selection", false);
+
+            winrt::Windows::Data::Json::JsonArray cbArr{nullptr};
+            if (TryGetArray(tpObj, L"creating_box", cbArr) && cbArr.Size() >= 4) {
+                textPreview.hasCreatingBox = true;
+                for (uint32_t i = 0; i < 4; ++i) {
+                    textPreview.creatingBox[i] = cbArr.GetNumberAt(i);
+                }
+            }
+            textPreview.caretRev = GetUInt64Or(tpObj, L"caret_rev", 0);
+            textPreview.vertical = GetBoolOr(tpObj, L"vertical", false);
+        }
+
+        // Reset caret blink phase to solid-on whenever text editing activates or caret_rev advances.
+        if (textPreview.active) {
+            if (!lastCaretBlinkActive ||
+                textPreview.sessionSeq != lastCaretBlinkSessionSeq ||
+                textPreview.caretRev != lastCaretBlinkRev) {
+                lastCaretBlinkActive = true;
+                lastCaretBlinkSessionSeq = textPreview.sessionSeq;
+                lastCaretBlinkRev = textPreview.caretRev;
+                caretBlinkAnchorMs = NowMs();
+            }
+        } else {
+            lastCaretBlinkActive = false;
+            lastCaretBlinkSessionSeq = 0;
+            lastCaretBlinkRev = 0;
+        }
+
+        // Brush cursor metadata
+        winrt::Windows::Data::Json::JsonObject cur{nullptr};
+        if (TryGetObject(obj, L"cursor", cur)) {
+            overlayCursorVisible = cur.GetNamedBoolean(L"visible", false);
+            cursorCanvasX = cur.GetNamedNumber(L"x", cursorCanvasX);
+            cursorCanvasY = cur.GetNamedNumber(L"y", cursorCanvasY);
+            cursorDiameter = (std::max)(1.0, cur.GetNamedNumber(L"diameter", cursorDiameter));
+            if (cursorKind.empty()) {
+                cursorKind = GetStringOr(cur, L"kind", L"brush");
+            }
+        }
+
+        PublishViewportAndToolToUi(true);
+        if (cursorKind != prevCursorKind ||
+            textPreview.active != prevTextActive ||
+            textPreview.hoverCursor != prevTextHoverCursor) {
+            EnqueueCursorUpdateOnUi();
+        }
+        bool textSessionChanged = (textPreview.active != prevTextActive) ||
+                                  (textPreview.sessionSeq != prevTextSessionSeq);
+        if (textSessionChanged || (textPreview.active && textPreview.caretRev != prevTextCaretRev)) {
+            EnqueueTextImeSyncOnUi(textSessionChanged && textPreview.active);
+        }
+
+        hasSyncedOverlay = true;
+        lastOverlayRev = ovRev;
+    }
+
+    void RebuildSelectionGeometriesIfNeeded() {
+        if (!selectionGeometriesDirty || !d2dFactory) return;
+        cachedSelectionGeometries.clear();
+        cachedSelectionGeometries.reserve(selectionPolygons.size());
+        for (auto const& poly : selectionPolygons) {
+            if (poly.size() < 2) continue;
+            winrt::com_ptr<ID2D1PathGeometry> geo;
+            winrt::com_ptr<ID2D1GeometrySink> sink;
+            if (FAILED(d2dFactory->CreatePathGeometry(geo.put())) ||
+                FAILED(geo->Open(sink.put()))) {
+                continue;
+            }
+            sink->BeginFigure(
+                D2D1::Point2F(static_cast<float>(poly[0].x), static_cast<float>(poly[0].y)),
+                D2D1_FIGURE_BEGIN_HOLLOW
+            );
+            for (size_t i = 1; i < poly.size(); ++i) {
+                sink->AddLine(D2D1::Point2F(static_cast<float>(poly[i].x), static_cast<float>(poly[i].y)));
+            }
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+            if (SUCCEEDED(sink->Close())) {
+                cachedSelectionGeometries.push_back(std::move(geo));
+            }
+        }
+        selectionGeometriesDirty = false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Single-Pass GPU Glyph-Atlas Rulers (< 0.05ms per frame, 0 SetTarget / DrawTextLayout)
+    // -------------------------------------------------------------------------
+
+    static double SelectRulerStep(double z) {
+        static constexpr double kSteps[] = {
+            1, 2, 5, 10, 20, 25, 50, 100, 200, 400, 500, 800, 1000, 2000, 4000, 8000
+        };
+        double safeZ = (std::max)(0.05, z);
+        for (double s : kSteps) {
+            if (s * safeZ >= 72.0) return s;
+        }
+        return 8000.0;
+    }
+
+    struct RulerPaletteColors {
+        D2D1_COLOR_F bgCol;
+        D2D1_COLOR_F borderCol;
+        D2D1_COLOR_F majorCol;
+        D2D1_COLOR_F minorCol;
+        D2D1_COLOR_F textCol;
+    };
+
+    RulerPaletteColors ResolveRulerPaletteColors(uint32_t rulerRgb) const {
+        float rv = static_cast<float>(rulerRgb & 0xFFu);
+        float dBg = rv / 255.0f;
+        float dBd = (std::min)(255.0f, rv + 36.0f) / 255.0f;
+        float dMj = (std::min)(255.0f, rv + 64.0f) / 255.0f;
+        float dMn = (std::min)(255.0f, rv + 30.0f) / 255.0f;
+        float dTx = (std::min)(255.0f, rv + 128.0f) / 255.0f;
+
+        RulerPaletteColors pal{};
+        pal.bgCol = renderIsDark
+            ? D2D1::ColorF(dBg, dBg, dBg, 1.0f)
+            : D2D1::ColorF(229.0f / 255.0f, 229.0f / 255.0f, 233.0f / 255.0f, 1.0f);
+        pal.borderCol = renderIsDark
+            ? D2D1::ColorF(dBd, dBd, dBd, 1.0f)
+            : D2D1::ColorF(188.0f / 255.0f, 188.0f / 255.0f, 198.0f / 255.0f, 1.0f);
+        pal.majorCol = renderIsDark
+            ? D2D1::ColorF(dMj, dMj, dMj, 1.0f)
+            : D2D1::ColorF(142.0f / 255.0f, 142.0f / 255.0f, 152.0f / 255.0f, 1.0f);
+        pal.minorCol = renderIsDark
+            ? D2D1::ColorF(dMn, dMn, dMn, 1.0f)
+            : D2D1::ColorF(184.0f / 255.0f, 184.0f / 255.0f, 194.0f / 255.0f, 1.0f);
+        pal.textCol = renderIsDark
+            ? D2D1::ColorF(dTx, dTx, dTx, 1.0f)
+            : D2D1::ColorF(82.0f / 255.0f, 82.0f / 255.0f, 92.0f / 255.0f, 1.0f);
+        return pal;
+    }
+
+    static int GlyphIndexForChar(char ch) {
+        if (ch >= '0' && ch <= '9') return ch - '0';
+        if (ch == '-') return 10;
+        if (ch == '.') return 11;
+        return -1;
+    }
+
+    // Formats a signed 64-bit integer into a stack buffer with ZERO heap allocations.
+    static int FormatIntToStack(int64_t val, char (&buf)[24]) {
+        char tmp[24];
+        int len = 0;
+        bool neg = val < 0;
+        uint64_t uval = neg
+            ? (static_cast<uint64_t>(-(val + 1)) + 1u)
+            : static_cast<uint64_t>(val);
+        do {
+            tmp[len++] = static_cast<char>('0' + (uval % 10u));
+            uval /= 10u;
+        } while (uval > 0 && len < 22);
+        int out = 0;
+        if (neg) buf[out++] = '-';
+        while (len > 0) buf[out++] = tmp[--len];
+        return out;
+    }
+
+    static float SnapToPhysicalPixel(float dip, float scale) {
+        return std::round(dip * scale) / scale;
+    }
+
+    static float CeilToPhysicalPixel(float dip, float scale) {
+        return std::ceil(dip * scale) / scale;
+    }
+
+    // Pre-bakes a tiny 256x64 DIP GPU glyph atlas ONLY when DPI, theme, or ruler brightness changes.
+    // Every atlas cell & source rect is aligned to exact physical pixels so 1:1 GPU blits stay
+    // razor-sharp at every Windows DPI scale (100%/125%/150%/175%/200%+) without texel-boundary artifacts.
+    // Row 0 (y=0..16):  horizontal '0'..'9', '-', '.'
+    // Row 1 (y=16..32): pre-rotated -90° vertical '0'..'9', '-', '.'
+    // Row 2 (y=32..50): "px" corner badge + "FPS" perf label
+    bool EnsureRulerGlyphAtlas(uint32_t rulerRgb) {
+        if (!d2dContext || !dwriteFactory || !rulerTextFormat || !cornerTextFormat || !solidBrush) {
+            return false;
+        }
+        GlyphAtlasKey key{};
+        key.dpiScaleBits = PackDpiScaleBits(lastScaleX, lastScaleY);
+        key.isDark = renderIsDark;
+        key.darkRulerRgb = rulerRgb;
+
+        if (rulerGlyphAtlas && glyphAtlasValid && glyphAtlasKey == key) {
+            return true;
+        }
+
+        UINT pixW = (std::max)(1u, static_cast<UINT>(std::ceil(kAtlasDipW * lastScaleX)));
+        UINT pixH = (std::max)(1u, static_cast<UINT>(std::ceil(kAtlasDipH * lastScaleY)));
+
+        bool needRecreate = !rulerGlyphAtlas || !glyphAtlasValid ||
+                            glyphAtlasKey.dpiScaleBits != key.dpiScaleBits;
+        if (needRecreate) {
+            rulerGlyphAtlas = nullptr;
+            auto atlasProps = D2D1::BitmapProperties1(
+                D2D1_BITMAP_OPTIONS_TARGET,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED),
+                96.0f * lastScaleX,
+                96.0f * lastScaleY
+            );
+            if (FAILED(d2dContext->CreateBitmap(
+                    D2D1::SizeU(pixW, pixH),
+                    nullptr,
+                    0,
+                    atlasProps,
+                    rulerGlyphAtlas.put()))) {
+                rulerGlyphAtlas = nullptr;
+                glyphAtlasValid = false;
+                return false;
+            }
+        }
+
+        auto pal = ResolveRulerPaletteColors(rulerRgb);
+        static constexpr wchar_t kGlyphChars[kAtlasGlyphCount] = {
+            L'0', L'1', L'2', L'3', L'4', L'5', L'6', L'7', L'8', L'9', L'-', L'.'
+        };
+
+        glyphRow1Bottom = SnapToPhysicalPixel(kAtlasCellH * 2.0f, lastScaleY);
+        glyphLineH = (std::min)(kAtlasCellH, CeilToPhysicalPixel(14.0f, lastScaleY));
+        glyphLineWVert = (std::min)(kAtlasCellW, CeilToPhysicalPixel(14.0f, lastScaleX));
+
+        d2dContext->SetTarget(rulerGlyphAtlas.get());
+        d2dContext->SetDpi(96.0f * lastScaleX, 96.0f * lastScaleY);
+        d2dContext->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        d2dContext->BeginDraw();
+        d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
+        d2dContext->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        solidBrush->SetColor(pal.textCol);
+
+        for (size_t i = 0; i < kAtlasGlyphCount; ++i) {
+            wchar_t ch = kGlyphChars[i];
+            float cellX = SnapToPhysicalPixel(static_cast<float>(i) * kAtlasCellW, lastScaleX);
+            glyphCellX[i] = cellX;
+
+            winrt::com_ptr<IDWriteTextLayout> layout;
+            if (FAILED(dwriteFactory->CreateTextLayout(&ch, 1, rulerTextFormat.get(), kAtlasCellW, kAtlasCellH, layout.put()))) {
+                glyphAdvance[i] = 5.0f;
+                glyphBoxW[i] = CeilToPhysicalPixel(7.0f, lastScaleX);
+                glyphBoxHVert[i] = CeilToPhysicalPixel(7.0f, lastScaleY);
+                continue;
+            }
+            DWRITE_TEXT_METRICS metrics{};
+            float adv = 5.0f;
+            if (SUCCEEDED(layout->GetMetrics(&metrics))) {
+                adv = (std::clamp)(metrics.widthIncludingTrailingWhitespace, 3.0f, 12.0f);
+            }
+            glyphAdvance[i] = adv;
+            glyphBoxW[i] = (std::min)(kAtlasCellW, CeilToPhysicalPixel(adv + 1.5f, lastScaleX));
+            glyphBoxHVert[i] = (std::min)(kAtlasCellH, CeilToPhysicalPixel(adv + 1.5f, lastScaleY));
+
+            // Row 0: horizontal glyph
+            d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
+            d2dContext->DrawTextLayout(D2D1::Point2F(cellX, 0.0f), layout.get(), solidBrush.get());
+
+            // Row 1: pre-rotated -90° vertical glyph (local (0,0) anchored at (cellX, glyphRow1Bottom))
+            // Under Rotation(-90) * Translation(cellX, glyphRow1Bottom): (lx, ly) -> (cellX + ly, glyphRow1Bottom - lx).
+            d2dContext->SetTransform(
+                D2D1::Matrix3x2F::Rotation(-90.0f, D2D1::Point2F(0.0f, 0.0f)) *
+                D2D1::Matrix3x2F::Translation(cellX, glyphRow1Bottom)
+            );
+            d2dContext->DrawTextLayout(D2D1::Point2F(0.0f, 0.0f), layout.get(), solidBrush.get());
+        }
+
+        // Row 2: "px" corner label + "FPS" perf badge label
+        d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
+        {
+            float row2Top = glyphRow1Bottom;
+            float cornerW = SnapToPhysicalPixel(static_cast<float>(kRulerSize), lastScaleX);
+            float cornerH = SnapToPhysicalPixel(static_cast<float>(kRulerSize), lastScaleY);
+            winrt::com_ptr<IDWriteTextLayout> pxLayout;
+            wchar_t const pxStr[] = L"px"; // bern-ignore-l10n
+            if (SUCCEEDED(dwriteFactory->CreateTextLayout(pxStr, 2, cornerTextFormat.get(), 18.0f, 16.0f, pxLayout.put()))) {
+                d2dContext->DrawTextLayout(D2D1::Point2F(2.5f, row2Top + 2.5f), pxLayout.get(), solidBrush.get());
+            }
+            cornerPxSrc = D2D1::RectF(0.0f, row2Top, cornerW, row2Top + cornerH);
+
+            float fpsCellX = SnapToPhysicalPixel(24.0f, lastScaleX);
+            winrt::com_ptr<IDWriteTextLayout> fpsLayout;
+            wchar_t const fpsStr[] = L"FPS"; // bern-ignore-l10n
+            if (SUCCEEDED(dwriteFactory->CreateTextLayout(fpsStr, 3, cornerTextFormat.get(), 40.0f, 16.0f, fpsLayout.put()))) {
+                DWRITE_TEXT_METRICS fm{};
+                if (SUCCEEDED(fpsLayout->GetMetrics(&fm))) {
+                    perfFpsLabelW = (std::min)(36.0f, CeilToPhysicalPixel(fm.widthIncludingTrailingWhitespace + 2.0f, lastScaleX));
+                }
+                d2dContext->DrawTextLayout(D2D1::Point2F(fpsCellX, row2Top), fpsLayout.get(), solidBrush.get());
+            }
+            perfFpsLabelSrc = D2D1::RectF(fpsCellX, row2Top, fpsCellX + perfFpsLabelW, row2Top + glyphLineH);
+        }
+
+        HRESULT hr = d2dContext->EndDraw();
+        d2dContext->SetTarget(nullptr);
+        if (FAILED(hr)) {
+            if (hr == D2DERR_RECREATE_TARGET) {
+                ReleaseGpuResourcesRenderThread(true);
+            } else {
+                rulerGlyphAtlas = nullptr;
+                glyphAtlasValid = false;
+            }
+            return false;
+        }
+
+        glyphAtlasKey = key;
+        glyphAtlasValid = true;
+        return true;
+    }
+
+    void DrawAtlasDigitsHorizontal(char const* buf, int len, float startX, float startY) {
+        if (!rulerGlyphAtlas || !glyphAtlasValid) return;
+        float cx = SnapToPhysicalPixel(startX, lastScaleX);
+        float cy = SnapToPhysicalPixel(startY, lastScaleY);
+        for (int k = 0; k < len; ++k) {
+            int g = GlyphIndexForChar(buf[k]);
+            if (g < 0) continue;
+            float cellX = glyphCellX[g];
+            float w = glyphBoxW[g];
+            float drawX = SnapToPhysicalPixel(cx, lastScaleX);
+            D2D1_RECT_F src = D2D1::RectF(cellX, 0.0f, cellX + w, glyphLineH);
+            D2D1_RECT_F dst = D2D1::RectF(drawX, cy, drawX + w, cy + glyphLineH);
+            d2dContext->DrawBitmap(
+                rulerGlyphAtlas.get(),
+                &dst,
+                1.0f,
+                D2D1_INTERPOLATION_MODE_LINEAR,
+                &src,
+                nullptr
+            );
+            cx += glyphAdvance[g];
+        }
+    }
+
+    void DrawAtlasDigitsVerticalUp(char const* buf, int len, float startX, float startBottomY) {
+        if (!rulerGlyphAtlas || !glyphAtlasValid) return;
+        float x = SnapToPhysicalPixel(startX, lastScaleX);
+        float curY = SnapToPhysicalPixel(startBottomY, lastScaleY);
+        for (int k = 0; k < len; ++k) {
+            int g = GlyphIndexForChar(buf[k]);
+            if (g < 0) continue;
+            float cellX = glyphCellX[g];
+            float boxH = glyphBoxHVert[g]; // rotated advance along vertical axis
+            float drawY = SnapToPhysicalPixel(curY, lastScaleY);
+            D2D1_RECT_F src = D2D1::RectF(cellX, glyphRow1Bottom - boxH, cellX + glyphLineWVert, glyphRow1Bottom);
+            D2D1_RECT_F dst = D2D1::RectF(x, drawY - boxH, x + glyphLineWVert, drawY);
+            d2dContext->DrawBitmap(
+                rulerGlyphAtlas.get(),
+                &dst,
+                1.0f,
+                D2D1_INTERPOLATION_MODE_LINEAR,
+                &src,
+                nullptr
+            );
+            curY -= glyphAdvance[g];
+        }
+    }
+
+    void DrawRulersSinglePass(double vw, double vh, uint32_t rulerRgb) {
+        if (!showRulers || vw <= kRulerSize || vh <= kRulerSize) return;
+        float r = static_cast<float>(kRulerSize);
+        float fw = static_cast<float>(vw);
+        float fh = static_cast<float>(vh);
+        double paintW = vw - kRulerSize;
+        double paintH = vh - kRulerSize;
+        double z = (std::max)(0.05, zoom);
+        double step = SelectRulerStep(z);
+        int subCount = (step >= 4.0) ? ((static_cast<int>(step) % 4 == 0) ? 4 : 5) : 1;
+        double subStep = step / static_cast<double>(subCount);
+        auto pal = ResolveRulerPaletteColors(rulerRgb);
+
+        d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
+
+        // 1. Background strips (top, left, corner)
+        solidBrush->SetColor(pal.bgCol);
+        d2dContext->FillRectangle(D2D1::RectF(0.0f, 0.0f, fw, r), solidBrush.get());
+        d2dContext->FillRectangle(D2D1::RectF(0.0f, r, r, fh), solidBrush.get());
+
+        // 2. Top ruler ticks & zero-allocation glyph-atlas labels
+        double originX = kRulerSize + paintW * 0.5 + panX - static_cast<double>(canvasWidth) * 0.5 * z;
+        d2dContext->PushAxisAlignedClip(D2D1::RectF(r, 0.0f, fw, r), D2D1_ANTIALIAS_MODE_ALIASED);
+        {
+            double minCX = (kRulerSize - originX) / z;
+            double maxCX = (vw - originX) / z;
+            double startX = std::floor(minCX / step) * step - step;
+            double endX = std::ceil(maxCX / step) * step + step;
+
+            // Minor ticks pass (single brush color)
+            if (subCount > 1) {
+                solidBrush->SetColor(pal.minorCol);
+                for (double cxVal = startX; cxVal <= endX; cxVal += step) {
+                    for (int s = 1; s < subCount; ++s) {
+                        double tc = cxVal + static_cast<double>(s) * subStep;
+                        float sx = static_cast<float>(std::round(originX + tc * z)) + 0.5f;
+                        if (sx < r || sx > fw) continue;
+                        float tickH = (subCount == 4 && s == 2) ? 5.0f : 3.0f;
+                        d2dContext->DrawLine(D2D1::Point2F(sx, r - tickH), D2D1::Point2F(sx, r), solidBrush.get(), 1.0f);
+                    }
+                }
+            }
+            // Major ticks + GPU atlas digit blits (zero DrawTextLayout, zero std::to_wstring)
+            solidBrush->SetColor(pal.majorCol);
+            char numBuf[24];
+            for (double cxVal = startX; cxVal <= endX; cxVal += step) {
+                float sx = static_cast<float>(std::round(originX + cxVal * z)) + 0.5f;
+                if (sx < r || sx > fw) continue;
+                d2dContext->DrawLine(D2D1::Point2F(sx, r - 7.0f), D2D1::Point2F(sx, r), solidBrush.get(), 1.0f);
+                if (sx + 20.0f < fw) {
+                    double displayVal = mirrorPreview ? (static_cast<double>(canvasWidth) - cxVal) : cxVal;
+                    int len = FormatIntToStack(static_cast<int64_t>(std::llround(displayVal)), numBuf);
+                    DrawAtlasDigitsHorizontal(numBuf, len, sx + 2.5f, 1.0f);
+                }
+            }
+        }
+        d2dContext->PopAxisAlignedClip();
+
+        // 3. Left ruler ticks & pre-rotated -90° GPU atlas vertical digits (zero SetTransform!)
+        double originY = kRulerSize + paintH * 0.5 + panY - static_cast<double>(canvasHeight) * 0.5 * z;
+        d2dContext->PushAxisAlignedClip(D2D1::RectF(0.0f, r, r, fh), D2D1_ANTIALIAS_MODE_ALIASED);
+        {
+            double minCY = (kRulerSize - originY) / z;
+            double maxCY = (vh - originY) / z;
+            double startY = std::floor(minCY / step) * step - step;
+            double endY = std::ceil(maxCY / step) * step + step;
+
+            if (subCount > 1) {
+                solidBrush->SetColor(pal.minorCol);
+                for (double cyVal = startY; cyVal <= endY; cyVal += step) {
+                    for (int s = 1; s < subCount; ++s) {
+                        double tc = cyVal + static_cast<double>(s) * subStep;
+                        float sy = static_cast<float>(std::round(originY + tc * z)) + 0.5f;
+                        if (sy < r || sy > fh) continue;
+                        float tickW = (subCount == 4 && s == 2) ? 5.0f : 3.0f;
+                        d2dContext->DrawLine(D2D1::Point2F(r - tickW, sy), D2D1::Point2F(r, sy), solidBrush.get(), 1.0f);
+                    }
+                }
+            }
+            solidBrush->SetColor(pal.majorCol);
+            char numBuf[24];
+            for (double cyVal = startY; cyVal <= endY; cyVal += step) {
+                float sy = static_cast<float>(std::round(originY + cyVal * z)) + 0.5f;
+                if (sy < r || sy > fh) continue;
+                d2dContext->DrawLine(D2D1::Point2F(r - 7.0f, sy), D2D1::Point2F(r, sy), solidBrush.get(), 1.0f);
+                if (sy > r + 18.0f) {
+                    int len = FormatIntToStack(static_cast<int64_t>(std::llround(cyVal)), numBuf);
+                    DrawAtlasDigitsVerticalUp(numBuf, len, 1.5f, sy - 2.5f);
+                }
+            }
+        }
+        d2dContext->PopAxisAlignedClip();
+
+        // 4. Crisp divider lines + "px" corner badge
+        solidBrush->SetColor(pal.borderCol);
+        d2dContext->DrawLine(D2D1::Point2F(0.0f, r - 0.5f), D2D1::Point2F(fw, r - 0.5f), solidBrush.get(), 1.0f);
+        d2dContext->DrawLine(D2D1::Point2F(r - 0.5f, 0.0f), D2D1::Point2F(r - 0.5f, fh), solidBrush.get(), 1.0f);
+
+        if (rulerGlyphAtlas && glyphAtlasValid) {
+            float cornerW = cornerPxSrc.right - cornerPxSrc.left;
+            float cornerH = cornerPxSrc.bottom - cornerPxSrc.top;
+            D2D1_RECT_F cornerDst = D2D1::RectF(0.0f, 0.0f, cornerW, cornerH);
+            d2dContext->DrawBitmap(
+                rulerGlyphAtlas.get(),
+                &cornerDst,
+                1.0f,
+                D2D1_INTERPOLATION_MODE_LINEAR,
+                &cornerPxSrc,
+                nullptr
+            );
+        }
+
+        // 5. 1px live hover coordinate hairlines
+        if (frameHoverValid) {
+            D2D1_COLOR_F curCol = renderIsDark
+                ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f)
+                : D2D1::ColorF(17.0f / 255.0f, 17.0f / 255.0f, 21.0f / 255.0f, 0.92f);
+            solidBrush->SetColor(curCol);
+            if (frameHoverViewX >= kRulerSize && frameHoverViewX <= vw) {
+                float hx = static_cast<float>(std::round(frameHoverViewX)) + 0.5f;
+                d2dContext->DrawLine(D2D1::Point2F(hx, 0.0f), D2D1::Point2F(hx, r), solidBrush.get(), 1.0f);
+            }
+            if (frameHoverViewY >= kRulerSize && frameHoverViewY <= vh) {
+                float hy = static_cast<float>(std::round(frameHoverViewY)) + 0.5f;
+                d2dContext->DrawLine(D2D1::Point2F(0.0f, hy), D2D1::Point2F(r, hy), solidBrush.get(), 1.0f);
+            }
+        }
+    }
+
+    // Optional lightweight GPU glyph-atlas FPS badge in top-right when `perf_overlay_enabled` is set.
+    void DrawPerfOverlayBadge(double vw, double vh) {
+        if (!perfOverlayEnabled || !rulerGlyphAtlas || !glyphAtlasValid) return;
+        float r = static_cast<float>(RenderRulerSize());
+        if (vw < r + 90.0 || vh < r + 30.0) return;
+
+        char numBuf[24];
+        uint32_t fpsInt = displayedFpsX10 / 10u;
+        uint32_t fpsFrac = displayedFpsX10 % 10u;
+        int len = FormatIntToStack(static_cast<int64_t>(fpsInt), numBuf);
+        if (len + 2 < 24) {
+            numBuf[len++] = '.';
+            numBuf[len++] = static_cast<char>('0' + fpsFrac);
+        }
+
+        float digitsW = 0.0f;
+        for (int k = 0; k < len; ++k) {
+            int g = GlyphIndexForChar(numBuf[k]);
+            if (g >= 0) digitsW += glyphAdvance[g];
+        }
+        float padX = 7.0f;
+        float gap = 3.0f;
+        float pillW = padX * 2.0f + digitsW + gap + perfFpsLabelW;
+        float pillH = 20.0f;
+        float x0 = static_cast<float>(vw) - pillW - 8.0f;
+        float y0 = r + 8.0f;
+        D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(D2D1::RectF(x0, y0, x0 + pillW, y0 + pillH), 4.0f, 4.0f);
+
+        d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
+        solidBrush->SetColor(
+            renderIsDark
+                ? D2D1::ColorF(0.08f, 0.08f, 0.10f, 0.78f)
+                : D2D1::ColorF(0.95f, 0.95f, 0.97f, 0.86f)
+        );
+        d2dContext->FillRoundedRectangle(rr, solidBrush.get());
+        solidBrush->SetColor(
+            renderIsDark
+                ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f)
+                : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.12f)
+        );
+        d2dContext->DrawRoundedRectangle(rr, solidBrush.get(), 1.0f);
+
+        DrawAtlasDigitsHorizontal(numBuf, len, x0 + padX, y0 + 3.0f);
+        float lblX = SnapToPhysicalPixel(x0 + padX + digitsW + gap, lastScaleX);
+        float lblY = SnapToPhysicalPixel(y0 + 3.5f, lastScaleY);
+        D2D1_RECT_F lblDst = D2D1::RectF(
+            lblX,
+            lblY,
+            lblX + perfFpsLabelW,
+            lblY + glyphLineH
+        );
+        d2dContext->DrawBitmap(
+            rulerGlyphAtlas.get(),
+            &lblDst,
+            1.0f,
+            D2D1_INTERPOLATION_MODE_LINEAR,
+            &perfFpsLabelSrc,
+            nullptr
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // Direct2D Overlays (Reused Selection PathGeometry + Fixed-Width Marching Ants)
+    // -------------------------------------------------------------------------
+
+    void DrawOverlays(double vw, double vh, D2D1::Matrix3x2F const& overlayWorld) {
+        // 1. Perspective guide lines & VP handles
+        if (perspectiveVisible) {
+            for (auto const& l : perspectiveLines) {
+                auto p0 = CanvasToView(l.x0, l.y0, vw, vh);
+                auto p1 = CanvasToView(l.x1, l.y1, vw, vh);
+                solidBrush->SetColor(
+                    l.isHorizon
+                        ? D2D1::ColorF(1.0f, 174.0f / 255.0f, 56.0f / 255.0f, 0.86f)
+                        : D2D1::ColorF(66.0f / 255.0f, 200.0f / 255.0f, 1.0f, 0.48f)
+                );
+                d2dContext->DrawLine(p0, p1, solidBrush.get(), l.isHorizon ? 1.5f : 1.0f);
+            }
+            for (auto const& h : perspectiveHandles) {
+                auto p = CanvasToView(h.x, h.y, vw, vh);
+                auto ell = D2D1::Ellipse(p, 7.0f, 7.0f);
+                solidBrush->SetColor(D2D1::ColorF(36.0f / 255.0f, 168.0f / 255.0f, 1.0f, 0.92f));
+                d2dContext->FillEllipse(ell, solidBrush.get());
+                solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+                d2dContext->DrawEllipse(ell, solidBrush.get(), 1.5f);
+            }
+        }
+
+        // 2. Selection marching ants polygons (reused canvas-space PathGeometry + FIXED stroke styles)
+        if (!selectionPolygons.empty()) {
+            RebuildSelectionGeometriesIfNeeded();
+            if (!cachedSelectionGeometries.empty() && selectionSolidStroke) {
+                double wrapped = std::fmod(marchingPhase, 10.0);
+                if (wrapped < 0.0) wrapped += 10.0;
+                size_t slot = static_cast<size_t>(wrapped * (static_cast<double>(kMarchingDashSlots) / 10.0)) % kMarchingDashSlots;
+                ID2D1StrokeStyle* dashStyle = selectionDashStrokes[slot].get();
+
+                d2dContext->SetTransform(overlayWorld);
+                for (auto const& geo : cachedSelectionGeometries) {
+                    if (!geo) continue;
+                    solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f));
+                    d2dContext->DrawGeometry(geo.get(), solidBrush.get(), 1.25f, selectionSolidStroke.get());
+                    solidBrush->SetColor(D2D1::ColorF(16.0f / 255.0f, 16.0f / 255.0f, 20.0f / 255.0f, 0.96f));
+                    d2dContext->DrawGeometry(geo.get(), solidBrush.get(), 1.25f, dashStyle);
+                }
+                d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
+            }
+        }
+
+        // 2b. Live selection preview
+        if (selectionPreview.active) {
+            ID2D1StrokeStyle* dashStyle = selectionPreviewDashStroke.get();
+            auto const& pts = selectionPreview.points;
+            if (selectionPreview.shape == L"polygon") {
+                size_t committedCount = pts.size();
+                if (selectionPreview.hasHover && committedCount >= 2) {
+                    auto const& back = pts.back();
+                    if (std::fabs(back.x - selectionPreview.hover.x) < 1e-3 &&
+                        std::fabs(back.y - selectionPreview.hover.y) < 1e-3) {
+                        committedCount = pts.size() - 1;
+                    }
+                }
+                if (pts.size() >= 3) {
+                    winrt::com_ptr<ID2D1PathGeometry> fillGeo;
+                    winrt::com_ptr<ID2D1GeometrySink> sink;
+                    if (SUCCEEDED(d2dFactory->CreatePathGeometry(fillGeo.put())) &&
+                        SUCCEEDED(fillGeo->Open(sink.put()))) {
+                        sink->BeginFigure(CanvasToView(pts[0].x, pts[0].y, vw, vh), D2D1_FIGURE_BEGIN_FILLED);
+                        for (size_t i = 1; i < pts.size(); ++i) {
+                            sink->AddLine(CanvasToView(pts[i].x, pts[i].y, vw, vh));
+                        }
+                        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                        if (SUCCEEDED(sink->Close())) {
+                            solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 92.0f / 255.0f, 246.0f / 255.0f, 0.16f));
+                            d2dContext->FillGeometry(fillGeo.get(), solidBrush.get());
+                        }
+                    }
+                }
+                if (committedCount >= 2) {
+                    winrt::com_ptr<ID2D1PathGeometry> lineGeo;
+                    winrt::com_ptr<ID2D1GeometrySink> sink;
+                    if (SUCCEEDED(d2dFactory->CreatePathGeometry(lineGeo.put())) &&
+                        SUCCEEDED(lineGeo->Open(sink.put()))) {
+                        sink->BeginFigure(CanvasToView(pts[0].x, pts[0].y, vw, vh), D2D1_FIGURE_BEGIN_HOLLOW);
+                        for (size_t i = 1; i < committedCount; ++i) {
+                            sink->AddLine(CanvasToView(pts[i].x, pts[i].y, vw, vh));
+                        }
+                        sink->EndFigure(selectionPreview.closed ? D2D1_FIGURE_END_CLOSED : D2D1_FIGURE_END_OPEN);
+                        if (SUCCEEDED(sink->Close())) {
+                            solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.90f));
+                            d2dContext->DrawGeometry(lineGeo.get(), solidBrush.get(), 1.5f);
+                            solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 92.0f / 255.0f, 246.0f / 255.0f, 0.98f));
+                            d2dContext->DrawGeometry(lineGeo.get(), solidBrush.get(), 1.5f, dashStyle);
+                        }
+                    }
+                }
+                if (selectionPreview.hasHover && committedCount >= 1) {
+                    auto pFrom = CanvasToView(pts[committedCount - 1].x, pts[committedCount - 1].y, vw, vh);
+                    auto pHover = CanvasToView(selectionPreview.hover.x, selectionPreview.hover.y, vw, vh);
+                    solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.85f));
+                    d2dContext->DrawLine(pFrom, pHover, solidBrush.get(), 1.25f);
+                    solidBrush->SetColor(D2D1::ColorF(167.0f / 255.0f, 139.0f / 255.0f, 250.0f / 255.0f, 0.96f));
+                    d2dContext->DrawLine(pFrom, pHover, solidBrush.get(), 1.25f, dashStyle);
+                }
+                for (size_t i = 0; i < committedCount; ++i) {
+                    auto p = CanvasToView(pts[i].x, pts[i].y, vw, vh);
+                    auto ell = D2D1::Ellipse(p, i == 0 ? 4.0f : 3.0f, i == 0 ? 4.0f : 3.0f);
+                    solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+                    d2dContext->FillEllipse(ell, solidBrush.get());
+                    solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 92.0f / 255.0f, 246.0f / 255.0f, 1.0f));
+                    d2dContext->DrawEllipse(ell, solidBrush.get(), 1.5f);
+                }
+            } else {
+                std::vector<Pt2> polyPts = pts;
+                if (polyPts.size() < 3) {
+                    double x0 = selectionPreview.bounds[0];
+                    double y0 = selectionPreview.bounds[1];
+                    double x1 = selectionPreview.bounds[2];
+                    double y1 = selectionPreview.bounds[3];
+                    polyPts = {Pt2{x0, y0}, Pt2{x1, y0}, Pt2{x1, y1}, Pt2{x0, y1}};
+                }
+                winrt::com_ptr<ID2D1PathGeometry> geo;
+                winrt::com_ptr<ID2D1GeometrySink> sink;
+                if (SUCCEEDED(d2dFactory->CreatePathGeometry(geo.put())) &&
+                    SUCCEEDED(geo->Open(sink.put()))) {
+                    sink->BeginFigure(CanvasToView(polyPts[0].x, polyPts[0].y, vw, vh), D2D1_FIGURE_BEGIN_FILLED);
+                    for (size_t i = 1; i < polyPts.size(); ++i) {
+                        sink->AddLine(CanvasToView(polyPts[i].x, polyPts[i].y, vw, vh));
+                    }
+                    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                    if (SUCCEEDED(sink->Close())) {
+                        solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 92.0f / 255.0f, 246.0f / 255.0f, 0.16f));
+                        d2dContext->FillGeometry(geo.get(), solidBrush.get());
+                        solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.90f));
+                        d2dContext->DrawGeometry(geo.get(), solidBrush.get(), 1.5f);
+                        solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 92.0f / 255.0f, 246.0f / 255.0f, 0.98f));
+                        d2dContext->DrawGeometry(geo.get(), solidBrush.get(), 1.5f, dashStyle);
+                    }
+                }
+            }
+        }
+
+        // 2c. Live shape preview
+        if (shapePreview.active) {
+            float a = static_cast<float>((shapePreview.colorArgb >> 24) & 0xFFu) / 255.0f;
+            float rCol = static_cast<float>((shapePreview.colorArgb >> 16) & 0xFFu) / 255.0f;
+            float gCol = static_cast<float>((shapePreview.colorArgb >> 8) & 0xFFu) / 255.0f;
+            float bCol = static_cast<float>(shapePreview.colorArgb & 0xFFu) / 255.0f;
+            float strokeW = static_cast<float>((std::max)(1.0, shapePreview.strokeWidth * zoom));
+            bool isLine = (shapePreview.variant == L"line");
+            ID2D1StrokeStyle* roundStyle = roundSolidStroke.get();
+
+            auto const& pts = shapePreview.points;
+            if (pts.size() >= 2) {
+                winrt::com_ptr<ID2D1PathGeometry> geo;
+                winrt::com_ptr<ID2D1GeometrySink> sink;
+                if (SUCCEEDED(d2dFactory->CreatePathGeometry(geo.put())) &&
+                    SUCCEEDED(geo->Open(sink.put()))) {
+                    sink->BeginFigure(
+                        CanvasToView(pts[0].x, pts[0].y, vw, vh),
+                        (!isLine && shapePreview.filled) ? D2D1_FIGURE_BEGIN_FILLED : D2D1_FIGURE_BEGIN_HOLLOW
+                    );
+                    for (size_t i = 1; i < pts.size(); ++i) {
+                        sink->AddLine(CanvasToView(pts[i].x, pts[i].y, vw, vh));
+                    }
+                    sink->EndFigure(isLine ? D2D1_FIGURE_END_OPEN : D2D1_FIGURE_END_CLOSED);
+                    if (SUCCEEDED(sink->Close())) {
+                        if (!isLine && shapePreview.filled) {
+                            solidBrush->SetColor(D2D1::ColorF(rCol, gCol, bCol, (std::max)(0.25f, a * 0.78f)));
+                            d2dContext->FillGeometry(geo.get(), solidBrush.get());
+                            solidBrush->SetColor(D2D1::ColorF(rCol, gCol, bCol, (std::max)(0.6f, a)));
+                            d2dContext->DrawGeometry(geo.get(), solidBrush.get(), 1.25f, roundStyle);
+                        } else {
+                            solidBrush->SetColor(D2D1::ColorF(rCol, gCol, bCol, (std::max)(0.55f, a * 0.90f)));
+                            d2dContext->DrawGeometry(geo.get(), solidBrush.get(), strokeW, roundStyle);
+                        }
+                    }
+                }
+            } else if (isLine) {
+                auto p0 = CanvasToView(shapePreview.start.x, shapePreview.start.y, vw, vh);
+                auto p1 = CanvasToView(shapePreview.end.x, shapePreview.end.y, vw, vh);
+                solidBrush->SetColor(D2D1::ColorF(rCol, gCol, bCol, (std::max)(0.55f, a * 0.90f)));
+                d2dContext->DrawLine(p0, p1, solidBrush.get(), strokeW, roundStyle);
+            }
+        }
+
+        // 3. Free transform quad + 10 handles
+        if (freeTransformActive) {
+            D2D1_POINT_2F vc[4];
+            for (int i = 0; i < 4; ++i) {
+                vc[i] = CanvasToView(freeTransformCorners[i].x, freeTransformCorners[i].y, vw, vh);
+            }
+            solidBrush->SetColor(D2D1::ColorF(240.0f / 255.0f, 240.0f / 255.0f, 244.0f / 255.0f, 0.96f));
+            for (int i = 0; i < 4; ++i) {
+                d2dContext->DrawLine(vc[i], vc[(i + 1) % 4], solidBrush.get(), 1.5f);
+            }
+            D2D1_POINT_2F topMid{
+                (vc[0].x + vc[1].x) * 0.5f,
+                (vc[0].y + vc[1].y) * 0.5f
+            };
+            for (auto const& h : freeTransformHandles) {
+                auto p = CanvasToView(h.x, h.y, vw, vh);
+                if (h.isRotation) {
+                    solidBrush->SetColor(D2D1::ColorF(42.0f / 255.0f, 134.0f / 255.0f, 250.0f / 255.0f, 0.95f));
+                    d2dContext->DrawLine(topMid, p, solidBrush.get(), 1.25f);
+                    auto ell = D2D1::Ellipse(p, 5.0f, 5.0f);
+                    solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+                    d2dContext->FillEllipse(ell, solidBrush.get());
+                    solidBrush->SetColor(D2D1::ColorF(42.0f / 255.0f, 134.0f / 255.0f, 250.0f / 255.0f, 1.0f));
+                    d2dContext->DrawEllipse(ell, solidBrush.get(), 1.5f);
+                } else {
+                    auto rect = D2D1::RectF(p.x - 4.5f, p.y - 4.5f, p.x + 4.5f, p.y + 4.5f);
+                    solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+                    d2dContext->FillRectangle(rect, solidBrush.get());
+                    solidBrush->SetColor(D2D1::ColorF(42.0f / 255.0f, 134.0f / 255.0f, 250.0f / 255.0f, 1.0f));
+                    d2dContext->DrawRectangle(rect, solidBrush.get(), 1.5f);
+                }
+            }
+        }
+
+        // 3b. Perspective pen 2-click alignment preview
+        if (perspectivePenPreview.active) {
+            auto pAnchor = CanvasToView(perspectivePenPreview.anchor.x, perspectivePenPreview.anchor.y, vw, vh);
+            auto pEnd = CanvasToView(perspectivePenPreview.snapped.x, perspectivePenPreview.snapped.y, vw, vh);
+            D2D1_COLOR_F lineCol = perspectivePenPreview.valid
+                ? D2D1::ColorF(52.0f / 255.0f, 211.0f / 255.0f, 153.0f / 255.0f, 0.96f)
+                : D2D1::ColorF(248.0f / 255.0f, 113.0f / 255.0f, 113.0f / 255.0f, 0.96f);
+            solidBrush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.55f));
+            d2dContext->DrawLine(pAnchor, pEnd, solidBrush.get(), 3.2f);
+            solidBrush->SetColor(lineCol);
+            d2dContext->DrawLine(pAnchor, pEnd, solidBrush.get(), 1.75f);
+
+            auto anchorEll = D2D1::Ellipse(pAnchor, 5.5f, 5.5f);
+            solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f));
+            d2dContext->FillEllipse(anchorEll, solidBrush.get());
+            solidBrush->SetColor(lineCol);
+            d2dContext->DrawEllipse(anchorEll, solidBrush.get(), 2.0f);
+
+            auto endEll = D2D1::Ellipse(pEnd, 3.5f, 3.5f);
+            solidBrush->SetColor(lineCol);
+            d2dContext->FillEllipse(endEll, solidBrush.get());
+            solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f));
+            d2dContext->DrawEllipse(endEll, solidBrush.get(), 1.2f);
+        }
+
+        // 4. Curve pen committed points + smooth interactive preview
+        if (!curvePoints.empty()) {
+            if (curvePoints.size() >= 2) {
+                solidBrush->SetColor(D2D1::ColorF(250.0f / 255.0f, 122.0f / 255.0f, 46.0f / 255.0f, 0.92f));
+                for (size_t i = 0; i + 1 < curvePoints.size(); ++i) {
+                    auto p0 = CanvasToView(curvePoints[i].x, curvePoints[i].y, vw, vh);
+                    auto p1 = CanvasToView(curvePoints[i + 1].x, curvePoints[i + 1].y, vw, vh);
+                    d2dContext->DrawLine(p0, p1, solidBrush.get(), 1.5f);
+                }
+            }
+            for (auto const& pt : curvePoints) {
+                auto p = CanvasToView(pt.x, pt.y, vw, vh);
+                auto ell = D2D1::Ellipse(p, 4.0f, 4.0f);
+                solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+                d2dContext->FillEllipse(ell, solidBrush.get());
+                solidBrush->SetColor(D2D1::ColorF(250.0f / 255.0f, 122.0f / 255.0f, 46.0f / 255.0f, 1.0f));
+                d2dContext->DrawEllipse(ell, solidBrush.get(), 1.5f);
+            }
+        }
+        if (curvePen.active) {
+            if (curvePen.previewPoints.size() >= 2) {
+                winrt::com_ptr<ID2D1PathGeometry> geo;
+                winrt::com_ptr<ID2D1GeometrySink> sink;
+                if (SUCCEEDED(d2dFactory->CreatePathGeometry(geo.put())) &&
+                    SUCCEEDED(geo->Open(sink.put()))) {
+                    sink->BeginFigure(
+                        CanvasToView(curvePen.previewPoints[0].x, curvePen.previewPoints[0].y, vw, vh),
+                        D2D1_FIGURE_BEGIN_HOLLOW
+                    );
+                    for (size_t i = 1; i < curvePen.previewPoints.size(); ++i) {
+                        sink->AddLine(CanvasToView(curvePen.previewPoints[i].x, curvePen.previewPoints[i].y, vw, vh));
+                    }
+                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                    if (SUCCEEDED(sink->Close())) {
+                        solidBrush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.60f));
+                        d2dContext->DrawGeometry(geo.get(), solidBrush.get(), 3.2f);
+                        solidBrush->SetColor(D2D1::ColorF(250.0f / 255.0f, 122.0f / 255.0f, 46.0f / 255.0f, 0.98f));
+                        d2dContext->DrawGeometry(geo.get(), solidBrush.get(), 1.75f);
+                    }
+                }
+            }
+            if (curvePen.hasControl) {
+                auto pCtrl = CanvasToView(curvePen.control.x, curvePen.control.y, vw, vh);
+                solidBrush->SetColor(D2D1::ColorF(56.0f / 255.0f, 189.0f / 255.0f, 248.0f / 255.0f, 0.88f));
+                if (curvePen.hasAnchor) {
+                    auto pAnc = CanvasToView(curvePen.anchor.x, curvePen.anchor.y, vw, vh);
+                    d2dContext->DrawLine(pAnc, pCtrl, solidBrush.get(), 1.1f, curveCtrlDashStroke.get());
+                }
+                if (curvePen.hasEnd) {
+                    auto pEnd = CanvasToView(curvePen.end.x, curvePen.end.y, vw, vh);
+                    d2dContext->DrawLine(pEnd, pCtrl, solidBrush.get(), 1.1f, curveCtrlDashStroke.get());
+                }
+                auto ctrlRect = D2D1::RectF(pCtrl.x - 3.5f, pCtrl.y - 3.5f, pCtrl.x + 3.5f, pCtrl.y + 3.5f);
+                solidBrush->SetColor(D2D1::ColorF(56.0f / 255.0f, 189.0f / 255.0f, 248.0f / 255.0f, 1.0f));
+                d2dContext->FillRectangle(ctrlRect, solidBrush.get());
+                solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+                d2dContext->DrawRectangle(ctrlRect, solidBrush.get(), 1.2f);
+            }
+            auto drawCurveNode = [&](Pt2 const& pt, float rNode) {
+                auto p = CanvasToView(pt.x, pt.y, vw, vh);
+                auto ell = D2D1::Ellipse(p, rNode, rNode);
+                solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+                d2dContext->FillEllipse(ell, solidBrush.get());
+                solidBrush->SetColor(D2D1::ColorF(250.0f / 255.0f, 122.0f / 255.0f, 46.0f / 255.0f, 1.0f));
+                d2dContext->DrawEllipse(ell, solidBrush.get(), 1.6f);
+            };
+            if (curvePen.hasAnchor) drawCurveNode(curvePen.anchor, 4.5f);
+            if (curvePen.hasEnd) drawCurveNode(curvePen.end, 4.5f);
+        }
+
+        // 4a. Text hover highlight border (prefer rotated 4 corners, fallback to bounds)
+        if (textHover.active) {
+            D2D1_POINT_2F hc[4];
+            if (textHover.hasCorners) {
+                for (int i = 0; i < 4; ++i) {
+                    hc[i] = CanvasToView(textHover.corners[i].x, textHover.corners[i].y, vw, vh);
+                }
+            } else {
+                hc[0] = CanvasToView(textHover.bounds[0], textHover.bounds[1], vw, vh);
+                hc[1] = CanvasToView(textHover.bounds[2], textHover.bounds[1], vw, vh);
+                hc[2] = CanvasToView(textHover.bounds[2], textHover.bounds[3], vw, vh);
+                hc[3] = CanvasToView(textHover.bounds[0], textHover.bounds[3], vw, vh);
+            }
+            winrt::com_ptr<ID2D1PathGeometry> hGeo;
+            winrt::com_ptr<ID2D1GeometrySink> hSink;
+            if (SUCCEEDED(d2dFactory->CreatePathGeometry(hGeo.put())) &&
+                SUCCEEDED(hGeo->Open(hSink.put()))) {
+                hSink->BeginFigure(hc[0], D2D1_FIGURE_BEGIN_HOLLOW);
+                hSink->AddLine(hc[1]);
+                hSink->AddLine(hc[2]);
+                hSink->AddLine(hc[3]);
+                hSink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                if (SUCCEEDED(hSink->Close())) {
+                    solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.72f));
+                    d2dContext->DrawGeometry(hGeo.get(), solidBrush.get(), 2.2f);
+                    solidBrush->SetColor(D2D1::ColorF(56.0f / 255.0f, 189.0f / 255.0f, 248.0f / 255.0f, 0.96f));
+                    d2dContext->DrawGeometry(hGeo.get(), solidBrush.get(), 1.0f);
+                }
+            }
+        }
+
+        // 4b. Active text session overlay (Photoshop-grade box, selection quads, IME underlines, 8+1 handles, blinking caret)
+        if (textPreview.active) {
+            // 1. Live rubber-band creation box when dragging to create an area text box
+            if (textPreview.hasCreatingBox) {
+                D2D1_POINT_2F cPts[4] = {
+                    CanvasToView(textPreview.creatingBox[0], textPreview.creatingBox[1], vw, vh),
+                    CanvasToView(textPreview.creatingBox[2], textPreview.creatingBox[1], vw, vh),
+                    CanvasToView(textPreview.creatingBox[2], textPreview.creatingBox[3], vw, vh),
+                    CanvasToView(textPreview.creatingBox[0], textPreview.creatingBox[3], vw, vh)
+                };
+                winrt::com_ptr<ID2D1PathGeometry> cGeo;
+                winrt::com_ptr<ID2D1GeometrySink> cSink;
+                if (SUCCEEDED(d2dFactory->CreatePathGeometry(cGeo.put())) &&
+                    SUCCEEDED(cGeo->Open(cSink.put()))) {
+                    cSink->BeginFigure(cPts[0], D2D1_FIGURE_BEGIN_FILLED);
+                    cSink->AddLine(cPts[1]);
+                    cSink->AddLine(cPts[2]);
+                    cSink->AddLine(cPts[3]);
+                    cSink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                    if (SUCCEEDED(cSink->Close())) {
+                        solidBrush->SetColor(D2D1::ColorF(59.0f / 255.0f, 130.0f / 255.0f, 246.0f / 255.0f, 0.10f));
+                        d2dContext->FillGeometry(cGeo.get(), solidBrush.get());
+                        solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.88f));
+                        d2dContext->DrawGeometry(cGeo.get(), solidBrush.get(), 2.0f);
+                        solidBrush->SetColor(D2D1::ColorF(37.0f / 255.0f, 99.0f / 255.0f, 235.0f / 255.0f, 0.98f));
+                        d2dContext->DrawGeometry(cGeo.get(), solidBrush.get(), 1.25f, textPreviewDashStroke.get());
+                    }
+                }
+            }
+
+            // Resolve 4 view-space corners (prefer rotated `corners`, fallback to `bounds`)
+            bool haveViewCorners = textPreview.hasCorners || textPreview.hasBounds;
+            D2D1_POINT_2F viewCorners[4]{};
+            if (textPreview.hasCorners) {
+                for (int i = 0; i < 4; ++i) {
+                    viewCorners[i] = CanvasToView(textPreview.corners[i].x, textPreview.corners[i].y, vw, vh);
+                }
+            } else if (textPreview.hasBounds) {
+                viewCorners[0] = CanvasToView(textPreview.bounds[0], textPreview.bounds[1], vw, vh);
+                viewCorners[1] = CanvasToView(textPreview.bounds[2], textPreview.bounds[1], vw, vh);
+                viewCorners[2] = CanvasToView(textPreview.bounds[2], textPreview.bounds[3], vw, vh);
+                viewCorners[3] = CanvasToView(textPreview.bounds[0], textPreview.bounds[3], vw, vh);
+            }
+
+            if (haveViewCorners) {
+                // 2. Rotated-aware translucent selection quads
+                if (!textPreview.selectionQuads.empty()) {
+                    solidBrush->SetColor(D2D1::ColorF(37.0f / 255.0f, 99.0f / 255.0f, 235.0f / 255.0f, 0.28f));
+                    for (auto const& q : textPreview.selectionQuads) {
+                        winrt::com_ptr<ID2D1PathGeometry> sGeo;
+                        winrt::com_ptr<ID2D1GeometrySink> sSink;
+                        if (SUCCEEDED(d2dFactory->CreatePathGeometry(sGeo.put())) &&
+                            SUCCEEDED(sGeo->Open(sSink.put()))) {
+                            sSink->BeginFigure(CanvasToView(q.pts[0].x, q.pts[0].y, vw, vh), D2D1_FIGURE_BEGIN_FILLED);
+                            sSink->AddLine(CanvasToView(q.pts[1].x, q.pts[1].y, vw, vh));
+                            sSink->AddLine(CanvasToView(q.pts[2].x, q.pts[2].y, vw, vh));
+                            sSink->AddLine(CanvasToView(q.pts[3].x, q.pts[3].y, vw, vh));
+                            sSink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                            if (SUCCEEDED(sSink->Close())) {
+                                d2dContext->FillGeometry(sGeo.get(), solidBrush.get());
+                            }
+                        }
+                    }
+                }
+
+                // 3. Text box boundary frame (subtle fill + white under-stroke + crisp dashed accent)
+                winrt::com_ptr<ID2D1PathGeometry> geo;
+                winrt::com_ptr<ID2D1GeometrySink> sink;
+                if (SUCCEEDED(d2dFactory->CreatePathGeometry(geo.put())) &&
+                    SUCCEEDED(geo->Open(sink.put()))) {
+                    sink->BeginFigure(viewCorners[0], D2D1_FIGURE_BEGIN_FILLED);
+                    sink->AddLine(viewCorners[1]);
+                    sink->AddLine(viewCorners[2]);
+                    sink->AddLine(viewCorners[3]);
+                    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                    if (SUCCEEDED(sink->Close())) {
+                        if (textPreview.isBoxMode) {
+                            solidBrush->SetColor(D2D1::ColorF(59.0f / 255.0f, 130.0f / 255.0f, 246.0f / 255.0f, 0.03f));
+                            d2dContext->FillGeometry(geo.get(), solidBrush.get());
+                        }
+                        solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, textPreview.isBoxMode ? 0.88f : 0.80f));
+                        d2dContext->DrawGeometry(geo.get(), solidBrush.get(), textPreview.isBoxMode ? 2.0f : 1.6f);
+                        if (textPreview.isBoxMode) {
+                            solidBrush->SetColor(D2D1::ColorF(37.0f / 255.0f, 99.0f / 255.0f, 235.0f / 255.0f, 0.96f));
+                            d2dContext->DrawGeometry(geo.get(), solidBrush.get(), 1.2f, textBoxDashStroke.get());
+                        } else {
+                            solidBrush->SetColor(D2D1::ColorF(59.0f / 255.0f, 130.0f / 255.0f, 246.0f / 255.0f, 0.88f));
+                            d2dContext->DrawGeometry(geo.get(), solidBrush.get(), 1.0f, textPointDashStroke.get());
+                        }
+                    }
+                }
+
+                // 4. IME preedit underlines (white halo + 2.0 DIP crisp accent line)
+                if (!textPreview.preeditUnderlines.empty()) {
+                    ID2D1StrokeStyle* roundStyle = roundSolidStroke.get();
+                    for (auto const& seg : textPreview.preeditUnderlines) {
+                        auto u0 = CanvasToView(seg.p0.x, seg.p0.y, vw, vh);
+                        auto u1 = CanvasToView(seg.p1.x, seg.p1.y, vw, vh);
+                        solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.86f));
+                        d2dContext->DrawLine(u0, u1, solidBrush.get(), 3.2f, roundStyle);
+                        solidBrush->SetColor(D2D1::ColorF(37.0f / 255.0f, 99.0f / 255.0f, 235.0f / 255.0f, 0.98f));
+                        d2dContext->DrawLine(u0, u1, solidBrush.get(), 2.0f, roundStyle);
+                    }
+                }
+
+                // 5. 8+1 vector transform handles (8 square scale handles + stalked circular rotation handle)
+                if (!textPreview.handles.empty()) {
+                    D2D1_POINT_2F topMid{
+                        (viewCorners[0].x + viewCorners[1].x) * 0.5f,
+                        (viewCorners[0].y + viewCorners[1].y) * 0.5f
+                    };
+                    for (auto const& h : textPreview.handles) {
+                        if (h.kind == L"rotate") {
+                            auto rp = CanvasToView(h.pos.x, h.pos.y, vw, vh);
+                            solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.84f));
+                            d2dContext->DrawLine(topMid, rp, solidBrush.get(), 2.4f);
+                            solidBrush->SetColor(D2D1::ColorF(37.0f / 255.0f, 99.0f / 255.0f, 235.0f / 255.0f, 0.94f));
+                            d2dContext->DrawLine(topMid, rp, solidBrush.get(), 1.1f);
+                            break;
+                        }
+                    }
+                    for (auto const& h : textPreview.handles) {
+                        auto hp = CanvasToView(h.pos.x, h.pos.y, vw, vh);
+                        if (h.kind == L"rotate") {
+                            auto circle = D2D1::Ellipse(hp, 4.5f, 4.5f);
+                            solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+                            d2dContext->FillEllipse(circle, solidBrush.get());
+                            solidBrush->SetColor(D2D1::ColorF(37.0f / 255.0f, 99.0f / 255.0f, 235.0f / 255.0f, 1.0f));
+                            d2dContext->DrawEllipse(circle, solidBrush.get(), 1.4f);
+
+                            auto dot = D2D1::Ellipse(hp, 1.4f, 1.4f);
+                            d2dContext->FillEllipse(dot, solidBrush.get());
+                        } else {
+                            auto rect = D2D1::RectF(hp.x - 3.5f, hp.y - 3.5f, hp.x + 3.5f, hp.y + 3.5f);
+                            solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+                            d2dContext->FillRectangle(rect, solidBrush.get());
+                            solidBrush->SetColor(D2D1::ColorF(37.0f / 255.0f, 99.0f / 255.0f, 235.0f / 255.0f, 1.0f));
+                            d2dContext->DrawRectangle(rect, solidBrush.get(), 1.3f);
+                        }
+                    }
+                } else {
+                    for (int i = 0; i < 4; ++i) {
+                        auto rect = D2D1::RectF(
+                            viewCorners[i].x - 3.5f,
+                            viewCorners[i].y - 3.5f,
+                            viewCorners[i].x + 3.5f,
+                            viewCorners[i].y + 3.5f
+                        );
+                        solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+                        d2dContext->FillRectangle(rect, solidBrush.get());
+                        solidBrush->SetColor(D2D1::ColorF(37.0f / 255.0f, 99.0f / 255.0f, 235.0f / 255.0f, 1.0f));
+                        d2dContext->DrawRectangle(rect, solidBrush.get(), 1.3f);
+                    }
+                }
+
+                // 6. High-contrast dual-layer smooth blinking vector caret
+                if ((!textPreview.hasSelection || textPreview.hasPreedit) &&
+                    textPreview.hasCaret &&
+                    currentCaretAlpha > 0.01f) {
+                    auto p0 = CanvasToView(textPreview.caret.p0.x, textPreview.caret.p0.y, vw, vh);
+                    auto p1 = CanvasToView(textPreview.caret.p1.x, textPreview.caret.p1.y, vw, vh);
+                    ID2D1StrokeStyle* roundStyle = roundSolidStroke.get();
+                    solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.90f * currentCaretAlpha));
+                    d2dContext->DrawLine(p0, p1, solidBrush.get(), 3.2f, roundStyle);
+                    solidBrush->SetColor(D2D1::ColorF(24.0f / 255.0f, 92.0f / 255.0f, 232.0f / 255.0f, 1.0f * currentCaretAlpha));
+                    d2dContext->DrawLine(p0, p1, solidBrush.get(), 1.8f, roundStyle);
+                }
+            }
+        }
+
+        // 5. Tool-aware cursor overlay
+        if (frameHoverValid && !frameNavOverlayHidden) {
+            D2D1_POINT_2F center = D2D1::Point2F(static_cast<float>(frameHoverViewX), static_cast<float>(frameHoverViewY));
+            if (cursorKind == L"brush") {
+                float radius = static_cast<float>((std::max)(2.5, cursorDiameter * zoom * 0.5));
+                auto ell = D2D1::Ellipse(center, radius, radius);
+                solidBrush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.72f));
+                d2dContext->DrawEllipse(ell, solidBrush.get(), 2.0f);
+                solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.92f));
+                d2dContext->DrawEllipse(ell, solidBrush.get(), 1.0f);
+            } else if (cursorKind == L"crosshair" || cursorKind == L"eyedropper" ||
+                       cursorKind == L"bucket" || cursorKind == L"wand") {
+                constexpr float kGap = 3.0f;
+                constexpr float kArm = 10.0f;
+                auto drawCross = [&](D2D1_COLOR_F const& col, float width) {
+                    solidBrush->SetColor(col);
+                    d2dContext->DrawLine(D2D1::Point2F(center.x - kArm, center.y), D2D1::Point2F(center.x - kGap, center.y), solidBrush.get(), width);
+                    d2dContext->DrawLine(D2D1::Point2F(center.x + kGap, center.y), D2D1::Point2F(center.x + kArm, center.y), solidBrush.get(), width);
+                    d2dContext->DrawLine(D2D1::Point2F(center.x, center.y - kArm), D2D1::Point2F(center.x, center.y - kGap), solidBrush.get(), width);
+                    d2dContext->DrawLine(D2D1::Point2F(center.x, center.y + kGap), D2D1::Point2F(center.x, center.y + kArm), solidBrush.get(), width);
+                };
+                drawCross(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.78f), 2.5f);
+                drawCross(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f), 1.1f);
+                auto dot = D2D1::Ellipse(center, 1.25f, 1.25f);
+                solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f));
+                d2dContext->FillEllipse(dot, solidBrush.get());
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Single-Pass Hardware Frame Render + 240Hz VBlank Present + Perf Telemetry
+    // -------------------------------------------------------------------------
+
+    static constexpr double kCaretBlinkHalfMs = 530.0;
+    static constexpr double kCaretBlinkPeriodMs = 1060.0;
+    static constexpr double kCaretBlinkFadeMs = 70.0;
+
+    float ComputeCaretBlinkAlpha(double nowMs, bool& inTransitionOut) const {
+        inTransitionOut = false;
+        if (!textPreview.active || !textPreview.hasCaret ||
+            (textPreview.hasSelection && !textPreview.hasPreedit)) {
+            return 0.0f;
+        }
+        double elapsed = (std::max)(0.0, nowMs - caretBlinkAnchorMs);
+        double phase = std::fmod(elapsed, kCaretBlinkPeriodMs);
+        double fadeStartOff = kCaretBlinkHalfMs - kCaretBlinkFadeMs;
+        double fadeStartOn = kCaretBlinkPeriodMs - kCaretBlinkFadeMs;
+        if (phase < fadeStartOff) {
+            return 1.0f;
+        }
+        if (phase < kCaretBlinkHalfMs) {
+            inTransitionOut = true;
+            double t = (phase - fadeStartOff) / kCaretBlinkFadeMs;
+            double smooth = t * t * (3.0 - 2.0 * t);
+            return static_cast<float>(1.0 - smooth);
+        }
+        if (phase < fadeStartOn) {
+            return 0.0f;
+        }
+        inTransitionOut = true;
+        double t = (phase - fadeStartOn) / kCaretBlinkFadeMs;
+        double smooth = t * t * (3.0 - 2.0 * t);
+        return static_cast<float>(smooth);
+    }
+
+    enum class FrameResult {
+        Presented,
+        Occluded,
+        SkippedOrLost
+    };
+
+    FrameResult RenderFrameRenderThread(double vw, double vh, float scaleX, float scaleY) {
+        if (vw < 1.0 || vh < 1.0) return FrameResult::SkippedOrLost;
+        if (!EnsureGpuDeviceRenderThread()) return FrameResult::SkippedOrLost;
+        if (!EnsureSwapChainRenderThread(vw, vh, scaleX, scaleY)) return FrameResult::SkippedOrLost;
+
+        SyncViewportFastRenderThread();
+        SyncCanvasPixelsIfDirty();
+
+        bool caretTrans = false;
+        currentCaretAlpha = ComputeCaretBlinkAlpha(NowMs(), caretTrans);
+        lastRenderedCaretAlpha = currentCaretAlpha;
+
+        uint32_t darkCanvasRgb = misarin_bridge_dark_canvas_bg_rgb();
+        uint32_t darkRulerRgb = misarin_bridge_dark_ruler_bg_rgb();
+        lastDarkCanvasRgb = darkCanvasRgb;
+        lastDarkRulerRgb = darkRulerRgb;
+
+        // Pre-bake tiny 256x64 glyph atlas ONLY when DPI / theme / rulerRgb changed (no-op 99.99% of frames).
+        if (showRulers || perfOverlayEnabled) {
+            EnsureRulerGlyphAtlas(darkRulerRgb);
+        }
+        if (!d2dContext || !swapChain || !backBufferBitmap) {
+            return FrameResult::SkippedOrLost;
+        }
+
+        // Single BeginDraw / EndDraw pass directly on the SwapChain back buffer!
+        d2dContext->SetTarget(backBufferBitmap.get());
+        d2dContext->SetDpi(96.0f * lastScaleX, 96.0f * lastScaleY);
+        d2dContext->BeginDraw();
+
+        // 1. Darkroom backdrop
+        d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
+        float canvasGray = static_cast<float>(darkCanvasRgb & 0xFFu);
+        float cBg = canvasGray / 255.0f;
+        d2dContext->Clear(
+            renderIsDark
+                ? D2D1::ColorF(cBg, cBg, cBg, 1.0f)
+                : D2D1::ColorF(236.0f / 255.0f, 236.0f / 255.0f, 239.0f / 255.0f, 1.0f)
+        );
+
+        float r = static_cast<float>(RenderRulerSize());
+        float fw = static_cast<float>(vw);
+        float fh = static_cast<float>(vh);
+        float paintW = (std::max)(1.0f, fw - r);
+        float paintH = (std::max)(1.0f, fh - r);
+        float cw = static_cast<float>((std::max)(1u, canvasWidth));
+        float ch = static_cast<float>((std::max)(1u, canvasHeight));
+        float z = static_cast<float>((std::max)(0.05, zoom));
+
+        // 2. Paintable area (clipped right/below rulers)
+        d2dContext->PushAxisAlignedClip(D2D1::RectF(r, r, fw, fh), D2D1_ANTIALIAS_MODE_ALIASED);
+
+        auto canvasWorld =
+            D2D1::Matrix3x2F::Translation(-cw * 0.5f, -ch * 0.5f) *
+            D2D1::Matrix3x2F::Scale(z, z) *
+            D2D1::Matrix3x2F::Rotation(static_cast<float>(rotationDeg)) *
+            D2D1::Matrix3x2F::Translation(
+                r + paintW * 0.5f + static_cast<float>(panX),
+                r + paintH * 0.5f + static_cast<float>(panY)
+            );
+        auto overlayWorld =
+            D2D1::Matrix3x2F::Translation(-cw * 0.5f, -ch * 0.5f) *
+            D2D1::Matrix3x2F::Scale(mirrorPreview ? -z : z, z) *
+            D2D1::Matrix3x2F::Rotation(static_cast<float>(rotationDeg)) *
+            D2D1::Matrix3x2F::Translation(
+                r + paintW * 0.5f + static_cast<float>(panX),
+                r + paintH * 0.5f + static_cast<float>(panY)
+            );
+        d2dContext->SetTransform(canvasWorld);
+
+        D2D1_RECT_F canvasRect = D2D1::RectF(0.0f, 0.0f, cw, ch);
+
+        if (checkerBrush) {
+            float tileScale = (std::max)(0.5f, static_cast<float>(std::ceil(12.0 / z)) / 8.0f);
+            checkerBrush->SetTransform(D2D1::Matrix3x2F::Scale(tileScale, tileScale));
+            d2dContext->FillRectangle(canvasRect, checkerBrush.get());
+        }
+
+        if (canvasBitmap) {
+            double physScaleX = zoom * static_cast<double>(lastScaleX);
+            double physScaleY = zoom * static_cast<double>(lastScaleY);
+            bool isIntegerPhysicalScale =
+                physScaleX >= 1.0 &&
+                physScaleY >= 1.0 &&
+                std::fabs(physScaleX - std::round(physScaleX)) < 1e-3 &&
+                std::fabs(physScaleY - std::round(physScaleY)) < 1e-3;
+            bool useNearest = (zoom >= 4.0) || showPixelGrid || overlayPixelGrid || isIntegerPhysicalScale;
+            D2D1_INTERPOLATION_MODE interp = useNearest
+                ? D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+                : D2D1_INTERPOLATION_MODE_LINEAR;
+            d2dContext->DrawBitmap(canvasBitmap.get(), &canvasRect, 1.0f, interp, nullptr, nullptr);
+        }
+
+        // Pixel grid when enabled and zoomed >= 4.0x (culled to visible viewport bounds)
+        if ((showPixelGrid || overlayPixelGrid) && zoom >= 4.0) {
+            double c0x = 0.0, c0y = 0.0, c1x = 0.0, c1y = 0.0, c2x = 0.0, c2y = 0.0, c3x = 0.0, c3y = 0.0;
+            RenderViewToCanvas(r, r, vw, vh, c0x, c0y);
+            RenderViewToCanvas(vw, r, vw, vh, c1x, c1y);
+            RenderViewToCanvas(r, vh, vw, vh, c2x, c2y);
+            RenderViewToCanvas(vw, vh, vw, vh, c3x, c3y);
+            int32_t minGx = (std::max)(1, static_cast<int32_t>(std::floor((std::min)({c0x, c1x, c2x, c3x}))));
+            int32_t maxGx = (std::min)(
+                static_cast<int32_t>(canvasWidth) - 1,
+                static_cast<int32_t>(std::ceil((std::max)({c0x, c1x, c2x, c3x})))
+            );
+            int32_t minGy = (std::max)(1, static_cast<int32_t>(std::floor((std::min)({c0y, c1y, c2y, c3y}))));
+            int32_t maxGy = (std::min)(
+                static_cast<int32_t>(canvasHeight) - 1,
+                static_cast<int32_t>(std::ceil((std::max)({c0y, c1y, c2y, c3y})))
+            );
+            float gridW = 1.0f / z;
+            solidBrush->SetColor(D2D1::ColorF(128.0f / 255.0f, 128.0f / 255.0f, 140.0f / 255.0f, 0.34f));
+            for (int32_t gx = minGx; gx <= maxGx; ++gx) {
+                float fx = static_cast<float>(gx);
+                d2dContext->DrawLine(D2D1::Point2F(fx, 0.0f), D2D1::Point2F(fx, ch), solidBrush.get(), gridW);
+            }
+            for (int32_t gy = minGy; gy <= maxGy; ++gy) {
+                float fy = static_cast<float>(gy);
+                d2dContext->DrawLine(D2D1::Point2F(0.0f, fy), D2D1::Point2F(cw, fy), solidBrush.get(), gridW);
+            }
+        }
+
+        // Crisp 1px canvas outline border
+        float frameG = (std::min)(255.0f, canvasGray + 46.0f) / 255.0f;
+        solidBrush->SetColor(
+            renderIsDark
+                ? D2D1::ColorF(frameG, frameG, frameG, 1.0f)
+                : D2D1::ColorF(188.0f / 255.0f, 188.0f / 255.0f, 198.0f / 255.0f, 1.0f)
+        );
+        d2dContext->DrawRectangle(canvasRect, solidBrush.get(), 1.0f / z);
+
+        // 3. View-space & cached canvas-space vector overlays (clipped to paint area)
+        d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
+        DrawOverlays(vw, vh, overlayWorld);
+        d2dContext->PopAxisAlignedClip();
+
+        // 4. Single-pass GPU glyph-atlas rulers + live hover hairlines
+        DrawRulersSinglePass(vw, vh, darkRulerRgb);
+
+        // 5. Optional lightweight GPU glyph-atlas FPS badge when perf overlay is enabled
+        DrawPerfOverlayBadge(vw, vh);
+
+        HRESULT endHr = d2dContext->EndDraw();
+        if (endHr == D2DERR_RECREATE_TARGET) {
+            ReleaseGpuResourcesRenderThread(true);
+            return FrameResult::SkippedOrLost;
+        }
+
+        // VBlank-locked tear-free 240Hz Present (paced by `waitableObject`).
+        HRESULT presHr = swapChain->Present(1, 0);
+        if (presHr == DXGI_STATUS_OCCLUDED) {
+            return FrameResult::Occluded;
+        }
+        if (presHr == DXGI_ERROR_DEVICE_REMOVED || presHr == DXGI_ERROR_DEVICE_RESET) {
+            ReleaseGpuResourcesRenderThread(true);
+            return FrameResult::SkippedOrLost;
+        }
+        return FrameResult::Presented;
+    }
+
+    void RecordPresentedFramePerf(double frameUs, double nowMs) {
+        smoothedFrameUs = (smoothedFrameUs <= 0.0)
+            ? frameUs
+            : (smoothedFrameUs * 0.8 + frameUs * 0.2);
+
+        if (presentRingCount == kFpsRingCap) {
+            presentRingHead = (presentRingHead + 1) % kFpsRingCap;
+            --presentRingCount;
+        }
+        size_t tail = (presentRingHead + presentRingCount) % kFpsRingCap;
+        presentRingMs[tail] = nowMs;
+        ++presentRingCount;
+
+        // Evict timestamps outside the 500ms sliding window.
+        double cutoff = nowMs - 500.0;
+        while (presentRingCount > 1 && presentRingMs[presentRingHead] < cutoff) {
+            presentRingHead = (presentRingHead + 1) % kFpsRingCap;
+            --presentRingCount;
+        }
+
+        double fps = 0.0;
+        if (presentRingCount >= 2) {
+            double spanMs = nowMs - presentRingMs[presentRingHead];
+            if (spanMs >= 10.0) {
+                fps = (static_cast<double>(presentRingCount - 1) * 1000.0) / spanMs;
+            } else {
+                fps = 1e6 / (std::max)(1000.0, smoothedFrameUs);
+            }
+        } else {
+            fps = 1e6 / (std::max)(1000.0, smoothedFrameUs);
+        }
+        fps = (std::clamp)(fps, 0.0, 999.9);
+
+        displayedFpsX10 = static_cast<uint32_t>(std::llround(fps * 10.0));
+        displayedFrameTimeUs = static_cast<uint32_t>(std::llround((std::max)(0.0, smoothedFrameUs)));
+        lastPresentMs = nowMs;
+
+        if (reportedIdleZero || (nowMs - lastPerfReportMs) >= 100.0) {
+            lastPerfReportMs = nowMs;
+            reportedIdleZero = false;
+            misarin_bridge_report_perf(displayedFpsX10, displayedFrameTimeUs);
+        }
+    }
+
+    void RenderThreadMain() {
+        ComApartmentGuard comGuard;
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+
+        LARGE_INTEGER freq = QpcFreq();
+        double lastActiveStepMs = 0.0;
+
+        for (;;) {
+            // Lock-free atomic revision checks for external Rust state changes (Undo/Redo/filters/etc.)
+            uint64_t vpRev = misarin_bridge_viewport_revision();
+            uint64_t pixRev = misarin_bridge_pixel_revision();
+            uint64_t ovRev = misarin_bridge_overlay_revision();
+            uint32_t curCanvasRgb = misarin_bridge_dark_canvas_bg_rgb();
+            uint32_t curRulerRgb = misarin_bridge_dark_ruler_bg_rgb();
+
+            bool externalDirty =
+                (vpRev != lastViewportRev) ||
+                (pixRev != lastPixelRev) ||
+                (ovRev != lastOverlayRev) ||
+                !hasSyncedOverlay ||
+                (!canvasBitmap && !triedInitialPixelPull) ||
+                (curCanvasRgb != lastDarkCanvasRgb) ||
+                (curRulerRgb != lastDarkRulerRgb);
+
+            bool caretInTransition = false;
+            float probeCaretAlpha = ComputeCaretBlinkAlpha(NowMs(), caretInTransition);
+            bool caretBlinkDirty =
+                textPreview.active &&
+                textPreview.hasCaret &&
+                (!textPreview.hasSelection || textPreview.hasPreedit) &&
+                (caretInTransition || std::fabs(probeCaretAlpha - lastRenderedCaretAlpha) > 0.005f);
+
+            bool shouldRender = false;
+            {
+                SrwGuard g(sharedLock);
+                if (shared.stopRequested) {
+                    break;
+                }
+                bool hasSize = (shared.panelWidth >= 1.0 && shared.panelHeight >= 1.0);
+                bool inputPending =
+                    shared.renderDirty ||
+                    shared.propDirty ||
+                    shared.pendingAutoFit ||
+                    shared.dampedZoomActive ||
+                    shared.pendingGestureEndFlush ||
+                    std::fabs(shared.pendingPanDx) > 1e-6 ||
+                    std::fabs(shared.pendingPanDy) > 1e-6 ||
+                    std::fabs(shared.pendingRotateRad) > 1e-6 ||
+                    std::fabs(shared.pendingImmediateZoom - 1.0) > 1e-6;
+                bool continuousActive =
+                    hasMarchingAnts ||
+                    caretBlinkDirty ||
+                    (shared.pointerDown && (shared.isSpraying || bridgeIsSpraying || activeTool == L"spray"));
+                bool sizeOrScaleDirty =
+                    hasSize && (
+                        !swapChain ||
+                        static_cast<UINT>((std::max)(1L, std::lround(shared.panelWidth * shared.scaleX))) != chainWidth ||
+                        static_cast<UINT>((std::max)(1L, std::lround(shared.panelHeight * shared.scaleY))) != chainHeight ||
+                        std::fabs(shared.scaleX - lastScaleX) > 1e-4f ||
+                        std::fabs(shared.scaleY - lastScaleY) > 1e-4f
+                    );
+
+                shouldRender = hasSize && (externalDirty || inputPending || continuousActive || sizeOrScaleDirty);
+                if (!shouldRender) {
+                    lastActiveStepMs = 0.0;
+                    double idleNowMs = NowMs();
+                    if (!reportedIdleZero && lastPresentMs > 0.0 && (idleNowMs - lastPresentMs) >= 750.0) {
+                        presentRingCount = 0;
+                        displayedFpsX10 = 0;
+                        reportedIdleZero = true;
+                        misarin_bridge_report_perf(0, displayedFrameTimeUs);
+                    }
+                    // True idle sleep (16ms wakeup catches external Rust commands at < 0.1% CPU;
+                    // any UI input wakes instantly via `WakeAllConditionVariable`).
+                    SleepConditionVariableSRW(&wakeCv, &sharedLock, 16, 0);
+                    continue;
+                }
+            }
+
+            // 1. Wait for next 240Hz VBlank via `IDXGISwapChain2` WaitableObject WITHOUT holding `sharedLock`!
+            if (waitableObject) {
+                if (stopEvent) {
+                    HANDLE handles[2] = {stopEvent, waitableObject};
+                    DWORD waitRes = WaitForMultipleObjectsEx(2, handles, FALSE, 100, TRUE);
+                    if (waitRes == WAIT_OBJECT_0) {
+                        break;
+                    }
+                } else {
+                    WaitForSingleObjectEx(waitableObject, 100, TRUE);
+                }
+            }
+
+            LARGE_INTEGER frameStartQpc{};
+            QueryPerformanceCounter(&frameStartQpc);
+            double nowMs = NowMs();
+            double dt = (lastActiveStepMs > 0.0)
+                ? (std::clamp)((nowMs - lastActiveStepMs) * 0.001, 0.001, 0.050)
+                : (1.0 / 240.0);
+            lastActiveStepMs = nowMs;
+
+            // 2. Drain & coalesce pending input under a nanosecond-short lock.
+            double vw = 0.0, vh = 0.0;
+            float sx = 1.0f, sy = 1.0f;
+            double panDx = 0.0, panDy = 0.0, rotRad = 0.0;
+            double immZoom = 1.0, immFx = 0.0, immFy = 0.0;
+            double dampedStep = 1.0, dampedFx = 0.0, dampedFy = 0.0;
+            bool doAutoFit = false;
+            bool doEndFlush = false;
+            bool runSpray = false;
+            double sprayBaseTsMs = 0.0, sprayBaseNowMs = 0.0;
+            bool stillDamping = false;
+
+            {
+                SrwGuard g(sharedLock);
+                if (shared.stopRequested) {
+                    break;
+                }
+                vw = shared.panelWidth;
+                vh = shared.panelHeight;
+                sx = shared.scaleX;
+                sy = shared.scaleY;
+
+                renderIsDark = shared.isDark;
+                showPixelGrid = shared.propShowPixelGrid;
+                if (!hasViewportData) {
+                    monochromePreview = shared.propMonochromePreview;
+                    mirrorPreview = shared.propMirrorPreview;
+                    canvasWidth = shared.propCanvasWidth;
+                    canvasHeight = shared.propCanvasHeight;
+                    zoom = shared.propZoom;
+                    rotationDeg = shared.propRotationDeg;
+                }
+
+                frameHoverValid = shared.hoverValid;
+                frameHoverViewX = shared.hoverViewX;
+                frameHoverViewY = shared.hoverViewY;
+                frameNavOverlayHidden = shared.navOverlayHidden;
+
+                panDx = shared.pendingPanDx;
+                panDy = shared.pendingPanDy;
+                rotRad = shared.pendingRotateRad;
+                shared.pendingPanDx = 0.0;
+                shared.pendingPanDy = 0.0;
+                shared.pendingRotateRad = 0.0;
+
+                immZoom = shared.pendingImmediateZoom;
+                immFx = shared.immediateZoomFocalDx;
+                immFy = shared.immediateZoomFocalDy;
+                shared.pendingImmediateZoom = 1.0;
+
+                if (shared.dampedZoomActive) {
+                    double rem = shared.dampedZoomRemaining;
+                    dampedFx = shared.dampedZoomFocalDx;
+                    dampedFy = shared.dampedZoomFocalDy;
+                    if (std::fabs(rem - 1.0) < 0.001) {
+                        dampedStep = rem;
+                        shared.dampedZoomRemaining = 1.0;
+                        shared.dampedZoomActive = false;
+                        shared.pendingGestureEndFlush = true;
+                    } else {
+                        // Exponential damping: tau = 45ms -> silky continuous 240Hz wheel zoom!
+                        double alpha = 1.0 - std::exp(-dt / 0.045);
+                        dampedStep = std::pow(rem, alpha);
+                        double nextRem = rem / dampedStep;
+                        if (std::fabs(nextRem - 1.0) < 0.001) {
+                            dampedStep = rem;
+                            shared.dampedZoomRemaining = 1.0;
+                            shared.dampedZoomActive = false;
+                            shared.pendingGestureEndFlush = true;
+                        } else {
+                            shared.dampedZoomRemaining = nextRem;
+                        }
+                    }
+                    stillDamping = shared.dampedZoomActive;
+                }
+
+                doAutoFit = shared.pendingAutoFit;
+                shared.pendingAutoFit = false;
+                doEndFlush = shared.pendingGestureEndFlush && !stillDamping;
+                if (doEndFlush) {
+                    shared.pendingGestureEndFlush = false;
+                }
+
+                runSpray = shared.pointerDown && (shared.isSpraying || bridgeIsSpraying || activeTool == L"spray");
+                sprayBaseTsMs = shared.lastDispatchTsMs;
+                sprayBaseNowMs = shared.lastDispatchNowMs;
+
+                shared.renderDirty = false;
+                shared.propDirty = false;
+            }
+
+            // 3. Dispatch coalesced gestures & continuous ticks to Rust Core (0 JSON!).
+            if (doAutoFit) {
+                MaybeAutoFitViewportRenderThread(vw, vh);
+            }
+            if (std::fabs(panDx) > 1e-6 || std::fabs(panDy) > 1e-6 || std::fabs(rotRad) > 1e-6) {
+                misarin_bridge_gesture_at(kGesturePinchPanRotate, 1.0, rotRad, panDx, panDy, 0.0, 0.0);
+            }
+            if (std::fabs(immZoom - 1.0) > 1e-6) {
+                misarin_bridge_gesture_at(kGesturePinchPanRotate, immZoom, 0.0, 0.0, 0.0, immFx, immFy);
+            }
+            if (std::fabs(dampedStep - 1.0) > 1e-6) {
+                misarin_bridge_gesture_at(kGesturePinchPanRotate, dampedStep, 0.0, 0.0, 0.0, dampedFx, dampedFy);
+            }
+            if (doEndFlush) {
+                // Zero-delta end flush so status bar updates final zoom/pan/rotation readout.
+                misarin_bridge_gesture_at(kGesturePinchPanRotate, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+            }
+            if (runSpray) {
+                double sprayTsMs = sprayBaseTsMs + (std::max)(0.0, NowMs() - sprayBaseNowMs);
+                misarin_bridge_spray_tick(sprayTsMs);
+            }
+            if (hasMarchingAnts) {
+                // Time-based phase (~21 DIP/sec) so marching ants animate smoothly at 60/120/240Hz.
+                marchingPhase = std::fmod(marchingPhase + dt * 21.0, 10.0);
+            }
+
+            // 4. Single-pass hardware render + VBlank Present.
+            FrameResult res = RenderFrameRenderThread(vw, vh, sx, sy);
+            if (res == FrameResult::Presented) {
+                LARGE_INTEGER frameEndQpc{};
+                QueryPerformanceCounter(&frameEndQpc);
+                double frameUs = freq.QuadPart > 0
+                    ? (static_cast<double>(frameEndQpc.QuadPart - frameStartQpc.QuadPart) * 1e6) / static_cast<double>(freq.QuadPart)
+                    : 0.0;
+                RecordPresentedFramePerf(frameUs, NowMs());
+            } else if (res == FrameResult::Occluded) {
+                // Minimized or fully occluded: avoid busy spinning while waiting for visibility.
+                if (stopEvent) {
+                    if (WaitForSingleObjectEx(stopEvent, 16, TRUE) == WAIT_OBJECT_0) break;
+                } else {
+                    Sleep(16);
+                }
+            } else {
+                // Device lost or invalid size: pause briefly before recreating resources.
+                if (stopEvent) {
+                    if (WaitForSingleObjectEx(stopEvent, 16, TRUE) == WAIT_OBJECT_0) break;
+                } else {
+                    Sleep(16);
+                }
+            }
+        }
+
+        // Cleanly release all D3D11/D2D1/DXGI resources and close `waitableObject` on render thread exit.
+        ReleaseGpuResourcesRenderThread(false);
+    }
+
+    // -------------------------------------------------------------------------
+    // UI-Thread Pointer Dispatch (coalesced GetIntermediatePoints draining)
+    // -------------------------------------------------------------------------
+
+    uint32_t ResolveBaseDeviceType(xaml::Input::PointerRoutedEventArgs const& e) const {
+#if BERN_WINUI
+        auto dt = e.Pointer().PointerDeviceType();
+        if (dt == winrt::Microsoft::UI::Input::PointerDeviceType::Pen) {
+            return kDevStylus;
+        }
+        if (dt == winrt::Microsoft::UI::Input::PointerDeviceType::Touch) {
+            return kDevTouch;
+        }
+        return kDevMouse;
+#else
+        auto dt = e.Pointer().PointerDeviceType();
+        if (dt == winrt::Windows::Devices::Input::PointerDeviceType::Pen) {
+            return kDevStylus;
+        }
+        if (dt == winrt::Windows::Devices::Input::PointerDeviceType::Touch) {
+            return kDevTouch;
+        }
+        return kDevMouse;
+#endif
+    }
+
+    template <typename TPoint>
+    void DispatchSinglePoint(
+        uint32_t kind,
+        TPoint const& pt,
+        uint32_t baseModifiers,
+        uint32_t baseDev
+    ) {
+        if (baseDev == kDevTouch && !uiTouchDrawingEnabled) {
+            return;
+        }
+        auto pprops = pt.Properties();
+        uint32_t dev = (baseDev == kDevStylus && pprops.IsEraser()) ? kDevStylusEraser : baseDev;
+
+        auto pos = pt.Position();
+        uint64_t rawTs = pt.Timestamp();
+        if (kind == kPtrMove) {
+            if (rawTs > 0 && lastStrokeTs > 0 && rawTs < lastStrokeTs) {
+                return;
+            }
+            if (hasLastStrokePt &&
+                rawTs == lastStrokeTs &&
+                std::fabs(static_cast<double>(pos.X) - lastStrokeViewX) < 1e-4 &&
+                std::fabs(static_cast<double>(pos.Y) - lastStrokeViewY) < 1e-4) {
+                return;
+            }
+        }
+
+        double pressure = 1.0;
+        if (dev == kDevStylus || dev == kDevStylusEraser) {
+            pressure = uiStylusPressureEnabled
+                ? (std::clamp)(static_cast<double>(pprops.Pressure()), 0.0, 1.0)
+                : 1.0;
+        }
+
+        if (kind == kPtrDown || kind == kPtrMove) {
+            if (rawTs > 0) {
+                lastStrokeTs = rawTs;
+            }
+            lastStrokeViewX = pos.X;
+            lastStrokeViewY = pos.Y;
+            lastStrokePressure = pressure;
+            hasLastStrokePt = true;
+        } else if (kind == kPtrUp || kind == kPtrCancel) {
+            lastStrokeTs = 0;
+            lastStrokePressure = 1.0;
+            hasLastStrokePt = false;
+        }
+
+        double r = UiEffectiveRulerSize();
+        bool prevHoverValid = uiHoverValid;
+        double prevHoverX = uiHoverViewX;
+        double prevHoverY = uiHoverViewY;
+        uiHoverValid = (pos.X >= r && pos.Y >= r);
+        uiHoverViewX = pos.X;
+        uiHoverViewY = pos.Y;
+        bool hoverMoved = (uiHoverValid != prevHoverValid) ||
+            (uiHoverValid && (std::fabs(uiHoverViewX - prevHoverX) >= 0.25 ||
+                              std::fabs(uiHoverViewY - prevHoverY) >= 0.25));
+
+        double cx = 0.0, cy = 0.0;
+        UiViewToCanvas(pos.X, pos.Y, cx, cy);
+        uiCursorCanvasX = cx;
+        uiCursorCanvasY = cy;
+
+        double tiltX = (std::clamp)(static_cast<double>(pprops.XTilt()) / 90.0, -1.0, 1.0);
+        double tiltY = (std::clamp)(static_cast<double>(pprops.YTilt()) / 90.0, -1.0, 1.0);
+        uint32_t mods = baseModifiers;
+        if (pprops.IsRightButtonPressed()) {
+            mods |= kModAlt;
+        }
+        double nowMs = NowMs();
+        double tsMs = rawTs > 0 ? (static_cast<double>(rawTs) / 1000.0) : nowMs;
+        if (kind == kPtrDown || kind == kPtrMove) {
+            lastDispatchTsMs = tsMs;
+            lastDispatchNowMs = nowMs;
+        }
+
+        int32_t changed = misarin_bridge_pointer_event(
+            kind, cx, cy, pressure, tiltX, tiltY, dev, mods, tsMs
+        );
+        bool wakeNeeded = (changed != 0 || (kind == kPtrHover && hoverMoved));
+        {
+            SrwGuard g(sharedLock);
+            shared.hoverValid = uiHoverValid;
+            shared.hoverViewX = uiHoverViewX;
+            shared.hoverViewY = uiHoverViewY;
+            shared.lastDispatchTsMs = lastDispatchTsMs;
+            shared.lastDispatchNowMs = lastDispatchNowMs;
+            if (wakeNeeded) {
+                shared.renderDirty = true;
+            }
+        }
+        if (wakeNeeded) {
+            WakeAllConditionVariable(&wakeCv);
+        }
+    }
+
+    template <typename TPoint>
+    void DispatchSinglePoint(uint32_t kind, xaml::Input::PointerRoutedEventArgs const& e, TPoint const& pt) {
+        DispatchSinglePoint(kind, pt, CurrentModifiers(), ResolveBaseDeviceType(e));
+    }
+
+    void HandlePointerMoveCoalesced(xaml::Input::PointerRoutedEventArgs const& e) {
+        uint32_t baseDev = ResolveBaseDeviceType(e);
+        if (baseDev == kDevTouch && !uiTouchDrawingEnabled) {
+            return;
+        }
+        uint32_t batchModifiers = CurrentModifiers();
+        auto curPt = e.GetCurrentPoint(panel);
+
+        // Determine chronological traversal order for GetIntermediatePoints(panel):
+        // WinUI 3 normally returns index 0 = newest, index n-1 = oldest (reverseOrder = true).
+        // When timestamps tie (t0 == tn), compare endpoints against GetCurrentPoint(panel)
+        // to locate the newest point, defaulting to WinUI 3's convention on exact ties.
+        auto determineReverseOrder = [](auto const& pts, uint32_t n, auto const& currentPt) -> bool {
+            if (n < 2u) {
+                return false;
+            }
+            auto firstPt = pts.GetAt(0);
+            auto lastPt = pts.GetAt(n - 1u);
+            uint64_t t0 = firstPt.Timestamp();
+            uint64_t tn = lastPt.Timestamp();
+            if (t0 > tn) {
+                return true;
+            }
+            if (t0 < tn) {
+                return false;
+            }
+            auto curPos = currentPt.Position();
+            auto p0 = firstPt.Position();
+            auto pn = lastPt.Position();
+            double d0x = static_cast<double>(p0.X) - static_cast<double>(curPos.X);
+            double d0y = static_cast<double>(p0.Y) - static_cast<double>(curPos.Y);
+            double dnx = static_cast<double>(pn.X) - static_cast<double>(curPos.X);
+            double dny = static_cast<double>(pn.Y) - static_cast<double>(curPos.Y);
+            double d0 = d0x * d0x + d0y * d0y;
+            double dn = dnx * dnx + dny * dny;
+            if (dn + 1e-6 < d0) {
+                return false;
+            }
+            return true;
+        };
+
+        // Mouse: match macOS AppKit / Flutter Windows — dispatch GetCurrentPoint(panel) directly
+        // to avoid feeding 500–1000Hz integer-pixel staircases into the stroke engine. Only during
+        // fast flicks (> 6.0 DIP from last dispatched point) sample intermediate points at equal
+        // arc-length spacing (>= 3.0 DIP) so high-speed arcs stay smooth without chord-cutting.
+        if (baseDev == kDevMouse) {
+            static constexpr double kMouseFastFlickThresholdDip = 6.0;
+            static constexpr double kMouseFastFlickThresholdSq =
+                kMouseFastFlickThresholdDip * kMouseFastFlickThresholdDip;
+            static constexpr double kMouseArcStepDip = 3.0;
+            static constexpr double kMouseArcStepSq = kMouseArcStepDip * kMouseArcStepDip;
+            static constexpr double kMouseMinEndGapSq = (0.5 * kMouseArcStepDip) * (0.5 * kMouseArcStepDip);
+
+            bool fastFlick = false;
+            if (hasLastStrokePt) {
+                auto curPos = curPt.Position();
+                double cdx = static_cast<double>(curPos.X) - lastStrokeViewX;
+                double cdy = static_cast<double>(curPos.Y) - lastStrokeViewY;
+                fastFlick = (cdx * cdx + cdy * cdy) > kMouseFastFlickThresholdSq;
+            }
+            if (!fastFlick) {
+                DispatchSinglePoint(kPtrMove, curPt, batchModifiers, baseDev);
+                return;
+            }
+
+            auto pts = e.GetIntermediatePoints(panel);
+            if (!pts || pts.Size() <= 1u) {
+                DispatchSinglePoint(kPtrMove, curPt, batchModifiers, baseDev);
+                return;
+            }
+
+            uint32_t n = pts.Size();
+            bool reverseOrder = determineReverseOrder(pts, n, curPt);
+            uint32_t finalIdx = reverseOrder ? 0u : (n - 1u);
+            auto finalPt = pts.GetAt(finalIdx);
+            auto endPos = finalPt.Position();
+
+            double prevX = lastStrokeViewX;
+            double prevY = lastStrokeViewY;
+            double accumArc = 0.0;
+
+            for (uint32_t step = 0; step + 1u < n; ++step) {
+                uint32_t idx = reverseOrder ? (n - 1u - step) : step;
+                auto candPt = pts.GetAt(idx);
+                auto cPos = candPt.Position();
+                double cx = static_cast<double>(cPos.X);
+                double cy = static_cast<double>(cPos.Y);
+                double segDx = cx - prevX;
+                double segDy = cy - prevY;
+                accumArc += std::sqrt(segDx * segDx + segDy * segDy);
+                prevX = cx;
+                prevY = cy;
+
+                if (accumArc < kMouseArcStepDip) {
+                    continue;
+                }
+                double anchorDx = cx - lastStrokeViewX;
+                double anchorDy = cy - lastStrokeViewY;
+                if ((anchorDx * anchorDx + anchorDy * anchorDy) < kMouseArcStepSq) {
+                    continue;
+                }
+                double endDx = static_cast<double>(endPos.X) - cx;
+                double endDy = static_cast<double>(endPos.Y) - cy;
+                if ((endDx * endDx + endDy * endDy) < kMouseMinEndGapSq) {
+                    continue;
+                }
+                double beforeX = lastStrokeViewX;
+                double beforeY = lastStrokeViewY;
+                DispatchSinglePoint(kPtrMove, candPt, batchModifiers, baseDev);
+                if (lastStrokeViewX != beforeX || lastStrokeViewY != beforeY) {
+                    accumArc = 0.0;
+                }
+            }
+            DispatchSinglePoint(kPtrMove, finalPt, batchModifiers, baseDev);
+            return;
+        }
+
+        // Stylus (and touch when enabled): retain high-frequency coalesced pressure samples,
+        // cap oversized batches via uniform striding before traversal (no mid-batch timeout
+        // chord jump), and use a tiny isotropic duplicate filter (< 0.25 DIP & < 0.01 pressure).
+        auto pts = e.GetIntermediatePoints(panel);
+        if (pts && pts.Size() > 0u) {
+            uint32_t n = pts.Size();
+            bool reverseOrder = determineReverseOrder(pts, n, curPt);
+
+            static constexpr uint32_t kMaxBatchSamples = 16u;
+            static constexpr double kMinStylusStepSqDip = 0.25 * 0.25;
+            static constexpr double kMinStylusPressureDelta = 0.01;
+
+            uint32_t sampleCount = (n > kMaxBatchSamples) ? kMaxBatchSamples : n;
+            for (uint32_t s = 0; s < sampleCount; ++s) {
+                bool isLast = (s + 1u == sampleCount);
+                uint32_t step = isLast
+                    ? (n - 1u)
+                    : ((sampleCount == n)
+                        ? s
+                        : static_cast<uint32_t>(
+                            (static_cast<uint64_t>(s) * static_cast<uint64_t>(n - 1u)) /
+                            static_cast<uint64_t>(sampleCount - 1u)
+                        ));
+                uint32_t idx = reverseOrder ? (n - 1u - step) : step;
+                auto candPt = pts.GetAt(idx);
+                if (!isLast && hasLastStrokePt) {
+                    auto cPos = candPt.Position();
+                    double dx = static_cast<double>(cPos.X) - lastStrokeViewX;
+                    double dy = static_cast<double>(cPos.Y) - lastStrokeViewY;
+                    if ((dx * dx + dy * dy) < kMinStylusStepSqDip) {
+                        double candPressure = 1.0;
+                        if (baseDev == kDevStylus && uiStylusPressureEnabled) {
+                            candPressure = (std::clamp)(static_cast<double>(candPt.Properties().Pressure()), 0.0, 1.0);
+                        }
+                        if (std::fabs(candPressure - lastStrokePressure) < kMinStylusPressureDelta) {
+                            continue;
+                        }
+                    }
+                }
+                DispatchSinglePoint(kPtrMove, candPt, batchModifiers, baseDev);
+            }
+        } else {
+            DispatchSinglePoint(kPtrMove, curPt, batchModifiers, baseDev);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Window-Level PreviewKeyDown Spacebar Pan Lifecycle (UI thread only)
+    // -------------------------------------------------------------------------
+
+    void SyncNavOverlayHiddenToShared(bool requestEndFlush) {
+        {
+            SrwGuard g(sharedLock);
+            shared.navOverlayHidden = (spacePressed || middlePanning || toolPanning || toolRotating);
+            if (requestEndFlush) {
+                shared.pendingGestureEndFlush = true;
+            }
+            shared.renderDirty = true;
+        }
+        WakeAllConditionVariable(&wakeCv);
+    }
+
+    void AttachWindowKeyHooks() {
+        DetachWindowKeyHooks();
+        auto xr = host.XamlRoot();
+        if (!xr) return;
+        auto rootEl = xr.Content().try_as<xaml::UIElement>();
+        if (!rootEl) return;
+        keyRootWeak = winrt::make_weak(rootEl);
+
+        std::weak_ptr<CanvasSurfaceState> weak = shared_from_this();
+        previewKeyDownToken = rootEl.PreviewKeyDown(
+            [weak](auto const&, xaml::Input::KeyRoutedEventArgs const& e) {
+                auto s = weak.lock();
+                if (!s || s->uiDisposed.load(std::memory_order_acquire)) return;
+                if (e.Key() != winrt::Windows::System::VirtualKey::Space) return;
+                if (HasCommandModifiersHeld()) return;
+                if (s->HasOpenPopupOrDialog() || s->IsTextInputFocused()) return;
+                if (!s->spacePressed) {
+                    s->spacePressed = true;
+                    s->UpdateCursor();
+                    s->SyncNavOverlayHiddenToShared(false);
+                }
+                e.Handled(true);
+            }
+        );
+        previewKeyUpToken = rootEl.PreviewKeyUp(
+            [weak](auto const&, xaml::Input::KeyRoutedEventArgs const& e) {
+                auto s = weak.lock();
+                if (!s || s->uiDisposed.load(std::memory_order_acquire)) return;
+                if (e.Key() != winrt::Windows::System::VirtualKey::Space) return;
+                if (s->spacePressed || s->middlePanning) {
+                    bool wasPanning = s->middlePanning;
+                    s->spacePressed = false;
+                    s->middlePanning = false;
+                    s->UpdateCursor();
+                    s->SyncNavOverlayHiddenToShared(wasPanning);
+                    e.Handled(true);
+                }
+            }
+        );
+    }
+
+    void DetachWindowKeyHooks() {
+        if (auto rootEl = keyRootWeak.get()) {
+            if (previewKeyDownToken.value) {
+                rootEl.PreviewKeyDown(previewKeyDownToken);
+            }
+            if (previewKeyUpToken.value) {
+                rootEl.PreviewKeyUp(previewKeyUpToken);
+            }
+        }
+        previewKeyDownToken = {};
+        previewKeyUpToken = {};
+        keyRootWeak = nullptr;
+    }
+
+    void DetachAllOnUnloaded() {
+        spacePressed = false;
+        middlePanning = false;
+        toolPanning = false;
+        toolRotating = false;
+        pointerDown = false;
+        imeComposing = false;
+        uiLastTextSessionActive = false;
+        uiLastTextSessionSeq = 0;
+        lastSentPreeditUtf8.clear();
+        ClearImeProxyBufferUi();
+        if (imeProxy) {
+            imeProxy.Visibility(xaml::Visibility::Collapsed);
+        }
+        DetachWindowKeyHooks();
+        StopRenderThread(true);
+    }
+};
+
+inline xaml::UIElement build(Props const& props, Actions const& actions, Theme const& theme) {
+    auto state = std::make_shared<CanvasSurfaceState>();
+    state->selfWeak = state;
+
+    state->host.IsTabStop(true);
+    state->host.UseSystemFocusVisuals(false);
+    state->host.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+    state->host.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+    state->host.HorizontalContentAlignment(xaml::HorizontalAlignment::Stretch);
+    state->host.VerticalContentAlignment(xaml::VerticalAlignment::Stretch);
+
+    state->panel.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+    state->panel.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+    // WinUI 3 forbids setting Background directly on SwapChainPanel (throws E_INVALIDARG).
+    // A full-bleed transparent child Border guarantees 100% hit-test delivery.
+    controls::Border hitLayer;
+    hitLayer.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+    hitLayer.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+    hitLayer.Background(media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
+    state->panel.Children().Append(hitLayer);
+
+    // Hidden 2x20 transparent TextBox proxy inside a pass-through Canvas overlay.
+    // Anchored dynamically to the live canvas caret DIP position so native Windows IME
+    // (Microsoft Pinyin / Japanese / Korean / Emoji picker) candidate windows track
+    // the canvas caret accurately while staying completely invisible and non-hit-testable.
+    state->imeCanvas.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+    state->imeCanvas.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+    state->imeCanvas.Background(nullptr);
+
+    state->imeProxy.Width(2.0);
+    state->imeProxy.Height(20.0);
+    state->imeProxy.MinWidth(0.0);
+    state->imeProxy.MinHeight(0.0);
+    state->imeProxy.Padding(xaml::Thickness{0.0, 0.0, 0.0, 0.0});
+    state->imeProxy.BorderThickness(xaml::Thickness{0.0, 0.0, 0.0, 0.0});
+    state->imeProxy.Opacity(0.0);
+    state->imeProxy.IsHitTestVisible(false);
+    state->imeProxy.IsTabStop(true);
+    state->imeProxy.UseSystemFocusVisuals(false);
+    state->imeProxy.AcceptsReturn(true);
+    state->imeProxy.IsSpellCheckEnabled(false);
+    state->imeProxy.IsTextPredictionEnabled(false);
+    state->imeProxy.Visibility(xaml::Visibility::Collapsed);
+    controls::Canvas::SetLeft(state->imeProxy, 0.0);
+    controls::Canvas::SetTop(state->imeProxy, 0.0);
+    state->imeCanvas.Children().Append(state->imeProxy);
+    state->panel.Children().Append(state->imeCanvas);
+
+    state->imeProxy.PreviewKeyDown([state](auto const&, xaml::Input::KeyRoutedEventArgs const& e) {
+        if (state->HandleTextPreviewKeyDown(e)) {
+            e.Handled(true);
+        }
+    });
+
+    state->imeProxy.TextCompositionStarted([state](auto const&, auto const&) {
+        if (state->suppressImeProxyEvents || misarin_bridge_text_is_editing() == 0) return;
+        state->imeComposing = true;
+    });
+
+    state->imeProxy.TextCompositionChanged([state](auto const&, auto const& e) {
+        if (state->suppressImeProxyEvents || misarin_bridge_text_is_editing() == 0) return;
+        state->imeComposing = true;
+        state->SyncImeProxyPreedit(e.StartIndex(), e.Length());
+    });
+
+    state->imeProxy.TextCompositionEnded([state](auto const&, auto const&) {
+        if (state->suppressImeProxyEvents) return;
+        state->imeComposing = false;
+        state->CommitImeProxyBuffer(true);
+    });
+
+    state->imeProxy.TextChanged([state](auto const&, auto const&) {
+        if (state->suppressImeProxyEvents) return;
+        if (misarin_bridge_text_is_editing() == 0) {
+            state->imeComposing = false;
+            state->ClearImeProxyBufferUi();
+            return;
+        }
+        if (state->imeComposing) {
+            state->SyncImeProxyPreedit(-1, -1);
+        } else {
+            state->CommitImeProxyBuffer(false);
+        }
+    });
+
+    state->imeProxy.Paste([state](auto const&, auto const& e) {
+        e.Handled(true);
+        if (misarin_bridge_text_is_editing() != 0) {
+            CanvasSurfaceState::PasteFromClipboardAsync(state);
+        }
+    });
+
+    state->imeProxy.LostFocus([state](auto const&, auto const&) {
+        if (state->imeComposing || !state->lastSentPreeditUtf8.empty()) {
+            state->imeComposing = false;
+            state->lastSentPreeditUtf8.clear();
+            state->ClearImeProxyBufferUi();
+            if (misarin_bridge_text_is_editing() != 0 && misarin_bridge_text_clear_preedit() != 0) {
+                state->WakeRenderThread();
+            }
+        }
+    });
+
+    state->host.Content(state->panel);
+
+    // UI thread never touches D3D/D2D or Present: only updates shared scalars & wakes render thread!
+    state->panel.SizeChanged([state](auto const&, xaml::SizeChangedEventArgs const& e) {
+        auto sz = e.NewSize();
+        state->uiCachedPanelWidth = static_cast<double>(sz.Width);
+        state->uiCachedPanelHeight = static_cast<double>(sz.Height);
+        float sx = (std::max)(0.5f, state->panel.CompositionScaleX());
+        float sy = (std::max)(0.5f, state->panel.CompositionScaleY());
+        {
+            CanvasSurfaceState::SrwGuard g(state->sharedLock);
+            state->shared.panelWidth = static_cast<double>(sz.Width);
+            state->shared.panelHeight = static_cast<double>(sz.Height);
+            state->shared.scaleX = sx;
+            state->shared.scaleY = sy;
+            state->shared.pendingAutoFit = true;
+            state->shared.renderDirty = true;
+        }
+        WakeAllConditionVariable(&state->wakeCv);
+    });
+
+    state->panel.CompositionScaleChanged([state](auto const&, auto const&) {
+        state->RefreshPanelMetricsOnUi(false);
+    });
+
+    state->host.Loaded([state](auto const&, auto const&) {
+        state->RefreshPanelMetricsOnUi(true);
+        state->AttachWindowKeyHooks();
+        state->StartRenderThread();
+        if (misarin_bridge_text_is_editing() != 0) {
+            state->SyncTextImeFocusAndPositionOnUi(true);
+        } else if (!state->HasOpenPopupOrDialog() && !state->IsTextInputFocused()) {
+            state->host.Focus(xaml::FocusState::Programmatic);
+        }
+        state->WakeRenderThread();
+    });
+
+    state->host.Unloaded([state](auto const&, auto const&) {
+        state->DetachAllOnUnloaded();
+    });
+
+    state->host.LostFocus([state](auto const&, auto const&) {
+        if (state->spacePressed) {
+            state->spacePressed = false;
+            state->UpdateCursor();
+            state->SyncNavOverlayHiddenToShared(false);
+        }
+    });
+
+    state->panel.PointerPressed([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        if (!state->HasOpenPopupOrDialog() && !state->IsTextInputFocused()) {
+            state->host.Focus(xaml::FocusState::Programmatic);
+        }
+        auto pt = e.GetCurrentPoint(state->panel);
+        auto pos = pt.Position();
+
+        // Ultra-fast 72-byte POD viewport sync (0 JSON!) before mapping input coordinates.
+        state->SyncUiViewportFromBridgeFast();
+        double r = state->UiEffectiveRulerSize();
+        if (pos.X < r || pos.Y < r) {
+            return;
+        }
+
+        std::wstring activeToolSnapshot;
+        double currentRotDeg = 0.0;
+        {
+            CanvasSurfaceState::SrwGuard g(state->sharedLock);
+            activeToolSnapshot = state->shared.uiActiveTool;
+            currentRotDeg = state->shared.uiRotationDeg;
+        }
+
+        auto pprops = pt.Properties();
+        if (pprops.IsMiddleButtonPressed() || state->spacePressed) {
+            state->middlePanning = true;
+            state->activePointerId = e.Pointer().PointerId();
+            state->lastPanX = pos.X;
+            state->lastPanY = pos.Y;
+            state->panel.CapturePointer(e.Pointer());
+            state->UpdateCursor();
+            state->SyncNavOverlayHiddenToShared(false);
+            e.Handled(true);
+            return;
+        }
+        if (!pprops.IsRightButtonPressed() && activeToolSnapshot == L"hand") {
+            state->toolPanning = true;
+            state->activePointerId = e.Pointer().PointerId();
+            state->lastPanX = pos.X;
+            state->lastPanY = pos.Y;
+            state->panel.CapturePointer(e.Pointer());
+            state->UpdateCursor();
+            state->SyncNavOverlayHiddenToShared(false);
+            e.Handled(true);
+            return;
+        }
+        if (!pprops.IsRightButtonPressed() && activeToolSnapshot == L"rotate") {
+            state->toolRotating = true;
+            state->activePointerId = e.Pointer().PointerId();
+            state->lastPanX = pos.X;
+            state->lastPanY = pos.Y;
+            state->rotateStartDeg = currentRotDeg;
+            state->rotateTrackedDeg = currentRotDeg;
+            state->rotateDragAccumRad = 0.0;
+            state->panel.CapturePointer(e.Pointer());
+            state->UpdateCursor();
+            state->SyncNavOverlayHiddenToShared(false);
+            e.Handled(true);
+            return;
+        }
+
+        state->lastStrokeTs = 0;
+        state->hasLastStrokePt = false;
+
+        // Multi-click detection (double-click = word, triple-click = line/column, quad-click = select all)
+        // during active canvas text editing.
+        if (pprops.IsLeftButtonPressed() && !pprops.IsRightButtonPressed() && !pprops.IsMiddleButtonPressed()) {
+            double clickNowMs = CanvasSurfaceState::NowMs();
+            UINT sysDblMs = GetDoubleClickTime();
+            double dblWindowMs = sysDblMs > 0 ? static_cast<double>(sysDblMs) : 500.0;
+            bool sameSpot =
+                std::fabs(static_cast<double>(pos.X) - state->lastLeftClickViewX) <= 6.0 &&
+                std::fabs(static_cast<double>(pos.Y) - state->lastLeftClickViewY) <= 6.0;
+            if (state->leftClickCount > 0 &&
+                (clickNowMs - state->lastLeftClickMs) <= dblWindowMs &&
+                sameSpot) {
+                state->leftClickCount = (state->leftClickCount >= 4u) ? 4u : (state->leftClickCount + 1u);
+            } else {
+                state->leftClickCount = 1u;
+            }
+            state->lastLeftClickMs = clickNowMs;
+            state->lastLeftClickViewX = pos.X;
+            state->lastLeftClickViewY = pos.Y;
+
+            if (misarin_bridge_text_is_editing() != 0 && state->leftClickCount >= 2u) {
+                double cx = 0.0, cy = 0.0;
+                state->UiViewToCanvas(pos.X, pos.Y, cx, cy);
+                uint32_t mods = state->CurrentModifiers();
+                if (misarin_bridge_text_pointer_click(cx, cy, state->leftClickCount, mods) != 0) {
+                    state->WakeRenderThread();
+                }
+                state->SyncTextImeFocusAndPositionOnUi(true);
+                state->UpdateCursor();
+                e.Handled(true);
+                return;
+            }
+        } else {
+            state->leftClickCount = 0;
+        }
+
+        state->pointerDown = true;
+        state->activePointerId = e.Pointer().PointerId();
+        {
+            CanvasSurfaceState::SrwGuard g(state->sharedLock);
+            state->shared.pointerDown = true;
+            state->shared.isSpraying = (activeToolSnapshot == L"spray");
+        }
+        state->panel.CapturePointer(e.Pointer());
+        state->DispatchSinglePoint(CanvasSurfaceState::kPtrDown, e, pt);
+        if (misarin_bridge_text_is_editing() != 0) {
+            state->SyncTextImeFocusAndPositionOnUi(true);
+            state->UpdateCursor();
+        }
+        e.Handled(true);
+    });
+
+    state->panel.PointerMoved([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        auto pt = e.GetCurrentPoint(state->panel);
+        if ((state->middlePanning || state->toolPanning) && e.Pointer().PointerId() == state->activePointerId) {
+            // Zero-JSON, zero-Core-Mutex panning: only accumulate delta and wake 240Hz render thread!
+            auto pos = pt.Position();
+            double dx = pos.X - state->lastPanX;
+            double dy = pos.Y - state->lastPanY;
+            state->lastPanX = pos.X;
+            state->lastPanY = pos.Y;
+            double r = state->UiEffectiveRulerSize();
+            state->uiHoverValid = (pos.X >= r && pos.Y >= r);
+            state->uiHoverViewX = pos.X;
+            state->uiHoverViewY = pos.Y;
+            if (std::fabs(dx) > 1e-6 || std::fabs(dy) > 1e-6) {
+                {
+                    CanvasSurfaceState::SrwGuard g(state->sharedLock);
+                    state->shared.hoverValid = state->uiHoverValid;
+                    state->shared.hoverViewX = pos.X;
+                    state->shared.hoverViewY = pos.Y;
+                    state->shared.pendingPanDx += dx;
+                    state->shared.pendingPanDy += dy;
+                    state->shared.renderDirty = true;
+                }
+                WakeAllConditionVariable(&state->wakeCv);
+            }
+#if !BERN_WINUI
+            state->UpdateCursor();
+#endif
+            e.Handled(true);
+            return;
+        }
+        if (state->toolRotating && e.Pointer().PointerId() == state->activePointerId) {
+            // Zero-JSON frame-batched rotation drag (with Shift 15° snap).
+            auto pos = pt.Position();
+            double dx = pos.X - state->lastPanX;
+            state->lastPanX = pos.X;
+            state->lastPanY = pos.Y;
+            double r = state->UiEffectiveRulerSize();
+            state->uiHoverValid = (pos.X >= r && pos.Y >= r);
+            state->uiHoverViewX = pos.X;
+            state->uiHoverViewY = pos.Y;
+            double dRad = dx * 0.005;
+            state->rotateDragAccumRad += dRad;
+            bool shiftHeld = (state->CurrentModifiers() & CanvasSurfaceState::kModShift) != 0;
+            double stepRad = 0.0;
+            if (shiftHeld) {
+                double rawDeg = state->rotateStartDeg + state->rotateDragAccumRad * (180.0 / CanvasSurfaceState::kPi);
+                double snappedDeg = std::round(rawDeg / 15.0) * 15.0;
+                double deltaDeg = std::fmod(snappedDeg - state->rotateTrackedDeg, 360.0);
+                if (deltaDeg > 180.0) deltaDeg -= 360.0;
+                if (deltaDeg < -180.0) deltaDeg += 360.0;
+                if (std::fabs(deltaDeg) > 1e-4) {
+                    stepRad = deltaDeg * (CanvasSurfaceState::kPi / 180.0);
+                    state->rotateTrackedDeg = snappedDeg;
+                }
+            } else if (std::fabs(dRad) > 1e-6) {
+                stepRad = dRad;
+                state->rotateTrackedDeg += dRad * (180.0 / CanvasSurfaceState::kPi);
+            }
+            if (std::fabs(stepRad) > 1e-6) {
+                {
+                    CanvasSurfaceState::SrwGuard g(state->sharedLock);
+                    state->shared.hoverValid = state->uiHoverValid;
+                    state->shared.hoverViewX = pos.X;
+                    state->shared.hoverViewY = pos.Y;
+                    state->shared.pendingRotateRad += stepRad;
+                    state->shared.renderDirty = true;
+                }
+                WakeAllConditionVariable(&state->wakeCv);
+            }
+#if !BERN_WINUI
+            state->UpdateCursor();
+#endif
+            e.Handled(true);
+            return;
+        }
+        if (state->pointerDown && e.Pointer().PointerId() == state->activePointerId) {
+            state->HandlePointerMoveCoalesced(e);
+            e.Handled(true);
+        } else {
+            state->DispatchSinglePoint(CanvasSurfaceState::kPtrHover, e, pt);
+            std::wstring curKind;
+            bool textActive = false;
+            std::wstring textHoverCur;
+            {
+                CanvasSurfaceState::SrwGuard g(state->sharedLock);
+                curKind = state->shared.uiCursorKind;
+                textActive = state->shared.uiTextPreviewActive;
+                textHoverCur = state->shared.uiTextHoverCursor;
+            }
+            if ((textActive && textHoverCur != state->lastTextHoverCursor) ||
+                (curKind == L"text" &&
+                 state->IsHoveringActiveTextBoundsUi() != state->lastHoverInTextBounds)) {
+                state->UpdateCursor();
+            }
+#if !BERN_WINUI
+            state->UpdateCursor();
+#endif
+        }
+    });
+
+    state->panel.PointerReleased([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        if ((state->middlePanning || state->toolPanning) && e.Pointer().PointerId() == state->activePointerId) {
+            state->middlePanning = false;
+            state->toolPanning = false;
+            state->panel.ReleasePointerCapture(e.Pointer());
+            state->UpdateCursor();
+            state->SyncNavOverlayHiddenToShared(true);
+            e.Handled(true);
+            return;
+        }
+        if (state->toolRotating && e.Pointer().PointerId() == state->activePointerId) {
+            state->toolRotating = false;
+            state->panel.ReleasePointerCapture(e.Pointer());
+            state->UpdateCursor();
+            state->SyncNavOverlayHiddenToShared(true);
+            e.Handled(true);
+            return;
+        }
+        if (state->pointerDown && e.Pointer().PointerId() == state->activePointerId) {
+            state->pointerDown = false;
+            {
+                CanvasSurfaceState::SrwGuard g(state->sharedLock);
+                state->shared.pointerDown = false;
+                state->shared.isSpraying = false;
+            }
+            state->panel.ReleasePointerCapture(e.Pointer());
+            state->DispatchSinglePoint(CanvasSurfaceState::kPtrUp, e, e.GetCurrentPoint(state->panel));
+            if (misarin_bridge_text_is_editing() != 0) {
+                state->SyncTextImeFocusAndPositionOnUi(true);
+                state->UpdateCursor();
+            } else if (state->uiLastTextSessionActive) {
+                state->SyncTextImeFocusAndPositionOnUi(false);
+                state->UpdateCursor();
+            }
+            e.Handled(true);
+        }
+    });
+
+    state->panel.PointerCanceled([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        bool wasNav = state->middlePanning || state->toolPanning || state->toolRotating;
+        state->middlePanning = false;
+        state->toolPanning = false;
+        state->toolRotating = false;
+        state->UpdateCursor();
+        if (wasNav) {
+            state->SyncNavOverlayHiddenToShared(true);
+        }
+        if (state->pointerDown) {
+            state->pointerDown = false;
+            {
+                CanvasSurfaceState::SrwGuard g(state->sharedLock);
+                state->shared.pointerDown = false;
+                state->shared.isSpraying = false;
+            }
+            state->DispatchSinglePoint(CanvasSurfaceState::kPtrCancel, e, e.GetCurrentPoint(state->panel));
+        }
+    });
+
+    state->panel.PointerCaptureLost([state](auto const&, xaml::Input::PointerRoutedEventArgs const&) {
+        bool wasNav = state->middlePanning || state->toolPanning || state->toolRotating;
+        bool wasActive = wasNav || state->pointerDown;
+        state->middlePanning = false;
+        state->toolPanning = false;
+        state->toolRotating = false;
+        if (wasNav) {
+            state->SyncNavOverlayHiddenToShared(true);
+        }
+        if (state->pointerDown) {
+            state->pointerDown = false;
+            state->lastStrokeTs = 0;
+            state->hasLastStrokePt = false;
+            {
+                CanvasSurfaceState::SrwGuard g(state->sharedLock);
+                state->shared.pointerDown = false;
+                state->shared.isSpraying = false;
+                state->shared.renderDirty = true;
+            }
+            misarin_bridge_pointer_event(
+                CanvasSurfaceState::kPtrCancel, 0, 0, 0, 0, 0,
+                CanvasSurfaceState::kDevMouse, 0, CanvasSurfaceState::NowMs()
+            );
+            WakeAllConditionVariable(&state->wakeCv);
+        }
+        if (wasActive) {
+            state->UpdateCursor();
+        }
+    });
+
+    state->panel.PointerExited([state](auto const&, auto const&) {
+        bool wasHoverValid = state->uiHoverValid;
+        state->uiHoverValid = false;
+        {
+            CanvasSurfaceState::SrwGuard g(state->sharedLock);
+            state->shared.hoverValid = false;
+            if (wasHoverValid) state->shared.renderDirty = true;
+        }
+        if (!state->pointerDown && !state->middlePanning && !state->toolPanning && !state->toolRotating) {
+            int32_t changed = misarin_bridge_pointer_event(
+                CanvasSurfaceState::kPtrCancel, 0, 0, 0, 0, 0,
+                CanvasSurfaceState::kDevMouse, 0, CanvasSurfaceState::NowMs()
+            );
+            if (wasHoverValid || changed != 0) {
+                state->WakeRenderThread();
+            }
+        } else if (wasHoverValid) {
+            WakeAllConditionVariable(&state->wakeCv);
+        }
+    });
+
+    // Exponentially damped smooth mouse-wheel zoom + horizontal wheel pan + 1:1 precision touchpad!
+    state->panel.PointerWheelChanged([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        auto pt = e.GetCurrentPoint(state->panel);
+        auto pprops = pt.Properties();
+        int32_t delta = pprops.MouseWheelDelta();
+        if (delta == 0) return;
+
+        // Horizontal wheel / touchpad horizontal scroll -> smooth horizontal pan
+        if (pprops.IsHorizontalMouseWheel()) {
+            double panDx = -static_cast<double>(delta) * 0.5;
+            {
+                CanvasSurfaceState::SrwGuard g(state->sharedLock);
+                state->shared.pendingPanDx += panDx;
+                state->shared.renderDirty = true;
+            }
+            WakeAllConditionVariable(&state->wakeCv);
+            e.Handled(true);
+            return;
+        }
+
+        auto pos = pt.Position();
+        double vw = state->uiCachedPanelWidth;
+        double vh = state->uiCachedPanelHeight;
+        if (vw < 1.0 || vh < 1.0) {
+            vw = state->panel.ActualWidth();
+            vh = state->panel.ActualHeight();
+            if (vw > 0.0) state->uiCachedPanelWidth = vw;
+            if (vh > 0.0) state->uiCachedPanelHeight = vh;
+        }
+        double r = state->UiEffectiveRulerSize();
+        double paintW = (std::max)(1.0, vw - r);
+        double paintH = (std::max)(1.0, vh - r);
+        double focalDx = pos.X - (r + paintW * 0.5);
+        double focalDy = pos.Y - (r + paintH * 0.5);
+        double factor = std::pow(1.12, static_cast<double>(delta) / 120.0);
+
+        int32_t absDelta = (delta < 0) ? -delta : delta;
+        if (absDelta >= 60) {
+            // Discrete mouse wheel notch -> exponentially damped smooth 240Hz animation.
+            {
+                CanvasSurfaceState::SrwGuard g(state->sharedLock);
+                state->shared.dampedZoomRemaining = (std::clamp)(
+                    state->shared.dampedZoomRemaining * factor,
+                    0.01,
+                    100.0
+                );
+                state->shared.dampedZoomFocalDx = focalDx;
+                state->shared.dampedZoomFocalDy = focalDy;
+                state->shared.dampedZoomActive = true;
+                state->shared.renderDirty = true;
+            }
+        } else {
+            // Precision touchpad fine micro-delta -> zero-latency 1:1 immediate zoom.
+            {
+                CanvasSurfaceState::SrwGuard g(state->sharedLock);
+                state->shared.pendingImmediateZoom = (std::clamp)(
+                    state->shared.pendingImmediateZoom * factor,
+                    0.05,
+                    20.0
+                );
+                state->shared.immediateZoomFocalDx = focalDx;
+                state->shared.immediateZoomFocalDy = focalDy;
+                state->shared.renderDirty = true;
+            }
+        }
+        WakeAllConditionVariable(&state->wakeCv);
+        e.Handled(true);
+    });
+
+    // Keyboard shortcuts on the focusable host (Ctrl+Z, Ctrl+Shift+Z, Ctrl+0),
+    // with canvas text-editing fallback so Ctrl+Z/Enter/Esc never leak to document-level undo.
+    state->host.KeyDown([state, actions](auto const&, xaml::Input::KeyRoutedEventArgs const& e) {
+        if (misarin_bridge_text_is_editing() != 0 && !state->IsExternalTextControlFocused()) {
+            if (state->HandleTextPreviewKeyDown(e)) {
+                e.Handled(true);
+                return;
+            }
+            if ((GetKeyState(VK_CONTROL) & 0x8000) != 0 &&
+                e.Key() == winrt::Windows::System::VirtualKey::Z) {
+                e.Handled(true);
+                return;
+            }
+        }
+        if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+            auto key = e.Key();
+            if (key == winrt::Windows::System::VirtualKey::Z) {
+                if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) {
+                    if (actions.redo) actions.redo();
+                } else {
+                    if (actions.undo) actions.undo();
+                }
+                e.Handled(true);
+            } else if (key == winrt::Windows::System::VirtualKey::Number0) {
+                if (actions.reset_view) actions.reset_view();
+                e.Handled(true);
+            }
+        }
+    });
+
+    state->host.ActualThemeChanged([state](xaml::FrameworkElement const& el, auto const&) {
+        bool dark = (el.ActualTheme() != xaml::ElementTheme::Light);
+        state->uiIsDark = dark;
+        {
+            CanvasSurfaceState::SrwGuard g(state->sharedLock);
+            state->shared.isDark = dark;
+            state->shared.propDirty = true;
+            state->shared.renderDirty = true;
+        }
+        WakeAllConditionVariable(&state->wakeCv);
+    });
+
+    Reactive::Run([state, props, theme]() mutable {
+        bool visualChanged = (state->lastPropRevision == -1);
+        auto act = state->host.ActualTheme();
+        bool dark = (act == xaml::ElementTheme::Default)
+            ? theme.is_dark()
+            : (act == xaml::ElementTheme::Dark);
+        if (dark != state->uiIsDark) {
+            state->uiIsDark = dark;
+            visualChanged = true;
+        }
+
+        int64_t cw = props.canvas_width();
+        int64_t ch = props.canvas_height();
+        double pz = (std::max)(0.05, props.zoom());
+        double pr = props.rotation_deg();
+        bool pg = props.show_pixel_grid();
+        bool mono = props.monochrome_preview();
+        bool mir = props.mirror_preview();
+        state->uiTouchDrawingEnabled = props.touch_drawing_enabled();
+        state->uiStylusPressureEnabled = props.stylus_pressure_enabled();
+        double db = props.dark_brightness();
+        if (std::fabs(db - state->lastPropDarkBrightness) > 1e-6) {
+            state->lastPropDarkBrightness = db;
+            visualChanged = true;
+        }
+
+        int64_t rev = props.revision();
+        if (rev != state->lastPropRevision) {
+            state->lastPropRevision = rev;
+            visualChanged = true;
+        }
+
+        {
+            CanvasSurfaceState::SrwGuard g(state->sharedLock);
+            state->shared.isDark = dark;
+            if (cw > 0 && static_cast<uint32_t>(cw) != state->shared.propCanvasWidth) {
+                state->shared.propCanvasWidth = static_cast<uint32_t>(cw);
+                state->shared.pendingAutoFit = true;
+                visualChanged = true;
+            }
+            if (ch > 0 && static_cast<uint32_t>(ch) != state->shared.propCanvasHeight) {
+                state->shared.propCanvasHeight = static_cast<uint32_t>(ch);
+                state->shared.pendingAutoFit = true;
+                visualChanged = true;
+            }
+            if (!state->shared.uiHasViewport && std::fabs(pz - state->lastPropZoom) > 1e-6) {
+                state->lastPropZoom = pz;
+                state->shared.propZoom = pz;
+                visualChanged = true;
+            }
+            if (!state->shared.uiHasViewport && std::fabs(pr - state->lastPropRot) > 1e-6) {
+                state->lastPropRot = pr;
+                state->shared.propRotationDeg = pr;
+                visualChanged = true;
+            }
+            if (pg != state->shared.propShowPixelGrid) {
+                state->shared.propShowPixelGrid = pg;
+                visualChanged = true;
+            }
+            if (mono != state->shared.propMonochromePreview) {
+                state->shared.propMonochromePreview = mono;
+                visualChanged = true;
+            }
+            if (mir != state->shared.propMirrorPreview) {
+                state->shared.propMirrorPreview = mir;
+                visualChanged = true;
+            }
+            if (visualChanged) {
+                state->shared.propDirty = true;
+                state->shared.renderDirty = true;
+            }
+        }
+        if (visualChanged) {
+            WakeAllConditionVariable(&state->wakeCv);
+        }
+    });
+
+    return state->host;
+}

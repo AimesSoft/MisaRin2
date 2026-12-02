@@ -1,0 +1,1248 @@
+//! `app_preferences.rinconfig` v45 二进制偏好设置完整持久化（75 字节精确布局，向后兼容 v1–v45）。
+//!
+//! 对照原 Dart `lib/app/preferences/{app_preferences.dart, app_preferences_defaults.dart,
+//! app_preferences_models.dart, app_preferences_codec.dart, app_preferences_loader.dart,
+//! app_preferences_saver.dart}` 1:1 实现。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::brush_library::BrushShape;
+use crate::{FormatError, Result};
+
+/// 偏好设置目录名。
+pub const PREFERENCES_FOLDER_NAME: &str = "MisaRin";
+/// 偏好设置文件名。
+pub const PREFERENCES_FILE_NAME: &str = "app_preferences.rinconfig";
+/// 外观调优伴生 JSON 文件名（独立于 v45 75 字节二进制布局）。
+pub const APPEARANCE_TUNING_FILE_NAME: &str = "appearance_tuning.json";
+/// 当前偏好设置二进制格式版本。
+pub const PREFERENCES_VERSION: u8 = 45;
+/// v45 编码后的固定字节长度。
+pub const PREFERENCES_V45_BYTE_LEN: usize = 75;
+
+/// 深色主题明度预设（100% 纯中性无彩色 R=G=B）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum DarkThemeTone {
+    /// 方案 A · 深石墨（brightness = 0.25）
+    DeepGraphite,
+    /// 方案 B · 护眼中深灰（默认，brightness = 0.50）
+    #[default]
+    BalancedGray,
+    /// 方案 C · 柔光中性灰（brightness = 0.80）
+    SoftNeutral,
+}
+
+impl DarkThemeTone {
+    /// 各预设档位对应的标准亮度锚点。
+    pub fn default_brightness(self) -> f64 {
+        match self {
+            Self::DeepGraphite => 0.25,
+            Self::BalancedGray => 0.50,
+            Self::SoftNeutral => 0.80,
+        }
+    }
+
+    /// 按连续亮度值 `0.0..=1.0` 自动归类到最近的明度档位。
+    pub fn nearest_for_brightness(brightness: f64) -> Self {
+        let b = if brightness.is_finite() {
+            brightness.clamp(0.0, 1.0)
+        } else {
+            0.50
+        };
+        if b < 0.375 {
+            Self::DeepGraphite
+        } else if b < 0.65 {
+            Self::BalancedGray
+        } else {
+            Self::SoftNeutral
+        }
+    }
+}
+
+/// 独立持久化的外观精细调优配置（伴生 JSON `appearance_tuning.json`）。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AppearanceTuning {
+    #[serde(default)]
+    pub dark_tone: DarkThemeTone,
+    #[serde(default = "default_dark_brightness")]
+    pub dark_brightness: f64,
+}
+
+fn default_dark_brightness() -> f64 {
+    DarkThemeTone::BalancedGray.default_brightness()
+}
+
+fn normalize_dark_brightness(value: f64) -> f64 {
+    let clamped = if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        default_dark_brightness()
+    };
+    (clamped * 100.0).round() / 100.0
+}
+
+impl Default for AppearanceTuning {
+    fn default() -> Self {
+        Self {
+            dark_tone: DarkThemeTone::BalancedGray,
+            dark_brightness: DarkThemeTone::BalancedGray.default_brightness(),
+        }
+    }
+}
+
+impl AppearanceTuning {
+    /// 根据指定预设档位构造外观调优配置。
+    pub fn from_tone(tone: DarkThemeTone) -> Self {
+        Self {
+            dark_tone: tone,
+            dark_brightness: tone.default_brightness(),
+        }
+    }
+
+    /// 根据连续亮度值 `0.0..=1.0` 构造外观调优配置并自动归类最近档位。
+    pub fn from_brightness(brightness: f64) -> Self {
+        let dark_brightness = normalize_dark_brightness(brightness);
+        Self {
+            dark_tone: DarkThemeTone::nearest_for_brightness(dark_brightness),
+            dark_brightness,
+        }
+    }
+
+    /// 返回与 `app_preferences.rinconfig` 同目录的 `appearance_tuning.json` 路径。
+    pub fn companion_path_for(preferences_path: impl AsRef<Path>) -> PathBuf {
+        let path = preferences_path.as_ref();
+        match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => {
+                parent.join(APPEARANCE_TUNING_FILE_NAME)
+            }
+            _ => PathBuf::from(APPEARANCE_TUNING_FILE_NAME),
+        }
+    }
+
+    /// 规范化字段（夹紧 `0.0..=1.0`、保留 2 位小数、对齐最近档位）。
+    pub fn sanitize(&mut self) {
+        self.dark_brightness = normalize_dark_brightness(self.dark_brightness);
+        self.dark_tone = DarkThemeTone::nearest_for_brightness(self.dark_brightness);
+    }
+
+    /// 从指定路径读取伴生 JSON；缺失、不可读或内容损坏时安全返回方案 B 默认值。
+    pub fn load_from_path(path: impl AsRef<Path>) -> Self {
+        let path = path.as_ref();
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Self::default();
+        };
+        let Ok(mut parsed) = serde_json::from_str::<Self>(&raw) else {
+            return Self::default();
+        };
+        parsed.sanitize();
+        parsed
+    }
+
+    /// 从 `app_preferences.rinconfig` 同目录读取伴生 JSON。
+    pub fn load_companion(preferences_path: impl AsRef<Path>) -> Self {
+        Self::load_from_path(Self::companion_path_for(preferences_path))
+    }
+
+    /// 保存伴生 JSON 到指定路径（自动创建父目录）。
+    pub fn save_to_path(&self, path: impl AsRef<Path>) -> Result<()> {
+        let mut normalized = *self;
+        normalized.sanitize();
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let json = serde_json::to_string_pretty(&normalized)?;
+        fs::write(path, json)?;
+        Ok(())
+    }
+
+    /// 尽力保存伴生 JSON 到 `app_preferences.rinconfig` 同目录；写失败静默忽略不阻塞。
+    pub fn save_companion_best_effort(&self, preferences_path: impl AsRef<Path>) {
+        let _ = self.save_to_path(Self::companion_path_for(preferences_path));
+    }
+}
+
+pub const MIN_HISTORY_LIMIT: u16 = 5;
+pub const MAX_HISTORY_LIMIT: u16 = 200;
+pub const DEFAULT_HISTORY_LIMIT: u16 = 30;
+
+pub const PEN_STROKE_MIN: f64 = 1.0;
+pub const PEN_STROKE_MAX: f64 = 5000.0;
+pub const SPRAY_STROKE_MIN: f64 = 1.0;
+pub const SPRAY_STROKE_MAX: f64 = 5000.0;
+pub const ERASER_STROKE_MIN: f64 = 1.0;
+pub const ERASER_STROKE_MAX: f64 = 5000.0;
+
+pub const STYLUS_CURVE_LOWER_BOUND: f64 = 0.25;
+pub const STYLUS_CURVE_UPPER_BOUND: f64 = 3.2;
+
+pub const MIN_AUTOSAVE_CLEANUP_THRESHOLD_MB: u16 = 100;
+pub const MAX_AUTOSAVE_CLEANUP_THRESHOLD_MB: u16 = 5000;
+pub const DEFAULT_AUTOSAVE_CLEANUP_THRESHOLD_MB: u16 = 500;
+
+pub const MIN_NEW_CANVAS_DIMENSION: u16 = 1;
+pub const MAX_NEW_CANVAS_DIMENSION: u16 = 16000;
+pub const DEFAULT_NEW_CANVAS_WIDTH: u16 = 1920;
+pub const DEFAULT_NEW_CANVAS_HEIGHT: u16 = 1080;
+
+/// 色线固定预设色（红、蓝、绿，ARGB）。
+pub const COLOR_LINE_PRESETS: [u32; 3] = [0xFFFF_0000, 0xFF00_00FF, 0xFF00_FF00];
+pub const DEFAULT_COLOR_LINE_COLOR: u32 = COLOR_LINE_PRESETS[0];
+
+/// 主题模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum ThemeMode {
+    Light = 0,
+    #[default]
+    Dark = 1,
+    System = 2,
+}
+
+impl ThemeMode {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Light,
+            1 => Self::Dark,
+            _ => Self::System,
+        }
+    }
+}
+
+/// 界面语言覆盖。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum LocaleOverride {
+    En = 1,
+    Ja = 2,
+    Ko = 3,
+    ZhCn = 4,
+    ZhTw = 5,
+}
+
+impl LocaleOverride {
+    pub fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            1 => Some(Self::En),
+            2 => Some(Self::Ja),
+            3 => Some(Self::Ko),
+            4 => Some(Self::ZhCn),
+            5 => Some(Self::ZhTw),
+            _ => None,
+        }
+    }
+
+    pub fn encode(opt: Option<Self>) -> u8 {
+        match opt {
+            None => 0,
+            Some(v) => v as u8,
+        }
+    }
+
+    pub fn language_tag(self) -> &'static str {
+        match self {
+            Self::En => "en",
+            Self::Ja => "ja",
+            Self::Ko => "ko",
+            Self::ZhCn => "zh_CN",
+            Self::ZhTw => "zh_TW",
+        }
+    }
+}
+
+/// 模拟压感轮廓。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum StrokePressureProfile {
+    TaperEnds = 0,
+    TaperCenter = 1,
+    #[default]
+    Auto = 2,
+}
+
+impl StrokePressureProfile {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::TaperEnds,
+            1 => Self::TaperCenter,
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// 笔刷线宽滑块量程档位。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum PenStrokeSliderRange {
+    #[default]
+    Compact = 0,
+    Medium = 1,
+    Full = 2,
+    Huge = 3,
+}
+
+impl PenStrokeSliderRange {
+    pub fn bounds(self) -> (f64, f64) {
+        match self {
+            Self::Compact => (1.0, 60.0),
+            Self::Medium => (1.0, 500.0),
+            Self::Full => (1.0, 1000.0),
+            Self::Huge => (1.0, 5000.0),
+        }
+    }
+
+    pub fn clamp(self, value: f64) -> f64 {
+        let (min, max) = self.bounds();
+        value.clamp(min, max)
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Compact => Self::Medium,
+            Self::Medium => Self::Full,
+            Self::Full => Self::Huge,
+            Self::Huge => Self::Compact,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Compact,
+            1 => Self::Medium,
+            2 => Self::Full,
+            3 => Self::Huge,
+            _ => Self::Full,
+        }
+    }
+}
+
+/// 油漆桶吞噬色线模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum BucketSwallowColorLineMode {
+    #[default]
+    All = 0,
+    Red = 1,
+    Green = 2,
+    Blue = 3,
+}
+
+impl BucketSwallowColorLineMode {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::All,
+            1 => Self::Red,
+            2 => Self::Green,
+            3 => Self::Blue,
+            _ => Self::All,
+        }
+    }
+}
+
+/// 喷枪模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum SprayMode {
+    #[default]
+    Smudge = 0,
+    Splatter = 1,
+}
+
+impl SprayMode {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Splatter,
+            _ => Self::Smudge,
+        }
+    }
+}
+
+/// 工作区布局风格。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum WorkspaceLayoutPreference {
+    #[default]
+    Floating = 0,
+    Sai2 = 1,
+    Csp = 2,
+}
+
+impl WorkspaceLayoutPreference {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Sai2,
+            2 => Self::Csp,
+            _ => Self::Floating,
+        }
+    }
+}
+
+/// 画布渲染后端。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum CanvasBackend {
+    #[default]
+    RustWgpu = 0,
+}
+
+impl CanvasBackend {
+    pub fn from_u8(_v: u8) -> Self {
+        Self::RustWgpu
+    }
+}
+
+/// MisaRin2 完整应用偏好设置（v45 全字段）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppPreferences {
+    pub bucket_sample_all_layers: bool,
+    pub bucket_contiguous: bool,
+    pub history_limit: u16,
+    pub theme_mode: ThemeMode,
+    pub locale_override: Option<LocaleOverride>,
+    pub pen_stroke_width: f64,
+    pub simulate_pen_pressure: bool,
+    pub pen_pressure_profile: StrokePressureProfile,
+    pub pen_antialias_level: u8,
+    pub stylus_pressure_enabled: bool,
+    pub stylus_pressure_curve: f64,
+    pub auto_sharp_peak_enabled: bool,
+    pub pen_stroke_slider_range: PenStrokeSliderRange,
+    pub spray_stroke_slider_range: PenStrokeSliderRange,
+    pub eraser_stroke_slider_range: PenStrokeSliderRange,
+    pub stroke_stabilizer_strength: f64,
+    pub streamline_strength: f64,
+    pub brush_shape: BrushShape,
+    pub brush_random_rotation_enabled: bool,
+    pub hollow_stroke_enabled: bool,
+    pub hollow_stroke_ratio: f64,
+    pub hollow_stroke_erase_occluded_parts: bool,
+    pub spray_stroke_width: f64,
+    pub eraser_stroke_width: f64,
+    pub liquify_stroke_width: f64,
+    pub liquify_strength: f64,
+    pub liquify_softness: f64,
+    pub liquify_mix: f64,
+    pub smudge_stroke_width: f64,
+    pub smudge_strength: f64,
+    pub smudge_softness: f64,
+    pub spray_mode: SprayMode,
+    pub new_canvas_width: u16,
+    pub new_canvas_height: u16,
+    /// ARGB (`0xAARRGGBB`)
+    pub new_canvas_background_color: u32,
+    pub canvas_backend: CanvasBackend,
+    pub layer_adjust_crop_outside: bool,
+    /// ARGB (`0xAARRGGBB`)
+    pub color_line_color: u32,
+    pub bucket_swallow_color_line: bool,
+    pub bucket_swallow_color_line_mode: BucketSwallowColorLineMode,
+    /// ARGB (`0xAARRGGBB`)
+    pub primary_color: u32,
+    pub shape_tool_fill_enabled: bool,
+    pub bucket_tolerance: u8,
+    pub bucket_fill_gap: u8,
+    pub magic_wand_tolerance: u8,
+    pub brush_tools_eraser_mode: bool,
+    pub touch_drawing_enabled: bool,
+    pub bucket_antialias_level: u8,
+    pub show_fps_overlay: bool,
+    pub pixel_grid_visible: bool,
+    pub auto_save_cleanup_threshold_mb: u16,
+    pub workspace_layout: WorkspaceLayoutPreference,
+    pub floating_color_panel_height: Option<f64>,
+    pub sai2_color_panel_height: Option<f64>,
+    pub sai2_tool_panel_split: f64,
+    pub sai2_layer_panel_width_split: f64,
+}
+
+impl Default for AppPreferences {
+    fn default() -> Self {
+        Self {
+            bucket_sample_all_layers: false,
+            bucket_contiguous: true,
+            history_limit: DEFAULT_HISTORY_LIMIT,
+            theme_mode: ThemeMode::Dark,
+            locale_override: None,
+            pen_stroke_width: 3.0,
+            simulate_pen_pressure: false,
+            pen_pressure_profile: StrokePressureProfile::Auto,
+            pen_antialias_level: 1,
+            stylus_pressure_enabled: true,
+            stylus_pressure_curve: 0.85,
+            auto_sharp_peak_enabled: false,
+            pen_stroke_slider_range: PenStrokeSliderRange::Compact,
+            spray_stroke_slider_range: PenStrokeSliderRange::Huge,
+            eraser_stroke_slider_range: PenStrokeSliderRange::Medium,
+            stroke_stabilizer_strength: 0.0,
+            streamline_strength: 0.0,
+            brush_shape: BrushShape::Circle,
+            brush_random_rotation_enabled: false,
+            hollow_stroke_enabled: false,
+            hollow_stroke_ratio: 0.7,
+            hollow_stroke_erase_occluded_parts: false,
+            spray_stroke_width: 120.0,
+            eraser_stroke_width: 3.0,
+            liquify_stroke_width: 90.0,
+            liquify_strength: 0.45,
+            liquify_softness: 0.65,
+            liquify_mix: 0.25,
+            smudge_stroke_width: 72.0,
+            smudge_strength: 0.42,
+            smudge_softness: 0.78,
+            spray_mode: SprayMode::Smudge,
+            new_canvas_width: DEFAULT_NEW_CANVAS_WIDTH,
+            new_canvas_height: DEFAULT_NEW_CANVAS_HEIGHT,
+            new_canvas_background_color: 0xFFFF_FFFF,
+            canvas_backend: CanvasBackend::RustWgpu,
+            layer_adjust_crop_outside: false,
+            color_line_color: DEFAULT_COLOR_LINE_COLOR,
+            bucket_swallow_color_line: false,
+            bucket_swallow_color_line_mode: BucketSwallowColorLineMode::All,
+            primary_color: 0xFF00_0000,
+            shape_tool_fill_enabled: false,
+            bucket_tolerance: 0,
+            bucket_fill_gap: 0,
+            magic_wand_tolerance: 0,
+            brush_tools_eraser_mode: false,
+            touch_drawing_enabled: true,
+            bucket_antialias_level: 0,
+            show_fps_overlay: false,
+            pixel_grid_visible: false,
+            auto_save_cleanup_threshold_mb: DEFAULT_AUTOSAVE_CLEANUP_THRESHOLD_MB,
+            workspace_layout: WorkspaceLayoutPreference::Floating,
+            floating_color_panel_height: None,
+            sai2_color_panel_height: None,
+            sai2_tool_panel_split: 0.5,
+            sai2_layer_panel_width_split: 0.5,
+        }
+    }
+}
+
+impl AppPreferences {
+    /// 获取默认配置文件路径 `<Documents>/MisaRin/app_preferences.rinconfig`。
+    pub fn default_file_path() -> Result<PathBuf> {
+        let base = dirs::document_dir()
+            .or_else(dirs::data_local_dir)
+            .ok_or_else(|| FormatError::NotFound("无法定位系统文档目录".into()))?;
+        Ok(base.join(PREFERENCES_FOLDER_NAME).join(PREFERENCES_FILE_NAME))
+    }
+
+    /// 裁剪并规范化所有字段至有效范围。
+    pub fn sanitize(&mut self) {
+        self.history_limit = clamp_history_limit(self.history_limit);
+        self.pen_stroke_width = round_stroke_width(clamp_finite(
+            self.pen_stroke_width,
+            3.0,
+            PEN_STROKE_MIN,
+            PEN_STROKE_MAX,
+        ));
+        self.spray_stroke_width = round_stroke_width(clamp_finite(
+            self.spray_stroke_width,
+            120.0,
+            SPRAY_STROKE_MIN,
+            SPRAY_STROKE_MAX,
+        ));
+        self.eraser_stroke_width = round_stroke_width(clamp_finite(
+            self.eraser_stroke_width,
+            3.0,
+            ERASER_STROKE_MIN,
+            ERASER_STROKE_MAX,
+        ));
+        self.liquify_stroke_width = round_stroke_width_clamped(
+            clamp_finite(self.liquify_stroke_width, 90.0, 8.0, 500.0),
+            8.0,
+            500.0,
+        );
+        self.liquify_strength = round_ratio(clamp_finite(self.liquify_strength, 0.45, 0.0, 1.0));
+        self.liquify_softness = round_ratio(clamp_finite(self.liquify_softness, 0.65, 0.0, 1.0));
+        self.liquify_mix = round_ratio(clamp_finite(self.liquify_mix, 0.25, 0.0, 1.0));
+        self.smudge_stroke_width = round_stroke_width_clamped(
+            clamp_finite(self.smudge_stroke_width, 72.0, 8.0, 500.0),
+            8.0,
+            500.0,
+        );
+        self.smudge_strength = round_ratio(clamp_finite(self.smudge_strength, 0.42, 0.0, 1.0));
+        self.smudge_softness = round_ratio(clamp_finite(self.smudge_softness, 0.78, 0.0, 1.0));
+        self.stylus_pressure_curve = round_stylus_curve(clamp_finite(
+            self.stylus_pressure_curve,
+            0.85,
+            STYLUS_CURVE_LOWER_BOUND,
+            STYLUS_CURVE_UPPER_BOUND,
+        ));
+        self.stroke_stabilizer_strength =
+            round_ratio(clamp_finite(self.stroke_stabilizer_strength, 0.0, 0.0, 1.0));
+        self.streamline_strength =
+            round_ratio(clamp_finite(self.streamline_strength, 0.0, 0.0, 1.0));
+        self.hollow_stroke_ratio =
+            round_ratio(clamp_finite(self.hollow_stroke_ratio, 0.7, 0.0, 1.0));
+        self.pen_antialias_level = self.pen_antialias_level.min(9);
+        self.bucket_antialias_level = self.bucket_antialias_level.min(9);
+        self.bucket_fill_gap = self.bucket_fill_gap.min(64);
+        self.new_canvas_width = decode_new_canvas_dimension(self.new_canvas_width, DEFAULT_NEW_CANVAS_WIDTH);
+        self.new_canvas_height =
+            decode_new_canvas_dimension(self.new_canvas_height, DEFAULT_NEW_CANVAS_HEIGHT);
+        self.auto_save_cleanup_threshold_mb =
+            clamp_autosave_threshold_mb(self.auto_save_cleanup_threshold_mb);
+        self.sai2_tool_panel_split =
+            round_ratio(clamp_finite(self.sai2_tool_panel_split, 0.5, 0.0, 1.0));
+        self.sai2_layer_panel_width_split =
+            round_ratio(clamp_finite(self.sai2_layer_panel_width_split, 0.5, 0.0, 1.0));
+        self.canvas_backend = CanvasBackend::RustWgpu;
+    }
+
+    /// 编码为 75 字节 `.rinconfig` v45 二进制格式（与原 Dart `app_preferences_saver.dart` 字节级 1:1 一致）。
+    pub fn encode(&self) -> Vec<u8> {
+        let mut p = self.clone();
+        p.sanitize();
+
+        let history = p.history_limit;
+        let stroke_width = encode_pen_stroke_width(p.pen_stroke_width);
+        let spray_width = p.spray_stroke_width.round().clamp(1.0, 5000.0) as u16;
+        let eraser_width = p.eraser_stroke_width.round().clamp(1.0, 5000.0) as u16;
+        let liquify_width = p.liquify_stroke_width.round().clamp(8.0, 500.0) as u16;
+        let smudge_width = p.smudge_stroke_width.round().clamp(8.0, 500.0) as u16;
+
+        let floating_color = encode_panel_extent(p.floating_color_panel_height);
+        let sai2_color = encode_panel_extent(p.sai2_color_panel_height);
+        let spray_slider = encode_optional_slider_range(
+            p.spray_stroke_slider_range,
+            PenStrokeSliderRange::Huge,
+        );
+        let eraser_slider = encode_optional_slider_range(
+            p.eraser_stroke_slider_range,
+            PenStrokeSliderRange::Medium,
+        );
+
+        let primary = p.primary_color;
+        let new_bg = p.new_canvas_background_color;
+
+        let out = vec![
+            PREFERENCES_VERSION,                                            // 0
+            u8::from(p.bucket_sample_all_layers),                           // 1
+            u8::from(p.bucket_contiguous),                                  // 2
+            (history & 0xff) as u8,                                         // 3
+            (history >> 8) as u8,                                           // 4
+            p.theme_mode as u8,                                             // 5
+            (stroke_width & 0xff) as u8,                                    // 6
+            (stroke_width >> 8) as u8,                                      // 7
+            u8::from(p.simulate_pen_pressure),                              // 8
+            p.pen_pressure_profile as u8,                                   // 9
+            p.pen_antialias_level.min(9),                                   // 10
+            u8::from(p.stylus_pressure_enabled),                            // 11
+            encode_stylus_factor(
+                p.stylus_pressure_curve,
+                STYLUS_CURVE_LOWER_BOUND,
+                STYLUS_CURVE_UPPER_BOUND,
+            ),                                                              // 12
+            u8::from(p.auto_sharp_peak_enabled),                            // 13
+            p.pen_stroke_slider_range as u8,                                // 14
+            encode_ratio_byte(p.stroke_stabilizer_strength),                // 15
+            p.brush_shape as u8,                                            // 16
+            u8::from(p.layer_adjust_crop_outside),                          // 17
+            encode_color_line_color(p.color_line_color),                    // 18
+            u8::from(p.bucket_swallow_color_line),                          // 19
+            p.bucket_tolerance,                                             // 20
+            p.magic_wand_tolerance,                                         // 21
+            u8::from(p.brush_tools_eraser_mode),                            // 22
+            p.bucket_antialias_level.min(9),                                // 23
+            u8::from(p.show_fps_overlay),                                   // 24
+            p.workspace_layout as u8,                                       // 25
+            (floating_color & 0xff) as u8,                                  // 26
+            (floating_color >> 8) as u8,                                    // 27
+            (sai2_color & 0xff) as u8,                                      // 28
+            (sai2_color >> 8) as u8,                                        // 29
+            encode_ratio_byte(p.sai2_tool_panel_split),                     // 30
+            encode_ratio_byte(p.sai2_layer_panel_width_split),              // 31
+            spray_slider,                                                   // 32
+            eraser_slider,                                                  // 33
+            u8::from(p.shape_tool_fill_enabled),                            // 34
+            (spray_width & 0xff) as u8,                                     // 35
+            (spray_width >> 8) as u8,                                       // 36
+            p.spray_mode as u8,                                             // 37
+            u8::from(p.pixel_grid_visible),                                 // 38
+            (primary & 0xff) as u8,                                         // 39
+            ((primary >> 8) & 0xff) as u8,                                  // 40
+            ((primary >> 16) & 0xff) as u8,                                 // 41
+            ((primary >> 24) & 0xff) as u8,                                 // 42
+            0,                                                              // 43 reserved
+            LocaleOverride::encode(p.locale_override),                      // 44
+            u8::from(p.hollow_stroke_enabled),                              // 45
+            encode_ratio_byte(p.hollow_stroke_ratio),                       // 46
+            u8::from(p.hollow_stroke_erase_occluded_parts),                 // 47
+            p.bucket_swallow_color_line_mode as u8,                         // 48
+            p.bucket_fill_gap.min(64),                                      // 49
+            u8::from(p.brush_random_rotation_enabled),                      // 50
+            encode_ratio_byte(p.streamline_strength),                       // 51
+            p.canvas_backend as u8,                                         // 52
+            (p.new_canvas_width & 0xff) as u8,                              // 53
+            (p.new_canvas_width >> 8) as u8,                                // 54
+            (p.new_canvas_height & 0xff) as u8,                             // 55
+            (p.new_canvas_height >> 8) as u8,                               // 56
+            (new_bg & 0xff) as u8,                                          // 57
+            ((new_bg >> 8) & 0xff) as u8,                                   // 58
+            ((new_bg >> 16) & 0xff) as u8,                                  // 59
+            ((new_bg >> 24) & 0xff) as u8,                                  // 60
+            (p.auto_save_cleanup_threshold_mb & 0xff) as u8,                // 61
+            (p.auto_save_cleanup_threshold_mb >> 8) as u8,                  // 62
+            (eraser_width & 0xff) as u8,                                    // 63
+            (eraser_width >> 8) as u8,                                      // 64
+            u8::from(p.touch_drawing_enabled),                              // 65
+            (liquify_width & 0xff) as u8,                                   // 66
+            (liquify_width >> 8) as u8,                                     // 67
+            encode_ratio_byte(p.liquify_strength),                          // 68
+            encode_ratio_byte(p.liquify_softness),                          // 69
+            encode_ratio_byte(p.liquify_mix),                               // 70
+            (smudge_width & 0xff) as u8,                                    // 71
+            (smudge_width >> 8) as u8,                                      // 72
+            encode_ratio_byte(p.smudge_strength),                           // 73
+            encode_ratio_byte(p.smudge_softness),                           // 74
+        ];
+        debug_assert_eq!(out.len(), PREFERENCES_V45_BYTE_LEN);
+        out
+    }
+
+    /// 解码 `.rinconfig`（兼容 v1–v45，损坏或空文件返回默认值）。
+    pub fn decode(bytes: &[u8]) -> Self {
+        if bytes.is_empty() {
+            return Self::default();
+        }
+        let version = bytes[0];
+        let mut prefs = Self::default();
+
+        if version == 0 {
+            return prefs;
+        }
+
+        // 通用扩展块
+        if version >= 15 && bytes.len() >= 20 {
+            prefs.color_line_color = decode_color_line_color(bytes[18]);
+            prefs.bucket_swallow_color_line = bytes[19] != 0;
+        }
+        if version >= 33 && bytes.len() >= 49 {
+            prefs.bucket_swallow_color_line_mode = BucketSwallowColorLineMode::from_u8(bytes[48]);
+        }
+        if version >= 34 && bytes.len() >= 50 {
+            prefs.bucket_fill_gap = bytes[49].min(64);
+        }
+        if version >= 35 && bytes.len() >= 51 {
+            prefs.brush_random_rotation_enabled = bytes[50] != 0;
+        }
+        if version >= 38 && bytes.len() >= 52 {
+            prefs.streamline_strength = decode_ratio_byte(bytes[51]);
+        }
+        if version >= 40 && bytes.len() >= 53 {
+            prefs.canvas_backend = CanvasBackend::from_u8(bytes[52]);
+        }
+        if version >= 41 && bytes.len() >= 63 {
+            prefs.auto_save_cleanup_threshold_mb =
+                clamp_autosave_threshold_mb(u16::from_le_bytes([bytes[61], bytes[62]]));
+        }
+
+        // v10+ 基础头（前 14 字节）
+        if version >= 10 && bytes.len() >= 14 {
+            prefs.bucket_sample_all_layers = bytes[1] != 0;
+            prefs.bucket_contiguous = bytes[2] != 0;
+            prefs.history_limit = clamp_history_limit(u16::from_le_bytes([bytes[3], bytes[4]]));
+            prefs.theme_mode = ThemeMode::from_u8(bytes[5]);
+            prefs.pen_stroke_width =
+                decode_pen_stroke_width_v10(u16::from_le_bytes([bytes[6], bytes[7]]));
+            prefs.simulate_pen_pressure = bytes[8] != 0;
+            prefs.pen_pressure_profile = StrokePressureProfile::from_u8(bytes[9]);
+            prefs.pen_antialias_level = bytes[10].min(9);
+            prefs.stylus_pressure_enabled = bytes[11] != 0;
+            prefs.stylus_pressure_curve = decode_stylus_factor(
+                bytes[12],
+                STYLUS_CURVE_LOWER_BOUND,
+                STYLUS_CURVE_UPPER_BOUND,
+            );
+            prefs.auto_sharp_peak_enabled = bytes[13] != 0;
+
+            if version >= 11 && bytes.len() >= 15 {
+                prefs.pen_stroke_slider_range = PenStrokeSliderRange::from_u8(bytes[14]);
+            }
+            if version >= 12 && bytes.len() >= 16 {
+                prefs.stroke_stabilizer_strength = decode_ratio_byte(bytes[15]);
+            }
+            if version >= 13 && bytes.len() >= 17 {
+                prefs.brush_shape = BrushShape::from_u8(bytes[16]);
+            }
+            if version >= 14 && bytes.len() >= 18 {
+                prefs.layer_adjust_crop_outside = bytes[17] != 0;
+            }
+            if version == 16 && bytes.len() >= 25 {
+                prefs.bucket_tolerance = bytes[20];
+                prefs.magic_wand_tolerance = bytes[21];
+                prefs.brush_tools_eraser_mode =
+                    bytes[22] != 0 || bytes[23] != 0 || bytes[24] != 0;
+            } else if version >= 17 && bytes.len() >= 23 {
+                prefs.bucket_tolerance = bytes[20];
+                prefs.magic_wand_tolerance = bytes[21];
+                prefs.brush_tools_eraser_mode = bytes[22] != 0;
+                if version >= 18 && bytes.len() >= 24 {
+                    prefs.bucket_antialias_level = bytes[23].min(9);
+                }
+                if version >= 19 && bytes.len() >= 25 {
+                    prefs.show_fps_overlay = bytes[24] != 0;
+                }
+                if version >= 20 && bytes.len() >= 26 {
+                    prefs.workspace_layout = WorkspaceLayoutPreference::from_u8(bytes[25]);
+                    if version >= 21 && bytes.len() >= 32 {
+                        prefs.floating_color_panel_height =
+                            decode_panel_extent(bytes[26], bytes[27]);
+                        prefs.sai2_color_panel_height = decode_panel_extent(bytes[28], bytes[29]);
+                        prefs.sai2_tool_panel_split = decode_ratio_byte(bytes[30]);
+                        prefs.sai2_layer_panel_width_split = decode_ratio_byte(bytes[31]);
+                    }
+                    if version >= 28 && bytes.len() >= 35 {
+                        prefs.spray_stroke_slider_range = decode_optional_slider_range(
+                            bytes[32],
+                            PenStrokeSliderRange::Huge,
+                        );
+                        prefs.eraser_stroke_slider_range = decode_optional_slider_range(
+                            bytes[33],
+                            PenStrokeSliderRange::Medium,
+                        );
+                    }
+                    if version >= 23 {
+                        if version >= 28 && bytes.len() >= 35 {
+                            prefs.shape_tool_fill_enabled = bytes[34] != 0;
+                        } else if version < 28 && bytes.len() >= 34 {
+                            prefs.shape_tool_fill_enabled = bytes[33] != 0;
+                        }
+                    }
+                    if version >= 24 {
+                        if version >= 28 && bytes.len() >= 37 {
+                            prefs.spray_stroke_width = u16::from_le_bytes([bytes[35], bytes[36]])
+                                .clamp(1, 5000) as f64;
+                        } else if version < 28 && bytes.len() >= 36 {
+                            prefs.spray_stroke_width = u16::from_le_bytes([bytes[34], bytes[35]])
+                                .clamp(1, 5000) as f64;
+                        }
+                    }
+                    if version >= 28 && bytes.len() >= 43 {
+                        prefs.spray_mode = SprayMode::from_u8(bytes[37]);
+                        prefs.pixel_grid_visible = bytes[38] != 0;
+                        prefs.primary_color =
+                            u32::from_le_bytes([bytes[39], bytes[40], bytes[41], bytes[42]]);
+                        prefs.eraser_stroke_width = if version >= 42 && bytes.len() >= 65 {
+                            u16::from_le_bytes([bytes[63], bytes[64]]).clamp(1, 5000) as f64
+                        } else {
+                            prefs.pen_stroke_width.clamp(ERASER_STROKE_MIN, ERASER_STROKE_MAX)
+                        };
+                        if version >= 30 && bytes.len() >= 45 {
+                            prefs.locale_override = LocaleOverride::from_u8(bytes[44]);
+                        }
+                        if version >= 32 && bytes.len() >= 48 {
+                            prefs.hollow_stroke_enabled = bytes[45] != 0;
+                            prefs.hollow_stroke_ratio = decode_ratio_byte(bytes[46]);
+                            prefs.hollow_stroke_erase_occluded_parts = bytes[47] != 0;
+                        } else if version >= 31 && bytes.len() >= 51 {
+                            prefs.hollow_stroke_enabled = bytes[45] != 0;
+                            prefs.hollow_stroke_ratio = decode_ratio_byte(bytes[46]);
+                        }
+                        if version >= 39 && bytes.len() >= 61 {
+                            prefs.new_canvas_width = decode_new_canvas_dimension(
+                                u16::from_le_bytes([bytes[53], bytes[54]]),
+                                DEFAULT_NEW_CANVAS_WIDTH,
+                            );
+                            prefs.new_canvas_height = decode_new_canvas_dimension(
+                                u16::from_le_bytes([bytes[55], bytes[56]]),
+                                DEFAULT_NEW_CANVAS_HEIGHT,
+                            );
+                            prefs.new_canvas_background_color =
+                                u32::from_le_bytes([bytes[57], bytes[58], bytes[59], bytes[60]]);
+                        }
+                        if version >= 43 && bytes.len() >= 66 {
+                            prefs.touch_drawing_enabled = bytes[65] != 0;
+                        }
+                        if version >= 44 && bytes.len() >= 71 {
+                            let lw = u16::from_le_bytes([bytes[66], bytes[67]]);
+                            prefs.liquify_stroke_width = if lw == 0 {
+                                90.0
+                            } else {
+                                lw.clamp(8, 500) as f64
+                            };
+                            prefs.liquify_strength = decode_ratio_byte(bytes[68]);
+                            prefs.liquify_softness = decode_ratio_byte(bytes[69]);
+                            prefs.liquify_mix = decode_ratio_byte(bytes[70]);
+                        }
+                        if version >= 45 && bytes.len() >= 75 {
+                            let sw = u16::from_le_bytes([bytes[71], bytes[72]]);
+                            prefs.smudge_stroke_width = if sw == 0 {
+                                72.0
+                            } else {
+                                sw.clamp(8, 500) as f64
+                            };
+                            prefs.smudge_strength = decode_ratio_byte(bytes[73]);
+                            prefs.smudge_softness = decode_ratio_byte(bytes[74]);
+                        }
+                    } else if version >= 25 && bytes.len() >= 37 {
+                        prefs.spray_mode = SprayMode::from_u8(bytes[36]);
+                        if version >= 26 && bytes.len() >= 38 {
+                            prefs.pixel_grid_visible = bytes[37] != 0;
+                        }
+                        if version >= 27 && bytes.len() >= 42 {
+                            prefs.primary_color =
+                                u32::from_le_bytes([bytes[38], bytes[39], bytes[40], bytes[41]]);
+                            prefs.eraser_stroke_width =
+                                prefs.pen_stroke_width.clamp(ERASER_STROKE_MIN, ERASER_STROKE_MAX);
+                        }
+                    }
+                }
+            }
+            prefs.canvas_backend = CanvasBackend::RustWgpu;
+            return prefs;
+        }
+
+        // 旧版本 v1–v9 兼容
+        if version >= 1 && bytes.len() >= 3 {
+            prefs.bucket_sample_all_layers = bytes[1] != 0;
+            prefs.bucket_contiguous = bytes[2] != 0;
+        }
+        if version >= 2 && bytes.len() >= 5 {
+            prefs.history_limit = clamp_history_limit(u16::from_le_bytes([bytes[3], bytes[4]]));
+        }
+        if version >= 3 && bytes.len() >= 6 {
+            prefs.theme_mode = ThemeMode::from_u8(bytes[5]);
+        }
+        if version >= 4 && bytes.len() >= 9 {
+            prefs.pen_stroke_width = (bytes[6].clamp(1, 60) as f64).clamp(PEN_STROKE_MIN, PEN_STROKE_MAX);
+            prefs.simulate_pen_pressure = bytes[7] != 0;
+            prefs.pen_pressure_profile = StrokePressureProfile::from_u8(bytes[8]);
+        }
+        if version == 5 && bytes.len() >= 10 {
+            prefs.pen_antialias_level = if bytes[9] != 0 { 2 } else { 0 };
+        } else if version >= 6 && bytes.len() >= 10 {
+            prefs.pen_antialias_level = bytes[9].min(9);
+        }
+        if version == 7 && bytes.len() >= 14 {
+            prefs.stylus_pressure_enabled = bytes[10] != 0;
+            prefs.stylus_pressure_curve = decode_stylus_factor(
+                bytes[13],
+                STYLUS_CURVE_LOWER_BOUND,
+                STYLUS_CURVE_UPPER_BOUND,
+            );
+        } else if version >= 8 && bytes.len() >= 12 {
+            prefs.stylus_pressure_enabled = bytes[10] != 0;
+            prefs.stylus_pressure_curve = decode_stylus_factor(
+                bytes[11],
+                STYLUS_CURVE_LOWER_BOUND,
+                STYLUS_CURVE_UPPER_BOUND,
+            );
+            if version >= 9 && bytes.len() >= 13 {
+                prefs.auto_sharp_peak_enabled = bytes[12] != 0;
+            }
+        }
+        prefs.canvas_backend = CanvasBackend::RustWgpu;
+        prefs
+    }
+
+    /// 从指定文件路径加载偏好设置（不存在时返回默认值）。
+    pub fn load_from_path(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let bytes = fs::read(path)?;
+        Ok(Self::decode(&bytes))
+    }
+
+    /// 保存偏好设置到指定文件路径（自动创建父目录）。
+    pub fn save_to_path(&self, path: impl AsRef<Path>) -> Result<()> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        fs::write(path, self.encode())?;
+        Ok(())
+    }
+}
+
+fn clamp_history_limit(v: u16) -> u16 {
+    v.clamp(MIN_HISTORY_LIMIT, MAX_HISTORY_LIMIT)
+}
+
+fn decode_new_canvas_dimension(v: u16, fallback: u16) -> u16 {
+    if v == 0 {
+        fallback
+    } else {
+        v.clamp(MIN_NEW_CANVAS_DIMENSION, MAX_NEW_CANVAS_DIMENSION)
+    }
+}
+
+fn clamp_autosave_threshold_mb(v: u16) -> u16 {
+    if v == 0 {
+        0
+    } else {
+        v.clamp(
+            MIN_AUTOSAVE_CLEANUP_THRESHOLD_MB,
+            MAX_AUTOSAVE_CLEANUP_THRESHOLD_MB,
+        )
+    }
+}
+
+fn clamp_finite(value: f64, fallback: f64, min: f64, max: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        fallback
+    }
+}
+
+fn encode_color_line_color(color: u32) -> u8 {
+    COLOR_LINE_PRESETS
+        .iter()
+        .position(|&c| c == color)
+        .unwrap_or(0) as u8
+}
+
+fn decode_color_line_color(index: u8) -> u32 {
+    COLOR_LINE_PRESETS
+        .get(index as usize)
+        .copied()
+        .unwrap_or(DEFAULT_COLOR_LINE_COLOR)
+}
+
+fn encode_panel_extent(value: Option<f64>) -> u16 {
+    match value {
+        Some(v) if v.is_finite() && v > 0.0 => v.clamp(0.0, 65535.0).round() as u16,
+        _ => 0,
+    }
+}
+
+fn decode_panel_extent(low: u8, high: u8) -> Option<f64> {
+    let raw = u16::from_le_bytes([low, high]);
+    if raw == 0 {
+        None
+    } else {
+        Some(raw as f64)
+    }
+}
+
+/// 将笔刷直径规范化到干净数值（`< 60.0` 按 `0.5` 步进吸附，`>= 60.0` 四舍五入为整数），消除 IEEE754 长尾浮点噪声。
+pub fn round_stroke_width(value: f64) -> f64 {
+    round_stroke_width_clamped(value, PEN_STROKE_MIN, PEN_STROKE_MAX)
+}
+
+/// 将笔刷直径夹紧至 `[min, max]` 并做干净舍入（`< 60.0` 按 `0.5` 步进，`>= 60.0` 取整）。
+pub fn round_stroke_width_clamped(value: f64, min: f64, max: f64) -> f64 {
+    if !value.is_finite() {
+        return min;
+    }
+    let clamped = value.clamp(min, max);
+    let rounded = if clamped < 60.0 {
+        (clamped * 2.0).round() / 2.0
+    } else {
+        clamped.round()
+    };
+    rounded.clamp(min, max)
+}
+
+/// 将 `0.0..=1.0` 比例四舍五入至 2 位小数（整数百分比 `0.00..=1.00`）。
+pub fn round_ratio(value: f64) -> f64 {
+    if !value.is_finite() {
+        return 0.0;
+    }
+    let rounded = (value.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
+/// 将压感曲线系数夹紧并四舍五入至 2 位小数。
+pub fn round_stylus_curve(value: f64) -> f64 {
+    if !value.is_finite() {
+        return 0.85;
+    }
+    let clamped = value.clamp(STYLUS_CURVE_LOWER_BOUND, STYLUS_CURVE_UPPER_BOUND);
+    ((clamped * 100.0).round() / 100.0).clamp(STYLUS_CURVE_LOWER_BOUND, STYLUS_CURVE_UPPER_BOUND)
+}
+
+fn encode_ratio_byte(value: f64) -> u8 {
+    (value.clamp(0.0, 1.0) * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+fn decode_ratio_byte(value: u8) -> f64 {
+    round_ratio(value as f64 / 255.0)
+}
+
+fn encode_pen_stroke_width(value: f64) -> u16 {
+    let clamped = value.clamp(PEN_STROKE_MIN, PEN_STROKE_MAX);
+    if clamped <= PEN_STROKE_MIN {
+        return 0;
+    }
+    if clamped >= PEN_STROKE_MAX {
+        return 0xFFFF;
+    }
+    let num = (clamped / PEN_STROKE_MIN).ln();
+    let den = (PEN_STROKE_MAX / PEN_STROKE_MIN).ln();
+    let norm = if den == 0.0 { 0.0 } else { num / den };
+    (norm * 65535.0).round().clamp(0.0, 65535.0) as u16
+}
+
+fn decode_pen_stroke_width_v10(raw: u16) -> f64 {
+    if raw == 0 {
+        return PEN_STROKE_MIN;
+    }
+    if raw == 0xFFFF {
+        return PEN_STROKE_MAX;
+    }
+    let t = raw as f64 / 65535.0;
+    let ratio = PEN_STROKE_MAX / PEN_STROKE_MIN;
+    round_stroke_width(PEN_STROKE_MIN * ratio.powf(t))
+}
+
+fn encode_stylus_factor(value: f64, lower: f64, upper: f64) -> u8 {
+    let clamped = value.clamp(lower, upper);
+    if upper <= lower {
+        return 0;
+    }
+    let norm = (clamped - lower) / (upper - lower);
+    (norm * 255.0).round().clamp(0.0, 255.0) as u8
+}
+
+fn decode_stylus_factor(value: u8, lower: f64, upper: f64) -> f64 {
+    let t = value as f64 / 255.0;
+    let raw = lower + (upper - lower) * t;
+    ((raw * 100.0).round() / 100.0).clamp(lower, upper)
+}
+
+fn encode_optional_slider_range(
+    value: PenStrokeSliderRange,
+    fallback: PenStrokeSliderRange,
+) -> u8 {
+    if value == fallback {
+        0
+    } else {
+        (value as u8) + 1
+    }
+}
+
+fn decode_optional_slider_range(
+    raw: u8,
+    fallback: PenStrokeSliderRange,
+) -> PenStrokeSliderRange {
+    if raw == 0 {
+        fallback
+    } else {
+        PenStrokeSliderRange::from_u8(raw - 1)
+    }
+}
+
+#[cfg(test)]
+mod appearance_tuning_tests {
+    use super::*;
+
+    #[test]
+    fn default_tuning_is_balanced_gray_scheme_b() {
+        let tuning = AppearanceTuning::default();
+        assert_eq!(tuning.dark_tone, DarkThemeTone::BalancedGray);
+        assert!((tuning.dark_brightness - 0.50).abs() < 1e-9);
+    }
+
+    #[test]
+    fn tone_presets_and_brightness_classification() {
+        let a = AppearanceTuning::from_tone(DarkThemeTone::DeepGraphite);
+        assert_eq!(a.dark_tone, DarkThemeTone::DeepGraphite);
+        assert!((a.dark_brightness - 0.25).abs() < 1e-9);
+
+        let b = AppearanceTuning::from_tone(DarkThemeTone::BalancedGray);
+        assert_eq!(b.dark_tone, DarkThemeTone::BalancedGray);
+        assert!((b.dark_brightness - 0.50).abs() < 1e-9);
+
+        let c = AppearanceTuning::from_tone(DarkThemeTone::SoftNeutral);
+        assert_eq!(c.dark_tone, DarkThemeTone::SoftNeutral);
+        assert!((c.dark_brightness - 0.80).abs() < 1e-9);
+
+        let low = AppearanceTuning::from_brightness(-0.4);
+        assert_eq!(low.dark_tone, DarkThemeTone::DeepGraphite);
+        assert!((low.dark_brightness - 0.0).abs() < 1e-9);
+
+        let high = AppearanceTuning::from_brightness(1.8);
+        assert_eq!(high.dark_tone, DarkThemeTone::SoftNeutral);
+        assert!((high.dark_brightness - 1.0).abs() < 1e-9);
+
+        let nan = AppearanceTuning::from_brightness(f64::NAN);
+        assert_eq!(nan.dark_tone, DarkThemeTone::BalancedGray);
+        assert!((nan.dark_brightness - 0.50).abs() < 1e-9);
+    }
+
+    #[test]
+    fn companion_json_roundtrip_and_fallback() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "misarin2_appearance_tuning_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        let prefs_path = tmp_dir.join(PREFERENCES_FILE_NAME);
+
+        // Missing file safely returns Scheme B defaults.
+        let missing = AppearanceTuning::load_companion(&prefs_path);
+        assert_eq!(missing, AppearanceTuning::default());
+
+        // Round-trip save & load companion JSON without affecting v45 binary preferences.
+        let saved = AppearanceTuning::from_brightness(0.84);
+        saved.save_companion_best_effort(&prefs_path);
+        let loaded = AppearanceTuning::load_companion(&prefs_path);
+        assert_eq!(loaded.dark_tone, DarkThemeTone::SoftNeutral);
+        assert!((loaded.dark_brightness - 0.84).abs() < 1e-9);
+
+        // v45 binary layout remains strictly 75 bytes.
+        let prefs = AppPreferences::default();
+        assert_eq!(prefs.encode().len(), PREFERENCES_V45_BYTE_LEN);
+
+        // Corrupted JSON falls back cleanly to Scheme B defaults.
+        let json_path = AppearanceTuning::companion_path_for(&prefs_path);
+        fs::write(&json_path, "{broken json").unwrap();
+        let fallback = AppearanceTuning::load_companion(&prefs_path);
+        assert_eq!(fallback, AppearanceTuning::default());
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn pen_stroke_width_and_ratio_byte_roundtrip_exact_without_float_tail() {
+        // Specifically guard against 12.0 -> 12.000068945223807 regression.
+        assert_eq!(decode_pen_stroke_width_v10(encode_pen_stroke_width(12.0)), 12.0);
+        assert_eq!(decode_pen_stroke_width_v10(encode_pen_stroke_width(12.5)), 12.5);
+        assert_eq!(decode_pen_stroke_width_v10(encode_pen_stroke_width(42.5)), 42.5);
+
+        // Exhaustive check: every 0.5 step in 1.0..=60.0 round-trips identically.
+        for half_steps in 2..=120 {
+            let expected = half_steps as f64 * 0.5;
+            let raw = encode_pen_stroke_width(expected);
+            let decoded = decode_pen_stroke_width_v10(raw);
+            assert_eq!(
+                decoded, expected,
+                "pen width {expected} drifted to {decoded} (raw={raw})"
+            );
+        }
+
+        // Exhaustive check: every integer in 60..=5000 round-trips identically.
+        for px in 60..=5000 {
+            let expected = px as f64;
+            let raw = encode_pen_stroke_width(expected);
+            let decoded = decode_pen_stroke_width_v10(raw);
+            assert_eq!(
+                decoded, expected,
+                "pen width {expected} drifted to {decoded} (raw={raw})"
+            );
+        }
+
+        // Exhaustive check: every integer percentage 0..=100 round-trips cleanly.
+        for pct in 0..=100 {
+            let expected = pct as f64 / 100.0;
+            let raw = encode_ratio_byte(expected);
+            let decoded = decode_ratio_byte(raw);
+            assert!(
+                (decoded - expected).abs() < 1e-12,
+                "ratio {expected} drifted to {decoded} (raw={raw})"
+            );
+        }
+    }
+}

@@ -1,0 +1,42 @@
+MRB-TEXT 1
+[brush.json]
+length:529
+{
+  "formatVersion": 1,
+  "id": "star",
+  "name": "star",
+  "author": "Misa Rin",
+  "version": "1.0.0",
+  "shape": 3,
+  "shapeId": "star",
+  "shapeFile": "star.svg",
+  "shapeType": "svg",
+  "spacing": 0.52,
+  "hardness": 0.8,
+  "flow": 1.0,
+  "scatter": 1.0,
+  "randomRotation": true,
+  "smoothRotation": false,
+  "rotationJitter": 1.0,
+  "antialiasLevel": 1,
+  "hollowEnabled": false,
+  "hollowRatio": 0.0,
+  "hollowEraseOccludedParts": false,
+  "autoSharpTaper": false,
+  "snapToPixel": false,
+  "langFile": "brush_lang.txt"
+}
+[brush_lang.txt]
+length:104
+star|en|Star Brush
+star|ja|星形ブラシ
+star|ko|별 브러시
+star|zh|星星笔
+star|zh_TW|星星筆
+[star.svg]
+length:171
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <polygon
+    points="50,5 61,35 95,35 67,55 77,90 50,70 23,90 33,55 5,35 39,35"
+    fill="black"/>
+</svg>

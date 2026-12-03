@@ -9,7 +9,7 @@ photos = true
 name = { "zh-Hans" = "MisaRin2", "zh-Hant" = "MisaRin2", "en" = "MisaRin2", "ja" = "MisaRin2", "ko" = "MisaRin2" }
 
 [[app.opens]]
-files = [".rin", ".psd", ".sai2", "picture", ".svg"]
+files = [".rin", ".psd", ".sai2", "picture", ".svg", ".atn", ".mra"]
 menu = { "zh-Hans" = "在 MisaRin2 中打开", "zh-Hant" = "在 MisaRin2 中開啟", "en" = "Open in MisaRin2", "ja" = "MisaRin2 で開く", "ko" = "MisaRin2에서 열기" }
 
 [resources]
@@ -46,24 +46,30 @@ root = "app"
 [targets.macos]
 platform = "macos"
 channels = ["ipc"]
+javascript = true
 
 [targets.ios]
 platform = "ios"
 channels = ["ipc"]
+javascript = true
 
 [targets.windows]
 platform = "windows"
 channels = ["ipc"]
+javascript = true
 
 [targets.linux]
 platform = "linux"
 channels = ["ipc"]
+javascript = true
 
 [targets.android]
 platform = "android"
 channels = ["ipc"]
+javascript = true
 
 [targets.web]
 platform = "browser"
 ui = "web"
 web_mode = "app"
+javascript = true

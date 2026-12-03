@@ -11,6 +11,7 @@ use bern::prelude::Answer;
 use bern::CommandError;
 use misa_rin_creative::{PerspectiveGuideMode as CreativePerspectiveMode, Point2};
 use misa_rin_formats::{
+    actions::LayerTargetRef,
     blend::{argb_to_rgba, blend_argb, rgba_to_argb},
     brush_library::{convert_abr_bytes_to_mrb, BrushShapeFileType},
     export::{
@@ -30,7 +31,8 @@ use misa_rin_formats::{
     sai2::{export_sai2_bytes, import_sai2_bytes},
 };
 use misa_rin_protocol::misarin::{
-    self, AppLocale, AppThemeMode, BakePreset, BakeResolution, BedrockBakeState, BedrockModelKind,
+    self, ActionLabelColor, ActionPlaybackMode, AppLocale, AppThemeMode, BakePreset,
+    BakeResolution, BatchDestinationKind, BatchSourceKind, BedrockBakeState, BedrockModelKind,
     BedrockViewMode, BitmapExportFormat, BlendMode, BrushPresetInfo, BrushShapeKind, CanvasAnchor,
     CanvasTool, ColorPickerMode, CubeExportFormat, CubeMaterialFace, CubeMaterialMode,
     CubeMaterialSlotState, CubeOverlayKind, CubeTextObjectState, DarkThemeTone, DialogKind,
@@ -39,14 +41,17 @@ use misa_rin_protocol::misarin::{
     SelectionShape, ShapeVariant, SprayMode, State, StrokeSliderRange, SwallowColorLineMode,
     TextAlign, TextOrientation, TextToolState, WorkspaceLayout,
 };
+use serde_json::json;
 
 use crate::{
+    actions::{self, WaitingDialogTarget},
     core_state::{
         brush_preset_from_info, brush_preset_to_info, create_palette_card, create_reference_card,
         dark_tone_to_pref, layout_to_pref, linear_pos_to_int, locale_to_pref, log_pos_to_size,
         log_pos_to_zoom, make_layer_from_rgba, normalize_opaque_color_argb, parse_hex_argb,
         pct_to_ratio, pressure_profile_to_pref, slider_range_to_pref, spray_mode_to_pref,
-        step_ratio_by_delta, swallow_mode_to_pref, theme_to_pref, ClipboardPixels, CoreState,
+        step_ratio_by_delta, swallow_mode_from_pref, swallow_mode_to_pref, theme_to_pref,
+        ClipboardPixels, CoreState,
         PendingOpacityTransaction, PendingPerspectiveTransaction, PendingTextDraftTransaction,
     },
     cube3d_host::{apply_face_slot, default_cube_object, get_face_slot, Cube3dHost},
@@ -389,7 +394,7 @@ impl MisaRinEngine {
         result
     }
 
-    fn open_file_into_core(core: &mut CoreState, path_str: &str) -> Result<(), CommandError> {
+    pub(crate) fn open_file_into_core(core: &mut CoreState, path_str: &str) -> Result<(), CommandError> {
         let display_name = file_io::display_name(path_str);
         let ext = file_io::extension_lower(path_str);
         let stem = Path::new(&display_name)
@@ -494,6 +499,16 @@ impl MisaRinEngine {
                 core.status_notice = format!("已从 ABR 导入 {count} 个笔刷");
                 Ok(())
             }
+            "atn" | "mra" => {
+                let bytes = file_io::read_bytes(path_str)?;
+                let count = core
+                    .actions
+                    .import_bytes(&bytes, &ext, Some(&display_name))
+                    .map_err(|e| CommandError::new("action_import_failed", e))?;
+                core.actions.open_panel();
+                core.status_notice = format!("已导入动作文件 ({count} 组): {display_name}");
+                Ok(())
+            }
             "gpl" | "ase" | "aseprite" | "json" => {
                 let bytes = file_io::read_bytes(path_str)?;
                 let pal = import_palette(&bytes, &ext, stem.as_deref())
@@ -533,6 +548,9 @@ impl misarin::Engine for MisaRinEngine {
         let opened = bern::files::take_opened();
         let perf_updated = native_bridge::take_perf_wake_pending();
         let mut opened_any = false;
+        let mut actions_pixels_changed = false;
+        let mut actions_overlay_changed = false;
+        let mut actions_viewport_changed = false;
         {
             let mut guard = self
                 .inner
@@ -547,6 +565,26 @@ impl misarin::Engine for MisaRinEngine {
                     opened_any = true;
                 }
             }
+
+            let prev_doc_id = guard.active_doc().id.clone();
+            let prev_pixel_rev = guard.active_doc().pixel_revision;
+            let overlay_before = OverlayFingerprint::capture(&guard);
+            let viewport_before = ViewportFingerprint::capture(&guard);
+            if actions::advance_actions(&mut guard) {
+                changed = true;
+                let doc_switched = guard.active_doc().id != prev_doc_id;
+                if doc_switched {
+                    guard.invalidate_filter_jobs();
+                    guard.requeue_active_filter_if_pending();
+                    guard.active_doc_mut().mark_present_full_dirty();
+                }
+                actions_pixels_changed = doc_switched || guard.active_doc().pixel_revision != prev_pixel_rev;
+                actions_overlay_changed =
+                    doc_switched || OverlayFingerprint::capture(&guard) != overlay_before;
+                actions_viewport_changed =
+                    doc_switched || ViewportFingerprint::capture(&guard) != viewport_before;
+            }
+
             // On WASM, defer stroke-end thumbnail PNG encoding to `canvas.web.js`'s 120ms idle
             // debounce (`bridge.flushThumbnails()`) so rapid continuous sketching never stalls on
             // pointerup; non-stroke UI commands still flush immediately inside `mutate()`.
@@ -561,9 +599,13 @@ impl misarin::Engine for MisaRinEngine {
             }
             guard.sync_text_editing_flag();
         }
-        if opened_any {
+        if opened_any || actions_viewport_changed {
             native_bridge::bump_viewport_revision();
+        }
+        if opened_any || actions_overlay_changed {
             native_bridge::bump_overlay_revision();
+        }
+        if opened_any || actions_pixels_changed {
             native_bridge::bump_revision();
         }
     }
@@ -666,13 +708,36 @@ impl misarin::Commands for MisaRinEngine {
             } else {
                 title
             };
-            let doc = LiveDocument::new(name, width as u32, height as u32, background_argb as u32);
+            let doc = LiveDocument::new(name.clone(), width as u32, height as u32, background_argb as u32);
             core.documents.push(doc);
             core.active_doc_index = core.documents.len() - 1;
             core.export_options.width = width;
             core.export_options.height = height;
             core.active_dialog = DialogKind::None;
             core.status_notice = format!("已新建画布 {width}×{height}");
+            core.actions.record_command(
+                "misarin.new_canvas_with_options",
+                json!({
+                    "title": name,
+                    "width": width,
+                    "height": height,
+                    "background_argb": background_argb,
+                }),
+                None,
+                "新建画布",
+                format!("{width} × {height} px"),
+                vec![
+                    format!("标题: {name}"),
+                    format!("尺寸: {width} × {height} px"),
+                ],
+                true,
+            );
+            if core
+                .actions
+                .on_dialog_confirmed(WaitingDialogTarget::Dialog(DialogKind::NewCanvas))
+            {
+                actions::advance_actions(core);
+            }
             Ok(())
         })
     }
@@ -1102,6 +1167,7 @@ impl misarin::Commands for MisaRinEngine {
                 core.cancel_active_filter();
             }
             core.active_dialog = DialogKind::None;
+            core.actions.on_dialog_cancelled(None);
             Ok(())
         })
     }
@@ -1147,6 +1213,7 @@ impl misarin::Commands for MisaRinEngine {
                 core.previous_non_eraser_tool = tool.clone();
             }
             let leaving_curve = core.active_tool == CanvasTool::CurvePen && tool != CanvasTool::CurvePen;
+            let tool_name = actions::canvas_tool_name(&tool);
             core.active_tool = tool;
             let doc = core.active_doc_mut();
             doc.selection_preview = None;
@@ -1160,14 +1227,33 @@ impl misarin::Commands for MisaRinEngine {
                 doc.curve_pen_state = crate::document::CurvePenInteractiveState::default();
             }
             doc.mark_overlay_changed();
+            core.actions.record_command(
+                "misarin.select_tool",
+                json!({ "tool": tool_name }),
+                None,
+                "切换工具",
+                format!("工具: {tool_name}"),
+                vec![format!("工具: {tool_name}")],
+                false,
+            );
             Ok(())
         })
     }
 
     fn set_pen_size(&mut self, size: f64) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            core.prefs.pen_stroke_width = round_stroke_width(size);
+            let rounded = round_stroke_width(size);
+            core.prefs.pen_stroke_width = rounded;
             core.save_preferences_best_effort();
+            core.actions.record_command(
+                "misarin.set_pen_size",
+                json!({ "size": rounded }),
+                None,
+                "设置画笔大小",
+                format!("{rounded:.1} px"),
+                vec![format!("画笔直径: {rounded:.1} px")],
+                false,
+            );
             Ok(())
         })
     }
@@ -1636,7 +1722,17 @@ impl misarin::Commands for MisaRinEngine {
             }
             let preset = core.active_brush_preset();
             let is_builtin = core.brush_library.is_built_in(&preset.id);
+            let preset_name = preset.name.clone();
             core.brush_editor_draft = brush_preset_to_info(&preset, is_builtin);
+            core.actions.record_command(
+                "misarin.select_brush",
+                json!({ "brush_id": brush_id }),
+                None,
+                "切换笔刷预设",
+                preset_name.clone(),
+                vec![format!("笔刷: {preset_name}")],
+                false,
+            );
             Ok(())
         })
     }
@@ -1869,12 +1965,22 @@ impl misarin::Commands for MisaRinEngine {
             doc.selected_layer_id = new_id;
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();
+            core.actions.record_command(
+                "misarin.add_layer",
+                json!({}),
+                None,
+                "新建图层",
+                "新建透明图层",
+                vec!["新建透明图层".to_string()],
+                false,
+            );
             Ok(())
         })
     }
 
     fn delete_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             if core.text_tool.editing_layer_id.as_deref() == Some(layer_id.as_str()) {
                 core.cancel_text_session();
             }
@@ -1895,12 +2001,22 @@ impl misarin::Commands for MisaRinEngine {
             }
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();
+            core.actions.record_command(
+                "misarin.delete_layer",
+                json!({}),
+                Some(layer_target),
+                "删除图层",
+                format!("删除图层 {}", removed.name),
+                vec![format!("图层: {}", removed.name)],
+                false,
+            );
             Ok(())
         })
     }
 
     fn duplicate_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
             let Some(idx) = doc.layer_index(&layer_id) else {
@@ -1911,17 +2027,28 @@ impl misarin::Commands for MisaRinEngine {
             copy.id = misa_rin_formats::rin::generate_layer_id();
             copy.name = format!("{} 副本", copy.name);
             copy.thumb_dirty = true;
+            let copy_name = copy.name.clone();
             let new_id = copy.id.clone();
             doc.layers.insert(idx + 1, copy);
             doc.selected_layer_id = new_id;
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();
+            core.actions.record_command(
+                "misarin.duplicate_layer",
+                json!({}),
+                Some(layer_target),
+                "复制图层",
+                format!("复制为 {copy_name}"),
+                vec![format!("副本: {copy_name}")],
+                false,
+            );
             Ok(())
         })
     }
 
     fn merge_layer_down(&mut self, layer_id: String) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
             let Some(idx) = doc.layer_index(&layer_id) else {
@@ -1966,12 +2093,22 @@ impl misarin::Commands for MisaRinEngine {
             doc.selected_layer_id = lower.id.clone();
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();
+            core.actions.record_command(
+                "misarin.merge_layer_down",
+                json!({}),
+                Some(layer_target),
+                "向下合并图层",
+                "向下合并图层",
+                vec!["操作: 向下合并".to_string()],
+                false,
+            );
             Ok(())
         })
     }
 
     fn rasterize_text_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
             let Some(idx) = doc.layer_index(&layer_id) else {
@@ -1990,6 +2127,15 @@ impl misarin::Commands for MisaRinEngine {
                 core.cancel_text_session();
             }
             core.status_notice = "已栅格化文本图层".to_string();
+            core.actions.record_command(
+                "misarin.rasterize_text_layer",
+                json!({}),
+                Some(layer_target),
+                "栅格化文本图层",
+                "转为位图图层",
+                vec!["操作: 栅格化文本图层".to_string()],
+                false,
+            );
             Ok(())
         })
     }
@@ -1997,12 +2143,22 @@ impl misarin::Commands for MisaRinEngine {
     fn select_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             let doc = core.active_doc_mut();
-            if doc.layer_index(&layer_id).is_none() {
+            let Some(idx) = doc.layer_index(&layer_id) else {
                 return Err(CommandError::new("not_found", "未找到图层"));
-            }
+            };
+            let target_name = doc.layers[idx].name.clone();
             if doc.selected_layer_id != layer_id {
                 doc.selected_layer_id = layer_id;
                 doc.invalidate_tier_cache();
+                core.actions.record_command(
+                    "misarin.select_layer_by_name",
+                    json!({ "name": target_name }),
+                    Some(LayerTargetRef::ByName(target_name.clone())),
+                    "选择图层",
+                    format!("选择图层 \"{target_name}\""),
+                    vec![format!("图层名: {target_name}")],
+                    false,
+                );
             }
             Ok(())
         })
@@ -2010,6 +2166,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn rename_layer(&mut self, layer_id: String, name: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
             let Some(idx) = doc.layer_index(&layer_id) else {
@@ -2027,6 +2184,15 @@ impl misarin::Commands for MisaRinEngine {
             doc.push_layer_meta_undo(&layer_id, before, limit);
             doc.revision = doc.revision.saturating_add(1);
             doc.updated_at_micros = now_micros();
+            core.actions.record_command(
+                "misarin.rename_layer",
+                json!({ "name": trimmed }),
+                Some(layer_target),
+                "重命名图层",
+                format!("重命名为 \"{trimmed}\""),
+                vec![format!("新名称: {trimmed}")],
+                false,
+            );
             Ok(())
         })
     }
@@ -2050,12 +2216,22 @@ impl misarin::Commands for MisaRinEngine {
             doc.layers.insert(doc_to, layer);
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();
+            core.actions.record_command(
+                "misarin.reorder_layer",
+                json!({ "from_index": from_index, "to_index": to_index }),
+                None,
+                "调整图层顺序",
+                format!("从 {from_index} 移至 {to_index}"),
+                vec![format!("移动: {from_index} → {to_index}")],
+                false,
+            );
             Ok(())
         })
     }
 
     fn clear_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
             let Some(idx) = doc.layer_index(&layer_id) else {
@@ -2081,12 +2257,22 @@ impl misarin::Commands for MisaRinEngine {
             doc.layers[idx].thumb_dirty = true;
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();
+            core.actions.record_command(
+                "misarin.clear_layer",
+                json!({}),
+                Some(layer_target),
+                "清除像素",
+                "清除图层或选区内容",
+                vec!["操作: 清除像素".to_string()],
+                false,
+            );
             Ok(())
         })
     }
 
     fn fill_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let color = core.prefs.primary_color;
             let doc = core.active_doc_mut();
@@ -2113,6 +2299,15 @@ impl misarin::Commands for MisaRinEngine {
             doc.layers[idx].thumb_dirty = true;
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();
+            core.actions.record_command(
+                "misarin.fill_layer",
+                json!({ "argb": color as i64 }),
+                Some(layer_target),
+                "填充图层",
+                "使用前景色填充",
+                vec![format!("颜色 ARGB: 0x{color:08X}")],
+                false,
+            );
             Ok(())
         })
     }
@@ -2123,6 +2318,7 @@ impl misarin::Commands for MisaRinEngine {
         visible: bool,
     ) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let changed = {
                 let doc = core.active_doc_mut();
@@ -2142,6 +2338,15 @@ impl misarin::Commands for MisaRinEngine {
             };
             if changed {
                 core.schedule_thumbnail_refresh();
+                core.actions.record_command(
+                    "misarin.set_layer_visibility",
+                    json!({ "visible": visible }),
+                    Some(layer_target),
+                    "设置图层可见性",
+                    if visible { "显示图层" } else { "隐藏图层" },
+                    vec![format!("可见: {}", if visible { "是" } else { "否" })],
+                    false,
+                );
             }
             Ok(())
         })
@@ -2149,6 +2354,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn set_layer_opacity(&mut self, layer_id: String, opacity: f64) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let clamped = if opacity.is_finite() {
                 opacity.clamp(0.0, 1.0)
@@ -2173,6 +2379,16 @@ impl misarin::Commands for MisaRinEngine {
             };
             if changed {
                 core.schedule_thumbnail_refresh();
+                let pct = (clamped * 100.0).round() as i64;
+                core.actions.record_command(
+                    "misarin.set_layer_opacity",
+                    json!({ "opacity": clamped }),
+                    Some(layer_target),
+                    "设置图层不透明度",
+                    format!("不透明度: {pct}%"),
+                    vec![format!("不透明度: {clamped:.2} ({pct}%)")],
+                    false,
+                );
             }
             Ok(())
         })
@@ -2284,7 +2500,18 @@ impl misarin::Commands for MisaRinEngine {
                 }
             };
             if committed {
+                let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
                 core.schedule_thumbnail_refresh();
+                let pct_i = (ratio * 100.0).round() as i64;
+                core.actions.record_command(
+                    "misarin.set_layer_opacity",
+                    json!({ "opacity": ratio }),
+                    Some(layer_target),
+                    "设置图层不透明度",
+                    format!("不透明度: {pct_i}%"),
+                    vec![format!("不透明度: {ratio:.2} ({pct_i}%)")],
+                    false,
+                );
             }
             Ok(())
         })
@@ -2296,7 +2523,9 @@ impl misarin::Commands for MisaRinEngine {
         mode: BlendMode,
     ) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
+            let mode_name = actions::blend_mode_name(&mode);
             let changed = {
                 let doc = core.active_doc_mut();
                 let Some(idx) = doc.layer_index(&layer_id) else {
@@ -2315,6 +2544,15 @@ impl misarin::Commands for MisaRinEngine {
             };
             if changed {
                 core.schedule_thumbnail_refresh();
+                core.actions.record_command(
+                    "misarin.set_layer_blend_mode",
+                    json!({ "mode": mode_name }),
+                    Some(layer_target),
+                    "设置混合模式",
+                    format!("混合模式: {mode_name}"),
+                    vec![format!("混合模式: {mode_name}")],
+                    false,
+                );
             }
             Ok(())
         })
@@ -2326,6 +2564,7 @@ impl misarin::Commands for MisaRinEngine {
         clipping: bool,
     ) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let changed = {
                 let doc = core.active_doc_mut();
@@ -2345,6 +2584,15 @@ impl misarin::Commands for MisaRinEngine {
             };
             if changed {
                 core.schedule_thumbnail_refresh();
+                core.actions.record_command(
+                    "misarin.set_layer_clipping_mask",
+                    json!({ "clipping": clipping }),
+                    Some(layer_target),
+                    "设置剪贴蒙版",
+                    if clipping { "启用剪贴蒙版" } else { "关闭剪贴蒙版" },
+                    vec![format!("剪贴蒙版: {}", if clipping { "是" } else { "否" })],
+                    false,
+                );
             }
             Ok(())
         })
@@ -2352,6 +2600,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn set_layer_locked(&mut self, layer_id: String, locked: bool) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
             let Some(idx) = doc.layer_index(&layer_id) else {
@@ -2365,6 +2614,15 @@ impl misarin::Commands for MisaRinEngine {
             doc.push_layer_meta_undo(&layer_id, before, limit);
             doc.revision = doc.revision.saturating_add(1);
             doc.updated_at_micros = now_micros();
+            core.actions.record_command(
+                "misarin.set_layer_locked",
+                json!({ "locked": locked }),
+                Some(layer_target),
+                "锁定图层",
+                if locked { "锁定图层" } else { "解锁图层" },
+                vec![format!("锁定: {}", if locked { "是" } else { "否" })],
+                false,
+            );
             Ok(())
         })
     }
@@ -2392,6 +2650,15 @@ impl misarin::Commands for MisaRinEngine {
             doc.push_selection_undo(before, limit);
             doc.set_selection_mask_owned(Some(vec![1u8; len]));
             doc.mark_overlay_changed();
+            core.actions.record_command(
+                "misarin.select_all",
+                json!({}),
+                None,
+                "全选",
+                "全选整个画布",
+                vec!["选区: 全部".to_string()],
+                false,
+            );
             Ok(())
         })
     }
@@ -2411,6 +2678,15 @@ impl misarin::Commands for MisaRinEngine {
             doc.polygon_last_tap_ms = None;
             doc.polygon_last_tap_pos = None;
             doc.mark_overlay_changed();
+            core.actions.record_command(
+                "misarin.deselect",
+                json!({}),
+                None,
+                "取消选择",
+                "清除当前选区",
+                vec!["选区: 无".to_string()],
+                false,
+            );
             Ok(())
         })
     }
@@ -2448,6 +2724,15 @@ impl misarin::Commands for MisaRinEngine {
             doc.push_selection_undo(before, limit);
             doc.set_selection_mask_owned(next_opt);
             doc.mark_overlay_changed();
+            core.actions.record_command(
+                "misarin.invert_selection",
+                json!({}),
+                None,
+                "反选",
+                "反转当前选区",
+                vec!["操作: 反选".to_string()],
+                false,
+            );
             Ok(())
         })
     }
@@ -2489,6 +2774,15 @@ impl misarin::Commands for MisaRinEngine {
                 pixels,
             });
             core.status_notice = "已复制到剪贴板".to_string();
+            core.actions.record_command(
+                "misarin.copy_selection",
+                json!({}),
+                Some(LayerTargetRef::Active),
+                "拷贝",
+                "拷贝当前选区或图层",
+                vec!["操作: 拷贝到剪贴板".to_string()],
+                false,
+            );
             Ok(())
         })
     }
@@ -2532,6 +2826,15 @@ impl misarin::Commands for MisaRinEngine {
                         doc.mark_changed(true);
                         core.schedule_thumbnail_refresh();
                         core.status_notice = "已从系统剪贴板粘贴为新图层".to_string();
+                        core.actions.record_command(
+                            "misarin.paste_as_new_layer",
+                            json!({}),
+                            None,
+                            "粘贴为新图层",
+                            "粘贴剪贴板图像",
+                            vec!["操作: 粘贴为新图层".to_string()],
+                            false,
+                        );
                         return Ok(());
                     }
                 }
@@ -2565,6 +2868,15 @@ impl misarin::Commands for MisaRinEngine {
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();
             core.status_notice = "已粘贴为新图层".to_string();
+            core.actions.record_command(
+                "misarin.paste_as_new_layer",
+                json!({}),
+                None,
+                "粘贴为新图层",
+                "粘贴剪贴板图像",
+                vec!["操作: 粘贴为新图层".to_string()],
+                false,
+            );
             Ok(())
         })
     }
@@ -2717,11 +3029,44 @@ impl misarin::Commands for MisaRinEngine {
 
     fn apply_free_transform(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let ft_view = core.active_doc().free_transform_view();
             let limit = core.prefs.history_limit as usize;
             if core.active_doc_mut().apply_free_transform(limit) {
                 core.schedule_thumbnail_refresh();
+                if ft_view.active {
+                    core.actions.record_command(
+                        "misarin.apply_free_transform_direct",
+                        json!({
+                            "translate_x": ft_view.translate_x,
+                            "translate_y": ft_view.translate_y,
+                            "scale_x": ft_view.scale_x,
+                            "scale_y": ft_view.scale_y,
+                            "rotation_deg": ft_view.rotation_deg,
+                        }),
+                        Some(LayerTargetRef::Active),
+                        "自由变换",
+                        format!(
+                            "缩放 {:.0}%×{:.0}%, 旋转 {:.1}°",
+                            ft_view.scale_x * 100.0,
+                            ft_view.scale_y * 100.0,
+                            ft_view.rotation_deg
+                        ),
+                        vec![
+                            format!("平移: ({:.1}, {:.1})", ft_view.translate_x, ft_view.translate_y),
+                            format!("缩放: ({:.2}, {:.2})", ft_view.scale_x, ft_view.scale_y),
+                            format!("旋转: {:.1}°", ft_view.rotation_deg),
+                        ],
+                        true,
+                    );
+                }
             }
             core.status_notice = "已应用自由变换".to_string();
+            if core
+                .actions
+                .on_dialog_confirmed(WaitingDialogTarget::FreeTransform)
+            {
+                actions::advance_actions(core);
+            }
             Ok(())
         })
     }
@@ -2735,6 +3080,8 @@ impl misarin::Commands for MisaRinEngine {
             if core.active_doc_mut().cancel_free_transform() {
                 core.schedule_thumbnail_refresh();
             }
+            core.actions
+                .on_dialog_cancelled(Some(WaitingDialogTarget::FreeTransform));
             Ok(())
         })
     }
@@ -2747,6 +3094,15 @@ impl misarin::Commands for MisaRinEngine {
             let (w, h) = (core.active_doc().width as i64, core.active_doc().height as i64);
             core.export_options.width = w;
             core.export_options.height = h;
+            core.actions.record_command(
+                "misarin.rotate_canvas_90_cw",
+                json!({}),
+                None,
+                "顺时针旋转画布 90°",
+                "顺时针 90°",
+                vec!["角度: +90°".to_string()],
+                false,
+            );
             Ok(())
         })
     }
@@ -2759,6 +3115,15 @@ impl misarin::Commands for MisaRinEngine {
             let (w, h) = (core.active_doc().width as i64, core.active_doc().height as i64);
             core.export_options.width = w;
             core.export_options.height = h;
+            core.actions.record_command(
+                "misarin.rotate_canvas_90_ccw",
+                json!({}),
+                None,
+                "逆时针旋转画布 90°",
+                "逆时针 90°",
+                vec!["角度: -90°".to_string()],
+                false,
+            );
             Ok(())
         })
     }
@@ -2768,6 +3133,15 @@ impl misarin::Commands for MisaRinEngine {
             core.cancel_incompatible_canvas_previews();
             let limit = core.prefs.history_limit as usize;
             core.active_doc_mut().rotate_180(limit);
+            core.actions.record_command(
+                "misarin.rotate_canvas_180",
+                json!({}),
+                None,
+                "旋转画布 180°",
+                "旋转 180°",
+                vec!["角度: 180°".to_string()],
+                false,
+            );
             Ok(())
         })
     }
@@ -2777,6 +3151,15 @@ impl misarin::Commands for MisaRinEngine {
             core.cancel_incompatible_canvas_previews();
             let limit = core.prefs.history_limit as usize;
             core.active_doc_mut().flip_horizontal(limit);
+            core.actions.record_command(
+                "misarin.flip_canvas_horizontal",
+                json!({}),
+                None,
+                "水平翻转画布",
+                "水平翻转",
+                vec!["方向: 水平".to_string()],
+                false,
+            );
             Ok(())
         })
     }
@@ -2786,6 +3169,15 @@ impl misarin::Commands for MisaRinEngine {
             core.cancel_incompatible_canvas_previews();
             let limit = core.prefs.history_limit as usize;
             core.active_doc_mut().flip_vertical(limit);
+            core.actions.record_command(
+                "misarin.flip_canvas_vertical",
+                json!({}),
+                None,
+                "垂直翻转画布",
+                "垂直翻转",
+                vec!["方向: 垂直".to_string()],
+                false,
+            );
             Ok(())
         })
     }
@@ -2802,12 +3194,36 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(true, |core| {
             core.cancel_incompatible_canvas_previews();
             let limit = core.prefs.history_limit as usize;
+            let resample_name = actions::resample_mode_name(&resample);
             core.active_doc_mut()
                 .resize_image(width as u32, height as u32, resample, limit)
                 .map_err(|e| CommandError::new("resize_failed", e))?;
             core.export_options.width = width;
             core.export_options.height = height;
             core.active_dialog = DialogKind::None;
+            core.actions.record_command(
+                "misarin.resize_image",
+                json!({
+                    "width": width,
+                    "height": height,
+                    "resample": resample_name,
+                }),
+                None,
+                "图像大小",
+                format!("{width} × {height} px · {resample_name}"),
+                vec![
+                    format!("宽度: {width} px"),
+                    format!("高度: {height} px"),
+                    format!("重采样: {resample_name}"),
+                ],
+                true,
+            );
+            if core
+                .actions
+                .on_dialog_confirmed(WaitingDialogTarget::Dialog(DialogKind::ImageSize))
+            {
+                actions::advance_actions(core);
+            }
             Ok(())
         })
     }
@@ -2824,11 +3240,36 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(true, |core| {
             core.cancel_incompatible_canvas_previews();
             let limit = core.prefs.history_limit as usize;
+            let anchor_name = actions::canvas_anchor_name(&anchor);
             core.active_doc_mut()
                 .resize_canvas(width as u32, height as u32, anchor, limit);
             core.export_options.width = width;
             core.export_options.height = height;
             core.active_dialog = DialogKind::None;
+            core.actions.record_command(
+                "misarin.resize_canvas",
+                json!({
+                    "width": width,
+                    "height": height,
+                    "anchor": anchor_name,
+                    "relative": false,
+                }),
+                None,
+                "画布大小",
+                format!("{width} × {height} px ({anchor_name})"),
+                vec![
+                    format!("宽度: {width} px"),
+                    format!("高度: {height} px"),
+                    format!("锚点: {anchor_name}"),
+                ],
+                true,
+            );
+            if core
+                .actions
+                .on_dialog_confirmed(WaitingDialogTarget::Dialog(DialogKind::CanvasSize))
+            {
+                actions::advance_actions(core);
+            }
             Ok(())
         })
     }
@@ -2918,20 +3359,60 @@ impl misarin::Commands for MisaRinEngine {
 
     fn commit_filter(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let committed_session = core
+                .active_doc()
+                .filter_backup
+                .as_ref()
+                .map(|b| b.session.clone());
             core.commit_active_filter();
             if core.active_dialog == DialogKind::Filter {
                 core.active_dialog = DialogKind::None;
             }
             core.status_notice = "已应用滤镜".to_string();
+            if let Some(session) = committed_session {
+                let (p1, p2, p3, int_param) = actions::extract_scalar_filter_params(&session);
+                let (title, summary, details) =
+                    actions::describe_filter_step(&session.kind, p1, p2, p3, int_param);
+                core.actions.record_command(
+                    "misarin.apply_filter_direct",
+                    json!({
+                        "kind": actions::filter_kind_name(&session.kind),
+                        "p1": p1,
+                        "p2": p2,
+                        "p3": p3,
+                        "int_param": int_param,
+                    }),
+                    Some(LayerTargetRef::Active),
+                    title,
+                    summary,
+                    details,
+                    session.kind != FilterKind::Invert,
+                );
+                if core
+                    .actions
+                    .on_dialog_confirmed(WaitingDialogTarget::Filter(session.kind))
+                {
+                    actions::advance_actions(core);
+                }
+            }
             Ok(())
         })
     }
 
     fn cancel_filter(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let cancelled_kind = core
+                .active_doc()
+                .filter_backup
+                .as_ref()
+                .map(|b| b.session.kind.clone());
             core.cancel_active_filter();
             if core.active_dialog == DialogKind::Filter {
                 core.active_dialog = DialogKind::None;
+            }
+            if let Some(kind) = cancelled_kind {
+                core.actions
+                    .on_dialog_cancelled(Some(WaitingDialogTarget::Filter(kind)));
             }
             Ok(())
         })
@@ -2948,6 +3429,15 @@ impl misarin::Commands for MisaRinEngine {
                 core.schedule_thumbnail_refresh();
             }
             core.status_notice = "已反相当前图层颜色".to_string();
+            core.actions.record_command(
+                "misarin.apply_filter_direct",
+                json!({ "kind": "Invert", "p1": 0.0, "p2": 0.0, "p3": 0.0, "int_param": 0 }),
+                Some(LayerTargetRef::Active),
+                "颜色反相",
+                "反转当前图层 RGB 通道",
+                vec!["滤镜: Invert".to_string()],
+                false,
+            );
             Ok(())
         })
     }
@@ -3253,7 +3743,18 @@ impl misarin::Commands for MisaRinEngine {
 
     fn set_primary_color_argb(&mut self, argb: i64) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            core.set_primary_color(normalize_opaque_color_argb(argb));
+            let norm = normalize_opaque_color_argb(argb);
+            core.set_primary_color(norm);
+            let hex = crate::core_state::argb_to_hex(norm);
+            core.actions.record_command(
+                "misarin.set_primary_color_argb",
+                json!({ "argb": norm as i64, "hex": hex }),
+                None,
+                "设置前景色",
+                format!("前景色 {hex}"),
+                vec![format!("颜色: {hex}")],
+                false,
+            );
             Ok(())
         })
     }
@@ -3267,6 +3768,16 @@ impl misarin::Commands for MisaRinEngine {
     ) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.set_primary_color_hsv_live(h, s, v, alpha);
+            let hex = crate::core_state::argb_to_hex(core.prefs.primary_color);
+            core.actions.record_command(
+                "misarin.set_primary_color_hsv",
+                json!({ "h": h, "s": s, "v": v, "alpha": alpha }),
+                None,
+                "设置前景色 (HSV)",
+                format!("前景色 {hex}"),
+                vec![format!("HSV: ({h:.0}°, {:.0}%, {:.0}%)", s * 100.0, v * 100.0)],
+                false,
+            );
             Ok(())
         })
     }
@@ -3276,13 +3787,33 @@ impl misarin::Commands for MisaRinEngine {
             let argb = parse_hex_argb(&hex)
                 .ok_or_else(|| CommandError::invalid_params("无效 HEX 颜色值"))?;
             core.set_primary_color(argb);
+            core.actions.record_command(
+                "misarin.set_primary_color_argb",
+                json!({ "argb": argb as i64, "hex": hex }),
+                None,
+                "设置前景色",
+                format!("前景色 {hex}"),
+                vec![format!("颜色: {hex}")],
+                false,
+            );
             Ok(())
         })
     }
 
     fn set_secondary_color_argb(&mut self, argb: i64) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            core.secondary_color_argb = normalize_opaque_color_argb(argb);
+            let norm = normalize_opaque_color_argb(argb);
+            core.secondary_color_argb = norm;
+            let hex = crate::core_state::argb_to_hex(norm);
+            core.actions.record_command(
+                "misarin.set_secondary_color_argb",
+                json!({ "argb": norm as i64, "hex": hex }),
+                None,
+                "设置背景色",
+                format!("背景色 {hex}"),
+                vec![format!("颜色: {hex}")],
+                false,
+            );
             Ok(())
         })
     }
@@ -3293,6 +3824,15 @@ impl misarin::Commands for MisaRinEngine {
             let prev_secondary = core.secondary_color_argb;
             core.secondary_color_argb = prev_primary;
             core.set_primary_color(prev_secondary);
+            core.actions.record_command(
+                "misarin.swap_primary_secondary_colors",
+                json!({}),
+                None,
+                "交换前背景色",
+                "交换前景色与背景色",
+                vec!["操作: 交换前背景色".to_string()],
+                false,
+            );
             Ok(())
         })
     }
@@ -3302,6 +3842,15 @@ impl misarin::Commands for MisaRinEngine {
             core.secondary_color_argb = 0xFFFF_FFFF;
             core.prefs.brush_tools_eraser_mode = false;
             core.set_primary_color(0xFF14_1416);
+            core.actions.record_command(
+                "misarin.reset_default_colors",
+                json!({}),
+                None,
+                "重置默认颜色",
+                "默认黑白前背景色",
+                vec!["前景色 #141416 / 背景色 #FFFFFF".to_string()],
+                false,
+            );
             Ok(())
         })
     }
@@ -3825,6 +4374,7 @@ impl misarin::Commands for MisaRinEngine {
                 id
             };
 
+            let td_for_record = text_data.clone();
             let active_idx = core.active_doc_index;
             let text_engine = &mut core.text_engine;
             let doc = &mut core.documents[active_idx];
@@ -3832,6 +4382,7 @@ impl misarin::Commands for MisaRinEngine {
                 .map_err(|e| CommandError::new("text_render_failed", e))?;
             core.text_tool.editing_layer_id = Some(target_id);
             core.schedule_thumbnail_refresh();
+            core.record_text_layer_step(&td_for_record);
             core.status_notice = "已渲染文本图层".to_string();
             Ok(())
         })
@@ -4852,8 +5403,39 @@ impl misarin::Commands for MisaRinEngine {
                 .map_err(|e| CommandError::new("export_failed", e.to_string()))?;
             let target = file_io::normalize_download_ext(&output_path, ext);
             let display = file_io::write_bytes(&target, &bytes)?;
+            let mode_str = match core.export_options.mode {
+                ExportModeKind::Bitmap => "Bitmap",
+                ExportModeKind::Vector => "Vector",
+            };
+            let fmt_str = match core.export_options.bitmap_format {
+                BitmapExportFormat::Png => "Png",
+                BitmapExportFormat::Webp => "Webp",
+            };
+            let out_w = core.export_options.width;
+            let out_h = core.export_options.height;
             core.active_dialog = DialogKind::None;
             core.status_notice = format!("已导出作品: {display}");
+            core.actions.record_command(
+                "misarin.export_artwork",
+                json!({
+                    "output_path": output_path,
+                    "mode": mode_str,
+                    "bitmap_format": fmt_str,
+                    "width": out_w,
+                    "height": out_h,
+                }),
+                None,
+                "导出作品",
+                format!("{display} ({fmt_str})"),
+                vec![format!("输出路径: {output_path}"), format!("格式: {mode_str}/{fmt_str}")],
+                true,
+            );
+            if core
+                .actions
+                .on_dialog_confirmed(WaitingDialogTarget::Dialog(DialogKind::Export))
+            {
+                actions::advance_actions(core);
+            }
             Ok(())
         })
     }
@@ -4866,6 +5448,15 @@ impl misarin::Commands for MisaRinEngine {
             let target = file_io::normalize_download_ext(&output_path, "psd");
             let display = file_io::write_bytes(&target, &bytes)?;
             core.status_notice = format!("已导出 PSD: {display}");
+            core.actions.record_command(
+                "misarin.export_psd",
+                json!({ "output_path": output_path }),
+                None,
+                "导出 PSD",
+                display.clone(),
+                vec![format!("输出路径: {output_path}")],
+                false,
+            );
             Ok(())
         })
     }
@@ -5084,6 +5675,885 @@ impl misarin::Commands for MisaRinEngine {
             native_bridge::bump_overlay_revision();
             native_bridge::bump_revision();
             core.status_notice = "偏好设置已恢复默认".to_string();
+            Ok(())
+        })
+    }
+
+    // =========================================================================
+    // Track B: Canvas Tool & Atomic Edit CLI Commands (11 Commands)
+    // =========================================================================
+
+    #[allow(clippy::too_many_arguments)]
+    fn canvas_bucket_fill(
+        &mut self,
+        x: i64,
+        y: i64,
+        tolerance: i64,
+        fill_gap: i64,
+        antialias_level: i64,
+        sample_all_layers: bool,
+        contiguous: bool,
+        swallow_color_line: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            let color = core.prefs.primary_color;
+            let swallow_mode = swallow_mode_from_pref(core.prefs.bucket_swallow_color_line_mode);
+            let filled = core.active_doc_mut().apply_bucket_fill(
+                x as i32,
+                y as i32,
+                color,
+                tolerance.clamp(0, 255) as i32,
+                fill_gap.clamp(0, 64) as i32,
+                antialias_level.clamp(0, 9) as i32,
+                sample_all_layers,
+                contiguous,
+                swallow_color_line,
+                swallow_mode,
+                limit,
+            );
+            if filled {
+                core.schedule_thumbnail_refresh();
+            }
+            core.actions.record_command(
+                "misarin.canvas_bucket_fill",
+                json!({
+                    "x": x,
+                    "y": y,
+                    "tolerance": tolerance,
+                    "fill_gap": fill_gap,
+                    "antialias_level": antialias_level,
+                    "sample_all_layers": sample_all_layers,
+                    "contiguous": contiguous,
+                    "swallow_color_line": swallow_color_line,
+                }),
+                Some(LayerTargetRef::Active),
+                "油漆桶填充",
+                format!("坐标 ({x}, {y}) · 容差 {tolerance}"),
+                vec![
+                    format!("位置: ({x}, {y})"),
+                    format!("容差: {tolerance}, 间隙闭合: {fill_gap}, 抗锯齿: {antialias_level}"),
+                ],
+                false,
+            );
+            Ok(())
+        })
+    }
+
+    fn canvas_magic_wand(
+        &mut self,
+        x: i64,
+        y: i64,
+        tolerance: i64,
+        additive: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            let _ = core.active_doc_mut().apply_magic_wand(
+                x as i32,
+                y as i32,
+                tolerance.clamp(0, 255) as i32,
+                additive,
+                limit,
+            );
+            core.actions.record_command(
+                "misarin.canvas_magic_wand",
+                json!({
+                    "x": x,
+                    "y": y,
+                    "tolerance": tolerance,
+                    "additive": additive,
+                }),
+                None,
+                "魔棒选区",
+                format!("坐标 ({x}, {y}) · 容差 {tolerance}"),
+                vec![format!("位置: ({x}, {y}), 容差: {tolerance}, 累加: {additive}")],
+                false,
+            );
+            Ok(())
+        })
+    }
+
+    fn canvas_eyedropper(&mut self, x: i64, y: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let _ = core.sample_eyedropper_at_coords(x as i32, y as i32);
+            core.actions.record_command(
+                "misarin.canvas_eyedropper",
+                json!({ "x": x, "y": y }),
+                None,
+                "吸管采色",
+                format!("取样坐标 ({x}, {y})"),
+                vec![format!("坐标: ({x}, {y})")],
+                false,
+            );
+            Ok(())
+        })
+    }
+
+    fn canvas_select_rect(
+        &mut self,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        ellipse: bool,
+        additive: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            let doc = core.active_doc_mut();
+            let before = doc.selection_mask.clone();
+            doc.push_selection_undo(before, limit);
+            doc.set_selection_rect(Point2::new(x1, y1), Point2::new(x2, y2), ellipse, additive);
+            core.actions.record_command(
+                "misarin.canvas_select_rect",
+                json!({
+                    "x1": x1,
+                    "y1": y1,
+                    "x2": x2,
+                    "y2": y2,
+                    "ellipse": ellipse,
+                    "additive": additive,
+                }),
+                None,
+                if ellipse { "椭圆选区" } else { "矩形选区" },
+                format!("({x1:.0}, {y1:.0}) → ({x2:.0}, {y2:.0})"),
+                vec![format!(
+                    "区域: ({x1:.1}, {y1:.1}) → ({x2:.1}, {y2:.1}), 累加: {additive}"
+                )],
+                false,
+            );
+            Ok(())
+        })
+    }
+
+    fn canvas_select_polygon(
+        &mut self,
+        points_json: String,
+        additive: bool,
+    ) -> Result<(), CommandError> {
+        let pts = actions::parse_polygon_points_json(&points_json)
+            .map_err(CommandError::invalid_params)?;
+        if pts.len() < 3 {
+            return Err(CommandError::invalid_params("多边形选区至少需要 3 个顶点"));
+        }
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            let doc = core.active_doc_mut();
+            let before = doc.selection_mask.clone();
+            doc.push_selection_undo(before, limit);
+            doc.set_selection_polygon(&pts, additive);
+            core.actions.record_command(
+                "misarin.canvas_select_polygon",
+                json!({
+                    "points_json": points_json,
+                    "additive": additive,
+                }),
+                None,
+                "多边形选区",
+                format!("{} 个顶点", pts.len()),
+                vec![format!("顶点数: {}, 累加: {additive}", pts.len())],
+                false,
+            );
+            Ok(())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn canvas_draw_shape(
+        &mut self,
+        variant: ShapeVariant,
+        filled: bool,
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        stroke_width: f64,
+        shift_constrained: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let limit = core.prefs.history_limit as usize;
+            let color = core.prefs.primary_color;
+            let erase = core.prefs.brush_tools_eraser_mode;
+            let preset = core.effective_brush_preset();
+            let v_name = actions::shape_variant_name(&variant);
+            let ok = core.active_doc_mut().apply_shape(
+                variant,
+                filled,
+                Point2::new(x1, y1),
+                Point2::new(x2, y2),
+                stroke_width.max(0.5),
+                color,
+                &preset,
+                erase,
+                shift_constrained,
+                limit,
+            );
+            if ok {
+                core.schedule_thumbnail_refresh();
+            }
+            core.actions.record_command(
+                "misarin.canvas_draw_shape",
+                json!({
+                    "variant": v_name,
+                    "filled": filled,
+                    "x1": x1,
+                    "y1": y1,
+                    "x2": x2,
+                    "y2": y2,
+                    "stroke_width": stroke_width,
+                    "shift_constrained": shift_constrained,
+                }),
+                Some(LayerTargetRef::Active),
+                format!("绘制形状 ({v_name})"),
+                format!("({x1:.0}, {y1:.0}) → ({x2:.0}, {y2:.0})"),
+                vec![format!("类型: {v_name}, 填充: {filled}, 线宽: {stroke_width:.1} px")],
+                false,
+            );
+            Ok(())
+        })
+    }
+
+    fn canvas_replay_stroke(
+        &mut self,
+        tool: CanvasTool,
+        points_json: String,
+        brush_size: f64,
+        opacity: f64,
+        erase: bool,
+    ) -> Result<(), CommandError> {
+        let pts = actions::parse_stroke_points_json(&points_json)
+            .map_err(CommandError::invalid_params)?;
+        if pts.is_empty() {
+            return Ok(());
+        }
+        self.with_core(true, |core| {
+            let color = core.prefs.primary_color;
+            let hardness = core.effective_brush_preset().hardness;
+            core.replay_brush_stroke(tool.clone(), &pts, Some(color), brush_size, opacity, erase)
+                .map_err(|e| CommandError::new("stroke_replay_failed", e))?;
+            core.actions
+                .record_brush_stroke(&tool, pts, color, brush_size, opacity, hardness, erase);
+            Ok(())
+        })
+    }
+
+    fn select_relative_layer(&mut self, direction: String) -> Result<(), CommandError> {
+        let target_ref = actions::parse_relative_direction(&direction).ok_or_else(|| {
+            CommandError::invalid_params(format!(
+                "无效的相对图层方向: {direction}（支持 up/down/top/bottom）"
+            ))
+        })?;
+        self.with_core(false, |core| {
+            let lid = actions::resolve_layer_id_for_playback(core.active_doc(), &target_ref)
+                .ok_or_else(|| CommandError::new("not_found", "未找到目标图层"))?;
+            let doc = core.active_doc_mut();
+            if doc.selected_layer_id != lid {
+                doc.selected_layer_id = lid;
+                doc.invalidate_tier_cache();
+            }
+            core.actions.record_command(
+                "misarin.select_relative_layer",
+                json!({ "direction": direction }),
+                Some(target_ref),
+                "相对选择图层",
+                format!("方向: {direction}"),
+                vec![format!("方向: {direction}")],
+                false,
+            );
+            Ok(())
+        })
+    }
+
+    fn select_layer_by_name(&mut self, name: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let target_ref = LayerTargetRef::ByName(name.clone());
+            let lid = actions::resolve_layer_id_for_playback(core.active_doc(), &target_ref)
+                .ok_or_else(|| {
+                    CommandError::new("not_found", format!("未找到名为 \"{name}\" 的图层"))
+                })?;
+            let doc = core.active_doc_mut();
+            if doc.selected_layer_id != lid {
+                doc.selected_layer_id = lid;
+                doc.invalidate_tier_cache();
+            }
+            core.actions.record_command(
+                "misarin.select_layer_by_name",
+                json!({ "name": name }),
+                Some(target_ref),
+                "按名称选择图层",
+                format!("图层 \"{name}\""),
+                vec![format!("图层名: {name}")],
+                false,
+            );
+            Ok(())
+        })
+    }
+
+    fn apply_filter_direct(
+        &mut self,
+        kind: FilterKind,
+        p1: f64,
+        p2: f64,
+        p3: f64,
+        int_param: i64,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.apply_filter_direct_sync(kind.clone(), p1, p2, p3, int_param)
+                .map_err(|e| CommandError::new("filter_failed", e))?;
+            let (title, summary, details) =
+                actions::describe_filter_step(&kind, p1, p2, p3, int_param);
+            core.actions.record_command(
+                "misarin.apply_filter_direct",
+                json!({
+                    "kind": actions::filter_kind_name(&kind),
+                    "p1": p1,
+                    "p2": p2,
+                    "p3": p3,
+                    "int_param": int_param,
+                }),
+                Some(LayerTargetRef::Active),
+                title,
+                summary,
+                details,
+                kind != FilterKind::Invert,
+            );
+            Ok(())
+        })
+    }
+
+    fn apply_free_transform_direct(
+        &mut self,
+        translate_x: f64,
+        translate_y: f64,
+        scale_x: f64,
+        scale_y: f64,
+        rotation_deg: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.apply_free_transform_direct_sync(
+                translate_x,
+                translate_y,
+                scale_x,
+                scale_y,
+                rotation_deg,
+            )
+            .map_err(|e| CommandError::new("transform_failed", e))?;
+            core.actions.record_command(
+                "misarin.apply_free_transform_direct",
+                json!({
+                    "translate_x": translate_x,
+                    "translate_y": translate_y,
+                    "scale_x": scale_x,
+                    "scale_y": scale_y,
+                    "rotation_deg": rotation_deg,
+                }),
+                Some(LayerTargetRef::Active),
+                "自由变换",
+                format!(
+                    "缩放 {:.0}%×{:.0}%, 旋转 {:.1}°",
+                    scale_x * 100.0,
+                    scale_y * 100.0,
+                    rotation_deg
+                ),
+                vec![
+                    format!("平移: ({translate_x:.1}, {translate_y:.1})"),
+                    format!("缩放: ({scale_x:.2}, {scale_y:.2})"),
+                    format!("旋转: {rotation_deg:.1}°"),
+                ],
+                true,
+            );
+            Ok(())
+        })
+    }
+
+    // =========================================================================
+    // Photoshop-Style Actions, Recording, Playback, Scripting & Batch (44 Commands)
+    // =========================================================================
+
+    fn open_actions_panel(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions.open_panel();
+            Ok(())
+        })
+    }
+
+    fn select_action_set(&mut self, set_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .select_set(&set_id)
+                .map_err(|e| CommandError::new("not_found", e))
+        })
+    }
+
+    fn select_action(&mut self, action_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .select_action(&action_id)
+                .map_err(|e| CommandError::new("not_found", e))
+        })
+    }
+
+    fn select_action_step(
+        &mut self,
+        action_id: String,
+        step_id: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .select_step(&action_id, &step_id)
+                .map_err(|e| CommandError::new("not_found", e))
+        })
+    }
+
+    fn toggle_action_set_expanded(&mut self, set_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .toggle_set_expanded(&set_id)
+                .map_err(|e| CommandError::new("not_found", e))
+        })
+    }
+
+    fn toggle_action_expanded(&mut self, action_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .toggle_action_expanded(&action_id)
+                .map_err(|e| CommandError::new("not_found", e))
+        })
+    }
+
+    fn toggle_action_step_expanded(
+        &mut self,
+        action_id: String,
+        step_id: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .toggle_step_expanded(&action_id, &step_id)
+                .map_err(|e| CommandError::new("not_found", e))
+        })
+    }
+
+    fn create_action_set(&mut self, name: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let _ = core.actions.create_set(&name);
+            if core.active_dialog == DialogKind::NewActionSet {
+                core.active_dialog = DialogKind::None;
+            }
+            Ok(())
+        })
+    }
+
+    fn rename_action_set(&mut self, set_id: String, name: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .rename_set(&set_id, &name)
+                .map_err(CommandError::invalid_params)
+        })
+    }
+
+    fn delete_action_set(&mut self, set_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .delete_set(&set_id)
+                .map_err(|e| CommandError::new("not_found", e))
+        })
+    }
+
+    fn duplicate_action_set(&mut self, set_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .duplicate_set(&set_id)
+                .map(|_| ())
+                .map_err(|e| CommandError::new("not_found", e))
+        })
+    }
+
+    fn create_action(
+        &mut self,
+        set_id: String,
+        name: String,
+        shortcut: String,
+        color: ActionLabelColor,
+        start_recording: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .create_action(&set_id, &name, &shortcut, color, start_recording)
+                .map(|_| ())
+                .map_err(CommandError::invalid_params)?;
+            if core.active_dialog == DialogKind::NewAction {
+                core.active_dialog = DialogKind::None;
+            }
+            Ok(())
+        })
+    }
+
+    fn update_action_options(
+        &mut self,
+        action_id: String,
+        name: String,
+        shortcut: String,
+        color: ActionLabelColor,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .update_action_options(&action_id, &name, &shortcut, color)
+                .map_err(CommandError::invalid_params)?;
+            if core.active_dialog == DialogKind::ActionOptions {
+                core.active_dialog = DialogKind::None;
+            }
+            Ok(())
+        })
+    }
+
+    fn delete_action(&mut self, action_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .delete_action(&action_id)
+                .map_err(|e| CommandError::new("not_found", e))
+        })
+    }
+
+    fn duplicate_action(&mut self, action_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .duplicate_action(&action_id)
+                .map(|_| ())
+                .map_err(|e| CommandError::new("not_found", e))
+        })
+    }
+
+    fn toggle_action_enabled(&mut self, action_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .toggle_action_enabled(&action_id)
+                .map_err(|e| CommandError::new("not_found", e))
+        })
+    }
+
+    fn toggle_action_modal_control(&mut self, action_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .toggle_action_modal_control(&action_id)
+                .map_err(|e| CommandError::new("not_found", e))
+        })
+    }
+
+    fn toggle_action_step_enabled(
+        &mut self,
+        action_id: String,
+        step_id: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .toggle_step_enabled(&action_id, &step_id)
+                .map_err(|e| CommandError::new("not_found", e))
+        })
+    }
+
+    fn toggle_action_step_modal_control(
+        &mut self,
+        action_id: String,
+        step_id: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .toggle_step_modal_control(&action_id, &step_id)
+                .map_err(|e| CommandError::new("not_found", e))
+        })
+    }
+
+    fn delete_action_step(
+        &mut self,
+        action_id: String,
+        step_id: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .delete_step(&action_id, &step_id)
+                .map_err(|e| CommandError::new("not_found", e))
+        })
+    }
+
+    fn duplicate_action_step(
+        &mut self,
+        action_id: String,
+        step_id: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .duplicate_step(&action_id, &step_id)
+                .map(|_| ())
+                .map_err(|e| CommandError::new("not_found", e))
+        })
+    }
+
+    fn reorder_action_step(
+        &mut self,
+        action_id: String,
+        from_index: i64,
+        to_index: i64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .reorder_step(&action_id, from_index, to_index)
+                .map_err(CommandError::invalid_params)
+        })
+    }
+
+    fn start_action_recording(&mut self, action_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .start_recording(&action_id)
+                .map_err(|e| CommandError::new("not_found", e))?;
+            core.status_notice = core.actions.status_message.clone();
+            Ok(())
+        })
+    }
+
+    fn stop_action_recording(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions.stop_recording();
+            core.status_notice = core.actions.status_message.clone();
+            Ok(())
+        })
+    }
+
+    fn set_allow_tool_recording(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions.set_allow_tool_recording(enabled);
+            Ok(())
+        })
+    }
+
+    fn set_actions_button_mode(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions.set_button_mode(enabled);
+            Ok(())
+        })
+    }
+
+    fn set_action_playback_options(
+        &mut self,
+        mode: ActionPlaybackMode,
+        pause_seconds: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions.set_playback_options(mode, pause_seconds);
+            if core.active_dialog == DialogKind::ActionPlaybackOptions {
+                core.active_dialog = DialogKind::None;
+            }
+            Ok(())
+        })
+    }
+
+    fn play_action(&mut self, action_id: String) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            actions::start_action_playback(core, &action_id, None)
+        })
+    }
+
+    fn play_action_from_step(
+        &mut self,
+        action_id: String,
+        step_id: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            actions::start_action_playback(core, &action_id, Some(&step_id))
+        })
+    }
+
+    fn play_selected_action(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let action_id = core.actions.selected_action_id.clone();
+            if action_id.is_empty() {
+                return Err(CommandError::new("not_found", "请先选择一个动作"));
+            }
+            let step_id = core.actions.selected_step_id.clone();
+            let start_step = (!step_id.is_empty()).then_some(step_id.as_str());
+            actions::start_action_playback(core, &action_id, start_step)
+        })
+    }
+
+    fn stop_action_playback(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            if core.active_dialog == DialogKind::ActionStopPrompt {
+                core.active_dialog = DialogKind::None;
+            }
+            core.actions.stop_playback();
+            Ok(())
+        })
+    }
+
+    fn continue_action_after_stop(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, actions::continue_action_after_stop)
+    }
+
+    fn abort_action_at_stop(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, actions::abort_action_at_stop)
+    }
+
+    fn insert_action_stop(
+        &mut self,
+        message: String,
+        allow_continue: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .insert_stop_step(message, allow_continue)
+                .map(|_| ())
+                .map_err(|e| CommandError::new("insert_failed", e))?;
+            if core.active_dialog == DialogKind::InsertActionStop {
+                core.active_dialog = DialogKind::None;
+            }
+            Ok(())
+        })
+    }
+
+    fn insert_action_menu_item(
+        &mut self,
+        command_id: String,
+        label: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .insert_menu_item_step(command_id, label)
+                .map(|_| ())
+                .map_err(CommandError::invalid_params)?;
+            if core.active_dialog == DialogKind::InsertActionMenuItem {
+                core.active_dialog = DialogKind::None;
+            }
+            Ok(())
+        })
+    }
+
+    fn insert_action_script(&mut self, title: String, code: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .insert_script_step(title, code)
+                .map(|_| ())
+                .map_err(CommandError::invalid_params)?;
+            if core.active_dialog == DialogKind::InsertActionScript {
+                core.active_dialog = DialogKind::None;
+            }
+            Ok(())
+        })
+    }
+
+    fn update_action_step_stop(
+        &mut self,
+        action_id: String,
+        step_id: String,
+        message: String,
+        allow_continue: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .update_step_stop(&action_id, &step_id, message, allow_continue)
+                .map_err(|e| CommandError::new("not_found", e))
+        })
+    }
+
+    fn update_action_step_script(
+        &mut self,
+        action_id: String,
+        step_id: String,
+        title: String,
+        code: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions
+                .update_step_script(&action_id, &step_id, title, code)
+                .map_err(|e| CommandError::new("not_found", e))
+        })
+    }
+
+    fn import_actions_file(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let bytes = file_io::read_bytes(&path)?;
+            let ext = file_io::extension_lower(&path);
+            let display = file_io::display_name(&path);
+            let count = core
+                .actions
+                .import_bytes(&bytes, &ext, Some(&display))
+                .map_err(|e| CommandError::new("action_import_failed", e))?;
+            core.status_notice = format!("已导入动作文件 ({count} 组): {display}");
+            Ok(())
+        })
+    }
+
+    fn export_action_set(
+        &mut self,
+        set_id: String,
+        output_path: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let (set_name, bytes) = core
+                .actions
+                .export_set_bytes(&set_id)
+                .map_err(|e| CommandError::new("action_export_failed", e))?;
+            let target = file_io::normalize_download_ext(&output_path, "mra");
+            let display = file_io::write_bytes(&target, &bytes)?;
+            core.actions.status_message = format!("已导出动作组「{set_name}」: {display}");
+            core.status_notice = core.actions.status_message.clone();
+            Ok(())
+        })
+    }
+
+    fn reset_default_actions(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions.reset_default_actions();
+            core.status_notice = core.actions.status_message.clone();
+            Ok(())
+        })
+    }
+
+    fn clear_all_actions(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions.clear_all_actions();
+            core.status_notice = core.actions.status_message.clone();
+            Ok(())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_batch_action(
+        &mut self,
+        set_id: String,
+        action_id: String,
+        source_kind: BatchSourceKind,
+        source_folder: String,
+        include_subfolders: bool,
+        dest_kind: BatchDestinationKind,
+        dest_folder: String,
+        export_format: BitmapExportFormat,
+        file_prefix: String,
+        file_suffix: String,
+        stop_on_error: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            actions::start_batch_action(
+                core,
+                set_id,
+                action_id,
+                source_kind,
+                source_folder,
+                include_subfolders,
+                dest_kind,
+                dest_folder,
+                export_format,
+                file_prefix,
+                file_suffix,
+                stop_on_error,
+            )
+        })
+    }
+
+    fn cancel_batch_action(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.actions.cancel_batch();
+            core.status_notice = core.actions.status_message.clone();
             Ok(())
         })
     }

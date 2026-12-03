@@ -8,11 +8,12 @@
 //! - Phone / iPhone (`compact`): 1:1 r3/iphone.png single-hand folded workspace with compact top bar,
 //!   info strip, 46px tool rail, quick size strip, and 4-tab bottom bar driving native `BottomSheet`s.
 
+use crate::actions_panel::*;
 use crate::canvas_view::*;
 use crate::dialogs::*;
 use crate::menu::*;
 use crate::panels::*;
-use crate::state::{CompactSheet, StudioDraft};
+use crate::state::{CompactSheet, DesktopInnerTab, InspectorTab, StudioDraft};
 use crate::tool_bar::*;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, CanvasTool, DialogKind, WorkspaceLayout};
@@ -76,6 +77,21 @@ pub fn studio_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> 
             if let Some(src) = draft.cube3d_json_in {
                 Watch(value: src.url) => app.cube3d_import_workspace_json(src.url)
             }
+            if let Some(src) = draft.import_actions_file {
+                Watch(value: src.url) => app.import_actions_file(src.url)
+            }
+
+            // Actions panel reveal & modal prefill draft synchronization
+            if app.actions.panel_open_revision > 0 {
+                Watch(value: app.actions.panel_open_revision) => draft.desktop_inner_tab.set(DesktopInnerTab::Actions)
+                Watch(value: app.actions.panel_open_revision) => draft.inspector_tab.set(InspectorTab::Actions)
+                Watch(value: app.actions.panel_open_revision) => draft.ipad_inspector_open.set(true)
+            }
+            if app.actions.modal_prefill.active {
+                Watch(value: app.actions.modal_prefill.revision) => draft.new_title.set(app.actions.modal_prefill.title)
+                Watch(value: app.actions.modal_prefill.revision) => draft.resize_anchor.set(app.actions.modal_prefill.anchor)
+                Watch(value: app.actions.modal_prefill.revision) => draft.resize_resample.set(app.actions.modal_prefill.resample)
+            }
 
             // Permanently mounted global shortcuts (toggled via `enabled:` to avoid teardown/rebuild on modal toggle)
             workspace_shortcuts(app: app)
@@ -137,6 +153,14 @@ pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) 
             Shortcut(key: "escape", enabled: app.tools.active_tool == CanvasTool::CurvePen && app.tools.curve_point_count > 0 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.free_transform.active && !app.filter_session.active) => app.curve_pen_clear()
             Shortcut(key: "delete", enabled: app.selection.has_selection && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.free_transform.active && !app.text_tool.session_active) => app.delete_selection_pixels()
             Shortcut(key: "delete", enabled: !app.selection.has_selection && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.free_transform.active && app.tools.active_tool != CanvasTool::Text && !app.text_tool.session_active) => app.clear_layer(app.selected_layer_id)
+
+            // Dynamic user-bound Action shortcuts
+            ForEach(items: app.actions.shortcut_slots, key: action_id) |slot| {
+                Shortcut(
+                    key: slot.shortcut,
+                    enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.text_tool.session_active,
+                ) => app.play_action(slot.action_id)
+            }
         }
     }
 }
@@ -183,15 +207,7 @@ pub fn desktop_workspace_body(app: misarin::Client, #[session] draft: StudioDraf
                                 Divider
                             }
                             if app.panels.layout == WorkspaceLayout::Sai2 {
-                                Stack(variant: dock_column, width: 212) {
-                                    ScrollView(indicators: hidden) {
-                                        Column(gap: 0) {
-                                            navigator_and_color_panel(app: app)
-                                            Divider
-                                            brush_quick_panel(app: app)
-                                        }
-                                    }
-                                }
+                                desktop_inner_dock_column(app: app)
                                 Divider
                             }
                             canvas_stage(app: app)
@@ -371,6 +387,9 @@ pub fn tablet_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> 
 pub fn phone_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Stack(variant: darkroom_root) {
+            if app.actions.panel_open_revision > 0 {
+                Watch(value: app.actions.panel_open_revision) => draft.compact_sheet.set(CompactSheet::Actions)
+            }
             Column(gap: 0) {
                 // Compact top bar
                 Stack(variant: tab_strip, height: 36) {
@@ -731,6 +750,15 @@ pub fn phone_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> i
                                 variant: bare_tab_active,
                             ) => draft.compact_sheet.set(CompactSheet::Canvas3d)
                         }
+                        Divider
+                        Button(
+                            id: ph_sheet_actions,
+                            label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                            width: fill,
+                            height: 32,
+                            prominence: plain,
+                            variant: bare_tab_active,
+                        ) => draft.compact_sheet.set(CompactSheet::Actions)
                     }
                 }
 
@@ -789,6 +817,9 @@ pub fn phone_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> i
                                                 navigator_section(app: app)
                                                 Divider
                                                 reference_and_3d_panel(app: app)
+                                            }
+                                            CompactSheet::Actions => {
+                                                actions_panel(app: app)
                                             }
                                         }
                                     }

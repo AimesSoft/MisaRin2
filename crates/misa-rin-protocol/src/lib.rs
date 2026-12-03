@@ -554,6 +554,95 @@ pub mod misarin {
         Filter,
         #[label(tr! { "zh-Hans" => "Bedrock 3D 离线烘焙", "zh-Hant" => "Bedrock 3D 離線烘焙", "en" => "Bedrock Offline Bake", "ja" => "Bedrock オフラインベイク", "ko" => "Bedrock 오프라인 베이크" })]
         BedrockBake,
+        #[label(tr! { "zh-Hans" => "新建动作组", "zh-Hant" => "新增動作組", "en" => "New Action Set", "ja" => "新規アクションセット", "ko" => "새 액션 세트" })]
+        NewActionSet,
+        #[label(tr! { "zh-Hans" => "新建动作", "zh-Hant" => "新增動作", "en" => "New Action", "ja" => "新規アクション", "ko" => "새 액션" })]
+        NewAction,
+        #[label(tr! { "zh-Hans" => "动作选项", "zh-Hant" => "動作選項", "en" => "Action Options", "ja" => "アクションオプション", "ko" => "액션 옵션" })]
+        ActionOptions,
+        #[label(tr! { "zh-Hans" => "播放选项", "zh-Hant" => "播放選項", "en" => "Playback Options", "ja" => "再生オプション", "ko" => "재생 옵션" })]
+        ActionPlaybackOptions,
+        #[label(tr! { "zh-Hans" => "插入停止", "zh-Hant" => "插入停止", "en" => "Insert Stop", "ja" => "中止を挿入", "ko" => "정지 삽입" })]
+        InsertActionStop,
+        #[label(tr! { "zh-Hans" => "插入菜单项目", "zh-Hant" => "插入選單項目", "en" => "Insert Menu Item", "ja" => "メニュー項目を挿入", "ko" => "메뉴 항목 삽입" })]
+        InsertActionMenuItem,
+        #[label(tr! { "zh-Hans" => "插入脚本", "zh-Hant" => "插入指令碼", "en" => "Insert Script", "ja" => "スクリプトを挿入", "ko" => "스크립트 삽입" })]
+        InsertActionScript,
+        #[label(tr! { "zh-Hans" => "动作停止提示", "zh-Hant" => "動作停止提示", "en" => "Action Stop", "ja" => "アクション中止", "ko" => "액션 정지" })]
+        ActionStopPrompt,
+        #[label(tr! { "zh-Hans" => "批处理", "zh-Hant" => "批次處理", "en" => "Batch", "ja" => "バッチ", "ko" => "일괄 처리" })]
+        BatchProcess,
+    }
+
+    /// Photoshop-style color tag for an action (shown in Button Mode and options).
+    #[value]
+    pub enum ActionLabelColor {
+        #[label(tr! { "zh-Hans" => "无", "zh-Hant" => "無", "en" => "None", "ja" => "なし", "ko" => "없음" })]
+        None,
+        #[label(tr! { "zh-Hans" => "红色", "zh-Hant" => "紅色", "en" => "Red", "ja" => "レッド", "ko" => "빨강" })]
+        Red,
+        #[label(tr! { "zh-Hans" => "橙色", "zh-Hant" => "橙色", "en" => "Orange", "ja" => "オレンジ", "ko" => "주황" })]
+        Orange,
+        #[label(tr! { "zh-Hans" => "黄色", "zh-Hant" => "黃色", "en" => "Yellow", "ja" => "イエロー", "ko" => "노랑" })]
+        Yellow,
+        #[label(tr! { "zh-Hans" => "绿色", "zh-Hant" => "綠色", "en" => "Green", "ja" => "グリーン", "ko" => "초록" })]
+        Green,
+        #[label(tr! { "zh-Hans" => "蓝色", "zh-Hant" => "藍色", "en" => "Blue", "ja" => "ブルー", "ko" => "파랑" })]
+        Blue,
+        #[label(tr! { "zh-Hans" => "紫色", "zh-Hant" => "紫色", "en" => "Purple", "ja" => "バイオレット", "ko" => "보라" })]
+        Purple,
+        #[label(tr! { "zh-Hans" => "灰色", "zh-Hant" => "灰色", "en" => "Gray", "ja" => "グレー", "ko" => "회색" })]
+        Gray,
+    }
+
+    /// Action playback speed mode.
+    #[value]
+    pub enum ActionPlaybackMode {
+        #[label(tr! { "zh-Hans" => "加速", "zh-Hant" => "加速", "en" => "Accelerated", "ja" => "高速", "ko" => "고속" })]
+        Accelerated,
+        #[label(tr! { "zh-Hans" => "逐步", "zh-Hant" => "逐步", "en" => "Step by Step", "ja" => "ステップバイステップ", "ko" => "단계별" })]
+        StepByStep,
+        #[label(tr! { "zh-Hans" => "暂停", "zh-Hant" => "暫停", "en" => "Pause For", "ja" => "一時停止", "ko" => "일시 정지" })]
+        PauseSeconds,
+    }
+
+    /// Runtime execution status of the action recorder / player / batch runner.
+    #[value]
+    pub enum ActionExecutionStatus {
+        #[label(tr! { "zh-Hans" => "空闲", "zh-Hant" => "閒置", "en" => "Idle", "ja" => "待機中", "ko" => "대기 중" })]
+        Idle,
+        #[label(tr! { "zh-Hans" => "正在录制", "zh-Hant" => "正在錄製", "en" => "Recording", "ja" => "記録中", "ko" => "기록 중" })]
+        Recording,
+        #[label(tr! { "zh-Hans" => "正在播放", "zh-Hant" => "正在播放", "en" => "Playing", "ja" => "再生中", "ko" => "재생 중" })]
+        Playing,
+        #[label(tr! { "zh-Hans" => "等待对话框确认", "zh-Hant" => "等待對話方塊確認", "en" => "Waiting for Dialog", "ja" => "ダイアログ入力待ち", "ko" => "대화 상자 대기 중" })]
+        WaitingDialog,
+        #[label(tr! { "zh-Hans" => "已在停止点暂停", "zh-Hant" => "已在停止點暫停", "en" => "Paused at Stop", "ja" => "中止ポイントで一時停止", "ko" => "정지 지점에서 일시 정지됨" })]
+        WaitingStop,
+        #[label(tr! { "zh-Hans" => "正在执行脚本", "zh-Hant" => "正在執行指令碼", "en" => "Running Script", "ja" => "スクリプト実行中", "ko" => "스크립트 실행 중" })]
+        WaitingScript,
+        #[label(tr! { "zh-Hans" => "正在批处理", "zh-Hant" => "正在批次處理", "en" => "Batch Running", "ja" => "バッチ処理中", "ko" => "일괄 처리 중" })]
+        BatchRunning,
+    }
+
+    /// Batch action input source.
+    #[value]
+    pub enum BatchSourceKind {
+        #[label(tr! { "zh-Hans" => "文件夹", "zh-Hant" => "資料夾", "en" => "Folder", "ja" => "フォルダー", "ko" => "폴더" })]
+        Folder,
+        #[label(tr! { "zh-Hans" => "打开的文件", "zh-Hant" => "開啟的檔案", "en" => "Opened Files", "ja" => "開いているファイル", "ko" => "열려 있는 파일" })]
+        OpenedFiles,
+    }
+
+    /// Batch action output destination.
+    #[value]
+    pub enum BatchDestinationKind {
+        #[label(tr! { "zh-Hans" => "无", "zh-Hant" => "無", "en" => "None", "ja" => "なし", "ko" => "없음" })]
+        None,
+        #[label(tr! { "zh-Hans" => "存储并关闭", "zh-Hant" => "儲存並關閉", "en" => "Save and Close", "ja" => "保存して閉じる", "ko" => "저장 후 닫기" })]
+        SaveAndClose,
+        #[label(tr! { "zh-Hans" => "文件夹", "zh-Hant" => "資料夾", "en" => "Folder", "ja" => "フォルダー", "ko" => "폴더" })]
+        Folder,
     }
 
     // =========================================================================
@@ -1090,6 +1179,148 @@ pub mod misarin {
         pub stylus_diagnostics_log: Vec<String>,
     }
 
+    /// Summary of a single recorded or inserted step inside an action.
+    #[value]
+    pub struct ActionStepSummary {
+        #[content]
+        pub id: String,
+        #[content]
+        pub name: String,
+        #[content]
+        pub summary: String,
+        #[content]
+        pub details: String,
+        pub enabled: bool,
+        pub modal_control: bool,
+        pub has_dialog: bool,
+        pub expanded: bool,
+        pub is_playing: bool,
+        #[content]
+        pub kind_tag: String,
+        #[content]
+        pub stop_message: String,
+        pub stop_allow_continue: bool,
+        #[content]
+        pub script_code: String,
+    }
+
+    /// Summary of a single action within an action set.
+    #[value]
+    pub struct ActionItemSummary {
+        #[content]
+        pub id: String,
+        #[content]
+        pub set_id: String,
+        #[content]
+        pub name: String,
+        pub color: ActionLabelColor,
+        #[content]
+        pub shortcut: String,
+        pub enabled: bool,
+        pub expanded: bool,
+        pub modal_state: i64,
+        pub step_count: i64,
+        pub is_recording: bool,
+        pub is_playing: bool,
+        pub steps: Vec<ActionStepSummary>,
+    }
+
+    /// Summary of a Photoshop-style action set (folder of actions).
+    #[value]
+    pub struct ActionSetSummary {
+        #[content]
+        pub id: String,
+        #[content]
+        pub name: String,
+        pub expanded: bool,
+        pub action_count: i64,
+        pub actions: Vec<ActionItemSummary>,
+    }
+
+    /// Bound function-key shortcut entry for dynamic UI shortcut registration.
+    #[value]
+    pub struct ActionShortcutSlot {
+        #[content]
+        pub action_id: String,
+        #[content]
+        pub shortcut: String,
+    }
+
+    /// Dialog parameter prefill when action playback pauses on a step with modal control enabled.
+    #[value]
+    pub struct ActionModalPrefill {
+        pub revision: i64,
+        pub active: bool,
+        pub dialog: DialogKind,
+        #[content]
+        pub title: String,
+        pub width: i64,
+        pub height: i64,
+        pub anchor: CanvasAnchor,
+        pub resample: ResampleMode,
+        pub background_argb: i64,
+        pub export_mode: ExportModeKind,
+        pub export_format: BitmapExportFormat,
+    }
+
+    /// Active "Insert Stop" prompt state while action playback is paused at a stop step.
+    #[value]
+    pub struct ActionStopPromptState {
+        pub active: bool,
+        #[content]
+        pub action_name: String,
+        #[content]
+        pub message: String,
+        pub allow_continue: bool,
+    }
+
+    /// Batch action execution progress and report state.
+    #[value]
+    pub struct BatchProcessState {
+        pub running: bool,
+        pub total_files: i64,
+        pub processed_files: i64,
+        pub failed_files: i64,
+        #[content]
+        pub current_file: String,
+        #[content]
+        pub last_report: String,
+        #[content]
+        pub last_error: String,
+    }
+
+    /// Complete Photoshop-style Actions panel, recording, playback, scripting & batch state.
+    #[value]
+    pub struct ActionsState {
+        pub sets: Vec<ActionSetSummary>,
+        #[content]
+        pub selected_set_id: String,
+        #[content]
+        pub selected_action_id: String,
+        #[content]
+        pub selected_step_id: String,
+        pub status: ActionExecutionStatus,
+        #[content]
+        pub recording_action_id: String,
+        #[content]
+        pub playing_action_id: String,
+        #[content]
+        pub playing_step_id: String,
+        pub button_mode: bool,
+        pub allow_tool_recording: bool,
+        pub playback_mode: ActionPlaybackMode,
+        pub pause_seconds: f64,
+        pub panel_open_revision: i64,
+        pub shortcut_slots: Vec<ActionShortcutSlot>,
+        pub modal_prefill: ActionModalPrefill,
+        pub stop_prompt: ActionStopPromptState,
+        pub batch: BatchProcessState,
+        #[content]
+        pub status_message: String,
+        #[content]
+        pub last_error: String,
+    }
+
     // =========================================================================
     // 3. Application State
     // =========================================================================
@@ -1174,6 +1405,8 @@ pub mod misarin {
         pub autosave_projects: Vec<ProjectRecordInfo>,
         /// v45 preferences & stylus diagnostics.
         pub preferences: PreferencesState,
+        /// Photoshop-style Actions panel, recording, playback, scripting & batch state.
+        pub actions: ActionsState,
     }
 
     // =========================================================================
@@ -2020,6 +2253,276 @@ pub mod misarin {
         ) -> Result<(), CommandError>;
         fn clear_stylus_diagnostics(&mut self) -> Result<(), CommandError>;
         fn reset_preferences_to_default(&mut self) -> Result<(), CommandError>;
+
+        // --- Track B: Canvas Tool & Atomic Edit CLI Commands ---
+        /// Execute a bucket flood-fill directly at canvas pixel `(x, y)` with explicit parameters.
+        fn canvas_bucket_fill(
+            &mut self,
+            x: i64,
+            y: i64,
+            tolerance: i64,
+            fill_gap: i64,
+            antialias_level: i64,
+            sample_all_layers: bool,
+            contiguous: bool,
+            swallow_color_line: bool,
+        ) -> Result<(), CommandError>;
+        /// Execute a magic wand selection at canvas pixel `(x, y)`.
+        fn canvas_magic_wand(
+            &mut self,
+            x: i64,
+            y: i64,
+            tolerance: i64,
+            additive: bool,
+        ) -> Result<(), CommandError>;
+        /// Sample the composite canvas pixel color at `(x, y)` into the primary color.
+        fn canvas_eyedropper(&mut self, x: i64, y: i64) -> Result<(), CommandError>;
+        /// Create a rectangular or elliptical selection from `(x1, y1)` to `(x2, y2)`.
+        fn canvas_select_rect(
+            &mut self,
+            x1: f64,
+            y1: f64,
+            x2: f64,
+            y2: f64,
+            ellipse: bool,
+            additive: bool,
+        ) -> Result<(), CommandError>;
+        /// Create a polygon lasso selection from a JSON array of `[x, y]` points.
+        fn canvas_select_polygon(
+            &mut self,
+            points_json: String,
+            additive: bool,
+        ) -> Result<(), CommandError>;
+        /// Draw a geometric shape directly onto the active layer.
+        fn canvas_draw_shape(
+            &mut self,
+            variant: ShapeVariant,
+            filled: bool,
+            x1: f64,
+            y1: f64,
+            x2: f64,
+            y2: f64,
+            stroke_width: f64,
+            shift_constrained: bool,
+        ) -> Result<(), CommandError>;
+        /// Replay a recorded pointer stroke (`points_json` of `[x, y, pressure]` points) onto the active layer.
+        fn canvas_replay_stroke(
+            &mut self,
+            tool: CanvasTool,
+            points_json: String,
+            brush_size: f64,
+            opacity: f64,
+            erase: bool,
+        ) -> Result<(), CommandError>;
+        /// Select a layer relative to the active layer (`"up"`, `"down"`, `"top"`, `"bottom"`).
+        fn select_relative_layer(&mut self, direction: String) -> Result<(), CommandError>;
+        /// Select the first layer matching `name`.
+        fn select_layer_by_name(&mut self, name: String) -> Result<(), CommandError>;
+        /// Apply a layer filter directly with explicit parameters without entering an interactive preview session.
+        fn apply_filter_direct(
+            &mut self,
+            kind: FilterKind,
+            p1: f64,
+            p2: f64,
+            p3: f64,
+            int_param: i64,
+        ) -> Result<(), CommandError>;
+        /// Apply a free transform directly to the active layer without entering an interactive transform session.
+        fn apply_free_transform_direct(
+            &mut self,
+            translate_x: f64,
+            translate_y: f64,
+            scale_x: f64,
+            scale_y: f64,
+            rotation_deg: f64,
+        ) -> Result<(), CommandError>;
+
+        // --- Photoshop-Style Actions, Recording, Playback, Scripting & Batch ---
+        /// Reveal and focus the Actions panel (increments `actions.panel_open_revision`).
+        fn open_actions_panel(&mut self) -> Result<(), CommandError>;
+        /// Select an action set by id.
+        #[idempotent]
+        fn select_action_set(&mut self, set_id: String) -> Result<(), CommandError>;
+        /// Select an action by id.
+        #[idempotent]
+        fn select_action(&mut self, action_id: String) -> Result<(), CommandError>;
+        /// Select a specific step inside an action.
+        #[idempotent]
+        fn select_action_step(
+            &mut self,
+            action_id: String,
+            step_id: String,
+        ) -> Result<(), CommandError>;
+        /// Expand or collapse an action set in the Actions tree.
+        fn toggle_action_set_expanded(&mut self, set_id: String) -> Result<(), CommandError>;
+        /// Expand or collapse an action in the Actions tree.
+        fn toggle_action_expanded(&mut self, action_id: String) -> Result<(), CommandError>;
+        /// Expand or collapse a step's parameter details in the Actions tree.
+        fn toggle_action_step_expanded(
+            &mut self,
+            action_id: String,
+            step_id: String,
+        ) -> Result<(), CommandError>;
+        /// Create a new action set.
+        fn create_action_set(&mut self, name: String) -> Result<(), CommandError>;
+        /// Rename an existing action set.
+        fn rename_action_set(&mut self, set_id: String, name: String) -> Result<(), CommandError>;
+        /// Delete an action set and all of its actions.
+        fn delete_action_set(&mut self, set_id: String) -> Result<(), CommandError>;
+        /// Duplicate an action set with all of its actions and steps.
+        fn duplicate_action_set(&mut self, set_id: String) -> Result<(), CommandError>;
+        /// Create a new action inside `set_id` and optionally begin recording immediately.
+        fn create_action(
+            &mut self,
+            set_id: String,
+            name: String,
+            shortcut: String,
+            color: ActionLabelColor,
+            start_recording: bool,
+        ) -> Result<(), CommandError>;
+        /// Update an action's name, function-key shortcut, and label color.
+        fn update_action_options(
+            &mut self,
+            action_id: String,
+            name: String,
+            shortcut: String,
+            color: ActionLabelColor,
+        ) -> Result<(), CommandError>;
+        /// Delete an action by id.
+        fn delete_action(&mut self, action_id: String) -> Result<(), CommandError>;
+        /// Duplicate an action and all of its steps.
+        fn duplicate_action(&mut self, action_id: String) -> Result<(), CommandError>;
+        /// Toggle whether an action is enabled (cascades to its steps).
+        fn toggle_action_enabled(&mut self, action_id: String) -> Result<(), CommandError>;
+        /// Toggle modal dialog control for all dialog-capable steps in an action.
+        fn toggle_action_modal_control(&mut self, action_id: String) -> Result<(), CommandError>;
+        /// Toggle whether an individual action step is enabled.
+        fn toggle_action_step_enabled(
+            &mut self,
+            action_id: String,
+            step_id: String,
+        ) -> Result<(), CommandError>;
+        /// Toggle modal dialog pause for an individual action step.
+        fn toggle_action_step_modal_control(
+            &mut self,
+            action_id: String,
+            step_id: String,
+        ) -> Result<(), CommandError>;
+        /// Delete a step from an action.
+        fn delete_action_step(
+            &mut self,
+            action_id: String,
+            step_id: String,
+        ) -> Result<(), CommandError>;
+        /// Duplicate a step inside an action.
+        fn duplicate_action_step(
+            &mut self,
+            action_id: String,
+            step_id: String,
+        ) -> Result<(), CommandError>;
+        /// Reorder a step within an action from `from_index` to `to_index`.
+        fn reorder_action_step(
+            &mut self,
+            action_id: String,
+            from_index: i64,
+            to_index: i64,
+        ) -> Result<(), CommandError>;
+        /// Begin recording subsequent commands (and strokes if enabled) into `action_id`.
+        fn start_action_recording(&mut self, action_id: String) -> Result<(), CommandError>;
+        /// Stop active action recording.
+        fn stop_action_recording(&mut self) -> Result<(), CommandError>;
+        /// Enable or disable recording canvas tool strokes during action recording.
+        #[idempotent]
+        fn set_allow_tool_recording(&mut self, enabled: bool) -> Result<(), CommandError>;
+        /// Switch the Actions panel between list mode and Photoshop-style Button Mode.
+        #[idempotent]
+        fn set_actions_button_mode(&mut self, enabled: bool) -> Result<(), CommandError>;
+        /// Configure action playback speed mode and per-step pause duration in seconds.
+        #[idempotent]
+        fn set_action_playback_options(
+            &mut self,
+            mode: ActionPlaybackMode,
+            pause_seconds: f64,
+        ) -> Result<(), CommandError>;
+        /// Play an entire action from its first enabled step.
+        fn play_action(&mut self, action_id: String) -> Result<(), CommandError>;
+        /// Play an action starting from a specific step.
+        fn play_action_from_step(
+            &mut self,
+            action_id: String,
+            step_id: String,
+        ) -> Result<(), CommandError>;
+        /// Play the currently selected action (or from the currently selected step).
+        fn play_selected_action(&mut self) -> Result<(), CommandError>;
+        /// Stop an in-progress action playback.
+        fn stop_action_playback(&mut self) -> Result<(), CommandError>;
+        /// Resume action playback after a stop step prompt.
+        fn continue_action_after_stop(&mut self) -> Result<(), CommandError>;
+        /// Abort action playback at a stop step prompt.
+        fn abort_action_at_stop(&mut self) -> Result<(), CommandError>;
+        /// Insert a Photoshop-style Stop step into the active action.
+        fn insert_action_stop(
+            &mut self,
+            message: String,
+            allow_continue: bool,
+        ) -> Result<(), CommandError>;
+        /// Insert a menu/command item step into the active action.
+        fn insert_action_menu_item(
+            &mut self,
+            command_id: String,
+            label: String,
+        ) -> Result<(), CommandError>;
+        /// Insert an in-process JavaScript (`bern.cli`) script step into the active action.
+        fn insert_action_script(
+            &mut self,
+            title: String,
+            code: String,
+        ) -> Result<(), CommandError>;
+        /// Update message and allow-continue flag on an existing Stop step.
+        fn update_action_step_stop(
+            &mut self,
+            action_id: String,
+            step_id: String,
+            message: String,
+            allow_continue: bool,
+        ) -> Result<(), CommandError>;
+        /// Update title and JavaScript code on an existing Script step.
+        fn update_action_step_script(
+            &mut self,
+            action_id: String,
+            step_id: String,
+            title: String,
+            code: String,
+        ) -> Result<(), CommandError>;
+        /// Import a `.mra` or Photoshop `.atn` actions file from disk.
+        fn import_actions_file(&mut self, path: String) -> Result<(), CommandError>;
+        /// Export an action set to `.mra` (or `.atn` if supported) on disk.
+        fn export_action_set(
+            &mut self,
+            set_id: String,
+            output_path: String,
+        ) -> Result<(), CommandError>;
+        /// Reset built-in default actions.
+        fn reset_default_actions(&mut self) -> Result<(), CommandError>;
+        /// Remove all action sets and actions.
+        fn clear_all_actions(&mut self) -> Result<(), CommandError>;
+        /// Run a Photoshop-style batch action across a folder or all open documents.
+        fn run_batch_action(
+            &mut self,
+            set_id: String,
+            action_id: String,
+            source_kind: BatchSourceKind,
+            source_folder: String,
+            include_subfolders: bool,
+            dest_kind: BatchDestinationKind,
+            dest_folder: String,
+            export_format: BitmapExportFormat,
+            file_prefix: String,
+            file_suffix: String,
+            stop_on_error: bool,
+        ) -> Result<(), CommandError>;
+        /// Cancel an in-progress batch action run.
+        fn cancel_batch_action(&mut self) -> Result<(), CommandError>;
     }
 
     #[queries]

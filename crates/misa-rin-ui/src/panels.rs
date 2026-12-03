@@ -8,6 +8,7 @@
 //!     and fixed 28px bottom bare-icon CRUD bar)
 //! - iPad Collapsible Dock (`right_inspector_dock`): reuses the exact same panels in a 244px dock.
 
+use crate::actions_panel::*;
 use crate::state::{DesktopInnerTab, InspectorTab, StudioDraft};
 use crate::tool_bar::{scrub_tick_track, scrub_tick_track_props};
 use bern::prelude::*;
@@ -15,158 +16,118 @@ use misa_rin_protocol::misarin::{
     self, ColorPickerMode, DialogKind, LayerSummary, PerspectiveMode,
 };
 
+/// Shared 212px desktop inner dock column (`画室 | 3D·参考 | 动作`),
+/// reused by both default/CSP right dual-column dock and SAI2 left studio column.
+#[component]
+pub fn desktop_inner_dock_column(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Stack(variant: dock_column, width: 212) {
+            Column(gap: 0) {
+                Stack(variant: tab_strip, height: 30) {
+                    Row(gap: 8, padding_x: 8, padding_y: 0, height: 30, align: center) {
+                        Column(gap: 1, align: center) {
+                            if draft.desktop_inner_tab == DesktopInnerTab::Studio {
+                                Button(
+                                    id: inner_tab_studio_on,
+                                    label: tr! { "zh-Hans" => "画室", "zh-Hant" => "畫室", "en" => "Studio", "ja" => "アトリエ", "ko" => "스튜디오" },
+                                    height: 24,
+                                    prominence: plain,
+                                    variant: bare_tab_active,
+                                ) => draft.desktop_inner_tab.set(DesktopInnerTab::Studio)
+                                Stack(variant: active_accent_line, width: 28, height: 2) {}
+                            } else {
+                                Button(
+                                    id: inner_tab_studio_off,
+                                    label: tr! { "zh-Hans" => "画室", "zh-Hant" => "畫室", "en" => "Studio", "ja" => "アトリエ", "ko" => "스튜디오" },
+                                    height: 24,
+                                    prominence: plain,
+                                    variant: bare_tab_idle,
+                                ) => draft.desktop_inner_tab.set(DesktopInnerTab::Studio)
+                            }
+                        }
+                        Column(gap: 1, align: center) {
+                            if draft.desktop_inner_tab == DesktopInnerTab::Reference3d {
+                                Button(
+                                    id: inner_tab_ref3d_on,
+                                    label: tr! { "zh-Hans" => "3D·参考", "zh-Hant" => "3D·參考", "en" => "3D & Ref", "ja" => "3D・資料", "ko" => "3D/참고" },
+                                    height: 24,
+                                    prominence: plain,
+                                    variant: bare_tab_active,
+                                ) => draft.desktop_inner_tab.set(DesktopInnerTab::Reference3d)
+                                Stack(variant: active_accent_line, width: 42, height: 2) {}
+                            } else {
+                                Button(
+                                    id: inner_tab_ref3d_off,
+                                    label: tr! { "zh-Hans" => "3D·参考", "zh-Hant" => "3D·參考", "en" => "3D & Ref", "ja" => "3D・資料", "ko" => "3D/참고" },
+                                    height: 24,
+                                    prominence: plain,
+                                    variant: bare_tab_idle,
+                                ) => draft.desktop_inner_tab.set(DesktopInnerTab::Reference3d)
+                            }
+                        }
+                        Column(gap: 1, align: center) {
+                            if draft.desktop_inner_tab == DesktopInnerTab::Actions {
+                                Button(
+                                    id: inner_tab_actions_on,
+                                    label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                                    height: 24,
+                                    prominence: plain,
+                                    variant: bare_tab_active,
+                                ) => draft.desktop_inner_tab.set(DesktopInnerTab::Actions)
+                                Stack(variant: active_accent_line, width: 28, height: 2) {}
+                            } else {
+                                Button(
+                                    id: inner_tab_actions_off,
+                                    label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                                    height: 24,
+                                    prominence: plain,
+                                    variant: bare_tab_idle,
+                                ) => draft.desktop_inner_tab.set(DesktopInnerTab::Actions)
+                            }
+                        }
+                        Spacer
+                    }
+                }
+                Divider
+
+                match draft.desktop_inner_tab {
+                    DesktopInnerTab::Studio => {
+                        ScrollView(indicators: hidden) {
+                            Column(gap: 0) {
+                                if app.panels.navigator_open {
+                                    navigator_section(app: app)
+                                    Divider
+                                }
+                                color_wheel_section(app: app)
+                                Divider
+                                brush_quick_panel(app: app)
+                            }
+                        }
+                    }
+                    DesktopInnerTab::Reference3d => {
+                        ScrollView(indicators: hidden) {
+                            Column(gap: 8, padding: 8) {
+                                reference_and_3d_panel(app: app)
+                            }
+                        }
+                    }
+                    DesktopInnerTab::Actions => {
+                        actions_panel(app: app)
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// PC (`expanded`) side-by-side 2-column professional darkroom dock (~448px = 212px + 1px + 236px).
 #[component]
 pub fn right_desktop_dock(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Stack(variant: dock_panel) {
             Row(gap: 0) {
-                // Inner column (212px): 画室 (Navigator + Color Wheel + Brushes) | 3D·参考
-                Stack(variant: dock_column, width: 212) {
-                    Column(gap: 0) {
-                        // Ultra-light 2-word micro switcher (defaults to 画室)
-                        Stack(variant: tab_strip, height: 30) {
-                            Row(gap: 10, padding_x: 10, padding_y: 0, height: 30, align: center) {
-                                Column(gap: 1, align: center) {
-                                    if draft.desktop_inner_tab == DesktopInnerTab::Studio {
-                                        Tooltip(
-                                            content: tr! {
-                                                "zh-Hans" => "画室面板",
-                                                "zh-Hant" => "畫室面板",
-                                                "en" => "Studio Panel",
-                                                "ja" => "アトリエパネル",
-                                                "ko" => "스튜디오 패널"
-                                            },
-                                            detail: tr! {
-                                                "zh-Hans" => "集中显示导航器、HSV 色轮与常用笔刷，适合日常绘画流程。",
-                                                "zh-Hant" => "集中顯示導覽器、HSV 色輪與常用筆刷，適合日常繪畫流程。",
-                                                "en" => "Shows the navigator, HSV color wheel, and quick brushes for daily drawing.",
-                                                "ja" => "ナビゲーター・HSV カラーホイール・常用ブラシをまとめて表示します。",
-                                                "ko" => "내비게이터, HSV 색상환, 자주 쓰는 브러시를 한눈에 표시합니다."
-                                            },
-                                        ) {
-                                            Button(
-                                                id: inner_tab_studio_on,
-                                                label: tr! { "zh-Hans" => "画室", "zh-Hant" => "畫室", "en" => "Studio", "ja" => "アトリエ", "ko" => "스튜디오" },
-                                                height: 24,
-                                                prominence: plain,
-                                                variant: bare_tab_active,
-                                            ) => draft.desktop_inner_tab.set(DesktopInnerTab::Studio)
-                                        }
-                                        Stack(variant: active_accent_line, width: 28, height: 2) {}
-                                    } else {
-                                        Tooltip(
-                                            content: tr! {
-                                                "zh-Hans" => "画室面板",
-                                                "zh-Hant" => "畫室面板",
-                                                "en" => "Studio Panel",
-                                                "ja" => "アトリエパネル",
-                                                "ko" => "스튜디오 패널"
-                                            },
-                                            detail: tr! {
-                                                "zh-Hans" => "集中显示导航器、HSV 色轮与常用笔刷，适合日常绘画流程。",
-                                                "zh-Hant" => "集中顯示導覽器、HSV 色輪與常用筆刷，適合日常繪畫流程。",
-                                                "en" => "Shows the navigator, HSV color wheel, and quick brushes for daily drawing.",
-                                                "ja" => "ナビゲーター・HSV カラーホイール・常用ブラシをまとめて表示します。",
-                                                "ko" => "내비게이터, HSV 색상환, 자주 쓰는 브러시를 한눈에 표시합니다."
-                                            },
-                                        ) {
-                                            Button(
-                                                id: inner_tab_studio_off,
-                                                label: tr! { "zh-Hans" => "画室", "zh-Hant" => "畫室", "en" => "Studio", "ja" => "アトリエ", "ko" => "스튜디오" },
-                                                height: 24,
-                                                prominence: plain,
-                                                variant: bare_tab_idle,
-                                            ) => draft.desktop_inner_tab.set(DesktopInnerTab::Studio)
-                                        }
-                                    }
-                                }
-                                Column(gap: 1, align: center) {
-                                    if draft.desktop_inner_tab == DesktopInnerTab::Reference3d {
-                                        Tooltip(
-                                            content: tr! {
-                                                "zh-Hans" => "3D 与参考面板",
-                                                "zh-Hant" => "3D 與參考面板",
-                                                "en" => "3D & Reference Panel",
-                                                "ja" => "3D・資料パネル",
-                                                "ko" => "3D 및 레퍼런스 패널"
-                                            },
-                                            detail: tr! {
-                                                "zh-Hans" => "管理参考图卡片、Bedrock 3D 参考模型与多点透视尺辅助线。",
-                                                "zh-Hant" => "管理參考圖卡片、Bedrock 3D 參考模型與多點透視尺輔助線。",
-                                                "en" => "Manage reference cards, Bedrock 3D pose models, and perspective rulers.",
-                                                "ja" => "参照画像カード、Bedrock 3D モデル、多点パース定規を管理します。",
-                                                "ko" => "참고 이미지 카드, Bedrock 3D 모델과 투시 자 안내선을 관리합니다."
-                                            },
-                                        ) {
-                                            Button(
-                                                id: inner_tab_ref3d_on,
-                                                label: tr! { "zh-Hans" => "3D·参考", "zh-Hant" => "3D·參考", "en" => "3D & Ref", "ja" => "3D・資料", "ko" => "3D/참고" },
-                                                height: 24,
-                                                prominence: plain,
-                                                variant: bare_tab_active,
-                                            ) => draft.desktop_inner_tab.set(DesktopInnerTab::Reference3d)
-                                        }
-                                        Stack(variant: active_accent_line, width: 42, height: 2) {}
-                                    } else {
-                                        Tooltip(
-                                            content: tr! {
-                                                "zh-Hans" => "3D 与参考面板",
-                                                "zh-Hant" => "3D 與參考面板",
-                                                "en" => "3D & Reference Panel",
-                                                "ja" => "3D・資料パネル",
-                                                "ko" => "3D 및 레퍼런스 패널"
-                                            },
-                                            detail: tr! {
-                                                "zh-Hans" => "管理参考图卡片、Bedrock 3D 参考模型与多点透视尺辅助线。",
-                                                "zh-Hant" => "管理參考圖卡片、Bedrock 3D 參考模型與多點透視尺輔助線。",
-                                                "en" => "Manage reference cards, Bedrock 3D pose models, and perspective rulers.",
-                                                "ja" => "参照画像カード、Bedrock 3D モデル、多点パース定規を管理します。",
-                                                "ko" => "참고 이미지 카드, Bedrock 3D 모델과 투시 자 안내선을 관리합니다."
-                                            },
-                                        ) {
-                                            Button(
-                                                id: inner_tab_ref3d_off,
-                                                label: tr! { "zh-Hans" => "3D·参考", "zh-Hant" => "3D·參考", "en" => "3D & Ref", "ja" => "3D・資料", "ko" => "3D/참고" },
-                                                height: 24,
-                                                prominence: plain,
-                                                variant: bare_tab_idle,
-                                            ) => draft.desktop_inner_tab.set(DesktopInnerTab::Reference3d)
-                                        }
-                                    }
-                                }
-                                Spacer
-                            }
-                        }
-                        Divider
-
-                        match draft.desktop_inner_tab {
-                            DesktopInnerTab::Studio => {
-                                ScrollView(indicators: hidden) {
-                                    Column(gap: 0) {
-                                        if app.panels.navigator_open {
-                                            navigator_section(app: app)
-                                            Divider
-                                        }
-                                        color_wheel_section(app: app)
-                                        Divider
-                                        brush_quick_panel(app: app)
-                                    }
-                                }
-                            }
-                            DesktopInnerTab::Reference3d => {
-                                ScrollView(indicators: hidden) {
-                                    Column(gap: 8, padding: 8) {
-                                        reference_and_3d_panel(app: app)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
+                desktop_inner_dock_column(app: app)
                 Divider
-
                 // Outer column (~236px): Permanent full professional Layers panel
                 layers_panel_docked(app: app)
             }
@@ -180,172 +141,91 @@ pub fn right_inspector_dock(app: misarin::Client, #[session] draft: StudioDraft)
     ui! {
         Stack(variant: dock_panel) {
             Column(gap: 0) {
-                // Bare 3-tab darkroom header matching r3/ipad.png
+                // Bare 4-tab darkroom header matching r3/ipad.png + Actions
                 Stack(variant: tab_strip, height: 30) {
+                    ScrollView(axis: horizontal, indicators: hidden) {
                     Row(gap: 6, padding_x: 8, padding_y: 0, height: 30, align: center) {
                         Column(gap: 1, align: center) {
                             if draft.inspector_tab == InspectorTab::Layers {
-                                Tooltip(
-                                    content: tr! {
-                                        "zh-Hans" => "图层与导航器",
-                                        "zh-Hant" => "圖層與導覽器",
-                                        "en" => "Layers & Navigator",
-                                        "ja" => "レイヤー・ナビゲーター",
-                                        "ko" => "레이어 및 내비게이터"
-                                    },
-                                    detail: tr! {
-                                        "zh-Hans" => "查看画布缩略图并管理图层顺序、混合模式、不透明度与保护状态。",
-                                        "zh-Hant" => "檢視畫布縮圖並管理圖層順序、混合模式、不透明度與保護狀態。",
-                                        "en" => "Preview the full canvas and manage layer order, blend modes, and opacity.",
-                                        "ja" => "全体サムネイルの確認とレイヤーの順序・合成モード・不透明度を管理します。",
-                                        "ko" => "캔버스 썸네일을 확인하고 레이어 순서, 블렌드 모드, 불투명도를 관리합니다."
-                                    },
-                                ) {
-                                    Button(
-                                        id: ipad_tab_layers_on,
-                                        label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
-                                        height: 24,
-                                        prominence: plain,
-                                        variant: bare_tab_active,
-                                    ) => draft.inspector_tab.set(InspectorTab::Layers)
-                                }
-                                Stack(variant: active_accent_line, width: 32, height: 2) {}
+                                Button(
+                                    id: ipad_tab_layers_on,
+                                    label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
+                                    height: 24,
+                                    prominence: plain,
+                                    variant: bare_tab_active,
+                                ) => draft.inspector_tab.set(InspectorTab::Layers)
+                                Stack(variant: active_accent_line, width: 28, height: 2) {}
                             } else {
-                                Tooltip(
-                                    content: tr! {
-                                        "zh-Hans" => "图层与导航器",
-                                        "zh-Hant" => "圖層與導覽器",
-                                        "en" => "Layers & Navigator",
-                                        "ja" => "レイヤー・ナビゲーター",
-                                        "ko" => "레이어 및 내비게이터"
-                                    },
-                                    detail: tr! {
-                                        "zh-Hans" => "查看画布缩略图并管理图层顺序、混合模式、不透明度与保护状态。",
-                                        "zh-Hant" => "檢視畫布縮圖並管理圖層順序、混合模式、不透明度與保護狀態。",
-                                        "en" => "Preview the full canvas and manage layer order, blend modes, and opacity.",
-                                        "ja" => "全体サムネイルの確認とレイヤーの順序・合成モード・不透明度を管理します。",
-                                        "ko" => "캔버스 썸네일을 확인하고 레이어 순서, 블렌드 모드, 불투명도를 관리합니다."
-                                    },
-                                ) {
-                                    Button(
-                                        id: ipad_tab_layers_off,
-                                        label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
-                                        height: 24,
-                                        prominence: plain,
-                                        variant: bare_tab_idle,
-                                    ) => draft.inspector_tab.set(InspectorTab::Layers)
-                                }
+                                Button(
+                                    id: ipad_tab_layers_off,
+                                    label: tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" },
+                                    height: 24,
+                                    prominence: plain,
+                                    variant: bare_tab_idle,
+                                ) => draft.inspector_tab.set(InspectorTab::Layers)
                             }
                         }
                         Column(gap: 1, align: center) {
                             if draft.inspector_tab == InspectorTab::ColorBrush {
-                                Tooltip(
-                                    content: tr! {
-                                        "zh-Hans" => "色轮与笔刷",
-                                        "zh-Hant" => "色輪與筆刷",
-                                        "en" => "Color & Brushes",
-                                        "ja" => "色輪・ブラシ",
-                                        "ko" => "색상환 및 브러시"
-                                    },
-                                    detail: tr! {
-                                        "zh-Hans" => "快速调节前景色、选用赛璐璐快捷色块并切换常用笔刷预设。",
-                                        "zh-Hant" => "快速調節前景色、選用賽璐璐快捷色塊並切換常用筆刷預設。",
-                                        "en" => "Adjust colors on the wheel, pick cel swatches, and switch quick brushes.",
-                                        "ja" => "カラーホイールでの色選び、トレース線色見本、常用ブラシを切り替えます。",
-                                        "ko" => "색상환으로 색을 고르고 셀 색상칩과 자주 쓰는 브러시를 전환합니다."
-                                    },
-                                ) {
-                                    Button(
-                                        id: ipad_tab_cb_on,
-                                        label: tr! { "zh-Hans" => "色轮与笔刷", "zh-Hant" => "色輪與筆刷", "en" => "Color & Brush", "ja" => "色・ブラシ", "ko" => "색상/브러시" },
-                                        height: 24,
-                                        prominence: plain,
-                                        variant: bare_tab_active,
-                                    ) => draft.inspector_tab.set(InspectorTab::ColorBrush)
-                                }
-                                Stack(variant: active_accent_line, width: 56, height: 2) {}
+                                Button(
+                                    id: ipad_tab_cb_on,
+                                    label: tr! { "zh-Hans" => "色·笔", "zh-Hant" => "色·筆", "en" => "Color", "ja" => "色・筆", "ko" => "색·붓" },
+                                    height: 24,
+                                    prominence: plain,
+                                    variant: bare_tab_active,
+                                ) => draft.inspector_tab.set(InspectorTab::ColorBrush)
+                                Stack(variant: active_accent_line, width: 32, height: 2) {}
                             } else {
-                                Tooltip(
-                                    content: tr! {
-                                        "zh-Hans" => "色轮与笔刷",
-                                        "zh-Hant" => "色輪與筆刷",
-                                        "en" => "Color & Brushes",
-                                        "ja" => "色輪・ブラシ",
-                                        "ko" => "색상환 및 브러시"
-                                    },
-                                    detail: tr! {
-                                        "zh-Hans" => "快速调节前景色、选用赛璐璐快捷色块并切换常用笔刷预设。",
-                                        "zh-Hant" => "快速調節前景色、選用賽璐璐快捷色塊並切換常用筆刷預設。",
-                                        "en" => "Adjust colors on the wheel, pick cel swatches, and switch quick brushes.",
-                                        "ja" => "カラーホイールでの色選び、トレース線色見本、常用ブラシを切り替えます。",
-                                        "ko" => "색상환으로 색을 고르고 셀 색상칩과 자주 쓰는 브러시를 전환합니다."
-                                    },
-                                ) {
-                                    Button(
-                                        id: ipad_tab_cb_off,
-                                        label: tr! { "zh-Hans" => "色轮与笔刷", "zh-Hant" => "色輪與筆刷", "en" => "Color & Brush", "ja" => "色・ブラシ", "ko" => "색상/브러시" },
-                                        height: 24,
-                                        prominence: plain,
-                                        variant: bare_tab_idle,
-                                    ) => draft.inspector_tab.set(InspectorTab::ColorBrush)
-                                }
+                                Button(
+                                    id: ipad_tab_cb_off,
+                                    label: tr! { "zh-Hans" => "色·笔", "zh-Hant" => "色·筆", "en" => "Color", "ja" => "色・筆", "ko" => "색·붓" },
+                                    height: 24,
+                                    prominence: plain,
+                                    variant: bare_tab_idle,
+                                ) => draft.inspector_tab.set(InspectorTab::ColorBrush)
                             }
                         }
                         Column(gap: 1, align: center) {
                             if draft.inspector_tab == InspectorTab::Reference3d {
-                                Tooltip(
-                                    content: tr! {
-                                        "zh-Hans" => "参考与 3D 面板",
-                                        "zh-Hant" => "參考與 3D 面板",
-                                        "en" => "Reference & 3D Panel",
-                                        "ja" => "資料・3D パネル",
-                                        "ko" => "참고 및 3D 패널"
-                                    },
-                                    detail: tr! {
-                                        "zh-Hans" => "管理参考图卡片、Bedrock 3D 参考模型与多点透视尺辅助线。",
-                                        "zh-Hant" => "管理參考圖卡片、Bedrock 3D 參考模型與多點透視尺輔助線。",
-                                        "en" => "Manage reference cards, Bedrock 3D pose models, and perspective rulers.",
-                                        "ja" => "参照画像カード、Bedrock 3D モデル、多点パース定規を管理します。",
-                                        "ko" => "참고 이미지 카드, Bedrock 3D 모델과 투시 자 안내선을 관리합니다."
-                                    },
-                                ) {
-                                    Button(
-                                        id: ipad_tab_ref_on,
-                                        label: tr! { "zh-Hans" => "参考与 3D", "zh-Hant" => "參考與 3D", "en" => "Ref & 3D", "ja" => "資料・3D", "ko" => "참고/3D" },
-                                        height: 24,
-                                        prominence: plain,
-                                        variant: bare_tab_active,
-                                    ) => draft.inspector_tab.set(InspectorTab::Reference3d)
-                                }
-                                Stack(variant: active_accent_line, width: 48, height: 2) {}
+                                Button(
+                                    id: ipad_tab_ref_on,
+                                    label: tr! { "zh-Hans" => "3D·参考", "zh-Hant" => "3D·參考", "en" => "3D", "ja" => "3D", "ko" => "3D" },
+                                    height: 24,
+                                    prominence: plain,
+                                    variant: bare_tab_active,
+                                ) => draft.inspector_tab.set(InspectorTab::Reference3d)
+                                Stack(variant: active_accent_line, width: 32, height: 2) {}
                             } else {
-                                Tooltip(
-                                    content: tr! {
-                                        "zh-Hans" => "参考与 3D 面板",
-                                        "zh-Hant" => "參考與 3D 面板",
-                                        "en" => "Reference & 3D Panel",
-                                        "ja" => "資料・3D パネル",
-                                        "ko" => "참고 및 3D 패널"
-                                    },
-                                    detail: tr! {
-                                        "zh-Hans" => "管理参考图卡片、Bedrock 3D 参考模型与多点透视尺辅助线。",
-                                        "zh-Hant" => "管理參考圖卡片、Bedrock 3D 參考模型與多點透視尺輔助線。",
-                                        "en" => "Manage reference cards, Bedrock 3D pose models, and perspective rulers.",
-                                        "ja" => "参照画像カード、Bedrock 3D モデル、多点パース定規を管理します。",
-                                        "ko" => "참고 이미지 카드, Bedrock 3D 모델과 투시 자 안내선을 관리합니다."
-                                    },
-                                ) {
-                                    Button(
-                                        id: ipad_tab_ref_off,
-                                        label: tr! { "zh-Hans" => "参考与 3D", "zh-Hant" => "參考與 3D", "en" => "Ref & 3D", "ja" => "資料・3D", "ko" => "참고/3D" },
-                                        height: 24,
-                                        prominence: plain,
-                                        variant: bare_tab_idle,
-                                    ) => draft.inspector_tab.set(InspectorTab::Reference3d)
-                                }
+                                Button(
+                                    id: ipad_tab_ref_off,
+                                    label: tr! { "zh-Hans" => "3D·参考", "zh-Hant" => "3D·參考", "en" => "3D", "ja" => "3D", "ko" => "3D" },
+                                    height: 24,
+                                    prominence: plain,
+                                    variant: bare_tab_idle,
+                                ) => draft.inspector_tab.set(InspectorTab::Reference3d)
                             }
                         }
-                        Spacer
+                        Column(gap: 1, align: center) {
+                            if draft.inspector_tab == InspectorTab::Actions {
+                                Button(
+                                    id: ipad_tab_actions_on,
+                                    label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                                    height: 24,
+                                    prominence: plain,
+                                    variant: bare_tab_active,
+                                ) => draft.inspector_tab.set(InspectorTab::Actions)
+                                Stack(variant: active_accent_line, width: 28, height: 2) {}
+                            } else {
+                                Button(
+                                    id: ipad_tab_actions_off,
+                                    label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                                    height: 24,
+                                    prominence: plain,
+                                    variant: bare_tab_idle,
+                                ) => draft.inspector_tab.set(InspectorTab::Actions)
+                            }
+                        }
+                    }
                     }
                 }
                 Divider
@@ -375,6 +255,9 @@ pub fn right_inspector_dock(app: misarin::Client, #[session] draft: StudioDraft)
                                 reference_and_3d_panel(app: app)
                             }
                         }
+                    }
+                    InspectorTab::Actions => {
+                        actions_panel(app: app)
                     }
                 }
             }

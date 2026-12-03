@@ -5,6 +5,7 @@
 //! FontPicker, Filter (12 real-time filters including ColorRange 1–256 quantization),
 //! and Floating Palette Manager.
 
+use crate::actions_dialogs::*;
 use crate::dialogs_3d::*;
 use crate::dialogs_project::*;
 use crate::state::{NewCanvasBg, StudioDraft};
@@ -37,6 +38,15 @@ pub fn dialog_host(app: misarin::Client) -> impl View {
             // so the user can zoom/pan and compare live preview without obstructing the canvas center.
             DialogKind::Filter => {}
             DialogKind::BedrockBake => { bedrock_bake_modal(app: app) }
+            DialogKind::NewActionSet => { new_action_set_modal(app: app) }
+            DialogKind::NewAction => { new_action_modal(app: app) }
+            DialogKind::ActionOptions => { action_options_modal(app: app) }
+            DialogKind::ActionPlaybackOptions => { action_playback_options_modal(app: app) }
+            DialogKind::InsertActionStop => { insert_action_stop_modal(app: app) }
+            DialogKind::InsertActionMenuItem => { insert_action_menu_item_modal(app: app) }
+            DialogKind::InsertActionScript => { insert_action_script_modal(app: app) }
+            DialogKind::ActionStopPrompt => { action_stop_prompt_modal(app: app) }
+            DialogKind::BatchProcess => { batch_process_modal(app: app) }
         }
     }
 }

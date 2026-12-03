@@ -57,6 +57,16 @@ pub fn compact_main_menu(app: misarin::Client, #[session] draft: StudioDraft) ->
                 label: tr! { "zh-Hans" => "导出作品…", "zh-Hant" => "匯出作品…", "en" => "Export Artwork…", "ja" => "書き出し…", "ko" => "내보내기…" },
                 icon: "assets/icons/export.svg",
             ) => app.open_dialog(DialogKind::Export)
+            MenuItem(
+                id: tm_batch,
+                label: tr! { "zh-Hans" => "批处理…", "zh-Hant" => "批次處理…", "en" => "Batch…", "ja" => "バッチ…", "ko" => "일괄 처리…" },
+                icon: "assets/icons/play.svg",
+            ) => app.open_dialog(DialogKind::BatchProcess)
+            MenuItem(
+                id: tm_actions_panel,
+                label: tr! { "zh-Hans" => "动作面板", "zh-Hant" => "動作面板", "en" => "Actions Panel", "ja" => "アクションパネル", "ko" => "액션 패널" },
+                icon: "assets/icons/sliders.svg",
+            ) => app.open_actions_panel()
             Divider
             // Edit & Selection
             MenuItem(
@@ -197,6 +207,8 @@ pub fn command_palette_modal(app: misarin::Client, #[session] draft: StudioDraft
                                     Button(id: cp_new, label: tr! { "zh-Hans" => "新建画布", "zh-Hant" => "新建畫布", "en" => "New Canvas", "ja" => "新規キャンバス", "ko" => "새 캔버스" }, variant: sharp_btn) => app.open_dialog(DialogKind::NewCanvas)
                                     Button(id: cp_save, label: tr! { "zh-Hans" => "保存 .rin", "zh-Hant" => "儲存 .rin", "en" => "Save .rin", "ja" => ".rin 保存", "ko" => ".rin 저장" }, variant: sharp_btn) => app.save_project()
                                     Button(id: cp_export, label: tr! { "zh-Hans" => "导出作品", "zh-Hant" => "匯出作品", "en" => "Export", "ja" => "書き出し", "ko" => "내보내기" }, variant: sharp_btn) => app.open_dialog(DialogKind::Export)
+                                    Button(id: cp_actions, label: tr! { "zh-Hans" => "动作面板", "zh-Hant" => "動作面板", "en" => "Actions Panel", "ja" => "アクションパネル", "ko" => "액션 패널" }, variant: sharp_btn) => app.open_actions_panel()
+                                    Button(id: cp_batch, label: tr! { "zh-Hans" => "批处理…", "zh-Hant" => "批次處理…", "en" => "Batch…", "ja" => "バッチ…", "ko" => "일괄 처리…" }, variant: sharp_btn) => app.open_dialog(DialogKind::BatchProcess)
                                     Button(id: cp_img_size, label: tr! { "zh-Hans" => "图像大小", "zh-Hant" => "圖像大小", "en" => "Image Size", "ja" => "画像解像度", "ko" => "이미지 크기" }, variant: sharp_btn) => app.open_dialog(DialogKind::ImageSize)
                                     Button(id: cp_cvs_size, label: tr! { "zh-Hans" => "画布大小", "zh-Hant" => "畫布大小", "en" => "Canvas Size", "ja" => "キャンバスサイズ", "ko" => "캔버스 크기" }, variant: sharp_btn) => app.open_dialog(DialogKind::CanvasSize)
                                     Button(id: cp_rot_cw, label: tr! { "zh-Hans" => "旋转 90° CW", "zh-Hant" => "旋轉 90° CW", "en" => "Rotate 90° CW", "ja" => "90° 右回転", "ko" => "90° 시계 회전" }, variant: sharp_btn) => app.rotate_canvas_90_cw()

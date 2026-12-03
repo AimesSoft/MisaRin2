@@ -4,6 +4,8 @@
 //!   (App / File / Edit / Image / Layer / Selection / Filter / Tools / View / Workspace / Window)
 //! - Unified PC (`expanded`) / iPad (`medium`) / iPhone (`compact`) workspace shell.
 
+pub mod actions_dialogs;
+pub mod actions_panel;
 pub mod canvas_view;
 pub mod dialogs;
 pub mod dialogs_3d;
@@ -14,7 +16,7 @@ pub mod state;
 pub mod tool_bar;
 pub mod workspace;
 
-use crate::state::StudioDraft;
+use crate::state::{DesktopInnerTab, StudioDraft};
 use crate::workspace::*;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
@@ -348,6 +350,200 @@ style! {
         pressed: background(selection.background) + foreground(selection.foreground),
         disabled: foreground(disabled.foreground),
     }
+
+    // --- Actions panel rows, recording, modal toggle, and PS 8-color tags / Button Mode ---
+    Stack.action_set_row {
+        background: surface.panel,
+        corner: 0,
+    }
+    Stack.action_set_row_selected {
+        background: fill.strong,
+        corner: 0,
+    }
+    Stack.action_row {
+        background: surface.raised,
+        corner: 0,
+    }
+    Stack.action_row_selected {
+        background: fill.strong,
+        corner: 0,
+    }
+    Stack.action_row_playing {
+        background: color(light: "#D6E8FA", dark: "#223A54"),
+        corner: 0,
+    }
+    Stack.action_rec_dot {
+        background: color(light: "#D93025", dark: "#EF4444"),
+        corner: 4,
+    }
+    Stack.action_dot_red {
+        background: color(light: "#D93B3B", dark: "#E05252"),
+        corner: 3,
+    }
+    Stack.action_dot_orange {
+        background: color(light: "#D97A2B", dark: "#E68A3E"),
+        corner: 3,
+    }
+    Stack.action_dot_yellow {
+        background: color(light: "#C9A227", dark: "#DFB838"),
+        corner: 3,
+    }
+    Stack.action_dot_green {
+        background: color(light: "#369457", dark: "#48B36D"),
+        corner: 3,
+    }
+    Stack.action_dot_blue {
+        background: color(light: "#2F74C0", dark: "#4B91DE"),
+        corner: 3,
+    }
+    Stack.action_dot_purple {
+        background: color(light: "#7F52B8", dark: "#9B70D4"),
+        corner: 3,
+    }
+    Stack.action_dot_gray {
+        background: color(light: "#7A7A82", dark: "#8E8E96"),
+        corner: 3,
+    }
+    IconButton.action_rec_on {
+        foreground: color(light: "#D93025", dark: "#EF4444"),
+        corner: 2,
+        padding: 4,
+        hover: background(fill.strong) + foreground(color(light: "#B91C1C", dark: "#F87171")),
+        pressed: background(selection.background) + foreground(color(light: "#D93025", dark: "#EF4444")),
+        disabled: foreground(disabled.foreground),
+    }
+    IconButton.action_modal_off {
+        foreground: color(light: "#9A9AA6", dark: "#585862"),
+        corner: 2,
+        padding: 1,
+        hover: background(fill.strong) + foreground(icon.primary),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
+    }
+    IconButton.action_modal_partial {
+        background: color(light: "#FEE2E2", dark: "#5C1B1B"),
+        foreground: color(light: "#DC2626", dark: "#F87171"),
+        border: color(light: "#DC2626", dark: "#EF4444"),
+        corner: 2,
+        padding: 1,
+        hover: background(color(light: "#FECACA", dark: "#7A2222")) + foreground(color(light: "#B91C1C", dark: "#FCA5A5")) + border(color(light: "#B91C1C", dark: "#F87171")),
+        pressed: background(color(light: "#FCA5A5", dark: "#991B1B")) + foreground(color(light: "#991B1B", dark: "#FFFFFF")) + border(color(light: "#991B1B", dark: "#FCA5A5")),
+        disabled: background(disabled.surface) + foreground(disabled.foreground) + border(control.border),
+    }
+    IconButton.action_modal_on {
+        background: accent,
+        foreground: on_accent,
+        border: accent,
+        corner: 2,
+        padding: 1,
+        hover: background(selection.foreground) + foreground(on_accent) + border(selection.foreground),
+        pressed: background(text.primary) + foreground(on_accent) + border(text.primary),
+        disabled: background(disabled.surface) + foreground(disabled.foreground) + border(control.border),
+    }
+    IconButton.action_check_on {
+        foreground: icon.primary,
+        corner: 2,
+        padding: 1,
+        hover: background(fill.strong) + foreground(selection.foreground),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
+    }
+    IconButton.action_check_off {
+        foreground: disabled.foreground,
+        corner: 2,
+        padding: 1,
+        hover: background(fill.strong) + foreground(icon.primary),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
+    }
+    IconButton.action_twisty {
+        foreground: icon.secondary,
+        corner: 2,
+        padding: 1,
+        hover: background(fill.strong) + foreground(icon.primary),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
+    }
+    Button.action_btn_none {
+        background: fill.subtle,
+        foreground: text.primary,
+        border: control.border,
+        corner: 2,
+        padding: 5,
+        hover: background(fill.strong) + foreground(selection.foreground) + border(control.border),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
+    }
+    Button.action_btn_red {
+        background: color(light: "#E55353", dark: "#8C2D2D"),
+        foreground: color(light: "#FFFFFF", dark: "#F5F5F5"),
+        border: color(light: "#C93E3E", dark: "#B03E3E"),
+        corner: 2,
+        padding: 5,
+        hover: background(color(light: "#D44242", dark: "#A33636")) + foreground(color(light: "#FFFFFF", dark: "#FFFFFF")),
+        pressed: background(color(light: "#B83333", dark: "#752323")) + foreground(color(light: "#FFFFFF", dark: "#FFFFFF")),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
+    }
+    Button.action_btn_orange {
+        background: color(light: "#E28336", dark: "#8F4F1C"),
+        foreground: color(light: "#FFFFFF", dark: "#F5F5F5"),
+        border: color(light: "#C76D24", dark: "#B26426"),
+        corner: 2,
+        padding: 5,
+        hover: background(color(light: "#D17226", dark: "#A65C22")) + foreground(color(light: "#FFFFFF", dark: "#FFFFFF")),
+        pressed: background(color(light: "#B55F1B", dark: "#784115")) + foreground(color(light: "#FFFFFF", dark: "#FFFFFF")),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
+    }
+    Button.action_btn_yellow {
+        background: color(light: "#D9B234", dark: "#826B1C"),
+        foreground: color(light: "#1C1C1E", dark: "#F5F5F5"),
+        border: color(light: "#BD9822", dark: "#A68928"),
+        corner: 2,
+        padding: 5,
+        hover: background(color(light: "#C7A128", dark: "#997E24")) + foreground(color(light: "#141416", dark: "#FFFFFF")),
+        pressed: background(color(light: "#AD8A1D", dark: "#6E5A16")) + foreground(color(light: "#141416", dark: "#FFFFFF")),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
+    }
+    Button.action_btn_green {
+        background: color(light: "#3E9B5F", dark: "#24633B"),
+        foreground: color(light: "#FFFFFF", dark: "#F5F5F5"),
+        border: color(light: "#30824D", dark: "#327E4D"),
+        corner: 2,
+        padding: 5,
+        hover: background(color(light: "#338951", dark: "#2D7848")) + foreground(color(light: "#FFFFFF", dark: "#FFFFFF")),
+        pressed: background(color(light: "#277041", dark: "#1C4F2F")) + foreground(color(light: "#FFFFFF", dark: "#FFFFFF")),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
+    }
+    Button.action_btn_blue {
+        background: color(light: "#397EC8", dark: "#245282"),
+        foreground: color(light: "#FFFFFF", dark: "#F5F5F5"),
+        border: color(light: "#2B69AC", dark: "#336BA6"),
+        corner: 2,
+        padding: 5,
+        hover: background(color(light: "#2E6FB5", dark: "#2D639C")) + foreground(color(light: "#FFFFFF", dark: "#FFFFFF")),
+        pressed: background(color(light: "#235B96", dark: "#1B4169")) + foreground(color(light: "#FFFFFF", dark: "#FFFFFF")),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
+    }
+    Button.action_btn_purple {
+        background: color(light: "#8458C2", dark: "#543482"),
+        foreground: color(light: "#FFFFFF", dark: "#F5F5F5"),
+        border: color(light: "#6E44AA", dark: "#6C46A3"),
+        corner: 2,
+        padding: 5,
+        hover: background(color(light: "#7449B0", dark: "#644099")) + foreground(color(light: "#FFFFFF", dark: "#FFFFFF")),
+        pressed: background(color(light: "#5E3894", dark: "#43286B")) + foreground(color(light: "#FFFFFF", dark: "#FFFFFF")),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
+    }
+    Button.action_btn_gray {
+        background: color(light: "#787880", dark: "#4C4C52"),
+        foreground: color(light: "#FFFFFF", dark: "#F5F5F5"),
+        border: color(light: "#62626A", dark: "#66666E"),
+        corner: 2,
+        padding: 5,
+        hover: background(color(light: "#696970", dark: "#5C5C63")) + foreground(color(light: "#FFFFFF", dark: "#FFFFFF")),
+        pressed: background(color(light: "#55555C", dark: "#3D3D42")) + foreground(color(light: "#FFFFFF", dark: "#FFFFFF")),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
+    }
 }
 
 #[component]
@@ -446,6 +642,13 @@ pub fn app(
                         save: draft.export_sai2_path,
                         suggested_name: tr! { "zh-Hans" => "artwork.sai2", "zh-Hant" => "artwork.sai2", "en" => "artwork.sai2", "ja" => "artwork.sai2", "ko" => "artwork.sai2" },
                     ) => app.export_sai2(draft.export_sai2_path)
+                    Divider
+                    CommandMenu(label: tr! { "zh-Hans" => "自动", "zh-Hant" => "自動", "en" => "Automate", "ja" => "自動処理", "ko" => "자동화" }) {
+                        CommandItem(
+                            id: mb_batch_process,
+                            label: tr! { "zh-Hans" => "批处理…", "zh-Hant" => "批次處理…", "en" => "Batch…", "ja" => "バッチ…", "ko" => "일괄 처리…" },
+                        ) => app.open_dialog(DialogKind::BatchProcess)
+                    }
                     Divider
                     CommandItem(
                         id: mb_close_tab,
@@ -739,6 +942,12 @@ pub fn app(
 
                 // 11. Window menu
                 CommandMenu(role: window) {
+                    CommandItem(
+                        id: mb_win_actions,
+                        label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
+                        checked: draft.desktop_inner_tab == DesktopInnerTab::Actions,
+                    ) => app.open_actions_panel()
+                    Divider
                     CommandItem(
                         id: mb_fullscreen,
                         label: tr! { "zh-Hans" => "切换全屏", "zh-Hant" => "切換全螢幕", "en" => "Toggle Fullscreen", "ja" => "フルスクリーン切替", "ko" => "전체 화면 전환" },

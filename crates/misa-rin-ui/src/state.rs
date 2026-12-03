@@ -2,7 +2,9 @@
 
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
-    CanvasAnchor, CubeExportFormat, PaletteExportFormat, ResampleMode, WorkspaceLayout,
+    ActionLabelColor, ActionPlaybackMode, BatchDestinationKind, BatchSourceKind,
+    BitmapExportFormat, CanvasAnchor, CubeExportFormat, PaletteExportFormat, ResampleMode,
+    WorkspaceLayout,
 };
 
 /// Right inspector dock tab (used by iPad collapsible dock).
@@ -14,6 +16,8 @@ pub enum InspectorTab {
     ColorBrush,
     #[label(tr! { "zh-Hans" => "参考与 3D", "zh-Hant" => "參考與 3D", "en" => "Ref & 3D", "ja" => "資料・3D", "ko" => "레퍼런스/3D" })]
     Reference3d,
+    #[label(tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" })]
+    Actions,
 }
 
 /// Desktop inner dock column switcher (default Studio = Navigator + Color Wheel + Brushes).
@@ -23,6 +27,8 @@ pub enum DesktopInnerTab {
     Studio,
     #[label(tr! { "zh-Hans" => "3D·参考", "zh-Hant" => "3D·參考", "en" => "3D & Ref", "ja" => "3D・資料", "ko" => "3D/참고" })]
     Reference3d,
+    #[label(tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" })]
+    Actions,
 }
 
 /// Compact (iPhone) bottom sheet page.
@@ -38,6 +44,8 @@ pub enum CompactSheet {
     Layers,
     #[label(tr! { "zh-Hans" => "画布与 3D", "zh-Hant" => "畫布與 3D", "en" => "Canvas & 3D", "ja" => "キャンバス・3D", "ko" => "캔버스/3D" })]
     Canvas3d,
+    #[label(tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" })]
+    Actions,
 }
 
 /// New canvas background choice (4 presets matching MisaRin).
@@ -274,4 +282,39 @@ pub struct StudioDraft {
     pub dynamics_pop_open: bool,
     pub persp_pop_open: bool,
     pub brush_pop_open: bool,
+
+    // --- Actions panel & dialogs ---
+    pub import_actions_file: Option<MediaSource>,
+    pub export_action_set_path: String,
+    pub batch_source_folder: Option<MediaSource>,
+    pub batch_dest_folder: Option<MediaSource>,
+    pub batch_source_folder_path: String,
+    pub batch_dest_folder_path: String,
+    pub action_step_move_from: i64,
+    pub action_step_move_to: i64,
+    pub action_set_name: String,
+    pub action_name: String,
+    pub action_target_set_id: String,
+    pub action_shortcut: String,
+    pub action_color: ActionLabelColor,
+    pub action_playback_mode: ActionPlaybackMode,
+    #[initial(1.0)]
+    pub action_pause_seconds: f64,
+    pub action_stop_message: String,
+    #[initial(true)]
+    pub action_stop_allow_continue: bool,
+    pub action_menu_cmd_id: String,
+    pub action_menu_label: String,
+    pub action_script_title: String,
+    #[initial("await bern.cli(\"misarin.duplicate_layer\", {});")]
+    pub action_script_code: String,
+    pub batch_set_id: String,
+    pub batch_action_id: String,
+    pub batch_source_kind: BatchSourceKind,
+    pub batch_include_subfolders: bool,
+    pub batch_dest_kind: BatchDestinationKind,
+    pub batch_export_format: BitmapExportFormat,
+    pub batch_prefix: String,
+    pub batch_suffix: String,
+    pub batch_stop_on_error: bool,
 }

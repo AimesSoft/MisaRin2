@@ -1618,6 +1618,8 @@ pub struct CoreState {
     pub pending_perspective_undo: Option<PendingPerspectiveTransaction>,
     /// Active continuous text style/rotation slider drag transaction.
     pub pending_text_draft_undo: Option<PendingTextDraftTransaction>,
+    /// Photoshop-style Actions library, recorder, async playback & batch runtime.
+    pub actions: crate::actions::ActionsRuntime,
 }
 
 impl Drop for CoreState {
@@ -1861,6 +1863,7 @@ impl CoreState {
             ((init_prim >> 8) & 0xff) as u8,
             (init_prim & 0xff) as u8,
         );
+        let actions = crate::actions::ActionsRuntime::load(&user_data_dir);
         let filter_generation = Arc::new(AtomicU64::new(0));
         let filter_worker = FilterAsyncWorker::new(Arc::clone(&filter_generation));
         let mut core = Self {
@@ -1938,6 +1941,7 @@ impl CoreState {
             pending_opacity_undo: None,
             pending_perspective_undo: None,
             pending_text_draft_undo: None,
+            actions,
         };
         core.refresh_project_lists();
         let _ = core.refresh_bedrock_preview();
@@ -3024,10 +3028,12 @@ impl CoreState {
             id
         };
 
+        let td_for_record = td.clone();
         self.documents[active_idx]
             .write_rendered_text_into_layer(&target_id, &bitmap, drag_dx, drag_dy, td)?;
         self.documents[active_idx].mark_overlay_changed();
         self.schedule_thumbnail_refresh();
+        self.record_text_layer_step(&td_for_record);
         self.status_notice = "已渲染文本图层".to_string();
         Ok(true)
     }
@@ -4436,6 +4442,56 @@ impl CoreState {
         } else {
             None
         };
+        let stroke_recordable_tool = matches!(
+            effective_tool,
+            CanvasTool::Pen
+                | CanvasTool::Eraser
+                | CanvasTool::Spray
+                | CanvasTool::Smudge
+                | CanvasTool::Liquify
+        );
+        if kind == POINTER_DOWN
+            && stroke_recordable_tool
+            && self.actions.is_tool_recording_active()
+        {
+            let stroke_size = match effective_tool {
+                CanvasTool::Eraser => self.prefs.eraser_stroke_width,
+                CanvasTool::Spray => self.prefs.spray_stroke_width,
+                CanvasTool::Smudge => self.prefs.smudge_stroke_width,
+                CanvasTool::Liquify => self.prefs.liquify_stroke_width,
+                _ => self.prefs.pen_stroke_width,
+            };
+            let hardness = self.effective_brush_preset().hardness;
+            self.actions.begin_stroke_capture(
+                effective_tool.clone(),
+                primary_color,
+                stroke_size,
+                1.0,
+                hardness,
+                is_erase_tool,
+                misa_rin_formats::actions::RecordedStrokePoint {
+                    x,
+                    y,
+                    pressure: mapped_pressure,
+                    tilt_x,
+                    tilt_y,
+                    dt_ms: 0.0,
+                },
+                timestamp_ms,
+            );
+        } else if kind == POINTER_MOVE && self.actions.stroke_capture.is_some() {
+            self.actions.push_stroke_capture_point(
+                x,
+                y,
+                mapped_pressure,
+                tilt_x,
+                tilt_y,
+                timestamp_ms,
+            );
+        } else if kind == POINTER_CANCEL {
+            self.actions.cancel_stroke_capture();
+        }
+
         let changed = match kind {
             POINTER_DOWN => self.pointer_down_impl(
                 effective_tool,
@@ -4471,6 +4527,14 @@ impl CoreState {
             ),
             _ => false,
         };
+
+        if kind == POINTER_UP {
+            if changed {
+                self.actions.finish_stroke_capture(Some(Point2::new(x, y)));
+            } else {
+                self.actions.cancel_stroke_capture();
+            }
+        }
 
         if kind != POINTER_MOVE {
             let active_now = self.active_doc().active_stroke.is_some()
@@ -5010,9 +5074,11 @@ impl CoreState {
                 let contiguous = self.prefs.bucket_contiguous;
                 let swallow = self.prefs.bucket_swallow_color_line;
                 let swallow_mode = swallow_mode_from_pref(self.prefs.bucket_swallow_color_line_mode);
-                self.active_doc_mut().apply_bucket_fill(
-                    pos.x.round() as i32,
-                    pos.y.round() as i32,
+                let fx = pos.x.round() as i32;
+                let fy = pos.y.round() as i32;
+                let filled = self.active_doc_mut().apply_bucket_fill(
+                    fx,
+                    fy,
                     primary_color,
                     tol,
                     gap,
@@ -5022,18 +5088,65 @@ impl CoreState {
                     swallow,
                     swallow_mode,
                     history_limit,
-                )
+                );
+                if filled && self.actions.is_recording_active() {
+                    self.actions.record_command(
+                        "misarin.canvas_bucket_fill",
+                        json!({
+                            "x": fx as i64,
+                            "y": fy as i64,
+                            "tolerance": tol as i64,
+                            "fill_gap": gap as i64,
+                            "antialias_level": aa as i64,
+                            "sample_all_layers": all_layers,
+                            "contiguous": contiguous,
+                            "swallow_color_line": swallow,
+                        }),
+                        Some(misa_rin_formats::actions::LayerTargetRef::Active),
+                        "油漆桶填充",
+                        format!("坐标 ({fx}, {fy}) · 容差 {tol}"),
+                        vec![
+                            format!("位置: ({fx}, {fy})"),
+                            format!("容差: {tol}, 间隙闭合: {gap}, 抗锯齿: {aa}"),
+                            format!("连续: {}, 取样全部图层: {}", contiguous, all_layers),
+                        ],
+                        false,
+                    );
+                }
+                filled
             }
             CanvasTool::MagicWand => {
                 let tol = self.prefs.magic_wand_tolerance as i32;
                 let additive = self.selection_additive || (modifiers & MOD_SHIFT) != 0;
-                self.active_doc_mut().apply_magic_wand(
-                    pos.x.round() as i32,
-                    pos.y.round() as i32,
+                let wx = pos.x.round() as i32;
+                let wy = pos.y.round() as i32;
+                let ok = self.active_doc_mut().apply_magic_wand(
+                    wx,
+                    wy,
                     tol,
                     additive,
                     history_limit,
-                )
+                );
+                if ok && self.actions.is_recording_active() {
+                    self.actions.record_command(
+                        "misarin.canvas_magic_wand",
+                        json!({
+                            "x": wx as i64,
+                            "y": wy as i64,
+                            "tolerance": tol as i64,
+                            "additive": additive,
+                        }),
+                        None,
+                        "魔棒选区",
+                        format!("坐标 ({wx}, {wy}) · 容差 {tol}"),
+                        vec![
+                            format!("位置: ({wx}, {wy})"),
+                            format!("容差: {tol}, 累加: {additive}"),
+                        ],
+                        false,
+                    );
+                }
+                ok
             }
             CanvasTool::PerspectivePen => {
                 let perspective_active = self.active_doc().perspective.enabled
@@ -5346,6 +5459,22 @@ impl CoreState {
                         doc.polygon_last_tap_pos = None;
                         doc.selection_preview = None;
                         doc.mark_overlay_changed();
+                        if self.actions.is_recording_active() {
+                            let coords: Vec<[f64; 2]> = pts.iter().map(|p| [p.x, p.y]).collect();
+                            let points_json = serde_json::to_string(&coords).unwrap_or_else(|_| "[]".to_string());
+                            self.actions.record_command(
+                                "misarin.canvas_select_polygon",
+                                json!({
+                                    "points_json": points_json,
+                                    "additive": additive,
+                                }),
+                                None,
+                                "多边形选区",
+                                format!("{} 个顶点", pts.len()),
+                                vec![format!("顶点数: {}, 累加: {additive}", pts.len())],
+                                false,
+                            );
+                        }
                         return true;
                     }
                     let doc = self.active_doc_mut();
@@ -7316,6 +7445,17 @@ impl CoreState {
                         doc.push_undo(history_limit);
                         doc.set_selection_mask_owned(None);
                         doc.mark_overlay_changed();
+                        if self.actions.is_recording_active() {
+                            self.actions.record_command(
+                                "misarin.deselect",
+                                json!({}),
+                                None,
+                                "取消选择",
+                                "清除当前选区",
+                                vec!["选区: 无".to_string()],
+                                false,
+                            );
+                        }
                     } else {
                         self.active_doc_mut().mark_overlay_changed();
                     }
@@ -7325,6 +7465,33 @@ impl CoreState {
                 let doc = self.active_doc_mut();
                 doc.push_undo(history_limit);
                 doc.set_selection_rect(session.drag_origin, end, ellipse, additive);
+                if self.actions.is_recording_active() {
+                    self.actions.record_command(
+                        "misarin.canvas_select_rect",
+                        json!({
+                            "x1": session.drag_origin.x,
+                            "y1": session.drag_origin.y,
+                            "x2": end.x,
+                            "y2": end.y,
+                            "ellipse": ellipse,
+                            "additive": additive,
+                        }),
+                        None,
+                        if ellipse { "椭圆选区" } else { "矩形选区" },
+                        format!(
+                            "({:.0}, {:.0}) → ({:.0}, {:.0})",
+                            session.drag_origin.x, session.drag_origin.y, end.x, end.y
+                        ),
+                        vec![
+                            format!(
+                                "起点: ({:.1}, {:.1}), 终点: ({:.1}, {:.1})",
+                                session.drag_origin.x, session.drag_origin.y, end.x, end.y
+                            ),
+                            format!("形状: {}, 累加: {additive}", if ellipse { "椭圆" } else { "矩形" }),
+                        ],
+                        false,
+                    );
+                }
                 true
             }
             CanvasTool::Shape => {
@@ -7346,7 +7513,7 @@ impl CoreState {
                 let width = self.prefs.pen_stroke_width;
                 let preset = self.effective_brush_preset();
                 let ok = self.active_doc_mut().apply_shape(
-                    variant,
+                    variant.clone(),
                     filled,
                     session.drag_origin,
                     end,
@@ -7360,6 +7527,36 @@ impl CoreState {
                 self.active_doc_mut().mark_overlay_changed();
                 if ok {
                     self.schedule_thumbnail_refresh();
+                    if self.actions.is_recording_active() {
+                        let v_name = crate::actions::shape_variant_name(&variant);
+                        self.actions.record_command(
+                            "misarin.canvas_draw_shape",
+                            json!({
+                                "variant": v_name,
+                                "filled": filled,
+                                "x1": session.drag_origin.x,
+                                "y1": session.drag_origin.y,
+                                "x2": end.x,
+                                "y2": end.y,
+                                "stroke_width": width,
+                                "shift_constrained": shift,
+                            }),
+                            Some(misa_rin_formats::actions::LayerTargetRef::Active),
+                            format!("绘制形状 ({v_name})"),
+                            format!(
+                                "({:.0}, {:.0}) → ({:.0}, {:.0})",
+                                session.drag_origin.x, session.drag_origin.y, end.x, end.y
+                            ),
+                            vec![
+                                format!("类型: {v_name}, 填充: {filled}, 线宽: {width:.1} px"),
+                                format!(
+                                    "区域: ({:.1}, {:.1}) → ({:.1}, {:.1})",
+                                    session.drag_origin.x, session.drag_origin.y, end.x, end.y
+                                ),
+                            ],
+                            false,
+                        );
+                    }
                 }
                 true
             }
@@ -7433,7 +7630,23 @@ impl CoreState {
                 self.active_doc_mut().mark_overlay_changed();
                 true
             }
-            CanvasTool::Hand | CanvasTool::Rotate | CanvasTool::Eyedropper => false,
+            CanvasTool::Eyedropper => {
+                if !cancelled && self.actions.is_recording_active() {
+                    let ex = pos.x.round() as i64;
+                    let ey = pos.y.round() as i64;
+                    self.actions.record_command(
+                        "misarin.canvas_eyedropper",
+                        json!({ "x": ex, "y": ey }),
+                        None,
+                        "吸管采色",
+                        format!("取样坐标 ({ex}, {ey})"),
+                        vec![format!("坐标: ({ex}, {ey})")],
+                        false,
+                    );
+                }
+                false
+            }
+            CanvasTool::Hand | CanvasTool::Rotate => false,
             _ => {
                 if session.tile_undo_active {
                     self.active_doc_mut().commit_tile_undo(history_limit);
@@ -8651,6 +8864,7 @@ impl CoreState {
                 default_new_bg_argb: self.prefs.new_canvas_background_color as i64,
                 stylus_diagnostics_log: self.stylus_diagnostics_log.clone(),
             },
+            actions: self.actions.build_protocol_state(),
         }
     }
 }

@@ -1,6 +1,8 @@
-//! MisaRin2 文件格式编解码、项目管理、笔刷库、调色盘、导出/矢量化、色彩范围减色与偏好持久化。
+//! MisaRin2 文件格式编解码、项目管理、笔刷库、动作集（`.mra`/`.atn`）、调色盘、导出/矢量化、色彩范围减色与偏好持久化。
 
 pub mod abr;
+pub mod actions;
+pub mod atn;
 pub mod blend;
 pub mod brush_library;
 pub mod color_range;
@@ -14,6 +16,13 @@ pub mod rin;
 pub mod sai2;
 
 pub use abr::{abr_decode, AbrFile, AbrTip};
+pub use actions::{
+    default_action_library, default_action_sets, export_action_set_json,
+    import_action_sets_from_json, parse_action_library_json, serialize_action_library_json,
+    ActionDef, ActionLabelColor, ActionLibrary, ActionPlaybackMode, ActionPlaybackOptions,
+    ActionSet, ActionSetFile, ActionStep, ActionStepKind, LayerTargetRef, RecordedStrokePoint,
+};
+pub use atn::{parse_atn_bytes, parse_atn_file};
 pub use psd_import::{import_psd, PsdDocument, PsdLayer};
 
 use thiserror::Error;

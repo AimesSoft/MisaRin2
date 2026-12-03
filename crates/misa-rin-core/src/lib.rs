@@ -2,6 +2,7 @@
 //! `misa-rin-creative`, in-memory `bern::files::serve("misarin-mem", ...)`,
 //! and in-process `NativeView` C ABI bridge (`native_bridge`).
 
+pub mod actions;
 pub mod bedrock_host;
 pub mod clock;
 pub mod core_state;

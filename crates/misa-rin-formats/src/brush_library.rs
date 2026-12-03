@@ -1234,11 +1234,16 @@ impl BrushShapeLibrary {
         builtin_shapes_dir: Option<&Path>,
         user_shapes_dir: Option<&Path>,
     ) -> Result<Self> {
+        #[cfg(not(target_family = "wasm"))]
+        let shape_directory = user_shapes_dir.map(Path::to_path_buf);
+        #[cfg(target_family = "wasm")]
+        let shape_directory = None;
+
         let mut lib = Self {
             shapes: Vec::new(),
             embedded_bytes: HashMap::new(),
             raster_cache: HashMap::new(),
-            shape_directory: user_shapes_dir.map(Path::to_path_buf),
+            shape_directory,
         };
 
         #[cfg(not(target_family = "wasm"))]
@@ -1476,8 +1481,16 @@ impl BrushLibrary {
         builtin_shapes_dir: &Path,
         user_root_dir: Option<&Path>,
     ) -> Result<Self> {
-        let user_shapes_dir = user_root_dir.map(|r| r.join("brush_shapes"));
-        let user_brushes_dir = user_root_dir.map(|r| r.join("brushes"));
+        #[cfg(not(target_family = "wasm"))]
+        let (user_shapes_dir, user_brushes_dir) = (
+            user_root_dir.map(|r| r.join("brush_shapes")),
+            user_root_dir.map(|r| r.join("brushes")),
+        );
+        #[cfg(target_family = "wasm")]
+        let (user_shapes_dir, user_brushes_dir): (Option<PathBuf>, Option<PathBuf>) = {
+            let _ = user_root_dir;
+            (None, None)
+        };
 
         let mut shape_library =
             BrushShapeLibrary::load(Some(builtin_shapes_dir), user_shapes_dir.as_deref())?;
@@ -1632,13 +1645,16 @@ impl BrushLibrary {
         if self.presets.len() <= 1 {
             return Ok(false);
         }
-        let Some(source) = self.sources.get(id) else {
-            return Ok(false);
-        };
-        if source.is_built_in() {
+        if !self.presets.iter().any(|p| p.id == id) {
             return Ok(false);
         }
-        let file_path = source.path().to_path_buf();
+        if self.is_built_in(id) {
+            return Ok(false);
+        }
+        let file_path = match self.sources.get(id) {
+            Some(BrushSource::UserFile(path)) => Some(path.clone()),
+            _ => None,
+        };
         self.presets.retain(|p| p.id != id);
         self.base_presets.remove(id);
         self.sources.remove(id);
@@ -1648,8 +1664,10 @@ impl BrushLibrary {
                 self.selected_id = first.id.clone();
             }
         }
-        if file_path.exists() {
-            fs::remove_file(file_path)?;
+        if let Some(file_path) = file_path {
+            if file_path.exists() {
+                fs::remove_file(file_path)?;
+            }
         }
         Ok(true)
     }
@@ -1703,6 +1721,22 @@ impl BrushLibrary {
         self.base_presets.insert(preset.id.clone(), preset.clone());
         self.presets.push(preset.clone());
         Ok(preset)
+    }
+
+    /// 直接从内存 `.abr` 字节转换并导入全部笔刷到笔刷库（WASM 与桌面端通用）。
+    pub fn import_abr_bytes(&mut self, bytes: &[u8], file_name: &str) -> Result<Vec<BrushPreset>> {
+        let mut used_ids: HashSet<String> = self.base_presets.keys().cloned().collect();
+        let mut used_names: HashSet<String> =
+            self.presets.iter().map(|p| p.name.clone()).collect();
+        let file_name_opt = (!file_name.trim().is_empty()).then_some(file_name);
+        let converted =
+            convert_abr_bytes_to_mrb(bytes, file_name_opt, &mut used_ids, &mut used_names)?;
+        let mut imported = Vec::with_capacity(converted.packages.len());
+        for pkg in converted.packages {
+            let preset = self.import_mrb_bytes(&pkg.package_bytes)?;
+            imported.push(preset);
+        }
+        Ok(imported)
     }
 
     /// 保存笔刷编辑器草稿：若为已有自定义笔刷则原地更新并覆盖 `.mrb` 文件；

@@ -239,12 +239,23 @@ pub fn flush_preferences_for_path(path: &Path) {
 }
 
 #[cfg(target_family = "wasm")]
+const WASM_PREFERENCES_STORAGE_KEY: &str = "app_preferences.rinconfig";
+
+#[cfg(target_family = "wasm")]
+const WASM_APPEARANCE_TUNING_STORAGE_KEY: &str = "appearance_tuning.json";
+
+#[cfg(target_family = "wasm")]
 pub fn enqueue_preferences_save(
     _path: PathBuf,
-    _prefs: AppPreferences,
-    _tuning: AppearanceTuning,
+    prefs: AppPreferences,
+    mut tuning: AppearanceTuning,
 ) {
-    // Browser WASM has no local filesystem for background preference disk writes.
+    let store = bern::storage::Store::host();
+    let _ = store.write(WASM_PREFERENCES_STORAGE_KEY, &prefs.encode());
+    tuning.sanitize();
+    if let Ok(json) = serde_json::to_vec(&tuning) {
+        let _ = store.write(WASM_APPEARANCE_TUNING_STORAGE_KEY, &json);
+    }
 }
 
 #[cfg(target_family = "wasm")]
@@ -1637,13 +1648,38 @@ impl CoreState {
         let _ = std::fs::create_dir_all(&user_data_dir);
 
         let preferences_path = user_data_dir.join("app_preferences.rinconfig");
-        flush_preferences_for_path(&preferences_path);
-        let prefs = if preferences_path.is_file() {
-            AppPreferences::load_from_path(&preferences_path).unwrap_or_default()
-        } else {
-            AppPreferences::default()
+        #[cfg(not(target_family = "wasm"))]
+        let (prefs, appearance_tuning) = {
+            flush_preferences_for_path(&preferences_path);
+            let prefs = if preferences_path.is_file() {
+                AppPreferences::load_from_path(&preferences_path).unwrap_or_default()
+            } else {
+                AppPreferences::default()
+            };
+            let appearance_tuning = AppearanceTuning::load_companion(&preferences_path);
+            (prefs, appearance_tuning)
         };
-        let appearance_tuning = AppearanceTuning::load_companion(&preferences_path);
+        #[cfg(target_family = "wasm")]
+        let (prefs, appearance_tuning) = {
+            let store = bern::storage::Store::host();
+            let prefs = store
+                .read(WASM_PREFERENCES_STORAGE_KEY)
+                .ok()
+                .flatten()
+                .map(|bytes| AppPreferences::decode(&bytes))
+                .unwrap_or_default();
+            let appearance_tuning = store
+                .read(WASM_APPEARANCE_TUNING_STORAGE_KEY)
+                .ok()
+                .flatten()
+                .and_then(|bytes| serde_json::from_slice::<AppearanceTuning>(&bytes).ok())
+                .map(|mut t| {
+                    t.sanitize();
+                    t
+                })
+                .unwrap_or_default();
+            (prefs, appearance_tuning)
+        };
         let cached_runtime_palette_brightness = appearance_tuning.dark_brightness;
         let cached_runtime_palette_json =
             build_runtime_palette_json(cached_runtime_palette_brightness);

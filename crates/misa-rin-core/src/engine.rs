@@ -2,6 +2,7 @@
 //! protocol actions to `misa-rin-engine`, `misa-rin-formats`, `misa-rin-creative`,
 //! `mem_images`, and `native_bridge`.
 
+#[cfg(test)]
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -11,7 +12,7 @@ use bern::CommandError;
 use misa_rin_creative::{PerspectiveGuideMode as CreativePerspectiveMode, Point2};
 use misa_rin_formats::{
     blend::{argb_to_rgba, blend_argb, rgba_to_argb},
-    brush_library::{convert_abr_file_to_mrb, BrushShapeFileType},
+    brush_library::{convert_abr_bytes_to_mrb, BrushShapeFileType},
     export::{
         decode_bitmap_or_svg, encode_png_rgba, export_document, import_image_as_document,
         BitmapFormat, ExportMode, ExportOptions, ResampleFilter,
@@ -24,9 +25,9 @@ use misa_rin_formats::{
         round_ratio, round_stroke_width, round_stroke_width_clamped, round_stylus_curve,
         AppPreferences, AppearanceTuning,
     },
-    psd_export::{export_psd_file, import_psd_file},
+    psd_export::{export_psd_bytes, import_psd_bytes},
     rin::{self, generate_project_id, now_micros},
-    sai2::{export_sai2_file, import_sai2_file},
+    sai2::{export_sai2_bytes, import_sai2_bytes},
 };
 use misa_rin_protocol::misarin::{
     self, AppLocale, AppThemeMode, BakePreset, BakeResolution, BedrockBakeState, BedrockModelKind,
@@ -52,7 +53,7 @@ use crate::{
     document::{
         blend_to_rin, perspective_guide_eq, sanitize_perspective_guide, LiveDocument, LiveLayer,
     },
-    mem_images, native_bridge,
+    file_io, mem_images, native_bridge,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::core_state::{project_lists_metadata_equal, scan_project_lists};
@@ -389,53 +390,71 @@ impl MisaRinEngine {
     }
 
     fn open_file_into_core(core: &mut CoreState, path_str: &str) -> Result<(), CommandError> {
-        let resolved_path = bern::files::file_path(path_str).unwrap_or_else(|| PathBuf::from(path_str));
-        let ext = resolved_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
+        let display_name = file_io::display_name(path_str);
+        let ext = file_io::extension_lower(path_str);
+        let stem = Path::new(&display_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        #[cfg(not(target_family = "wasm"))]
+        let local_path: Option<PathBuf> = if file_io::is_url_target(path_str) {
+            bern::files::file_path(path_str)
+        } else {
+            Some(PathBuf::from(path_str))
+        };
+        #[cfg(target_family = "wasm")]
+        let local_path: Option<PathBuf> = None;
 
         match ext.as_str() {
             "rin" => {
-                let project = core
-                    .project_store
-                    .load_document(&resolved_path)
+                let bytes = file_io::read_bytes(path_str)?;
+                let resolved_path_str = local_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned());
+                let project = rin::decode(&bytes, resolved_path_str.clone())
                     .map_err(|e| CommandError::new("open_failed", e.to_string()))?;
+                #[cfg(not(target_family = "wasm"))]
+                if let Some(ref p_str) = resolved_path_str {
+                    let _ = core.project_store.recent_index().touch(p_str);
+                }
                 let doc = LiveDocument::from_project_document(project);
                 core.documents.push(doc);
                 core.active_doc_index = core.documents.len() - 1;
                 core.refresh_project_lists();
-                core.status_notice = format!("已打开工程: {}", resolved_path.display());
+                core.status_notice = format!("已打开工程: {display_name}");
                 Ok(())
             }
             "psd" => {
-                let project = import_psd_file(&resolved_path, None)
+                let bytes = file_io::read_bytes(path_str)?;
+                let project = import_psd_bytes(&bytes, stem.as_deref())
                     .map_err(|e| CommandError::new("open_failed", e.to_string()))?;
                 let doc = LiveDocument::from_project_document(project);
                 core.documents.push(doc);
                 core.active_doc_index = core.documents.len() - 1;
-                core.status_notice = format!("已导入 PSD: {}", resolved_path.display());
+                core.status_notice = format!("已导入 PSD: {display_name}");
                 Ok(())
             }
             "sai2" => {
-                let project = import_sai2_file(&resolved_path, None)
+                let bytes = file_io::read_bytes(path_str)?;
+                let project = import_sai2_bytes(&bytes, stem.as_deref())
                     .map_err(|e| CommandError::new("open_failed", e.to_string()))?;
                 let doc = LiveDocument::from_project_document(project);
                 core.documents.push(doc);
                 core.active_doc_index = core.documents.len() - 1;
-                core.status_notice = format!("已导入 SAI2: {}", resolved_path.display());
+                core.status_notice = format!("已导入 SAI2: {display_name}");
                 Ok(())
             }
             "svg" => {
-                core.pending_svg_path = Some(resolved_path.to_string_lossy().into_owned());
+                core.pending_svg_path = Some(path_str.to_string());
                 core.active_dialog = DialogKind::SvgRasterSize;
                 core.status_notice = "请选择 SVG 栅格化尺寸".to_string();
                 Ok(())
             }
             "mrb" => {
-                let bytes = fs::read(&resolved_path)
-                    .map_err(|e| CommandError::new("io_error", e.to_string()))?;
+                let bytes = file_io::read_bytes(path_str)?;
                 let preset = core
                     .brush_library
                     .import_mrb_bytes(&bytes)
@@ -445,6 +464,7 @@ impl MisaRinEngine {
                 Ok(())
             }
             "abr" => {
+                let bytes = file_io::read_bytes(path_str)?;
                 let mut used_ids: std::collections::HashSet<String> = core
                     .brush_library
                     .presets()
@@ -457,8 +477,13 @@ impl MisaRinEngine {
                     .iter()
                     .map(|p| p.name.clone())
                     .collect();
-                let res = convert_abr_file_to_mrb(&resolved_path, &mut used_ids, &mut used_names)
-                    .map_err(|e| CommandError::new("brush_import_failed", e.to_string()))?;
+                let res = convert_abr_bytes_to_mrb(
+                    &bytes,
+                    Some(&display_name),
+                    &mut used_ids,
+                    &mut used_names,
+                )
+                .map_err(|e| CommandError::new("brush_import_failed", e.to_string()))?;
                 let mut count = 0usize;
                 for pkg in res.packages {
                     if let Ok(preset) = core.brush_library.import_mrb_bytes(&pkg.package_bytes) {
@@ -470,34 +495,28 @@ impl MisaRinEngine {
                 Ok(())
             }
             "gpl" | "ase" | "aseprite" | "json" => {
-                let bytes = fs::read(&resolved_path)
-                    .map_err(|e| CommandError::new("io_error", e.to_string()))?;
-                let stem = resolved_path.file_stem().and_then(|s| s.to_str());
-                let pal = import_palette(&bytes, &ext, stem)
+                let bytes = file_io::read_bytes(path_str)?;
+                let pal = import_palette(&bytes, &ext, stem.as_deref())
                     .map_err(|e| CommandError::new("palette_import_failed", e.to_string()))?;
                 let card = create_palette_card(pal.name, &pal.colors, core.palette_cards.len());
                 core.palette_cards.push(card);
-                core.status_notice = format!("已导入调色盘: {}", resolved_path.display());
+                core.status_notice = format!("已导入调色盘: {display_name}");
                 Ok(())
             }
             _ => {
-                let bytes = fs::read(&resolved_path)
-                    .map_err(|e| CommandError::new("io_error", e.to_string()))?;
-                let stem = resolved_path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("导入图像");
+                let bytes = file_io::read_bytes(path_str)?;
+                let title = stem.as_deref().unwrap_or("导入图像");
                 let project = import_image_as_document(
                     &bytes,
-                    Some(stem),
+                    Some(title),
                     Some(core.svg_raster_size_px as u32),
                     false,
                 )
-                    .map_err(|e| CommandError::new("open_failed", e.to_string()))?;
+                .map_err(|e| CommandError::new("open_failed", e.to_string()))?;
                 let doc = LiveDocument::from_project_document(project);
                 core.documents.push(doc);
                 core.active_doc_index = core.documents.len() - 1;
-                core.status_notice = format!("已打开图像: {}", resolved_path.display());
+                core.status_notice = format!("已打开图像: {display_name}");
                 Ok(())
             }
         }
@@ -1802,29 +1821,23 @@ impl misarin::Commands for MisaRinEngine {
                 .brush_library
                 .export_mrb_bytes(&brush_id, true)
                 .map_err(|e| CommandError::new("brush_export_failed", e.to_string()))?;
-            let out = PathBuf::from(&path);
-            if let Some(parent) = out.parent() {
-                if !parent.as_os_str().is_empty() {
-                    let _ = fs::create_dir_all(parent);
-                }
-            }
-            fs::write(&out, bytes)
-                .map_err(|e| CommandError::new("io_error", e.to_string()))?;
-            core.status_notice = format!("已导出笔刷: {path}");
+            let target = file_io::normalize_download_ext(&path, "mrb");
+            let display = file_io::write_bytes(&target, &bytes)?;
+            core.status_notice = format!("已导出笔刷: {display}");
             Ok(())
         })
     }
 
     fn import_brush_shape_file(&mut self, path: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let file_path = PathBuf::from(&path);
-            let file_type = BrushShapeFileType::from_path(&path)
+            let name = file_io::display_name(&path);
+            let file_type = BrushShapeFileType::from_path(&name)
                 .ok_or_else(|| CommandError::invalid_params("仅支持 .svg 或 .png 笔尖"))?;
-            let bytes = fs::read(&file_path)
-                .map_err(|e| CommandError::new("io_error", e.to_string()))?;
-            let stem = file_path
+            let bytes = file_io::read_bytes(&path)?;
+            let stem = Path::new(&name)
                 .file_stem()
                 .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
                 .unwrap_or("custom_tip");
             let id = core
                 .brush_library
@@ -2613,9 +2626,7 @@ impl misarin::Commands for MisaRinEngine {
                 return Err(CommandError::new("empty_clipboard", "剪贴板为空"));
             }
 
-            let path = bern::files::file_path(trimmed).unwrap_or_else(|| PathBuf::from(trimmed));
-            let bytes = fs::read(&path)
-                .map_err(|e| CommandError::new("io_error", e.to_string()))?;
+            let bytes = file_io::read_bytes(trimmed)?;
             let decoded = decode_bitmap_or_svg(&bytes, Some(core.svg_raster_size_px as u32))
                 .map_err(|e| CommandError::new("decode_failed", e.to_string()))?;
             let doc = core.active_doc_mut();
@@ -2654,9 +2665,9 @@ impl misarin::Commands for MisaRinEngine {
             let copied_to_host = bern::platform::copy_image(&png).is_ok();
             let trimmed = output_path.trim();
             if !trimmed.is_empty() {
-                fs::write(trimmed, &png)
-                    .map_err(|e| CommandError::new("io_error", e.to_string()))?;
-                core.status_notice = format!("已导出剪贴板图像: {trimmed}");
+                let target = file_io::normalize_download_ext(trimmed, "png");
+                let display = file_io::write_bytes(&target, &png)?;
+                core.status_notice = format!("已导出剪贴板图像: {display}");
             } else if copied_to_host {
                 core.status_notice = "已复制画布图像到系统剪贴板".to_string();
             } else {
@@ -3366,15 +3377,16 @@ impl misarin::Commands for MisaRinEngine {
                 .iter()
                 .map(|&c| PaletteColor::from_argb32(c as u32))
                 .collect();
-            let fmt = match format {
-                PaletteExportFormat::Gpl => PaletteFormat::Gimp,
-                PaletteExportFormat::Aseprite => PaletteFormat::Aseprite,
-                PaletteExportFormat::Json => PaletteFormat::Json,
+            let (fmt, ext) = match format {
+                PaletteExportFormat::Gpl => (PaletteFormat::Gimp, "gpl"),
+                PaletteExportFormat::Aseprite => (PaletteFormat::Aseprite, "ase"),
+                PaletteExportFormat::Json => (PaletteFormat::Json, "json"),
             };
             let bytes = export_palette(fmt, &card.name, &colors)
                 .map_err(|e| CommandError::new("palette_export_failed", e.to_string()))?;
-            fs::write(&path, bytes).map_err(|e| CommandError::new("io_error", e.to_string()))?;
-            core.status_notice = format!("已导出调色盘: {path}");
+            let target = file_io::normalize_download_ext(&path, ext);
+            let display = file_io::write_bytes(&target, &bytes)?;
+            core.status_notice = format!("已导出调色盘: {display}");
             Ok(())
         })
     }
@@ -3875,15 +3887,15 @@ impl misarin::Commands for MisaRinEngine {
 
     fn import_reference_image(&mut self, path: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let p = PathBuf::from(&path);
-            let bytes = fs::read(&p).map_err(|e| CommandError::new("io_error", e.to_string()))?;
+            let bytes = file_io::read_bytes(&path)?;
             let decoded = decode_bitmap_or_svg(&bytes, Some(core.svg_raster_size_px as u32))
                 .map_err(|e| CommandError::new("decode_failed", e.to_string()))?;
-            let title = p
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("参考图")
-                .to_string();
+            let name = file_io::display_name(&path);
+            let title = if name.trim().is_empty() {
+                "参考图".to_string()
+            } else {
+                name
+            };
             let card = create_reference_card(
                 title,
                 decoded.width,
@@ -3976,9 +3988,10 @@ impl misarin::Commands for MisaRinEngine {
 
     fn import_bedrock_model_json(&mut self, path: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            let json_text = file_io::read_string(&path)?;
             let name = core
                 .bedrock_host
-                .import_custom_model(Path::new(&path))
+                .import_custom_model_json(&json_text)
                 .map_err(|e| CommandError::new("bedrock_import_failed", e))?;
             core.bedrock_state.model_kind = BedrockModelKind::Custom;
             core.bedrock_state.model_name = name;
@@ -4141,17 +4154,16 @@ impl misarin::Commands for MisaRinEngine {
                     None,
                 )
                 .map_err(|e| CommandError::new("bedrock_bake_failed", e))?;
-            if let Some(parent) = Path::new(&output_path).parent() {
-                if !parent.as_os_str().is_empty() {
-                    let _ = fs::create_dir_all(parent);
-                }
-            }
-            fs::write(&output_path, &png)
-                .map_err(|e| CommandError::new("io_error", e.to_string()))?;
+            let target = file_io::normalize_download_ext(&output_path, "png");
+            let display = file_io::write_bytes(&target, &png)?;
             core.bedrock_state.bake.last_baked_url = mem_images::put_png("bedrock/bake_export", png);
             core.bedrock_bake_preview_gen = core.bedrock_bake_preview_gen.wrapping_add(1);
-            core.bedrock_state.bake.last_export_path = Some(output_path.clone());
-            core.status_notice = format!("已导出 Bedrock 烘焙图: {output_path}");
+            core.bedrock_state.bake.last_export_path = Some(if file_io::is_url_target(&target) {
+                display.clone()
+            } else {
+                target
+            });
+            core.status_notice = format!("已导出 Bedrock 烘焙图: {display}");
             Ok(())
         })
     }
@@ -4477,12 +4489,16 @@ impl misarin::Commands for MisaRinEngine {
 
     fn cube3d_convert_ttf_font(&mut self, path: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let resolved = core
-                .resolve_system_font_path(&path)
-                .unwrap_or_else(|| PathBuf::from(&path));
+            let bytes = if file_io::is_url_target(&path) {
+                file_io::read_bytes(&path)?
+            } else if let Some(resolved) = core.resolve_system_font_path(&path) {
+                file_io::read_bytes(&resolved.to_string_lossy())?
+            } else {
+                file_io::read_bytes(&path)?
+            };
             let font_id = core
                 .cube3d_host
-                .convert_ttf_file(&resolved)
+                .convert_ttf_bytes(bytes)
                 .map_err(|e| CommandError::new("ttf_convert_failed", e))?;
             core.sync_cube3d_fonts();
             core.cube3d_state.global_font_id = font_id.clone();
@@ -4529,24 +4545,39 @@ impl misarin::Commands for MisaRinEngine {
         output_path: String,
     ) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            core.cube3d_host
-                .export_file(&core.cube3d_state, format, Path::new(&output_path))
+            let ext = match format {
+                CubeExportFormat::Png => "png",
+                CubeExportFormat::Glb => "glb",
+                CubeExportFormat::Gltf => "gltf",
+                CubeExportFormat::Obj => "obj",
+                CubeExportFormat::Stl => "stl",
+            };
+            let bytes = core
+                .cube3d_host
+                .export_bytes(&core.cube3d_state, format)
                 .map_err(|e| CommandError::new("cube3d_export_failed", e))?;
-            core.status_notice = format!("已导出 3D 艺术字: {output_path}");
+            let target = file_io::normalize_download_ext(&output_path, ext);
+            let display = file_io::write_bytes(&target, &bytes)?;
+            core.status_notice = format!("已导出 3D 艺术字: {display}");
             Ok(())
         })
     }
 
     fn cube3d_export_workspace_json(&mut self, output_path: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            Cube3dHost::export_workspace_json(&core.cube3d_state, Path::new(&output_path))
-                .map_err(|e| CommandError::new("io_error", e))
+            let text = Cube3dHost::export_workspace_json_string(&core.cube3d_state)
+                .map_err(|e| CommandError::new("io_error", e))?;
+            let target = file_io::normalize_download_ext(&output_path, "json");
+            let display = file_io::write_bytes(&target, text.as_bytes())?;
+            core.status_notice = format!("已导出 3D 工作区: {display}");
+            Ok(())
         })
     }
 
     fn cube3d_import_workspace_json(&mut self, input_path: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            Cube3dHost::import_workspace_json(Path::new(&input_path), &mut core.cube3d_state)
+            let text = file_io::read_string(&input_path)?;
+            Cube3dHost::import_workspace_json_str(&text, &mut core.cube3d_state)
                 .map_err(|e| CommandError::new("io_error", e))?;
             core.schedule_cube3d_render();
             Ok(())
@@ -4563,14 +4594,19 @@ impl misarin::Commands for MisaRinEngine {
                 .find(|o| &o.id == sel)
                 .or_else(|| core.cube3d_state.objects.first())
                 .ok_or_else(|| CommandError::new("not_found", "没有 3D 文本对象"))?;
-            Cube3dHost::export_material_json(obj, Path::new(&output_path))
-                .map_err(|e| CommandError::new("io_error", e))
+            let text = Cube3dHost::export_material_json_string(obj)
+                .map_err(|e| CommandError::new("io_error", e))?;
+            let target = file_io::normalize_download_ext(&output_path, "json");
+            let display = file_io::write_bytes(&target, text.as_bytes())?;
+            core.status_notice = format!("已导出 3D 材质: {display}");
+            Ok(())
         })
     }
 
     fn cube3d_import_material_json(&mut self, input_path: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let bundle = Cube3dHost::import_material_json(Path::new(&input_path))
+            let text = file_io::read_string(&input_path)?;
+            let bundle = Cube3dHost::import_material_json_str(&text)
                 .map_err(|e| CommandError::new("io_error", e))?;
             let sel = core.cube3d_state.selected_object_id.clone();
             if let Some(obj) = core.cube3d_state.objects.iter_mut().find(|o| o.id == sel) {
@@ -4589,22 +4625,62 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(false, |core| {
             let _ = core.commit_text_session();
             core.flush_preferences_sync();
-            let project = core.active_doc_mut().to_project_document();
-            let saved = if let Some(ref existing_path) = project.path {
-                core.project_store.save_document_as(&project, existing_path)
-            } else {
-                core.project_store.save_document(&project)
+
+            #[cfg(target_family = "wasm")]
+            {
+                let mut project = core.active_doc_mut().to_project_document();
+                project.updated_at_micros = now_micros();
+                let bytes = rin::encode(&project)
+                    .map_err(|e| CommandError::new("save_failed", e.to_string()))?;
+                let target = match core.active_doc().path.as_deref() {
+                    Some(p) if p.starts_with("save:") => p.to_string(),
+                    _ => file_io::download_target(&core.active_doc().title, "rin"),
+                };
+                let display = file_io::write_bytes(&target, &bytes)?;
+                let doc = core.active_doc_mut();
+                if target.starts_with("save:") {
+                    doc.path = Some(target);
+                }
+                doc.mark_saved();
+                core.status_notice = format!("已保存工程: {display}");
+                Ok(())
             }
-            .map_err(|e| CommandError::new("save_failed", e.to_string()))?;
-            let doc = core.active_doc_mut();
-            doc.path = saved.path.clone();
-            doc.mark_saved();
-            core.refresh_project_lists();
-            core.status_notice = format!(
-                "已保存工程: {}",
-                saved.path.as_deref().unwrap_or(&saved.name)
-            );
-            Ok(())
+
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let mut project = core.active_doc_mut().to_project_document();
+                if let Some(ref existing_path) = project.path {
+                    if existing_path.starts_with("save:") || existing_path.starts_with("download:")
+                    {
+                        project.updated_at_micros = now_micros();
+                        let bytes = rin::encode(&project)
+                            .map_err(|e| CommandError::new("save_failed", e.to_string()))?;
+                        let target = file_io::normalize_download_ext(existing_path, "rin");
+                        let display = file_io::write_bytes(&target, &bytes)?;
+                        let doc = core.active_doc_mut();
+                        doc.mark_saved();
+                        core.status_notice = format!("已保存工程: {display}");
+                        return Ok(());
+                    }
+                }
+                let saved = if let Some(ref existing_path) = project.path {
+                    let local_target = bern::files::file_path(existing_path)
+                        .unwrap_or_else(|| PathBuf::from(existing_path));
+                    core.project_store.save_document_as(&project, &local_target)
+                } else {
+                    core.project_store.save_document(&project)
+                }
+                .map_err(|e| CommandError::new("save_failed", e.to_string()))?;
+                let doc = core.active_doc_mut();
+                doc.path = saved.path.clone();
+                doc.mark_saved();
+                core.refresh_project_lists();
+                core.status_notice = format!(
+                    "已保存工程: {}",
+                    saved.path.as_deref().unwrap_or(&saved.name)
+                );
+                Ok(())
+            }
         })
     }
 
@@ -4612,17 +4688,50 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(false, |core| {
             let _ = core.commit_text_session();
             core.flush_preferences_sync();
-            let project = core.active_doc_mut().to_project_document();
-            let saved = core
-                .project_store
-                .save_document_as(&project, &path)
-                .map_err(|e| CommandError::new("save_failed", e.to_string()))?;
-            let doc = core.active_doc_mut();
-            doc.path = saved.path.clone();
-            doc.mark_saved();
-            core.refresh_project_lists();
-            core.status_notice = format!("已另存工程: {path}");
-            Ok(())
+
+            let use_url_write = cfg!(target_family = "wasm")
+                || path.starts_with("save:")
+                || path.starts_with("download:")
+                || (file_io::is_url_target(&path) && bern::files::file_path(&path).is_none());
+            if use_url_write {
+                let mut project = core.active_doc_mut().to_project_document();
+                project.updated_at_micros = now_micros();
+                let target = file_io::normalize_download_ext(&path, "rin");
+                if target.starts_with("save:") {
+                    project.path = Some(target.clone());
+                }
+                let bytes = rin::encode(&project)
+                    .map_err(|e| CommandError::new("save_failed", e.to_string()))?;
+                let display = file_io::write_bytes(&target, &bytes)?;
+                let doc = core.active_doc_mut();
+                if target.starts_with("save:") {
+                    doc.path = Some(target);
+                }
+                doc.mark_saved();
+                core.status_notice = format!("已另存工程: {display}");
+                return Ok(());
+            }
+
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let local_target =
+                    bern::files::file_path(&path).unwrap_or_else(|| PathBuf::from(&path));
+                let project = core.active_doc_mut().to_project_document();
+                let saved = core
+                    .project_store
+                    .save_document_as(&project, &local_target)
+                    .map_err(|e| CommandError::new("save_failed", e.to_string()))?;
+                let doc = core.active_doc_mut();
+                doc.path = saved.path.clone();
+                doc.mark_saved();
+                core.refresh_project_lists();
+                core.status_notice = format!("已另存工程: {}", local_target.display());
+                Ok(())
+            }
+            #[cfg(target_family = "wasm")]
+            {
+                unreachable!()
+            }
         })
     }
 
@@ -4646,10 +4755,12 @@ impl misarin::Commands for MisaRinEngine {
             let Some(path) = core.pending_svg_path.take() else {
                 return Err(CommandError::new("not_found", "没有待导入的 SVG 文件"));
             };
-            let bytes = fs::read(&path).map_err(|e| CommandError::new("io_error", e.to_string()))?;
-            let stem = Path::new(&path)
+            let bytes = file_io::read_bytes(&path)?;
+            let display_name = file_io::display_name(&path);
+            let stem = Path::new(&display_name)
                 .file_stem()
                 .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
                 .unwrap_or("SVG 图像");
             let project = import_image_as_document(&bytes, Some(stem), Some(size), false)
                 .map_err(|e| CommandError::new("svg_import_failed", e.to_string()))?;
@@ -4730,17 +4841,19 @@ impl misarin::Commands for MisaRinEngine {
                 vector_max_colors: eo.vector_max_colors.clamp(2, 16) as usize,
                 vector_simplify_epsilon: eo.vector_simplify_epsilon.clamp(0.5, 4.0),
             };
+            let ext = match opts.mode {
+                ExportMode::Vector => "svg",
+                ExportMode::Bitmap => match opts.bitmap_format {
+                    BitmapFormat::Png => "png",
+                    BitmapFormat::Webp => "webp",
+                },
+            };
             let bytes = export_document(&project, &opts)
                 .map_err(|e| CommandError::new("export_failed", e.to_string()))?;
-            if let Some(parent) = Path::new(&output_path).parent() {
-                if !parent.as_os_str().is_empty() {
-                    let _ = fs::create_dir_all(parent);
-                }
-            }
-            fs::write(&output_path, bytes)
-                .map_err(|e| CommandError::new("io_error", e.to_string()))?;
+            let target = file_io::normalize_download_ext(&output_path, ext);
+            let display = file_io::write_bytes(&target, &bytes)?;
             core.active_dialog = DialogKind::None;
-            core.status_notice = format!("已导出作品: {output_path}");
+            core.status_notice = format!("已导出作品: {display}");
             Ok(())
         })
     }
@@ -4748,9 +4861,11 @@ impl misarin::Commands for MisaRinEngine {
     fn export_psd(&mut self, output_path: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             let project = core.active_doc_mut().to_project_document();
-            export_psd_file(&project, &output_path)
+            let bytes = export_psd_bytes(&project)
                 .map_err(|e| CommandError::new("export_failed", e.to_string()))?;
-            core.status_notice = format!("已导出 PSD: {output_path}");
+            let target = file_io::normalize_download_ext(&output_path, "psd");
+            let display = file_io::write_bytes(&target, &bytes)?;
+            core.status_notice = format!("已导出 PSD: {display}");
             Ok(())
         })
     }
@@ -4758,9 +4873,11 @@ impl misarin::Commands for MisaRinEngine {
     fn export_sai2(&mut self, output_path: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             let project = core.active_doc_mut().to_project_document();
-            export_sai2_file(&project, &output_path)
+            let bytes = export_sai2_bytes(&project)
                 .map_err(|e| CommandError::new("export_failed", e.to_string()))?;
-            core.status_notice = format!("已导出 SAI2: {output_path}");
+            let target = file_io::normalize_download_ext(&output_path, "sai2");
+            let display = file_io::write_bytes(&target, &bytes)?;
+            core.status_notice = format!("已导出 SAI2: {display}");
             Ok(())
         })
     }
@@ -4768,19 +4885,32 @@ impl misarin::Commands for MisaRinEngine {
     fn trigger_autosave(&mut self) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             let project = core.active_doc_mut().to_project_document();
-            let saved = core
-                .project_store
-                .save_document(&project)
-                .map_err(|e| CommandError::new("autosave_failed", e.to_string()))?;
-            let protected: Vec<PathBuf> = saved.path.iter().map(PathBuf::from).collect();
-            let protected_refs: Vec<&Path> = protected.iter().map(PathBuf::as_path).collect();
-            let _ = core.project_store.cleanup_autosaves_by_threshold_mb(
-                core.prefs.auto_save_cleanup_threshold_mb as u32,
-                &protected_refs,
-            );
-            core.refresh_project_lists();
-            core.status_notice = "已完成自动保存".to_string();
-            Ok(())
+            #[cfg(target_family = "wasm")]
+            {
+                let bytes = misa_rin_formats::rin::encode(&project)
+                    .map_err(|e| CommandError::new("autosave_failed", e.to_string()))?;
+                let target =
+                    file_io::download_target(&format!("{}-backup", project.name), "rin");
+                let display = file_io::write_bytes(&target, &bytes)?;
+                core.status_notice = format!("已下载工程备份: {display}");
+                return Ok(());
+            }
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let saved = core
+                    .project_store
+                    .save_document(&project)
+                    .map_err(|e| CommandError::new("autosave_failed", e.to_string()))?;
+                let protected: Vec<PathBuf> = saved.path.iter().map(PathBuf::from).collect();
+                let protected_refs: Vec<&Path> = protected.iter().map(PathBuf::as_path).collect();
+                let _ = core.project_store.cleanup_autosaves_by_threshold_mb(
+                    core.prefs.auto_save_cleanup_threshold_mb as u32,
+                    &protected_refs,
+                );
+                core.refresh_project_lists();
+                core.status_notice = "已完成自动保存".to_string();
+                Ok(())
+            }
         })
     }
 
@@ -4793,32 +4923,49 @@ impl misarin::Commands for MisaRinEngine {
 
     fn delete_autosave_projects(&mut self, paths: Vec<String>) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let deleted = core
-                .project_store
-                .delete_projects(&paths)
-                .map_err(|e| CommandError::new("delete_failed", e.to_string()))?;
-            core.refresh_project_lists();
-            core.status_notice = format!("已删除 {deleted} 个自动保存项目");
-            Ok(())
+            #[cfg(target_family = "wasm")]
+            {
+                let _ = paths;
+                core.status_notice = "已删除 0 个自动保存项目".to_string();
+                return Ok(());
+            }
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let deleted = core
+                    .project_store
+                    .delete_projects(&paths)
+                    .map_err(|e| CommandError::new("delete_failed", e.to_string()))?;
+                core.refresh_project_lists();
+                core.status_notice = format!("已删除 {deleted} 个自动保存项目");
+                Ok(())
+            }
         })
     }
 
     fn cleanup_autosaves(&mut self) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let report = core
-                .project_store
-                .cleanup_autosaves_by_threshold_mb(
-                    core.prefs.auto_save_cleanup_threshold_mb as u32,
-                    &[],
-                )
-                .map_err(|e| CommandError::new("cleanup_failed", e.to_string()))?;
-            core.refresh_project_lists();
-            core.status_notice = format!(
-                "已清理 {} 个自动保存项目，释放 {} KB",
-                report.deleted_paths.len(),
-                report.freed_bytes / 1024
-            );
-            Ok(())
+            #[cfg(target_family = "wasm")]
+            {
+                core.status_notice = "已清理 0 个自动保存项目，释放 0 KB".to_string();
+                return Ok(());
+            }
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let report = core
+                    .project_store
+                    .cleanup_autosaves_by_threshold_mb(
+                        core.prefs.auto_save_cleanup_threshold_mb as u32,
+                        &[],
+                    )
+                    .map_err(|e| CommandError::new("cleanup_failed", e.to_string()))?;
+                core.refresh_project_lists();
+                core.status_notice = format!(
+                    "已清理 {} 个自动保存项目，释放 {} KB",
+                    report.deleted_paths.len(),
+                    report.freed_bytes / 1024
+                );
+                Ok(())
+            }
         })
     }
 

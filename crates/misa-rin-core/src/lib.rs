@@ -8,6 +8,7 @@ pub mod core_state;
 pub mod cube3d_host;
 pub mod document;
 pub mod engine;
+pub mod file_io;
 pub mod mem_images;
 pub mod native_bridge;
 pub mod text_editor;

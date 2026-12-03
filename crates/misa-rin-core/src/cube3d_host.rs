@@ -169,32 +169,53 @@ impl Cube3dHost {
     }
 
     pub fn load_with_system_fonts(assets_dir: &Path, include_system_fonts: bool) -> Self {
-        let root = assets_dir.join("cube_3d_text");
-        let font_dir = root.join("font");
-        let mat_dir = root.join("materials");
-
-        let mut font_paths = HashMap::new();
-        let mut font_order = Vec::new();
-        if let Ok(entries) = fs::read_dir(&font_dir) {
-            let mut paths: Vec<PathBuf> = entries
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| {
-                    p.is_file()
-                        && p.extension()
-                            .and_then(|e| e.to_str())
-                            .is_some_and(|e| e.eq_ignore_ascii_case("json"))
-                })
-                .collect();
-            paths.sort();
-            for p in paths {
-                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-                    let id = stem.to_string();
-                    font_paths.insert(id.clone(), p);
-                    font_order.push(id);
+        #[cfg(not(target_family = "wasm"))]
+        let (font_paths, mut font_order, initial_font_cache) = {
+            let root = assets_dir.join("cube_3d_text");
+            let font_dir = root.join("font");
+            let mut font_paths = HashMap::new();
+            let mut font_order = Vec::new();
+            if let Ok(entries) = fs::read_dir(&font_dir) {
+                let mut paths: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.is_file()
+                            && p.extension()
+                                .and_then(|e| e.to_str())
+                                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                    })
+                    .collect();
+                paths.sort();
+                for p in paths {
+                    if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                        let id = stem.to_string();
+                        font_paths.insert(id.clone(), p);
+                        font_order.push(id);
+                    }
                 }
             }
-        }
+            (font_paths, font_order, HashMap::new())
+        };
+
+        #[cfg(target_family = "wasm")]
+        let (font_paths, mut font_order, initial_font_cache) = {
+            let _ = assets_dir;
+            let mut cache = HashMap::new();
+            cache.insert(
+                "Unifont_ASCII_Regular".to_string(),
+                CachedFontAsset {
+                    json: include_str!("../../../assets/cube_3d_text/font/Unifont_ASCII_Regular.json")
+                        .to_string(),
+                    covered_chars: None,
+                },
+            );
+            (
+                HashMap::new(),
+                vec!["Unifont_ASCII_Regular".to_string()],
+                cache,
+            )
+        };
         // Prefer fast ASCII font first for quick initial preview if present.
         if let Some(pos) = font_order
             .iter()
@@ -254,26 +275,99 @@ impl Cube3dHost {
         material_presets.insert("default".to_string(), CubeMaterialsBundle::default_preset());
         material_preset_order.push("default".to_string());
 
-        let index_path = mat_dir.join("index.json");
-        let names: Vec<String> = fs::read_to_string(&index_path)
-            .ok()
-            .and_then(|txt| serde_json::from_str(&txt).ok())
-            .unwrap_or_default();
-        for name in names {
-            let path = mat_dir.join(format!("{name}.json"));
-            let bundle = fs::read_to_string(&path)
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let mat_dir = assets_dir.join("cube_3d_text").join("materials");
+            let index_path = mat_dir.join("index.json");
+            let names: Vec<String> = fs::read_to_string(&index_path)
                 .ok()
-                .and_then(|txt| parse_material_json_text(&txt).ok())
-                .unwrap_or_else(CubeMaterialsBundle::default_preset);
-            material_presets.insert(name.clone(), bundle);
-            material_preset_order.push(name);
+                .and_then(|txt| serde_json::from_str(&txt).ok())
+                .unwrap_or_default();
+            for name in names {
+                let path = mat_dir.join(format!("{name}.json"));
+                let bundle = fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|txt| parse_material_json_text(&txt).ok())
+                    .unwrap_or_else(CubeMaterialsBundle::default_preset);
+                material_presets.insert(name.clone(), bundle);
+                material_preset_order.push(name);
+            }
+        }
+
+        #[cfg(target_family = "wasm")]
+        {
+            let names: Vec<String> = serde_json::from_str(include_str!(
+                "../../../assets/cube_3d_text/materials/index.json"
+            ))
+            .unwrap_or_default();
+            for name in names {
+                let embedded = match name.as_str() {
+                    "atmosphere" => Some(include_str!(
+                        "../../../assets/cube_3d_text/materials/atmosphere.json"
+                    )),
+                    "bedrock_preview" => Some(include_str!(
+                        "../../../assets/cube_3d_text/materials/bedrock_preview.json"
+                    )),
+                    "cherry" => Some(include_str!(
+                        "../../../assets/cube_3d_text/materials/cherry.json"
+                    )),
+                    "cracked" => Some(include_str!(
+                        "../../../assets/cube_3d_text/materials/cracked.json"
+                    )),
+                    "crystal" => Some(include_str!(
+                        "../../../assets/cube_3d_text/materials/crystal.json"
+                    )),
+                    "deepdark" => Some(include_str!(
+                        "../../../assets/cube_3d_text/materials/deepdark.json"
+                    )),
+                    "education" => Some(include_str!(
+                        "../../../assets/cube_3d_text/materials/education.json"
+                    )),
+                    "gradient_blue" => Some(include_str!(
+                        "../../../assets/cube_3d_text/materials/gradient_blue.json"
+                    )),
+                    "gradient_cyan" => Some(include_str!(
+                        "../../../assets/cube_3d_text/materials/gradient_cyan.json"
+                    )),
+                    "gradient_green" => Some(include_str!(
+                        "../../../assets/cube_3d_text/materials/gradient_green.json"
+                    )),
+                    "gradient_orange" => Some(include_str!(
+                        "../../../assets/cube_3d_text/materials/gradient_orange.json"
+                    )),
+                    "gradient_pink" => Some(include_str!(
+                        "../../../assets/cube_3d_text/materials/gradient_pink.json"
+                    )),
+                    "gradient_purple" => Some(include_str!(
+                        "../../../assets/cube_3d_text/materials/gradient_purple.json"
+                    )),
+                    "gradient_red" => Some(include_str!(
+                        "../../../assets/cube_3d_text/materials/gradient_red.json"
+                    )),
+                    "grass" => Some(include_str!(
+                        "../../../assets/cube_3d_text/materials/grass.json"
+                    )),
+                    "snow" => Some(include_str!(
+                        "../../../assets/cube_3d_text/materials/snow.json"
+                    )),
+                    "winter" => Some(include_str!(
+                        "../../../assets/cube_3d_text/materials/winter.json"
+                    )),
+                    _ => None,
+                };
+                let bundle = embedded
+                    .and_then(|txt| parse_material_json_text(txt).ok())
+                    .unwrap_or_else(CubeMaterialsBundle::default_preset);
+                material_presets.insert(name.clone(), bundle);
+                material_preset_order.push(name);
+            }
         }
 
         Self {
             font_paths,
             system_fonts,
             system_family_aliases,
-            font_cache: Arc::new(RwLock::new(HashMap::new())),
+            font_cache: Arc::new(RwLock::new(initial_font_cache)),
             font_order,
             preferred_cjk_font_id,
             material_presets,
@@ -356,7 +450,14 @@ impl Cube3dHost {
         if trimmed.is_empty() {
             return String::new();
         }
-        if self.font_paths.contains_key(trimmed) || self.system_fonts.contains_key(trimmed) {
+        if self.font_paths.contains_key(trimmed)
+            || self.system_fonts.contains_key(trimmed)
+            || self
+                .font_cache
+                .read()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .contains_key(trimmed)
+        {
             return trimmed.to_string();
         }
         if let Some(mapped) = self.system_family_aliases.get(&trimmed.to_ascii_lowercase()) {
@@ -371,6 +472,10 @@ impl Cube3dHost {
 
     pub fn convert_ttf_file(&mut self, path: &Path) -> Result<String, String> {
         let bytes = fs::read(path).map_err(|e| format!("读取字体文件失败: {e}"))?;
+        self.convert_ttf_bytes(bytes)
+    }
+
+    pub fn convert_ttf_bytes(&mut self, bytes: Vec<u8>) -> Result<String, String> {
         let converted = cube_text_convert_ttf_to_font_json(bytes)?;
         let id = converted.font_id.clone();
         self.font_cache
@@ -922,22 +1027,13 @@ impl Cube3dHost {
         encode_png_rgba(&rgba, w, h).map_err(|e| e.to_string())
     }
 
-    pub fn export_file(
+    pub fn export_bytes(
         &mut self,
         state: &Cube3dTextState,
         format: CubeExportFormat,
-        output_path: &Path,
-    ) -> Result<(), String> {
-        if let Some(parent) = output_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-        }
+    ) -> Result<Vec<u8>, String> {
         match format {
-            CubeExportFormat::Png => {
-                let png = self.render_png(state, 1024, 512)?;
-                fs::write(output_path, png).map_err(|e| e.to_string())
-            }
+            CubeExportFormat::Png => self.render_png(state, 1024, 512),
             CubeExportFormat::Glb
             | CubeExportFormat::Gltf
             | CubeExportFormat::Obj
@@ -950,18 +1046,29 @@ impl Cube3dHost {
                     CubeExportFormat::Stl => "stl",
                     CubeExportFormat::Png => unreachable!(),
                 };
-                let exported = cube_text_export_scene(
-                    fonts,
-                    global_font_id,
-                    objects,
-                    fmt.to_string(),
-                )?;
-                fs::write(output_path, exported.bytes).map_err(|e| e.to_string())
+                let exported =
+                    cube_text_export_scene(fonts, global_font_id, objects, fmt.to_string())?;
+                Ok(exported.bytes)
             }
         }
     }
 
-    pub fn export_workspace_json(state: &Cube3dTextState, path: &Path) -> Result<(), String> {
+    pub fn export_file(
+        &mut self,
+        state: &Cube3dTextState,
+        format: CubeExportFormat,
+        output_path: &Path,
+    ) -> Result<(), String> {
+        if let Some(parent) = output_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+        }
+        let bytes = self.export_bytes(state, format)?;
+        fs::write(output_path, bytes).map_err(|e| e.to_string())
+    }
+
+    pub fn export_workspace_json_string(state: &Cube3dTextState) -> Result<String, String> {
         let objects: Vec<Value> = state
             .objects
             .iter()
@@ -996,13 +1103,19 @@ impl Cube3dHost {
             },
             "objects": objects,
         });
-        let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+        serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())
+    }
+
+    pub fn export_workspace_json(state: &Cube3dTextState, path: &Path) -> Result<(), String> {
+        let text = Self::export_workspace_json_string(state)?;
         fs::write(path, text).map_err(|e| e.to_string())
     }
 
-    pub fn import_workspace_json(path: &Path, state: &mut Cube3dTextState) -> Result<(), String> {
-        let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
-        let val: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    pub fn import_workspace_json_str(
+        text: &str,
+        state: &mut Cube3dTextState,
+    ) -> Result<(), String> {
+        let val: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
         if let Some(gf) = val.get("globalFontId").and_then(|v| v.as_str()) {
             state.global_font_id = gf.to_string();
         }
@@ -1069,7 +1182,12 @@ impl Cube3dHost {
         Ok(())
     }
 
-    pub fn export_material_json(obj: &CubeTextObjectState, path: &Path) -> Result<(), String> {
+    pub fn import_workspace_json(path: &Path, state: &mut Cube3dTextState) -> Result<(), String> {
+        let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        Self::import_workspace_json_str(&text, state)
+    }
+
+    pub fn export_material_json_string(obj: &CubeTextObjectState) -> Result<String, String> {
         let bundle = CubeMaterialsBundle::from_object(obj);
         let doc = json!({
             "version": 1,
@@ -1083,13 +1201,21 @@ impl Cube3dHost {
                 "outline": slot_to_json_value(&bundle.outline),
             }
         });
-        let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+        serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())
+    }
+
+    pub fn export_material_json(obj: &CubeTextObjectState, path: &Path) -> Result<(), String> {
+        let text = Self::export_material_json_string(obj)?;
         fs::write(path, text).map_err(|e| e.to_string())
+    }
+
+    pub fn import_material_json_str(text: &str) -> Result<CubeMaterialsBundle, String> {
+        parse_material_json_text(text)
     }
 
     pub fn import_material_json(path: &Path) -> Result<CubeMaterialsBundle, String> {
         let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
-        parse_material_json_text(&text)
+        Self::import_material_json_str(&text)
     }
 }
 

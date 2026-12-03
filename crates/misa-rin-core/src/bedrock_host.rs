@@ -30,23 +30,58 @@ pub struct BedrockHost {
 
 impl BedrockHost {
     pub fn load(assets_dir: &Path) -> Self {
-        let models_dir = assets_dir.join("bedrock_models");
-        let load_model = |file: &str| -> Option<Arc<BedrockModelMesh>> {
-            let path = models_dir.join(file);
-            let geo = BedrockGeometryModel::from_file(&path, None).ok()?;
-            Some(Arc::new(build_bedrock_model_mesh(geo)))
+        #[cfg(not(target_family = "wasm"))]
+        let (steve, alex, cube, animations, cloud_noise) = {
+            let models_dir = assets_dir.join("bedrock_models");
+            let load_model = |file: &str| -> Option<Arc<BedrockModelMesh>> {
+                let path = models_dir.join(file);
+                let geo = BedrockGeometryModel::from_file(&path, None).ok()?;
+                Some(Arc::new(build_bedrock_model_mesh(geo)))
+            };
+
+            let steve = load_model("armor_steve.json");
+            let alex = load_model("armor_alex.json");
+            let cube = load_model("cube.json");
+
+            let anim_path = models_dir.join("dfsteve_armor.animation.json");
+            let animations = BedrockAnimationLibrary::from_file(&anim_path).unwrap_or_else(|_| {
+                BedrockAnimationLibrary {
+                    animations: std::collections::HashMap::new(),
+                }
+            });
+
+            let cloud_path = assets_dir.join("clouds.png");
+            let cloud_noise = CloudNoiseTexture::from_png_file(&cloud_path).ok().map(Arc::new);
+            (steve, alex, cube, animations, cloud_noise)
         };
 
-        let steve = load_model("armor_steve.json");
-        let alex = load_model("armor_alex.json");
-        let cube = load_model("cube.json");
+        #[cfg(target_family = "wasm")]
+        let (steve, alex, cube, animations, cloud_noise) = {
+            let _ = assets_dir;
+            let load_model = |json: &str| -> Option<Arc<BedrockModelMesh>> {
+                let geo = BedrockGeometryModel::from_json_str(json, None).ok()?;
+                Some(Arc::new(build_bedrock_model_mesh(geo)))
+            };
 
-        let anim_path = models_dir.join("dfsteve_armor.animation.json");
-        let animations = BedrockAnimationLibrary::from_file(&anim_path).unwrap_or_else(|_| {
-            BedrockAnimationLibrary {
+            let steve = load_model(include_str!("../../../assets/bedrock_models/armor_steve.json"));
+            let alex = load_model(include_str!("../../../assets/bedrock_models/armor_alex.json"));
+            let cube = load_model(include_str!("../../../assets/bedrock_models/cube.json"));
+
+            let animations = BedrockAnimationLibrary::from_json_str(include_str!(
+                "../../../assets/bedrock_models/dfsteve_armor.animation.json"
+            ))
+            .unwrap_or_else(|_| BedrockAnimationLibrary {
                 animations: std::collections::HashMap::new(),
-            }
-        });
+            });
+
+            let cloud_noise = misa_rin_formats::export::decode_bitmap_image(include_bytes!(
+                "../../../assets/clouds.png"
+            ))
+            .ok()
+            .and_then(|img| CloudNoiseTexture::from_rgba(&img.rgba, img.width, img.height).ok())
+            .map(Arc::new);
+            (steve, alex, cube, animations, cloud_noise)
+        };
 
         let mut animation_infos = Vec::with_capacity(animations.animations.len());
         for name in animations.static_pose_names() {
@@ -67,9 +102,6 @@ impl BedrockHost {
                 });
             }
         }
-
-        let cloud_path = assets_dir.join("clouds.png");
-        let cloud_noise = CloudNoiseTexture::from_png_file(&cloud_path).ok().map(Arc::new);
 
         Self {
             steve,
@@ -101,6 +133,15 @@ impl BedrockHost {
 
     pub fn import_custom_model(&mut self, path: &Path) -> Result<String, String> {
         let geo = BedrockGeometryModel::from_file(path, None).map_err(|e| e.to_string())?;
+        let name = geo.identifier.clone();
+        let mesh = Arc::new(build_bedrock_model_mesh(geo));
+        self.custom = Some((name.clone(), mesh));
+        Ok(name)
+    }
+
+    pub fn import_custom_model_json(&mut self, json_text: &str) -> Result<String, String> {
+        let geo =
+            BedrockGeometryModel::from_json_str(json_text, None).map_err(|e| e.to_string())?;
         let name = geo.identifier.clone();
         let mesh = Arc::new(build_bedrock_model_mesh(geo));
         self.custom = Some((name.clone(), mesh));

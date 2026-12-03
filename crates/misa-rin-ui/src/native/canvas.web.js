@@ -1,0 +1,3356 @@
+// Co-located Web HTML5 WebGL 2 + 2D Overlay high-refresh painting surface (`id: canvas_surface`).
+// Connects directly to the in-process WASM `globalThis.__misarinBridge` with WebGL 2 incremental
+// `texSubImage2D` VRAM uploads (automatic 2D Canvas fallback), GPU compositor cursor/ruler
+// hairlines, on-demand 2D vector overlays, HiDPI ResizeObserver scaling, pointer/stylus/touch/wheel
+// input, darkroom pixel rulers, continuous spray ticks, and in-canvas IME.
+
+const POINTER_DOWN = 0;
+const POINTER_MOVE = 1;
+const POINTER_UP = 2;
+const POINTER_CANCEL = 3;
+const POINTER_HOVER = 4;
+
+const DEVICE_MOUSE = 0;
+const DEVICE_STYLUS = 1;
+const DEVICE_TOUCH = 2;
+const DEVICE_STYLUS_ERASER = 3;
+
+const MOD_SHIFT = 1;
+const MOD_ALT = 2;
+const MOD_CTRL = 4;
+const MOD_META = 8;
+const MOD_SPACE = 16;
+
+const GESTURE_PINCH_PAN_ROTATE = 0;
+const GESTURE_TWO_FINGER_TAP_UNDO = 1;
+const GESTURE_THREE_FINGER_TAP_REDO = 4;
+
+const FLAG_SHOW_RULERS = 1 << 0;
+const FLAG_SHOW_PIXEL_GRID = 1 << 1;
+const FLAG_MIRROR_PREVIEW = 1 << 2;
+const FLAG_BLACK_WHITE_PREVIEW = 1 << 3;
+const FLAG_HAS_ACTIVE_OVERLAY = 1 << 4;
+const FLAG_IS_SPRAYING = 1 << 5;
+const FLAG_PERF_OVERLAY_ENABLED = 1 << 6;
+
+const TEXT_ACTION_LEFT = 1;
+const TEXT_ACTION_RIGHT = 2;
+const TEXT_ACTION_UP = 3;
+const TEXT_ACTION_DOWN = 4;
+const TEXT_ACTION_HOME = 5;
+const TEXT_ACTION_END = 6;
+const TEXT_ACTION_DOC_START = 7;
+const TEXT_ACTION_DOC_END = 8;
+const TEXT_ACTION_BACKSPACE = 9;
+const TEXT_ACTION_DELETE = 10;
+const TEXT_ACTION_NEWLINE = 11;
+const TEXT_ACTION_TAB = 12;
+const TEXT_ACTION_SELECT_ALL = 13;
+const TEXT_ACTION_UNDO = 14;
+const TEXT_ACTION_REDO = 15;
+const TEXT_ACTION_COMMIT = 16;
+const TEXT_ACTION_CANCEL = 17;
+const TEXT_ACTION_TOGGLE_BOLD = 18;
+const TEXT_ACTION_TOGGLE_ITALIC = 19;
+const TEXT_ACTION_TOGGLE_UNDERLINE = 20;
+const TEXT_ACTION_INCREASE_FONT_SIZE = 21;
+const TEXT_ACTION_DECREASE_FONT_SIZE = 22;
+const TEXT_ACTION_INCREASE_LETTER_SPACING = 23;
+const TEXT_ACTION_DECREASE_LETTER_SPACING = 24;
+const TEXT_ACTION_INCREASE_LINE_HEIGHT = 25;
+const TEXT_ACTION_DECREASE_LINE_HEIGHT = 26;
+
+const RULER_SIZE = 18;
+const CARET_BLINK_MS = 530;
+const RULER_STEPS = [
+  1, 2, 5, 10, 20, 25, 50, 100, 200, 400, 500, 800, 1000, 2000, 4000, 8000,
+];
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function wrapAngleRad(rad) {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a <= -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function selectRulerStep(zoom) {
+  const z = Math.max(0.05, zoom);
+  for (let i = 0; i < RULER_STEPS.length; i++) {
+    if (RULER_STEPS[i] * z >= 72) return RULER_STEPS[i];
+  }
+  return 8000;
+}
+
+function rgbCssFromPacked(rgb, delta = 0) {
+  const r = clamp(((rgb >>> 16) & 0xff) + delta, 0, 255);
+  const g = clamp(((rgb >>> 8) & 0xff) + delta, 0, 255);
+  const b = clamp((rgb & 0xff) + delta, 0, 255);
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+function rgbFloatsFromPacked(rgb, delta = 0) {
+  const r = clamp(((rgb >>> 16) & 0xff) + delta, 0, 255) / 255;
+  const g = clamp(((rgb >>> 8) & 0xff) + delta, 0, 255) / 255;
+  const b = clamp((rgb & 0xff) + delta, 0, 255) / 255;
+  return [r, g, b];
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+const WEBGL2_VERT_SRC = `#version 300 es
+precision highp float;
+const vec2 POS[3] = vec2[3](
+  vec2(-1.0, -1.0),
+  vec2( 3.0, -1.0),
+  vec2(-1.0,  3.0)
+);
+void main() {
+  gl_Position = vec4(POS[gl_VertexID], 0.0, 1.0);
+}
+`;
+
+const WEBGL2_FRAG_SRC = `#version 300 es
+precision highp float;
+
+uniform vec2 u_viewSizePx;
+uniform float u_dpr;
+uniform float u_rulerSize;
+uniform vec2 u_canvasSize;
+uniform vec2 u_center;
+uniform float u_zoom;
+uniform vec2 u_rotSinCos;
+uniform vec3 u_backdropColor;
+uniform vec3 u_borderColor;
+uniform float u_isDark;
+uniform float u_showPixelGrid;
+uniform float u_hasPixels;
+uniform sampler2D u_tex;
+
+out vec4 outColor;
+
+void main() {
+  // Logical viewport coordinates (top-left origin), subpixel-aligned with 2D overlayCanvas
+  vec2 vp = vec2(gl_FragCoord.x, u_viewSizePx.y - gl_FragCoord.y) / u_dpr;
+
+  // Ruler strip area (covered by overlayCanvas rulers)
+  if (vp.x < u_rulerSize || vp.y < u_rulerSize) {
+    outColor = vec4(u_backdropColor, 1.0);
+    return;
+  }
+
+  // Inverse transform from viewport logical space to canvas pixel space:
+  // Forward (2D canvas): v = center + R(+rot) * ((c - canvasSize * 0.5) * zoom)
+  // Inverse:             c = R(-rot) * ((v - center) / zoom) + canvasSize * 0.5
+  // Note: mirrorPreview is already baked into the Rust RGBA texture, so do NOT flip X here.
+  vec2 d = vp - u_center;
+  float s = u_rotSinCos.x;
+  float c = u_rotSinCos.y;
+  float invZ = 1.0 / u_zoom;
+  vec2 cp = vec2(d.x * c + d.y * s, -d.x * s + d.y * c) * invZ + u_canvasSize * 0.5;
+
+  vec3 col = u_backdropColor;
+
+  // Two-layer lightweight paper elevation shadow
+  float pad1 = 4.0 * invZ;
+  float pad2 = 1.5 * invZ;
+  float offY = 2.5 * invZ;
+  if (
+    cp.x >= -pad1 && cp.x <= u_canvasSize.x + pad1 &&
+    cp.y >= -pad1 + offY && cp.y <= u_canvasSize.y + pad1 + offY
+  ) {
+    float a1 = u_isDark > 0.5 ? 0.22 : 0.06;
+    col = mix(col, vec3(0.0), a1);
+  }
+  if (
+    cp.x >= -pad2 && cp.x <= u_canvasSize.x + pad2 &&
+    cp.y >= -pad2 + offY * 0.5 && cp.y <= u_canvasSize.y + pad2 + offY * 0.5
+  ) {
+    float a2 = u_isDark > 0.5 ? 0.34 : 0.10;
+    col = mix(col, vec3(0.0), a2);
+  }
+
+  bool inside =
+    cp.x >= 0.0 && cp.x <= u_canvasSize.x &&
+    cp.y >= 0.0 && cp.y <= u_canvasSize.y;
+
+  if (inside) {
+    // O(1) checkerboard (#FFFFFF and #DCDCE0)
+    float tile = max(4.0, ceil(12.0 / u_zoom));
+    vec2 cell = floor(cp / tile);
+    float parity = mod(cell.x + cell.y, 2.0);
+    vec3 checker = mix(vec3(1.0), vec3(0.8627451, 0.8627451, 0.8784314), parity);
+
+    if (u_hasPixels > 0.5) {
+      vec2 uv = cp / u_canvasSize;
+      vec4 tex = texture(u_tex, uv);
+      // Straight RGBA composite over opaque checkerboard
+      col = mix(checker, tex.rgb, tex.a);
+    } else {
+      col = checker;
+    }
+
+    // O(1) 1-physical-pixel grid when zoomed >= 4x
+    if (u_showPixelGrid > 0.5 && u_zoom >= 4.0) {
+      float lineW = invZ / u_dpr;
+      vec2 f = fract(cp);
+      bool onX = (cp.x >= 0.5 && cp.x <= u_canvasSize.x - 0.5) && (f.x < lineW);
+      bool onY = (cp.y >= 0.5 && cp.y <= u_canvasSize.y - 0.5) && (f.y < lineW);
+      if (onX || onY) {
+        col = mix(col, vec3(0.5019608, 0.5019608, 0.5490196), 0.35);
+      }
+    }
+  }
+
+  // Crisp 1 logical pixel canvas border centered on the canvas boundary
+  vec2 halfSize = u_canvasSize * 0.5;
+  vec2 q = abs(cp - halfSize) - halfSize;
+  float distToEdge = max(q.x, q.y);
+  float borderHalf = 0.5 * invZ;
+  if (abs(distToEdge) <= borderHalf && q.x <= borderHalf && q.y <= borderHalf) {
+    col = u_borderColor;
+  }
+
+  outColor = vec4(col, 1.0);
+}
+`;
+
+function compileGlShader(gl, type, source) {
+  const shader = gl.createShader(type);
+  if (!shader) return null;
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    gl.deleteShader(shader);
+    return null;
+  }
+  return shader;
+}
+
+function createGlProgram(gl, vertSrc, fragSrc) {
+  const vs = compileGlShader(gl, gl.VERTEX_SHADER, vertSrc);
+  const fs = compileGlShader(gl, gl.FRAGMENT_SHADER, fragSrc);
+  if (!vs || !fs) {
+    if (vs) gl.deleteShader(vs);
+    if (fs) gl.deleteShader(fs);
+    return null;
+  }
+  const prog = gl.createProgram();
+  if (!prog) {
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    return null;
+  }
+  gl.attachShader(prog, vs);
+  gl.attachShader(prog, fs);
+  gl.linkProgram(prog);
+  gl.deleteShader(vs);
+  gl.deleteShader(fs);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+    gl.deleteProgram(prog);
+    return null;
+  }
+  return prog;
+}
+
+function getBridge() {
+  const b = globalThis.__misarinBridge;
+  return b && typeof b === "object" ? b : null;
+}
+
+function isEditableElement(el, imeProxy) {
+  if (!el || el === imeProxy) return false;
+  const tag = el.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (el.isContentEditable) return true;
+  return false;
+}
+
+export function mount({ host, props, actions, theme, effect, onCleanup }) {
+  host.style.width = "100%";
+  host.style.height = "100%";
+  host.style.position = "relative";
+  host.style.overflow = "hidden";
+
+  const container = document.createElement("div");
+  container.tabIndex = 0;
+  container.style.cssText =
+    "position:relative;width:100%;height:100%;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;outline:none;";
+
+  // Layer 1: Primary WebGL 2 canvas (falls back to 2D Canvas if WebGL 2 is unavailable)
+  let glCanvas = document.createElement("canvas");
+  glCanvas.style.cssText =
+    "position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;pointer-events:none;user-select:none;-webkit-user-select:none;";
+
+  let gl = null;
+  const glOptsBase = {
+    alpha: false,
+    antialias: false,
+    depth: false,
+    stencil: false,
+    preserveDrawingBuffer: false,
+    powerPreference: "high-performance",
+  };
+  try {
+    gl = glCanvas.getContext("webgl2", { ...glOptsBase, desynchronized: true });
+  } catch {
+    gl = null;
+  }
+  if (!gl) {
+    try {
+      gl = glCanvas.getContext("webgl2", glOptsBase);
+    } catch {
+      gl = null;
+    }
+  }
+
+  const glState = {
+    program: null,
+    vao: null,
+    tex: null,
+    texW: 0,
+    texH: 0,
+    texFilterLinear: false,
+    maxTexSize: 8192,
+    lost: false,
+    u: null,
+  };
+
+  function initWebGLResources() {
+    if (!gl) return false;
+    const program = createGlProgram(gl, WEBGL2_VERT_SRC, WEBGL2_FRAG_SRC);
+    if (!program) return false;
+    const vao = gl.createVertexArray();
+    const tex = gl.createTexture();
+    if (!vao || !tex) {
+      if (vao) gl.deleteVertexArray(vao);
+      if (tex) gl.deleteTexture(tex);
+      gl.deleteProgram(program);
+      return false;
+    }
+
+    glState.program = program;
+    glState.vao = vao;
+    glState.tex = tex;
+    glState.texW = 0;
+    glState.texH = 0;
+    glState.texFilterLinear = false;
+    glState.maxTexSize = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 8192;
+    glState.u = {
+      viewSizePx: gl.getUniformLocation(program, "u_viewSizePx"),
+      dpr: gl.getUniformLocation(program, "u_dpr"),
+      rulerSize: gl.getUniformLocation(program, "u_rulerSize"),
+      canvasSize: gl.getUniformLocation(program, "u_canvasSize"),
+      center: gl.getUniformLocation(program, "u_center"),
+      zoom: gl.getUniformLocation(program, "u_zoom"),
+      rotSinCos: gl.getUniformLocation(program, "u_rotSinCos"),
+      backdropColor: gl.getUniformLocation(program, "u_backdropColor"),
+      borderColor: gl.getUniformLocation(program, "u_borderColor"),
+      isDark: gl.getUniformLocation(program, "u_isDark"),
+      showPixelGrid: gl.getUniformLocation(program, "u_showPixelGrid"),
+      hasPixels: gl.getUniformLocation(program, "u_hasPixels"),
+      tex: gl.getUniformLocation(program, "u_tex"),
+    };
+
+    gl.bindVertexArray(vao);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    // Seed 1x1 dummy pixel so texture unit 0 is always complete before first bridge frame
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      gl.RGBA8,
+      1,
+      1,
+      0,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      new Uint8Array(4)
+    );
+    gl.useProgram(program);
+    gl.uniform1i(glState.u.tex, 0);
+    glState.lost = false;
+    return true;
+  }
+
+  let useWebGL2 = false;
+  if (gl && initWebGLResources()) {
+    useWebGL2 = true;
+  } else {
+    if (gl) {
+      // Canvas already bound to WebGL2 context cannot switch to 2d; replace element for clean fallback
+      gl = null;
+      glCanvas = document.createElement("canvas");
+      glCanvas.style.cssText =
+        "position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;pointer-events:none;user-select:none;-webkit-user-select:none;";
+    }
+    useWebGL2 = false;
+  }
+
+  container.dataset.renderer = useWebGL2 ? "webgl2" : "2d";
+
+  // Layer 2: Lightweight on-demand 2D vector overlay & rulers canvas (used in WebGL 2 mode)
+  let overlayCanvas = null;
+  let overlayCtx = null;
+  // Fallback 2D context & offscreen backing surface (used only when WebGL 2 is unavailable)
+  let ctx2d = null;
+  let offscreen = null;
+  let offCtx = null;
+  let offW = 0;
+  let offH = 0;
+  let cachedImageData = null;
+  let checkerPattern = null;
+
+  if (useWebGL2) {
+    overlayCanvas = document.createElement("canvas");
+    overlayCanvas.style.cssText =
+      "position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;user-select:none;-webkit-user-select:none;";
+    overlayCtx = overlayCanvas.getContext("2d", { alpha: true });
+  } else {
+    try {
+      ctx2d = glCanvas.getContext("2d", { alpha: false, desynchronized: true });
+    } catch {
+      ctx2d = null;
+    }
+    if (!ctx2d) {
+      ctx2d = glCanvas.getContext("2d", { alpha: false }) || glCanvas.getContext("2d");
+    }
+    offscreen = document.createElement("canvas");
+    offCtx = offscreen.getContext("2d", { alpha: true });
+
+    const checkerTile = document.createElement("canvas");
+    checkerTile.width = 2;
+    checkerTile.height = 2;
+    const checkerTileCtx = checkerTile.getContext("2d");
+    if (checkerTileCtx) {
+      checkerTileCtx.fillStyle = "rgb(255, 255, 255)";
+      checkerTileCtx.fillRect(0, 0, 2, 2);
+      checkerTileCtx.fillStyle = "rgb(220, 220, 224)";
+      checkerTileCtx.fillRect(0, 0, 1, 1);
+      checkerTileCtx.fillRect(1, 1, 1, 1);
+    }
+    checkerPattern = ctx2d ? ctx2d.createPattern(checkerTile, "repeat") : null;
+  }
+
+  // Layer 3: Independent GPU-composited cursor & ruler hover hairlines (zero rAF / zero 2D redraw)
+  const cursorLayer = document.createElement("div");
+  cursorLayer.style.cssText =
+    "position:absolute;inset:0;pointer-events:none;overflow:hidden;user-select:none;-webkit-user-select:none;";
+
+  const rulerTopLine = document.createElement("div");
+  rulerTopLine.style.cssText = `position:absolute;left:0;top:0;width:1px;height:${RULER_SIZE}px;pointer-events:none;will-change:transform;display:none;background-color:rgba(255,255,255,0.94);`;
+
+  const rulerLeftLine = document.createElement("div");
+  rulerLeftLine.style.cssText = `position:absolute;left:0;top:0;width:${RULER_SIZE}px;height:1px;pointer-events:none;will-change:transform;display:none;background-color:rgba(255,255,255,0.94);`;
+
+  const cursorClip = document.createElement("div");
+  cursorClip.style.cssText = `position:absolute;left:${RULER_SIZE}px;top:${RULER_SIZE}px;right:0;bottom:0;pointer-events:none;overflow:hidden;`;
+
+  const cursorSvg = document.createElementNS(SVG_NS, "svg");
+  cursorSvg.setAttribute("width", "28");
+  cursorSvg.setAttribute("height", "28");
+  cursorSvg.setAttribute("viewBox", "-14 -14 28 28");
+  cursorSvg.setAttribute("shape-rendering", "geometricPrecision");
+  cursorSvg.style.cssText =
+    "position:absolute;left:0;top:0;pointer-events:none;will-change:transform;display:none;overflow:visible;";
+
+  const brushGroup = document.createElementNS(SVG_NS, "g");
+  const brushOuterCircle = document.createElementNS(SVG_NS, "circle");
+  brushOuterCircle.setAttribute("cx", "0");
+  brushOuterCircle.setAttribute("cy", "0");
+  brushOuterCircle.setAttribute("r", "4");
+  brushOuterCircle.setAttribute("fill", "none");
+  brushOuterCircle.setAttribute("stroke", "rgba(0, 0, 0, 0.72)");
+  brushOuterCircle.setAttribute("stroke-width", "2");
+  const brushInnerCircle = document.createElementNS(SVG_NS, "circle");
+  brushInnerCircle.setAttribute("cx", "0");
+  brushInnerCircle.setAttribute("cy", "0");
+  brushInnerCircle.setAttribute("r", "4");
+  brushInnerCircle.setAttribute("fill", "none");
+  brushInnerCircle.setAttribute("stroke", "rgba(255, 255, 255, 0.92)");
+  brushInnerCircle.setAttribute("stroke-width", "1");
+  brushGroup.append(brushOuterCircle, brushInnerCircle);
+
+  const crosshairGroup = document.createElementNS(SVG_NS, "g");
+  crosshairGroup.style.display = "none";
+  const crosshairOuter = document.createElementNS(SVG_NS, "path");
+  crosshairOuter.setAttribute("d", "M-10 0H-3M3 0H10M0 -10V-3M0 3V10");
+  crosshairOuter.setAttribute("fill", "none");
+  crosshairOuter.setAttribute("stroke", "rgba(0, 0, 0, 0.78)");
+  crosshairOuter.setAttribute("stroke-width", "2.5");
+  const crosshairInner = document.createElementNS(SVG_NS, "path");
+  crosshairInner.setAttribute("d", "M-10 0H-3M3 0H10M0 -10V-3M0 3V10");
+  crosshairInner.setAttribute("fill", "none");
+  crosshairInner.setAttribute("stroke", "rgba(255, 255, 255, 0.96)");
+  crosshairInner.setAttribute("stroke-width", "1.1");
+  const crosshairDot = document.createElementNS(SVG_NS, "circle");
+  crosshairDot.setAttribute("cx", "0");
+  crosshairDot.setAttribute("cy", "0");
+  crosshairDot.setAttribute("r", "1.25");
+  crosshairDot.setAttribute("fill", "rgba(255, 255, 255, 0.96)");
+  crosshairGroup.append(crosshairOuter, crosshairInner, crosshairDot);
+
+  cursorSvg.append(brushGroup, crosshairGroup);
+  cursorClip.append(cursorSvg);
+  cursorLayer.append(cursorClip, rulerTopLine, rulerLeftLine);
+
+  const compositorCache = {
+    rulerOffset: RULER_SIZE,
+    isDark: true,
+    topVisible: false,
+    topX: -99999,
+    leftVisible: false,
+    leftY: -99999,
+    cursorVisible: false,
+    cursorMode: "",
+    brushRad: -1,
+    half: 14,
+    cursorTx: -99999,
+    cursorTy: -99999,
+  };
+
+  const imeProxy = document.createElement("textarea");
+  imeProxy.setAttribute("autocapitalize", "off");
+  imeProxy.setAttribute("autocomplete", "off");
+  imeProxy.setAttribute("autocorrect", "off");
+  imeProxy.setAttribute("spellcheck", "false");
+  imeProxy.tabIndex = -1;
+  imeProxy.style.cssText =
+    "position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none;border:0;padding:0;margin:0;resize:none;overflow:hidden;background:transparent;color:transparent;";
+
+  if (overlayCanvas) {
+    container.append(glCanvas, overlayCanvas, cursorLayer, imeProxy);
+  } else {
+    container.append(glCanvas, cursorLayer, imeProxy);
+  }
+
+  // Offscreen cached ruler strips so 120Hz sketching incurs 0 fillText() calls per frame
+  const topRulerCanvas = document.createElement("canvas");
+  const topRulerCtx = topRulerCanvas.getContext("2d", { alpha: false });
+  const leftRulerCanvas = document.createElement("canvas");
+  const leftRulerCtx = leftRulerCanvas.getContext("2d", { alpha: false });
+  let rulerCacheKey = "";
+
+  // Cached container client rect to avoid synchronous layout reflow in high-frequency pointermove
+  const cachedRect = { left: 0, top: 0, width: 0, height: 0, valid: false };
+
+  const startedAt = performance.now();
+  const state = {
+    viewW: 0,
+    viewH: 0,
+    dpr: Math.min(Math.max(window.devicePixelRatio || 1, 1), 4),
+
+    canvasW: 1024,
+    canvasH: 1024,
+    zoom: 1.0,
+    panX: 0.0,
+    panY: 0.0,
+    rotationDeg: 0.0,
+    showRulers: true,
+    showPixelGrid: false,
+    propShowPixelGrid: false,
+    mirrorPreview: false,
+    blackWhitePreview: false,
+    hasActiveOverlay: false,
+    isSpraying: false,
+    perfOverlayEnabled: false,
+    touchDrawingEnabled: true,
+    stylusPressureEnabled: true,
+    isDark: true,
+    darkCanvasBgRgb: 0x282828,
+    darkRulerBgRgb: 0x323232,
+    effectInitialized: false,
+    lastDarkBrightness: null,
+
+    lastBridgeRev: -1,
+    lastViewportRev: -1,
+    lastOverlayRev: -1,
+    lastPixelRev: -1,
+    lastPixelsMirror: false,
+    lastPixelsBw: false,
+    lastOverlayPixelGrid: false,
+    hasPixels: false,
+    lastPropRev: -1,
+    lastPropZoom: -1,
+    lastPropRot: -9999,
+    lastAutoFitW: 0,
+    lastAutoFitH: 0,
+
+    overlay: null,
+    marchingPhase: 0,
+    needsSync: true,
+    needsGlDraw: true,
+    needsOverlayDraw: true,
+    destroyed: false,
+
+    hoverViewPos: null,
+    hoverCanvasPos: null,
+    spacePressed: false,
+    modifiers: 0,
+
+    activePointerId: null,
+    activePointerButton: 0,
+    activePointerType: "mouse",
+    activeDrawing: false,
+    viewPanning: false,
+    viewRotating: false,
+    lastDragX: 0,
+    lastDragY: 0,
+    rotateLastAngle: null,
+    lastCursorCss: "",
+
+    // Multi-touch gesture tracking
+    activeTouches: new Map(),
+    pinchActive: false,
+    pinchPrevCx: 0,
+    pinchPrevCy: 0,
+    pinchPrevDist: 0,
+    pinchPrevAngle: 0,
+    touchGestureMoved: false,
+    touchStartTime: 0,
+    maxTouchCount: 0,
+
+    // Text editing & IME state
+    caretVisible: true,
+    caretBlinkAt: performance.now(),
+    lastTextSessionActive: false,
+    lastTextSessionSeq: 0,
+    lastTextCaretRev: 0,
+    imeComposing: false,
+    textMultiClickActive: false,
+
+    // Wheel end-flush & post-stroke thumbnail debounce timers
+    wheelFlushTimer: 0,
+    thumbFlushTimer: 0,
+    resizeRafId: 0,
+
+    // Perf telemetry sliding window
+    lastFrameTime: performance.now(),
+    perfWindowStart: performance.now(),
+    perfFrameCount: 0,
+    perfLastReportAt: performance.now(),
+    perfLastFrameUs: 0,
+  };
+
+  function nowMs() {
+    return performance.now() - startedAt;
+  }
+
+  function rulerSize() {
+    return state.showRulers ? RULER_SIZE : 0;
+  }
+
+  function viewportPaintCenter() {
+    const r = rulerSize();
+    const paintW = Math.max(1, state.viewW - r);
+    const paintH = Math.max(1, state.viewH - r);
+    return [r + paintW * 0.5, r + paintH * 0.5];
+  }
+
+  function viewToCanvas(vx, vy) {
+    const r = rulerSize();
+    const paintW = Math.max(1, state.viewW - r);
+    const paintH = Math.max(1, state.viewH - r);
+    const cx = r + paintW * 0.5 + state.panX;
+    const cy = r + paintH * 0.5 + state.panY;
+    const dx = vx - cx;
+    const dy = vy - cy;
+    const rad = (-state.rotationDeg * Math.PI) / 180;
+    const sinR = Math.sin(rad);
+    const cosR = Math.cos(rad);
+    const invZ = 1 / Math.max(0.05, state.zoom);
+    const rx = (dx * cosR - dy * sinR) * invZ;
+    const ry = (dx * sinR + dy * cosR) * invZ;
+    let x = rx + state.canvasW * 0.5;
+    const y = ry + state.canvasH * 0.5;
+    if (state.mirrorPreview) {
+      x = state.canvasW - x;
+    }
+    return [x, y];
+  }
+
+  function canvasToView(px, py) {
+    const r = rulerSize();
+    const paintW = Math.max(1, state.viewW - r);
+    const paintH = Math.max(1, state.viewH - r);
+    const lx = state.mirrorPreview ? state.canvasW - px : px;
+    const ox = (lx - state.canvasW * 0.5) * state.zoom;
+    const oy = (py - state.canvasH * 0.5) * state.zoom;
+    const rad = (state.rotationDeg * Math.PI) / 180;
+    const sinR = Math.sin(rad);
+    const cosR = Math.cos(rad);
+    const vx = r + paintW * 0.5 + state.panX + (ox * cosR - oy * sinR);
+    const vy = r + paintH * 0.5 + state.panY + (ox * sinR + oy * cosR);
+    return [vx, vy];
+  }
+
+  function activeTool() {
+    return state.overlay?.active_tool || "pen";
+  }
+
+  function isTextEditing(bridge) {
+    return Boolean(bridge && typeof bridge.textIsEditing === "function" && bridge.textIsEditing());
+  }
+
+  function eventModifiers(e, bridge) {
+    let m = 0;
+    if (e.shiftKey) m |= MOD_SHIFT;
+    if (e.altKey) m |= MOD_ALT;
+    if (e.ctrlKey) m |= MOD_CTRL;
+    if (e.metaKey) m |= MOD_META;
+    if (state.spacePressed && !isTextEditing(bridge)) m |= MOD_SPACE;
+    return m;
+  }
+
+  function refreshCanvasRect() {
+    const r = container.getBoundingClientRect();
+    cachedRect.left = r.left;
+    cachedRect.top = r.top;
+    cachedRect.width = r.width;
+    cachedRect.height = r.height;
+    cachedRect.valid = r.width > 0 && r.height > 0;
+  }
+
+  function localPoint(e) {
+    if (!cachedRect.valid) {
+      refreshCanvasRect();
+    }
+    return [e.clientX - cachedRect.left, e.clientY - cachedRect.top];
+  }
+
+  function cancelThumbnailFlush() {
+    if (state.thumbFlushTimer) {
+      clearTimeout(state.thumbFlushTimer);
+      state.thumbFlushTimer = 0;
+    }
+  }
+
+  function scheduleThumbnailFlush() {
+    cancelThumbnailFlush();
+    if (state.destroyed) return;
+    state.thumbFlushTimer = setTimeout(() => {
+      state.thumbFlushTimer = 0;
+      if (state.destroyed || state.activeDrawing) return;
+      const b = getBridge();
+      if (b && typeof b.flushThumbnails === "function") {
+        b.flushThumbnails();
+      }
+    }, 120);
+  }
+
+  function ensureSurfaceSize(w, h) {
+    if (useWebGL2) {
+      if (!gl || glState.lost || !glState.tex) return false;
+      if (w <= 0 || h <= 0 || w > glState.maxTexSize || h > glState.maxTexSize) return false;
+      if (glState.texW === w && glState.texH === h) return false;
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, glState.tex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA8,
+        w,
+        h,
+        0,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        null
+      );
+      glState.texW = w;
+      glState.texH = h;
+      return true;
+    }
+    if (!offscreen || !offCtx) return false;
+    if (offW === w && offH === h) return false;
+    offscreen.width = w;
+    offscreen.height = h;
+    offW = w;
+    offH = h;
+    cachedImageData = null;
+    return true;
+  }
+
+  function uploadDirtyRect(dx, dy, rw, rh, bytes) {
+    const expected = rw * rh * 4;
+    if (!bytes || expected <= 0 || bytes.byteLength !== expected) return false;
+
+    if (useWebGL2) {
+      if (!gl || glState.lost || !glState.tex) return false;
+      if (dx < 0 || dy < 0 || dx + rw > glState.texW || dy + rh > glState.texH) return false;
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, glState.tex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      try {
+        const src = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        gl.texSubImage2D(
+          gl.TEXTURE_2D,
+          0,
+          dx,
+          dy,
+          rw,
+          rh,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          src
+        );
+      } catch {
+        const copy = new Uint8Array(bytes);
+        gl.texSubImage2D(
+          gl.TEXTURE_2D,
+          0,
+          dx,
+          dy,
+          rw,
+          rh,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          copy
+        );
+      }
+      return true;
+    }
+
+    if (!offCtx) return false;
+    let imgData;
+    try {
+      const clamped = new Uint8ClampedArray(
+        bytes.buffer,
+        bytes.byteOffset,
+        bytes.byteLength
+      );
+      imgData = new ImageData(clamped, rw, rh);
+    } catch {
+      imgData = offCtx.createImageData(rw, rh);
+      imgData.data.set(bytes);
+    }
+    offCtx.putImageData(imgData, dx, dy);
+    return true;
+  }
+
+  function updateCompositorCursorAndHairlines() {
+    const r = rulerSize();
+    if (r !== compositorCache.rulerOffset) {
+      compositorCache.rulerOffset = r;
+      const px = `${r}px`;
+      cursorClip.style.left = px;
+      cursorClip.style.top = px;
+      compositorCache.cursorTx = -99999;
+      compositorCache.cursorTy = -99999;
+    }
+
+    if (state.isDark !== compositorCache.isDark) {
+      compositorCache.isDark = state.isDark;
+      const col = state.isDark
+        ? "rgba(255, 255, 255, 0.94)"
+        : "rgba(17, 17, 21, 0.92)";
+      rulerTopLine.style.backgroundColor = col;
+      rulerLeftLine.style.backgroundColor = col;
+    }
+
+    const ov = state.overlay;
+    let pos = state.hoverViewPos;
+    if (!pos && ov?.cursor?.visible) {
+      pos = canvasToView(ov.cursor.x, ov.cursor.y);
+    }
+
+    const showRulers =
+      state.showRulers && state.viewW > RULER_SIZE && state.viewH > RULER_SIZE;
+
+    const showTop = Boolean(showRulers && pos && pos[0] >= RULER_SIZE && pos[0] <= state.viewW);
+    if (showTop) {
+      const ix = Math.round(pos[0]);
+      if (!compositorCache.topVisible) {
+        rulerTopLine.style.display = "block";
+        compositorCache.topVisible = true;
+      }
+      if (ix !== compositorCache.topX) {
+        rulerTopLine.style.transform = `translate3d(${ix}px, 0, 0)`;
+        compositorCache.topX = ix;
+      }
+    } else if (compositorCache.topVisible) {
+      rulerTopLine.style.display = "none";
+      compositorCache.topVisible = false;
+    }
+
+    const showLeft = Boolean(showRulers && pos && pos[1] >= RULER_SIZE && pos[1] <= state.viewH);
+    if (showLeft) {
+      const iy = Math.round(pos[1]);
+      if (!compositorCache.leftVisible) {
+        rulerLeftLine.style.display = "block";
+        compositorCache.leftVisible = true;
+      }
+      if (iy !== compositorCache.leftY) {
+        rulerLeftLine.style.transform = `translate3d(0, ${iy}px, 0)`;
+        compositorCache.leftY = iy;
+      }
+    } else if (compositorCache.leftVisible) {
+      rulerLeftLine.style.display = "none";
+      compositorCache.leftVisible = false;
+    }
+
+    let cursorMode = "none";
+    let brushRad = 0;
+    if (
+      ov &&
+      pos &&
+      !state.viewPanning &&
+      !state.viewRotating &&
+      !state.spacePressed &&
+      !ov.text_preview?.active
+    ) {
+      const kind = ov.cursor_kind || ov.cursor?.kind || "brush";
+      if (kind === "brush") {
+        const diam = Number(ov.cursor?.diameter || 8);
+        const z = Math.max(0.05, state.zoom);
+        const rad = Math.max(2.5, diam * z * 0.5);
+        if (rad <= 2048) {
+          cursorMode = "brush";
+          brushRad = Math.round(rad * 4) / 4;
+        }
+      } else if (
+        kind === "crosshair" ||
+        kind === "eyedropper" ||
+        kind === "bucket" ||
+        kind === "wand"
+      ) {
+        cursorMode = "crosshair";
+      }
+    }
+
+    if (cursorMode === "none") {
+      if (compositorCache.cursorVisible) {
+        cursorSvg.style.display = "none";
+        compositorCache.cursorVisible = false;
+      }
+      return;
+    }
+
+    if (
+      cursorMode !== compositorCache.cursorMode ||
+      (cursorMode === "brush" && brushRad !== compositorCache.brushRad)
+    ) {
+      if (cursorMode === "brush") {
+        const half = Math.ceil(brushRad + 3);
+        const size = half * 2;
+        cursorSvg.setAttribute("width", String(size));
+        cursorSvg.setAttribute("height", String(size));
+        cursorSvg.setAttribute("viewBox", `${-half} ${-half} ${size} ${size}`);
+        brushOuterCircle.setAttribute("r", String(brushRad));
+        brushInnerCircle.setAttribute("r", String(brushRad));
+        brushGroup.style.display = "";
+        crosshairGroup.style.display = "none";
+        compositorCache.half = half;
+      } else {
+        const half = 14;
+        cursorSvg.setAttribute("width", "28");
+        cursorSvg.setAttribute("height", "28");
+        cursorSvg.setAttribute("viewBox", "-14 -14 28 28");
+        brushGroup.style.display = "none";
+        crosshairGroup.style.display = "";
+        compositorCache.half = half;
+      }
+      compositorCache.cursorMode = cursorMode;
+      compositorCache.brushRad = brushRad;
+      compositorCache.cursorTx = -99999;
+      compositorCache.cursorTy = -99999;
+    }
+
+    if (!compositorCache.cursorVisible) {
+      cursorSvg.style.display = "block";
+      compositorCache.cursorVisible = true;
+    }
+
+    const tx = pos[0] - r - compositorCache.half;
+    const ty = pos[1] - r - compositorCache.half;
+    if (
+      Math.abs(tx - compositorCache.cursorTx) > 0.01 ||
+      Math.abs(ty - compositorCache.cursorTy) > 0.01
+    ) {
+      cursorSvg.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0)`;
+      compositorCache.cursorTx = tx;
+      compositorCache.cursorTy = ty;
+    }
+  }
+
+  function isHoveringActiveTextBounds() {
+    if (!state.hoverCanvasPos) return false;
+    const tp = state.overlay?.text_preview;
+    if (!tp || !tp.active || !Array.isArray(tp.bounds) || tp.bounds.length < 4) return false;
+    const [cx, cy] = state.hoverCanvasPos;
+    const minX = Math.min(tp.bounds[0], tp.bounds[2]);
+    const maxX = Math.max(tp.bounds[0], tp.bounds[2]);
+    const minY = Math.min(tp.bounds[1], tp.bounds[3]);
+    const maxY = Math.max(tp.bounds[1], tp.bounds[3]);
+    return cx >= minX && cx <= maxX && cy >= minY && cy <= maxY;
+  }
+
+  function syncCursorStyle(bridge) {
+    let next = "default";
+    if (state.viewPanning || state.viewRotating) {
+      next = "grabbing";
+    } else if (state.spacePressed && !isTextEditing(bridge)) {
+      next = "grab";
+    } else if (state.overlay?.text_preview?.active) {
+      const tp = state.overlay.text_preview;
+      switch (tp.hover_cursor) {
+        case "move":
+        case "rotate":
+          next = state.activeDrawing ? "grabbing" : "grab";
+          break;
+        case "resize_ew":
+          next = "ew-resize";
+          break;
+        case "resize_ns":
+          next = "ns-resize";
+          break;
+        case "resize_nwse":
+          next = "nwse-resize";
+          break;
+        case "resize_nesw":
+          next = "nesw-resize";
+          break;
+        case "crosshair":
+          next = "crosshair";
+          break;
+        default:
+          next = tp.vertical ? "vertical-text" : "text";
+          break;
+      }
+    } else {
+      const kind = state.overlay?.cursor_kind || state.overlay?.cursor?.kind || "brush";
+      switch (kind) {
+        case "hand":
+        case "rotate":
+          next = "grab";
+          break;
+        case "text":
+          next = isHoveringActiveTextBounds()
+            ? state.activeDrawing
+              ? "grabbing"
+              : "grab"
+            : "text";
+          break;
+        case "crosshair":
+        case "eyedropper":
+        case "bucket":
+        case "wand":
+          next = "none";
+          break;
+        case "brush":
+          next = "none";
+          break;
+        default:
+          next = "default";
+          break;
+      }
+    }
+    if (next !== state.lastCursorCss) {
+      state.lastCursorCss = next;
+      container.style.cursor = next;
+    }
+  }
+
+  function resetCaretBlink() {
+    state.caretVisible = true;
+    state.caretBlinkAt = performance.now();
+  }
+
+  function updateImeProxyPosition() {
+    const tp = state.overlay?.text_preview;
+    if (!tp || !tp.active || state.viewW <= 1 || state.viewH <= 1) return;
+    let vx = rulerSize() + 16;
+    let vy = rulerSize() + 16;
+    if (Array.isArray(tp.caret) && tp.caret.length >= 2) {
+      const p0 = canvasToView(tp.caret[0][0], tp.caret[0][1]);
+      const p1 = canvasToView(tp.caret[1][0], tp.caret[1][1]);
+      vx = clamp(Math.min(p0[0], p1[0]), rulerSize(), state.viewW - 4);
+      vy = clamp(Math.max(p0[1], p1[1]), rulerSize(), state.viewH - 4);
+    }
+    imeProxy.style.left = `${Math.round(vx)}px`;
+    imeProxy.style.top = `${Math.round(vy)}px`;
+  }
+
+  function syncTextEditingState(bridge) {
+    const tp = state.overlay?.text_preview;
+    const editing = isTextEditing(bridge);
+    const active = editing && Boolean(tp && tp.active);
+    let dirty = false;
+
+    if (active) {
+      const seq = Number(tp.session_seq || 0);
+      const caretRev = Number(tp.caret_rev || 0);
+      const hasSel = Boolean(tp.has_selection);
+      const hasPreedit = Boolean(tp.has_preedit);
+      const newlyActivated =
+        !state.lastTextSessionActive || (seq !== 0 && seq !== state.lastTextSessionSeq);
+
+      if (newlyActivated) {
+        state.spacePressed = false;
+        state.viewPanning = false;
+        state.lastTextSessionActive = true;
+        state.lastTextSessionSeq = seq;
+        state.lastTextCaretRev = caretRev;
+        resetCaretBlink();
+        updateImeProxyPosition();
+        if (document.activeElement !== imeProxy) {
+          imeProxy.focus({ preventScroll: true });
+        }
+        dirty = true;
+      } else if (caretRev !== state.lastTextCaretRev) {
+        state.lastTextCaretRev = caretRev;
+        if (!state.caretVisible) dirty = true;
+        resetCaretBlink();
+        updateImeProxyPosition();
+      } else if (hasSel && !hasPreedit) {
+        if (!state.caretVisible) {
+          state.caretVisible = true;
+          dirty = true;
+        }
+        state.caretBlinkAt = performance.now();
+      } else if (performance.now() - state.caretBlinkAt >= CARET_BLINK_MS) {
+        state.caretVisible = !state.caretVisible;
+        state.caretBlinkAt = performance.now();
+        dirty = true;
+      }
+      updateImeProxyPosition();
+    } else if (state.lastTextSessionActive) {
+      state.lastTextSessionActive = false;
+      state.lastTextSessionSeq = 0;
+      state.lastTextCaretRev = 0;
+      state.imeComposing = false;
+      imeProxy.value = "";
+      if (document.activeElement === imeProxy) {
+        container.focus({ preventScroll: true });
+      }
+      if (!state.caretVisible) {
+        state.caretVisible = true;
+        dirty = true;
+      }
+    }
+    return dirty;
+  }
+
+  function pullViewport(bridge) {
+    if (!bridge || typeof bridge.readViewport !== "function") return false;
+    const vp = bridge.readViewport();
+    if (!vp || vp.length < 12) return false;
+
+    const zoom = Number.isFinite(vp[0]) ? Math.max(0.05, vp[0]) : state.zoom;
+    const panX = Number.isFinite(vp[1]) ? vp[1] : state.panX;
+    const panY = Number.isFinite(vp[2]) ? vp[2] : state.panY;
+    const rotDeg = Number.isFinite(vp[3]) ? vp[3] : state.rotationDeg;
+    let cw = Math.round(vp[4]);
+    let ch = Math.round(vp[5]);
+    if ((cw <= 0 || ch <= 0) && typeof bridge.canvasDimensions === "function") {
+      const dims = bridge.canvasDimensions();
+      if (dims && dims.length >= 2 && dims[0] > 0 && dims[1] > 0) {
+        cw = dims[0];
+        ch = dims[1];
+      }
+    }
+    const flags = vp[6] | 0;
+    const vpRev = vp[7];
+    const ovRev = vp[8];
+    const pixRev = vp[9];
+    const darkCanvasRgb = (vp[10] >>> 0) || 0x282828;
+    const darkRulerRgb = (vp[11] >>> 0) || 0x323232;
+
+    const showRulers = (flags & FLAG_SHOW_RULERS) !== 0;
+    const showPixelGrid = (flags & FLAG_SHOW_PIXEL_GRID) !== 0;
+    const mirrorPreview = (flags & FLAG_MIRROR_PREVIEW) !== 0;
+    const blackWhitePreview = (flags & FLAG_BLACK_WHITE_PREVIEW) !== 0;
+    const hasActiveOverlay = (flags & FLAG_HAS_ACTIVE_OVERLAY) !== 0;
+    const isSpraying = (flags & FLAG_IS_SPRAYING) !== 0;
+    const perfOverlayEnabled = (flags & FLAG_PERF_OVERLAY_ENABLED) !== 0;
+
+    const viewportTransformChanged =
+      vpRev !== state.lastViewportRev ||
+      Math.abs(zoom - state.zoom) > 1e-9 ||
+      Math.abs(panX - state.panX) > 1e-9 ||
+      Math.abs(panY - state.panY) > 1e-9 ||
+      Math.abs(rotDeg - state.rotationDeg) > 1e-9 ||
+      showRulers !== state.showRulers ||
+      mirrorPreview !== state.mirrorPreview ||
+      (cw > 0 && cw !== state.canvasW) ||
+      (ch > 0 && ch !== state.canvasH);
+
+    let glChanged =
+      viewportTransformChanged ||
+      showPixelGrid !== state.showPixelGrid ||
+      blackWhitePreview !== state.blackWhitePreview ||
+      darkCanvasRgb !== state.darkCanvasBgRgb;
+
+    let overlayChanged =
+      viewportTransformChanged ||
+      darkRulerRgb !== state.darkRulerBgRgb;
+
+    state.zoom = zoom;
+    state.panX = panX;
+    state.panY = panY;
+    state.rotationDeg = rotDeg;
+    if (cw > 0 && ch > 0) {
+      state.canvasW = cw;
+      state.canvasH = ch;
+    }
+    state.showRulers = showRulers;
+    state.showPixelGrid = showPixelGrid;
+    state.mirrorPreview = mirrorPreview;
+    state.blackWhitePreview = blackWhitePreview;
+    state.hasActiveOverlay = hasActiveOverlay;
+    state.isSpraying = isSpraying;
+    state.perfOverlayEnabled = perfOverlayEnabled;
+    state.darkCanvasBgRgb = darkCanvasRgb;
+    state.darkRulerBgRgb = darkRulerRgb;
+    state.lastViewportRev = vpRev;
+    if (typeof bridge.revision === "function") {
+      state.lastBridgeRev = bridge.revision();
+    }
+    state.needsSync = false;
+
+    // Pull composited RGBA pixels only when pixel_rev, dimensions, or view proof flags change.
+    // Prefer localized dirty-rect upload (typically 4–64 KB) directly to WebGL2 VRAM via texSubImage2D.
+    const canUploadPixels = useWebGL2
+      ? Boolean(gl && !glState.lost && glState.tex)
+      : Boolean(offCtx);
+    const surfW = useWebGL2 ? glState.texW : offW;
+    const surfH = useWebGL2 ? glState.texH : offH;
+    const needFull =
+      !state.hasPixels ||
+      state.canvasW !== surfW ||
+      state.canvasH !== surfH ||
+      mirrorPreview !== state.lastPixelsMirror ||
+      blackWhitePreview !== state.lastPixelsBw;
+    const needPixels = needFull || pixRev !== state.lastPixelRev;
+
+    if (needPixels && canUploadPixels) {
+      if (
+        typeof bridge.pullDirtyRgbaMeta === "function" &&
+        typeof bridge.dirtyRgbaBytes === "function"
+      ) {
+        if (needFull && typeof bridge.invalidatePresent === "function") {
+          bridge.invalidatePresent();
+        }
+        let meta = bridge.pullDirtyRgbaMeta(needFull);
+        if (meta && meta.length >= 9) {
+          let status = meta[0] | 0;
+          const cwMeta = meta[1] | 0;
+          const chMeta = meta[2] | 0;
+          let dx = meta[3] | 0;
+          let dy = meta[4] | 0;
+          let rw = meta[5] | 0;
+          let rh = meta[6] | 0;
+          if (cwMeta > 0 && chMeta > 0) {
+            if (cwMeta !== state.canvasW || chMeta !== state.canvasH) {
+              state.canvasW = cwMeta;
+              state.canvasH = chMeta;
+              glChanged = true;
+              overlayChanged = true;
+            }
+          }
+          if ((status === 1 || status === 2) && rw > 0 && rh > 0) {
+            const w = state.canvasW;
+            const h = state.canvasH;
+            const reallocated = ensureSurfaceSize(w, h);
+            if (reallocated && status === 1) {
+              meta = bridge.pullDirtyRgbaMeta(true);
+              if (meta && meta.length >= 9) {
+                status = meta[0] | 0;
+                dx = meta[3] | 0;
+                dy = meta[4] | 0;
+                rw = meta[5] | 0;
+                rh = meta[6] | 0;
+              }
+            }
+            if ((status === 1 || status === 2) && rw > 0 && rh > 0) {
+              const bytes = bridge.dirtyRgbaBytes();
+              if (uploadDirtyRect(dx, dy, rw, rh, bytes)) {
+                state.hasPixels = true;
+                state.lastPixelRev = pixRev;
+                state.lastPixelsMirror = mirrorPreview;
+                state.lastPixelsBw = blackWhitePreview;
+                glChanged = true;
+              }
+            }
+          } else if (status === 0 && state.hasPixels) {
+            state.lastPixelRev = pixRev;
+            state.lastPixelsMirror = mirrorPreview;
+            state.lastPixelsBw = blackWhitePreview;
+          }
+        }
+      } else if (typeof bridge.renderCompositeRgba === "function") {
+        const rgba = bridge.renderCompositeRgba();
+        const w = state.canvasW;
+        const h = state.canvasH;
+        const expected = w * h * 4;
+        if (rgba && expected > 0 && rgba.length === expected) {
+          ensureSurfaceSize(w, h);
+          if (uploadDirtyRect(0, 0, w, h, rgba)) {
+            state.hasPixels = true;
+            state.lastPixelRev = pixRev;
+            state.lastPixelsMirror = mirrorPreview;
+            state.lastPixelsBw = blackWhitePreview;
+            glChanged = true;
+          }
+        }
+      }
+    }
+
+    // Pull overlay JSON only when overlay_rev changes
+    let overlayRefreshed = false;
+    if (
+      (!state.overlay || ovRev !== state.lastOverlayRev) &&
+      typeof bridge.overlayJson === "function"
+    ) {
+      const raw = bridge.overlayJson();
+      if (raw && typeof raw === "string" && raw.length > 0) {
+        try {
+          state.overlay = JSON.parse(raw);
+          state.lastOverlayRev = ovRev;
+          overlayChanged = true;
+          overlayRefreshed = true;
+          const ovGrid = Boolean(state.overlay?.view?.pixel_grid_visible);
+          if (ovGrid !== state.lastOverlayPixelGrid) {
+            state.lastOverlayPixelGrid = ovGrid;
+            glChanged = true;
+          }
+        } catch {
+          // Ignore malformed JSON transient
+        }
+      }
+    }
+
+    if (glChanged) state.needsGlDraw = true;
+    if (overlayChanged) state.needsOverlayDraw = true;
+    if (viewportTransformChanged || overlayRefreshed) {
+      updateCompositorCursorAndHairlines();
+    }
+
+    return glChanged || overlayChanged;
+  }
+
+  function maybeAutoFit(bridge) {
+    if (!bridge || typeof bridge.fitView !== "function") return false;
+    const r = rulerSize();
+    const paintW = state.viewW - r;
+    const paintH = state.viewH - r;
+    if (paintW <= 64 || paintH <= 64 || state.canvasW <= 0 || state.canvasH <= 0) {
+      return false;
+    }
+    if (state.lastAutoFitW === state.canvasW && state.lastAutoFitH === state.canvasH) {
+      return false;
+    }
+    state.lastAutoFitW = state.canvasW;
+    state.lastAutoFitH = state.canvasH;
+    if (bridge.fitView(paintW, paintH)) {
+      pullViewport(bridge);
+      state.needsGlDraw = true;
+      state.needsOverlayDraw = true;
+      updateCompositorCursorAndHairlines();
+      return true;
+    }
+    return false;
+  }
+
+  function syncAfterInput(bridge) {
+    if (!bridge) return;
+    pullViewport(bridge);
+    syncTextEditingState(bridge);
+    syncCursorStyle(bridge);
+    updateCompositorCursorAndHairlines();
+    state.needsOverlayDraw = true;
+  }
+
+  // ===========================================================================
+  // Drawing Routines
+  // ===========================================================================
+
+  function ensureRulerCache(vw, vh) {
+    if (!topRulerCtx || !leftRulerCtx) return false;
+    const dpr = state.dpr;
+    const z = Math.max(0.05, state.zoom);
+    const key = `${vw}|${vh}|${dpr}|${z}|${state.panX}|${state.panY}|${state.canvasW}|${state.canvasH}|${state.mirrorPreview ? 1 : 0}|${state.isDark ? 1 : 0}|${state.darkRulerBgRgb}`;
+    if (key === rulerCacheKey) return true;
+    rulerCacheKey = key;
+
+    const paintW = vw - RULER_SIZE;
+    const paintH = vh - RULER_SIZE;
+    const step = selectRulerStep(z);
+    const subCount = step >= 4 ? (Math.round(step) % 4 === 0 ? 4 : 5) : 1;
+    const subStep = step / subCount;
+
+    const bgCss = state.isDark
+      ? rgbCssFromPacked(state.darkRulerBgRgb, 0)
+      : "rgb(229, 229, 233)";
+    const bdCss = state.isDark
+      ? rgbCssFromPacked(state.darkRulerBgRgb, 36)
+      : "rgb(188, 188, 198)";
+    const mjCss = state.isDark
+      ? rgbCssFromPacked(state.darkRulerBgRgb, 64)
+      : "rgb(142, 142, 152)";
+    const mnCss = state.isDark
+      ? rgbCssFromPacked(state.darkRulerBgRgb, 30)
+      : "rgb(184, 184, 194)";
+    const txCss = state.isDark
+      ? rgbCssFromPacked(state.darkRulerBgRgb, 128)
+      : "rgb(82, 82, 92)";
+
+    const originX = RULER_SIZE + paintW * 0.5 + state.panX - state.canvasW * 0.5 * z;
+    const originY = RULER_SIZE + paintH * 0.5 + state.panY - state.canvasH * 0.5 * z;
+
+    // Top ruler strip (includes top-left corner box)
+    const topPxW = Math.max(1, Math.round(vw * dpr));
+    const topPxH = Math.max(1, Math.round(RULER_SIZE * dpr));
+    if (topRulerCanvas.width !== topPxW || topRulerCanvas.height !== topPxH) {
+      topRulerCanvas.width = topPxW;
+      topRulerCanvas.height = topPxH;
+    }
+    const tcCtx = topRulerCtx;
+    tcCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    tcCtx.fillStyle = bgCss;
+    tcCtx.fillRect(0, 0, vw, RULER_SIZE);
+    tcCtx.lineWidth = 1;
+    tcCtx.font = "8.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+    tcCtx.textBaseline = "alphabetic";
+    tcCtx.textAlign = "left";
+
+    const minCx = (RULER_SIZE - originX) / z;
+    const maxCx = (vw - originX) / z;
+    let cxVal = Math.floor(minCx / step) * step - step;
+    const endCx = Math.ceil(maxCx / step) * step + step;
+    tcCtx.save();
+    tcCtx.beginPath();
+    tcCtx.rect(RULER_SIZE, 0, paintW, RULER_SIZE);
+    tcCtx.clip();
+    while (cxVal <= endCx) {
+      for (let s = 0; s < subCount; s++) {
+        const tc = cxVal + s * subStep;
+        const sx = Math.round(originX + tc * z) + 0.5;
+        if (sx < RULER_SIZE - 1 || sx > vw + 1) continue;
+        const isMajor = s === 0;
+        const isMid = !isMajor && subCount === 4 && s === 2;
+        const tickH = isMajor ? 7 : isMid ? 5 : 3;
+        tcCtx.strokeStyle = isMajor ? mjCss : mnCss;
+        tcCtx.beginPath();
+        tcCtx.moveTo(sx, RULER_SIZE - tickH);
+        tcCtx.lineTo(sx, RULER_SIZE);
+        tcCtx.stroke();
+        if (isMajor) {
+          const displayVal = state.mirrorPreview ? state.canvasW - tc : tc;
+          tcCtx.fillStyle = txCss;
+          tcCtx.fillText(String(Math.round(displayVal)), sx + 2.5, 9.5);
+        }
+      }
+      cxVal += step;
+    }
+    tcCtx.strokeStyle = bdCss;
+    tcCtx.beginPath();
+    tcCtx.moveTo(RULER_SIZE, RULER_SIZE - 0.5);
+    tcCtx.lineTo(vw, RULER_SIZE - 0.5);
+    tcCtx.stroke();
+    tcCtx.restore();
+
+    // Top-left 18x18 corner box
+    tcCtx.fillStyle = bgCss;
+    tcCtx.fillRect(0, 0, RULER_SIZE, RULER_SIZE);
+    tcCtx.strokeStyle = bdCss;
+    tcCtx.beginPath();
+    tcCtx.moveTo(RULER_SIZE - 0.5, 0);
+    tcCtx.lineTo(RULER_SIZE - 0.5, RULER_SIZE - 0.5);
+    tcCtx.lineTo(0, RULER_SIZE - 0.5);
+    tcCtx.stroke();
+    tcCtx.fillStyle = txCss;
+    tcCtx.font = "8px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+    tcCtx.fillText("px", 3.5, 11.5);
+
+    // Left ruler strip (from y = RULER_SIZE to vh)
+    const leftPxW = Math.max(1, Math.round(RULER_SIZE * dpr));
+    const leftPxH = Math.max(1, Math.round(paintH * dpr));
+    if (leftRulerCanvas.width !== leftPxW || leftRulerCanvas.height !== leftPxH) {
+      leftRulerCanvas.width = leftPxW;
+      leftRulerCanvas.height = leftPxH;
+    }
+    const lcCtx = leftRulerCtx;
+    lcCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    lcCtx.fillStyle = bgCss;
+    lcCtx.fillRect(0, 0, RULER_SIZE, paintH);
+    lcCtx.lineWidth = 1;
+    lcCtx.font = "8.5px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+    lcCtx.textBaseline = "alphabetic";
+    lcCtx.textAlign = "left";
+
+    const minCy = (RULER_SIZE - originY) / z;
+    const maxCy = (vh - originY) / z;
+    let cyVal = Math.floor(minCy / step) * step - step;
+    const endCy = Math.ceil(maxCy / step) * step + step;
+    while (cyVal <= endCy) {
+      for (let s = 0; s < subCount; s++) {
+        const tc = cyVal + s * subStep;
+        const sy = Math.round(originY + tc * z) + 0.5;
+        if (sy < RULER_SIZE - 1 || sy > vh + 1) continue;
+        const ly = sy - RULER_SIZE;
+        const isMajor = s === 0;
+        const isMid = !isMajor && subCount === 4 && s === 2;
+        const tickW = isMajor ? 7 : isMid ? 5 : 3;
+        lcCtx.strokeStyle = isMajor ? mjCss : mnCss;
+        lcCtx.beginPath();
+        lcCtx.moveTo(RULER_SIZE - tickW, ly);
+        lcCtx.lineTo(RULER_SIZE, ly);
+        lcCtx.stroke();
+        if (isMajor) {
+          lcCtx.save();
+          lcCtx.translate(9.5, ly - 2.5);
+          lcCtx.rotate(-Math.PI * 0.5);
+          lcCtx.fillStyle = txCss;
+          lcCtx.fillText(String(Math.round(tc)), 0, 0);
+          lcCtx.restore();
+        }
+      }
+      cyVal += step;
+    }
+    lcCtx.strokeStyle = bdCss;
+    lcCtx.beginPath();
+    lcCtx.moveTo(RULER_SIZE - 0.5, 0);
+    lcCtx.lineTo(RULER_SIZE - 0.5, paintH);
+    lcCtx.stroke();
+    return true;
+  }
+
+  function drawPixelRulers(c, vw, vh) {
+    if (!state.showRulers || vw <= RULER_SIZE || vh <= RULER_SIZE) return;
+    if (ensureRulerCache(vw, vh)) {
+      c.drawImage(topRulerCanvas, 0, 0, vw, RULER_SIZE);
+      c.drawImage(leftRulerCanvas, 0, RULER_SIZE, RULER_SIZE, vh - RULER_SIZE);
+    }
+  }
+
+  function drawOverlays(c, vw, vh) {
+    const ov = state.overlay;
+    if (!ov) return;
+    const z = Math.max(0.05, state.zoom);
+
+    // 3a. Perspective guide lines & vanishing-point handles
+    const persp = ov.perspective;
+    if (persp && persp.visible) {
+      if (Array.isArray(persp.lines)) {
+        for (let i = 0; i < persp.lines.length; i++) {
+          const l = persp.lines[i];
+          const [vx0, vy0] = canvasToView(l.x0, l.y0);
+          const [vx1, vy1] = canvasToView(l.x1, l.y1);
+          c.strokeStyle = l.is_horizon
+            ? "rgba(255, 173, 56, 0.85)"
+            : "rgba(66, 199, 255, 0.45)";
+          c.lineWidth = l.is_horizon ? 1.5 : 1.0;
+          c.beginPath();
+          c.moveTo(vx0, vy0);
+          c.lineTo(vx1, vy1);
+          c.stroke();
+        }
+      }
+      if (Array.isArray(persp.handles)) {
+        for (let i = 0; i < persp.handles.length; i++) {
+          const h = persp.handles[i];
+          const [vx, vy] = canvasToView(h.x, h.y);
+          c.beginPath();
+          c.arc(vx, vy, 7, 0, Math.PI * 2);
+          c.fillStyle = "rgba(36, 168, 255, 0.92)";
+          c.fill();
+          c.strokeStyle = "rgba(255, 255, 255, 0.95)";
+          c.lineWidth = 1.5;
+          c.stroke();
+        }
+      }
+    }
+
+    // 3b. Animated marching ants selection polygons
+    if (Array.isArray(ov.selection_polygons) && ov.selection_polygons.length > 0) {
+      c.beginPath();
+      for (let p = 0; p < ov.selection_polygons.length; p++) {
+        const poly = ov.selection_polygons[p];
+        if (!Array.isArray(poly) || poly.length < 2) continue;
+        const [fx, fy] = canvasToView(poly[0][0], poly[0][1]);
+        c.moveTo(fx, fy);
+        for (let i = 1; i < poly.length; i++) {
+          const [vx, vy] = canvasToView(poly[i][0], poly[i][1]);
+          c.lineTo(vx, vy);
+        }
+        c.closePath();
+      }
+      c.lineWidth = 1.25;
+      c.setLineDash([]);
+      c.strokeStyle = "rgba(255, 255, 255, 0.95)";
+      c.stroke();
+      c.setLineDash([6, 6]);
+      c.lineDashOffset = -state.marchingPhase;
+      c.strokeStyle = "rgba(13, 13, 20, 0.95)";
+      c.stroke();
+      c.setLineDash([]);
+      c.lineDashOffset = 0;
+    }
+
+    // 3c. Live selection preview (rectangle / ellipse / polygon rubber-band)
+    const sp = ov.selection_preview;
+    if (sp) {
+      let canvasPts = Array.isArray(sp.points) ? sp.points : [];
+      if (canvasPts.length < 2 && Array.isArray(sp.bounds) && sp.bounds.length >= 4) {
+        const [minX, minY, maxX, maxY] = sp.bounds;
+        if (Math.abs(maxX - minX) > 0.01 || Math.abs(maxY - minY) > 0.01) {
+          if (sp.shape === "ellipse") {
+            canvasPts = [];
+            const ecx = (minX + maxX) * 0.5;
+            const ecy = (minY + maxY) * 0.5;
+            const rx = Math.abs(maxX - minX) * 0.5;
+            const ry = Math.abs(maxY - minY) * 0.5;
+            for (let i = 0; i < 48; i++) {
+              const a = (i / 48) * Math.PI * 2;
+              canvasPts.push([ecx + rx * Math.cos(a), ecy + ry * Math.sin(a)]);
+            }
+          } else {
+            canvasPts = [
+              [minX, minY],
+              [maxX, minY],
+              [maxX, maxY],
+              [minX, maxY],
+            ];
+          }
+        }
+      }
+      if (canvasPts.length >= 2) {
+        const viewPts = canvasPts.map((pt) => canvasToView(pt[0], pt[1]));
+        c.beginPath();
+        c.moveTo(viewPts[0][0], viewPts[0][1]);
+        for (let i = 1; i < viewPts.length; i++) {
+          c.lineTo(viewPts[i][0], viewPts[i][1]);
+        }
+        const closed = sp.closed !== false;
+        if (closed) c.closePath();
+        if (closed && viewPts.length >= 3) {
+          c.fillStyle = sp.additive
+            ? "rgba(51, 204, 148, 0.14)"
+            : "rgba(61, 158, 255, 0.14)";
+          c.fill();
+        }
+        c.lineWidth = 1.4;
+        c.setLineDash([]);
+        c.strokeStyle = "rgba(255, 255, 255, 0.92)";
+        c.stroke();
+        c.setLineDash([5, 5]);
+        c.lineDashOffset = -state.marchingPhase;
+        c.strokeStyle = sp.additive
+          ? "rgba(31, 184, 122, 0.96)"
+          : "rgba(36, 133, 250, 0.96)";
+        c.stroke();
+        c.setLineDash([]);
+        c.lineDashOffset = 0;
+
+        if (sp.shape === "polygon" && !closed) {
+          const vCount = sp.hover ? Math.max(0, viewPts.length - 1) : viewPts.length;
+          for (let i = 0; i < vCount; i++) {
+            const [vx, vy] = viewPts[i];
+            c.beginPath();
+            c.arc(vx, vy, i === 0 ? 4.5 : 3.2, 0, Math.PI * 2);
+            c.fillStyle = "#ffffff";
+            c.fill();
+            c.strokeStyle = "rgb(36, 133, 250)";
+            c.lineWidth = 1.3;
+            c.stroke();
+          }
+        }
+      }
+    }
+
+    // 3d. Live shape tool preview (rectangle / ellipse / triangle / line)
+    const shp = ov.shape_preview;
+    if (shp) {
+      let canvasPts = Array.isArray(shp.points) && shp.points.length >= 2
+        ? shp.points
+        : shp.start && shp.end
+          ? [shp.start, shp.end]
+          : [];
+      if (canvasPts.length >= 2) {
+        const viewPts = canvasPts.map((pt) => canvasToView(pt[0], pt[1]));
+        const argb = (Number(shp.color_argb ?? 0xff000000) >>> 0);
+        const a = Math.max(0.45, ((argb >>> 24) & 0xff) / 255);
+        const r = (argb >>> 16) & 0xff;
+        const g = (argb >>> 8) & 0xff;
+        const b = argb & 0xff;
+        const isLine = shp.variant === "line";
+
+        c.save();
+        c.beginPath();
+        c.moveTo(viewPts[0][0], viewPts[0][1]);
+        for (let i = 1; i < viewPts.length; i++) {
+          c.lineTo(viewPts[i][0], viewPts[i][1]);
+        }
+        if (!isLine) {
+          c.closePath();
+          if (shp.filled) {
+            c.fillStyle = `rgba(${r}, ${g}, ${b}, ${clamp(a * 0.72, 0.18, 0.85)})`;
+            c.fill();
+          }
+        }
+        c.lineJoin = "round";
+        c.lineCap = "round";
+        c.lineWidth = clamp(Number(shp.stroke_width || 2) * z, 1.25, 256);
+        c.strokeStyle = `rgba(${r}, ${g}, ${b}, ${a * 0.85})`;
+        c.stroke();
+
+        c.lineWidth = 1;
+        c.setLineDash([4, 4]);
+        c.strokeStyle = "rgba(61, 173, 255, 0.90)";
+        c.stroke();
+        c.restore();
+      }
+    }
+
+    // 3e. Perspective pen live alignment preview
+    const pp = ov.perspective_pen_preview;
+    if (pp && pp.anchor && pp.target && pp.snapped) {
+      const [ax, ay] = canvasToView(pp.anchor[0], pp.anchor[1]);
+      const [tx, ty] = canvasToView(pp.target[0], pp.target[1]);
+      const [sx, sy] = canvasToView(pp.snapped[0], pp.snapped[1]);
+      const rgb = pp.valid ? "46, 214, 107" : "245, 71, 71";
+
+      c.save();
+      if (Math.hypot(tx - sx, ty - sy) > 2) {
+        c.setLineDash([4, 4]);
+        c.lineWidth = 1;
+        c.strokeStyle = `rgba(${rgb}, 0.42)`;
+        c.beginPath();
+        c.moveTo(ax, ay);
+        c.lineTo(tx, ty);
+        c.stroke();
+        c.setLineDash([]);
+      }
+
+      c.lineCap = "round";
+      c.beginPath();
+      c.moveTo(ax, ay);
+      c.lineTo(sx, sy);
+      c.lineWidth = 3.2;
+      c.strokeStyle = "rgba(0, 0, 0, 0.55)";
+      c.stroke();
+      c.lineWidth = 1.8;
+      c.strokeStyle = `rgba(${rgb}, 0.96)`;
+      c.stroke();
+
+      c.beginPath();
+      c.arc(ax, ay, 4.5, 0, Math.PI * 2);
+      c.fillStyle = "#ffffff";
+      c.fill();
+      c.strokeStyle = `rgb(${rgb})`;
+      c.lineWidth = 1.6;
+      c.stroke();
+
+      c.beginPath();
+      c.arc(sx, sy, 4.0, 0, Math.PI * 2);
+      c.fillStyle = `rgba(${rgb}, 0.95)`;
+      c.fill();
+      c.strokeStyle = "rgba(255, 255, 255, 0.95)";
+      c.lineWidth = 1.3;
+      c.stroke();
+      c.restore();
+    }
+
+    // 3f. Free transform quad & handles
+    const ft = ov.free_transform;
+    if (ft && ft.active && Array.isArray(ft.corners) && ft.corners.length === 4) {
+      const pts = ft.corners.map((pt) => canvasToView(pt[0], pt[1]));
+      c.save();
+      c.beginPath();
+      c.moveTo(pts[0][0], pts[0][1]);
+      c.lineTo(pts[1][0], pts[1][1]);
+      c.lineTo(pts[2][0], pts[2][1]);
+      c.lineTo(pts[3][0], pts[3][1]);
+      c.closePath();
+      c.strokeStyle = "rgba(64, 158, 255, 0.95)";
+      c.lineWidth = 1.5;
+      c.stroke();
+
+      if (Array.isArray(ft.handles)) {
+        for (let i = 0; i < ft.handles.length; i++) {
+          const h = ft.handles[i];
+          const [vx, vy] = canvasToView(h.x, h.y);
+          c.beginPath();
+          if (h.kind === "Rotation") {
+            c.arc(vx, vy, 6, 0, Math.PI * 2);
+          } else {
+            c.rect(vx - 4.5, vy - 4.5, 9, 9);
+          }
+          c.fillStyle = "#ffffff";
+          c.fill();
+          c.strokeStyle = "rgb(41, 133, 250)";
+          c.lineWidth = 1.5;
+          c.stroke();
+        }
+      }
+      c.restore();
+    }
+
+    // 3g. Curve pen committed nodes & interactive preview
+    if (Array.isArray(ov.curve_points) && ov.curve_points.length > 0) {
+      const pts = ov.curve_points.map((pt) => canvasToView(pt.x, pt.y));
+      c.save();
+      if (pts.length >= 2) {
+        c.beginPath();
+        c.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i++) c.lineTo(pts[i][0], pts[i][1]);
+        c.strokeStyle = "rgba(250, 122, 46, 0.72)";
+        c.lineWidth = 1.35;
+        c.stroke();
+      }
+      for (let i = 0; i < pts.length; i++) {
+        c.beginPath();
+        c.arc(pts[i][0], pts[i][1], 3.8, 0, Math.PI * 2);
+        c.fillStyle = "#ffffff";
+        c.fill();
+        c.strokeStyle = "rgb(250, 122, 46)";
+        c.lineWidth = 1.4;
+        c.stroke();
+      }
+      c.restore();
+    }
+
+    const cp = ov.curve_pen;
+    if (
+      cp &&
+      (cp.active || cp.placing || (Array.isArray(cp.preview_points) && cp.preview_points.length > 0))
+    ) {
+      c.save();
+      if (Array.isArray(cp.preview_points) && cp.preview_points.length >= 2) {
+        const sPts = cp.preview_points.map((pt) => canvasToView(pt[0], pt[1]));
+        c.lineCap = "round";
+        c.lineJoin = "round";
+        c.beginPath();
+        c.moveTo(sPts[0][0], sPts[0][1]);
+        for (let i = 1; i < sPts.length; i++) c.lineTo(sPts[i][0], sPts[i][1]);
+        c.lineWidth = 3.0;
+        c.strokeStyle = "rgba(0, 0, 0, 0.45)";
+        c.stroke();
+        c.lineWidth = 1.8;
+        c.strokeStyle = "rgba(250, 122, 46, 0.96)";
+        c.stroke();
+      }
+      const anchorV = cp.anchor ? canvasToView(cp.anchor[0], cp.anchor[1]) : null;
+      const endV = cp.end ? canvasToView(cp.end[0], cp.end[1]) : null;
+      const ctrlV = cp.control ? canvasToView(cp.control[0], cp.control[1]) : null;
+      if (ctrlV) {
+        c.setLineDash([4, 4]);
+        c.lineWidth = 1.1;
+        c.strokeStyle = "rgba(71, 189, 255, 0.85)";
+        if (anchorV) {
+          c.beginPath();
+          c.moveTo(anchorV[0], anchorV[1]);
+          c.lineTo(ctrlV[0], ctrlV[1]);
+          c.stroke();
+        }
+        if (endV) {
+          c.beginPath();
+          c.moveTo(endV[0], endV[1]);
+          c.lineTo(ctrlV[0], ctrlV[1]);
+          c.stroke();
+        }
+        c.setLineDash([]);
+        c.beginPath();
+        c.arc(ctrlV[0], ctrlV[1], 4.2, 0, Math.PI * 2);
+        c.fillStyle = "rgba(61, 184, 255, 0.95)";
+        c.fill();
+        c.strokeStyle = "rgba(255, 255, 255, 0.98)";
+        c.lineWidth = 1.4;
+        c.stroke();
+      }
+      for (const pt of [anchorV, endV]) {
+        if (!pt) continue;
+        c.beginPath();
+        c.arc(pt[0], pt[1], 4.5, 0, Math.PI * 2);
+        c.fillStyle = "#ffffff";
+        c.fill();
+        c.strokeStyle = "rgb(250, 122, 46)";
+        c.lineWidth = 1.6;
+        c.stroke();
+      }
+      c.restore();
+    }
+
+    // 3h. Text hover highlight border
+    const th = ov.text_hover;
+    if (th && (Array.isArray(th.corners) || Array.isArray(th.bounds))) {
+      let corners;
+      if (Array.isArray(th.corners) && th.corners.length === 4) {
+        corners = th.corners.map((p) => canvasToView(p[0], p[1]));
+      } else if (Array.isArray(th.bounds) && th.bounds.length >= 4) {
+        const [hl, ht, hr, hb] = th.bounds;
+        corners = [
+          canvasToView(hl, ht),
+          canvasToView(hr, ht),
+          canvasToView(hr, hb),
+          canvasToView(hl, hb),
+        ];
+      }
+      if (corners) {
+        c.save();
+        c.beginPath();
+        c.moveTo(corners[0][0], corners[0][1]);
+        c.lineTo(corners[1][0], corners[1][1]);
+        c.lineTo(corners[2][0], corners[2][1]);
+        c.lineTo(corners[3][0], corners[3][1]);
+        c.closePath();
+        c.lineJoin = "miter";
+        c.lineWidth = 2.2;
+        c.strokeStyle = "rgba(255, 255, 255, 0.72)";
+        c.stroke();
+        c.lineWidth = 1.0;
+        c.strokeStyle = "rgba(56, 189, 248, 0.96)";
+        c.stroke();
+        c.restore();
+      }
+    }
+
+    // 3i. Active text session overlay
+    const tp = ov.text_preview;
+    if (tp && tp.active) {
+      c.save();
+      if (Array.isArray(tp.creating_box) && tp.creating_box.length >= 4) {
+        const [cx0, cy0, cx1, cy1] = tp.creating_box;
+        const cPts = [
+          canvasToView(cx0, cy0),
+          canvasToView(cx1, cy0),
+          canvasToView(cx1, cy1),
+          canvasToView(cx0, cy1),
+        ];
+        c.beginPath();
+        c.moveTo(cPts[0][0], cPts[0][1]);
+        c.lineTo(cPts[1][0], cPts[1][1]);
+        c.lineTo(cPts[2][0], cPts[2][1]);
+        c.lineTo(cPts[3][0], cPts[3][1]);
+        c.closePath();
+        c.fillStyle = "rgba(59, 130, 246, 0.10)";
+        c.fill();
+        c.lineWidth = 2.0;
+        c.strokeStyle = "rgba(255, 255, 255, 0.88)";
+        c.stroke();
+        c.setLineDash([5, 4]);
+        c.lineWidth = 1.25;
+        c.strokeStyle = "rgba(37, 99, 235, 0.98)";
+        c.stroke();
+        c.setLineDash([]);
+      }
+
+      let viewCorners;
+      if (Array.isArray(tp.corners) && tp.corners.length === 4) {
+        viewCorners = tp.corners.map((p) => canvasToView(p[0], p[1]));
+      } else {
+        const b = Array.isArray(tp.bounds) && tp.bounds.length >= 4
+          ? tp.bounds
+          : [0, 0, 48, 24];
+        viewCorners = [
+          canvasToView(b[0], b[1]),
+          canvasToView(b[2], b[1]),
+          canvasToView(b[2], b[3]),
+          canvasToView(b[0], b[3]),
+        ];
+      }
+
+      // Selection quads
+      if (Array.isArray(tp.selection_quads) && tp.selection_quads.length > 0) {
+        c.fillStyle = "rgba(37, 99, 235, 0.28)";
+        for (let i = 0; i < tp.selection_quads.length; i++) {
+          const q = tp.selection_quads[i];
+          if (!Array.isArray(q) || q.length < 4) continue;
+          const q0 = canvasToView(q[0][0], q[0][1]);
+          const q1 = canvasToView(q[1][0], q[1][1]);
+          const q2 = canvasToView(q[2][0], q[2][1]);
+          const q3 = canvasToView(q[3][0], q[3][1]);
+          c.beginPath();
+          c.moveTo(q0[0], q0[1]);
+          c.lineTo(q1[0], q1[1]);
+          c.lineTo(q2[0], q2[1]);
+          c.lineTo(q3[0], q3[1]);
+          c.closePath();
+          c.fill();
+        }
+      }
+
+      // Text box boundary frame
+      c.beginPath();
+      c.moveTo(viewCorners[0][0], viewCorners[0][1]);
+      c.lineTo(viewCorners[1][0], viewCorners[1][1]);
+      c.lineTo(viewCorners[2][0], viewCorners[2][1]);
+      c.lineTo(viewCorners[3][0], viewCorners[3][1]);
+      c.closePath();
+      if (tp.is_box_mode) {
+        c.fillStyle = "rgba(59, 130, 246, 0.03)";
+        c.fill();
+      }
+      c.lineJoin = "miter";
+      c.setLineDash([]);
+      c.lineWidth = tp.is_box_mode ? 2.0 : 1.6;
+      c.strokeStyle = tp.is_box_mode
+        ? "rgba(255, 255, 255, 0.88)"
+        : "rgba(255, 255, 255, 0.80)";
+      c.stroke();
+      if (tp.is_box_mode) {
+        c.setLineDash([6, 3]);
+        c.lineWidth = 1.2;
+        c.strokeStyle = "rgba(37, 99, 235, 0.96)";
+      } else {
+        c.setLineDash([4, 4]);
+        c.lineWidth = 1.0;
+        c.strokeStyle = "rgba(59, 130, 246, 0.88)";
+      }
+      c.stroke();
+      c.setLineDash([]);
+
+      // IME preedit underlines
+      if (Array.isArray(tp.preedit_underlines) && tp.preedit_underlines.length > 0) {
+        c.lineCap = "round";
+        for (let i = 0; i < tp.preedit_underlines.length; i++) {
+          const seg = tp.preedit_underlines[i];
+          if (!Array.isArray(seg) || seg.length < 2) continue;
+          const u0 = canvasToView(seg[0][0], seg[0][1]);
+          const u1 = canvasToView(seg[1][0], seg[1][1]);
+          c.beginPath();
+          c.moveTo(u0[0], u0[1]);
+          c.lineTo(u1[0], u1[1]);
+          c.lineWidth = 3.2;
+          c.strokeStyle = "rgba(255, 255, 255, 0.86)";
+          c.stroke();
+          c.lineWidth = 2.0;
+          c.strokeStyle = "rgba(37, 99, 235, 0.98)";
+          c.stroke();
+        }
+      }
+
+      // 8+1 transform handles
+      c.lineCap = "butt";
+      if (Array.isArray(tp.handles) && tp.handles.length > 0) {
+        const topMid = [
+          (viewCorners[0][0] + viewCorners[1][0]) * 0.5,
+          (viewCorners[0][1] + viewCorners[1][1]) * 0.5,
+        ];
+        const rotH = tp.handles.find((h) => h.kind === "rotate");
+        if (rotH && Array.isArray(rotH.pos)) {
+          const rp = canvasToView(rotH.pos[0], rotH.pos[1]);
+          c.beginPath();
+          c.moveTo(topMid[0], topMid[1]);
+          c.lineTo(rp[0], rp[1]);
+          c.lineWidth = 2.4;
+          c.strokeStyle = "rgba(255, 255, 255, 0.84)";
+          c.stroke();
+          c.lineWidth = 1.1;
+          c.strokeStyle = "rgba(37, 99, 235, 0.94)";
+          c.stroke();
+        }
+        for (let i = 0; i < tp.handles.length; i++) {
+          const handle = tp.handles[i];
+          if (!Array.isArray(handle.pos)) continue;
+          const [hx, hy] = canvasToView(handle.pos[0], handle.pos[1]);
+          if (handle.kind === "rotate") {
+            c.beginPath();
+            c.arc(hx, hy, 4.5, 0, Math.PI * 2);
+            c.fillStyle = "#ffffff";
+            c.fill();
+            c.strokeStyle = "rgb(37, 99, 235)";
+            c.lineWidth = 1.4;
+            c.stroke();
+            c.beginPath();
+            c.arc(hx, hy, 1.4, 0, Math.PI * 2);
+            c.fillStyle = "rgb(37, 99, 235)";
+            c.fill();
+          } else {
+            c.beginPath();
+            c.rect(hx - 3.5, hy - 3.5, 7, 7);
+            c.fillStyle = "#ffffff";
+            c.fill();
+            c.strokeStyle = "rgb(37, 99, 235)";
+            c.lineWidth = 1.3;
+            c.stroke();
+          }
+        }
+      } else {
+        for (let i = 0; i < viewCorners.length; i++) {
+          const [hx, hy] = viewCorners[i];
+          c.beginPath();
+          c.rect(hx - 3.5, hy - 3.5, 7, 7);
+          c.fillStyle = "#ffffff";
+          c.fill();
+          c.strokeStyle = "rgb(37, 99, 235)";
+          c.lineWidth = 1.3;
+          c.stroke();
+        }
+      }
+
+      // Blinking vector caret
+      if ((!tp.has_selection || tp.has_preedit) && state.caretVisible) {
+        if (Array.isArray(tp.caret) && tp.caret.length >= 2) {
+          const p0 = canvasToView(tp.caret[0][0], tp.caret[0][1]);
+          const p1 = canvasToView(tp.caret[1][0], tp.caret[1][1]);
+          c.lineCap = "round";
+          c.beginPath();
+          c.moveTo(p0[0], p0[1]);
+          c.lineTo(p1[0], p1[1]);
+          c.lineWidth = 3.2;
+          c.strokeStyle = "rgba(255, 255, 255, 0.90)";
+          c.stroke();
+          c.lineWidth = 1.8;
+          c.strokeStyle = "rgb(24, 92, 232)";
+          c.stroke();
+        }
+      }
+      c.restore();
+    }
+  }
+
+  function renderGlFrame() {
+    if (!gl || glState.lost || !glState.program || state.viewW <= 0 || state.viewH <= 0) return;
+    const vw = state.viewW;
+    const vh = state.viewH;
+    const dpr = state.dpr;
+    const pxW = glCanvas.width;
+    const pxH = glCanvas.height;
+    const r = rulerSize();
+    const paintW = Math.max(1, vw - r);
+    const paintH = Math.max(1, vh - r);
+    const cw = Math.max(1, state.canvasW);
+    const ch = Math.max(1, state.canvasH);
+    const z = Math.max(0.05, state.zoom);
+    const rotRad = (state.rotationDeg * Math.PI) / 180;
+
+    gl.viewport(0, 0, pxW, pxH);
+    gl.useProgram(glState.program);
+    gl.bindVertexArray(glState.vao);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, glState.tex);
+
+    const wantLinear = z < 1.0;
+    if (wantLinear !== glState.texFilterLinear) {
+      const mode = wantLinear ? gl.LINEAR : gl.NEAREST;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mode);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, mode);
+      glState.texFilterLinear = wantLinear;
+    }
+
+    const [bgR, bgG, bgB] = state.isDark
+      ? rgbFloatsFromPacked(state.darkCanvasBgRgb, 0)
+      : [236 / 255, 236 / 255, 239 / 255];
+    const [bdR, bdG, bdB] = state.isDark
+      ? rgbFloatsFromPacked(state.darkCanvasBgRgb, 46)
+      : [188 / 255, 188 / 255, 198 / 255];
+    const showGrid =
+      state.showPixelGrid ||
+      state.propShowPixelGrid ||
+      Boolean(state.overlay?.view?.pixel_grid_visible);
+
+    const u = glState.u;
+    gl.uniform2f(u.viewSizePx, pxW, pxH);
+    gl.uniform1f(u.dpr, dpr);
+    gl.uniform1f(u.rulerSize, r);
+    gl.uniform2f(u.canvasSize, cw, ch);
+    gl.uniform2f(u.center, r + paintW * 0.5 + state.panX, r + paintH * 0.5 + state.panY);
+    gl.uniform1f(u.zoom, z);
+    gl.uniform2f(u.rotSinCos, Math.sin(rotRad), Math.cos(rotRad));
+    gl.uniform3f(u.backdropColor, bgR, bgG, bgB);
+    gl.uniform3f(u.borderColor, bdR, bdG, bdB);
+    gl.uniform1f(u.isDark, state.isDark ? 1.0 : 0.0);
+    gl.uniform1f(u.showPixelGrid, showGrid ? 1.0 : 0.0);
+    gl.uniform1f(u.hasPixels, state.hasPixels && glState.texW > 0 && glState.texH > 0 ? 1.0 : 0.0);
+
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    state.needsGlDraw = false;
+  }
+
+  function renderOverlayFrame() {
+    if (!overlayCtx || !overlayCanvas || state.viewW <= 0 || state.viewH <= 0) return;
+    const vw = state.viewW;
+    const vh = state.viewH;
+    const dpr = state.dpr;
+    const r = rulerSize();
+    const paintW = Math.max(1, vw - r);
+    const paintH = Math.max(1, vh - r);
+
+    overlayCtx.setTransform(1, 0, 0, 1, 0, 0);
+    overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+    overlayCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // Vector overlays clipped to paintable region (right/below rulers)
+    if (state.overlay) {
+      overlayCtx.save();
+      overlayCtx.beginPath();
+      overlayCtx.rect(r, r, paintW, paintH);
+      overlayCtx.clip();
+      drawOverlays(overlayCtx, vw, vh);
+      overlayCtx.restore();
+    }
+
+    // Studio darkroom pixel rulers (cached offscreen strips)
+    drawPixelRulers(overlayCtx, vw, vh);
+    state.needsOverlayDraw = false;
+  }
+
+  function renderFrame2D() {
+    if (!ctx2d || state.viewW <= 0 || state.viewH <= 0) return;
+    const vw = state.viewW;
+    const vh = state.viewH;
+    const dpr = state.dpr;
+
+    ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // 1. Neutral darkroom / light backdrop
+    ctx2d.fillStyle = state.isDark
+      ? rgbCssFromPacked(state.darkCanvasBgRgb, 0)
+      : "rgb(236, 236, 239)";
+    ctx2d.fillRect(0, 0, vw, vh);
+
+    const r = rulerSize();
+    const paintW = Math.max(1, vw - r);
+    const paintH = Math.max(1, vh - r);
+    const cw = Math.max(1, state.canvasW);
+    const ch = Math.max(1, state.canvasH);
+    const z = Math.max(0.05, state.zoom);
+
+    // Clip paintable region (right/below rulers)
+    ctx2d.save();
+    ctx2d.beginPath();
+    ctx2d.rect(r, r, paintW, paintH);
+    ctx2d.clip();
+
+    // 2. Transformed canvas space
+    ctx2d.save();
+    ctx2d.translate(r + paintW * 0.5 + state.panX, r + paintH * 0.5 + state.panY);
+    ctx2d.rotate((state.rotationDeg * Math.PI) / 180);
+    ctx2d.scale(z, z);
+    ctx2d.translate(-cw * 0.5, -ch * 0.5);
+
+    // Lightweight paper elevation shadow (avoids costly per-frame 2D Canvas shadowBlur)
+    const invZ = 1 / z;
+    const pad1 = 4 * invZ;
+    const pad2 = 1.5 * invZ;
+    const offY = 2.5 * invZ;
+    ctx2d.fillStyle = state.isDark ? "rgba(0, 0, 0, 0.22)" : "rgba(0, 0, 0, 0.06)";
+    ctx2d.fillRect(-pad1, -pad1 + offY, cw + pad1 * 2, ch + pad1 * 2);
+    ctx2d.fillStyle = state.isDark ? "rgba(0, 0, 0, 0.34)" : "rgba(0, 0, 0, 0.10)";
+    ctx2d.fillRect(-pad2, -pad2 + offY * 0.5, cw + pad2 * 2, ch + pad2 * 2);
+
+    // Clip to canvas bounds for checkerboard, composite image, and pixel grid
+    ctx2d.save();
+    ctx2d.beginPath();
+    ctx2d.rect(0, 0, cw, ch);
+    ctx2d.clip();
+
+    // Checkerboard background (O(1) scaled pattern)
+    const tile = Math.max(4, Math.ceil(12 / z));
+    if (checkerPattern) {
+      ctx2d.save();
+      ctx2d.scale(tile, tile);
+      ctx2d.fillStyle = checkerPattern;
+      ctx2d.fillRect(0, 0, cw / tile + 1, ch / tile + 1);
+      ctx2d.restore();
+    } else {
+      ctx2d.fillStyle = "rgb(255, 255, 255)";
+      ctx2d.fillRect(0, 0, cw, ch);
+    }
+
+    // Composited RGBA canvas image (mirror & B&W proof are baked in by renderCompositeRgba)
+    if (state.hasPixels && offW > 0 && offH > 0 && offscreen) {
+      ctx2d.imageSmoothingEnabled = z < 1.0;
+      if (z < 1.0) {
+        ctx2d.imageSmoothingQuality = "medium";
+      }
+      ctx2d.drawImage(offscreen, 0, 0, cw, ch);
+    }
+
+    // Pixel grid when zoomed >= 4x (culled to visible canvas bounds)
+    const showGrid =
+      state.showPixelGrid ||
+      state.propShowPixelGrid ||
+      Boolean(state.overlay?.view?.pixel_grid_visible);
+    if (showGrid && z >= 4.0) {
+      const c0 = viewToCanvas(r, r);
+      const c1 = viewToCanvas(vw, r);
+      const c2 = viewToCanvas(vw, vh);
+      const c3 = viewToCanvas(r, vh);
+      const minX = Math.max(1, Math.floor(Math.min(c0[0], c1[0], c2[0], c3[0])));
+      const maxX = Math.min(cw - 1, Math.ceil(Math.max(c0[0], c1[0], c2[0], c3[0])));
+      const minY = Math.max(1, Math.floor(Math.min(c0[1], c1[1], c2[1], c3[1])));
+      const maxY = Math.min(ch - 1, Math.ceil(Math.max(c0[1], c1[1], c2[1], c3[1])));
+
+      if (maxX >= minX || maxY >= minY) {
+        ctx2d.strokeStyle = "rgba(128, 128, 140, 0.35)";
+        ctx2d.lineWidth = 1 / z;
+        ctx2d.beginPath();
+        for (let gx = minX; gx <= maxX; gx++) {
+          ctx2d.moveTo(gx, Math.max(0, minY - 1));
+          ctx2d.lineTo(gx, Math.min(ch, maxY + 1));
+        }
+        for (let gy = minY; gy <= maxY; gy++) {
+          ctx2d.moveTo(Math.max(0, minX - 1), gy);
+          ctx2d.lineTo(Math.min(cw, maxX + 1), gy);
+        }
+        ctx2d.stroke();
+      }
+    }
+    ctx2d.restore(); // end canvas clip
+
+    // Crisp 1px canvas border
+    ctx2d.strokeStyle = state.isDark
+      ? rgbCssFromPacked(state.darkCanvasBgRgb, 46)
+      : "rgb(188, 188, 198)";
+    ctx2d.lineWidth = 1 / z;
+    ctx2d.strokeRect(0, 0, cw, ch);
+
+    ctx2d.restore(); // end canvas transform
+
+    // 3. Screen-space vector overlays
+    drawOverlays(ctx2d, vw, vh);
+
+    ctx2d.restore(); // end paintable clip
+
+    // 4. Studio darkroom pixel rulers
+    drawPixelRulers(ctx2d, vw, vh);
+
+    state.needsGlDraw = false;
+    state.needsOverlayDraw = false;
+  }
+
+  // ===========================================================================
+  // WebGL 2 Context Loss / Restore
+  // ===========================================================================
+
+  const onWebGLContextLost = (e) => {
+    e.preventDefault();
+    glState.lost = true;
+    glState.texW = 0;
+    glState.texH = 0;
+  };
+
+  const onWebGLContextRestored = () => {
+    if (!useWebGL2 || !gl) return;
+    if (initWebGLResources()) {
+      state.hasPixels = false;
+      state.lastPixelRev = -1;
+      const bridge = getBridge();
+      if (bridge && typeof bridge.invalidatePresent === "function") {
+        bridge.invalidatePresent();
+      }
+      state.needsSync = true;
+      state.needsGlDraw = true;
+      state.needsOverlayDraw = true;
+    }
+  };
+
+  if (useWebGL2) {
+    glCanvas.addEventListener("webglcontextlost", onWebGLContextLost);
+    glCanvas.addEventListener("webglcontextrestored", onWebGLContextRestored);
+  }
+
+  // ===========================================================================
+  // ResizeObserver & HiDPI Sync
+  // ===========================================================================
+
+  function syncCanvasSize() {
+    const rect = container.getBoundingClientRect();
+    const w = Math.max(0, rect.width);
+    const h = Math.max(0, rect.height);
+    const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 4);
+    const pxW = Math.max(1, Math.round(w * dpr));
+    const pxH = Math.max(1, Math.round(h * dpr));
+    refreshCanvasRect();
+    if (
+      Math.abs(w - state.viewW) > 0.25 ||
+      Math.abs(h - state.viewH) > 0.25 ||
+      dpr !== state.dpr ||
+      glCanvas.width !== pxW ||
+      glCanvas.height !== pxH ||
+      (overlayCanvas && (overlayCanvas.width !== pxW || overlayCanvas.height !== pxH))
+    ) {
+      state.viewW = w;
+      state.viewH = h;
+      state.dpr = dpr;
+      glCanvas.width = pxW;
+      glCanvas.height = pxH;
+      if (overlayCanvas) {
+        overlayCanvas.width = pxW;
+        overlayCanvas.height = pxH;
+      }
+      rulerCacheKey = "";
+      state.needsSync = true;
+      state.needsGlDraw = true;
+      state.needsOverlayDraw = true;
+      updateCompositorCursorAndHairlines();
+    }
+  }
+
+  const invalidateCanvasRect = () => {
+    cachedRect.valid = false;
+  };
+
+  const scheduleResizeSync = () => {
+    cachedRect.valid = false;
+    if (state.resizeRafId || state.destroyed) return;
+    state.resizeRafId = requestAnimationFrame(() => {
+      state.resizeRafId = 0;
+      if (!state.destroyed) {
+        syncCanvasSize();
+      }
+    });
+  };
+
+  const ro = new ResizeObserver(scheduleResizeSync);
+  ro.observe(container);
+
+  // ===========================================================================
+  // Pointer, Stylus, Touch Pinch/Pan/Rotate & Wheel Input
+  // ===========================================================================
+
+  function computeTouchStats() {
+    const pts = Array.from(state.activeTouches.values());
+    if (pts.length < 2) return null;
+    const p0 = pts[0];
+    const p1 = pts[1];
+    const cx = (p0.x + p1.x) * 0.5;
+    const cy = (p0.y + p1.y) * 0.5;
+    const dx = p1.x - p0.x;
+    const dy = p1.y - p0.y;
+    const dist = Math.max(1, Math.hypot(dx, dy));
+    const angle = Math.atan2(dy, dx);
+    return { cx, cy, dist, angle };
+  }
+
+  function pointerDeviceInfo(e) {
+    if (e.pointerType === "pen") {
+      const isEraser = (e.buttons & 32) !== 0 || e.button === 5;
+      const dev = isEraser ? DEVICE_STYLUS_ERASER : DEVICE_STYLUS;
+      const rawP = Number.isFinite(e.pressure) ? e.pressure : 1.0;
+      const pressure = state.stylusPressureEnabled
+        ? clamp(rawP > 0 ? rawP : 0.5, 0, 1)
+        : 1.0;
+      const tiltX = clamp((Number(e.tiltX) || 0) / 90, -1, 1);
+      const tiltY = clamp((Number(e.tiltY) || 0) / 90, -1, 1);
+      return { dev, isEraser, pressure, tiltX, tiltY };
+    }
+    if (e.pointerType === "touch") {
+      return { dev: DEVICE_TOUCH, isEraser: false, pressure: 1.0, tiltX: 0, tiltY: 0 };
+    }
+    return { dev: DEVICE_MOUSE, isEraser: false, pressure: 1.0, tiltX: 0, tiltY: 0 };
+  }
+
+  const onContextMenu = (e) => {
+    e.preventDefault();
+  };
+
+  const onPointerDown = (e) => {
+    cancelThumbnailFlush();
+    refreshCanvasRect();
+    const bridge = getBridge();
+    const [vx, vy] = localPoint(e);
+    const r = rulerSize();
+
+    if (!isTextEditing(bridge)) {
+      container.focus({ preventScroll: true });
+    } else {
+      imeProxy.focus({ preventScroll: true });
+    }
+
+    // Track multi-touch pointers for 2-finger pinch/pan/rotate & 2/3-finger tap undo/redo
+    if (e.pointerType === "touch") {
+      state.activeTouches.set(e.pointerId, { x: vx, y: vy });
+      state.maxTouchCount = Math.max(state.maxTouchCount, state.activeTouches.size);
+      if (state.activeTouches.size === 1) {
+        state.touchStartTime = performance.now();
+        state.touchGestureMoved = false;
+      }
+      if (state.activeTouches.size >= 2) {
+        // Cancel any in-flight single-finger stroke
+        if (state.activeDrawing && bridge) {
+          bridge.pointerEvent(POINTER_CANCEL, 0, 0, 0, 0, 0, DEVICE_TOUCH, 0, nowMs());
+          state.activeDrawing = false;
+          state.activePointerId = null;
+          state.needsSync = true;
+          state.needsGlDraw = true;
+        }
+        const stats = computeTouchStats();
+        if (stats) {
+          state.pinchActive = true;
+          state.pinchPrevCx = stats.cx;
+          state.pinchPrevCy = stats.cy;
+          state.pinchPrevDist = stats.dist;
+          state.pinchPrevAngle = stats.angle;
+        }
+        try {
+          container.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore capture errors
+        }
+        updateCompositorCursorAndHairlines();
+        e.preventDefault();
+        return;
+      }
+      if (!state.touchDrawingEnabled) {
+        try {
+          container.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore
+        }
+        return;
+      }
+    }
+
+    if (vx < r || vy < r) return;
+    if (!bridge) return;
+
+    e.preventDefault();
+    try {
+      container.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore capture errors
+    }
+
+    state.hoverViewPos = [vx, vy];
+    state.activePointerId = e.pointerId;
+    state.activePointerButton = e.button;
+    state.activePointerType = e.pointerType || "mouse";
+    state.lastDragX = vx;
+    state.lastDragY = vy;
+    updateCompositorCursorAndHairlines();
+
+    // Multi-click text selection (2=word, 3=line, 4+=select all)
+    if (
+      e.button === 0 &&
+      e.detail >= 2 &&
+      isTextEditing(bridge) &&
+      activeTool() !== "hand" &&
+      activeTool() !== "rotate" &&
+      typeof bridge.textPointerClick === "function"
+    ) {
+      const [cx, cy] = viewToCanvas(vx, vy);
+      state.hoverCanvasPos = [cx, cy];
+      const count = Math.min(4, e.detail);
+      if (bridge.textPointerClick(cx, cy, count, Boolean(e.shiftKey))) {
+        state.textMultiClickActive = true;
+        syncAfterInput(bridge);
+        return;
+      }
+    }
+    state.textMultiClickActive = false;
+
+    const { dev, isEraser, pressure, tiltX, tiltY } = pointerDeviceInfo(e);
+    let mods = eventModifiers(e, bridge);
+    const isRightClick = e.button === 2;
+    const isMiddleClick = e.button === 1;
+    const altHeld = isRightClick || (mods & MOD_ALT) !== 0;
+
+    // Middle-button / Space+drag / Hand tool -> screen-space pan
+    if (
+      isMiddleClick ||
+      (!isEraser &&
+        !altHeld &&
+        ((state.spacePressed && !isTextEditing(bridge)) || activeTool() === "hand"))
+    ) {
+      state.viewPanning = true;
+      syncCursorStyle(bridge);
+      updateCompositorCursorAndHairlines();
+      return;
+    }
+
+    // Rotate tool -> screen-space rotation around viewport paint center
+    if (!isEraser && !altHeld && e.button === 0 && activeTool() === "rotate") {
+      state.viewRotating = true;
+      const [centerX, centerY] = viewportPaintCenter();
+      state.rotateLastAngle = Math.atan2(vy - centerY, vx - centerX);
+      syncCursorStyle(bridge);
+      updateCompositorCursorAndHairlines();
+      return;
+    }
+
+    if (isRightClick) {
+      mods |= MOD_ALT;
+    }
+
+    const [cx, cy] = viewToCanvas(vx, vy);
+    state.hoverCanvasPos = [cx, cy];
+    state.activeDrawing = true;
+    const wasText = activeTool() === "text" || isTextEditing(bridge);
+    bridge.pointerEvent(POINTER_DOWN, cx, cy, pressure, tiltX, tiltY, dev, mods, nowMs());
+    // Text tool needs synchronous IME focus inside user gesture; drawing strokes batch into rAF.
+    if (wasText || isTextEditing(bridge)) {
+      syncAfterInput(bridge);
+    } else {
+      state.needsSync = true;
+      state.needsGlDraw = true;
+    }
+  };
+
+  const onPointerMove = (e) => {
+    const bridge = getBridge();
+    const [vx, vy] = localPoint(e);
+    const r = rulerSize();
+
+    // Update active touch map for pinch/pan/rotate
+    if (e.pointerType === "touch" && state.activeTouches.has(e.pointerId)) {
+      state.activeTouches.set(e.pointerId, { x: vx, y: vy });
+      if (state.pinchActive && state.activeTouches.size >= 2) {
+        const stats = computeTouchStats();
+        if (stats && bridge) {
+          const dx = stats.cx - state.pinchPrevCx;
+          const dy = stats.cy - state.pinchPrevCy;
+          const scale = stats.dist / Math.max(1, state.pinchPrevDist);
+          const dAngle = wrapAngleRad(stats.angle - state.pinchPrevAngle);
+          if (
+            Math.hypot(dx, dy) > 2 ||
+            Math.abs(scale - 1) > 0.015 ||
+            Math.abs(dAngle) > 0.02
+          ) {
+            state.touchGestureMoved = true;
+          }
+          const [centerX, centerY] = viewportPaintCenter();
+          const focalDx = stats.cx - centerX;
+          const focalDy = stats.cy - centerY;
+          bridge.gestureAt(
+            GESTURE_PINCH_PAN_ROTATE,
+            scale,
+            dAngle,
+            dx,
+            dy,
+            focalDx,
+            focalDy
+          );
+          state.pinchPrevCx = stats.cx;
+          state.pinchPrevCy = stats.cy;
+          state.pinchPrevDist = stats.dist;
+          state.pinchPrevAngle = stats.angle;
+          state.needsSync = true;
+          state.needsGlDraw = true;
+          state.needsOverlayDraw = true;
+        }
+        e.preventDefault();
+        return;
+      }
+      if (!state.touchDrawingEnabled) return;
+    }
+
+    const inPaint = vx >= r && vy >= r;
+    state.hoverViewPos = inPaint ? [vx, vy] : null;
+    if (!bridge) {
+      updateCompositorCursorAndHairlines();
+      return;
+    }
+
+    // Active pan
+    if (state.viewPanning && e.pointerId === state.activePointerId) {
+      const dx = vx - state.lastDragX;
+      const dy = vy - state.lastDragY;
+      state.lastDragX = vx;
+      state.lastDragY = vy;
+      updateCompositorCursorAndHairlines();
+      if (Math.abs(dx) > 0 || Math.abs(dy) > 0) {
+        bridge.gestureAt(GESTURE_PINCH_PAN_ROTATE, 1, 0, dx, dy, 0, 0);
+        state.needsSync = true;
+        state.needsGlDraw = true;
+        state.needsOverlayDraw = true;
+      }
+      return;
+    }
+
+    // Active rotate
+    if (state.viewRotating && e.pointerId === state.activePointerId) {
+      updateCompositorCursorAndHairlines();
+      const [centerX, centerY] = viewportPaintCenter();
+      if (Math.hypot(vx - centerX, vy - centerY) >= 4) {
+        const angle = Math.atan2(vy - centerY, vx - centerX);
+        if (state.rotateLastAngle !== null) {
+          const dAngle = wrapAngleRad(angle - state.rotateLastAngle);
+          if (Math.abs(dAngle) > 1e-6) {
+            bridge.gestureAt(GESTURE_PINCH_PAN_ROTATE, 1, dAngle, 0, 0, 0, 0);
+            state.needsSync = true;
+            state.needsGlDraw = true;
+            state.needsOverlayDraw = true;
+          }
+        }
+        state.rotateLastAngle = angle;
+      }
+      return;
+    }
+
+    // Active drawing stroke (use coalesced events; update GPU-composited cursor immediately;
+    // never pull pixels or redraw overlayCanvas here — rAF batches WebGL texSubImage2D once per frame)
+    if (
+      state.activeDrawing &&
+      !state.textMultiClickActive &&
+      e.pointerId === state.activePointerId
+    ) {
+      const events =
+        typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : null;
+      const list = events && events.length > 0 ? events : [e];
+      const baseTs = nowMs();
+      for (let i = 0; i < list.length; i++) {
+        const ev = list[i];
+        const [ex, ey] = localPoint(ev);
+        state.hoverViewPos = [ex, ey];
+        const [cx, cy] = viewToCanvas(ex, ey);
+        state.hoverCanvasPos = [cx, cy];
+        const { dev, pressure, tiltX, tiltY } = pointerDeviceInfo(ev);
+        let mods = eventModifiers(ev, bridge);
+        if (state.activePointerButton === 2) mods |= MOD_ALT;
+        const ts =
+          list.length > 1
+            ? baseTs - (list.length - 1 - i) * 0.5
+            : baseTs;
+        bridge.pointerEvent(POINTER_MOVE, cx, cy, pressure, tiltX, tiltY, dev, mods, ts);
+      }
+      updateCompositorCursorAndHairlines();
+      state.needsSync = true;
+      state.needsGlDraw = true;
+      return;
+    }
+
+    // Hover motion (when no active stroke) — zero-latency compositor cursor, no forced canvas redraw
+    if (state.activePointerId === null) {
+      updateCompositorCursorAndHairlines();
+      const [cx, cy] = viewToCanvas(vx, vy);
+      state.hoverCanvasPos = inPaint ? [cx, cy] : null;
+      const mods = eventModifiers(e, bridge);
+      const dev =
+        e.pointerType === "pen"
+          ? DEVICE_STYLUS
+          : e.pointerType === "touch"
+            ? DEVICE_TOUCH
+            : DEVICE_MOUSE;
+      bridge.pointerEvent(POINTER_HOVER, cx, cy, 0, 0, 0, dev, mods, nowMs());
+      state.needsSync = true;
+    }
+  };
+
+  function finishPointer(e, isCancel) {
+    const bridge = getBridge();
+    const [vx, vy] = localPoint(e);
+
+    if (e.pointerType === "touch") {
+      state.activeTouches.delete(e.pointerId);
+      if (state.pinchActive) {
+        if (state.activeTouches.size < 2) {
+          state.pinchActive = false;
+          if (bridge) {
+            const elapsed = performance.now() - state.touchStartTime;
+            if (!state.touchGestureMoved && elapsed < 300) {
+              if (state.maxTouchCount === 2) {
+                bridge.gesture(GESTURE_TWO_FINGER_TAP_UNDO, 1, 0, 0, 0);
+                scheduleThumbnailFlush();
+              } else if (state.maxTouchCount >= 3) {
+                bridge.gesture(GESTURE_THREE_FINGER_TAP_REDO, 1, 0, 0, 0);
+                scheduleThumbnailFlush();
+              }
+            } else {
+              bridge.gestureAt(GESTURE_PINCH_PAN_ROTATE, 1, 0, 0, 0, 0, 0);
+            }
+            state.needsSync = true;
+            state.needsGlDraw = true;
+            state.needsOverlayDraw = true;
+          }
+          if (state.activeTouches.size === 0) {
+            state.maxTouchCount = 0;
+          }
+          updateCompositorCursorAndHairlines();
+        }
+        return;
+      }
+      if (state.activeTouches.size === 0) {
+        state.maxTouchCount = 0;
+      }
+    }
+
+    if (e.pointerId !== state.activePointerId) return;
+    try {
+      if (container.hasPointerCapture(e.pointerId)) {
+        container.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore
+    }
+
+    state.activePointerId = null;
+
+    if (state.textMultiClickActive) {
+      state.textMultiClickActive = false;
+      state.activeDrawing = false;
+      return;
+    }
+
+    if (state.viewPanning || state.viewRotating) {
+      state.viewPanning = false;
+      state.viewRotating = false;
+      state.rotateLastAngle = null;
+      if (bridge) {
+        bridge.gestureAt(GESTURE_PINCH_PAN_ROTATE, 1, 0, 0, 0, 0, 0);
+        state.needsSync = true;
+      }
+      syncCursorStyle(bridge);
+      updateCompositorCursorAndHairlines();
+      return;
+    }
+
+    if (state.activeDrawing) {
+      state.activeDrawing = false;
+      if (bridge) {
+        const [cx, cy] = viewToCanvas(vx, vy);
+        const { dev } = pointerDeviceInfo(e);
+        const mods = eventModifiers(e, bridge);
+        bridge.pointerEvent(
+          isCancel ? POINTER_CANCEL : POINTER_UP,
+          cx,
+          cy,
+          0,
+          0,
+          0,
+          dev,
+          mods,
+          nowMs()
+        );
+        state.needsSync = true;
+        state.needsGlDraw = true;
+        scheduleThumbnailFlush();
+      }
+      updateCompositorCursorAndHairlines();
+    }
+  }
+
+  const onPointerUp = (e) => finishPointer(e, false);
+  const onPointerCancel = (e) => finishPointer(e, true);
+
+  const onPointerLeave = () => {
+    if (state.activePointerId !== null) return;
+    state.hoverViewPos = null;
+    state.hoverCanvasPos = null;
+    updateCompositorCursorAndHairlines();
+    const bridge = getBridge();
+    if (bridge) {
+      bridge.pointerEvent(POINTER_CANCEL, 0, 0, 0, 0, 0, DEVICE_MOUSE, 0, nowMs());
+      state.needsSync = true;
+    }
+  };
+
+  const onWheel = (e) => {
+    const bridge = getBridge();
+    if (!bridge) return;
+    e.preventDefault();
+
+    let dx = e.deltaX || 0;
+    let dy = e.deltaY || 0;
+    if (e.deltaMode === 1) {
+      dx *= 16;
+      dy *= 16;
+    } else if (e.deltaMode === 2) {
+      dx *= 100;
+      dy *= 100;
+    }
+
+    const [vx, vy] = localPoint(e);
+    const [centerX, centerY] = viewportPaintCenter();
+    const focalDx = vx - centerX;
+    const focalDy = vy - centerY;
+
+    if (e.ctrlKey || e.metaKey) {
+      // Browser pinch-to-zoom (trackpad sends ctrlKey+wheel) or Ctrl/Cmd+wheel zoom
+      const clamped = clamp(dy, -120, 120);
+      const factor = Math.exp(-clamped * 0.008);
+      if (Math.abs(factor - 1) > 1e-5) {
+        bridge.gestureAt(GESTURE_PINCH_PAN_ROTATE, factor, 0, 0, 0, focalDx, focalDy);
+        state.needsSync = true;
+        state.needsGlDraw = true;
+        state.needsOverlayDraw = true;
+      }
+    } else if (Math.abs(dy) > 1e-4) {
+      const step = clamp(dy / 100, -3, 3);
+      const factor = Math.pow(1.12, -step);
+      bridge.gestureAt(GESTURE_PINCH_PAN_ROTATE, factor, 0, 0, 0, focalDx, focalDy);
+      state.needsSync = true;
+      state.needsGlDraw = true;
+      state.needsOverlayDraw = true;
+    } else if (Math.abs(dx) > 1e-4) {
+      bridge.gestureAt(GESTURE_PINCH_PAN_ROTATE, 1, 0, -dx, 0, 0, 0);
+      state.needsSync = true;
+      state.needsGlDraw = true;
+      state.needsOverlayDraw = true;
+    }
+
+    if (state.wheelFlushTimer) clearTimeout(state.wheelFlushTimer);
+    state.wheelFlushTimer = setTimeout(() => {
+      state.wheelFlushTimer = 0;
+      const b = getBridge();
+      if (b) {
+        b.gestureAt(GESTURE_PINCH_PAN_ROTATE, 1, 0, 0, 0, 0, 0);
+        state.needsSync = true;
+      }
+    }, 120);
+  };
+
+  // ===========================================================================
+  // Keyboard, Spacebar Pan & Direct Canvas Text IME
+  // ===========================================================================
+
+  const onCompositionStart = () => {
+    state.imeComposing = true;
+  };
+
+  const onCompositionUpdate = (e) => {
+    const bridge = getBridge();
+    if (!bridge || !isTextEditing(bridge)) return;
+    const text = e.data || "";
+    if (typeof bridge.textSetPreedit === "function") {
+      bridge.textSetPreedit(text, text.length);
+      syncAfterInput(bridge);
+    }
+  };
+
+  const onCompositionEnd = (e) => {
+    state.imeComposing = false;
+    const bridge = getBridge();
+    const committed = e.data || imeProxy.value || "";
+    imeProxy.value = "";
+    if (!bridge || !isTextEditing(bridge)) return;
+    if (typeof bridge.textClearPreedit === "function") {
+      bridge.textClearPreedit();
+    }
+    if (committed.length > 0 && typeof bridge.textInsert === "function") {
+      bridge.textInsert(committed);
+    }
+    state.needsSync = true;
+    state.needsOverlayDraw = true;
+    scheduleThumbnailFlush();
+  };
+
+  const onImeInput = () => {
+    if (state.imeComposing) return;
+    const val = imeProxy.value;
+    imeProxy.value = "";
+    if (!val) return;
+    const bridge = getBridge();
+    if (!bridge || !isTextEditing(bridge)) return;
+    if (typeof bridge.textInsert === "function") {
+      const normalized = val.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+      bridge.textInsert(normalized);
+      state.needsSync = true;
+      state.needsOverlayDraw = true;
+      scheduleThumbnailFlush();
+    }
+  };
+
+  function handleTextKeyDown(e, bridge) {
+    if (state.imeComposing || e.isComposing) return false;
+    const mods = eventModifiers(e, bridge);
+    const primary = e.ctrlKey || e.metaKey;
+    const shift = e.shiftKey;
+    const alt = e.altKey;
+    let action = 0;
+
+    if (e.code === "NumpadEnter" && !shift && !alt) {
+      action = TEXT_ACTION_COMMIT;
+    } else if (primary && alt) {
+      if (e.key === "ArrowLeft") action = TEXT_ACTION_DECREASE_LETTER_SPACING;
+      else if (e.key === "ArrowRight") action = TEXT_ACTION_INCREASE_LETTER_SPACING;
+      else if (e.key === "ArrowUp") action = TEXT_ACTION_DECREASE_LINE_HEIGHT;
+      else if (e.key === "ArrowDown") action = TEXT_ACTION_INCREASE_LINE_HEIGHT;
+    } else if (primary && !alt) {
+      const k = e.key.toLowerCase();
+      if (e.key === "Enter") action = TEXT_ACTION_COMMIT;
+      else if (shift && k === "z") action = TEXT_ACTION_REDO;
+      else if (shift && (e.key === "<" || e.key === ",")) action = TEXT_ACTION_DECREASE_FONT_SIZE;
+      else if (shift && (e.key === ">" || e.key === ".")) action = TEXT_ACTION_INCREASE_FONT_SIZE;
+      else if (!shift && k === "a") action = TEXT_ACTION_SELECT_ALL;
+      else if (!shift && k === "z") action = TEXT_ACTION_UNDO;
+      else if (!shift && k === "y") action = TEXT_ACTION_REDO;
+      else if (!shift && k === "b") action = TEXT_ACTION_TOGGLE_BOLD;
+      else if (!shift && k === "i") action = TEXT_ACTION_TOGGLE_ITALIC;
+      else if (!shift && k === "u") action = TEXT_ACTION_TOGGLE_UNDERLINE;
+      else if (e.key === "Home") action = TEXT_ACTION_DOC_START;
+      else if (e.key === "End") action = TEXT_ACTION_DOC_END;
+    } else {
+      switch (e.key) {
+        case "ArrowLeft":
+          action = TEXT_ACTION_LEFT;
+          break;
+        case "ArrowRight":
+          action = TEXT_ACTION_RIGHT;
+          break;
+        case "ArrowUp":
+          action = TEXT_ACTION_UP;
+          break;
+        case "ArrowDown":
+          action = TEXT_ACTION_DOWN;
+          break;
+        case "Home":
+          action = TEXT_ACTION_HOME;
+          break;
+        case "End":
+          action = TEXT_ACTION_END;
+          break;
+        case "Backspace":
+          action = TEXT_ACTION_BACKSPACE;
+          break;
+        case "Delete":
+          action = TEXT_ACTION_DELETE;
+          break;
+        case "Enter":
+          action = TEXT_ACTION_NEWLINE;
+          break;
+        case "Tab":
+          action = TEXT_ACTION_TAB;
+          break;
+        case "Escape":
+          action = TEXT_ACTION_CANCEL;
+          break;
+        default:
+          break;
+      }
+    }
+
+    if (action !== 0 && typeof bridge.textKeyAction === "function") {
+      e.preventDefault();
+      e.stopPropagation();
+      bridge.textKeyAction(action, mods);
+      syncAfterInput(bridge);
+      scheduleThumbnailFlush();
+      return true;
+    }
+    return false;
+  }
+
+  const onWindowKeyDown = (e) => {
+    const bridge = getBridge();
+    if (isEditableElement(document.activeElement, imeProxy)) return;
+
+    if (isTextEditing(bridge)) {
+      if (handleTextKeyDown(e, bridge)) return;
+      return;
+    }
+
+    if (e.code === "Space" && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      if (document.querySelector("dialog[open]")) return;
+      if (!state.spacePressed) {
+        state.spacePressed = true;
+        syncCursorStyle(bridge);
+        updateCompositorCursorAndHairlines();
+      }
+      e.preventDefault();
+      return;
+    }
+
+    if (
+      (e.ctrlKey || e.metaKey) &&
+      (document.activeElement === container || document.activeElement === document.body)
+    ) {
+      const k = e.key.toLowerCase();
+      if (k === "z") {
+        e.preventDefault();
+        if (e.shiftKey) actions.redo?.();
+        else actions.undo?.();
+      } else if (e.key === "0") {
+        e.preventDefault();
+        actions.resetView?.();
+      }
+    }
+  };
+
+  const onWindowKeyUp = (e) => {
+    if (e.code === "Space") {
+      const wasPanning = state.viewPanning;
+      if (state.spacePressed || state.viewPanning) {
+        state.spacePressed = false;
+        state.viewPanning = false;
+        const bridge = getBridge();
+        if (wasPanning && bridge) {
+          bridge.gestureAt(GESTURE_PINCH_PAN_ROTATE, 1, 0, 0, 0, 0, 0);
+          state.needsSync = true;
+        }
+        syncCursorStyle(bridge);
+        updateCompositorCursorAndHairlines();
+      }
+    }
+  };
+
+  const onWindowBlur = () => {
+    const bridge = getBridge();
+    if (state.spacePressed || state.viewPanning || state.viewRotating) {
+      state.spacePressed = false;
+      state.viewPanning = false;
+      state.viewRotating = false;
+      state.rotateLastAngle = null;
+      syncCursorStyle(bridge);
+      updateCompositorCursorAndHairlines();
+    }
+    state.activeTouches.clear();
+    state.pinchActive = false;
+  };
+
+  container.addEventListener("contextmenu", onContextMenu);
+  container.addEventListener("pointerdown", onPointerDown);
+  container.addEventListener("pointermove", onPointerMove);
+  container.addEventListener("pointerup", onPointerUp);
+  container.addEventListener("pointercancel", onPointerCancel);
+  container.addEventListener("pointerleave", onPointerLeave);
+  container.addEventListener("wheel", onWheel, { passive: false });
+
+  imeProxy.addEventListener("compositionstart", onCompositionStart);
+  imeProxy.addEventListener("compositionupdate", onCompositionUpdate);
+  imeProxy.addEventListener("compositionend", onCompositionEnd);
+  imeProxy.addEventListener("input", onImeInput);
+
+  window.addEventListener("keydown", onWindowKeyDown);
+  window.addEventListener("keyup", onWindowKeyUp);
+  window.addEventListener("blur", onWindowBlur);
+  window.addEventListener("resize", invalidateCanvasRect, { passive: true });
+  window.addEventListener("scroll", invalidateCanvasRect, { capture: true, passive: true });
+
+  // ===========================================================================
+  // Reactive Bern Props & Theme Sync
+  // ===========================================================================
+
+  effect(() => {
+    const firstRun = !state.effectInitialized;
+    state.effectInitialized = true;
+
+    const nextDark = Boolean(theme.dark());
+    const darkChanged = nextDark !== state.isDark;
+    state.isDark = nextDark;
+
+    const cw = Number(props.canvasWidth());
+    const ch = Number(props.canvasHeight());
+    let dimsChanged = false;
+    if (Number.isFinite(cw) && cw > 0) {
+      const rw = Math.round(cw);
+      if (rw !== state.canvasW) {
+        state.canvasW = rw;
+        dimsChanged = true;
+      }
+    }
+    if (Number.isFinite(ch) && ch > 0) {
+      const rh = Math.round(ch);
+      if (rh !== state.canvasH) {
+        state.canvasH = rh;
+        dimsChanged = true;
+      }
+    }
+
+    const propZoom = Math.max(0.05, Number(props.zoom()) || 1.0);
+    const propRot = Number(props.rotationDeg()) || 0.0;
+    const viewPropChanged =
+      Math.abs(propZoom - state.lastPropZoom) > 1e-6 ||
+      Math.abs(propRot - state.lastPropRot) > 1e-6;
+    state.lastPropZoom = propZoom;
+    state.lastPropRot = propRot;
+    if (!state.overlay) {
+      state.zoom = propZoom;
+      state.rotationDeg = propRot;
+    }
+
+    const nextGrid = Boolean(props.showPixelGrid());
+    const gridChanged = nextGrid !== state.propShowPixelGrid;
+    state.propShowPixelGrid = nextGrid;
+
+    const nextBw = Boolean(props.monochromePreview());
+    const bwChanged = nextBw !== state.blackWhitePreview;
+    state.blackWhitePreview = nextBw;
+
+    const nextMirror = Boolean(props.mirrorPreview());
+    const mirrorChanged = nextMirror !== state.mirrorPreview;
+    state.mirrorPreview = nextMirror;
+
+    state.touchDrawingEnabled = Boolean(props.touchDrawingEnabled());
+    state.stylusPressureEnabled = Boolean(props.stylusPressureEnabled());
+
+    const darkBrightness = props.darkBrightness();
+    const brightnessChanged = darkBrightness !== state.lastDarkBrightness;
+    state.lastDarkBrightness = darkBrightness;
+
+    const rev = Number(props.revision());
+    const revChanged = rev !== state.lastPropRev;
+    state.lastPropRev = rev;
+
+    if (
+      firstRun ||
+      revChanged ||
+      viewPropChanged ||
+      bwChanged ||
+      mirrorChanged ||
+      brightnessChanged ||
+      dimsChanged ||
+      !state.hasPixels
+    ) {
+      state.needsSync = true;
+    }
+    if (
+      firstRun ||
+      darkChanged ||
+      dimsChanged ||
+      viewPropChanged ||
+      gridChanged ||
+      bwChanged ||
+      mirrorChanged
+    ) {
+      state.needsGlDraw = true;
+    }
+    if (firstRun || darkChanged || dimsChanged || viewPropChanged || mirrorChanged) {
+      if (darkChanged) rulerCacheKey = "";
+      state.needsOverlayDraw = true;
+      updateCompositorCursorAndHairlines();
+    }
+  });
+
+  // ===========================================================================
+  // 60/120fps requestAnimationFrame Loop
+  // ===========================================================================
+
+  let rafId = 0;
+
+  function hasRemoteBridgeChange(bridge) {
+    if (typeof bridge.pixelRevision === "function" && bridge.pixelRevision() !== state.lastPixelRev) {
+      return true;
+    }
+    if (typeof bridge.viewportRevision === "function" && bridge.viewportRevision() !== state.lastViewportRev) {
+      return true;
+    }
+    if (typeof bridge.overlayRevision === "function" && bridge.overlayRevision() !== state.lastOverlayRev) {
+      return true;
+    }
+    if (typeof bridge.revision === "function" && bridge.revision() !== state.lastBridgeRev) {
+      return true;
+    }
+    return false;
+  }
+
+  function tick(now) {
+    if (state.destroyed) return;
+    rafId = requestAnimationFrame(tick);
+
+    const dt = Math.min(100, Math.max(0, now - state.lastFrameTime));
+    state.lastFrameTime = now;
+
+    const bridge = getBridge();
+    if (bridge) {
+      // Continuous spray emission while holding pointer down
+      if ((state.activeDrawing && activeTool() === "spray") || state.isSpraying) {
+        if (typeof bridge.sprayTick === "function" && bridge.sprayTick(nowMs())) {
+          state.needsSync = true;
+          state.needsGlDraw = true;
+        }
+      }
+
+      if (state.needsSync || !state.hasPixels || hasRemoteBridgeChange(bridge)) {
+        pullViewport(bridge);
+        maybeAutoFit(bridge);
+      }
+
+      if (syncTextEditingState(bridge)) {
+        state.needsOverlayDraw = true;
+      }
+      syncCursorStyle(bridge);
+
+      // Advance marching ants phase when a selection or selection preview is visible
+      const hasAnts = Boolean(
+        state.overlay &&
+          ((Array.isArray(state.overlay.selection_polygons) &&
+            state.overlay.selection_polygons.length > 0) ||
+            state.overlay.selection_preview)
+      );
+      if (hasAnts) {
+        state.marchingPhase = (state.marchingPhase + dt * 0.027) % 12;
+        state.needsOverlayDraw = true;
+      }
+    }
+
+    if (state.needsGlDraw || state.needsOverlayDraw) {
+      const t0 = performance.now();
+      if (useWebGL2) {
+        if (state.needsGlDraw) {
+          renderGlFrame();
+        }
+        if (state.needsOverlayDraw) {
+          renderOverlayFrame();
+        }
+      } else {
+        renderFrame2D();
+      }
+      state.perfLastFrameUs = Math.max(1, (performance.now() - t0) * 1000);
+      state.perfFrameCount += 1;
+    }
+
+    // Periodic FPS / frame-time telemetry reporting
+    if (bridge && typeof bridge.reportPerf === "function") {
+      const elapsed = now - state.perfWindowStart;
+      if (elapsed >= 500) {
+        const fps = state.perfFrameCount > 0 ? (state.perfFrameCount * 1000) / elapsed : 0;
+        if (state.perfOverlayEnabled || now - state.perfLastReportAt >= 1000) {
+          bridge.reportPerf(
+            Math.round(fps * 10),
+            Math.round(state.perfLastFrameUs)
+          );
+          state.perfLastReportAt = now;
+        }
+        state.perfWindowStart = now;
+        state.perfFrameCount = 0;
+      }
+    }
+  }
+
+  syncCanvasSize();
+  rafId = requestAnimationFrame(tick);
+
+  // ===========================================================================
+  // Cleanup
+  // ===========================================================================
+
+  onCleanup(() => {
+    state.destroyed = true;
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    if (state.resizeRafId) {
+      cancelAnimationFrame(state.resizeRafId);
+      state.resizeRafId = 0;
+    }
+    if (state.wheelFlushTimer) {
+      clearTimeout(state.wheelFlushTimer);
+      state.wheelFlushTimer = 0;
+    }
+    cancelThumbnailFlush();
+    ro.disconnect();
+    if (useWebGL2) {
+      glCanvas.removeEventListener("webglcontextlost", onWebGLContextLost);
+      glCanvas.removeEventListener("webglcontextrestored", onWebGLContextRestored);
+      if (gl && !glState.lost) {
+        if (glState.tex) gl.deleteTexture(glState.tex);
+        if (glState.vao) gl.deleteVertexArray(glState.vao);
+        if (glState.program) gl.deleteProgram(glState.program);
+      }
+    }
+    container.removeEventListener("contextmenu", onContextMenu);
+    container.removeEventListener("pointerdown", onPointerDown);
+    container.removeEventListener("pointermove", onPointerMove);
+    container.removeEventListener("pointerup", onPointerUp);
+    container.removeEventListener("pointercancel", onPointerCancel);
+    container.removeEventListener("pointerleave", onPointerLeave);
+    container.removeEventListener("wheel", onWheel);
+    imeProxy.removeEventListener("compositionstart", onCompositionStart);
+    imeProxy.removeEventListener("compositionupdate", onCompositionUpdate);
+    imeProxy.removeEventListener("compositionend", onCompositionEnd);
+    imeProxy.removeEventListener("input", onImeInput);
+    window.removeEventListener("keydown", onWindowKeyDown);
+    window.removeEventListener("keyup", onWindowKeyUp);
+    window.removeEventListener("blur", onWindowBlur);
+    window.removeEventListener("resize", invalidateCanvasRect);
+    window.removeEventListener("scroll", invalidateCanvasRect, true);
+  });
+
+  return container;
+}

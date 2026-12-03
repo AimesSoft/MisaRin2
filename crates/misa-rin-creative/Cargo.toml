@@ -12,11 +12,14 @@ log.workspace = true
 glam = "0.30"
 image = { version = "0.25", default-features = false, features = ["png"] }
 thiserror = "2.0"
-fontdb = "0.23"
 swash = "0.2"
 spade = "2.15.0"
 ttf-parser = "0.25.1"
 clipper2-rust = "1.0.3"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
+fontdb = "0.23"
 rayon = "1.12"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+fontdb = { version = "0.23", default-features = false, features = ["std"] }

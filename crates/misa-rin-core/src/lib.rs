@@ -3,6 +3,7 @@
 //! and in-process `NativeView` C ABI bridge (`native_bridge`).
 
 pub mod bedrock_host;
+pub mod clock;
 pub mod core_state;
 pub mod cube3d_host;
 pub mod document;

@@ -2814,6 +2814,166 @@ impl LiveDocument {
         (status, w, h, dx0, sy0, rw, rh)
     }
 
+    /// Incrementally composite and export either the accumulated `present_dirty_rect` or the
+    /// full canvas as tightly packed Straight RGBA8 (`stride = rw * 4`) into `out_buf`.
+    ///
+    /// Return status codes:
+    /// - `0`: no pixel change pending (`present_dirty_rect` is empty and not `force_full`)
+    /// - `1`: localized dirty rectangle written (`[x..x+rw) × [y..y+rh)`), `present_dirty_rect` cleared
+    /// - `2`: full canvas written (`(0, 0, width, height)`), `present_dirty_rect` & `present_full_dirty` cleared
+    /// - `< 0`: `-(required_bytes as i32)` when `out_buf` is `None` or smaller than `rw * rh * 4`
+    ///   (dirty state is preserved so the caller can resize and retry).
+    pub fn write_dirty_rgba_into(
+        &mut self,
+        out_buf: Option<&mut [u8]>,
+        force_full: bool,
+    ) -> (i32, u32, u32, u32, u32, u32, u32) {
+        let w = self.width;
+        let h = self.height;
+        if w == 0 || h == 0 {
+            return (0, 0, 0, 0, 0, 0, 0);
+        }
+
+        let is_full = force_full || self.present_full_dirty;
+        let raw_rect = if is_full {
+            Some((0u32, 0u32, w, h))
+        } else {
+            self.present_dirty_rect
+        };
+        let Some((rx0, ry0, rx1, ry1)) = raw_rect else {
+            return (0, w, h, 0, 0, 0, 0);
+        };
+
+        let sx0 = rx0.min(w);
+        let sy0 = ry0.min(h);
+        let sx1 = rx1.min(w);
+        let sy1 = ry1.min(h);
+        if sx0 >= sx1 || sy0 >= sy1 {
+            self.present_dirty_rect = None;
+            self.present_full_dirty = false;
+            return (0, w, h, 0, 0, 0, 0);
+        }
+
+        // Map unmirrored source rect to presented (possibly horizontally mirrored) coordinates.
+        let (dx0, dx1) = if self.mirror_preview {
+            (w - sx1, w - sx0)
+        } else {
+            (sx0, sx1)
+        };
+        let rw = dx1 - dx0;
+        let rh = sy1 - sy0;
+        let required = (rw as usize).saturating_mul(rh as usize).saturating_mul(4);
+
+        let Some(dst) = out_buf else {
+            return (
+                -(required.min(i32::MAX as usize) as i32),
+                w,
+                h,
+                dx0,
+                sy0,
+                rw,
+                rh,
+            );
+        };
+        if dst.len() < required {
+            return (
+                -(required.min(i32::MAX as usize) as i32),
+                w,
+                h,
+                dx0,
+                sy0,
+                rw,
+                rh,
+            );
+        }
+
+        // Composite only the pending dirty region in `composite_cache_rgba`.
+        self.ensure_composite_cache_rgba();
+        let full_w = w as usize;
+        let full_stride = full_w * 4;
+        let row_bytes = (rw as usize) * 4;
+        let mirror = self.mirror_preview;
+        let bw = self.black_white_preview;
+        let cache = &self.composite_cache_rgba;
+
+        if !mirror && !bw {
+            // Zero-conversion fast path: copy tightly packed rows straight from RGBA8 cache.
+            if dx0 == 0 && rw == w {
+                let src_start = (sy0 as usize) * full_stride;
+                dst[..required].copy_from_slice(&cache[src_start..src_start + required]);
+            } else {
+                let x_byte_off = (dx0 as usize) * 4;
+                for row in 0..(rh as usize) {
+                    let src_off = (sy0 as usize + row) * full_stride + x_byte_off;
+                    let dst_off = row * row_bytes;
+                    dst[dst_off..dst_off + row_bytes]
+                        .copy_from_slice(&cache[src_off..src_off + row_bytes]);
+                }
+            }
+        } else if mirror && !bw {
+            // Mirrored fast path: reverse Straight RGBA8 pixels row-by-row.
+            for row in 0..(rh as usize) {
+                let y = sy0 as usize + row;
+                let dst_row = row * row_bytes;
+                let src_row_base = y * full_w;
+                for col in 0..(rw as usize) {
+                    let dst_x = dx0 as usize + col;
+                    let src_x = full_w - 1 - dst_x;
+                    let s_off = (src_row_base + src_x) * 4;
+                    let d_off = dst_row + col * 4;
+                    dst[d_off..d_off + 4].copy_from_slice(&cache[s_off..s_off + 4]);
+                }
+            }
+        } else {
+            let convert_row = |row: usize, dst_row_slice: &mut [u8]| {
+                let y = sy0 as usize + row;
+                let src_row_base = y * full_w;
+                for col in 0..(rw as usize) {
+                    let dst_x = dx0 as usize + col;
+                    let src_x = if mirror { full_w - 1 - dst_x } else { dst_x };
+                    let s_off = (src_row_base + src_x) * 4;
+                    let r = cache[s_off];
+                    let g = cache[s_off + 1];
+                    let b = cache[s_off + 2];
+                    let a = cache[s_off + 3];
+                    let luma =
+                        ((77u32 * r as u32 + 150u32 * g as u32 + 29u32 * b as u32 + 128) >> 8) as u8;
+                    let d_off = col * 4;
+                    dst_row_slice[d_off] = luma;
+                    dst_row_slice[d_off + 1] = luma;
+                    dst_row_slice[d_off + 2] = luma;
+                    dst_row_slice[d_off + 3] = a;
+                }
+            };
+            #[cfg(not(target_family = "wasm"))]
+            if (rw as usize).saturating_mul(rh as usize) > COMPOSITE_PARALLEL_PIXEL_THRESHOLD
+                && rh >= 16
+            {
+                dst[..required]
+                    .par_chunks_exact_mut(row_bytes)
+                    .enumerate()
+                    .for_each(|(row, dst_row_slice)| convert_row(row, dst_row_slice));
+            } else {
+                for (row, dst_row_slice) in dst[..required].chunks_exact_mut(row_bytes).enumerate() {
+                    convert_row(row, dst_row_slice);
+                }
+            }
+            #[cfg(target_family = "wasm")]
+            for (row, dst_row_slice) in dst[..required].chunks_exact_mut(row_bytes).enumerate() {
+                convert_row(row, dst_row_slice);
+            }
+        }
+
+        let status = if is_full || (dx0 == 0 && sy0 == 0 && rw == w && rh == h) {
+            2
+        } else {
+            1
+        };
+        self.present_dirty_rect = None;
+        self.present_full_dirty = false;
+        (status, w, h, dx0, sy0, rw, rh)
+    }
+
     pub fn ensure_composite_rgba(&mut self, apply_view_proof: bool) -> Vec<u8> {
         self.ensure_composite_cache_rgba();
         let mut out = vec![0u8; self.composite_cache_rgba.len()];
@@ -7417,5 +7577,73 @@ mod tests {
         let off = (ly * drw as usize + lx) * 4;
         assert_eq!(buf[off + 3], 255);
         assert!(buf[off] > buf[off + 2], "BGRA blue channel should exceed red for #2060E0");
+    }
+
+    #[test]
+    fn exports_dirty_straight_rgba_with_mirror_bw_and_retry() {
+        let mut doc = LiveDocument::new("dirty-rgba-test", 128, 96, 0xFFFF_FFFF);
+        let paint_id = doc.layers[1].id.clone();
+
+        // Undersized buffer returns negative required bytes and preserves dirty state.
+        let mut tiny = vec![0u8; 16];
+        let (st_short, w, h, x, y, rw, rh) = doc.write_dirty_rgba_into(Some(&mut tiny), false);
+        assert_eq!(st_short, -((128 * 96 * 4) as i32));
+        assert_eq!((w, h, x, y, rw, rh), (128, 96, 0, 0, 128, 96));
+
+        // Retry with full buffer succeeds with status == 2, then returns 0 on idle pull.
+        let mut buf = vec![0u8; 128 * 96 * 4];
+        let (st_full, ..) = doc.write_dirty_rgba_into(Some(&mut buf), false);
+        assert_eq!(st_full, 2);
+        assert_eq!(doc.write_dirty_rgba_into(Some(&mut buf), false).0, 0);
+
+        // Localized straight RGBA8 dirty rect at (30, 40) with R=0xE0, G=0x60, B=0x20, A=0xFF.
+        let preset = BrushPreset::default();
+        assert!(doc.draw_brush_stamp(
+            &paint_id,
+            30.0,
+            40.0,
+            6.0,
+            0xFFE0_6020,
+            &preset,
+            false,
+            None,
+            11,
+        ));
+        let (st_local, _, _, dx, dy, drw, drh) = doc.write_dirty_rgba_into(Some(&mut buf), false);
+        assert_eq!(st_local, 1);
+        assert!(drw < 48 && drh < 48);
+        assert!(dx <= 30 && dx + drw > 30 && dy <= 40 && dy + drh > 40);
+        let off = (((40 - dy) as usize) * drw as usize + ((30 - dx) as usize)) * 4;
+        assert!(buf[off] > buf[off + 2], "Straight RGBA red channel must exceed blue for #E06020");
+        assert_eq!(buf[off + 3], 255);
+
+        // Mirror preview flips dirty rect x-coordinates and horizontal pixels.
+        doc.mirror_preview = true;
+        assert!(doc.draw_brush_stamp(
+            &paint_id,
+            20.0,
+            50.0,
+            6.0,
+            0xFF10_C040,
+            &preset,
+            false,
+            None,
+            12,
+        ));
+        let (st_mir, _, _, mdx, mdy, mrw, mrh) = doc.write_dirty_rgba_into(Some(&mut buf), false);
+        assert_eq!(st_mir, 1);
+        let mirrored_x = 128 - 1 - 20;
+        assert!(mdx <= mirrored_x && mdx + mrw > mirrored_x && mdy <= 50 && mdy + mrh > 50);
+        let moff = (((50 - mdy) as usize) * mrw as usize + ((mirrored_x - mdx) as usize)) * 4;
+        assert!(buf[moff + 1] > buf[moff], "Mirrored RGBA green channel must land at mirrored x");
+
+        // Black & white preview converts RGB to luma while keeping Straight RGBA8 alpha.
+        doc.black_white_preview = true;
+        let (st_bw, _, _, _, _, bw_w, bw_h) = doc.write_dirty_rgba_into(Some(&mut buf), true);
+        assert_eq!((st_bw, bw_w, bw_h), (2, 128, 96));
+        let bw_off = (50 * 128 + mirrored_x as usize) * 4;
+        assert_eq!(buf[bw_off], buf[bw_off + 1]);
+        assert_eq!(buf[bw_off + 1], buf[bw_off + 2]);
+        assert_eq!(buf[bw_off + 3], 255);
     }
 }

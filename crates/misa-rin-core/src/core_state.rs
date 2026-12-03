@@ -4,8 +4,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
-use std::time::{Duration, Instant};
+#[cfg(not(target_family = "wasm"))]
+use std::sync::{Condvar, OnceLock};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use bern::CommandError;
 
@@ -33,10 +35,10 @@ use misa_rin_formats::{
         WorkspaceLayoutPreference,
     },
     project_store::ProjectStore,
-    rin::{
-        generate_layer_id, generate_project_id, CanvasTextData as RinTextData, ProjectSummary,
-    },
+    rin::{generate_layer_id, generate_project_id, CanvasTextData as RinTextData},
 };
+#[cfg(not(target_family = "wasm"))]
+use misa_rin_formats::rin::ProjectSummary;
 use misa_rin_protocol::misarin::{
     AppLocale, AppThemeMode, BakePreset, BakeResolution, BedrockBakeState, BedrockModelKind,
     BedrockState, BedrockViewMode, BitmapExportFormat, BrushPresetInfo, BrushShapeInfo,
@@ -51,16 +53,16 @@ use serde_json::json;
 
 use crate::{
     bedrock_host::BedrockHost,
+    clock::MonotonicInstant,
     cube3d_host::{default_cube_object, get_face_slot, Cube3dHost},
     document::{
-        compute_filter_fast_preview, compute_filter_full_preview, default_spray_settings,
-        filter_fast_preview_dimensions, filter_is_identity, finalize_sampled_rgba_thumbnail,
-        perspective_guide_eq, pressure_profile_to_creative, render_argb_thumbnail_rgba,
-        sample_rgba_thumbnail_strided, sanitize_perspective_guide, text_align_from_rin,
-        text_align_to_rin, text_orientation_from_rin, text_orientation_to_rin, ActiveStrokeSession,
-        ActiveTextPreview, BrushDrawParams, CurvePenInteractiveState, LayerMetaSnapshot,
-        LayerOverflowBuffer, LiveDocument, LiveLayer, LiveReferenceCard, PerspectivePenPreview,
-        SelectionPreviewOverlay, ShapePreviewOverlay,
+        compute_filter_full_preview, default_spray_settings, filter_is_identity,
+        finalize_sampled_rgba_thumbnail, perspective_guide_eq, pressure_profile_to_creative,
+        render_argb_thumbnail_rgba, sample_rgba_thumbnail_strided, sanitize_perspective_guide,
+        text_align_from_rin, text_align_to_rin, text_orientation_from_rin, text_orientation_to_rin,
+        ActiveStrokeSession, ActiveTextPreview, BrushDrawParams, CurvePenInteractiveState,
+        LayerMetaSnapshot, LayerOverflowBuffer, LiveDocument, LiveLayer, LiveReferenceCard,
+        PerspectivePenPreview, SelectionPreviewOverlay, ShapePreviewOverlay,
     },
     mem_images,
     text_editor::{
@@ -77,6 +79,8 @@ use crate::{
         TEXT_ACTION_TOGGLE_UNDERLINE, TEXT_ACTION_UNDO, TEXT_ACTION_UP,
     },
 };
+#[cfg(not(target_family = "wasm"))]
+use crate::document::{compute_filter_fast_preview, filter_fast_preview_dimensions};
 
 // Pointer & gesture FFI constants shared with native_bridge.
 pub const POINTER_DOWN: u32 = 0;
@@ -114,19 +118,23 @@ pub struct ClipboardPixels {
 // Process-Wide Debounced Preference Disk Saver (500ms)
 // =============================================================================
 
+#[cfg(not(target_family = "wasm"))]
 struct PendingPrefWrite {
     prefs: AppPreferences,
     tuning: AppearanceTuning,
-    deadline: Instant,
+    deadline: MonotonicInstant,
 }
 
+#[cfg(not(target_family = "wasm"))]
 struct PrefDebouncer {
     pending: Mutex<HashMap<PathBuf, PendingPrefWrite>>,
     cv: Condvar,
 }
 
+#[cfg(not(target_family = "wasm"))]
 static PREF_DEBOUNCER: OnceLock<Arc<PrefDebouncer>> = OnceLock::new();
 
+#[cfg(not(target_family = "wasm"))]
 fn pref_debouncer() -> &'static Arc<PrefDebouncer> {
     PREF_DEBOUNCER.get_or_init(|| {
         let debouncer = Arc::new(PrefDebouncer {
@@ -150,7 +158,7 @@ fn pref_debouncer() -> &'static Arc<PrefDebouncer> {
                                 .unwrap_or_else(|poison| poison.into_inner());
                             continue;
                         }
-                        let now = Instant::now();
+                        let now = MonotonicInstant::now();
                         let next_deadline = guard
                             .values()
                             .map(|item| item.deadline)
@@ -188,6 +196,7 @@ fn pref_debouncer() -> &'static Arc<PrefDebouncer> {
     })
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub fn enqueue_preferences_save(
     path: PathBuf,
     prefs: AppPreferences,
@@ -204,13 +213,14 @@ pub fn enqueue_preferences_save(
             PendingPrefWrite {
                 prefs,
                 tuning,
-                deadline: Instant::now() + Duration::from_millis(500),
+                deadline: MonotonicInstant::now() + Duration::from_millis(500),
             },
         );
     }
     d.cv.notify_one();
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub fn flush_preferences_for_path(path: &Path) {
     let Some(d) = PREF_DEBOUNCER.get() else {
         return;
@@ -228,22 +238,37 @@ pub fn flush_preferences_for_path(path: &Path) {
     }
 }
 
+#[cfg(target_family = "wasm")]
+pub fn enqueue_preferences_save(
+    _path: PathBuf,
+    _prefs: AppPreferences,
+    _tuning: AppearanceTuning,
+) {
+    // Browser WASM has no local filesystem for background preference disk writes.
+}
+
+#[cfg(target_family = "wasm")]
+pub fn flush_preferences_for_path(_path: &Path) {}
+
 // =============================================================================
 // Per-Engine Background Debounced Thumbnail & Latest-Wins 3D Preview Workers
 // =============================================================================
 
+#[cfg(not(target_family = "wasm"))]
 struct ThumbScheduleState {
-    deadline: Option<Instant>,
+    deadline: Option<MonotonicInstant>,
     shutdown: bool,
     core: Weak<Mutex<CoreState>>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) struct ThumbDebouncer {
     state: Mutex<ThumbScheduleState>,
     cv: Condvar,
     stroke_active: Arc<AtomicBool>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl ThumbDebouncer {
     fn new() -> Arc<Self> {
         let debouncer = Arc::new(Self {
@@ -278,7 +303,7 @@ impl ThumbDebouncer {
                                     .unwrap_or_else(|poison| poison.into_inner());
                                 continue;
                             };
-                            let now = Instant::now();
+                            let now = MonotonicInstant::now();
                             if deadline > now {
                                 let wait = deadline.saturating_duration_since(now);
                                 let (g, _) = worker
@@ -291,7 +316,8 @@ impl ThumbDebouncer {
                             // Never touch CoreState, clone layer.pixels, render thumbnails, or
                             // wake WinUI 3 while the user is actively stroking/dragging!
                             if worker.stroke_active.load(Ordering::Acquire) {
-                                guard.deadline = Some(Instant::now() + Duration::from_millis(250));
+                                guard.deadline =
+                                    Some(MonotonicInstant::now() + Duration::from_millis(250));
                                 continue;
                             }
                             guard.deadline = None;
@@ -359,7 +385,8 @@ impl ThumbDebouncer {
                             .lock()
                             .unwrap_or_else(|poison| poison.into_inner());
                         if guard.deadline.is_none() {
-                            guard.deadline = Some(Instant::now() + Duration::from_millis(250));
+                            guard.deadline =
+                                Some(MonotonicInstant::now() + Duration::from_millis(250));
                         }
                         continue;
                     };
@@ -423,7 +450,8 @@ impl ThumbDebouncer {
                             .lock()
                             .unwrap_or_else(|poison| poison.into_inner());
                         if guard.deadline.is_none() {
-                            guard.deadline = Some(Instant::now() + Duration::from_millis(250));
+                            guard.deadline =
+                                Some(MonotonicInstant::now() + Duration::from_millis(250));
                         }
                     }
 
@@ -439,7 +467,8 @@ impl ThumbDebouncer {
                                 .lock()
                                 .unwrap_or_else(|poison| poison.into_inner());
                             if guard.deadline.is_none() {
-                                guard.deadline = Some(Instant::now() + Duration::from_millis(250));
+                                guard.deadline =
+                                    Some(MonotonicInstant::now() + Duration::from_millis(250));
                             }
                         }
                     } else {
@@ -472,7 +501,7 @@ impl ThumbDebouncer {
                 .state
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            guard.deadline = Some(Instant::now() + Duration::from_millis(180));
+            guard.deadline = Some(MonotonicInstant::now() + Duration::from_millis(180));
         }
         self.cv.notify_one();
     }
@@ -489,6 +518,47 @@ impl ThumbDebouncer {
     }
 }
 
+#[cfg(target_family = "wasm")]
+pub(crate) struct ThumbDebouncer {
+    pending: AtomicBool,
+    stroke_active: Arc<AtomicBool>,
+}
+
+#[cfg(target_family = "wasm")]
+impl ThumbDebouncer {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            pending: AtomicBool::new(false),
+            stroke_active: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    pub(crate) fn set_stroke_active(&self, active: bool) {
+        self.stroke_active.store(active, Ordering::Release);
+    }
+
+    pub(crate) fn is_stroke_active(&self) -> bool {
+        self.stroke_active.load(Ordering::Acquire)
+    }
+
+    fn attach_core(&self, _core: Weak<Mutex<CoreState>>) {}
+
+    fn schedule(&self) {
+        self.pending.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn take_pending(&self) -> bool {
+        self.pending.swap(false, Ordering::AcqRel)
+    }
+
+    pub(crate) fn mark_pending(&self) {
+        self.pending.store(true, Ordering::Release);
+    }
+
+    fn shutdown(&self) {}
+}
+
+#[cfg(not(target_family = "wasm"))]
 struct BedrockRenderJob {
     host: BedrockHost,
     model_kind: BedrockModelKind,
@@ -506,17 +576,20 @@ struct BedrockRenderJob {
     generation: u64,
 }
 
+#[cfg(not(target_family = "wasm"))]
 struct BedrockWorkerState {
     latest: Option<BedrockRenderJob>,
     shutdown: bool,
     core: Weak<Mutex<CoreState>>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) struct BedrockAsyncWorker {
     state: Mutex<BedrockWorkerState>,
     cv: Condvar,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl BedrockAsyncWorker {
     fn new() -> Arc<Self> {
         let worker = Arc::new(Self {
@@ -619,23 +692,41 @@ impl BedrockAsyncWorker {
     }
 }
 
+#[cfg(target_family = "wasm")]
+pub(crate) struct BedrockAsyncWorker;
+
+#[cfg(target_family = "wasm")]
+impl BedrockAsyncWorker {
+    fn new() -> Arc<Self> {
+        Arc::new(Self)
+    }
+
+    fn attach_core(&self, _core: Weak<Mutex<CoreState>>) {}
+
+    fn shutdown(&self) {}
+}
+
+#[cfg(not(target_family = "wasm"))]
 struct Cube3dRenderJob {
     host: Cube3dHost,
     state: Cube3dTextState,
     generation: u64,
 }
 
+#[cfg(not(target_family = "wasm"))]
 struct Cube3dWorkerState {
     latest: Option<Cube3dRenderJob>,
     shutdown: bool,
     core: Weak<Mutex<CoreState>>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) struct Cube3dAsyncWorker {
     state: Mutex<Cube3dWorkerState>,
     cv: Condvar,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl Cube3dAsyncWorker {
     fn new() -> Arc<Self> {
         let worker = Arc::new(Self {
@@ -723,6 +814,21 @@ impl Cube3dAsyncWorker {
     }
 }
 
+#[cfg(target_family = "wasm")]
+pub(crate) struct Cube3dAsyncWorker;
+
+#[cfg(target_family = "wasm")]
+impl Cube3dAsyncWorker {
+    fn new() -> Arc<Self> {
+        Arc::new(Self)
+    }
+
+    fn attach_core(&self, _core: Weak<Mutex<CoreState>>) {}
+
+    fn shutdown(&self) {}
+}
+
+#[cfg(not(target_family = "wasm"))]
 struct BedrockBakeRenderJob {
     host: BedrockHost,
     model_kind: BedrockModelKind,
@@ -738,17 +844,20 @@ struct BedrockBakeRenderJob {
     generation: u64,
 }
 
+#[cfg(not(target_family = "wasm"))]
 struct BedrockBakeWorkerState {
     latest: Option<BedrockBakeRenderJob>,
     shutdown: bool,
     core: Weak<Mutex<CoreState>>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) struct BedrockBakeAsyncWorker {
     state: Mutex<BedrockBakeWorkerState>,
     cv: Condvar,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl BedrockBakeAsyncWorker {
     fn new() -> Arc<Self> {
         let worker = Arc::new(Self {
@@ -849,6 +958,21 @@ impl BedrockBakeAsyncWorker {
     }
 }
 
+#[cfg(target_family = "wasm")]
+pub(crate) struct BedrockBakeAsyncWorker;
+
+#[cfg(target_family = "wasm")]
+impl BedrockBakeAsyncWorker {
+    fn new() -> Arc<Self> {
+        Arc::new(Self)
+    }
+
+    fn attach_core(&self, _core: Weak<Mutex<CoreState>>) {}
+
+    fn shutdown(&self) {}
+}
+
+#[cfg(not(target_family = "wasm"))]
 struct FilterJob {
     doc_id: String,
     layer_id: String,
@@ -861,18 +985,21 @@ struct FilterJob {
     generation: u64,
 }
 
+#[cfg(not(target_family = "wasm"))]
 struct FilterWorkerState {
     latest: Option<FilterJob>,
     shutdown: bool,
     core: Weak<Mutex<CoreState>>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 pub(crate) struct FilterAsyncWorker {
     state: Mutex<FilterWorkerState>,
     cv: Condvar,
     generation: Arc<AtomicU64>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl FilterAsyncWorker {
     const TWO_STAGE_SETTLE_MS: u64 = 80;
 
@@ -961,7 +1088,8 @@ impl FilterAsyncWorker {
 
                     // Brief settle delay before running the 100% full-resolution refinement pass.
                     // Any newer drag event or cancel/commit wakes this wait immediately.
-                    let deadline = Instant::now() + Duration::from_millis(Self::TWO_STAGE_SETTLE_MS);
+                    let deadline =
+                        MonotonicInstant::now() + Duration::from_millis(Self::TWO_STAGE_SETTLE_MS);
                     let superseded = {
                         let mut guard = bg
                             .state
@@ -976,7 +1104,7 @@ impl FilterAsyncWorker {
                             {
                                 break true;
                             }
-                            let now = Instant::now();
+                            let now = MonotonicInstant::now();
                             if now >= deadline {
                                 break false;
                             }
@@ -1080,6 +1208,28 @@ impl FilterAsyncWorker {
             guard.latest = None;
         }
         self.cv.notify_one();
+    }
+}
+
+#[cfg(target_family = "wasm")]
+pub(crate) struct FilterAsyncWorker {
+    generation: Arc<AtomicU64>,
+}
+
+#[cfg(target_family = "wasm")]
+impl FilterAsyncWorker {
+    fn new(generation: Arc<AtomicU64>) -> Arc<Self> {
+        Arc::new(Self { generation })
+    }
+
+    fn attach_core(&self, _core: Weak<Mutex<CoreState>>) {}
+
+    fn invalidate(&self) -> u64 {
+        self.generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn shutdown(&self) {
+        self.generation.fetch_add(1, Ordering::AcqRel);
     }
 }
 
@@ -1389,7 +1539,7 @@ pub struct CoreState {
     pub primary_hue_deg: f64,
     pub color_picker_mode: ColorPickerMode,
     pub recent_colors_argb: Vec<u32>,
-    pub last_recent_drag_push: Option<Instant>,
+    pub last_recent_drag_push: Option<MonotonicInstant>,
     pub palette_cards: Vec<PaletteCardInfo>,
     pub reference_cards: Vec<LiveReferenceCard>,
 
@@ -1475,9 +1625,15 @@ impl CoreState {
         mem_images::ensure_registered();
 
         let assets_dir = discover_assets_dir();
+        #[cfg(not(target_family = "wasm"))]
         let user_data_dir = user_root_override
             .or_else(bern::storage::data_dir)
             .unwrap_or_else(|| std::env::temp_dir().join("misarin2-runtime"));
+        #[cfg(target_family = "wasm")]
+        let user_data_dir = user_root_override
+            .or_else(bern::storage::data_dir)
+            .unwrap_or_else(|| PathBuf::from("misarin2-runtime"));
+        #[cfg(not(target_family = "wasm"))]
         let _ = std::fs::create_dir_all(&user_data_dir);
 
         let preferences_path = user_data_dir.join("app_preferences.rinconfig");
@@ -1494,8 +1650,11 @@ impl CoreState {
 
         let project_store =
             ProjectStore::new(user_data_dir.join("projects")).unwrap_or_else(|_| {
-                ProjectStore::new(std::env::temp_dir().join("misarin2-projects"))
-                    .expect("temp project store")
+                #[cfg(not(target_family = "wasm"))]
+                let fallback = std::env::temp_dir().join("misarin2-projects");
+                #[cfg(target_family = "wasm")]
+                let fallback = PathBuf::from("misarin2-projects");
+                ProjectStore::new(fallback).expect("temp project store")
             });
 
         let brush_library = BrushLibrary::load(
@@ -1908,6 +2067,60 @@ impl CoreState {
         self.thumb_debouncer.schedule();
     }
 
+    /// Synchronously flush pending layer & navigator thumbnails on single-threaded WASM.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn flush_pending_thumbnails_sync(&mut self) -> bool {
+        if !self.thumb_debouncer.take_pending() {
+            return false;
+        }
+        if self.thumb_debouncer.is_stroke_active()
+            || self.active_doc().active_stroke.is_some()
+            || self.active_doc().layer_adjust_preview.is_some()
+            || self
+                .active_doc()
+                .filter_backup
+                .as_ref()
+                .is_some_and(|b| b.session.is_preview_pending)
+        {
+            self.thumb_debouncer.mark_pending();
+            return false;
+        }
+        let doc = self.active_doc_mut();
+        let doc_id = doc.id.clone();
+        let w = doc.width;
+        let h = doc.height;
+        let mut updated = false;
+        for layer in &mut doc.layers {
+            if layer.thumb_dirty {
+                let (tw, th, thumb_rgba) = render_argb_thumbnail_rgba(&layer.pixels, w, h, 128, 4);
+                layer.thumbnail_url = mem_images::put_rgba(
+                    &format!("layer/{doc_id}/{}", layer.id),
+                    &thumb_rgba,
+                    tw,
+                    th,
+                );
+                layer.thumb_dirty = false;
+                updated = true;
+            }
+        }
+        let required = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+        if doc.composite_dirty
+            || doc.dirty_rect.is_some()
+            || doc.composite_cache_rgba.len() < required
+        {
+            doc.ensure_composite_cache_rgba();
+        }
+        if doc.composite_cache_rgba.len() >= required && w > 0 && h > 0 {
+            let (nw, nh, mut nav_rgba) =
+                sample_rgba_thumbnail_strided(&doc.composite_cache_rgba, w, h, 256);
+            finalize_sampled_rgba_thumbnail(&mut nav_rgba, nw, nh, 6);
+            doc.navigator_thumbnail_url =
+                mem_images::put_rgba(&format!("navigator/{doc_id}"), &nav_rgba, nw, nh);
+            updated = true;
+        }
+        updated
+    }
+
     /// Rebuild cached darkroom runtime palette JSON whenever `dark_brightness` changes.
     pub fn refresh_runtime_palette_cache(&mut self) {
         let b = self.appearance_tuning.dark_brightness;
@@ -1930,7 +2143,7 @@ impl CoreState {
     /// `recent_colors_argb` with intermediate drag frames: consecutive updates within 600ms
     /// replace slot 0 in place instead of pushing every frame and evicting prior swatches.
     pub fn push_recent_color_drag(&mut self, argb: u32) {
-        let now = Instant::now();
+        let now = MonotonicInstant::now();
         if self.recent_colors_argb.first().copied() == Some(argb) {
             self.last_recent_drag_push = Some(now);
             return;
@@ -3606,23 +3819,47 @@ impl CoreState {
     pub fn schedule_bedrock_camera_render(&mut self) {
         let (doc_id, doc_rev, skin_w, skin_h, skin_rgba) = self.cached_bedrock_skin_texture();
         self.bedrock_preview_gen = self.bedrock_preview_gen.wrapping_add(1);
-        let job = BedrockRenderJob {
-            host: self.bedrock_host.clone(),
-            model_kind: self.bedrock_state.model_kind.clone(),
-            active_animation: self.bedrock_state.active_animation.clone(),
-            anim_time_sec: self.bedrock_state.anim_time_sec,
-            yaw_deg: self.bedrock_state.yaw_deg,
-            pitch_deg: self.bedrock_state.pitch_deg,
-            zoom: self.bedrock_state.zoom,
-            view_mode: self.bedrock_state.view_mode.clone(),
-            doc_id,
-            doc_rev,
-            skin_w,
-            skin_h,
-            skin_rgba,
-            generation: self.bedrock_preview_gen,
-        };
-        self.bedrock_worker.enqueue(job);
+        #[cfg(target_family = "wasm")]
+        {
+            if let Ok(png) = self.bedrock_host.render_realtime_png(
+                self.bedrock_state.model_kind.clone(),
+                &self.bedrock_state.active_animation,
+                self.bedrock_state.anim_time_sec,
+                self.bedrock_state.yaw_deg,
+                self.bedrock_state.pitch_deg,
+                self.bedrock_state.zoom,
+                self.bedrock_state.view_mode.clone(),
+                &skin_rgba,
+                skin_w,
+                skin_h,
+                256,
+            ) {
+                self.bedrock_state.preview_url = mem_images::put_png("bedrock/preview", png);
+                self.bedrock_preview_doc_id = doc_id;
+                self.bedrock_preview_doc_revision = doc_rev;
+                self.bridge_mutated = true;
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let job = BedrockRenderJob {
+                host: self.bedrock_host.clone(),
+                model_kind: self.bedrock_state.model_kind.clone(),
+                active_animation: self.bedrock_state.active_animation.clone(),
+                anim_time_sec: self.bedrock_state.anim_time_sec,
+                yaw_deg: self.bedrock_state.yaw_deg,
+                pitch_deg: self.bedrock_state.pitch_deg,
+                zoom: self.bedrock_state.zoom,
+                view_mode: self.bedrock_state.view_mode.clone(),
+                doc_id,
+                doc_rev,
+                skin_w,
+                skin_h,
+                skin_rgba,
+                generation: self.bedrock_preview_gen,
+            };
+            self.bedrock_worker.enqueue(job);
+        }
     }
 
     /// Enqueue a latest-wins background Bedrock offline-bake preview render whenever a model is loaded.
@@ -3635,21 +3872,44 @@ impl CoreState {
         }
         let (_doc_id, _doc_rev, skin_w, skin_h, skin_rgba) = self.cached_bedrock_skin_texture();
         self.bedrock_bake_preview_gen = self.bedrock_bake_preview_gen.wrapping_add(1);
-        let job = BedrockBakeRenderJob {
-            host: self.bedrock_host.clone(),
-            model_kind: self.bedrock_state.model_kind.clone(),
-            active_animation: self.bedrock_state.active_animation.clone(),
-            anim_time_sec: self.bedrock_state.anim_time_sec,
-            yaw_deg: self.bedrock_state.yaw_deg,
-            pitch_deg: self.bedrock_state.pitch_deg,
-            zoom: self.bedrock_state.zoom,
-            bake: self.bedrock_state.bake.clone(),
-            skin_w,
-            skin_h,
-            skin_rgba,
-            generation: self.bedrock_bake_preview_gen,
-        };
-        self.bedrock_bake_worker.enqueue(job);
+        #[cfg(target_family = "wasm")]
+        {
+            if let Ok(png) = self.bedrock_host.render_bake_png(
+                self.bedrock_state.model_kind.clone(),
+                &self.bedrock_state.active_animation,
+                self.bedrock_state.anim_time_sec,
+                self.bedrock_state.yaw_deg,
+                self.bedrock_state.pitch_deg,
+                self.bedrock_state.zoom,
+                &self.bedrock_state.bake,
+                &skin_rgba,
+                skin_w,
+                skin_h,
+                Some(320),
+            ) {
+                self.bedrock_state.bake.last_baked_url =
+                    mem_images::put_png("bedrock/bake_preview", png);
+                self.bridge_mutated = true;
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let job = BedrockBakeRenderJob {
+                host: self.bedrock_host.clone(),
+                model_kind: self.bedrock_state.model_kind.clone(),
+                active_animation: self.bedrock_state.active_animation.clone(),
+                anim_time_sec: self.bedrock_state.anim_time_sec,
+                yaw_deg: self.bedrock_state.yaw_deg,
+                pitch_deg: self.bedrock_state.pitch_deg,
+                zoom: self.bedrock_state.zoom,
+                bake: self.bedrock_state.bake.clone(),
+                skin_w,
+                skin_h,
+                skin_rgba,
+                generation: self.bedrock_bake_preview_gen,
+            };
+            self.bedrock_bake_worker.enqueue(job);
+        }
     }
 
     pub fn refresh_cube3d_preview(&mut self) -> Result<(), String> {
@@ -3663,12 +3923,25 @@ impl CoreState {
     /// material, text/font, export-flag, or camera adjustment.
     pub fn schedule_cube3d_render(&mut self) {
         self.cube3d_preview_gen = self.cube3d_preview_gen.wrapping_add(1);
-        let job = Cube3dRenderJob {
-            host: self.cube3d_host.clone(),
-            state: self.cube3d_state.clone(),
-            generation: self.cube3d_preview_gen,
-        };
-        self.cube3d_worker.enqueue(job);
+        #[cfg(target_family = "wasm")]
+        {
+            if let Ok(png) = self
+                .cube3d_host
+                .render_preview_png(&self.cube3d_state, 384, 224)
+            {
+                self.cube3d_state.preview_url = mem_images::put_png("cube3d/preview", png);
+                self.bridge_mutated = true;
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let job = Cube3dRenderJob {
+                host: self.cube3d_host.clone(),
+                state: self.cube3d_state.clone(),
+                generation: self.cube3d_preview_gen,
+            };
+            self.cube3d_worker.enqueue(job);
+        }
     }
 
     /// Alias kept for camera-slider callers; routes through the unified latest-wins Cube 3D worker.
@@ -3758,22 +4031,73 @@ impl CoreState {
 
     fn enqueue_active_filter_job(&mut self) {
         let next_gen = self.filter_generation.fetch_add(1, Ordering::AcqRel) + 1;
-        let doc = self.active_doc();
-        let Some(backup) = doc.filter_backup.as_ref() else {
-            return;
-        };
-        let job = FilterJob {
-            doc_id: doc.id.clone(),
-            layer_id: backup.layer_id.clone(),
-            width: doc.width,
-            height: doc.height,
-            original_pixels: Arc::clone(&backup.original_pixels),
-            selection_mask: doc.selection_mask.clone(),
-            content_bbox: backup.original_content_bbox,
-            session: backup.session.clone(),
-            generation: next_gen,
-        };
-        self.filter_worker.enqueue(job);
+        #[cfg(target_family = "wasm")]
+        {
+            let (
+                doc_id,
+                layer_id,
+                width,
+                height,
+                original_pixels,
+                selection_mask,
+                content_bbox,
+                session,
+            ) = {
+                let doc = self.active_doc();
+                let Some(backup) = doc.filter_backup.as_ref() else {
+                    return;
+                };
+                (
+                    doc.id.clone(),
+                    backup.layer_id.clone(),
+                    doc.width,
+                    doc.height,
+                    Arc::clone(&backup.original_pixels),
+                    doc.selection_mask.clone(),
+                    backup.original_content_bbox,
+                    backup.session.clone(),
+                )
+            };
+            let (full_pixels, full_colors) = compute_filter_full_preview(
+                &original_pixels,
+                width,
+                height,
+                &session,
+                content_bbox,
+                selection_mask.as_deref().map(Vec::as_slice),
+            );
+            if let Some(doc) = self.documents.iter_mut().find(|d| d.id == doc_id) {
+                if doc.apply_async_filter_preview(
+                    &layer_id,
+                    full_pixels,
+                    full_colors,
+                    next_gen,
+                    true,
+                ) {
+                    self.bridge_mutated = true;
+                    crate::native_bridge::bump_revision();
+                }
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let doc = self.active_doc();
+            let Some(backup) = doc.filter_backup.as_ref() else {
+                return;
+            };
+            let job = FilterJob {
+                doc_id: doc.id.clone(),
+                layer_id: backup.layer_id.clone(),
+                width: doc.width,
+                height: doc.height,
+                original_pixels: Arc::clone(&backup.original_pixels),
+                selection_mask: doc.selection_mask.clone(),
+                content_bbox: backup.original_content_bbox,
+                session: backup.session.clone(),
+                generation: next_gen,
+            };
+            self.filter_worker.enqueue(job);
+        }
     }
 
     /// Commit the active live-filter session, guaranteeing 100% full-resolution exact pixels even
@@ -3895,7 +4219,7 @@ impl CoreState {
         modifiers: u32,
         timestamp_ms: f64,
     ) -> (bool, bool, bool) {
-        let t0 = Instant::now();
+        let t0 = MonotonicInstant::now();
         self.hover_x = x;
         self.hover_y = y;
         self.hover_active = kind != POINTER_CANCEL;
@@ -9116,33 +9440,41 @@ pub fn hsv_to_argb(h: f64, s: f64, v: f64, alpha: u8) -> u32 {
 pub fn scan_project_lists(
     store: &ProjectStore,
 ) -> (Option<Vec<ProjectRecordInfo>>, Option<Vec<ProjectRecordInfo>>, u64) {
-    let recents = store.list_recent_projects().ok().map(|list| {
-        list.into_iter()
-            .map(|s| summary_to_record(s, 0, "recent"))
-            .collect()
-    });
-    let autosaves = store.list_stored_projects().ok().map(|list| {
-        list.into_iter()
-            .map(|info| {
-                if let Some(summary) = info.summary {
-                    summary_to_record(summary, info.file_size, "autosave")
-                } else {
-                    ProjectRecordInfo {
-                        id: info.file_name.clone(),
-                        name: info.display_name,
-                        path: info.path.to_string_lossy().into_owned(),
-                        width: 0,
-                        height: 0,
-                        file_size_bytes: info.file_size as i64,
-                        updated_at_micros: info.last_modified_micros,
-                        preview_url: mem_images::blank_placeholder(),
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = store;
+        (Some(Vec::new()), Some(Vec::new()), 0)
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let recents = store.list_recent_projects().ok().map(|list| {
+            list.into_iter()
+                .map(|s| summary_to_record(s, 0, "recent"))
+                .collect()
+        });
+        let autosaves = store.list_stored_projects().ok().map(|list| {
+            list.into_iter()
+                .map(|info| {
+                    if let Some(summary) = info.summary {
+                        summary_to_record(summary, info.file_size, "autosave")
+                    } else {
+                        ProjectRecordInfo {
+                            id: info.file_name.clone(),
+                            name: info.display_name,
+                            path: info.path.to_string_lossy().into_owned(),
+                            width: 0,
+                            height: 0,
+                            file_size_bytes: info.file_size as i64,
+                            updated_at_micros: info.last_modified_micros,
+                            preview_url: mem_images::blank_placeholder(),
+                        }
                     }
-                }
-            })
-            .collect()
-    });
-    let total_bytes = store.autosave_directory_size_bytes();
-    (recents, autosaves, total_bytes)
+                })
+                .collect()
+        });
+        let total_bytes = store.autosave_directory_size_bytes();
+        (recents, autosaves, total_bytes)
+    }
 }
 
 /// Compare two project record lists by metadata (ignoring ephemeral versioned preview URLs).
@@ -9159,6 +9491,7 @@ pub fn project_lists_metadata_equal(a: &[ProjectRecordInfo], b: &[ProjectRecordI
         })
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn summary_to_record(summary: ProjectSummary, file_size: u64, bucket: &str) -> ProjectRecordInfo {
     let preview_url = summary
         .preview_bytes

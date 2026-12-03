@@ -875,8 +875,14 @@ pub struct SystemOutlineFontInfo {
 fn shared_system_font_db() -> Arc<fontdb::Database> {
     SYSTEM_FONT_DB
         .get_or_init(|| {
-            let mut db = fontdb::Database::new();
-            db.load_system_fonts();
+            #[cfg(not(target_family = "wasm"))]
+            let db = {
+                let mut db = fontdb::Database::new();
+                db.load_system_fonts();
+                db
+            };
+            #[cfg(target_family = "wasm")]
+            let db = fontdb::Database::new();
             Arc::new(db)
         })
         .clone()
@@ -977,6 +983,7 @@ fn outline_face_preference_score(face: &fontdb::FaceInfo) -> i32 {
     }
     let weight_diff = (i32::from(face.weight.0) - 400).abs();
     score -= weight_diff / 25;
+    #[cfg(not(target_family = "wasm"))]
     if let fontdb::Source::File(p) | fontdb::Source::SharedFile(p, _) = &face.source {
         if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
             if ext.eq_ignore_ascii_case("ttf") || ext.eq_ignore_ascii_case("otf") {
@@ -993,7 +1000,8 @@ pub fn list_system_outline_fonts() -> Vec<SystemOutlineFontInfo> {
     let mut best_by_key: HashMap<String, (i32, SystemOutlineFontInfo)> = HashMap::new();
 
     for face in db.faces() {
-        let path = match &face.source {
+        let path: Option<std::path::PathBuf> = match &face.source {
+            #[cfg(not(target_family = "wasm"))]
             fontdb::Source::File(p) | fontdb::Source::SharedFile(p, _) => Some(p.clone()),
             fontdb::Source::Binary(_) => None,
         };

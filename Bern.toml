@@ -62,3 +62,8 @@ channels = ["ipc"]
 [targets.android]
 platform = "android"
 channels = ["ipc"]
+
+[targets.web]
+platform = "browser"
+ui = "web"
+web_mode = "app"

@@ -154,14 +154,18 @@ impl ProjectStore {
     pub fn new(project_root: impl AsRef<Path>) -> Result<Self> {
         let project_root = project_root.as_ref().to_path_buf();
         let autosave_dir = project_root.join(AUTOSAVE_FOLDER_NAME);
-        fs::create_dir_all(&project_root)?;
-        fs::create_dir_all(&autosave_dir)?;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            fs::create_dir_all(&project_root)?;
+            fs::create_dir_all(&autosave_dir)?;
+        }
         let recent_index = RecentProjectsIndex::new(&project_root);
         let store = Self {
             project_root,
             autosave_dir,
             recent_index,
         };
+        #[cfg(not(target_family = "wasm"))]
         store.migrate_legacy_autosaves();
         Ok(store)
     }
@@ -189,6 +193,7 @@ impl ProjectStore {
         &self.recent_index
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn migrate_legacy_autosaves(&self) {
         let Ok(entries) = fs::read_dir(&self.project_root) else {
             return;

@@ -26,10 +26,12 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use std::time::{Duration, Instant};
+#[cfg(not(target_family = "wasm"))]
+use std::time::Duration;
 
 use bern::wake::Waker;
 
+use crate::clock::MonotonicInstant;
 use crate::core_state::{self, CoreState};
 
 static ACTIVE_CORE: OnceLock<RwLock<Option<Arc<Mutex<CoreState>>>>> = OnceLock::new();
@@ -41,7 +43,7 @@ static BRIDGE_VIEWPORT_REVISION: AtomicU64 = AtomicU64::new(1);
 static BRIDGE_TEXT_EDITING: AtomicBool = AtomicBool::new(false);
 static DARK_CANVAS_BG_RGB: AtomicU32 = AtomicU32::new(0x0028_2828);
 static DARK_RULER_BG_RGB: AtomicU32 = AtomicU32::new(0x0032_3232);
-static BRIDGE_EPOCH: OnceLock<Instant> = OnceLock::new();
+static BRIDGE_EPOCH: OnceLock<MonotonicInstant> = OnceLock::new();
 static GESTURE_UI_SYNC_NEEDED: AtomicBool = AtomicBool::new(false);
 static LIVE_FPS_X10: AtomicU32 = AtomicU32::new(0);
 static LIVE_FRAME_TIME_US: AtomicU32 = AtomicU32::new(0);
@@ -50,7 +52,9 @@ static LAST_PERF_WAKE_MS: AtomicU64 = AtomicU64::new(0);
 static PERF_WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 const PERF_WAKE_THROTTLE_MS: u64 = 500;
 static LAST_HSV_WAKE_MS: AtomicU64 = AtomicU64::new(0);
+#[cfg(not(target_family = "wasm"))]
 static HSV_TRAILING_SCHEDULED: AtomicBool = AtomicBool::new(false);
+#[cfg(not(target_family = "wasm"))]
 const HSV_WAKE_THROTTLE_MS: u64 = 70;
 
 pub const VIEWPORT_FLAG_SHOW_RULERS: u32 = 1 << 0;
@@ -133,7 +137,7 @@ fn capture_viewport_fingerprint(core: &CoreState) -> ViewportStateFingerprint {
 }
 
 fn monotonic_ms() -> u64 {
-    let start = BRIDGE_EPOCH.get_or_init(Instant::now);
+    let start = BRIDGE_EPOCH.get_or_init(MonotonicInstant::now);
     start.elapsed().as_millis().min(u64::MAX as u128) as u64
 }
 
@@ -168,6 +172,8 @@ pub fn register_core(core: Arc<Mutex<CoreState>>) {
     bump_pixel_revision();
     bump_overlay_revision();
     bump_viewport_revision();
+    #[cfg(target_family = "wasm")]
+    wasm_bridge::install_global_bridge();
 }
 
 /// Lock-free update of the active text-editing state flag.
@@ -331,11 +337,11 @@ pub fn read_viewport() -> Option<MisarinBridgeViewport> {
 }
 
 fn wake_engine() {
-    if let Some(waker) = waker_slot()
+    let waker = waker_slot()
         .read()
         .unwrap_or_else(|poison| poison.into_inner())
-        .clone()
-    {
+        .clone();
+    if let Some(waker) = waker {
         waker.wake();
     }
 }
@@ -497,18 +503,26 @@ pub fn dispatch_set_hsv(h: f64, s: f64, v: f64) -> bool {
             bump_revision();
             bump_overlay_revision();
         }
-        let now = monotonic_ms();
-        let last = LAST_HSV_WAKE_MS.load(Ordering::Relaxed);
-        if now.saturating_sub(last) >= HSV_WAKE_THROTTLE_MS {
-            LAST_HSV_WAKE_MS.store(now, Ordering::Relaxed);
-            wake_engine();
-        } else if !HSV_TRAILING_SCHEDULED.swap(true, Ordering::AcqRel) {
-            std::thread::spawn(|| {
-                std::thread::sleep(Duration::from_millis(HSV_WAKE_THROTTLE_MS));
-                HSV_TRAILING_SCHEDULED.store(false, Ordering::Release);
-                LAST_HSV_WAKE_MS.store(monotonic_ms(), Ordering::Relaxed);
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let now = monotonic_ms();
+            let last = LAST_HSV_WAKE_MS.load(Ordering::Relaxed);
+            if now.saturating_sub(last) >= HSV_WAKE_THROTTLE_MS {
+                LAST_HSV_WAKE_MS.store(now, Ordering::Relaxed);
                 wake_engine();
-            });
+            } else if !HSV_TRAILING_SCHEDULED.swap(true, Ordering::AcqRel) {
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_millis(HSV_WAKE_THROTTLE_MS));
+                    HSV_TRAILING_SCHEDULED.store(false, Ordering::Release);
+                    LAST_HSV_WAKE_MS.store(monotonic_ms(), Ordering::Relaxed);
+                    wake_engine();
+                });
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            LAST_HSV_WAKE_MS.store(monotonic_ms(), Ordering::Relaxed);
+            wake_engine();
         }
         true
     } else {
@@ -2137,3 +2151,373 @@ mod android_jni {
         Java_com_misarin_studio_native_1studio_1color_1wheel_MisaRinColorWheelBridge_nativeSetHsv
     );
 }
+
+// =============================================================================
+// WebAssembly Exports (`canvas.web.js` / `color_wheel.web.js` -> `globalThis.__misarinBridge`)
+// =============================================================================
+
+#[cfg(target_family = "wasm")]
+pub fn dispatch_flush_thumbnails() -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let updated = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if guard.flush_pending_thumbnails_sync() {
+            guard.bridge_mutated = true;
+            true
+        } else {
+            false
+        }
+    };
+    if updated {
+        wake_engine();
+    }
+    updated
+}
+
+#[cfg(target_family = "wasm")]
+pub mod wasm_bridge {
+    use std::cell::{Cell, RefCell};
+    use wasm_bindgen::prelude::*;
+
+    use super::*;
+
+    thread_local! {
+        static DIRTY_RGBA_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        static DIRTY_RGBA_LEN: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[wasm_bindgen]
+    pub struct MisarinWasmBridge;
+
+    pub(super) fn install_global_bridge() {
+        let _ = js_sys::Reflect::set(
+            &js_sys::global(),
+            &JsValue::from_str("__misarinBridge"),
+            &JsValue::from(MisarinWasmBridge),
+        );
+    }
+
+    #[wasm_bindgen]
+    impl MisarinWasmBridge {
+        #[wasm_bindgen(js_name = "canvasDimensions")]
+        pub fn canvas_dimensions(&self) -> Vec<u32> {
+            match super::canvas_dimensions() {
+                Some((w, h)) => vec![w, h],
+                None => vec![0, 0],
+            }
+        }
+
+        /// Incrementally composite and stage the pending dirty rectangle (or full canvas when
+        /// `force_full` is true) into a reusable scratch buffer as tightly packed Straight RGBA8.
+        ///
+        /// Returns `[status, canvas_w, canvas_h, x, y, rw, rh, pixel_rev_lo, pixel_rev_hi]`:
+        /// - `status == 0`: no pixel change pending
+        /// - `status == 1`: localized dirty rectangle staged (`rw * rh * 4` bytes)
+        /// - `status == 2`: full canvas staged (`canvas_w * canvas_h * 4` bytes)
+        #[wasm_bindgen(js_name = "pullDirtyRgbaMeta")]
+        pub fn pull_dirty_rgba_meta(&self, force_full: bool) -> Vec<i32> {
+            let Some(core_arc) = super::active_core() else {
+                DIRTY_RGBA_LEN.with(|c| c.set(0));
+                return vec![0, 0, 0, 0, 0, 0, 0, 0, 0];
+            };
+            let mut guard = core_arc
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let pixel_rev = super::current_pixel_revision();
+            let doc = guard.active_doc_mut();
+
+            let (status, w, h, x, y, rw, rh) = DIRTY_RGBA_SCRATCH.with(|cell| {
+                let mut buf = cell.borrow_mut();
+                let res = doc.write_dirty_rgba_into(Some(buf.as_mut_slice()), force_full);
+                if res.0 < 0 {
+                    let required = (-res.0) as usize;
+                    if buf.len() < required {
+                        buf.resize(required, 0);
+                    }
+                    doc.write_dirty_rgba_into(Some(&mut buf[..required]), force_full)
+                } else {
+                    res
+                }
+            });
+
+            let staged_len = if status == 1 || status == 2 {
+                (rw as usize).saturating_mul(rh as usize).saturating_mul(4)
+            } else {
+                0
+            };
+            DIRTY_RGBA_LEN.with(|c| c.set(staged_len));
+
+            vec![
+                status,
+                w as i32,
+                h as i32,
+                x as i32,
+                y as i32,
+                rw as i32,
+                rh as i32,
+                (pixel_rev & 0xffff_ffff) as i32,
+                ((pixel_rev >> 32) & 0xffff_ffff) as i32,
+            ]
+        }
+
+        /// Copy only the staged dirty rectangle bytes (`rw * rh * 4`) from WASM scratch memory
+        /// into a newly sized JS `Uint8Array`. Safe against subsequent WASM memory growth.
+        #[wasm_bindgen(js_name = "dirtyRgbaBytes")]
+        pub fn dirty_rgba_bytes(&self) -> js_sys::Uint8Array {
+            let len = DIRTY_RGBA_LEN.with(|c| c.get());
+            if len == 0 {
+                return js_sys::Uint8Array::new_with_length(0);
+            }
+            DIRTY_RGBA_SCRATCH.with(|cell| {
+                let buf = cell.borrow();
+                let actual = len.min(buf.len());
+                js_sys::Uint8Array::from(&buf[..actual])
+            })
+        }
+
+        /// Mark the active document's presenter dirty state as requiring a full-canvas upload.
+        #[wasm_bindgen(js_name = "invalidatePresent")]
+        pub fn invalidate_present(&self) -> i32 {
+            super::misarin_bridge_invalidate_present()
+        }
+
+        /// Flush pending debounced layer & navigator thumbnails and wake the UI if updated.
+        #[wasm_bindgen(js_name = "flushThumbnails")]
+        pub fn flush_thumbnails(&self) -> i32 {
+            if super::dispatch_flush_thumbnails() {
+                1
+            } else {
+                0
+            }
+        }
+
+        #[wasm_bindgen(js_name = "renderCompositeRgba")]
+        pub fn render_composite_rgba(&self) -> Vec<u8> {
+            let Some(core_arc) = super::active_core() else {
+                return Vec::new();
+            };
+            let mut guard = core_arc
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let doc = guard.active_doc_mut();
+            let w = doc.width;
+            let h = doc.height;
+            let required = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+            if required == 0 {
+                return Vec::new();
+            }
+            let mut buf = vec![0u8; required];
+            let written = doc.write_composite_rgba_into(&mut buf, true);
+            buf.truncate(written);
+            buf
+        }
+
+        #[wasm_bindgen(js_name = "readViewport")]
+        pub fn read_viewport(&self) -> Vec<f64> {
+            let Some(vp) = super::read_viewport() else {
+                return Vec::new();
+            };
+            vec![
+                vp.zoom,
+                vp.pan_x,
+                vp.pan_y,
+                vp.rotation_deg,
+                vp.canvas_w as f64,
+                vp.canvas_h as f64,
+                vp.flags as f64,
+                vp.viewport_rev as f64,
+                vp.overlay_rev as f64,
+                vp.pixel_rev as f64,
+                super::dark_canvas_bg_rgb() as f64,
+                super::dark_ruler_bg_rgb() as f64,
+            ]
+        }
+
+        #[wasm_bindgen(js_name = "overlayJson")]
+        pub fn overlay_json(&self) -> String {
+            super::overlay_json_string()
+        }
+
+        #[wasm_bindgen(js_name = "revision")]
+        pub fn revision(&self) -> f64 {
+            super::current_revision() as f64
+        }
+
+        #[wasm_bindgen(js_name = "pixelRevision")]
+        pub fn pixel_revision(&self) -> f64 {
+            super::current_pixel_revision() as f64
+        }
+
+        #[wasm_bindgen(js_name = "overlayRevision")]
+        pub fn overlay_revision(&self) -> f64 {
+            super::current_overlay_revision() as f64
+        }
+
+        #[wasm_bindgen(js_name = "viewportRevision")]
+        pub fn viewport_revision(&self) -> f64 {
+            super::current_viewport_revision() as f64
+        }
+
+        #[wasm_bindgen(js_name = "pointerEvent")]
+        #[allow(clippy::too_many_arguments)]
+        pub fn pointer_event(
+            &self,
+            kind: u32,
+            x: f64,
+            y: f64,
+            pressure: f64,
+            tilt_x: f64,
+            tilt_y: f64,
+            device_type: u32,
+            modifiers: u32,
+            timestamp_ms: f64,
+        ) -> i32 {
+            if super::dispatch_pointer_event(
+                kind,
+                x,
+                y,
+                pressure,
+                tilt_x,
+                tilt_y,
+                device_type,
+                modifiers,
+                timestamp_ms,
+            ) {
+                1
+            } else {
+                0
+            }
+        }
+
+        #[wasm_bindgen(js_name = "gesture")]
+        pub fn gesture(
+            &self,
+            kind: u32,
+            scale: f64,
+            rotation_rad: f64,
+            dx: f64,
+            dy: f64,
+        ) -> i32 {
+            if super::dispatch_gesture(kind, scale, rotation_rad, dx, dy) {
+                1
+            } else {
+                0
+            }
+        }
+
+        #[wasm_bindgen(js_name = "gestureAt")]
+        #[allow(clippy::too_many_arguments)]
+        pub fn gesture_at(
+            &self,
+            kind: u32,
+            scale: f64,
+            rotation_rad: f64,
+            dx: f64,
+            dy: f64,
+            focal_dx: f64,
+            focal_dy: f64,
+        ) -> i32 {
+            if super::dispatch_gesture_at(kind, scale, rotation_rad, dx, dy, focal_dx, focal_dy) {
+                1
+            } else {
+                0
+            }
+        }
+
+        #[wasm_bindgen(js_name = "sprayTick")]
+        pub fn spray_tick(&self, timestamp_ms: f64) -> i32 {
+            if super::dispatch_spray_tick(timestamp_ms) {
+                1
+            } else {
+                0
+            }
+        }
+
+        #[wasm_bindgen(js_name = "fitView")]
+        pub fn fit_view(&self, view_w: f64, view_h: f64) -> i32 {
+            if super::dispatch_fit_view(view_w, view_h) {
+                1
+            } else {
+                0
+            }
+        }
+
+        #[wasm_bindgen(js_name = "setHsv")]
+        pub fn set_hsv(&self, h: f64, s: f64, v: f64) -> i32 {
+            if super::dispatch_set_hsv(h, s, v) {
+                1
+            } else {
+                0
+            }
+        }
+
+        #[wasm_bindgen(js_name = "reportPerf")]
+        pub fn report_perf(&self, fps_x10: u32, frame_time_us: u32) {
+            super::report_perf(fps_x10, frame_time_us);
+        }
+
+        #[wasm_bindgen(js_name = "textIsEditing")]
+        pub fn text_is_editing(&self) -> bool {
+            super::text_is_editing()
+        }
+
+        #[wasm_bindgen(js_name = "textInsert")]
+        pub fn text_insert(&self, text: &str) -> i32 {
+            if super::dispatch_text_insert(text) {
+                1
+            } else {
+                0
+            }
+        }
+
+        #[wasm_bindgen(js_name = "textSetPreedit")]
+        pub fn text_set_preedit(&self, text: &str, cursor_utf16: u32) -> i32 {
+            if super::dispatch_text_set_preedit(text, cursor_utf16, 0) {
+                1
+            } else {
+                0
+            }
+        }
+
+        #[wasm_bindgen(js_name = "textClearPreedit")]
+        pub fn text_clear_preedit(&self) -> i32 {
+            if super::dispatch_text_clear_preedit() {
+                1
+            } else {
+                0
+            }
+        }
+
+        #[wasm_bindgen(js_name = "textKeyAction")]
+        pub fn text_key_action(&self, action_code: u32, modifiers: u32) -> i32 {
+            if super::dispatch_text_key_action(action_code, modifiers) {
+                1
+            } else {
+                0
+            }
+        }
+
+        #[wasm_bindgen(js_name = "textPointerClick")]
+        pub fn text_pointer_click(
+            &self,
+            x: f64,
+            y: f64,
+            click_count: u32,
+            shift: bool,
+        ) -> i32 {
+            let modifiers = if shift { core_state::MOD_SHIFT } else { 0 };
+            if super::dispatch_text_pointer_click(x, y, click_count, modifiers) {
+                1
+            } else {
+                0
+            }
+        }
+    }
+}
+
+#[cfg(target_family = "wasm")]
+pub use wasm_bridge::MisarinWasmBridge;

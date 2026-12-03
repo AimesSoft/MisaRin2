@@ -604,6 +604,7 @@ pub fn color_wheel_section(app: misarin::Client, #[session] draft: StudioDraft) 
                         winui3: "native/color_wheel.winui3.cpp",
                         compose: "native/color_wheel.compose.kt",
                         gtk: "native/color_wheel.gtk.rs",
+                        web: "native/color_wheel.web.js",
                     ) {
                         NativeValue(name: hue, value: app.color.primary_h)
                         NativeValue(name: saturation, value: app.color.primary_s)

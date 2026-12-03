@@ -44,10 +44,9 @@ use crate::{
         brush_preset_from_info, brush_preset_to_info, create_palette_card, create_reference_card,
         dark_tone_to_pref, layout_to_pref, linear_pos_to_int, locale_to_pref, log_pos_to_size,
         log_pos_to_zoom, make_layer_from_rgba, normalize_opaque_color_argb, parse_hex_argb,
-        pct_to_ratio, pressure_profile_to_pref, project_lists_metadata_equal, scan_project_lists,
-        slider_range_to_pref, spray_mode_to_pref, step_ratio_by_delta, swallow_mode_to_pref,
-        theme_to_pref, ClipboardPixels, CoreState, PendingOpacityTransaction,
-        PendingPerspectiveTransaction, PendingTextDraftTransaction,
+        pct_to_ratio, pressure_profile_to_pref, slider_range_to_pref, spray_mode_to_pref,
+        step_ratio_by_delta, swallow_mode_to_pref, theme_to_pref, ClipboardPixels, CoreState,
+        PendingOpacityTransaction, PendingPerspectiveTransaction, PendingTextDraftTransaction,
     },
     cube3d_host::{apply_face_slot, default_cube_object, get_face_slot, Cube3dHost},
     document::{
@@ -55,6 +54,8 @@ use crate::{
     },
     mem_images, native_bridge,
 };
+#[cfg(not(target_family = "wasm"))]
+use crate::core_state::{project_lists_metadata_equal, scan_project_lists};
 
 /// Main Bern application engine for MisaRin2.
 pub struct MisaRinEngine {
@@ -363,6 +364,8 @@ impl MisaRinEngine {
                 pixels_changed = guard.active_doc().pixel_revision != prev_pixel_rev;
                 overlay_changed = doc_switched || OverlayFingerprint::capture(&guard) != overlay_before;
                 viewport_changed = doc_switched || ViewportFingerprint::capture(&guard) != viewport_before;
+                #[cfg(target_family = "wasm")]
+                guard.flush_pending_thumbnails_sync();
                 self.state = guard.build_protocol_state_reusing(
                     Some(&mut self.state),
                     &mut self.synced_fonts_revision,
@@ -525,6 +528,9 @@ impl misarin::Engine for MisaRinEngine {
                     opened_any = true;
                 }
             }
+            // On WASM, defer stroke-end thumbnail PNG encoding to `canvas.web.js`'s 120ms idle
+            // debounce (`bridge.flushThumbnails()`) so rapid continuous sketching never stalls on
+            // pointerup; non-stroke UI commands still flush immediately inside `mutate()`.
             if changed {
                 self.state = guard.build_protocol_state_reusing(
                     Some(&mut self.state),
@@ -860,7 +866,7 @@ impl misarin::Commands for MisaRinEngine {
                 generation,
             } => {
                 let core_arc = Arc::clone(&self.inner);
-                std::thread::spawn(move || {
+                let mut run_cube3d = move || -> bool {
                     let rendered = if need_preview {
                         host.render_preview_png(&state, 384, 224).ok()
                     } else {
@@ -890,11 +896,27 @@ impl misarin::Commands for MisaRinEngine {
                     if should_wake {
                         native_bridge::wake_ui();
                     }
+                    should_wake
+                };
+                #[cfg(not(target_family = "wasm"))]
+                std::thread::spawn(move || {
+                    let _ = run_cube3d();
                 });
+                #[cfg(target_family = "wasm")]
+                if run_cube3d() {
+                    let guard = self
+                        .inner
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    self.state = guard.build_protocol_state_reusing(
+                        Some(&mut self.state),
+                        &mut self.synced_fonts_revision,
+                    );
+                }
             }
             AsyncDialogTask::Bedrock { generation } => {
                 let core_arc = Arc::clone(&self.inner);
-                std::thread::spawn(move || {
+                let run_bedrock = move || -> bool {
                     let snapshot = {
                         let mut guard = core_arc
                             .lock()
@@ -942,7 +964,7 @@ impl misarin::Commands for MisaRinEngine {
                         rgba,
                     )) = snapshot
                     else {
-                        return;
+                        return false;
                     };
                     let Ok(png) = host.render_realtime_png(
                         model_kind,
@@ -957,7 +979,7 @@ impl misarin::Commands for MisaRinEngine {
                         h,
                         256,
                     ) else {
-                        return;
+                        return false;
                     };
                     let mut should_wake = false;
                     {
@@ -978,45 +1000,76 @@ impl misarin::Commands for MisaRinEngine {
                     if should_wake {
                         native_bridge::wake_ui();
                     }
+                    should_wake
+                };
+                #[cfg(not(target_family = "wasm"))]
+                std::thread::spawn(move || {
+                    let _ = run_bedrock();
                 });
+                #[cfg(target_family = "wasm")]
+                if run_bedrock() {
+                    let guard = self
+                        .inner
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    self.state = guard.build_protocol_state_reusing(
+                        Some(&mut self.state),
+                        &mut self.synced_fonts_revision,
+                    );
+                }
             }
             AsyncDialogTask::ProjectLists { store } => {
-                let core_arc = Arc::clone(&self.inner);
-                std::thread::spawn(move || {
-                    let (recents, autosaves, total_bytes) = scan_project_lists(&store);
-                    let mut should_wake = false;
-                    {
-                        let mut guard = core_arc
-                            .lock()
-                            .unwrap_or_else(|poison| poison.into_inner());
-                        guard.project_lists_refresh_in_flight = false;
-                        if let Some(new_recents) = recents {
-                            if !project_lists_metadata_equal(&guard.recent_projects, &new_recents) {
-                                guard.recent_projects = new_recents;
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    let core_arc = Arc::clone(&self.inner);
+                    std::thread::spawn(move || {
+                        let (recents, autosaves, total_bytes) = scan_project_lists(&store);
+                        let mut should_wake = false;
+                        {
+                            let mut guard = core_arc
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner());
+                            guard.project_lists_refresh_in_flight = false;
+                            if let Some(new_recents) = recents {
+                                if !project_lists_metadata_equal(
+                                    &guard.recent_projects,
+                                    &new_recents,
+                                ) {
+                                    guard.recent_projects = new_recents;
+                                    should_wake = true;
+                                }
+                            }
+                            if let Some(new_autosaves) = autosaves {
+                                if !project_lists_metadata_equal(
+                                    &guard.autosave_projects,
+                                    &new_autosaves,
+                                ) {
+                                    guard.autosave_projects = new_autosaves;
+                                    should_wake = true;
+                                }
+                            }
+                            if guard.cached_autosave_total_bytes != total_bytes {
+                                guard.cached_autosave_total_bytes = total_bytes;
                                 should_wake = true;
                             }
-                        }
-                        if let Some(new_autosaves) = autosaves {
-                            if !project_lists_metadata_equal(
-                                &guard.autosave_projects,
-                                &new_autosaves,
-                            ) {
-                                guard.autosave_projects = new_autosaves;
-                                should_wake = true;
+                            if should_wake {
+                                guard.bridge_mutated = true;
                             }
-                        }
-                        if guard.cached_autosave_total_bytes != total_bytes {
-                            guard.cached_autosave_total_bytes = total_bytes;
-                            should_wake = true;
                         }
                         if should_wake {
-                            guard.bridge_mutated = true;
+                            native_bridge::wake_ui();
                         }
-                    }
-                    if should_wake {
-                        native_bridge::wake_ui();
-                    }
-                });
+                    });
+                }
+                #[cfg(target_family = "wasm")]
+                {
+                    let _ = store;
+                    let mut guard = self
+                        .inner
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    guard.project_lists_refresh_in_flight = false;
+                }
             }
         }
 

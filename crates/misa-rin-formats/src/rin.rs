@@ -9,7 +9,6 @@
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
@@ -48,10 +47,7 @@ pub fn generate_layer_id() -> String {
 
 /// 获取当前 UTC 微秒时间戳。
 pub fn now_micros() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_micros() as i64)
-        .unwrap_or(0)
+    chrono::Utc::now().timestamp_micros()
 }
 
 /// 画布创建模式（`.rin` v6+ 字段）。

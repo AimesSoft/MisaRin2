@@ -1241,19 +1241,44 @@ impl BrushShapeLibrary {
             shape_directory: user_shapes_dir.map(Path::to_path_buf),
         };
 
-        if let Some(dir) = builtin_shapes_dir {
-            if dir.exists() {
-                lib.scan_dir(dir, true)?;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if let Some(dir) = builtin_shapes_dir {
+                if dir.exists() {
+                    lib.scan_dir(dir, true)?;
+                }
+            }
+            if let Some(dir) = user_shapes_dir {
+                fs::create_dir_all(dir)?;
+                lib.scan_dir(dir, false)?;
             }
         }
-        if let Some(dir) = user_shapes_dir {
-            fs::create_dir_all(dir)?;
-            lib.scan_dir(dir, false)?;
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (builtin_shapes_dir, user_shapes_dir);
+            const EMBEDDED_SHAPES: &[(&str, &[u8])] = &[
+                ("circle", include_bytes!("../../../assets/brush_shapes/circle.svg")),
+                ("square", include_bytes!("../../../assets/brush_shapes/square.svg")),
+                ("star", include_bytes!("../../../assets/brush_shapes/star.svg")),
+                ("triangle", include_bytes!("../../../assets/brush_shapes/triangle.svg")),
+            ];
+            for &(id, bytes) in EMBEDDED_SHAPES {
+                lib.shapes.push(BrushShapeDefinition {
+                    id: id.to_string(),
+                    name: title_case_id(id),
+                    file_type: BrushShapeFileType::Svg,
+                    source: BrushShapeSource::BuiltIn,
+                    file_path: None,
+                    built_in_shape: BrushShape::from_id(id),
+                });
+                lib.embedded_bytes.insert(id.to_string(), bytes.to_vec());
+            }
         }
         lib.shapes.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(lib)
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn scan_dir(&mut self, dir: &Path, is_builtin: bool) -> Result<()> {
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
@@ -1462,6 +1487,7 @@ impl BrushLibrary {
         let mut localizations = HashMap::new();
 
         // 1. 按固定顺序加载 10 个内置笔刷
+        #[cfg(not(target_family = "wasm"))]
         for file_name in DEFAULT_BUILTIN_BRUSH_FILES {
             let path = builtin_brushes_dir.join(file_name);
             if !path.is_file() {
@@ -1478,8 +1504,40 @@ impl BrushLibrary {
             sources.insert(preset.id.clone(), BrushSource::BuiltIn(path));
             presets.push(preset);
         }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = builtin_brushes_dir;
+            const EMBEDDED_BRUSHES: &[(&str, &[u8])] = &[
+                ("pencil.mrb", include_bytes!("../../../assets/brushes/pencil.mrb")),
+                ("cel.mrb", include_bytes!("../../../assets/brushes/cel.mrb")),
+                ("pen.mrb", include_bytes!("../../../assets/brushes/pen.mrb")),
+                ("sumi_e.mrb", include_bytes!("../../../assets/brushes/sumi_e.mrb")),
+                ("chalk.mrb", include_bytes!("../../../assets/brushes/chalk.mrb")),
+                ("screentone.mrb", include_bytes!("../../../assets/brushes/screentone.mrb")),
+                ("pixel.mrb", include_bytes!("../../../assets/brushes/pixel.mrb")),
+                ("triangle.mrb", include_bytes!("../../../assets/brushes/triangle.mrb")),
+                ("square.mrb", include_bytes!("../../../assets/brushes/square.mrb")),
+                ("star.mrb", include_bytes!("../../../assets/brushes/star.mrb")),
+            ];
+            for &(file_name, bytes) in EMBEDDED_BRUSHES {
+                if let Ok(pkg) = BrushPackageCodec::decode(bytes) {
+                    let mut preset = pkg.preset.sanitized();
+                    let _ = ensure_shape_for_package(&mut shape_library, &mut preset, &pkg);
+                    if let Some(table) = pkg.localizations {
+                        localizations.insert(preset.id.clone(), table);
+                    }
+                    base_presets.insert(preset.id.clone(), preset.clone());
+                    sources.insert(
+                        preset.id.clone(),
+                        BrushSource::BuiltIn(PathBuf::from(file_name)),
+                    );
+                    presets.push(preset);
+                }
+            }
+        }
 
         // 2. 加载用户目录中的 .mrb
+        #[cfg(not(target_family = "wasm"))]
         if let Some(ref dir) = user_brushes_dir {
             fs::create_dir_all(dir)?;
             let mut user_files: Vec<PathBuf> = fs::read_dir(dir)?

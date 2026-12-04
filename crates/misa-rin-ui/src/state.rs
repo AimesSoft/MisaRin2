@@ -83,9 +83,11 @@ pub struct StudioDraft {
     pub open_file: Option<MediaSource>,
     pub drop_file: Option<MediaSource>,
     pub ref_image_file: Option<MediaSource>,
+    pub ref_pick_trigger: i64,
     pub brush_import_file: Option<MediaSource>,
     pub brush_shape_file: Option<MediaSource>,
     pub palette_import_file: Option<MediaSource>,
+    pub palette_pick_trigger: i64,
     pub bedrock_json_file: Option<MediaSource>,
     pub cube3d_ttf_file: Option<MediaSource>,
     pub cube3d_json_in: Option<MediaSource>,
@@ -134,6 +136,9 @@ pub struct StudioDraft {
     #[initial(8.0)]
     pub palette_extract_count: f64,
     pub palette_export_format: PaletteExportFormat,
+    pub palette_new_name: String,
+    pub palette_rename_card_id: String,
+    pub palette_rename_text: String,
 
     // --- New Canvas dialog draft ---
     #[initial("Untitled")]
@@ -317,4 +322,21 @@ pub struct StudioDraft {
     pub batch_prefix: String,
     pub batch_suffix: String,
     pub batch_stop_on_error: bool,
+}
+
+/// Dedicated per-window session state for the floating Reference Image utility window.
+#[bern::session]
+pub struct ReferenceWindowDraft {
+    pub ref_image_file: Option<MediaSource>,
+    pub ref_pick_trigger: i64,
+    pub eyedropper_active: bool,
+}
+
+/// Dedicated per-window session state for the floating Palette utility window.
+#[bern::session]
+pub struct PaletteWindowDraft {
+    pub palette_import_file: Option<MediaSource>,
+    pub palette_pick_trigger: i64,
+    pub new_palette_open: bool,
+    pub new_palette_name: String,
 }

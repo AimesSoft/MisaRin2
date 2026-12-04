@@ -40,6 +40,12 @@ static BRIDGE_REVISION: AtomicU64 = AtomicU64::new(1);
 static BRIDGE_PIXEL_REVISION: AtomicU64 = AtomicU64::new(1);
 static BRIDGE_OVERLAY_REVISION: AtomicU64 = AtomicU64::new(1);
 static BRIDGE_VIEWPORT_REVISION: AtomicU64 = AtomicU64::new(1);
+static REF_BRIDGE_REVISION: AtomicU64 = AtomicU64::new(1);
+static LAST_REF_WAKE_MS: AtomicU64 = AtomicU64::new(0);
+#[cfg(not(target_family = "wasm"))]
+static REF_TRAILING_SCHEDULED: AtomicBool = AtomicBool::new(false);
+#[cfg(not(target_family = "wasm"))]
+const REF_WAKE_THROTTLE_MS: u64 = 60;
 static BRIDGE_TEXT_EDITING: AtomicBool = AtomicBool::new(false);
 static DARK_CANVAS_BG_RGB: AtomicU32 = AtomicU32::new(0x0028_2828);
 static DARK_RULER_BG_RGB: AtomicU32 = AtomicU32::new(0x0032_3232);
@@ -172,6 +178,7 @@ pub fn register_core(core: Arc<Mutex<CoreState>>) {
     bump_pixel_revision();
     bump_overlay_revision();
     bump_viewport_revision();
+    bump_ref_revision();
     #[cfg(target_family = "wasm")]
     wasm_bridge::install_global_bridge();
 }
@@ -264,6 +271,40 @@ pub fn bump_viewport_revision() -> u64 {
 /// Read the current monotonic viewport-state revision without locking.
 pub fn current_viewport_revision() -> u64 {
     BRIDGE_VIEWPORT_REVISION.load(Ordering::Acquire)
+}
+
+/// Increment and return the monotonic reference-image revision counter.
+pub fn bump_ref_revision() -> u64 {
+    REF_BRIDGE_REVISION.fetch_add(1, Ordering::AcqRel) + 1
+}
+
+/// Read the current monotonic reference-image revision without locking.
+pub fn current_ref_revision() -> u64 {
+    REF_BRIDGE_REVISION.load(Ordering::Acquire)
+}
+
+fn wake_engine_ref_throttled() {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let now = monotonic_ms();
+        let last = LAST_REF_WAKE_MS.load(Ordering::Relaxed);
+        if now.saturating_sub(last) >= REF_WAKE_THROTTLE_MS {
+            LAST_REF_WAKE_MS.store(now, Ordering::Relaxed);
+            wake_engine();
+        } else if !REF_TRAILING_SCHEDULED.swap(true, Ordering::AcqRel) {
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_millis(REF_WAKE_THROTTLE_MS));
+                REF_TRAILING_SCHEDULED.store(false, Ordering::Release);
+                LAST_REF_WAKE_MS.store(monotonic_ms(), Ordering::Relaxed);
+                wake_engine();
+            });
+        }
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        LAST_REF_WAKE_MS.store(monotonic_ms(), Ordering::Relaxed);
+        wake_engine();
+    }
 }
 
 /// Mirror `prefs.show_fps_overlay` into a lock-free atomic so `misarin_bridge_report_perf`
@@ -528,6 +569,106 @@ pub fn dispatch_set_hsv(h: f64, s: f64, v: f64) -> bool {
     } else {
         false
     }
+}
+
+/// Read raw Straight RGBA8 pixels for a reference image card (or active card when `card_id` is empty).
+///
+/// - Returns `Ok((w, h, rev, written))` when `out_buf` is large enough (or `Ok((0, 0, rev, 0))` if missing).
+/// - Returns `Err((w, h, rev, required))` when `out_buf` is smaller than `w * h * 4`.
+pub fn read_ref_rgba_into(
+    card_id: &str,
+    out_buf: &mut [u8],
+) -> Result<(u32, u32, u64, usize), (u32, u32, u64, usize)> {
+    let rev = current_ref_revision();
+    let Some(core_arc) = active_core() else {
+        return Ok((0, 0, rev, 0));
+    };
+    let guard = core_arc
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let Some(card) = guard.resolve_reference_card(card_id) else {
+        return Ok((0, 0, rev, 0));
+    };
+    let w = card.img_width;
+    let h = card.img_height;
+    let required = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+    if required == 0 || card.rgba.len() < required {
+        return Ok((0, 0, rev, 0));
+    }
+    if out_buf.len() < required {
+        return Err((w, h, rev, required));
+    }
+    out_buf[..required].copy_from_slice(&card.rgba[..required]);
+    Ok((w, h, rev, required))
+}
+
+/// Read raw Straight RGBA8 pixels for a reference image card into an owned `Vec<u8>`.
+pub fn read_ref_rgba_vec(card_id: &str) -> Option<(u32, u32, u64, Vec<u8>)> {
+    let rev = current_ref_revision();
+    let core_arc = active_core()?;
+    let guard = core_arc
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let card = guard.resolve_reference_card(card_id)?;
+    let w = card.img_width;
+    let h = card.img_height;
+    let required = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+    if required == 0 || card.rgba.len() < required {
+        return None;
+    }
+    Some((w, h, rev, card.rgba[..required].to_vec()))
+}
+
+/// Update a reference image card's zoom/pan from the native viewer with throttled UI wakeups.
+pub fn dispatch_ref_view_update(card_id: &str, zoom: f64, pan_x: f64, pan_y: f64) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let changed = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.update_reference_card_view_bridge(card_id, zoom, pan_x, pan_y)
+    };
+    if changed {
+        wake_engine_ref_throttled();
+    }
+    changed
+}
+
+/// Sample a pixel color from a reference image card at normalized `(u, v)` in `0..=1`.
+/// - `commit == false`: preview-updates primary color without touching `recent_colors` (throttled UI wakeup).
+/// - `commit == true`: commits primary color + writes `recent_colors` (immediate UI wakeup).
+/// Returns sampled `0xFFRRGGBB` ARGB value, or `0` on failure.
+pub fn dispatch_ref_eyedrop(card_id: &str, u: f64, v: f64, commit: bool) -> u32 {
+    let Some(core_arc) = active_core() else {
+        return 0;
+    };
+    let (argb, text_session_active) = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let Some(sampled) = guard.sample_reference_card_argb(card_id, u, v) else {
+            return 0;
+        };
+        if commit {
+            guard.set_primary_color(sampled);
+            guard.bridge_mutated = true;
+        } else {
+            guard.set_primary_color_preview(sampled);
+        }
+        (sampled, guard.text_tool.session_active)
+    };
+    if text_session_active {
+        bump_revision();
+        bump_overlay_revision();
+    }
+    if commit {
+        wake_engine();
+    } else {
+        wake_engine_ref_throttled();
+    }
+    argb
 }
 
 /// Dispatch a multi-touch or Apple Pencil gesture directly into the active engine
@@ -1574,6 +1715,129 @@ pub extern "C" fn misarin_bridge_text_get_ime_state(
     1
 }
 
+// --- Reference Image Viewer C ABI Exports ---
+
+/// Atomic monotonically increasing reference-image revision counter.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_ref_revision() -> u64 {
+    current_ref_revision()
+}
+
+/// Copy raw Straight RGBA8 pixels for the requested reference card (or the active card when
+/// `card_id_ptr` is null or `card_id_len == 0`) into `out_buf`.
+///
+/// Returns bytes written on success, negative required length if `out_buf` is null or too small,
+/// or `0` if no active engine or card exists.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn misarin_bridge_ref_rgba(
+    card_id_ptr: *const u8,
+    card_id_len: usize,
+    out_buf: *mut u8,
+    buf_len: usize,
+    out_w: *mut u32,
+    out_h: *mut u32,
+    out_rev: *mut u64,
+) -> i32 {
+    let card_id = if card_id_ptr.is_null() || card_id_len == 0 {
+        ""
+    } else {
+        // SAFETY: caller provides a valid readable buffer of `card_id_len` UTF-8 bytes.
+        let bytes = unsafe { std::slice::from_raw_parts(card_id_ptr, card_id_len) };
+        match std::str::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(_) => return 0,
+        }
+    };
+
+    let rev = current_ref_revision();
+    let Some(core_arc) = active_core() else {
+        return 0;
+    };
+    let guard = core_arc
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let Some(card) = guard.resolve_reference_card(card_id) else {
+        return 0;
+    };
+    let w = card.img_width;
+    let h = card.img_height;
+    let required = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+    if required == 0 || card.rgba.len() < required {
+        return 0;
+    }
+
+    if !out_w.is_null() {
+        unsafe { *out_w = w; }
+    }
+    if !out_h.is_null() {
+        unsafe { *out_h = h; }
+    }
+    if !out_rev.is_null() {
+        unsafe { *out_rev = rev; }
+    }
+
+    if out_buf.is_null() || buf_len < required {
+        return -(required.min(i32::MAX as usize) as i32);
+    }
+
+    // SAFETY: `out_buf` is non-null with at least `required` writable bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(card.rgba.as_ptr(), out_buf, required);
+    }
+    required.min(i32::MAX as usize) as i32
+}
+
+/// Update a reference image card's viewport transform (`zoom`, `pan_x`, `pan_y`) from a native viewer.
+/// Returns `1` if updated, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_ref_view_update(
+    card_id_ptr: *const u8,
+    card_id_len: usize,
+    zoom: f64,
+    pan_x: f64,
+    pan_y: f64,
+) -> i32 {
+    let card_id = if card_id_ptr.is_null() || card_id_len == 0 {
+        ""
+    } else {
+        let bytes = unsafe { std::slice::from_raw_parts(card_id_ptr, card_id_len) };
+        match std::str::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(_) => return 0,
+        }
+    };
+    if dispatch_ref_view_update(card_id, zoom, pan_x, pan_y) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Sample a reference image card pixel at normalized `(u, v)` in `0..=1`.
+/// - `commit == 0`: preview-updates primary color without touching `recent_colors`.
+/// - `commit != 0`: commits primary color and pushes into `recent_colors`.
+/// Returns sampled `0xFFRRGGBB` ARGB color, or `0` on failure.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_ref_eyedrop(
+    card_id_ptr: *const u8,
+    card_id_len: usize,
+    u: f64,
+    v: f64,
+    commit: i32,
+) -> u32 {
+    let card_id = if card_id_ptr.is_null() || card_id_len == 0 {
+        ""
+    } else {
+        let bytes = unsafe { std::slice::from_raw_parts(card_id_ptr, card_id_len) };
+        match std::str::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(_) => return 0,
+        }
+    };
+    dispatch_ref_eyedrop(card_id, u, v, commit != 0)
+}
+
 // =============================================================================
 // Android JNI Exports (`canvas.compose.kt` -> `libbern_app.so`)
 // =============================================================================
@@ -2150,6 +2414,110 @@ mod android_jni {
     export_jni_color_wheel_for_class!(
         Java_com_misarin_studio_native_1studio_1color_1wheel_MisaRinColorWheelBridge_nativeSetHsv
     );
+
+    unsafe fn jni_ref_meta(env: *mut JNIEnv, card_id_bytes: jbyteArray) -> jlongArray {
+        let card_id = unsafe { jni_read_utf8_bytes(env, card_id_bytes) }.unwrap_or_default();
+        let rev = current_ref_revision();
+        let (w, h) = active_core()
+            .and_then(|arc| {
+                let guard = arc.lock().unwrap_or_else(|p| p.into_inner());
+                guard
+                    .resolve_reference_card(&card_id)
+                    .map(|c| (c.img_width, c.img_height))
+            })
+            .unwrap_or((0, 0));
+        unsafe {
+            let arr = ((**env).v1_6.NewLongArray)(env, 3);
+            if !arr.is_null() {
+                let vals: [jlong; 3] = [w as jlong, h as jlong, rev as jlong];
+                ((**env).v1_6.SetLongArrayRegion)(env, arr, 0, 3, vals.as_ptr());
+            }
+            arr
+        }
+    }
+
+    unsafe fn jni_ref_rgba(env: *mut JNIEnv, card_id_bytes: jbyteArray) -> jbyteArray {
+        let card_id = unsafe { jni_read_utf8_bytes(env, card_id_bytes) }.unwrap_or_default();
+        let Some((_w, _h, _rev, rgba)) = read_ref_rgba_vec(&card_id) else {
+            return unsafe { jni_make_byte_array(env, &[]) };
+        };
+        unsafe { jni_make_byte_array(env, &rgba) }
+    }
+
+    macro_rules! export_jni_ref_viewer_for_class {
+        ($rev_fn:ident, $meta_fn:ident, $rgba_fn:ident, $view_fn:ident, $eyedrop_fn:ident) => {
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $rev_fn(_env: *mut JNIEnv, _this: jobject) -> jlong {
+                misarin_bridge_ref_revision() as jlong
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $meta_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                card_id_bytes: jbyteArray,
+            ) -> jlongArray {
+                unsafe { jni_ref_meta(env, card_id_bytes) }
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $rgba_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                card_id_bytes: jbyteArray,
+            ) -> jbyteArray {
+                unsafe { jni_ref_rgba(env, card_id_bytes) }
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $view_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                card_id_bytes: jbyteArray,
+                zoom: jdouble,
+                pan_x: jdouble,
+                pan_y: jdouble,
+            ) -> jint {
+                let card_id = unsafe { jni_read_utf8_bytes(env, card_id_bytes) }.unwrap_or_default();
+                if dispatch_ref_view_update(&card_id, zoom, pan_x, pan_y) { 1 } else { 0 }
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $eyedrop_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                card_id_bytes: jbyteArray,
+                u: jdouble,
+                v: jdouble,
+                commit: jint,
+            ) -> jint {
+                let card_id = unsafe { jni_read_utf8_bytes(env, card_id_bytes) }.unwrap_or_default();
+                dispatch_ref_eyedrop(&card_id, u, v, commit != 0) as jint
+            }
+        };
+    }
+
+    export_jni_ref_viewer_for_class!(
+        Java_com_misarin_studio_native_1reference_1viewer_MisaRinReferenceViewerBridge_nativeRefRevision,
+        Java_com_misarin_studio_native_1reference_1viewer_MisaRinReferenceViewerBridge_nativeRefMeta,
+        Java_com_misarin_studio_native_1reference_1viewer_MisaRinReferenceViewerBridge_nativeRefRgba,
+        Java_com_misarin_studio_native_1reference_1viewer_MisaRinReferenceViewerBridge_nativeRefViewUpdate,
+        Java_com_misarin_studio_native_1reference_1viewer_MisaRinReferenceViewerBridge_nativeRefEyedrop
+    );
+    export_jni_ref_viewer_for_class!(
+        Java_com_misarin_studio_native_1reference_1window_1reference_1viewer_MisaRinReferenceViewerBridge_nativeRefRevision,
+        Java_com_misarin_studio_native_1reference_1window_1reference_1viewer_MisaRinReferenceViewerBridge_nativeRefMeta,
+        Java_com_misarin_studio_native_1reference_1window_1reference_1viewer_MisaRinReferenceViewerBridge_nativeRefRgba,
+        Java_com_misarin_studio_native_1reference_1window_1reference_1viewer_MisaRinReferenceViewerBridge_nativeRefViewUpdate,
+        Java_com_misarin_studio_native_1reference_1window_1reference_1viewer_MisaRinReferenceViewerBridge_nativeRefEyedrop
+    );
+    export_jni_ref_viewer_for_class!(
+        Java_com_misarin_studio_native_1reference_1window_1body_1reference_1viewer_MisaRinReferenceViewerBridge_nativeRefRevision,
+        Java_com_misarin_studio_native_1reference_1window_1body_1reference_1viewer_MisaRinReferenceViewerBridge_nativeRefMeta,
+        Java_com_misarin_studio_native_1reference_1window_1body_1reference_1viewer_MisaRinReferenceViewerBridge_nativeRefRgba,
+        Java_com_misarin_studio_native_1reference_1window_1body_1reference_1viewer_MisaRinReferenceViewerBridge_nativeRefViewUpdate,
+        Java_com_misarin_studio_native_1reference_1window_1body_1reference_1viewer_MisaRinReferenceViewerBridge_nativeRefEyedrop
+    );
 }
 
 // =============================================================================
@@ -2453,6 +2821,53 @@ pub mod wasm_bridge {
             } else {
                 0
             }
+        }
+
+        #[wasm_bindgen(js_name = "refRevision")]
+        pub fn ref_revision(&self) -> f64 {
+            super::current_ref_revision() as f64
+        }
+
+        #[wasm_bindgen(js_name = "refMeta")]
+        pub fn ref_meta(&self, card_id: &str) -> Vec<i32> {
+            let rev = super::current_ref_revision();
+            let Some(core_arc) = super::active_core() else {
+                return vec![0, 0, 0, 0];
+            };
+            let guard = core_arc
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let Some(card) = guard.resolve_reference_card(card_id) else {
+                return vec![0, 0, (rev & 0xffff_ffff) as i32, ((rev >> 32) & 0xffff_ffff) as i32];
+            };
+            vec![
+                card.img_width as i32,
+                card.img_height as i32,
+                (rev & 0xffff_ffff) as i32,
+                ((rev >> 32) & 0xffff_ffff) as i32,
+            ]
+        }
+
+        #[wasm_bindgen(js_name = "refRgba")]
+        pub fn ref_rgba(&self, card_id: &str) -> js_sys::Uint8Array {
+            let Some((_w, _h, _rev, rgba)) = super::read_ref_rgba_vec(card_id) else {
+                return js_sys::Uint8Array::new_with_length(0);
+            };
+            js_sys::Uint8Array::from(rgba.as_slice())
+        }
+
+        #[wasm_bindgen(js_name = "refViewUpdate")]
+        pub fn ref_view_update(&self, card_id: &str, zoom: f64, pan_x: f64, pan_y: f64) -> i32 {
+            if super::dispatch_ref_view_update(card_id, zoom, pan_x, pan_y) {
+                1
+            } else {
+                0
+            }
+        }
+
+        #[wasm_bindgen(js_name = "refEyedrop")]
+        pub fn ref_eyedrop(&self, card_id: &str, u: f64, v: f64, commit: bool) -> u32 {
+            super::dispatch_ref_eyedrop(card_id, u, v, commit)
         }
 
         #[wasm_bindgen(js_name = "reportPerf")]

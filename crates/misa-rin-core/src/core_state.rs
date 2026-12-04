@@ -26,7 +26,11 @@ use misa_rin_engine::{
 use misa_rin_formats::{
     blend::{argb_to_rgba, rgba_to_argb},
     brush_library::{BrushLibrary, BrushPreset, BrushShape},
-    palette::PaletteColor,
+    palette::{
+        default_builtin_palette_library, parse_palette_library_json,
+        serialize_palette_library_json, PaletteColor, PaletteLibrary, StoredPaletteCard,
+        StoredPaletteSwatch, PALETTE_LIBRARY_VERSION,
+    },
     preferences::{
         round_ratio, round_stroke_width, round_stroke_width_clamped, AppPreferences,
         AppearanceTuning, BucketSwallowColorLineMode, DarkThemeTone as PrefDarkThemeTone,
@@ -44,7 +48,8 @@ use misa_rin_protocol::misarin::{
     BedrockState, BedrockViewMode, BitmapExportFormat, BrushPresetInfo, BrushShapeInfo,
     BrushShapeKind, CanvasTool, ColorPickerMode, ColorState, Cube3dTextState, CubeMaterialFace,
     DarkThemeTone, DialogKind, ExportDialogState, ExportModeKind, FilterKind, FilterSessionState,
-    NamedOption, PaletteCardInfo, PerfMetrics, PreferencesState, PreferencesTab, PressureProfile,
+    NamedOption, PaletteCardInfo, PaletteSwatchInfo, PerfMetrics, PreferencesState, PreferencesTab,
+    PressureProfile,
     ProjectRecordInfo, ReferenceCardInfo, ResampleMode, SelectionShape, ShapeVariant, SprayMode,
     State, StrokeSliderRange, SwallowColorLineMode, TextAlign, TextOrientation, TextToolState,
     ToolSettings, ViewTransformState, WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
@@ -1563,7 +1568,11 @@ pub struct CoreState {
     pub recent_colors_argb: Vec<u32>,
     pub last_recent_drag_push: Option<MonotonicInstant>,
     pub palette_cards: Vec<PaletteCardInfo>,
+    pub active_palette_id: String,
+    pub palette_extract_count: i64,
+    pub palette_library_path: PathBuf,
     pub reference_cards: Vec<LiveReferenceCard>,
+    pub active_reference_id: String,
 
     pub panels: WorkspacePanelsState,
     pub active_dialog: DialogKind,
@@ -1808,6 +1817,8 @@ impl CoreState {
             brush_panel_open: true,
             navigator_open: true,
             reference_panel_open: false,
+            reference_open_revision: 0,
+            palette_open_revision: 0,
             bedrock_panel_open: false,
             sai2_tool_panel_split: prefs.sai2_tool_panel_split,
             sai2_layer_panel_width_split: prefs.sai2_layer_panel_width_split,
@@ -1875,6 +1886,8 @@ impl CoreState {
             (init_prim & 0xff) as u8,
         );
         let actions = crate::actions::ActionsRuntime::load(&user_data_dir);
+        let palette_library_path = user_data_dir.join("palettes").join("palettes_library.json");
+        let (palette_cards, active_palette_id) = load_palette_library_cards(&palette_library_path);
         let filter_generation = Arc::new(AtomicU64::new(0));
         let filter_worker = FilterAsyncWorker::new(Arc::clone(&filter_generation));
         let mut core = Self {
@@ -1903,8 +1916,12 @@ impl CoreState {
             color_picker_mode: ColorPickerMode::Square,
             recent_colors_argb: vec![0xFF00_0000, 0xFFFF_FFFF, 0xFFFF_0000, 0xFF00_00FF, 0xFF00_FF00],
             last_recent_drag_push: None,
-            palette_cards: Vec::new(),
+            palette_cards,
+            active_palette_id,
+            palette_extract_count: 8,
+            palette_library_path,
             reference_cards: Vec::new(),
+            active_reference_id: String::new(),
             panels,
             active_dialog: DialogKind::None,
             status_notice: "暗房引擎已就绪".to_string(),
@@ -2252,6 +2269,104 @@ impl CoreState {
         if self.text_tool.session_active {
             self.rebuild_active_text_preview();
         }
+    }
+
+    /// Preview-update the primary color (e.g. while dragging the eyedropper over a reference image)
+    /// without recording it into `recent_colors_argb` or flushing preferences to disk.
+    pub fn set_primary_color_preview(&mut self, argb: u32) -> bool {
+        let changed = self.prefs.primary_color != argb;
+        self.prefs.primary_color = argb;
+        let (h, s, v) = rgb_to_hsv_f64(
+            ((argb >> 16) & 0xff) as u8,
+            ((argb >> 8) & 0xff) as u8,
+            (argb & 0xff) as u8,
+        );
+        if s > 1e-4 && v > 1e-4 {
+            self.primary_hue_deg = h;
+        }
+        if changed {
+            if self.text_tool.session_active {
+                self.rebuild_active_text_preview();
+            }
+            self.bridge_mutated = true;
+        }
+        changed
+    }
+
+    /// Resolve a reference image card by `card_id` (or fall back to `active_reference_id` when empty).
+    pub fn resolve_reference_card(&self, card_id: &str) -> Option<&LiveReferenceCard> {
+        let target_id = if card_id.is_empty() {
+            self.active_reference_id.as_str()
+        } else {
+            card_id
+        };
+        if target_id.is_empty() {
+            return None;
+        }
+        self.reference_cards.iter().find(|c| c.id == target_id)
+    }
+
+    /// Mutably resolve a reference image card by `card_id` (or fall back to `active_reference_id` when empty).
+    pub fn resolve_reference_card_mut(&mut self, card_id: &str) -> Option<&mut LiveReferenceCard> {
+        let target_id = if card_id.is_empty() {
+            self.active_reference_id.clone()
+        } else {
+            card_id.to_string()
+        };
+        if target_id.is_empty() {
+            return None;
+        }
+        self.reference_cards.iter_mut().find(|c| c.id == target_id)
+    }
+
+    /// Sample an opaque ARGB pixel (`0xFFRRGGBB`) from a reference image card at normalized `(u, v)` in `0..=1`.
+    pub fn sample_reference_card_argb(&self, card_id: &str, u: f64, v: f64) -> Option<u32> {
+        if !u.is_finite() || !v.is_finite() {
+            return None;
+        }
+        let card = self.resolve_reference_card(card_id)?;
+        if card.img_width == 0 || card.img_height == 0 {
+            return None;
+        }
+        let max_x = card.img_width.saturating_sub(1) as usize;
+        let max_y = card.img_height.saturating_sub(1) as usize;
+        let x = ((u.clamp(0.0, 1.0) * (card.img_width as f64)).floor() as usize).min(max_x);
+        let y = ((v.clamp(0.0, 1.0) * (card.img_height as f64)).floor() as usize).min(max_y);
+        let off = (y * card.img_width as usize + x) * 4;
+        if off + 3 >= card.rgba.len() {
+            return None;
+        }
+        let r = card.rgba[off] as u32;
+        let g = card.rgba[off + 1] as u32;
+        let b = card.rgba[off + 2] as u32;
+        Some(0xFF00_0000 | (r << 16) | (g << 8) | b)
+    }
+
+    /// Update a reference card's viewport transform from the native viewer bridge.
+    pub fn update_reference_card_view_bridge(
+        &mut self,
+        card_id: &str,
+        zoom: f64,
+        pan_x: f64,
+        pan_y: f64,
+    ) -> bool {
+        if !zoom.is_finite() || !pan_x.is_finite() || !pan_y.is_finite() {
+            return false;
+        }
+        let clamped_zoom = zoom.clamp(REF_CARD_ZOOM_MIN, REF_CARD_ZOOM_MAX);
+        let Some(card) = self.resolve_reference_card_mut(card_id) else {
+            return false;
+        };
+        let changed = (card.zoom - clamped_zoom).abs() > 1e-6
+            || (card.pan_x - pan_x).abs() > 1e-4
+            || (card.pan_y - pan_y).abs() > 1e-4;
+        if changed {
+            card.zoom = clamped_zoom;
+            card.pan_x = pan_x;
+            card.pan_y = pan_y;
+            self.bridge_mutated = true;
+        }
+        changed
     }
 
     /// Update primary color from continuous HSV sliders without flooding `recent_colors_argb`
@@ -8524,6 +8639,9 @@ impl CoreState {
                 id: c.id.clone(),
                 title: c.title.clone(),
                 image_url: c.image_url.clone(),
+                img_width: c.img_width as i64,
+                img_height: c.img_height as i64,
+                revision: c.revision as i64,
                 pos_x: c.pos_x,
                 pos_y: c.pos_y,
                 width: c.width,
@@ -8533,6 +8651,22 @@ impl CoreState {
                 pan_y: c.pan_y,
             })
             .collect();
+
+        let active_ref_card = self
+            .reference_cards
+            .iter()
+            .find(|c| c.id == self.active_reference_id)
+            .or_else(|| self.reference_cards.last());
+        let active_reference_id = active_ref_card.map(|c| c.id.clone()).unwrap_or_default();
+        let active_reference_zoom = active_ref_card.map(|c| c.zoom).unwrap_or(1.0);
+        let active_reference_pan_x = active_ref_card.map(|c| c.pan_x).unwrap_or(0.0);
+        let active_reference_pan_y = active_ref_card.map(|c| c.pan_y).unwrap_or(0.0);
+        let active_reference_revision = active_ref_card.map(|c| c.revision as i64).unwrap_or(0);
+        let active_reference_width = active_ref_card.map(|c| c.img_width as i64).unwrap_or(0);
+        let active_reference_height = active_ref_card.map(|c| c.img_height as i64).unwrap_or(0);
+        let active_reference_image_url = active_ref_card
+            .map(|c| c.image_url.clone())
+            .unwrap_or_else(mem_images::blank_placeholder);
 
         let autosave_total_bytes = self.cached_autosave_total_bytes as i64;
 
@@ -8684,6 +8818,12 @@ impl CoreState {
                 !doc.redo_stack.is_empty(),
             )
         };
+
+        let active_palette = self
+            .palette_cards
+            .iter()
+            .find(|c| c.id == self.active_palette_id)
+            .or_else(|| self.palette_cards.first());
 
         State {
             document_title: doc.title.clone(),
@@ -8848,10 +8988,37 @@ impl CoreState {
                     .iter()
                     .map(|&c| argb_to_hex(c))
                     .collect(),
+                recent_swatches: self
+                    .recent_colors_argb
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, &c)| build_palette_swatch("recent", idx, c, String::new()))
+                    .collect(),
                 palette_cards: self.palette_cards.clone(),
+                active_palette_id: active_palette
+                    .map(|c| c.id.clone())
+                    .unwrap_or_default(),
+                active_palette_name: active_palette
+                    .map(|c| c.name.clone())
+                    .unwrap_or_default(),
+                active_palette_color_count: active_palette
+                    .map(|c| c.color_count)
+                    .unwrap_or(0),
+                active_palette_swatches: active_palette
+                    .map(|c| c.swatches.clone())
+                    .unwrap_or_default(),
+                palette_extract_count: self.palette_extract_count,
             },
             text_tool,
             reference_cards,
+            active_reference_id,
+            active_reference_zoom,
+            active_reference_pan_x,
+            active_reference_pan_y,
+            active_reference_revision,
+            active_reference_width,
+            active_reference_height,
+            active_reference_image_url,
             bedrock: self.bedrock_state.clone(),
             cube3d,
             export_options: self.export_options.clone(),
@@ -9807,18 +9974,254 @@ pub fn make_layer_from_rgba(name: impl Into<String>, rgba: &[u8], img_w: u32, im
     layer
 }
 
-pub fn create_palette_card(name: impl Into<String>, colors: &[PaletteColor], count_existing: usize) -> PaletteCardInfo {
-    let colors_argb: Vec<i64> = colors.iter().map(|c| c.to_argb32() as i64).collect();
-    let colors_hex: Vec<String> = colors.iter().map(|c| c.to_hex()).collect();
-    PaletteCardInfo {
-        id: format!("pal_{}", generate_project_id()),
-        name: name.into(),
-        colors_argb,
-        colors_hex,
-        pos_x: 32.0 + (count_existing as f64 * 24.0),
-        pos_y: 80.0 + (count_existing as f64 * 24.0),
+#[cfg(target_family = "wasm")]
+const WASM_PALETTE_LIBRARY_STORAGE_KEY: &str = "palettes_library.json";
+
+/// Build a single `PaletteSwatchInfo` with a deterministic permanently cached swatch PNG URL.
+pub fn build_palette_swatch(
+    prefix: &str,
+    index: usize,
+    argb: u32,
+    name: String,
+) -> PaletteSwatchInfo {
+    let hex = argb_to_hex(argb);
+    let trimmed_name = name.trim().to_string();
+    let tooltip = if trimmed_name.is_empty() {
+        hex.clone()
+    } else {
+        format!("{trimmed_name} · {hex}")
+    };
+    PaletteSwatchInfo {
+        id: format!("{prefix}:{index}:{argb:08X}"),
+        index: index as i64,
+        argb: argb as i64,
+        hex,
+        name: trimmed_name,
+        tooltip,
+        image_url: mem_images::put_or_get_swatch_png(argb),
     }
 }
+
+/// Construct a `PaletteCardInfo` from explicit `(argb, name)` entries.
+pub fn create_palette_card_with_entries(
+    id: String,
+    name: impl Into<String>,
+    is_builtin: bool,
+    entries: &[(u32, String)],
+    pos_x: f64,
+    pos_y: f64,
+) -> PaletteCardInfo {
+    let colors_argb: Vec<i64> = entries.iter().map(|(c, _)| *c as i64).collect();
+    let colors_hex: Vec<String> = entries.iter().map(|(c, _)| argb_to_hex(*c)).collect();
+    let swatches: Vec<PaletteSwatchInfo> = entries
+        .iter()
+        .enumerate()
+        .map(|(idx, (c, swatch_name))| build_palette_swatch(&id, idx, *c, swatch_name.clone()))
+        .collect();
+    PaletteCardInfo {
+        id,
+        name: name.into(),
+        is_builtin,
+        color_count: swatches.len() as i64,
+        colors_argb,
+        colors_hex,
+        swatches,
+        pos_x,
+        pos_y,
+    }
+}
+
+pub fn create_palette_card(
+    name: impl Into<String>,
+    colors: &[PaletteColor],
+    count_existing: usize,
+) -> PaletteCardInfo {
+    let id = format!("pal_{}", generate_project_id());
+    let entries: Vec<(u32, String)> = colors
+        .iter()
+        .map(|c| (c.to_argb32(), String::new()))
+        .collect();
+    create_palette_card_with_entries(
+        id,
+        name,
+        false,
+        &entries,
+        32.0 + (count_existing as f64 * 24.0),
+        80.0 + (count_existing as f64 * 24.0),
+    )
+}
+
+/// Synchronize `colors_argb`, `colors_hex`, `color_count`, and re-indexed `swatches` on a card.
+pub fn rebuild_palette_card_swatches(card: &mut PaletteCardInfo) {
+    let id = card.id.clone();
+    let entries: Vec<(u32, String)> = card
+        .swatches
+        .iter()
+        .map(|s| (s.argb as u32, s.name.clone()))
+        .collect();
+    card.colors_argb = entries.iter().map(|(c, _)| *c as i64).collect();
+    card.colors_hex = entries.iter().map(|(c, _)| argb_to_hex(*c)).collect();
+    card.swatches = entries
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (c, name))| build_palette_swatch(&id, idx, c, name))
+        .collect();
+    card.color_count = card.swatches.len() as i64;
+}
+
+fn palette_library_to_cards(lib: PaletteLibrary) -> (Vec<PaletteCardInfo>, String) {
+    let cards: Vec<PaletteCardInfo> = lib
+        .cards
+        .into_iter()
+        .enumerate()
+        .map(|(i, stored)| {
+            let id = if stored.id.trim().is_empty() {
+                format!("pal_{}", generate_project_id())
+            } else {
+                stored.id
+            };
+            let entries: Vec<(u32, String)> = stored
+                .swatches
+                .into_iter()
+                .map(|s| (s.argb, s.name))
+                .collect();
+            let pos_x = if stored.pos_x.is_finite() && stored.pos_x != 0.0 {
+                stored.pos_x
+            } else {
+                32.0 + (i as f64 * 24.0)
+            };
+            let pos_y = if stored.pos_y.is_finite() && stored.pos_y != 0.0 {
+                stored.pos_y
+            } else {
+                80.0 + (i as f64 * 24.0)
+            };
+            create_palette_card_with_entries(
+                id,
+                stored.name,
+                stored.is_builtin,
+                &entries,
+                pos_x,
+                pos_y,
+            )
+        })
+        .collect();
+    let active_id = if cards.iter().any(|c| c.id == lib.active_palette_id) {
+        lib.active_palette_id
+    } else {
+        cards.first().map(|c| c.id.clone()).unwrap_or_default()
+    };
+    (cards, active_id)
+}
+
+fn load_palette_library_cards(storage_path: &Path) -> (Vec<PaletteCardInfo>, String) {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        if let Ok(bytes) = std::fs::read(storage_path) {
+            if !bytes.iter().all(|b| b.is_ascii_whitespace()) {
+                if let Ok(lib) = parse_palette_library_json(&bytes) {
+                    return palette_library_to_cards(lib);
+                }
+            }
+        }
+        palette_library_to_cards(default_builtin_palette_library())
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = storage_path;
+        let store = bern::storage::Store::host();
+        if let Ok(Some(bytes)) = store.read(WASM_PALETTE_LIBRARY_STORAGE_KEY) {
+            if !bytes.iter().all(|b| b.is_ascii_whitespace()) {
+                if let Ok(lib) = parse_palette_library_json(&bytes) {
+                    return palette_library_to_cards(lib);
+                }
+            }
+        }
+        palette_library_to_cards(default_builtin_palette_library())
+    }
+}
+
+impl CoreState {
+    pub fn ensure_valid_active_palette(&mut self) {
+        if self.palette_cards.is_empty() {
+            self.active_palette_id.clear();
+        } else if !self
+            .palette_cards
+            .iter()
+            .any(|c| c.id == self.active_palette_id)
+        {
+            self.active_palette_id = self.palette_cards[0].id.clone();
+        }
+    }
+
+    pub fn bump_palette_open_revision(&mut self) {
+        self.panels.palette_open_revision = self.panels.palette_open_revision.saturating_add(1);
+    }
+
+    pub fn save_palette_library(&self) {
+        let lib = PaletteLibrary {
+            version: PALETTE_LIBRARY_VERSION,
+            active_palette_id: self.active_palette_id.clone(),
+            cards: self
+                .palette_cards
+                .iter()
+                .map(|card| StoredPaletteCard {
+                    id: card.id.clone(),
+                    name: card.name.clone(),
+                    is_builtin: card.is_builtin,
+                    swatches: card
+                        .swatches
+                        .iter()
+                        .map(|s| StoredPaletteSwatch {
+                            argb: s.argb as u32,
+                            name: s.name.clone(),
+                        })
+                        .collect(),
+                    pos_x: card.pos_x,
+                    pos_y: card.pos_y,
+                })
+                .collect(),
+        };
+        let Ok(bytes) = serialize_palette_library_json(&lib) else {
+            return;
+        };
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if let Some(parent) = self.palette_library_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&self.palette_library_path, &bytes);
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = bern::storage::Store::host().write(WASM_PALETTE_LIBRARY_STORAGE_KEY, &bytes);
+        }
+    }
+
+    pub fn resolve_palette_card_index(&self, card_id: &str) -> Option<usize> {
+        let target_id = if card_id.trim().is_empty() {
+            self.active_palette_id.as_str()
+        } else {
+            card_id.trim()
+        };
+        if target_id.is_empty() {
+            return None;
+        }
+        self.palette_cards.iter().position(|c| c.id == target_id)
+    }
+
+    pub fn add_palette_card_and_activate(&mut self, card: PaletteCardInfo, open_window: bool) {
+        let id = card.id.clone();
+        self.palette_cards.push(card);
+        self.active_palette_id = id;
+        self.save_palette_library();
+        if open_window {
+            self.bump_palette_open_revision();
+        }
+    }
+}
+
+pub const REF_CARD_ZOOM_MIN: f64 = 0.35;
+pub const REF_CARD_ZOOM_MAX: f64 = 8.0;
 
 pub fn create_reference_card(
     title: impl Into<String>,
@@ -9834,6 +10237,7 @@ pub fn create_reference_card(
         title: title.into(),
         img_width: width,
         img_height: height,
+        revision: 1,
         rgba,
         image_url,
         pos_x: 48.0 + (count_existing as f64 * 28.0),

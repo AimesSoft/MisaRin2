@@ -346,6 +346,8 @@ pub mod misarin {
         #[label(tr! { "zh-Hans" => "GIMP (.gpl)", "zh-Hant" => "GIMP (.gpl)", "en" => "GIMP (.gpl)", "ja" => "GIMP (.gpl)", "ko" => "GIMP (.gpl)" })]
         Gpl,
         #[label(tr! { "zh-Hans" => "Aseprite (.ase)", "zh-Hant" => "Aseprite (.ase)", "en" => "Aseprite (.ase)", "ja" => "Aseprite (.ase)", "ko" => "Aseprite (.ase)" })]
+        Ase,
+        #[label(tr! { "zh-Hans" => "Aseprite (.aseprite)", "zh-Hant" => "Aseprite (.aseprite)", "en" => "Aseprite (.aseprite)", "ja" => "Aseprite (.aseprite)", "ko" => "Aseprite (.aseprite)" })]
         Aseprite,
         #[label(tr! { "zh-Hans" => "JSON (.json)", "zh-Hant" => "JSON (.json)", "en" => "JSON (.json)", "ja" => "JSON (.json)", "ko" => "JSON (.json)" })]
         Json,
@@ -675,6 +677,8 @@ pub mod misarin {
         pub brush_panel_open: bool,
         pub navigator_open: bool,
         pub reference_panel_open: bool,
+        pub reference_open_revision: i64,
+        pub palette_open_revision: i64,
         pub bedrock_panel_open: bool,
         pub sai2_tool_panel_split: f64,
         pub sai2_layer_panel_width_split: f64,
@@ -906,6 +910,22 @@ pub mod misarin {
         pub snap_tolerance_deg: f64,
     }
 
+    /// Structured swatch entry with deterministic cached PNG image URL.
+    #[value]
+    pub struct PaletteSwatchInfo {
+        #[content]
+        pub id: String,
+        pub index: i64,
+        pub argb: i64,
+        #[content]
+        pub hex: String,
+        #[content]
+        pub name: String,
+        #[content]
+        pub tooltip: String,
+        pub image_url: MediaSource,
+    }
+
     /// Floating swatch palette card.
     #[value]
     pub struct PaletteCardInfo {
@@ -913,8 +933,11 @@ pub mod misarin {
         pub id: String,
         #[content]
         pub name: String,
+        pub is_builtin: bool,
+        pub color_count: i64,
         pub colors_argb: Vec<i64>,
         pub colors_hex: Vec<String>,
+        pub swatches: Vec<PaletteSwatchInfo>,
         pub pos_x: f64,
         pub pos_y: f64,
     }
@@ -941,7 +964,15 @@ pub mod misarin {
         pub cel_green_argb: i64,
         pub recent_colors_argb: Vec<i64>,
         pub recent_colors_hex: Vec<String>,
+        pub recent_swatches: Vec<PaletteSwatchInfo>,
         pub palette_cards: Vec<PaletteCardInfo>,
+        #[content]
+        pub active_palette_id: String,
+        #[content]
+        pub active_palette_name: String,
+        pub active_palette_color_count: i64,
+        pub active_palette_swatches: Vec<PaletteSwatchInfo>,
+        pub palette_extract_count: i64,
     }
 
     /// Simple named option item for `Picker` / `ForEach` lists (e.g. font families).
@@ -996,6 +1027,9 @@ pub mod misarin {
         #[content]
         pub title: String,
         pub image_url: MediaSource,
+        pub img_width: i64,
+        pub img_height: i64,
+        pub revision: i64,
         pub pos_x: f64,
         pub pos_y: f64,
         pub width: f64,
@@ -1393,6 +1427,17 @@ pub mod misarin {
         pub text_tool: TextToolState,
         /// Floating reference image cards.
         pub reference_cards: Vec<ReferenceCardInfo>,
+        /// Active reference image card id shown in the floating Reference Image window.
+        #[content]
+        pub active_reference_id: String,
+        /// Mirrored active reference image properties for direct declarative UI binding.
+        pub active_reference_zoom: f64,
+        pub active_reference_pan_x: f64,
+        pub active_reference_pan_y: f64,
+        pub active_reference_revision: i64,
+        pub active_reference_width: i64,
+        pub active_reference_height: i64,
+        pub active_reference_image_url: MediaSource,
         /// Minecraft Bedrock 3D reference model & offline bake state.
         pub bedrock: BedrockState,
         /// Cube 3D Art Text generator state.
@@ -1915,13 +1960,37 @@ pub mod misarin {
         /// Select one of the cel color line presets (`0` = red, `1` = blue, `2` = green).
         #[idempotent]
         fn select_cel_color_line(&mut self, preset_index: i64) -> Result<(), CommandError>;
+        /// Create a new custom palette card, select it, persist, and reveal the floating palette window.
+        fn create_palette_card(&mut self, name: String) -> Result<(), CommandError>;
+        /// Rename an existing palette card and persist.
+        fn rename_palette_card(&mut self, card_id: String, name: String)
+            -> Result<(), CommandError>;
+        /// Select an existing palette card as the active palette.
+        #[idempotent]
+        fn select_palette_card(&mut self, card_id: String) -> Result<(), CommandError>;
+        /// Select an existing palette card and reveal the floating palette utility window.
+        #[idempotent]
+        fn open_palette_card(&mut self, card_id: String) -> Result<(), CommandError>;
+        /// Append the current primary color into a palette card (or active palette if `card_id` is empty).
+        fn add_primary_color_to_palette(&mut self, card_id: String) -> Result<(), CommandError>;
+        /// Append an arbitrary ARGB color into a palette card (or active palette if `card_id` is empty).
+        fn add_color_to_palette(&mut self, card_id: String, argb: i64) -> Result<(), CommandError>;
+        /// Remove the swatch at `index` from a palette card (or active palette if `card_id` is empty).
+        fn remove_color_from_palette(
+            &mut self,
+            card_id: String,
+            index: i64,
+        ) -> Result<(), CommandError>;
+        /// Set desired color count (2–32) for custom canvas palette extraction.
+        #[idempotent]
+        fn set_palette_extract_count(&mut self, color_count: i64) -> Result<(), CommandError>;
         /// Extract 2–32 dominant colors from the active canvas into a floating palette card.
         fn extract_palette_from_canvas(&mut self, color_count: i64) -> Result<(), CommandError>;
         /// Generate a gradient swatch card from the current primary color.
         fn generate_gradient_palette(&mut self) -> Result<(), CommandError>;
         /// Import a `.gpl` / `.ase` / `.aseprite` / `.json` palette file.
         fn import_palette_file(&mut self, path: String) -> Result<(), CommandError>;
-        /// Export a floating palette card to `.gpl` / `.ase` / `.json`.
+        /// Export a floating palette card to `.gpl` / `.ase` / `.aseprite` / `.json`.
         fn export_palette_file(
             &mut self,
             card_id: String,
@@ -2023,6 +2092,16 @@ pub mod misarin {
         fn add_reference_from_canvas(&mut self) -> Result<(), CommandError>;
         /// Import a local image file as a floating reference card.
         fn import_reference_image(&mut self, path: String) -> Result<(), CommandError>;
+        /// Select the active reference image card (and reveal the floating reference window).
+        #[idempotent]
+        fn select_reference_card(&mut self, card_id: String) -> Result<(), CommandError>;
+        /// Multiply a reference card's zoom by `factor` (clamped to `0.35..=8.0`).
+        #[idempotent]
+        fn zoom_reference_card(&mut self, card_id: String, factor: f64)
+            -> Result<(), CommandError>;
+        /// Reset a reference card's viewport transform (`zoom = 1.0, pan_x = 0.0, pan_y = 0.0`).
+        #[idempotent]
+        fn reset_reference_card_view(&mut self, card_id: String) -> Result<(), CommandError>;
         /// Move, resize, zoom or pan a floating reference card.
         #[idempotent]
         fn update_reference_card(
@@ -2037,7 +2116,17 @@ pub mod misarin {
             pan_y: f64,
         ) -> Result<(), CommandError>;
         fn close_reference_card(&mut self, card_id: String) -> Result<(), CommandError>;
-        /// Sample a pixel color from a floating reference card at normalized `(u, v)` in `0..=1`.
+        /// Preview-sample a pixel color from a floating reference card at normalized `(u, v)` in `0..=1`
+        /// without recording it in recent colors.
+        #[idempotent]
+        fn eyedrop_reference_preview(
+            &mut self,
+            card_id: String,
+            u: f64,
+            v: f64,
+        ) -> Result<(), CommandError>;
+        /// Sample a pixel color from a floating reference card at normalized `(u, v)` in `0..=1`,
+        /// committing it to the primary color and recent colors.
         fn eyedrop_reference_card(
             &mut self,
             card_id: String,

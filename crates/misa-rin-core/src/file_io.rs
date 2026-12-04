@@ -131,6 +131,46 @@ pub fn normalize_download_ext(target: &str, expected_ext: &str) -> String {
     format!("download:{}", percent_encode(&normalized))
 }
 
+/// 规范化任意导出目标的扩展名（同时覆盖 Web `download:` 与桌面本地路径）：
+/// - `download:...` 走 `normalize_download_ext`；
+/// - 非 URL 的本地文件路径若扩展名与 `expected_ext`（不含 `.`，不区分大小写）不一致，
+///   则替换为 `.<expected_ext>`，防止把 `.ase` / `.aseprite` / `.json` 内容错误写入 `.gpl` 文件；
+/// - `save:` / `content:` 等不透明平台句柄 URL 原样返回。
+pub fn normalize_export_path_ext(target: &str, expected_ext: &str) -> String {
+    let ext = expected_ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    if ext.is_empty() {
+        return target.to_string();
+    }
+    if strip_download_scheme(target).is_some() {
+        return normalize_download_ext(target, &ext);
+    }
+    if is_url_target(target) {
+        return target.to_string();
+    }
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return target.to_string();
+    }
+    let path = Path::new(trimmed);
+    let current_ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    if current_ext.eq_ignore_ascii_case(&ext) {
+        return trimmed.to_string();
+    }
+    if let Some(stripped) = trimmed.strip_suffix('.') {
+        let stem = stripped.trim_end_matches('.');
+        if stem.is_empty() {
+            format!("palette.{ext}")
+        } else {
+            format!("{stem}.{ext}")
+        }
+    } else {
+        path.with_extension(&ext).to_string_lossy().into_owned()
+    }
+}
+
 /// 生成浏览器下载目标 `download:<percent-encoded-stem>.<ext>`（自动清理文件名非法字符）。
 pub fn download_target(stem: &str, ext: &str) -> String {
     let clean_ext = ext.trim().trim_start_matches('.').to_ascii_lowercase();
@@ -267,6 +307,34 @@ mod tests {
         assert_eq!(
             normalize_download_ext("/tmp/my_file.png", "webp"),
             "/tmp/my_file.png"
+        );
+    }
+
+    #[test]
+    fn normalize_export_path_ext_fixes_local_and_download_extensions() {
+        assert_eq!(
+            normalize_export_path_ext("/tmp/palette.gpl", "ase"),
+            "/tmp/palette.ase"
+        );
+        assert_eq!(
+            normalize_export_path_ext("/tmp/palette.gpl", "aseprite"),
+            "/tmp/palette.aseprite"
+        );
+        assert_eq!(
+            normalize_export_path_ext("/tmp/palette", "json"),
+            "/tmp/palette.json"
+        );
+        assert_eq!(
+            normalize_export_path_ext("/tmp/palette.JSON", "json"),
+            "/tmp/palette.JSON"
+        );
+        assert_eq!(
+            normalize_export_path_ext("download:palette.gpl", "aseprite"),
+            "download:palette.aseprite"
+        );
+        assert_eq!(
+            normalize_export_path_ext("save:page/handle-1", "json"),
+            "save:page/handle-1"
         );
     }
 

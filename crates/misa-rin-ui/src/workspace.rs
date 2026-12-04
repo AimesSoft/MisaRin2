@@ -9,6 +9,7 @@
 //!   info strip, 46px tool rail, quick size strip, and 4-tab bottom bar driving native `BottomSheet`s.
 
 use crate::actions_panel::*;
+use crate::AppWindows;
 use crate::canvas_view::*;
 use crate::dialogs::*;
 use crate::menu::*;
@@ -19,7 +20,11 @@ use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, CanvasTool, DialogKind, WorkspaceLayout};
 
 #[component]
-pub fn studio_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn studio_workspace(
+    app: misarin::Client,
+    windows: AppWindows,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Stack {
             Drop(
@@ -32,19 +37,19 @@ pub fn studio_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> 
                     "ko" => "프로젝트 또는 이미지 파일 놓기"
                 },
                 value: draft.drop_file,
-                files: ".rin .psd .sai2 picture .svg",
+                files: ".rin .psd .sai2 picture .svg .gpl .ase .aseprite",
                 over: draft.drop_hover,
                 opens: true,
             ) {
                 Adaptive(id: studio_shell) {
                     Layout(size: expanded) {
-                        desktop_workspace(app: app)
+                        desktop_workspace(app: app, windows: windows)
                     }
                     Layout(size: medium) {
-                        tablet_workspace(app: app)
+                        tablet_workspace(app: app, windows: windows)
                     }
                     Layout(size: compact) {
-                        phone_workspace(app: app)
+                        phone_workspace(app: app, windows: windows)
                     }
                 }
             } => draft.pick_trigger.toggle()
@@ -57,7 +62,13 @@ pub fn studio_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> 
                 Watch(value: src.url) => app.open_file(src.url)
             }
             if let Some(src) = draft.ref_image_file {
-                Watch(value: src.url) => app.import_reference_image(src.url)
+                Watch(value: draft.ref_pick_trigger) => app.import_reference_image(src.url)
+            }
+            if app.panels.reference_open_revision > 0 {
+                Watch(value: app.panels.reference_open_revision) => windows.reference_window.open()
+            }
+            if app.panels.palette_open_revision > 0 {
+                Watch(value: app.panels.palette_open_revision) => windows.palette_window.open()
             }
             if let Some(src) = draft.brush_import_file {
                 Watch(value: src.url) => app.import_brush_file(src.url)
@@ -66,7 +77,7 @@ pub fn studio_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> 
                 Watch(value: src.url) => app.import_brush_shape_file(src.url)
             }
             if let Some(src) = draft.palette_import_file {
-                Watch(value: src.url) => app.import_palette_file(src.url)
+                Watch(value: draft.palette_pick_trigger) => app.import_palette_file(src.url)
             }
             if let Some(src) = draft.bedrock_json_file {
                 Watch(value: src.url) => app.import_bedrock_model_json(src.url)
@@ -101,12 +112,12 @@ pub fn studio_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> 
 
             // Floating Palette Manager modal
             if draft.palette_dialog_open {
-                palette_manager_modal(app: app)
+                palette_manager_modal(app: app, windows: windows)
             }
 
             // Phone / Tablet Command Palette modal
             if draft.command_palette_open {
-                command_palette_modal(app: app)
+                command_palette_modal(app: app, windows: windows)
             }
         }
     }
@@ -169,14 +180,18 @@ pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) 
 /// - macOS: wraps the body in `Stack(under_bars: true)` to lift `document_tab_bar` into the traffic-light bar.
 /// - Windows / Linux: omits `under_bars` so the native horizontal `MenuBar` stays visible in the title bar.
 #[component]
-pub fn desktop_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn desktop_workspace(
+    app: misarin::Client,
+    windows: AppWindows,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         if app.is_macos {
             Stack(under_bars: true) {
-                desktop_workspace_body(app: app)
+                desktop_workspace_body(app: app, windows: windows)
             }
         } else {
-            desktop_workspace_body(app: app)
+            desktop_workspace_body(app: app, windows: windows)
         }
     }
 }
@@ -184,7 +199,11 @@ pub fn desktop_workspace(app: misarin::Client, #[session] draft: StudioDraft) ->
 /// Shared desktop workspace body (`main_split_ratio = 0.68` -> ~970px canvas+rail on left,
 /// ~448px 2-column dock on right (`min_second: 420`)).
 #[component]
-pub fn desktop_workspace_body(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn desktop_workspace_body(
+    app: misarin::Client,
+    windows: AppWindows,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Stack(variant: darkroom_root) {
             Column(gap: 0) {
@@ -207,7 +226,7 @@ pub fn desktop_workspace_body(app: misarin::Client, #[session] draft: StudioDraf
                                 Divider
                             }
                             if app.panels.layout == WorkspaceLayout::Sai2 {
-                                desktop_inner_dock_column(app: app)
+                                desktop_inner_dock_column(app: app, windows: windows)
                                 Divider
                             }
                             canvas_stage(app: app)
@@ -215,7 +234,7 @@ pub fn desktop_workspace_body(app: misarin::Client, #[session] draft: StudioDraf
                         if app.panels.layout == WorkspaceLayout::Sai2 {
                             layers_panel_docked(app: app)
                         } else {
-                            right_desktop_dock(app: app)
+                            right_desktop_dock(app: app, windows: windows)
                         }
                     }
                 } else {
@@ -238,7 +257,11 @@ pub fn desktop_workspace_body(app: misarin::Client, #[session] draft: StudioDraf
 /// iPad (`medium`) homologous docked workspace matching r3/ipad.png:
 /// top merged bar + tool options + 50px tool rail + canvas + collapsible 244px right dock + micro status bar.
 #[component]
-pub fn tablet_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn tablet_workspace(
+    app: misarin::Client,
+    windows: AppWindows,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Stack(variant: darkroom_root) {
             Column(gap: 0) {
@@ -261,7 +284,7 @@ pub fn tablet_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> 
                                     "ko" => "파일, 편집, 이미지, 레이어, 필터 및 보기 등 전체 앱 메뉴를 엽니다."
                                 },
                             ) {
-                                compact_main_menu(app: app)
+                                compact_main_menu(app: app, windows: windows)
                             }
                         }
                         tablet_document_tab_bar(app: app)
@@ -365,7 +388,7 @@ pub fn tablet_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> 
                             Divider
                             canvas_stage(app: app)
                         }
-                        right_inspector_dock(app: app)
+                        right_inspector_dock(app: app, windows: windows)
                     }
                 } else {
                     Row(gap: 0) {
@@ -384,7 +407,11 @@ pub fn tablet_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> 
 
 /// iPhone (`compact`) single-hand folded darkroom workspace matching r3/iphone.png.
 #[component]
-pub fn phone_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn phone_workspace(
+    app: misarin::Client,
+    windows: AppWindows,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
         Stack(variant: darkroom_root) {
             if app.actions.panel_open_revision > 0 {
@@ -410,7 +437,7 @@ pub fn phone_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> i
                                 "ko" => "파일, 편집, 이미지, 레이어, 필터 및 보기 등 전체 앱 메뉴를 엽니다."
                             },
                         ) {
-                            compact_main_menu(app: app)
+                            compact_main_menu(app: app, windows: windows)
                         }
                         Text(content: app.document_title, style: caption, bold: true, lines: 1)
                         Spacer
@@ -808,7 +835,7 @@ pub fn phone_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> i
                                                 brush_quick_panel(app: app)
                                             }
                                             CompactSheet::Color => {
-                                                color_wheel_section(app: app)
+                                                color_wheel_section(app: app, windows: windows)
                                             }
                                             CompactSheet::Layers => {
                                                 layers_panel(app: app)
@@ -816,7 +843,7 @@ pub fn phone_workspace(app: misarin::Client, #[session] draft: StudioDraft) -> i
                                             CompactSheet::Canvas3d => {
                                                 navigator_section(app: app)
                                                 Divider
-                                                reference_and_3d_panel(app: app)
+                                                reference_and_3d_panel(app: app, windows: windows)
                                             }
                                             CompactSheet::Actions => {
                                                 actions_panel(app: app)

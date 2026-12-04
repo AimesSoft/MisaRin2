@@ -78,8 +78,189 @@ pub enum PaletteFormat {
     Json,
 }
 
+impl PaletteFormat {
+    /// 返回该格式默认扩展名（不含 `.`）。
+    pub const fn default_extension(self) -> &'static str {
+        match self {
+            PaletteFormat::Gimp => "gpl",
+            PaletteFormat::Aseprite => "ase",
+            PaletteFormat::Json => "json",
+        }
+    }
+}
+
 /// 支持的调色盘扩展名列表。
 pub const SUPPORTED_PALETTE_EXTENSIONS: &[&str] = &["gpl", "ase", "aseprite", "json"];
+
+/// 持久化调色盘库版本号。
+pub const PALETTE_LIBRARY_VERSION: u32 = 1;
+
+/// 持久化调色盘单色块。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredPaletteSwatch {
+    pub argb: u32,
+    #[serde(default)]
+    pub name: String,
+}
+
+impl StoredPaletteSwatch {
+    pub fn from_argb(argb: u32, name: impl Into<String>) -> Self {
+        Self {
+            argb,
+            name: name.into(),
+        }
+    }
+
+    pub fn from_rgb(r: u8, g: u8, b: u8, name: impl Into<String>) -> Self {
+        Self {
+            argb: PaletteColor::from_rgb(r, g, b).to_argb32(),
+            name: name.into(),
+        }
+    }
+}
+
+/// 持久化调色盘卡片。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StoredPaletteCard {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub is_builtin: bool,
+    pub swatches: Vec<StoredPaletteSwatch>,
+    #[serde(default)]
+    pub pos_x: f64,
+    #[serde(default)]
+    pub pos_y: f64,
+}
+
+/// 持久化调色盘库（保存全部内置/自定义调色盘及当前激活项）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PaletteLibrary {
+    #[serde(default = "default_palette_library_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub active_palette_id: String,
+    #[serde(default)]
+    pub cards: Vec<StoredPaletteCard>,
+}
+
+const fn default_palette_library_version() -> u32 {
+    PALETTE_LIBRARY_VERSION
+}
+
+/// 生成 3 套精炼内置色板：`基础常用色` (16 色)、`人物肤色` (12 色)、`灰度阶` (10 色)。
+pub fn default_builtin_palette_library() -> PaletteLibrary {
+    let basic = StoredPaletteCard {
+        id: "builtin_basic".to_string(),
+        name: "基础常用色".to_string(),
+        is_builtin: true,
+        swatches: vec![
+            StoredPaletteSwatch::from_rgb(0x14, 0x14, 0x16, "墨黑"),
+            StoredPaletteSwatch::from_rgb(0x4A, 0x4A, 0x52, "炭灰"),
+            StoredPaletteSwatch::from_rgb(0xA6, 0xA8, 0xB0, "银灰"),
+            StoredPaletteSwatch::from_rgb(0xFA, 0xFA, 0xFC, "纸白"),
+            StoredPaletteSwatch::from_rgb(0xE6, 0x39, 0x46, "朱红"),
+            StoredPaletteSwatch::from_rgb(0xF4, 0x7A, 0x38, "橘橙"),
+            StoredPaletteSwatch::from_rgb(0xF6, 0xC9, 0x45, "明黄"),
+            StoredPaletteSwatch::from_rgb(0xA7, 0xD1, 0x49, "嫩绿"),
+            StoredPaletteSwatch::from_rgb(0x3E, 0xA8, 0x6B, "翠绿"),
+            StoredPaletteSwatch::from_rgb(0x2D, 0xA8, 0xA8, "青碧"),
+            StoredPaletteSwatch::from_rgb(0x4E, 0xA8, 0xDE, "天蓝"),
+            StoredPaletteSwatch::from_rgb(0x3B, 0x6F, 0xD4, "钴蓝"),
+            StoredPaletteSwatch::from_rgb(0x6B, 0x5B, 0xD6, "靛紫"),
+            StoredPaletteSwatch::from_rgb(0xB4, 0x5B, 0xC8, "紫罗兰"),
+            StoredPaletteSwatch::from_rgb(0xE8, 0x5D, 0x8F, "玫粉"),
+            StoredPaletteSwatch::from_rgb(0x8C, 0x58, 0x3A, "暖棕"),
+        ],
+        pos_x: 32.0,
+        pos_y: 80.0,
+    };
+
+    let skin = StoredPaletteCard {
+        id: "builtin_skin".to_string(),
+        name: "人物肤色".to_string(),
+        is_builtin: true,
+        swatches: vec![
+            StoredPaletteSwatch::from_rgb(0xFF, 0xF3, 0xEA, "瓷白高光"),
+            StoredPaletteSwatch::from_rgb(0xFD, 0xE6, 0xD6, "浅象牙"),
+            StoredPaletteSwatch::from_rgb(0xF8, 0xD5, 0xBE, "暖白肤"),
+            StoredPaletteSwatch::from_rgb(0xF2, 0xC2, 0xA6, "自然肤"),
+            StoredPaletteSwatch::from_rgb(0xF5, 0xB8, 0xB0, "腮红粉"),
+            StoredPaletteSwatch::from_rgb(0xE4, 0xA7, 0x8E, "暖影一"),
+            StoredPaletteSwatch::from_rgb(0xD3, 0x8F, 0x7A, "暖影二"),
+            StoredPaletteSwatch::from_rgb(0xC2, 0x7A, 0x72, "玫瑰影"),
+            StoredPaletteSwatch::from_rgb(0xD9, 0xA5, 0x7F, "小麦肤"),
+            StoredPaletteSwatch::from_rgb(0xB8, 0x7F, 0x5C, "健康棕"),
+            StoredPaletteSwatch::from_rgb(0x8E, 0x5A, 0x42, "深肤影"),
+            StoredPaletteSwatch::from_rgb(0x61, 0x3B, 0x2E, "深褐暗部"),
+        ],
+        pos_x: 56.0,
+        pos_y: 104.0,
+    };
+
+    let grayscale = StoredPaletteCard {
+        id: "builtin_grayscale".to_string(),
+        name: "灰度阶".to_string(),
+        is_builtin: true,
+        swatches: vec![
+            StoredPaletteSwatch::from_rgb(0x00, 0x00, 0x00, "0%"),
+            StoredPaletteSwatch::from_rgb(0x1C, 0x1C, 0x1C, "11%"),
+            StoredPaletteSwatch::from_rgb(0x39, 0x39, 0x39, "22%"),
+            StoredPaletteSwatch::from_rgb(0x55, 0x55, 0x55, "33%"),
+            StoredPaletteSwatch::from_rgb(0x71, 0x71, 0x71, "44%"),
+            StoredPaletteSwatch::from_rgb(0x8E, 0x8E, 0x8E, "56%"),
+            StoredPaletteSwatch::from_rgb(0xAA, 0xAA, 0xAA, "67%"),
+            StoredPaletteSwatch::from_rgb(0xC6, 0xC6, 0xC6, "78%"),
+            StoredPaletteSwatch::from_rgb(0xE3, 0xE3, 0xE3, "89%"),
+            StoredPaletteSwatch::from_rgb(0xFF, 0xFF, 0xFF, "100%"),
+        ],
+        pos_x: 80.0,
+        pos_y: 128.0,
+    };
+
+    PaletteLibrary {
+        version: PALETTE_LIBRARY_VERSION,
+        active_palette_id: basic.id.clone(),
+        cards: vec![basic, skin, grayscale],
+    }
+}
+
+/// 从 JSON 字节流反序列化调色盘库。
+pub fn parse_palette_library_json(data: &[u8]) -> Result<PaletteLibrary> {
+    let mut lib: PaletteLibrary = serde_json::from_slice(data)
+        .map_err(|e| FormatError::InvalidData(format!("调色盘库 JSON 无效: {e}")))?;
+    if lib.version == 0 {
+        lib.version = PALETTE_LIBRARY_VERSION;
+    }
+    Ok(lib)
+}
+
+/// 将调色盘库序列化为格式化 JSON 字节流。
+pub fn serialize_palette_library_json(library: &PaletteLibrary) -> Result<Vec<u8>> {
+    serde_json::to_vec_pretty(library).map_err(FormatError::from)
+}
+
+/// 按扩展名（`.gpl` / `.ase` / `.aseprite` / `.json`）导出调色盘字节流。
+pub fn export_palette_by_extension(
+    extension: &str,
+    palette_name: &str,
+    colors: &[PaletteColor],
+) -> Result<(Vec<u8>, &'static str)> {
+    let ext = extension.trim().trim_start_matches('.').to_ascii_lowercase();
+    let (format, canonical_ext) = match ext.as_str() {
+        "gpl" => (PaletteFormat::Gimp, "gpl"),
+        "ase" => (PaletteFormat::Aseprite, "ase"),
+        "aseprite" => (PaletteFormat::Aseprite, "aseprite"),
+        "json" => (PaletteFormat::Json, "json"),
+        _ => {
+            return Err(FormatError::Unsupported(format!(
+                "暂不支持该调色盘导出格式 ({extension})。"
+            )));
+        }
+    };
+    let bytes = export_palette(format, palette_name, colors)?;
+    Ok((bytes, canonical_ext))
+}
 
 /// 根据扩展名导入调色盘（`.gpl` / `.ase` / `.aseprite` / `.json`）。
 pub fn import_palette(

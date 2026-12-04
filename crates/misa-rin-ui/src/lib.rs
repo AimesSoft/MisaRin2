@@ -11,11 +11,15 @@ pub mod dialogs;
 pub mod dialogs_3d;
 pub mod dialogs_project;
 pub mod menu;
+pub mod palette_window;
 pub mod panels;
+pub mod reference_window;
 pub mod state;
 pub mod tool_bar;
 pub mod workspace;
 
+use crate::palette_window::*;
+use crate::reference_window::*;
 use crate::state::{DesktopInnerTab, StudioDraft};
 use crate::workspace::*;
 use bern::prelude::*;
@@ -168,6 +172,16 @@ style! {
     Stack.trans_checker_cell {
         background: fill.strong,
         corner: 0,
+    }
+    Stack.swatch_cell {
+        border: control.border,
+        corner: 2,
+    }
+    Button.swatch_btn {
+        corner: 1,
+        padding: 0,
+        hover: background(fill.subtle),
+        pressed: background(fill.strong),
     }
     Button.sharp_btn {
         background: fill.subtle,
@@ -575,7 +589,45 @@ pub fn app(
                 min_width: 360,
                 min_height: 520,
             ) {
-                studio_workspace(app: app)
+                studio_workspace(app: app, windows: windows)
+            }
+
+            Window(
+                id: reference_window,
+                title: tr! {
+                    "zh-Hans" => "参考图像",
+                    "zh-Hant" => "參考圖像",
+                    "en" => "Reference Images",
+                    "ja" => "参照画像",
+                    "ko" => "레퍼런스 이미지"
+                },
+                role: utility,
+                initial: closed,
+                width: 360,
+                height: 360,
+                min_width: 240,
+                min_height: 220,
+            ) {
+                reference_window_body(app: app)
+            }
+
+            Window(
+                id: palette_window,
+                title: tr! {
+                    "zh-Hans" => "浮动调色盘",
+                    "zh-Hant" => "浮動調色盤",
+                    "en" => "Floating Palette",
+                    "ja" => "フローティングパレット",
+                    "ko" => "플로팅 팔레트"
+                },
+                role: utility,
+                initial: closed,
+                width: 268,
+                height: 380,
+                min_width: 210,
+                min_height: 240,
+            ) {
+                palette_window_body(app: app)
             }
 
             // Complete 11-group cross-platform native MenuBar:
@@ -602,7 +654,7 @@ pub fn app(
                         label: tr! { "zh-Hans" => "打开文件…", "zh-Hant" => "開啟檔案…", "en" => "Open…", "ja" => "開く…", "ko" => "열기…" },
                         shortcut: "cmd+o",
                         pick: draft.open_file,
-                        files: ".rin .psd .sai2 picture .svg",
+                        files: ".rin .psd .sai2 picture .svg .gpl .ase .aseprite",
                     ) => draft.pick_trigger.toggle()
                     CommandItem(
                         id: mb_recent,
@@ -838,7 +890,51 @@ pub fn app(
                     CommandItem(id: mb_brush_lib, label: tr! { "zh-Hans" => "笔刷库管理…", "zh-Hant" => "筆刷庫管理…", "en" => "Brush Library…", "ja" => "ブラシライブラリ…", "ko" => "브러시 라이브러리…" }) => app.open_dialog(DialogKind::BrushLibrary)
                     CommandItem(id: mb_brush_ed, label: tr! { "zh-Hans" => "笔刷编辑器…", "zh-Hant" => "筆刷編輯器…", "en" => "Brush Editor…", "ja" => "ブラシエディター…", "ko" => "브러시 편집기…" }) => app.begin_edit_brush(app.selected_brush_id)
                     CommandItem(id: mb_font_pick, label: tr! { "zh-Hans" => "系统字体选择…", "zh-Hant" => "系統字體選擇…", "en" => "Font Picker…", "ja" => "フォント選択…", "ko" => "글꼴 선택…" }) => app.open_dialog(DialogKind::FontPicker)
-                    CommandItem(id: mb_palette_mgr, label: tr! { "zh-Hans" => "浮动调色盘…", "zh-Hant" => "浮動調色盤…", "en" => "Palette Manager…", "ja" => "パレット管理…", "ko" => "팔레트 관리…" }) => draft.palette_dialog_open.set(true)
+                    CommandMenu(label: tr! { "zh-Hans" => "调色盘", "zh-Hant" => "調色盤", "en" => "Palette", "ja" => "パレット", "ko" => "팔레트" }) {
+                        CommandItem(
+                            id: mb_pal_win,
+                            label: tr! { "zh-Hans" => "浮动调色盘", "zh-Hant" => "浮動調色盤", "en" => "Floating Palette", "ja" => "フローティングパレット", "ko" => "플로팅 팔레트" },
+                        ) => windows.palette_window.open()
+                        Divider
+                        CommandItem(
+                            id: mb_pal_extract,
+                            label: tr! { "zh-Hans" => "取色当前画布生成调色盘…", "zh-Hant" => "取色目前畫布產生調色盤…", "en" => "Extract Palette from Canvas…", "ja" => "キャンバスからパレットを抽出…", "ko" => "현재 캔버스에서 팔레트 추출…" },
+                        ) => app.extract_palette_from_canvas(8)
+                        CommandItem(
+                            id: mb_pal_gradient,
+                            label: tr! { "zh-Hans" => "使用当前颜色生成渐变调色盘", "zh-Hant" => "使用目前顏色產生漸層調色盤", "en" => "Generate Gradient Palette", "ja" => "描画色からグラデーションパレットを生成", "ko" => "현재 색상으로 그라데이션 팔레트 생성" },
+                        ) => app.generate_gradient_palette()
+                        CommandItem(
+                            id: mb_pal_import,
+                            label: tr! { "zh-Hans" => "导入调色盘…", "zh-Hant" => "匯入調色盤…", "en" => "Import Palette…", "ja" => "パレットを読み込み…", "ko" => "팔레트 가져오기…" },
+                            pick: draft.palette_import_file,
+                            files: ".gpl .ase .aseprite .json",
+                        ) => draft.palette_pick_trigger.add(1)
+                        Divider
+                        CommandItem(
+                            id: mb_palette_mgr,
+                            label: tr! { "zh-Hans" => "调色盘管理…", "zh-Hant" => "調色盤管理…", "en" => "Palette Manager…", "ja" => "パレット管理…", "ko" => "팔레트 관리…" },
+                        ) => draft.palette_dialog_open.set(true)
+                    }
+                    CommandMenu(label: tr! { "zh-Hans" => "参考图像", "zh-Hant" => "參考圖像", "en" => "Reference Images", "ja" => "参照画像", "ko" => "레퍼런스 이미지" }) {
+                        CommandItem(
+                            id: mb_ref_snap,
+                            label: tr! { "zh-Hans" => "创建参考图像", "zh-Hant" => "建立參考圖像", "en" => "Create Reference Image", "ja" => "参照画像を作成", "ko" => "레퍼런스 이미지 만들기" },
+                            shortcut: "cmd+shift+r",
+                        ) => app.add_reference_from_canvas()
+                        CommandItem(
+                            id: mb_ref_file,
+                            label: tr! { "zh-Hans" => "导入参考图像…", "zh-Hant" => "匯入參考圖像…", "en" => "Import Reference Image…", "ja" => "参照画像を読み込み…", "ko" => "레퍼런스 이미지 가져오기…" },
+                            shortcut: "cmd+alt+r",
+                            pick: draft.ref_image_file,
+                            files: "picture",
+                        ) => draft.ref_pick_trigger.add(1)
+                        Divider
+                        CommandItem(
+                            id: mb_ref_open_win,
+                            label: tr! { "zh-Hans" => "打开参考图像浮窗", "zh-Hant" => "開啟參考圖像浮動視窗", "en" => "Open Reference Window", "ja" => "参照画像ウィンドウを開く", "ko" => "레퍼런스 창 열기" },
+                        ) => windows.reference_window.open()
+                    }
                     Divider
                     CommandItem(id: mb_cube3d, label: tr! { "zh-Hans" => "3D 艺术字生成器…", "zh-Hant" => "3D 藝術字產生器…", "en" => "Cube 3D Art Text…", "ja" => "3D テキスト生成…", "ko" => "3D 아트 텍스트…" }) => app.open_dialog(DialogKind::Cube3dText)
                     CommandItem(id: mb_bedrock_bake, label: tr! { "zh-Hans" => "Bedrock 3D 离线烘焙…", "zh-Hant" => "Bedrock 3D 離線烘焙…", "en" => "Bedrock Offline Bake…", "ja" => "Bedrock オフラインベイク…", "ko" => "Bedrock 오프라인 베이크…" }) => app.open_dialog(DialogKind::BedrockBake)
@@ -880,18 +976,6 @@ pub fn app(
                         CommandItem(id: mb_p_3, label: tr! { "zh-Hans" => "三点透视", "zh-Hant" => "三點透視", "en" => "3-Point", "ja" => "3点透視", "ko" => "3점 투시" }, checked: app.perspective.mode == PerspectiveMode::ThreePoint) => app.set_perspective_mode(PerspectiveMode::ThreePoint)
                     }
                     Divider
-                    CommandItem(
-                        id: mb_ref_snap,
-                        label: tr! { "zh-Hans" => "画布快照参考图", "zh-Hant" => "畫布快照參考圖", "en" => "Reference Snapshot", "ja" => "キャンバス参照追加", "ko" => "캔버스 레퍼런스 추가" },
-                        shortcut: "cmd+shift+r",
-                    ) => app.add_reference_from_canvas()
-                    CommandItem(
-                        id: mb_ref_file,
-                        label: tr! { "zh-Hans" => "导入本地参考图…", "zh-Hant" => "匯入本地參考圖…", "en" => "Import Reference Image…", "ja" => "参照画像を読み込み…", "ko" => "레퍼런스 이미지 가져오기…" },
-                        shortcut: "cmd+alt+r",
-                        pick: draft.ref_image_file,
-                        files: "picture",
-                    ) => draft.pick_trigger.toggle()
                     CommandItem(
                         id: mb_perf_hud,
                         label: tr! { "zh-Hans" => "性能与延迟浮层", "zh-Hant" => "效能與延遲浮層", "en" => "Performance HUD", "ja" => "パフォーマンス表示", "ko" => "성능 오버레이" },
@@ -947,6 +1031,14 @@ pub fn app(
                         label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
                         checked: draft.desktop_inner_tab == DesktopInnerTab::Actions,
                     ) => app.open_actions_panel()
+                    CommandItem(
+                        id: mb_win_ref,
+                        label: tr! { "zh-Hans" => "参考图像", "zh-Hant" => "參考圖像", "en" => "Reference Images", "ja" => "参照画像", "ko" => "레퍼런스 이미지" },
+                    ) => windows.reference_window.open()
+                    CommandItem(
+                        id: mb_win_palette,
+                        label: tr! { "zh-Hans" => "浮动调色盘", "zh-Hant" => "浮動調色盤", "en" => "Floating Palette", "ja" => "フローティングパレット", "ko" => "플로팅 팔레트" },
+                    ) => windows.palette_window.open()
                     Divider
                     CommandItem(
                         id: mb_fullscreen,

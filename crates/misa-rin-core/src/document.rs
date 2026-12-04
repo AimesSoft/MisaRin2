@@ -618,6 +618,7 @@ pub struct LiveReferenceCard {
     pub title: String,
     pub img_width: u32,
     pub img_height: u32,
+    pub revision: u64,
     pub rgba: Vec<u8>,
     pub image_url: MediaSource,
     pub pos_x: f64,

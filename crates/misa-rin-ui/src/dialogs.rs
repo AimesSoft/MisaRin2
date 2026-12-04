@@ -6,13 +6,14 @@
 //! and Floating Palette Manager.
 
 use crate::actions_dialogs::*;
+use crate::AppWindows;
 use crate::dialogs_3d::*;
 use crate::dialogs_project::*;
 use crate::state::{NewCanvasBg, StudioDraft};
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
     self, BitmapExportFormat, CanvasAnchor, DialogKind, ExportModeKind, FilterKind,
-    PreferencesTab, WorkspaceLayout,
+    PaletteExportFormat, PreferencesTab, WorkspaceLayout,
 };
 
 /// Central modal router mounted once at the workspace root.
@@ -3639,157 +3640,85 @@ pub fn filter_modal(app: misarin::Client) -> impl View {
     }
 }
 
-/// 12. Floating Palette Manager modal: canvas color extraction (2–32), gradient palette,
-/// `.gpl`/`.ase`/`.aseprite`/`.json` import & export.
+/// 12. Floating Palette Manager modal: canvas color extraction (2–32), new/rename palette,
+/// gradient palette, `.gpl`/`.ase`/`.aseprite`/`.json` import & format-accurate export,
+/// and interactive dynamic swatch grids.
 #[component]
-pub fn palette_manager_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn palette_manager_modal(
+    app: misarin::Client,
+    windows: AppWindows,
+    #[session] draft: StudioDraft,
+) -> impl View {
     ui! {
-        Modal(width: 540, height: 510, cover: compact) {
+        Modal(width: 600, height: 560, cover: compact) {
             Stack(variant: modal_surface) {
-            Column(gap: 10, padding: 18) {
-                Text(
-                    content: tr! { "zh-Hans" => "浮动调色盘管理", "zh-Hant" => "浮動調色盤管理", "en" => "Palette Manager", "ja" => "パレット管理", "ko" => "팔레트 관리" },
-                    style: headline,
-                )
-                Divider
+                Column(gap: 10, padding: 18) {
+                    Row(gap: 8, align: center) {
+                        Text(
+                            content: tr! { "zh-Hans" => "调色盘管理", "zh-Hant" => "調色盤管理", "en" => "Palette Manager", "ja" => "パレット管理", "ko" => "팔레트 관리" },
+                            style: headline,
+                        )
+                        Spacer
+                        Button(
+                            id: pm_open_float,
+                            label: tr! { "zh-Hans" => "浮动调色盘", "zh-Hant" => "浮動調色盤", "en" => "Floating Palette", "ja" => "フローティングパレット", "ko" => "플로팅 팔레트" },
+                            icon: "assets/icons/palette.svg",
+                            variant: sharp_btn,
+                        ) => windows.palette_window.open()
+                    }
+                    Divider
 
-                Row(gap: 8, align: center) {
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "提取 4 色主调",
-                            "zh-Hant" => "擷取 4 色主調",
-                            "en" => "Extract 4 Key Colors",
-                            "ja" => "4 色を抽出",
-                            "ko" => "4색 대표 팔레트 추출"
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "从当前画布聚类提取 4 个核心主色，快速归纳大关系配色方案。",
-                            "zh-Hant" => "從目前畫布聚類擷取 4 個核心主色，快速歸納大關係配色方案。",
-                            "en" => "Cluster 4 dominant colors from the active canvas to summarize its main palette.",
-                            "ja" => "現在のキャンバスから主要 4 色を抽出し、基本配色を素早くまとめます。",
-                            "ko" => "현재 캔버스에서 핵심 4가지 색상을 추출해 전체 배색을 빠르게 정리합니다."
-                        },
-                    ) {
-                        Button(id: pm_ex_4, label: tr! { "zh-Hans" => "提色 4", "zh-Hant" => "提色 4", "en" => "Extract 4", "ja" => "4色抽出", "ko" => "4색 추출" }, variant: sharp_btn) => app.extract_palette_from_canvas(4)
+                    // Canvas extraction row: 4 / 8 / 12 / 16 / 32 presets + custom 2..=32
+                    Row(gap: 6, align: center) {
+                        Button(id: pm_ex_4, label: tr! { "zh-Hans" => "提色 4", "zh-Hant" => "提色 4", "en" => "Extract 4", "ja" => "4色", "ko" => "4색" }, variant: sharp_btn) => app.extract_palette_from_canvas(4)
+                        Button(id: pm_ex_8, label: tr! { "zh-Hans" => "提色 8", "zh-Hant" => "提色 8", "en" => "Extract 8", "ja" => "8色", "ko" => "8색" }, variant: sharp_btn) => app.extract_palette_from_canvas(8)
+                        Button(id: pm_ex_12, label: tr! { "zh-Hans" => "提色 12", "zh-Hant" => "提色 12", "en" => "Extract 12", "ja" => "12色", "ko" => "12색" }, variant: sharp_btn) => app.extract_palette_from_canvas(12)
+                        Button(id: pm_ex_16, label: tr! { "zh-Hans" => "提色 16", "zh-Hant" => "提色 16", "en" => "Extract 16", "ja" => "16色", "ko" => "16색" }, variant: sharp_btn) => app.extract_palette_from_canvas(16)
+                        Button(id: pm_ex_32, label: tr! { "zh-Hans" => "提色 32", "zh-Hant" => "提色 32", "en" => "Extract 32", "ja" => "32色", "ko" => "32색" }, variant: sharp_btn) => app.extract_palette_from_canvas(32)
+                        Spacer
+                        NumberInput(
+                            id: pm_ex_custom_num,
+                            label: tr! { "zh-Hans" => "色数", "zh-Hant" => "色數", "en" => "Colors", "ja" => "色数", "ko" => "색상 수" },
+                            label_hidden: true,
+                            current: app.color.palette_extract_count,
+                            min: 2,
+                            max: 32,
+                            step: 1,
+                            precision: 0,
+                        ) => app.set_palette_extract_count(app.color.palette_extract_count)
+                        Button(
+                            id: pm_ex_custom_go,
+                            label: tr! { "zh-Hans" => "提色", "zh-Hant" => "提色", "en" => "Extract", "ja" => "抽出", "ko" => "추출" },
+                            variant: sharp_btn,
+                        ) => app.extract_palette_from_canvas(app.color.palette_extract_count)
                     }
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "提取 8 色色卡",
-                            "zh-Hant" => "擷取 8 色色卡",
-                            "en" => "Extract 8-Color Palette",
-                            "ja" => "8 色を抽出",
-                            "ko" => "8색 팔레트 추출"
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "从当前画布提取 8 个代表色生成浮动色卡，适合角色与赛璐璐配色。",
-                            "zh-Hant" => "從目前畫布擷取 8 個代表色產生浮動色卡，適合角色與賽璐璐配色。",
-                            "en" => "Sample 8 representative colors from the canvas into a floating card for character cel shading.",
-                            "ja" => "キャンバスから代表 8 色を抽出して色見本を作成します。キャラ配色に最適です。",
-                            "ko" => "캔버스에서 대표 8가지 색상을 추출해 캐릭터 및 셀 채색용 색상 카드를 만듭니다."
-                        },
-                    ) {
-                        Button(id: pm_ex_8, label: tr! { "zh-Hans" => "提色 8", "zh-Hant" => "提色 8", "en" => "Extract 8", "ja" => "8色抽出", "ko" => "8색 추출" }, variant: sharp_btn) => app.extract_palette_from_canvas(8)
-                    }
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "提取 16 色色卡",
-                            "zh-Hant" => "擷取 16 色色卡",
-                            "en" => "Extract 16-Color Palette",
-                            "ja" => "16 色を抽出",
-                            "ko" => "16색 팔레트 추출"
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "从当前画布提取 16 个细分色值，兼顾固有色与明暗过渡色阶。",
-                            "zh-Hant" => "從目前畫布擷取 16 個細分色值，兼顧固有色與明暗過渡色階。",
-                            "en" => "Extract 16 detailed swatches covering both base hues and light-shadow transitions.",
-                            "ja" => "固有色と明暗の中間色を含めた 16 色をキャンバスから抽出します。",
-                            "ko" => "고유색과 명암 중간 톤을 아우르는 16가지 색상을 캔버스에서 추출합니다."
-                        },
-                    ) {
-                        Button(id: pm_ex_16, label: tr! { "zh-Hans" => "提色 16", "zh-Hant" => "提色 16", "en" => "Extract 16", "ja" => "16色抽出", "ko" => "16색 추출" }, variant: sharp_btn) => app.extract_palette_from_canvas(16)
-                    }
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "提取 32 色全谱",
-                            "zh-Hant" => "擷取 32 色全譜",
-                            "en" => "Extract 32-Color Palette",
-                            "ja" => "32 色を抽出",
-                            "ko" => "32색 스펙트럼 추출"
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "从当前画布采样提取 32 种丰富色彩，适合厚涂与复杂场景参考。",
-                            "zh-Hant" => "從目前畫布取樣擷取 32 種豐富色彩，適合厚塗與複雜場景參考。",
-                            "en" => "Sample a rich 32-color spectrum from the canvas for painterly or complex scene work.",
-                            "ja" => "厚塗りや複雑な背景の参照に適した 32 色の豊富なカラーパレットを抽出します。",
-                            "ko" => "두꺼운 채색이나 복잡한 배경 작업에 적합한 32가지 풍부한 색상을 추출합니다."
-                        },
-                    ) {
-                        Button(id: pm_ex_32, label: tr! { "zh-Hans" => "提色 32", "zh-Hant" => "提色 32", "en" => "Extract 32", "ja" => "32色抽出", "ko" => "32색 추출" }, variant: sharp_btn) => app.extract_palette_from_canvas(32)
-                    }
-                }
-                Row(gap: 8, align: center) {
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "生成渐变色卡",
-                            "zh-Hant" => "產生漸層色卡",
-                            "en" => "Generate Gradient Palette",
-                            "ja" => "グラデーション色見本を生成",
-                            "ko" => "그라데이션 색상 카드 생성"
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "以当前前景色为基准自动生成明暗与色相渐变色阶，生成新的浮动色卡。",
-                            "zh-Hant" => "以目前前景色為基準自動產生明暗與色相漸層色階，產生新的浮動色卡。",
-                            "en" => "Build a light-to-shadow shading ramp from the active foreground color as a new card.",
-                            "ja" => "現在の描画色を基準に明暗・色相変化のステップ色見本を自動作成します。",
-                            "ko" => "현재 전경색을 기준으로 명암과 색조가 이어지는 단계별 색상 카드를 자동 생성합니다."
-                        },
-                    ) {
+
+                    // Create new / Gradient / Import / Export Format row
+                    Row(gap: 6, align: center) {
+                        TextInput(
+                            id: pm_new_name,
+                            label: tr! { "zh-Hans" => "新建色板名称", "zh-Hant" => "新建色板名稱", "en" => "New Palette Name", "ja" => "新規パレット名", "ko" => "새 팔레트 이름" },
+                            label_hidden: true,
+                            value: draft.palette_new_name,
+                            prompt: tr! { "zh-Hans" => "新色板名称…", "zh-Hant" => "新色板名稱…", "en" => "New palette name…", "ja" => "新規パレット名…", "ko" => "새 팔레트 이름…" },
+                        )
+                        Button(
+                            id: pm_create,
+                            label: tr! { "zh-Hans" => "新建", "zh-Hant" => "新建", "en" => "New", "ja" => "新規", "ko" => "신규" },
+                            variant: sharp_btn,
+                        ) => app.create_palette_card(draft.palette_new_name)
                         Button(
                             id: pm_grad,
-                            label: tr! { "zh-Hans" => "生成渐变色卡", "zh-Hant" => "產生漸層色卡", "en" => "Gradient Palette", "ja" => "グラデーション生成", "ko" => "그라데이션 생성" },
+                            label: tr! { "zh-Hans" => "主色渐变", "zh-Hant" => "主色漸層", "en" => "Gradient", "ja" => "グラデーション", "ko" => "그라데이션" },
                             variant: sharp_btn,
                         ) => app.generate_gradient_palette()
-                    }
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "导入调色盘文件",
-                            "zh-Hant" => "匯入調色盤檔案",
-                            "en" => "Import Palette File",
-                            "ja" => "パレットを読み込み",
-                            "ko" => "팔레트 파일 가져오기"
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "加载 .gpl/.ase/.aseprite/.json 色板加入浮动色卡列表。",
-                            "zh-Hant" => "載入 .gpl/.ase/.aseprite/.json 色板加入浮動色卡清單。",
-                            "en" => "Load external .gpl, .ase, .aseprite, or .json swatch files into your floating palette list.",
-                            "ja" => ".gpl・.ase・.aseprite・.json 形式の色見本を読み込み、パレット一覧へ追加します。",
-                            "ko" => ".gpl, .ase, .aseprite, .json 외부 색상표를 불러와 플로팅 목록에 추가합니다."
-                        },
-                    ) {
                         Button(
                             id: pm_import,
-                            label: tr! { "zh-Hans" => "导入 .gpl/.ase/.json…", "zh-Hant" => "匯入 .gpl/.ase/.json…", "en" => "Import .gpl/.ase/.json…", "ja" => ".gpl/.ase/.json 読込…", "ko" => ".gpl/.ase/.json 가져오기…" },
+                            label: tr! { "zh-Hans" => "导入…", "zh-Hant" => "匯入…", "en" => "Import…", "ja" => "読込…", "ko" => "가져오기…" },
                             pick: draft.palette_import_file,
                             files: ".gpl .ase .aseprite .json",
                             variant: sharp_btn,
-                        ) => draft.pick_trigger.toggle()
-                    }
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "调色盘导出格式",
-                            "zh-Hant" => "調色盤匯出格式",
-                            "en" => "Palette Export Format",
-                            "ja" => "パレット書き出し形式",
-                            "ko" => "팔레트 내보내기 형식"
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "可选 GPL、ASE/Aseprite 或通用 JSON 调色盘格式。",
-                            "zh-Hant" => "可選 GPL、ASE/Aseprite 或通用 JSON 調色盤格式。",
-                            "en" => "Select GPL (Krita/CSP/GIMP), ASE/Aseprite (pixel tools), or JSON for portable backups.",
-                            "ja" => "GPL（Krita/CSP 互換）・ASE/Aseprite（ドット絵向け）・JSON から出力形式を選びます。",
-                            "ko" => "GPL(Krita/CSP 호환), ASE/Aseprite(픽셀 툴용), JSON 중 저장 형식을 선택합니다."
-                        },
-                    ) {
+                        ) => draft.palette_pick_trigger.add(1)
                         Picker(
                             id: pm_exp_fmt,
                             label: tr! { "zh-Hans" => "导出格式", "zh-Hant" => "匯出格式", "en" => "Export Format", "ja" => "書き出し形式", "ko" => "내보내기 형식" },
@@ -3798,81 +3727,357 @@ pub fn palette_manager_modal(app: misarin::Client, #[session] draft: StudioDraft
                             label_hidden: true,
                         )
                     }
-                }
 
-                Divider
-                ScrollView {
-                    Column(gap: 6) {
-                        ForEach(items: app.color.palette_cards, key: id) |card| {
-                            Stack(variant: layer_row) {
-                            Row(gap: 8, padding_x: 8, padding_y: 6, align: center) {
-                                Text(content: card.name, style: caption)
-                                Spacer
-                                Tooltip(
-                                    content: tr! {
-                                        "zh-Hans" => "导出该色卡",
-                                        "zh-Hant" => "匯出該色卡",
-                                        "en" => "Export Palette Card",
-                                        "ja" => "このパレットを書き出し",
-                                        "ko" => "이 색상 카드 내보내기"
-                                    },
-                                    detail: tr! {
-                                        "zh-Hans" => "按上方选定格式将这张浮动调色盘保存到本地文件。",
-                                        "zh-Hant" => "按上方選定格式將這張浮動調色盤儲存至本機檔案。",
-                                        "en" => "Save this floating swatch card to disk in the selected palette format.",
-                                        "ja" => "選択中の形式で、この色見本カードをローカルファイルへ保存します。",
-                                        "ko" => "위에서 선택한 형식으로 이 플로팅 팔레트를 로컬 파일에 저장합니다."
-                                    },
-                                ) {
-                                    Button(
-                                        id: pm_export_card,
-                                        label: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書き出し…", "ko" => "내보내기…" },
-                                        save: draft.export_palette_path,
-                                        suggested_name: tr! { "zh-Hans" => "palette.gpl", "zh-Hant" => "palette.gpl", "en" => "palette.gpl", "ja" => "palette.gpl", "ko" => "palette.gpl" },
-                                        variant: sharp_btn,
-                                    ) => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
+                    Divider
+
+                    // Scrollable list of palette cards with full clickable swatch grids
+                    ScrollView {
+                        Column(gap: 8) {
+                            ForEach(items: app.color.palette_cards, key: id) |card| {
+                                if card.id == app.color.active_palette_id {
+                                    Stack(variant: layer_row_active) {
+                                        Column(gap: 6, padding: 8) {
+                                            Row(gap: 6, align: center) {
+                                                Button(
+                                                    id: pm_sel_active,
+                                                    label: card.name,
+                                                    height: 22,
+                                                    prominence: plain,
+                                                    variant: layer_name_active,
+                                                ) => app.select_palette_card(card.id)
+                                                Text(
+                                                    content: tr! { "zh-Hans" => "{n} 色", "zh-Hant" => "{n} 色", "en" => "{n}", "ja" => "{n}色", "ko" => "{n}색"; n: card.color_count },
+                                                    style: code,
+                                                    emphasis: secondary,
+                                                    lines: 1,
+                                                )
+                                                Spacer
+                                                Tooltip(content: tr! { "zh-Hans" => "存入当前前景色", "zh-Hant" => "存入目前前景色", "en" => "Add Current Foreground", "ja" => "描画色を追加", "ko" => "현재 전경색 추가" }) {
+                                                    IconButton(
+                                                        id: pm_add_fg_active,
+                                                        icon: "plus",
+                                                        font_size: 11,
+                                                        height: 22,
+                                                        prominence: plain,
+                                                        variant: sharp_tool,
+                                                        label: tr! { "zh-Hans" => "存入前景色", "zh-Hant" => "存入前景色", "en" => "Add Foreground", "ja" => "描画色追加", "ko" => "전경색 추가" },
+                                                    ) => app.add_primary_color_to_palette(card.id)
+                                                }
+                                                Button(
+                                                    id: pm_open_win_active,
+                                                    label: tr! { "zh-Hans" => "浮窗", "zh-Hant" => "浮窗", "en" => "Float", "ja" => "浮動", "ko" => "플로팅" },
+                                                    height: 22,
+                                                    variant: sharp_micro,
+                                                ) => app.open_palette_card(card.id)
+                                                Tooltip(content: tr! { "zh-Hans" => "重命名", "zh-Hant" => "重新命名", "en" => "Rename", "ja" => "名前変更", "ko" => "이름 변경" }) {
+                                                    IconButton(
+                                                        id: pm_rename_active,
+                                                        icon: "assets/icons/layer_rename.svg",
+                                                        font_size: 11,
+                                                        height: 22,
+                                                        prominence: plain,
+                                                        variant: sharp_tool,
+                                                        label: tr! { "zh-Hans" => "重命名", "zh-Hant" => "重新命名", "en" => "Rename", "ja" => "名前変更", "ko" => "이름 변경" },
+                                                    ) => draft.palette_rename_card_id.set(card.id)
+                                                }
+                                                match draft.palette_export_format {
+                                                    PaletteExportFormat::Gpl => {
+                                                        Button(
+                                                            id: pm_exp_gpl_a,
+                                                            label: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
+                                                            height: 22,
+                                                            save: draft.export_palette_path,
+                                                            suggested_name: tr! { "zh-Hans" => "palette.gpl", "zh-Hant" => "palette.gpl", "en" => "palette.gpl", "ja" => "palette.gpl", "ko" => "palette.gpl" },
+                                                            variant: sharp_micro,
+                                                        ) => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
+                                                    }
+                                                    PaletteExportFormat::Ase => {
+                                                        Button(
+                                                            id: pm_exp_ase_a,
+                                                            label: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
+                                                            height: 22,
+                                                            save: draft.export_palette_path,
+                                                            suggested_name: tr! { "zh-Hans" => "palette.ase", "zh-Hant" => "palette.ase", "en" => "palette.ase", "ja" => "palette.ase", "ko" => "palette.ase" },
+                                                            variant: sharp_micro,
+                                                        ) => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
+                                                    }
+                                                    PaletteExportFormat::Aseprite => {
+                                                        Button(
+                                                            id: pm_exp_aseprite_a,
+                                                            label: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
+                                                            height: 22,
+                                                            save: draft.export_palette_path,
+                                                            suggested_name: tr! { "zh-Hans" => "palette.aseprite", "zh-Hant" => "palette.aseprite", "en" => "palette.aseprite", "ja" => "palette.aseprite", "ko" => "palette.aseprite" },
+                                                            variant: sharp_micro,
+                                                        ) => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
+                                                    }
+                                                    PaletteExportFormat::Json => {
+                                                        Button(
+                                                            id: pm_exp_json_a,
+                                                            label: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
+                                                            height: 22,
+                                                            save: draft.export_palette_path,
+                                                            suggested_name: tr! { "zh-Hans" => "palette.json", "zh-Hant" => "palette.json", "en" => "palette.json", "ja" => "palette.json", "ko" => "palette.json" },
+                                                            variant: sharp_micro,
+                                                        ) => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
+                                                    }
+                                                }
+                                                IconButton(
+                                                    id: pm_del_active,
+                                                    icon: "assets/icons/trash.svg",
+                                                    font_size: 11,
+                                                    height: 22,
+                                                    prominence: plain,
+                                                    variant: sharp_tool,
+                                                    label: tr! { "zh-Hans" => "删除", "zh-Hant" => "刪除", "en" => "Delete", "ja" => "削除", "ko" => "삭제" },
+                                                ) => app.remove_palette_card(card.id)
+                                            }
+
+                                            if draft.palette_rename_card_id == card.id {
+                                                Row(gap: 6, align: center) {
+                                                    TextInput(
+                                                        id: pm_ren_in_a,
+                                                        label: tr! { "zh-Hans" => "新名称", "zh-Hant" => "新名稱", "en" => "New Name", "ja" => "新しい名前", "ko" => "새 이름" },
+                                                        label_hidden: true,
+                                                        value: draft.palette_rename_text,
+                                                        prompt: tr! { "zh-Hans" => "输入新名称…", "zh-Hant" => "輸入新名稱…", "en" => "Enter new name…", "ja" => "新しい名前を入力…", "ko" => "새 이름 입력…" },
+                                                    )
+                                                    Button(
+                                                        id: pm_ren_ok_a,
+                                                        label: tr! { "zh-Hans" => "确定", "zh-Hant" => "確定", "en" => "Apply", "ja" => "適用", "ko" => "적용" },
+                                                        height: 22,
+                                                        variant: sharp_primary,
+                                                    ) => app.rename_palette_card(card.id, draft.palette_rename_text)
+                                                    Button(
+                                                        id: pm_ren_cancel_a,
+                                                        label: tr! { "zh-Hans" => "取消", "zh-Hant" => "取消", "en" => "Cancel", "ja" => "キャンセル", "ko" => "취소" },
+                                                        height: 22,
+                                                        variant: sharp_micro,
+                                                    ) => draft.palette_rename_card_id.set("")
+                                                }
+                                            }
+
+                                            Flow(gap: 4) {
+                                                ForEach(items: card.swatches, key: id) |swatch| {
+                                                    Stack(variant: swatch_cell, width: 20, height: 20) {
+                                                        Tooltip(
+                                                            content: tr! { "zh-Hans" => "{t}", "zh-Hant" => "{t}", "en" => "{t}", "ja" => "{t}", "ko" => "{t}"; t: swatch.tooltip },
+                                                        ) {
+                                                            Button(
+                                                                id: pm_sw_a,
+                                                                label: swatch.hex,
+                                                                variant: swatch_btn,
+                                                            ) {
+                                                                Image(
+                                                                    source: swatch.image_url,
+                                                                    width: 20,
+                                                                    height: 20,
+                                                                    fit: fill,
+                                                                    label: swatch.hex,
+                                                                )
+                                                            } => app.set_primary_color_argb(swatch.argb)
+                                                        }
+                                                        ContextMenu {
+                                                            MenuItem(
+                                                                id: pm_cm_fg_a,
+                                                                label: tr! { "zh-Hans" => "设为前景色", "zh-Hant" => "設為前景色", "en" => "Set as Foreground", "ja" => "描画色に設定", "ko" => "전경색으로 설정" },
+                                                            ) => app.set_primary_color_argb(swatch.argb)
+                                                            MenuItem(
+                                                                id: pm_cm_bg_a,
+                                                                label: tr! { "zh-Hans" => "设为背景色", "zh-Hant" => "設為背景色", "en" => "Set as Background", "ja" => "背景色に設定", "ko" => "배경색으로 설정" },
+                                                            ) => app.set_secondary_color_argb(swatch.argb)
+                                                            Divider
+                                                            MenuItem(
+                                                                id: pm_cm_del_a,
+                                                                label: tr! { "zh-Hans" => "从调色板移除", "zh-Hant" => "從調色盤移除", "en" => "Remove from Palette", "ja" => "パレットから削除", "ko" => "팔레트에서 제거" },
+                                                                role: destructive,
+                                                            ) => app.remove_color_from_palette(card.id, swatch.index)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    Stack(variant: layer_row) {
+                                        Column(gap: 6, padding: 8) {
+                                            Row(gap: 6, align: center) {
+                                                Button(
+                                                    id: pm_sel_idle,
+                                                    label: card.name,
+                                                    height: 22,
+                                                    prominence: plain,
+                                                    variant: layer_name_idle,
+                                                ) => app.select_palette_card(card.id)
+                                                Text(
+                                                    content: tr! { "zh-Hans" => "{n} 色", "zh-Hant" => "{n} 色", "en" => "{n}", "ja" => "{n}色", "ko" => "{n}색"; n: card.color_count },
+                                                    style: code,
+                                                    emphasis: secondary,
+                                                    lines: 1,
+                                                )
+                                                Spacer
+                                                Tooltip(content: tr! { "zh-Hans" => "存入当前前景色", "zh-Hant" => "存入目前前景色", "en" => "Add Current Foreground", "ja" => "描画色を追加", "ko" => "현재 전경색 추가" }) {
+                                                    IconButton(
+                                                        id: pm_add_fg_idle,
+                                                        icon: "plus",
+                                                        font_size: 11,
+                                                        height: 22,
+                                                        prominence: plain,
+                                                        variant: sharp_tool,
+                                                        label: tr! { "zh-Hans" => "存入前景色", "zh-Hant" => "存入前景色", "en" => "Add Foreground", "ja" => "描画色追加", "ko" => "전경색 추가" },
+                                                    ) => app.add_primary_color_to_palette(card.id)
+                                                }
+                                                Button(
+                                                    id: pm_open_win_idle,
+                                                    label: tr! { "zh-Hans" => "浮窗", "zh-Hant" => "浮窗", "en" => "Float", "ja" => "浮動", "ko" => "플로팅" },
+                                                    height: 22,
+                                                    variant: sharp_micro,
+                                                ) => app.open_palette_card(card.id)
+                                                Tooltip(content: tr! { "zh-Hans" => "重命名", "zh-Hant" => "重新命名", "en" => "Rename", "ja" => "名前変更", "ko" => "이름 변경" }) {
+                                                    IconButton(
+                                                        id: pm_rename_idle,
+                                                        icon: "assets/icons/layer_rename.svg",
+                                                        font_size: 11,
+                                                        height: 22,
+                                                        prominence: plain,
+                                                        variant: sharp_tool,
+                                                        label: tr! { "zh-Hans" => "重命名", "zh-Hant" => "重新命名", "en" => "Rename", "ja" => "名前変更", "ko" => "이름 변경" },
+                                                    ) => draft.palette_rename_card_id.set(card.id)
+                                                }
+                                                match draft.palette_export_format {
+                                                    PaletteExportFormat::Gpl => {
+                                                        Button(
+                                                            id: pm_exp_gpl_i,
+                                                            label: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
+                                                            height: 22,
+                                                            save: draft.export_palette_path,
+                                                            suggested_name: tr! { "zh-Hans" => "palette.gpl", "zh-Hant" => "palette.gpl", "en" => "palette.gpl", "ja" => "palette.gpl", "ko" => "palette.gpl" },
+                                                            variant: sharp_micro,
+                                                        ) => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
+                                                    }
+                                                    PaletteExportFormat::Ase => {
+                                                        Button(
+                                                            id: pm_exp_ase_i,
+                                                            label: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
+                                                            height: 22,
+                                                            save: draft.export_palette_path,
+                                                            suggested_name: tr! { "zh-Hans" => "palette.ase", "zh-Hant" => "palette.ase", "en" => "palette.ase", "ja" => "palette.ase", "ko" => "palette.ase" },
+                                                            variant: sharp_micro,
+                                                        ) => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
+                                                    }
+                                                    PaletteExportFormat::Aseprite => {
+                                                        Button(
+                                                            id: pm_exp_aseprite_i,
+                                                            label: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
+                                                            height: 22,
+                                                            save: draft.export_palette_path,
+                                                            suggested_name: tr! { "zh-Hans" => "palette.aseprite", "zh-Hant" => "palette.aseprite", "en" => "palette.aseprite", "ja" => "palette.aseprite", "ko" => "palette.aseprite" },
+                                                            variant: sharp_micro,
+                                                        ) => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
+                                                    }
+                                                    PaletteExportFormat::Json => {
+                                                        Button(
+                                                            id: pm_exp_json_i,
+                                                            label: tr! { "zh-Hans" => "导出…", "zh-Hant" => "匯出…", "en" => "Export…", "ja" => "書出…", "ko" => "내보내기…" },
+                                                            height: 22,
+                                                            save: draft.export_palette_path,
+                                                            suggested_name: tr! { "zh-Hans" => "palette.json", "zh-Hant" => "palette.json", "en" => "palette.json", "ja" => "palette.json", "ko" => "palette.json" },
+                                                            variant: sharp_micro,
+                                                        ) => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
+                                                    }
+                                                }
+                                                IconButton(
+                                                    id: pm_del_idle,
+                                                    icon: "assets/icons/trash.svg",
+                                                    font_size: 11,
+                                                    height: 22,
+                                                    prominence: plain,
+                                                    variant: sharp_tool,
+                                                    label: tr! { "zh-Hans" => "删除", "zh-Hant" => "刪除", "en" => "Delete", "ja" => "削除", "ko" => "삭제" },
+                                                ) => app.remove_palette_card(card.id)
+                                            }
+
+                                            if draft.palette_rename_card_id == card.id {
+                                                Row(gap: 6, align: center) {
+                                                    TextInput(
+                                                        id: pm_ren_in_i,
+                                                        label: tr! { "zh-Hans" => "新名称", "zh-Hant" => "新名稱", "en" => "New Name", "ja" => "新しい名前", "ko" => "새 이름" },
+                                                        label_hidden: true,
+                                                        value: draft.palette_rename_text,
+                                                        prompt: tr! { "zh-Hans" => "输入新名称…", "zh-Hant" => "輸入新名稱…", "en" => "Enter new name…", "ja" => "新しい名前を入力…", "ko" => "새 이름 입력…" },
+                                                    )
+                                                    Button(
+                                                        id: pm_ren_ok_i,
+                                                        label: tr! { "zh-Hans" => "确定", "zh-Hant" => "確定", "en" => "Apply", "ja" => "適用", "ko" => "적용" },
+                                                        height: 22,
+                                                        variant: sharp_primary,
+                                                    ) => app.rename_palette_card(card.id, draft.palette_rename_text)
+                                                    Button(
+                                                        id: pm_ren_cancel_i,
+                                                        label: tr! { "zh-Hans" => "取消", "zh-Hant" => "取消", "en" => "Cancel", "ja" => "キャンセル", "ko" => "취소" },
+                                                        height: 22,
+                                                        variant: sharp_micro,
+                                                    ) => draft.palette_rename_card_id.set("")
+                                                }
+                                            }
+
+                                            Flow(gap: 4) {
+                                                ForEach(items: card.swatches, key: id) |swatch| {
+                                                    Stack(variant: swatch_cell, width: 20, height: 20) {
+                                                        Tooltip(
+                                                            content: tr! { "zh-Hans" => "{t}", "zh-Hant" => "{t}", "en" => "{t}", "ja" => "{t}", "ko" => "{t}"; t: swatch.tooltip },
+                                                        ) {
+                                                            Button(
+                                                                id: pm_sw_i,
+                                                                label: swatch.hex,
+                                                                variant: swatch_btn,
+                                                            ) {
+                                                                Image(
+                                                                    source: swatch.image_url,
+                                                                    width: 20,
+                                                                    height: 20,
+                                                                    fit: fill,
+                                                                    label: swatch.hex,
+                                                                )
+                                                            } => app.set_primary_color_argb(swatch.argb)
+                                                        }
+                                                        ContextMenu {
+                                                            MenuItem(
+                                                                id: pm_cm_fg_i,
+                                                                label: tr! { "zh-Hans" => "设为前景色", "zh-Hant" => "設為前景色", "en" => "Set as Foreground", "ja" => "描画色に設定", "ko" => "전경색으로 설정" },
+                                                            ) => app.set_primary_color_argb(swatch.argb)
+                                                            MenuItem(
+                                                                id: pm_cm_bg_i,
+                                                                label: tr! { "zh-Hans" => "设为背景色", "zh-Hant" => "設為背景色", "en" => "Set as Background", "ja" => "背景色に設定", "ko" => "배경색으로 설정" },
+                                                            ) => app.set_secondary_color_argb(swatch.argb)
+                                                            Divider
+                                                            MenuItem(
+                                                                id: pm_cm_del_i,
+                                                                label: tr! { "zh-Hans" => "从调色板移除", "zh-Hant" => "從調色盤移除", "en" => "Remove from Palette", "ja" => "パレットから削除", "ko" => "팔레트에서 제거" },
+                                                                role: destructive,
+                                                            ) => app.remove_color_from_palette(card.id, swatch.index)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                                Tooltip(
-                                    content: tr! {
-                                        "zh-Hans" => "删除该色卡",
-                                        "zh-Hant" => "刪除該色卡",
-                                        "en" => "Delete Palette Card",
-                                        "ja" => "この色見本を削除",
-                                        "ko" => "이 색상 카드 삭제"
-                                    },
-                                    detail: tr! {
-                                        "zh-Hans" => "从浮动调色盘管理列表中移除这张色卡。",
-                                        "zh-Hant" => "從浮動調色盤管理清單中移除這張色卡。",
-                                        "en" => "Remove this swatch card from the floating palette list.",
-                                        "ja" => "このパレットカードを管理一覧から削除します。",
-                                        "ko" => "플로팅 팔레트 관리 목록에서 이 색상 카드를 제거합니다."
-                                    },
-                                ) {
-                                    IconButton(
-                                        id: pm_del_card,
-                                        icon: "assets/icons/trash.svg",
-                                        font_size: 12,
-                                        prominence: plain,
-                                        label: tr! { "zh-Hans" => "删除", "zh-Hant" => "刪除", "en" => "Delete", "ja" => "削除", "ko" => "삭제" },
-                                    ) => app.remove_palette_card(card.id)
-                                }
-                            }
                             }
                         }
                     }
-                }
 
-                Divider
-                Row(gap: 8, align: center) {
-                    Spacer
-                    Button(
-                        id: pm_close,
-                        label: tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Close", "ja" => "閉じる", "ko" => "닫기" },
-                        role: cancel,
-                        variant: sharp_btn,
-                    ) => draft.palette_dialog_open.set(false)
+                    Divider
+                    Row(gap: 8, align: center) {
+                        Spacer
+                        Button(
+                            id: pm_close,
+                            label: tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Close", "ja" => "閉じる", "ko" => "닫기" },
+                            role: cancel,
+                            variant: sharp_btn,
+                        ) => draft.palette_dialog_open.set(false)
+                    }
                 }
-            }
             }
         } => draft.palette_dialog_open.set(false)
     }

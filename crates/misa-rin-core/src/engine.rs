@@ -46,13 +46,14 @@ use serde_json::json;
 use crate::{
     actions::{self, WaitingDialogTarget},
     core_state::{
-        brush_preset_from_info, brush_preset_to_info, create_palette_card, create_reference_card,
-        dark_tone_to_pref, layout_to_pref, linear_pos_to_int, locale_to_pref, log_pos_to_size,
-        log_pos_to_zoom, make_layer_from_rgba, normalize_opaque_color_argb, parse_hex_argb,
-        pct_to_ratio, pressure_profile_to_pref, slider_range_to_pref, spray_mode_to_pref,
+        argb_to_hex, brush_preset_from_info, brush_preset_to_info, build_palette_swatch,
+        create_palette_card, create_reference_card, dark_tone_to_pref, layout_to_pref,
+        linear_pos_to_int, locale_to_pref, log_pos_to_size, log_pos_to_zoom, make_layer_from_rgba,
+        normalize_opaque_color_argb, parse_hex_argb, pct_to_ratio, pressure_profile_to_pref,
+        rebuild_palette_card_swatches, slider_range_to_pref, spray_mode_to_pref,
         step_ratio_by_delta, swallow_mode_from_pref, swallow_mode_to_pref, theme_to_pref,
-        ClipboardPixels, CoreState,
-        PendingOpacityTransaction, PendingPerspectiveTransaction, PendingTextDraftTransaction,
+        ClipboardPixels, CoreState, PendingOpacityTransaction, PendingPerspectiveTransaction,
+        PendingTextDraftTransaction,
     },
     cube3d_host::{apply_face_slot, default_cube_object, get_face_slot, Cube3dHost},
     document::{
@@ -509,15 +510,7 @@ impl MisaRinEngine {
                 core.status_notice = format!("已导入动作文件 ({count} 组): {display_name}");
                 Ok(())
             }
-            "gpl" | "ase" | "aseprite" | "json" => {
-                let bytes = file_io::read_bytes(path_str)?;
-                let pal = import_palette(&bytes, &ext, stem.as_deref())
-                    .map_err(|e| CommandError::new("palette_import_failed", e.to_string()))?;
-                let card = create_palette_card(pal.name, &pal.colors, core.palette_cards.len());
-                core.palette_cards.push(card);
-                core.status_notice = format!("已导入调色盘: {display_name}");
-                Ok(())
-            }
+            "gpl" | "ase" | "aseprite" | "json" => Self::import_palette_into_core(core, path_str),
             _ => {
                 let bytes = file_io::read_bytes(path_str)?;
                 let title = stem.as_deref().unwrap_or("导入图像");
@@ -535,6 +528,29 @@ impl MisaRinEngine {
                 Ok(())
             }
         }
+    }
+
+    pub(crate) fn import_palette_into_core(
+        core: &mut CoreState,
+        path_str: &str,
+    ) -> Result<(), CommandError> {
+        let display_name = file_io::display_name(path_str);
+        let ext = file_io::extension_lower(path_str);
+        let stem = Path::new(&display_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let bytes = file_io::read_bytes(path_str)?;
+        let pal = import_palette(&bytes, &ext, stem.as_deref())
+            .map_err(|e| CommandError::new("palette_import_failed", e.to_string()))?;
+        let card = create_palette_card(pal.name, &pal.colors, core.palette_cards.len());
+        let name = card.name.clone();
+        let count = card.color_count;
+        core.add_palette_card_and_activate(card, true);
+        core.status_notice = format!("已导入调色盘: {name} ({count} 色)");
+        Ok(())
     }
 }
 
@@ -3877,6 +3893,153 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn create_palette_card(&mut self, name: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let trimmed = name.trim();
+            let final_name = if trimmed.is_empty() {
+                format!("自定义色板 {}", core.palette_cards.len() + 1)
+            } else {
+                trimmed.to_string()
+            };
+            let card = create_palette_card(final_name.clone(), &[], core.palette_cards.len());
+            core.add_palette_card_and_activate(card, true);
+            core.status_notice = format!("已新建调色盘: {final_name}");
+            Ok(())
+        })
+    }
+
+    fn rename_palette_card(&mut self, card_id: String, name: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                return Err(CommandError::invalid_params("调色盘名称不能为空"));
+            }
+            let idx = core
+                .resolve_palette_card_index(&card_id)
+                .ok_or_else(|| CommandError::new("not_found", "未找到调色盘卡片"))?;
+            core.palette_cards[idx].name = trimmed.to_string();
+            core.save_palette_library();
+            core.status_notice = format!("已重命名调色盘: {trimmed}");
+            Ok(())
+        })
+    }
+
+    fn select_palette_card(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let idx = core
+                .palette_cards
+                .iter()
+                .position(|c| c.id == card_id)
+                .ok_or_else(|| CommandError::new("not_found", "未找到调色盘卡片"))?;
+            core.active_palette_id = core.palette_cards[idx].id.clone();
+            core.save_palette_library();
+            Ok(())
+        })
+    }
+
+    fn open_palette_card(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let idx = core
+                .palette_cards
+                .iter()
+                .position(|c| c.id == card_id)
+                .ok_or_else(|| CommandError::new("not_found", "未找到调色盘卡片"))?;
+            core.active_palette_id = core.palette_cards[idx].id.clone();
+            core.save_palette_library();
+            core.bump_palette_open_revision();
+            Ok(())
+        })
+    }
+
+    fn add_primary_color_to_palette(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let primary = core.prefs.primary_color;
+            let idx = match core.resolve_palette_card_index(&card_id) {
+                Some(idx) => idx,
+                None if card_id.trim().is_empty() => {
+                    let card = create_palette_card(
+                        format!("自定义色板 {}", core.palette_cards.len() + 1),
+                        &[],
+                        core.palette_cards.len(),
+                    );
+                    core.add_palette_card_and_activate(card, false);
+                    core.palette_cards.len() - 1
+                }
+                None => return Err(CommandError::new("not_found", "未找到调色盘卡片")),
+            };
+            let card = &mut core.palette_cards[idx];
+            let next_index = card.swatches.len();
+            let card_id_owned = card.id.clone();
+            card.swatches
+                .push(build_palette_swatch(&card_id_owned, next_index, primary, String::new()));
+            rebuild_palette_card_swatches(card);
+            let card_name = card.name.clone();
+            let hex = argb_to_hex(primary);
+            core.save_palette_library();
+            core.status_notice = format!("已将 {hex} 加入「{card_name}」");
+            Ok(())
+        })
+    }
+
+    fn add_color_to_palette(&mut self, card_id: String, argb: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let norm = normalize_opaque_color_argb(argb);
+            let idx = match core.resolve_palette_card_index(&card_id) {
+                Some(idx) => idx,
+                None if card_id.trim().is_empty() => {
+                    let card = create_palette_card(
+                        format!("自定义色板 {}", core.palette_cards.len() + 1),
+                        &[],
+                        core.palette_cards.len(),
+                    );
+                    core.add_palette_card_and_activate(card, false);
+                    core.palette_cards.len() - 1
+                }
+                None => return Err(CommandError::new("not_found", "未找到调色盘卡片")),
+            };
+            let card = &mut core.palette_cards[idx];
+            let next_index = card.swatches.len();
+            let card_id_owned = card.id.clone();
+            card.swatches
+                .push(build_palette_swatch(&card_id_owned, next_index, norm, String::new()));
+            rebuild_palette_card_swatches(card);
+            let card_name = card.name.clone();
+            let hex = argb_to_hex(norm);
+            core.save_palette_library();
+            core.status_notice = format!("已将 {hex} 加入「{card_name}」");
+            Ok(())
+        })
+    }
+
+    fn remove_color_from_palette(
+        &mut self,
+        card_id: String,
+        index: i64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let idx = core
+                .resolve_palette_card_index(&card_id)
+                .ok_or_else(|| CommandError::new("not_found", "未找到调色盘卡片"))?;
+            let card = &mut core.palette_cards[idx];
+            if index < 0 || (index as usize) >= card.swatches.len() {
+                return Err(CommandError::invalid_params("色块索引越界"));
+            }
+            card.swatches.remove(index as usize);
+            rebuild_palette_card_swatches(card);
+            let card_name = card.name.clone();
+            core.save_palette_library();
+            core.status_notice = format!("已从「{card_name}」移除色块");
+            Ok(())
+        })
+    }
+
+    fn set_palette_extract_count(&mut self, color_count: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.palette_extract_count = color_count.clamp(2, 32);
+            Ok(())
+        })
+    }
+
     fn extract_palette_from_canvas(&mut self, color_count: i64) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             let count = color_count.clamp(2, 32) as usize;
@@ -3885,13 +4048,19 @@ impl misarin::Commands for MisaRinEngine {
                 (doc.width, doc.height, doc.ensure_composite_rgba(false))
             };
             let colors = extract_palette_from_rgba(&rgba, w, h, count);
+            if colors.len() < 2 {
+                core.status_notice =
+                    "画布有效颜色不足（至少需要 2 种不透明颜色），未创建调色盘".to_string();
+                return Ok(());
+            }
             let card = create_palette_card(
                 format!("画布提色 ({})", colors.len()),
                 &colors,
                 core.palette_cards.len(),
             );
-            core.palette_cards.push(card);
-            core.status_notice = format!("已提取 {} 色调色盘", colors.len());
+            let extracted_len = colors.len();
+            core.add_palette_card_and_activate(card, true);
+            core.status_notice = format!("已提取 {extracted_len} 色调色盘");
             Ok(())
         })
     }
@@ -3900,14 +4069,17 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(false, |core| {
             let primary = PaletteColor::from_argb32(core.prefs.primary_color);
             let colors = build_gradient_palette_from_primary(primary);
-            let card = create_palette_card("主色渐变调色盘", &colors, core.palette_cards.len());
-            core.palette_cards.push(card);
+            let name = format!("主色渐变 {}", primary.with_alpha(0xFF).to_hex());
+            let card = create_palette_card(name, &colors, core.palette_cards.len());
+            let count = card.color_count;
+            core.add_palette_card_and_activate(card, true);
+            core.status_notice = format!("已生成 {count} 色主色渐变调色盘");
             Ok(())
         })
     }
 
     fn import_palette_file(&mut self, path: String) -> Result<(), CommandError> {
-        self.with_core(false, |core| Self::open_file_into_core(core, &path))
+        self.with_core(false, |core| Self::import_palette_into_core(core, &path))
     }
 
     fn export_palette_file(
@@ -3917,11 +4089,10 @@ impl misarin::Commands for MisaRinEngine {
         path: String,
     ) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let card = core
-                .palette_cards
-                .iter()
-                .find(|c| c.id == card_id)
+            let idx = core
+                .resolve_palette_card_index(&card_id)
                 .ok_or_else(|| CommandError::new("not_found", "未找到调色盘卡片"))?;
+            let card = &core.palette_cards[idx];
             let colors: Vec<PaletteColor> = card
                 .colors_argb
                 .iter()
@@ -3929,12 +4100,13 @@ impl misarin::Commands for MisaRinEngine {
                 .collect();
             let (fmt, ext) = match format {
                 PaletteExportFormat::Gpl => (PaletteFormat::Gimp, "gpl"),
-                PaletteExportFormat::Aseprite => (PaletteFormat::Aseprite, "ase"),
+                PaletteExportFormat::Ase => (PaletteFormat::Aseprite, "ase"),
+                PaletteExportFormat::Aseprite => (PaletteFormat::Aseprite, "aseprite"),
                 PaletteExportFormat::Json => (PaletteFormat::Json, "json"),
             };
             let bytes = export_palette(fmt, &card.name, &colors)
                 .map_err(|e| CommandError::new("palette_export_failed", e.to_string()))?;
-            let target = file_io::normalize_download_ext(&path, ext);
+            let target = file_io::normalize_export_path_ext(&path, ext);
             let display = file_io::write_bytes(&target, &bytes)?;
             core.status_notice = format!("已导出调色盘: {display}");
             Ok(())
@@ -3943,7 +4115,13 @@ impl misarin::Commands for MisaRinEngine {
 
     fn remove_palette_card(&mut self, card_id: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            let prev_len = core.palette_cards.len();
             core.palette_cards.retain(|c| c.id != card_id);
+            if core.palette_cards.len() != prev_len {
+                core.ensure_valid_active_palette();
+                core.save_palette_library();
+                core.status_notice = "已删除调色盘".to_string();
+            }
             Ok(())
         })
     }
@@ -3953,6 +4131,7 @@ impl misarin::Commands for MisaRinEngine {
             if let Some(card) = core.palette_cards.iter_mut().find(|c| c.id == card_id) {
                 card.pos_x = x;
                 card.pos_y = y;
+                core.save_palette_library();
             }
             Ok(())
         })
@@ -4430,8 +4609,11 @@ impl misarin::Commands for MisaRinEngine {
                 rgba,
                 core.reference_cards.len(),
             );
+            core.active_reference_id = card.id.clone();
             core.reference_cards.push(card);
             core.panels.reference_panel_open = true;
+            core.panels.reference_open_revision = core.panels.reference_open_revision.saturating_add(1);
+            native_bridge::bump_ref_revision();
             core.status_notice = "已从画布创建参考图卡片".to_string();
             Ok(())
         })
@@ -4455,9 +4637,57 @@ impl misarin::Commands for MisaRinEngine {
                 decoded.rgba,
                 core.reference_cards.len(),
             );
+            core.active_reference_id = card.id.clone();
             core.reference_cards.push(card);
             core.panels.reference_panel_open = true;
+            core.panels.reference_open_revision = core.panels.reference_open_revision.saturating_add(1);
+            native_bridge::bump_ref_revision();
             core.status_notice = "已导入参考图卡片".to_string();
+            Ok(())
+        })
+    }
+
+    fn select_reference_card(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if !core.reference_cards.iter().any(|c| c.id == card_id) {
+                return Err(CommandError::new("not_found", "未找到参考图卡片"));
+            }
+            core.active_reference_id = card_id;
+            core.panels.reference_panel_open = true;
+            core.panels.reference_open_revision = core.panels.reference_open_revision.saturating_add(1);
+            native_bridge::bump_ref_revision();
+            Ok(())
+        })
+    }
+
+    fn zoom_reference_card(&mut self, card_id: String, factor: f64) -> Result<(), CommandError> {
+        if !factor.is_finite() || factor <= 0.0 {
+            return Err(CommandError::invalid_params("factor must be positive"));
+        }
+        self.with_core(false, |core| {
+            let card = core
+                .resolve_reference_card_mut(&card_id)
+                .ok_or_else(|| CommandError::new("not_found", "未找到参考图卡片"))?;
+            card.zoom = (card.zoom * factor).clamp(
+                crate::core_state::REF_CARD_ZOOM_MIN,
+                crate::core_state::REF_CARD_ZOOM_MAX,
+            );
+            card.revision = card.revision.saturating_add(1);
+            native_bridge::bump_ref_revision();
+            Ok(())
+        })
+    }
+
+    fn reset_reference_card_view(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let card = core
+                .resolve_reference_card_mut(&card_id)
+                .ok_or_else(|| CommandError::new("not_found", "未找到参考图卡片"))?;
+            card.zoom = 1.0;
+            card.pan_x = 0.0;
+            card.pan_y = 0.0;
+            card.revision = card.revision.saturating_add(1);
+            native_bridge::bump_ref_revision();
             Ok(())
         })
     }
@@ -4474,14 +4704,19 @@ impl misarin::Commands for MisaRinEngine {
         pan_y: f64,
     ) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            if let Some(card) = core.reference_cards.iter_mut().find(|c| c.id == card_id) {
+            if let Some(card) = core.resolve_reference_card_mut(&card_id) {
                 card.pos_x = pos_x;
                 card.pos_y = pos_y;
                 card.width = width.clamp(80.0, 2000.0);
                 card.height = height.clamp(80.0, 2000.0);
-                card.zoom = zoom.clamp(0.25, 16.0);
+                card.zoom = zoom.clamp(
+                    crate::core_state::REF_CARD_ZOOM_MIN,
+                    crate::core_state::REF_CARD_ZOOM_MAX,
+                );
                 card.pan_x = pan_x;
                 card.pan_y = pan_y;
+                card.revision = card.revision.saturating_add(1);
+                native_bridge::bump_ref_revision();
             }
             Ok(())
         })
@@ -4491,6 +4726,29 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(false, |core| {
             core.reference_cards.retain(|c| c.id != card_id);
             mem_images::remove_slot(&format!("ref/{card_id}"));
+            if core.active_reference_id == card_id {
+                core.active_reference_id = core
+                    .reference_cards
+                    .last()
+                    .map(|c| c.id.clone())
+                    .unwrap_or_default();
+            }
+            native_bridge::bump_ref_revision();
+            Ok(())
+        })
+    }
+
+    fn eyedrop_reference_preview(
+        &mut self,
+        card_id: String,
+        u: f64,
+        v: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let argb = core
+                .sample_reference_card_argb(&card_id, u, v)
+                .ok_or_else(|| CommandError::new("not_found", "未找到参考图卡片或采样越界"))?;
+            core.set_primary_color_preview(argb);
             Ok(())
         })
     }
@@ -4502,23 +4760,9 @@ impl misarin::Commands for MisaRinEngine {
         v: f64,
     ) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let card = core
-                .reference_cards
-                .iter()
-                .find(|c| c.id == card_id)
-                .ok_or_else(|| CommandError::new("not_found", "未找到参考图卡片"))?;
-            let x = ((u.clamp(0.0, 1.0) * (card.img_width.saturating_sub(1) as f64)).round() as usize)
-                .min(card.img_width.saturating_sub(1) as usize);
-            let y = ((v.clamp(0.0, 1.0) * (card.img_height.saturating_sub(1) as f64)).round() as usize)
-                .min(card.img_height.saturating_sub(1) as usize);
-            let off = (y * card.img_width as usize + x) * 4;
-            if off + 3 >= card.rgba.len() {
-                return Err(CommandError::invalid_params("out of bounds"));
-            }
-            let argb = ((card.rgba[off + 3] as u32) << 24)
-                | ((card.rgba[off] as u32) << 16)
-                | ((card.rgba[off + 1] as u32) << 8)
-                | (card.rgba[off + 2] as u32);
+            let argb = core
+                .sample_reference_card_argb(&card_id, u, v)
+                .ok_or_else(|| CommandError::new("not_found", "未找到参考图卡片或采样越界"))?;
             core.set_primary_color(argb);
             Ok(())
         })

@@ -1,8 +1,24 @@
-//! 图层混合模式数学与 CPU 合成管线（与原 Dart `CanvasBlendMath` 与 `CanvasExporter._compositeLayers` 1:1 保持一致）。
+//! 图层混合模式数学与 CPU 合成管线（遵循 Photoshop / W3C Compositing 规范）。
 
 use crate::rin::{CanvasLayerBlendMode, CanvasLayerData};
 
 const EPSILON: f64 = 1e-7;
+
+/// 判断混合模式是否属于 Photoshop "Special 8" 填充不透明度模式。
+#[inline]
+pub(crate) fn is_special_fill_opacity_mode(mode: CanvasLayerBlendMode) -> bool {
+    matches!(
+        mode,
+        CanvasLayerBlendMode::ColorBurn
+            | CanvasLayerBlendMode::LinearBurn
+            | CanvasLayerBlendMode::ColorDodge
+            | CanvasLayerBlendMode::LinearDodge
+            | CanvasLayerBlendMode::VividLight
+            | CanvasLayerBlendMode::LinearLight
+            | CanvasLayerBlendMode::HardMix
+            | CanvasLayerBlendMode::Difference
+    )
+}
 
 /// 混合两个 ARGB (`0xAARRGGBB`) 像素，返回混合后的 ARGB 像素。
 pub fn blend_argb(dst: u32, src: u32, mode: CanvasLayerBlendMode, pixel_index: usize) -> u32 {
@@ -16,6 +32,10 @@ pub fn blend_argb(dst: u32, src: u32, mode: CanvasLayerBlendMode, pixel_index: u
     }
 
     let dst_a = (dst >> 24) & 0xff;
+    if dst_a == 0 {
+        return src;
+    }
+
     let sa = src_a as f64 / 255.0;
     let da = dst_a as f64 / 255.0;
 
@@ -27,7 +47,194 @@ pub fn blend_argb(dst: u32, src: u32, mode: CanvasLayerBlendMode, pixel_index: u
     let dg = ((dst >> 8) & 0xff) as f64 / 255.0;
     let db = (dst & 0xff) as f64 / 255.0;
 
-    let (fr, fg, fb) = match mode {
+    let (fr, fg, fb) = blend_rgb_mode(dr, dg, db, sr, sg, sb, mode);
+
+    // W3C / Photoshop 半透明底图合成公式：
+    // Cs' = (1 - da) * Cs + da * B(Cb, Cs)
+    let cs_r = (1.0 - da) * sr + da * fr;
+    let cs_g = (1.0 - da) * sg + da * fg;
+    let cs_b = (1.0 - da) * sb + da * fb;
+
+    let out_a = sa + da * (1.0 - sa);
+    if out_a <= 0.0 {
+        return 0;
+    }
+
+    let rr = (cs_r * sa + dr * da * (1.0 - sa)) / out_a;
+    let rg = (cs_g * sa + dg * da * (1.0 - sa)) / out_a;
+    let rb = (cs_b * sa + db * da * (1.0 - sa)) / out_a;
+
+    (to_byte(out_a) << 24) | (to_byte(rr) << 16) | (to_byte(rg) << 8) | to_byte(rb)
+}
+
+/// 支持独立 `opacity` 与 `fill_opacity`（含 Photoshop Special 8 模式语义）的像素混合。
+pub(crate) fn blend_argb_with_fill(
+    dst: u32,
+    src: u32,
+    opacity: f64,
+    fill_opacity: f64,
+    mode: CanvasLayerBlendMode,
+    pixel_index: usize,
+) -> u32 {
+    let raw_src_a = (src >> 24) & 0xff;
+    if raw_src_a == 0 || opacity <= 0.0 {
+        return dst;
+    }
+    let opa = opacity.clamp(0.0, 1.0);
+    let fill = fill_opacity.clamp(0.0, 1.0);
+
+    if fill >= 1.0 - 1e-6 || !is_special_fill_opacity_mode(mode) {
+        let total_a = (raw_src_a as f64 / 255.0) * opa * fill;
+        if total_a <= 0.0 {
+            return dst;
+        }
+        let eff_src = (to_byte(total_a) << 24) | (src & 0x00FF_FFFF);
+        return blend_argb(dst, eff_src, mode, pixel_index);
+    }
+
+    if fill <= 0.0 {
+        return dst;
+    }
+
+    let sa = (raw_src_a as f64 / 255.0) * opa;
+    if sa <= 0.0 {
+        return dst;
+    }
+
+    let dst_a = (dst >> 24) & 0xff;
+    let sr = ((src >> 16) & 0xff) as f64 / 255.0;
+    let sg = ((src >> 8) & 0xff) as f64 / 255.0;
+    let sb = (src & 0xff) as f64 / 255.0;
+
+    if dst_a == 0 {
+        // 透明底图上，Special 8 模式的源像素按 sa * fill 落盘
+        let out_a = sa * fill;
+        if out_a <= 0.0 {
+            return 0;
+        }
+        return (to_byte(out_a) << 24) | (src & 0x00FF_FFFF);
+    }
+
+    let da = dst_a as f64 / 255.0;
+    let dr = ((dst >> 16) & 0xff) as f64 / 255.0;
+    let dg = ((dst >> 8) & 0xff) as f64 / 255.0;
+    let db = (dst & 0xff) as f64 / 255.0;
+
+    let (fr, fg, fb) = blend_rgb_special_fill(dr, dg, db, sr, sg, sb, fill, mode);
+
+    // Special 8 模式中，在底图不透明区使用 sa（由 opacity 控制），
+    // 在底图透明区（1 - da）仍受 fill 缩放
+    let out_a = sa * fill + da * (1.0 - sa * fill);
+    if out_a <= 0.0 {
+        return 0;
+    }
+
+    // 预乘分解：
+    // - 交叠区 (sa * da): 按 Special-fill 混合结果 fr，叠加到 da 上
+    // - 仅源区 (sa * fill * (1 - da)): 源颜色 sr
+    // - 仅底区 (da * (1 - sa)): 底颜色 dr
+    // 归一化系数 = sa * fill * (1 - da) + sa * da + da * (1 - sa) = da + sa * fill * (1 - da) = out_a!
+    let w_src_only = sa * fill * (1.0 - da);
+    let w_both = sa * da;
+    let w_dst_only = da * (1.0 - sa);
+
+    let rr = (w_src_only * sr + w_both * fr + w_dst_only * dr) / out_a;
+    let rg = (w_src_only * sg + w_both * fg + w_dst_only * dg) / out_a;
+    let rb = (w_src_only * sb + w_both * fb + w_dst_only * db) / out_a;
+
+    (to_byte(out_a) << 24) | (to_byte(rr) << 16) | (to_byte(rg) << 8) | to_byte(rb)
+}
+
+/// 在剪贴组内部对直通底色做 Source-Atop 混合（不改变剪贴组的输出 Alpha）。
+pub(crate) fn blend_atop_rgb(
+    dst_rgb: (f64, f64, f64),
+    src: u32,
+    opacity: f64,
+    fill_opacity: f64,
+    mode: CanvasLayerBlendMode,
+    pixel_index: usize,
+) -> (f64, f64, f64) {
+    let raw_src_a = (src >> 24) & 0xff;
+    if raw_src_a == 0 || opacity <= 0.0 || fill_opacity <= 0.0 {
+        return dst_rgb;
+    }
+    let opa = opacity.clamp(0.0, 1.0);
+    let fill = fill_opacity.clamp(0.0, 1.0);
+    let (dr, dg, db) = dst_rgb;
+    let sr = ((src >> 16) & 0xff) as f64 / 255.0;
+    let sg = ((src >> 8) & 0xff) as f64 / 255.0;
+    let sb = (src & 0xff) as f64 / 255.0;
+
+    if mode == CanvasLayerBlendMode::Dissolve {
+        let sa = (raw_src_a as f64 / 255.0) * opa * fill;
+        let dst_u32 = (0xffu32 << 24) | (to_byte(dr) << 16) | (to_byte(dg) << 8) | to_byte(db);
+        let eff_src = (to_byte(sa) << 24) | (src & 0x00FF_FFFF);
+        let noise = pseudo_random(pixel_index, eff_src, dst_u32);
+        return if noise <= sa { (sr, sg, sb) } else { dst_rgb };
+    }
+
+    if fill < 1.0 - 1e-6 && is_special_fill_opacity_mode(mode) {
+        let sa = (raw_src_a as f64 / 255.0) * opa;
+        let (fr, fg, fb) = blend_rgb_special_fill(dr, dg, db, sr, sg, sb, fill, mode);
+        return (
+            dr * (1.0 - sa) + fr * sa,
+            dg * (1.0 - sa) + fg * sa,
+            db * (1.0 - sa) + fb * sa,
+        );
+    }
+
+    let sa = (raw_src_a as f64 / 255.0) * opa * fill;
+    let (fr, fg, fb) = blend_rgb_mode(dr, dg, db, sr, sg, sb, mode);
+    (
+        dr * (1.0 - sa) + fr * sa,
+        dg * (1.0 - sa) + fg * sa,
+        db * (1.0 - sa) + fb * sa,
+    )
+}
+
+/// 在预乘 Alpha 空间中执行 Photoshop Knockout 挖空：
+/// 将当前缓冲 `cur` 按 `shape_alpha` 向挖空目标底图 `knockout_bg` 插值替换。
+pub(crate) fn apply_knockout_argb(cur: u32, knockout_bg: u32, shape_alpha: f64) -> u32 {
+    let k = shape_alpha.clamp(0.0, 1.0);
+    if k <= 0.0 {
+        return cur;
+    }
+    if k >= 1.0 {
+        return knockout_bg;
+    }
+
+    let ca = ((cur >> 24) & 0xff) as f64 / 255.0;
+    let cr = ((cur >> 16) & 0xff) as f64 / 255.0;
+    let cg = ((cur >> 8) & 0xff) as f64 / 255.0;
+    let cb = (cur & 0xff) as f64 / 255.0;
+
+    let ka = ((knockout_bg >> 24) & 0xff) as f64 / 255.0;
+    let kr = ((knockout_bg >> 16) & 0xff) as f64 / 255.0;
+    let kg = ((knockout_bg >> 8) & 0xff) as f64 / 255.0;
+    let kb = (knockout_bg & 0xff) as f64 / 255.0;
+
+    let out_a = ca * (1.0 - k) + ka * k;
+    if out_a <= 0.0 {
+        return 0;
+    }
+    let out_r = (cr * ca * (1.0 - k) + kr * ka * k) / out_a;
+    let out_g = (cg * ca * (1.0 - k) + kg * ka * k) / out_a;
+    let out_b = (cb * ca * (1.0 - k) + kb * ka * k) / out_a;
+
+    (to_byte(out_a) << 24) | (to_byte(out_r) << 16) | (to_byte(out_g) << 8) | to_byte(out_b)
+}
+
+/// 纯 RGB 混合函数 `B(Cb, Cs)`（`d` 为底图 `Cb`，`s` 为源图 `Cs`）。
+pub(crate) fn blend_rgb_mode(
+    dr: f64,
+    dg: f64,
+    db: f64,
+    sr: f64,
+    sg: f64,
+    sb: f64,
+    mode: CanvasLayerBlendMode,
+) -> (f64, f64, f64) {
+    match mode {
         CanvasLayerBlendMode::Normal | CanvasLayerBlendMode::Dissolve => (sr, sg, sb),
         CanvasLayerBlendMode::Darken => (sr.min(dr), sg.min(dg), sb.min(db)),
         CanvasLayerBlendMode::Multiply => (sr * dr, sg * dg, sb * db),
@@ -42,9 +249,7 @@ pub fn blend_argb(dst: u32, src: u32, mode: CanvasLayerBlendMode, pixel_index: u
             clamp01(db + sb - 1.0),
         ),
         CanvasLayerBlendMode::DarkerColor => {
-            let src_sum = (sr + sg + sb) * sa;
-            let dst_sum = (dr + dg + db) * da;
-            if src_sum < dst_sum {
+            if lum(sr, sg, sb) < lum(dr, dg, db) {
                 (sr, sg, sb)
             } else {
                 (dr, dg, db)
@@ -65,9 +270,7 @@ pub fn blend_argb(dst: u32, src: u32, mode: CanvasLayerBlendMode, pixel_index: u
             (clamp01(dr + sr), clamp01(dg + sg), clamp01(db + sb))
         }
         CanvasLayerBlendMode::LighterColor => {
-            let src_sum = (sr + sg + sb) * sa;
-            let dst_sum = (dr + dg + db) * da;
-            if src_sum > dst_sum {
+            if lum(sr, sg, sb) > lum(dr, dg, db) {
                 (sr, sg, sb)
             } else {
                 (dr, dg, db)
@@ -107,24 +310,46 @@ pub fn blend_argb(dst: u32, src: u32, mode: CanvasLayerBlendMode, pixel_index: u
         CanvasLayerBlendMode::Hue
         | CanvasLayerBlendMode::Saturation
         | CanvasLayerBlendMode::Color
-        | CanvasLayerBlendMode::Luminosity => blend_hsl_modes(sr, sg, sb, dr, dg, db, mode),
-    };
-
-    let out_a = sa + da * (1.0 - sa);
-    if out_a <= 0.0 {
-        return 0;
+        | CanvasLayerBlendMode::Luminosity => blend_hsy_modes(sr, sg, sb, dr, dg, db, mode),
     }
+}
 
-    let rr = (fr * sa + dr * da * (1.0 - sa)) / out_a;
-    let rg = (fg * sa + dg * da * (1.0 - sa)) / out_a;
-    let rb = (fb * sa + db * da * (1.0 - sa)) / out_a;
-
-    let out_alpha = to_byte(out_a);
-    let out_r = to_byte(rr);
-    let out_g = to_byte(rg);
-    let out_b = to_byte(rb);
-
-    (out_alpha << 24) | (out_r << 16) | (out_g << 8) | out_b
+fn blend_rgb_special_fill(
+    dr: f64,
+    dg: f64,
+    db: f64,
+    sr: f64,
+    sg: f64,
+    sb: f64,
+    fill: f64,
+    mode: CanvasLayerBlendMode,
+) -> (f64, f64, f64) {
+    let apply = |d: f64, s: f64| -> f64 {
+        match mode {
+            CanvasLayerBlendMode::ColorBurn => color_burn(1.0 - fill * (1.0 - s), d),
+            CanvasLayerBlendMode::LinearBurn => clamp01(d + fill * (s - 1.0)),
+            CanvasLayerBlendMode::ColorDodge => color_dodge(fill * s, d),
+            CanvasLayerBlendMode::LinearDodge => clamp01(d + fill * s),
+            CanvasLayerBlendMode::VividLight => {
+                if s <= 0.5 {
+                    color_burn(1.0 - fill * (1.0 - 2.0 * s), d)
+                } else {
+                    color_dodge(fill * (2.0 * s - 1.0), d)
+                }
+            }
+            CanvasLayerBlendMode::LinearLight => clamp01(d + fill * (2.0 * s - 1.0)),
+            CanvasLayerBlendMode::HardMix => {
+                if fill >= 1.0 - 1e-6 {
+                    hard_mix(s, d)
+                } else {
+                    clamp01((d + fill * s - fill) / (1.0 - fill))
+                }
+            }
+            CanvasLayerBlendMode::Difference => (d - fill * s).abs(),
+            _ => s,
+        }
+    };
+    (apply(dr, sr), apply(dg, sg), apply(db, sb))
 }
 
 fn blend_dissolve(dst: u32, src: u32, pixel_index: usize) -> u32 {
@@ -174,7 +399,9 @@ fn clamp01(value: f64) -> f64 {
 }
 
 fn color_burn(s: f64, d: f64) -> f64 {
-    if s <= EPSILON {
+    if d >= 1.0 - EPSILON {
+        1.0
+    } else if s <= EPSILON {
         0.0
     } else {
         1.0 - ((1.0 - d) / s).min(1.0)
@@ -182,7 +409,9 @@ fn color_burn(s: f64, d: f64) -> f64 {
 }
 
 fn color_dodge(s: f64, d: f64) -> f64 {
-    if s >= 1.0 - EPSILON {
+    if d <= EPSILON {
+        0.0
+    } else if s >= 1.0 - EPSILON {
         1.0
     } else {
         (d / (1.0 - s)).min(1.0)
@@ -244,66 +473,101 @@ fn pin_light(s: f64, d: f64) -> f64 {
 }
 
 fn hard_mix(s: f64, d: f64) -> f64 {
-    if vivid_light(s, d) < 0.5 {
-        0.0
-    } else {
+    // Photoshop Hard Mix 精确边界语义（等价于 Vivid Light 阈值）：
+    // s + d > 1.0 时为 1.0；当 s + d == 1.0 时仅在 d > 0.5 时为 1.0
+    // （例如 d=0, s=1 -> 0；d=1, s=0 -> 1）。
+    let sum = s + d;
+    if sum > 1.0 + 1e-9 || ((sum - 1.0).abs() <= 1e-9 && d > 0.5) {
         1.0
+    } else {
+        0.0
     }
 }
 
 fn divide(d: f64, s: f64) -> f64 {
-    if s <= EPSILON {
+    if d <= EPSILON {
+        0.0
+    } else if s <= EPSILON {
         1.0
     } else {
         clamp01(d / s)
     }
 }
 
-fn rgb_to_hsl(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
-    let delta = max - min;
-    let l = (max + min) * 0.5;
-    let h = if delta == 0.0 {
-        0.0
-    } else if max == r {
-        60.0 * (((g - b) / delta) % 6.0)
-    } else if max == g {
-        60.0 * (((b - r) / delta) + 2.0)
-    } else {
-        60.0 * (((r - g) / delta) + 4.0)
-    };
-    let h = if h < 0.0 { h + 360.0 } else { h };
-    let s = if delta == 0.0 {
-        0.0
-    } else {
-        delta / (1.0 - (2.0 * l - 1.0).abs()).max(EPSILON)
-    };
-    (h, clamp01(s), clamp01(l))
+#[inline]
+fn lum(r: f64, g: f64, b: f64) -> f64 {
+    0.30 * r + 0.59 * g + 0.11 * b
 }
 
-fn hsl_to_rgb(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
-    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
-    let h_prime = ((h % 360.0) + 360.0) % 360.0 / 60.0;
-    let x = c * (1.0 - ((h_prime % 2.0) - 1.0).abs());
-    let (r1, g1, b1) = if h_prime < 1.0 {
-        (c, x, 0.0)
-    } else if h_prime < 2.0 {
-        (x, c, 0.0)
-    } else if h_prime < 3.0 {
-        (0.0, c, x)
-    } else if h_prime < 4.0 {
-        (0.0, x, c)
-    } else if h_prime < 5.0 {
-        (x, 0.0, c)
-    } else {
-        (c, 0.0, x)
-    };
-    let m = l - c * 0.5;
-    (clamp01(r1 + m), clamp01(g1 + m), clamp01(b1 + m))
+fn clip_color(mut r: f64, mut g: f64, mut b: f64) -> (f64, f64, f64) {
+    let l = lum(r, g, b);
+    let n = r.min(g).min(b);
+    let x = r.max(g).max(b);
+    if n < 0.0 {
+        let denom = l - n;
+        if denom > EPSILON {
+            r = l + ((r - l) * l) / denom;
+            g = l + ((g - l) * l) / denom;
+            b = l + ((b - l) * l) / denom;
+        } else {
+            r = l;
+            g = l;
+            b = l;
+        }
+    }
+    if x > 1.0 {
+        let denom = x - l;
+        if denom > EPSILON {
+            r = l + ((r - l) * (1.0 - l)) / denom;
+            g = l + ((g - l) * (1.0 - l)) / denom;
+            b = l + ((b - l) * (1.0 - l)) / denom;
+        } else {
+            r = l;
+            g = l;
+            b = l;
+        }
+    }
+    (clamp01(r), clamp01(g), clamp01(b))
 }
 
-fn blend_hsl_modes(
+fn set_lum(r: f64, g: f64, b: f64, l: f64) -> (f64, f64, f64) {
+    let d = l - lum(r, g, b);
+    clip_color(r + d, g + d, b + d)
+}
+
+#[inline]
+fn sat(r: f64, g: f64, b: f64) -> f64 {
+    r.max(g).max(b) - r.min(g).min(b)
+}
+
+fn set_sat(r: f64, g: f64, b: f64, s: f64) -> (f64, f64, f64) {
+    let mut c = [r, g, b];
+    let mut idx = [0usize, 1, 2];
+    if c[idx[0]] > c[idx[1]] {
+        idx.swap(0, 1);
+    }
+    if c[idx[1]] > c[idx[2]] {
+        idx.swap(1, 2);
+    }
+    if c[idx[0]] > c[idx[1]] {
+        idx.swap(0, 1);
+    }
+    let (i_min, i_mid, i_max) = (idx[0], idx[1], idx[2]);
+    let c_min = c[i_min];
+    let c_mid = c[i_mid];
+    let c_max = c[i_max];
+    if c_max > c_min {
+        c[i_mid] = ((c_mid - c_min) * s) / (c_max - c_min);
+        c[i_max] = s;
+    } else {
+        c[i_mid] = 0.0;
+        c[i_max] = 0.0;
+    }
+    c[i_min] = 0.0;
+    (c[0], c[1], c[2])
+}
+
+fn blend_hsy_modes(
     sr: f64,
     sg: f64,
     sb: f64,
@@ -312,16 +576,19 @@ fn blend_hsl_modes(
     db: f64,
     mode: CanvasLayerBlendMode,
 ) -> (f64, f64, f64) {
-    let (sh, ss, sl) = rgb_to_hsl(sr, sg, sb);
-    let (dh, ds, dl) = rgb_to_hsl(dr, dg, db);
-    let (h, s, l) = match mode {
-        CanvasLayerBlendMode::Hue => (sh, ds, dl),
-        CanvasLayerBlendMode::Saturation => (dh, ss, dl),
-        CanvasLayerBlendMode::Color => (sh, ss, dl),
-        CanvasLayerBlendMode::Luminosity => (dh, ds, sl),
-        _ => (dh, ds, dl),
-    };
-    hsl_to_rgb(h, s, l)
+    match mode {
+        CanvasLayerBlendMode::Hue => {
+            let (r, g, b) = set_sat(sr, sg, sb, sat(dr, dg, db));
+            set_lum(r, g, b, lum(dr, dg, db))
+        }
+        CanvasLayerBlendMode::Saturation => {
+            let (r, g, b) = set_sat(dr, dg, db, sat(sr, sg, sb));
+            set_lum(r, g, b, lum(dr, dg, db))
+        }
+        CanvasLayerBlendMode::Color => set_lum(sr, sg, sb, lum(dr, dg, db)),
+        CanvasLayerBlendMode::Luminosity => set_lum(dr, dg, db, lum(sr, sg, sb)),
+        _ => (dr, dg, db),
+    }
 }
 
 fn pseudo_random(index: usize, src: u32, dst: u32) -> f64 {
@@ -451,73 +718,110 @@ pub fn composite_layers_argb(
     struct PreparedLayer {
         pixels: Vec<u32>,
         opacity: f64,
-        clipping_mask: bool,
         blend_mode: CanvasLayerBlendMode,
     }
 
-    let prepared: Vec<PreparedLayer> = layers
-        .iter()
-        .filter(|l| l.visible)
-        .map(|l| PreparedLayer {
-            pixels: build_layer_argb(l, width, height),
-            opacity: (l.opacity as f64).clamp(0.0, 1.0),
-            clipping_mask: l.clipping_mask,
-            blend_mode: l.blend_mode,
-        })
-        .collect();
+    struct ClipGroup {
+        base: PreparedLayer,
+        clipped: Vec<PreparedLayer>,
+    }
+
+    // 按自下而上原始顺序划分剪贴组：
+    // 若基底层不可见，紧随其后的所有 clipping_mask == true 图层也一并不可见。
+    let mut groups: Vec<ClipGroup> = Vec::new();
+    let mut i = 0usize;
+    while i < layers.len() {
+        let base_layer = &layers[i];
+        i += 1;
+        if base_layer.clipping_mask {
+            // 位于所有基底层之前的孤立剪贴层不参与渲染
+            continue;
+        }
+        let mut clipped = Vec::new();
+        while i < layers.len() && layers[i].clipping_mask {
+            let child = &layers[i];
+            i += 1;
+            if base_layer.visible && child.visible && child.opacity > 0.0 {
+                clipped.push(PreparedLayer {
+                    pixels: build_layer_argb(child, width, height),
+                    opacity: (child.opacity as f64).clamp(0.0, 1.0),
+                    blend_mode: child.blend_mode,
+                });
+            }
+        }
+        if !base_layer.visible || base_layer.opacity <= 0.0 {
+            continue;
+        }
+        groups.push(ClipGroup {
+            base: PreparedLayer {
+                pixels: build_layer_argb(base_layer, width, height),
+                opacity: (base_layer.opacity as f64).clamp(0.0, 1.0),
+                blend_mode: base_layer.blend_mode,
+            },
+            clipped,
+        });
+    }
 
     let pixel_count = width * height;
     let mut composite = vec![0u32; pixel_count];
 
-    for index in 0..pixel_count {
-        let mut clip_mask: u8 = 0;
-        let mut color: u32 = 0;
-        let mut initialized = false;
-        for layer in &prepared {
-            if layer.opacity <= 0.0 {
-                if !layer.clipping_mask {
-                    clip_mask = 0;
-                }
-                continue;
-            }
-            let src = layer.pixels[index];
-            let src_a = (src >> 24) & 0xff;
-            if !layer.clipping_mask && src_a == 0 {
-                clip_mask = 0;
-            }
-            if src_a == 0 {
-                continue;
-            }
-            let mut total_opacity = layer.opacity;
-            if layer.clipping_mask {
-                if clip_mask == 0 {
+    for group in &groups {
+        if group.clipped.is_empty() {
+            let base = &group.base;
+            for index in 0..pixel_count {
+                let src = base.pixels[index];
+                let src_a = (src >> 24) & 0xff;
+                if src_a == 0 {
                     continue;
                 }
-                total_opacity *= clip_mask as f64 / 255.0;
-                if total_opacity <= 0.0 {
+                let effective_a = (src_a as f64 * base.opacity).round().clamp(0.0, 255.0) as u32;
+                if effective_a == 0 {
                     continue;
                 }
+                let effective_color = (effective_a << 24) | (src & 0x00FF_FFFF);
+                composite[index] = blend_argb(composite[index], effective_color, base.blend_mode, index);
             }
-            let effective_a = (src_a as f64 * total_opacity).round();
-            if effective_a <= 0.0 {
-                if !layer.clipping_mask {
-                    clip_mask = 0;
+        } else {
+            let base = &group.base;
+            for index in 0..pixel_count {
+                let base_src = base.pixels[index];
+                let base_a = (base_src >> 24) & 0xff;
+                if base_a == 0 {
+                    continue;
                 }
-                continue;
-            }
-            let effective_a = effective_a.clamp(0.0, 255.0) as u32;
-            if !layer.clipping_mask {
-                clip_mask = effective_a as u8;
-            }
-            let effective_color = (effective_a << 24) | (src & 0x00FF_FFFF);
-            if !initialized {
-                color = effective_color;
-                initialized = true;
-            } else {
-                color = blend_argb(color, effective_color, layer.blend_mode, index);
+                let base_eff_a = (base_a as f64 * base.opacity).round().clamp(0.0, 255.0) as u32;
+                if base_eff_a == 0 {
+                    continue;
+                }
+
+                // 剪贴组内部：以 base 直通色为底，所有被剪贴层按 Source-Atop 依次混合，
+                // 最终输出 Alpha 严格锁定为 base 的有效 Alpha，不外泄也不二次膨胀。
+                let mut acc_rgb = (
+                    ((base_src >> 16) & 0xff) as f64 / 255.0,
+                    ((base_src >> 8) & 0xff) as f64 / 255.0,
+                    (base_src & 0xff) as f64 / 255.0,
+                );
+                for child in &group.clipped {
+                    let c_src = child.pixels[index];
+                    if (c_src >> 24) & 0xff == 0 {
+                        continue;
+                    }
+                    acc_rgb = blend_atop_rgb(
+                        acc_rgb,
+                        c_src,
+                        child.opacity,
+                        1.0,
+                        child.blend_mode,
+                        index,
+                    );
+                }
+                let group_px = (base_eff_a << 24)
+                    | (to_byte(acc_rgb.0) << 16)
+                    | (to_byte(acc_rgb.1) << 8)
+                    | to_byte(acc_rgb.2);
+                composite[index] = blend_argb(composite[index], group_px, base.blend_mode, index);
             }
         }
-        composite[index] = if initialized { color } else { 0 };
     }
 
     composite
@@ -558,5 +862,102 @@ pub fn unpremultiply_rgba_in_place(rgba: &mut [u8]) {
             px[1] = ((px[1] as u32 * 255 + a / 2) / a).min(255) as u8;
             px[2] = ((px[2] as u32 * 255 + a / 2) / a).min(255) as u8;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backdrop_alpha_compositing_multiply_over_semitransparent() {
+        // dst = 50% red (a=128, r=255, g=0, b=0), src = 50% blue (a=128, r=0, g=0, b=255)
+        // Multiply(red, blue) = (0, 0, 0).
+        // Cs' = (1 - da)*src + da*B = 0.5*(0,0,1) + 0.5*(0,0,0) = (0, 0, 0.5)
+        // out_a = 0.5 + 0.5*0.5 = 0.75 (~192)
+        // out_r = (0 + 1*0.5*0.5)/0.75 = 1/3 (~85)
+        // out_b = (0.5*0.5 + 0)/0.75 = 1/3 (~85)
+        let dst = 0x80FF_0000u32;
+        let src = 0x8000_00FFu32;
+        let out = blend_argb(dst, src, CanvasLayerBlendMode::Multiply, 0);
+        let a = (out >> 24) & 0xff;
+        let r = (out >> 16) & 0xff;
+        let g = (out >> 8) & 0xff;
+        let b = out & 0xff;
+        assert!((a as i32 - 192).abs() <= 1, "a={a}");
+        assert!((r as i32 - 85).abs() <= 2, "r={r}");
+        assert_eq!(g, 0);
+        assert!((b as i32 - 85).abs() <= 2, "b={b}");
+    }
+
+    #[test]
+    fn color_dodge_and_burn_edge_cases() {
+        // ColorDodge: cb==0 -> 0 even when cs==1
+        assert_eq!(color_dodge(1.0, 0.0), 0.0);
+        assert_eq!(color_dodge(1.0, 0.5), 1.0);
+        // ColorBurn: cb==1 -> 1 even when cs==0
+        assert_eq!(color_burn(0.0, 1.0), 1.0);
+        assert_eq!(color_burn(0.0, 0.5), 0.0);
+        // Divide: 0/0 -> 0, >0/0 -> 1
+        assert_eq!(divide(0.0, 0.0), 0.0);
+        assert_eq!(divide(0.5, 0.0), 1.0);
+    }
+
+    #[test]
+    fn hsy_luminosity_and_color_preserve_rec601_lum() {
+        // Pure green (0, 1, 0) has Rec.601 lum = 0.59; pure blue (0, 0, 1) has lum = 0.11.
+        // Color(dst=green, src=blue) should keep lum=0.59 with blue hue -> clip_color lifts R,G.
+        let (r, g, b) = blend_hsy_modes(0.0, 0.0, 1.0, 0.0, 1.0, 0.0, CanvasLayerBlendMode::Color);
+        let l = lum(r, g, b);
+        assert!((l - 0.59).abs() < 1e-4, "expected lum 0.59, got {l}");
+        assert!(b > r && b > g);
+    }
+
+    #[test]
+    fn clipping_mask_preserves_base_alpha_across_multiple_clipped_layers() {
+        let mut base = CanvasLayerData::new("base", "base");
+        base.bitmap = Some(vec![255, 0, 0, 128]); // 50% red
+        base.bitmap_width = Some(1);
+        base.bitmap_height = Some(1);
+        base.bitmap_left = Some(0);
+        base.bitmap_top = Some(0);
+
+        let mut clip1 = CanvasLayerData::new("clip1", "clip1");
+        clip1.clipping_mask = true;
+        clip1.bitmap = Some(vec![0, 255, 0, 128]); // 50% green
+        clip1.bitmap_width = Some(1);
+        clip1.bitmap_height = Some(1);
+        clip1.bitmap_left = Some(0);
+        clip1.bitmap_top = Some(0);
+
+        let mut clip2 = CanvasLayerData::new("clip2", "clip2");
+        clip2.clipping_mask = true;
+        clip2.bitmap = Some(vec![0, 0, 255, 255]); // 100% blue
+        clip2.bitmap_width = Some(1);
+        clip2.bitmap_height = Some(1);
+        clip2.bitmap_left = Some(0);
+        clip2.bitmap_top = Some(0);
+
+        let out = composite_layers_argb(1, 1, &[base, clip1, clip2]);
+        let px = out[0];
+        let a = (px >> 24) & 0xff;
+        let r = (px >> 16) & 0xff;
+        let g = (px >> 8) & 0xff;
+        let b = px & 0xff;
+        // Alpha must strictly stay 128 (never inflated to 192/255), color is 100% blue.
+        assert_eq!(a, 128);
+        assert_eq!((r, g, b), (0, 0, 255));
+    }
+
+    #[test]
+    fn hard_mix_boundary_ties_match_photoshop() {
+        // When s + d == 1.0, Photoshop returns 1.0 iff d > 0.5
+        assert_eq!(hard_mix(1.0, 0.0), 0.0);
+        assert_eq!(hard_mix(0.0, 1.0), 1.0);
+        assert_eq!(hard_mix(0.5, 0.5), 0.0);
+        assert_eq!(hard_mix(0.4, 0.6), 1.0);
+        assert_eq!(hard_mix(0.6, 0.4), 0.0);
+        assert_eq!(hard_mix(0.6, 0.5), 1.0);
+        assert_eq!(hard_mix(0.4, 0.5), 0.0);
     }
 }

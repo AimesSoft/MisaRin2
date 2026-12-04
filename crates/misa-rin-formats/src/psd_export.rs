@@ -270,9 +270,21 @@ fn write_composite_image_section(
     let mut blue = vec![0u8; pixel_count];
 
     for (p, px) in composite_rgba.chunks_exact(4).enumerate() {
-        red[p] = px[0];
-        green[p] = px[1];
-        blue[p] = px[2];
+        let a = px[3] as u32;
+        if a == 255 {
+            red[p] = px[0];
+            green[p] = px[1];
+            blue[p] = px[2];
+        } else if a == 0 {
+            red[p] = 255;
+            green[p] = 255;
+            blue[p] = 255;
+        } else {
+            let inv_a = 255 - a;
+            red[p] = ((px[0] as u32 * a + 255 * inv_a + 127) / 255) as u8;
+            green[p] = ((px[1] as u32 * a + 255 * inv_a + 127) / 255) as u8;
+            blue[p] = ((px[2] as u32 * a + 255 * inv_a + 127) / 255) as u8;
+        }
     }
 
     // 标准 8BPS Image Data Section：单个 2 字节压缩标志 (0 = Raw) + R/G/B 平面通道
@@ -373,5 +385,40 @@ impl BeWriter {
 
     fn into_bytes(self) -> Vec<u8> {
         self.buf
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_composite_preview_mattes_transparency_over_white() {
+        let settings = CanvasSettings {
+            width: 2.0,
+            height: 1.0,
+            background_color: 0xFFFF_FFFF,
+            creation_logic: CanvasCreationLogic::MultiThread,
+        };
+        let mut doc = ProjectDocument::new_project(settings, "matte_test".to_string());
+        let mut layer = CanvasLayerData::new(generate_layer_id(), "L1");
+        // pixel 0: 全透明 (0,0,0,0) -> 白底预览应为 (255,255,255)
+        // pixel 1: 半透明纯红 (255,0,0,128) -> 白底预乘约 (255,127,127)
+        layer.bitmap = Some(vec![0, 0, 0, 0, 255, 0, 0, 128]);
+        layer.bitmap_width = Some(2);
+        layer.bitmap_height = Some(1);
+        layer.bitmap_left = Some(0);
+        layer.bitmap_top = Some(0);
+        doc.layers = vec![layer];
+
+        let bytes = export_psd_bytes(&doc).expect("export PSD");
+        let parsed = psd::Psd::from_bytes(&bytes).expect("parse exported PSD");
+        let r = parsed.image_data_channel_bytes(0).expect("R channel");
+        let g = parsed.image_data_channel_bytes(1).expect("G channel");
+        let b = parsed.image_data_channel_bytes(2).expect("B channel");
+        assert_eq!((r[0], g[0], b[0]), (255, 255, 255));
+        assert_eq!(r[1], 255);
+        assert!((g[1] as i32 - 127).abs() <= 1);
+        assert!((b[1] as i32 - 127).abs() <= 1);
     }
 }

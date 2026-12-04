@@ -75,9 +75,9 @@ impl<'a> Renderer<'a> {
             // If this pixel is out of bounds of this layer we return the pixel below it.
             // If there is no pixel below it we return a transparent pixel
             if (pixel_left as i32) < layer.layer_properties.layer_left
-                || (pixel_left as i32) > layer.layer_properties.layer_right
+                || (pixel_left as i32) >= layer.layer_properties.layer_right
                 || (pixel_top as i32) < layer.layer_properties.layer_top
-                || (pixel_top as i32) > layer.layer_properties.layer_bottom
+                || (pixel_top as i32) >= layer.layer_properties.layer_bottom
             {
                 continue;
             }

@@ -28,6 +28,9 @@ repository = "https://github.com/chinedufn/psd"
 
 [profile.release]
 
+[dependencies.flate2]
+version = "1"
+
 [dependencies.thiserror]
 version = "1"
 

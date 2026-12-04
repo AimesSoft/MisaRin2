@@ -1,226 +1,244 @@
-use crate::psd_channel::PsdChannelCompression;
-use crate::sections::PsdCursor;
-use crate::PsdDepth;
 use thiserror::Error;
 
-/// Represents an malformed image data
+use crate::psd_channel::{
+    rle_decompress_scanlines, undo_zip_prediction, zip_decompress, PsdChannelCompression,
+    MAX_ZIP_DECOMPRESS_BYTES,
+};
+use crate::sections::PsdCursor;
+use crate::PsdDepth;
+
+/// Represents malformed image data
 #[derive(Debug, PartialEq, Error)]
 pub enum ImageDataSectionError {
-    #[error(
-        r#"Only 8 and 16 bit depths are supported at the moment.
-    If you'd like to see 1 and 32 bit depths supported - please open an issue."#
-    )]
-    UnsupportedDepth,
+    /// Invalid or unknown compression method ID
+    #[error("{compression} is an invalid image data compression. Must be 0, 1, 2 or 3")]
+    InvalidCompression {
+        /// Raw compression value
+        compression: u16,
+    },
 
-    #[error("{compression} is an invalid layer channel compression. Must be 0, 1, 2 or 3")]
-    InvalidCompression { compression: u16 },
+    /// Unexpected EOF while parsing image data section
+    #[error("Unexpected end of file while reading image data section")]
+    UnexpectedEof {},
+
+    /// Failed to decompress ZIP stream
+    #[error("Failed to decompress ZIP image data: {0}")]
+    ZipDecompressError(String),
 }
 
-/// The ImageDataSection comes from the final section in the PSD that contains the pixel data
-/// of the final PSD image (the one that comes from combining all of the layers).
-///
-/// # [Adobe Docs](https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/)
-///
-/// The last section of a Photoshop file contains the image pixel data.
-/// Image data is stored in planar order: first all the red data, then all the green data, etc.
-/// Each plane is stored in scan-line order, with no pad bytes,
-///
-/// | Length   | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-/// |----------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-/// | 2        | Compression method: <br> 0 = Raw image data <br> 1 = RLE compressed the image data starts with the byte counts for all the scan lines (rows * channels), with each count stored as a two-byte value. The RLE compressed data follows, with each scan line compressed separately. The RLE compression is the same compression algorithm used by the Macintosh ROM routine PackBits , and the TIFF standard. <br> 2 = ZIP without prediction <br> 3 = ZIP with prediction. |
-/// | Variable | The image data. Planar order = RRR GGG BBB, etc.                                                                                                                                                                                                                                                                                                                                                                                                                         |
+/// The ImageDataSection comes from the final section in the PSD/PSB that contains the
+/// merged/composite planar pixel data (used as the sole Background layer when a PSD has 0 layers).
 #[derive(Debug)]
 pub struct ImageDataSection {
     /// The compression method for the image.
     pub(crate) compression: PsdChannelCompression,
-    /// The red channel of the final image
-    pub(crate) red: ChannelBytes,
-    /// The green channel of the final image
-    pub(crate) green: Option<ChannelBytes>,
-    /// the blue channel of the final image
-    pub(crate) blue: Option<ChannelBytes>,
-    /// the alpha channel of the final image.
-    /// If there is no alpha channel then it is a fully opaque image.
-    pub(crate) alpha: Option<ChannelBytes>,
+    /// Planar channels in file order (e.g. R, G, B, [A...]; C, M, Y, K, [A...]; Gray, [A...]).
+    pub(crate) channels: Vec<ChannelBytes>,
 }
 
 impl ImageDataSection {
-    /// Create an ImageDataSection from the bytes in the corresponding section in a PSD file
-    /// (including the length market)
+    /// Create an ImageDataSection from the bytes in the final section of a PSD/PSB file.
     pub fn from_bytes(
         bytes: &[u8],
         depth: PsdDepth,
+        psd_width: u32,
         psd_height: u32,
         channel_count: u8,
+        is_psb: bool,
     ) -> Result<ImageDataSection, ImageDataSectionError> {
-        let mut cursor = PsdCursor::new(bytes);
         let channel_count = channel_count as usize;
+        if bytes.is_empty() || channel_count == 0 {
+            return Ok(ImageDataSection {
+                compression: PsdChannelCompression::RawData,
+                channels: Vec::new(),
+            });
+        }
 
-        let compression = cursor.read_u16();
-        let compression = PsdChannelCompression::new(compression)
-            .ok_or(ImageDataSectionError::InvalidCompression { compression })?;
+        let mut cursor = PsdCursor::new(bytes);
+        let compression_raw = cursor
+            .try_read_u16()
+            .map_err(|_| ImageDataSectionError::UnexpectedEof {})?;
+        let compression = PsdChannelCompression::new(compression_raw).ok_or(
+            ImageDataSectionError::InvalidCompression {
+                compression: compression_raw,
+            },
+        )?;
 
-        let (red, green, blue, alpha) = match compression {
+        let row_bytes = depth.row_bytes(psd_width);
+        let plane_len = row_bytes.saturating_mul(psd_height as usize);
+
+        let channels = match compression {
             PsdChannelCompression::RawData => {
-                // First 2 bytes were compression bytes
-                let channel_bytes = &bytes[2..];
-                let channel_byte_count = channel_bytes.len();
-
-                let bytes_per_channel = channel_byte_count / channel_count;
-
-                // First bytes are red
-                let mut red = channel_bytes[..bytes_per_channel].into();
-
-                // Next bytes are green
-                let green = if channel_count >= 2 {
-                    Some(ChannelBytes::RawData(
-                        channel_bytes[bytes_per_channel..2 * bytes_per_channel].into(),
-                    ))
-                } else {
-                    None
-                };
-
-                // Then comes blue
-                let blue = if channel_count >= 3 {
-                    Some(ChannelBytes::RawData(
-                        channel_bytes[2 * bytes_per_channel..3 * bytes_per_channel].into(),
-                    ))
-                } else {
-                    None
-                };
-
-                // And optionally alpha bytes
-                let alpha = if channel_count == 4 {
-                    Some(ChannelBytes::RawData(
-                        channel_bytes[3 * bytes_per_channel..4 * bytes_per_channel].to_vec(),
-                    ))
-                } else {
-                    None
-                };
-
-                match depth {
-                    PsdDepth::Eight => (ChannelBytes::RawData(red), green, blue, alpha),
-                    // If this is a 16bit image there will be two bytes per pixel. We
-                    // currently only support one byte per pixel so we convert the 2 bytes
-                    // back down into 1 byte by mapping 0-65535 down to 0-255
-                    PsdDepth::Sixteen => {
-                        for idx in 0..red.len() / 2 {
-                            let bytes = [red[2 * idx], red[2 * idx + 1]];
-                            let bits16 = u16::from_be_bytes(bytes);
-                            red[idx] = (bits16 / 256) as u8;
-                        }
-                        red.truncate(red.len() / 2);
-
-                        (ChannelBytes::RawData(red), green, blue, alpha)
-                    }
-                    _ => return Err(ImageDataSectionError::UnsupportedDepth),
+                let payload = &bytes[2..];
+                let mut planes = Vec::with_capacity(channel_count);
+                for ch in 0..channel_count {
+                    let start = ch.saturating_mul(plane_len).min(payload.len());
+                    let end = start.saturating_add(plane_len).min(payload.len());
+                    planes.push(ChannelBytes::RawData(payload[start..end].to_vec()));
                 }
+                planes
             }
-            // # [Adobe Docs](https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/)
-            //
-            // RLE compressed the image data starts with the byte counts for all the scan lines
-            // (rows * channels), with each count stored as a two-byte value. The RLE compressed
-            // data follows, with each scan line compressed separately. The RLE compression is
-            // the same compression algorithm used by the Macintosh ROM routine PackBits,
-            // and the TIFF standard.
             PsdChannelCompression::RleCompressed => {
-                let mut red_byte_count = 0;
-                let mut green_byte_count = if channel_count >= 2 { Some(0) } else { None };
-                let mut blue_byte_count = if channel_count >= 3 { Some(0) } else { None };
-                let mut alpha_byte_count = if channel_count == 4 { Some(0) } else { None };
+                let h = psd_height as usize;
+                let count_size = if is_psb { 4usize } else { 2usize };
+                let mut per_channel_counts: Vec<Vec<usize>> = Vec::with_capacity(channel_count);
+                let mut per_channel_totals: Vec<usize> = Vec::with_capacity(channel_count);
 
-                for _ in 0..psd_height {
-                    red_byte_count += cursor.read_u16() as usize;
+                for _ in 0..channel_count {
+                    let max_rows = cursor.remaining() / count_size;
+                    let mut counts = Vec::with_capacity(h.min(max_rows));
+                    let mut total: usize = 0;
+                    for _ in 0..h {
+                        let count = if is_psb {
+                            cursor
+                                .try_read_u32()
+                                .map_err(|_| ImageDataSectionError::UnexpectedEof {})?
+                                as usize
+                        } else {
+                            cursor
+                                .try_read_u16()
+                                .map_err(|_| ImageDataSectionError::UnexpectedEof {})?
+                                as usize
+                        };
+                        total = total.saturating_add(count);
+                        counts.push(count);
+                    }
+                    per_channel_counts.push(counts);
+                    per_channel_totals.push(total);
                 }
 
-                if let Some(ref mut green_byte_count) = green_byte_count {
-                    for _ in 0..psd_height {
-                        *green_byte_count += cursor.read_u16() as usize;
-                    }
+                let mut offset = cursor.position() as usize;
+                let mut planes = Vec::with_capacity(channel_count);
+                for (counts, total) in per_channel_counts
+                    .into_iter()
+                    .zip(per_channel_totals.into_iter())
+                {
+                    let start = offset.min(bytes.len());
+                    let end = start.saturating_add(total).min(bytes.len());
+                    planes.push(ChannelBytes::RleCompressed {
+                        data: bytes[start..end].to_vec(),
+                        scanline_lengths: counts,
+                    });
+                    offset = end;
                 }
-
-                if let Some(ref mut blue_byte_count) = blue_byte_count {
-                    for _ in 0..psd_height {
-                        *blue_byte_count += cursor.read_u16() as usize;
-                    }
-                }
-
-                if let Some(ref mut alpha_byte_count) = alpha_byte_count {
-                    for _ in 0..psd_height {
-                        *alpha_byte_count += cursor.read_u16() as usize;
-                    }
-                }
-
-                // 2 bytes for compression level, then 2 bytes for each scanline of each channel
-                // We're skipping over the bytes that describe the length of each scanling since
-                // we don't currently use them. We might re-think this in the future when we
-                // implement serialization of a Psd back into bytes.. But not a concern at the
-                // moment.
-                let channel_data_start = 2 + (channel_count * psd_height as usize * 2);
-
-                let (red_start, red_end) =
-                    (channel_data_start, channel_data_start + red_byte_count);
-
-                let red = bytes[red_start..red_end].into();
-
-                let green = match green_byte_count {
-                    Some(green_byte_count) => {
-                        let green_start = red_end;
-                        let green_end = green_start + green_byte_count;
-                        Some(ChannelBytes::RleCompressed(
-                            bytes[green_start..green_end].into(),
-                        ))
-                    }
-                    None => None,
-                };
-
-                let blue = match blue_byte_count {
-                    Some(blue_byte_count) => {
-                        let blue_start = red_end + green_byte_count.unwrap();
-                        let blue_end = blue_start + blue_byte_count;
-                        Some(ChannelBytes::RleCompressed(
-                            bytes[blue_start..blue_end].into(),
-                        ))
-                    }
-                    None => None,
-                };
-
-                let alpha = match alpha_byte_count {
-                    Some(alpha_byte_count) => {
-                        let alpha_start =
-                            red_end + green_byte_count.unwrap() + blue_byte_count.unwrap();
-                        let alpha_end = alpha_start + alpha_byte_count;
-                        Some(ChannelBytes::RleCompressed(
-                            bytes[alpha_start..alpha_end].into(),
-                        ))
-                    }
-                    None => None,
-                };
-
-                (ChannelBytes::RleCompressed(red), green, blue, alpha)
+                planes
             }
-            PsdChannelCompression::ZipWithoutPrediction => unimplemented!(
-                r#"Zip without prediction compression is currently unsupported.
-                Please open an issue"#
-            ),
-            PsdChannelCompression::ZipWithPrediction => unimplemented!(
-                r#"Zip with prediction compression is currently unsupported.
-                Please open an issue"#
-            ),
+            PsdChannelCompression::ZipWithoutPrediction
+            | PsdChannelCompression::ZipWithPrediction => {
+                let payload = &bytes[2..];
+                let expected_total_len = plane_len.saturating_mul(channel_count);
+                let max_output_bytes = expected_total_len
+                    .saturating_add(4096)
+                    .min(MAX_ZIP_DECOMPRESS_BYTES);
+                let mut decompressed = zip_decompress(payload, max_output_bytes)
+                    .map_err(ImageDataSectionError::ZipDecompressError)?;
+                let mut planes = Vec::with_capacity(channel_count);
+                let is_pred = compression == PsdChannelCompression::ZipWithPrediction;
+                for ch in 0..channel_count {
+                    let start = ch.saturating_mul(plane_len).min(decompressed.len());
+                    let end = start.saturating_add(plane_len).min(decompressed.len());
+                    let mut plane = decompressed[start..end].to_vec();
+                    if is_pred {
+                        undo_zip_prediction(&mut plane, psd_width, psd_height, depth);
+                    }
+                    planes.push(ChannelBytes::RawData(plane));
+                }
+                decompressed.clear();
+                planes
+            }
         };
 
         Ok(ImageDataSection {
             compression,
-            red,
-            green,
-            blue,
-            alpha,
+            channels,
         })
+    }
+
+    /// Number of decoded planar channels in this image data section.
+    pub fn channel_count(&self) -> usize {
+        self.channels.len()
+    }
+
+    /// Get the decompressed native-depth bytes for planar channel `index`.
+    pub fn channel_bytes(&self, index: usize) -> Option<Vec<u8>> {
+        self.channels.get(index).map(ChannelBytes::decompress)
     }
 }
 
 #[derive(Debug, Clone)]
 pub enum ChannelBytes {
     RawData(Vec<u8>),
-    RleCompressed(Vec<u8>),
+    RleCompressed {
+        data: Vec<u8>,
+        scanline_lengths: Vec<usize>,
+    },
+    ZipWithoutPrediction {
+        data: Vec<u8>,
+        expected_len: usize,
+    },
+    ZipWithPrediction {
+        data: Vec<u8>,
+        width: u32,
+        height: u32,
+        depth: PsdDepth,
+    },
+}
+
+impl ChannelBytes {
+    /// Compression type of this channel payload.
+    pub fn compression(&self) -> PsdChannelCompression {
+        match self {
+            ChannelBytes::RawData(_) => PsdChannelCompression::RawData,
+            ChannelBytes::RleCompressed { .. } => PsdChannelCompression::RleCompressed,
+            ChannelBytes::ZipWithoutPrediction { .. } => {
+                PsdChannelCompression::ZipWithoutPrediction
+            }
+            ChannelBytes::ZipWithPrediction { .. } => PsdChannelCompression::ZipWithPrediction,
+        }
+    }
+
+    /// Decompress this channel into native-depth raw planar bytes.
+    pub fn decompress(&self) -> Vec<u8> {
+        match self {
+            ChannelBytes::RawData(data) => data.clone(),
+            ChannelBytes::RleCompressed {
+                data,
+                scanline_lengths,
+            } => rle_decompress_scanlines(data, scanline_lengths),
+            ChannelBytes::ZipWithoutPrediction { data, expected_len } => {
+                let max_output_bytes = expected_len
+                    .saturating_add(64)
+                    .min(MAX_ZIP_DECOMPRESS_BYTES);
+                zip_decompress(data, max_output_bytes).unwrap_or_default()
+            }
+            ChannelBytes::ZipWithPrediction {
+                data,
+                width,
+                height,
+                depth,
+            } => {
+                let expected_len = depth.row_bytes(*width).saturating_mul(*height as usize);
+                let max_output_bytes = expected_len
+                    .saturating_add(64)
+                    .min(MAX_ZIP_DECOMPRESS_BYTES);
+                let mut out = zip_decompress(data, max_output_bytes).unwrap_or_default();
+                undo_zip_prediction(&mut out, *width, *height, *depth);
+                out
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rle_image_data_malformed_huge_height_returns_eof_without_oom() {
+        // Compression = 1 (RLE), only 4 trailing bytes, yet header claims height = u32::MAX.
+        let bytes = [0x00, 0x01, 0x00, 0x00, 0x00, 0x00];
+        let err = ImageDataSection::from_bytes(&bytes, PsdDepth::Eight, 1, u32::MAX, 3, true)
+            .expect_err("truncated RLE scanline table must fail with UnexpectedEof");
+        assert_eq!(err, ImageDataSectionError::UnexpectedEof {});
+    }
 }

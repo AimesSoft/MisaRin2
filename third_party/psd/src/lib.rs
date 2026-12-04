@@ -1,7 +1,4 @@
-//! Data structures and methods for working with PSD files.
-//!
-//! You are encouraged to read the PSD specification before contributing to this codebase.
-//! This will help you better understand the current approach and discover ways to improve it.
+//! Data structures and methods for working with PSD and PSB files.
 //!
 //! psd spec: https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/
 
@@ -19,14 +16,26 @@ use sections::layer_and_mask_information_section::layer::PsdLayerError;
 
 use crate::psd_channel::IntoRgba;
 pub use crate::psd_channel::{PsdChannelCompression, PsdChannelKind};
-pub use crate::sections::file_header_section::{ColorMode, PsdDepth};
+pub use crate::sections::file_header_section::{ColorMode, PsdDepth, PsdVersion};
 use crate::sections::image_data_section::ChannelBytes;
 use crate::sections::image_data_section::ImageDataSection;
 pub use crate::sections::image_resources_section::ImageResource;
 use crate::sections::image_resources_section::ImageResourcesSection;
 pub use crate::sections::image_resources_section::{DescriptorField, UnitFloatStructure};
-pub use crate::sections::layer_and_mask_information_section::layer::PsdGroup;
-pub use crate::sections::layer_and_mask_information_section::layer::PsdLayer;
+pub use crate::sections::layer_and_mask_information_section::adjustment::{
+    AdjustmentLayerData, ArtboardData, CurveChannel, CurveChannelData, HueSatRange,
+    LevelsChannelRecord,
+};
+pub use crate::sections::layer_and_mask_information_section::effects::{
+    BevelDirection, BevelEmbossEffect, BevelStyle, ColorOverlayEffect, DropShadowEffect,
+    GradientOverlayEffect, InnerGlowEffect, InnerShadowEffect, LayerEffects, OuterGlowEffect,
+    PatternData, PatternFillData, PatternOverlayEffect, SatinEffect, StrokeEffect, StrokePaint,
+    StrokePosition,
+};
+pub use crate::sections::layer_and_mask_information_section::layer::{
+    BlendMode, GradientColorStop, GradientFillData, GradientOpacityStop, GradientStopColor,
+    LayerMaskData, PsdGroup, PsdLayer, PsdNode, VectorBezierKnot, VectorMaskData, VectorSubpath,
+};
 use crate::sections::layer_and_mask_information_section::LayerAndMaskInformationSection;
 use crate::sections::MajorSections;
 
@@ -37,9 +46,7 @@ mod psd_channel;
 mod render;
 mod sections;
 
-/// An list of errors returned when processing PSD file.
-///
-/// This list is intended to grow over time and it is not recommended to exhaustively match against it.
+/// A list of errors returned when processing a PSD/PSB file.
 #[derive(PartialEq, Debug, Error)]
 #[non_exhaustive]
 pub enum PsdError {
@@ -57,54 +64,48 @@ pub enum PsdError {
     ResourceError(ImageResourcesSectionError),
 }
 
-/// Represents the contents of a PSD file
-///
-/// ## PSB Support
-///
-/// We do not currently support PSB since the original authors didn't need it, but adding
-/// support should be trivial. If you'd like to support PSB please open an issue.
+/// Represents the contents of a PSD or PSB file.
 #[derive(Debug)]
 pub struct Psd {
     file_header_section: FileHeaderSection,
+    color_mode_data: Vec<u8>,
     image_resources_section: ImageResourcesSection,
     layer_and_mask_information_section: LayerAndMaskInformationSection,
     image_data_section: ImageDataSection,
 }
 
 impl Psd {
-    /// Create a Psd from a byte slice.
-    ///
-    /// You'll typically get these bytes from a PSD file.
-    ///
-    /// # Example
-    ///
-    /// ```ignore
-    /// let psd_bytes = include_bytes!("./my-psd-file.psd");
-    ///
-    /// let psd = Psd::from_bytes(psd_bytes);
-    /// ```
+    /// Create a Psd from a byte slice (supports both PSD v1 and PSB v2).
     pub fn from_bytes(bytes: &[u8]) -> Result<Psd, PsdError> {
         let major_sections = MajorSections::from_bytes(bytes).map_err(PsdError::HeaderError)?;
 
         let file_header_section = FileHeaderSection::from_bytes(major_sections.file_header)
             .map_err(PsdError::HeaderError)?;
 
+        let is_psb = major_sections.is_psb || file_header_section.is_psb();
         let psd_width = file_header_section.width.0;
         let psd_height = file_header_section.height.0;
         let channel_count = file_header_section.channel_count.count();
+        let depth = file_header_section.depth;
+
+        let color_mode_data = major_sections.color_mode_data.to_vec();
 
         let layer_and_mask_information_section = LayerAndMaskInformationSection::from_bytes(
             major_sections.layer_and_mask,
             psd_width,
             psd_height,
+            is_psb,
+            depth,
         )
         .map_err(PsdError::LayerError)?;
 
         let image_data_section = ImageDataSection::from_bytes(
             major_sections.image_data,
-            file_header_section.depth,
+            depth,
+            psd_width,
             psd_height,
             channel_count,
+            is_psb,
         )
         .map_err(PsdError::ImageError)?;
 
@@ -114,6 +115,7 @@ impl Psd {
 
         Ok(Psd {
             file_header_section,
+            color_mode_data,
             image_resources_section,
             layer_and_mask_information_section,
             image_data_section,
@@ -142,6 +144,32 @@ impl Psd {
     pub fn color_mode(&self) -> ColorMode {
         self.file_header_section.color_mode
     }
+
+    /// The PSD/PSB version (`One` for PSD, `Two` for PSB)
+    pub fn version(&self) -> PsdVersion {
+        self.file_header_section.version
+    }
+
+    /// Whether this file is a PSB (Large Document Format, version 2)
+    pub fn is_psb(&self) -> bool {
+        self.file_header_section.is_psb()
+    }
+
+    /// The number of channels declared in the file header (1..=56)
+    pub fn channel_count(&self) -> u8 {
+        self.file_header_section.channel_count.count()
+    }
+
+    /// Raw bytes from the Color Mode Data section (e.g., 768-byte LUT for Indexed color)
+    pub fn color_mode_data(&self) -> &[u8] {
+        &self.color_mode_data
+    }
+
+    /// Whether the merged image data's first alpha channel represents transparency
+    /// (true when `layer_count < 0` or `Mtrn`/`Mt16`/`Mt32` is present).
+    pub fn has_merged_alpha(&self) -> bool {
+        self.layer_and_mask_information_section.has_merged_alpha
+    }
 }
 
 // Methods for working with layers
@@ -160,7 +188,7 @@ impl Psd {
 
     /// Get a layer by index.
     ///
-    /// index 0 is the bottom layer, index 1 is the layer above that, etc
+    /// index 0 is the top layer, index 1 is the layer below that, etc.
     pub fn layer_by_idx(&self, idx: usize) -> &PsdLayer {
         self.layer_and_mask_information_section
             .layers
@@ -173,8 +201,12 @@ impl Psd {
         &self.layer_and_mask_information_section.groups
     }
 
+    /// Get the ordered hierarchical layer tree (top-to-bottom, matching Photoshop's Layers panel).
+    pub fn layer_tree(&self) -> &[PsdNode] {
+        &self.layer_and_mask_information_section.layer_tree
+    }
+
     /// Get the group ID's in the order that they appear in Photoshop.
-    /// (i.e. from the bottom of layers view to the top of the layers view).
     pub fn group_ids_in_order(&self) -> &Vec<u32> {
         self.layer_and_mask_information_section
             .groups
@@ -194,34 +226,18 @@ impl Psd {
 
     /// Given a filter, combine all layers in the PSD that pass the filter into a vector
     /// of RGBA pixels.
-    ///
-    /// We'll start from the top most layer and iterate through the pixels.
-    ///
-    /// If the pixel is transparent, recursively blend it with the pixels below it until
-    /// we hit an opaque pixel or we hit the bottom of the stack.
-    ///
-    /// TODO: Take the layer's blend mode into account when blending layers. Right now
-    /// we just use ONE_MINUS_SRC_ALPHA blending regardless of the layer.
     pub fn flatten_layers_rgba(
         &self,
         filter: &dyn Fn((usize, &PsdLayer)) -> bool,
     ) -> Result<Vec<u8>, PsdError> {
-        // When you create a PSD but don't create any new layers the bottom layer might not
-        // show up in the layer and mask information section, so we won't see any layers.
-        //
-        // TODO: We should try and figure out where the layer name is so that we can return
-        // a completely transparent image if it is filtered out. But this should be a rare
-        // use case so we can just always return the final image for now.
         if self.layers().is_empty() {
             return Ok(self.rgba());
         }
 
-        // Filter out layers based on the passed in filter.
         let layers_to_flatten_top_down: Vec<&PsdLayer> = self
             .layers()
             .iter()
             .enumerate()
-            // here we filter transparent layers and invisible layers
             .filter(|(_, layer)| (layer.opacity > 0 && layer.visible) || layer.clipping_mask)
             .filter(|(idx, layer)| filter((*idx, layer)))
             .map(|(_, layer)| layer)
@@ -229,22 +245,14 @@ impl Psd {
 
         let pixel_count = self.width() * self.height();
 
-        // If there aren't any layers left after filtering we return a complete transparent image.
         if layers_to_flatten_top_down.is_empty() {
             return Ok(vec![0; pixel_count as usize * 4]);
         }
 
-        // During the process of flattening the PSD we might need to look at the pixels on one of
-        // the layers below if an upper layer is transparent.
-        //
-        // Anytime we need to calculate the RGBA for a layer we cache it so that we don't need
-        // to perform that operation again.
         let renderer = render::Renderer::new(&layers_to_flatten_top_down, self.width() as usize);
 
         let mut flattened_pixels = Vec::with_capacity((pixel_count * 4) as usize);
 
-        // Iterate over each pixel and, if it is transparent, blend it with the pixel below it
-        // recursively.
         for pixel_idx in 0..pixel_count as usize {
             let left = pixel_idx % self.width() as usize;
             let top = pixel_idx / self.width() as usize;
@@ -262,17 +270,27 @@ impl Psd {
     }
 }
 
-// Methods for working with the final flattened image data
+// Methods for working with the final flattened image data section
 impl Psd {
-    /// Get the RGBA pixels for the PSD
-    /// [ R,G,B,A, R,G,B,A, R,G,B,A, ...]
+    /// Get the RGBA pixels for the PSD (legacy 8-bit helper)
     pub fn rgba(&self) -> Vec<u8> {
         self.generate_rgba()
     }
 
-    /// Get the compression level for the flattened image data
+    /// Get the compression level for the flattened image data section
     pub fn compression(&self) -> &PsdChannelCompression {
         &self.image_data_section.compression
+    }
+
+    /// Number of planar channels present in the Image Data Section
+    pub fn image_data_channel_count(&self) -> usize {
+        self.image_data_section.channel_count()
+    }
+
+    /// Get decompressed native-depth bytes for planar channel `index` in the Image Data Section
+    /// (used for 0-layer flat PSD/PSB files).
+    pub fn image_data_channel_bytes(&self, index: usize) -> Option<Vec<u8>> {
+        self.image_data_section.channel_bytes(index)
     }
 }
 
@@ -282,34 +300,92 @@ impl Psd {
     pub fn resources(&self) -> &Vec<ImageResource> {
         &self.image_resources_section.resources
     }
+
+    /// Embedded ICC color profile bytes from Image Resource ID `1039`, if present.
+    pub fn icc_profile(&self) -> Option<&[u8]> {
+        self.image_resources_section.icc_profile.as_deref()
+    }
+
+    /// Document Global Light Angle in degrees from Image Resource ID `1037` (defaults to `120`).
+    pub fn global_angle(&self) -> i32 {
+        self.image_resources_section.global_angle.unwrap_or(120)
+    }
+
+    /// Document Global Light Altitude in degrees from Image Resource ID `1049` (defaults to `30`).
+    pub fn global_altitude(&self) -> i32 {
+        self.image_resources_section.global_altitude.unwrap_or(30)
+    }
+
+    /// Document-level patterns parsed from section-level `Patt` / `Pat2` / `Pat3` blocks.
+    pub fn patterns(&self) -> &[PatternData] {
+        &self.layer_and_mask_information_section.patterns
+    }
+
+    /// Look up a document-level pattern by its UUID (`Idnt`), falling back to name match.
+    pub fn pattern_by_id(&self, id: &str, name_fallback: &str) -> Option<&PatternData> {
+        if !id.is_empty() {
+            if let Some(p) = self
+                .layer_and_mask_information_section
+                .patterns
+                .iter()
+                .find(|p| p.id == id)
+            {
+                return Some(p);
+            }
+        }
+        if !name_fallback.is_empty() {
+            if let Some(p) = self
+                .layer_and_mask_information_section
+                .patterns
+                .iter()
+                .find(|p| p.name == name_fallback)
+            {
+                return Some(p);
+            }
+        }
+        None
+    }
 }
 
 impl IntoRgba for Psd {
-    /// The PSD's final image is always the same size as the PSD so we don't need to transform
-    /// indices like we do with layers.
     fn rgba_idx(&self, idx: usize) -> Option<usize> {
         Some(idx)
     }
 
-    fn red(&self) -> &ChannelBytes {
-        &self.image_data_section.red
+    fn red(&self) -> Option<&ChannelBytes> {
+        self.image_data_section.channels.get(0)
     }
 
     fn green(&self) -> Option<&ChannelBytes> {
         match self.color_mode() {
-            // For 16 bit grayscale images I'm sometimes seeing two channels.
-            // Really not sure what the second channel is so until we know what it is we're ignoring it..
-            ColorMode::Grayscale => None,
-            _ => self.image_data_section.green.as_ref(),
+            ColorMode::Grayscale | ColorMode::Duotone | ColorMode::Bitmap | ColorMode::Indexed => {
+                None
+            }
+            _ => self.image_data_section.channels.get(1),
         }
     }
 
     fn blue(&self) -> Option<&ChannelBytes> {
-        self.image_data_section.blue.as_ref()
+        match self.color_mode() {
+            ColorMode::Grayscale | ColorMode::Duotone | ColorMode::Bitmap | ColorMode::Indexed => {
+                None
+            }
+            _ => self.image_data_section.channels.get(2),
+        }
     }
 
     fn alpha(&self) -> Option<&ChannelBytes> {
-        self.image_data_section.alpha.as_ref()
+        if self.has_merged_alpha() {
+            match self.color_mode() {
+                ColorMode::Grayscale | ColorMode::Duotone => {
+                    self.image_data_section.channels.get(1)
+                }
+                ColorMode::Cmyk => self.image_data_section.channels.get(4),
+                _ => self.image_data_section.channels.get(3),
+            }
+        } else {
+            self.image_data_section.channels.get(3)
+        }
     }
 
     fn psd_width(&self) -> u32 {
@@ -327,12 +403,12 @@ mod tests {
 
     use super::*;
 
-    // Makes sure non PSD files get caught right away before getting a chance to create problems
     #[test]
     fn psd_signature_fail() {
-        let psd = include_bytes!("../tests/fixtures/green-1x1.png");
+        let png_header = b"\x89PNG\r\n\x1a\n000000000000000000000000";
 
-        let err = Psd::from_bytes(psd).expect_err("Psd::from_bytes() didn't catch the PNG file");
+        let err =
+            Psd::from_bytes(png_header).expect_err("Psd::from_bytes() didn't catch the PNG file");
 
         assert_eq!(
             err,

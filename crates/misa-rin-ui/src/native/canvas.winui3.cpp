@@ -3808,17 +3808,13 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         }
 
         if (canvasBitmap) {
-            double physScaleX = zoom * static_cast<double>(lastScaleX);
-            double physScaleY = zoom * static_cast<double>(lastScaleY);
-            bool isIntegerPhysicalScale =
-                physScaleX >= 1.0 &&
-                physScaleY >= 1.0 &&
-                std::fabs(physScaleX - std::round(physScaleX)) < 1e-3 &&
-                std::fabs(physScaleY - std::round(physScaleY)) < 1e-3;
-            bool useNearest = (zoom >= 4.0) || showPixelGrid || overlayPixelGrid || isIntegerPhysicalScale;
+            // Align with macOS Metal/CG, Linux GTK, Android Compose, and Web:
+            // keep crisp nearest-neighbor at >= 100% zoom regardless of DPI scale,
+            // and use hardware multi-sample anti-aliased filtering when zoomed out < 100%.
+            bool useNearest = (zoom >= 1.0);
             D2D1_INTERPOLATION_MODE interp = useNearest
                 ? D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
-                : D2D1_INTERPOLATION_MODE_LINEAR;
+                : D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR;
             d2dContext->DrawBitmap(canvasBitmap.get(), &canvasRect, 1.0f, interp, nullptr, nullptr);
         }
 

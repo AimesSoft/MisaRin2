@@ -63,6 +63,7 @@ use crate::{
         ActiveStrokeSession, ActiveTextPreview, BrushDrawParams, CurvePenInteractiveState,
         LayerMetaSnapshot, LayerOverflowBuffer, LiveDocument, LiveLayer, LiveReferenceCard,
         PerspectivePenPreview, SelectionPreviewOverlay, ShapePreviewOverlay,
+        LAYER_THUMB_CHECKER_CELL, NAV_THUMB_CHECKER_CELL,
     },
     mem_images,
     text_editor::{
@@ -407,8 +408,13 @@ impl ThumbDebouncer {
                     // `Arc::strong_count` returns to 1 as fast as possible.
                     let mut rendered_layers = Vec::with_capacity(dirty_layers.len());
                     for (layer_id, orig_pixel_gen, pixels_arc) in dirty_layers {
-                        let (tw, th, thumb_rgba) =
-                            render_argb_thumbnail_rgba(&pixels_arc, w, h, 128, 4);
+                        let (tw, th, thumb_rgba) = render_argb_thumbnail_rgba(
+                            &pixels_arc,
+                            w,
+                            h,
+                            128,
+                            LAYER_THUMB_CHECKER_CELL,
+                        );
                         drop(pixels_arc);
                         let url = mem_images::put_rgba(
                             &format!("layer/{doc_id}/{layer_id}"),
@@ -419,7 +425,12 @@ impl ThumbDebouncer {
                         rendered_layers.push((layer_id, orig_pixel_gen, url));
                     }
                     let nav_url = nav_sample.map(|(nw, nh, mut nav_rgba)| {
-                        finalize_sampled_rgba_thumbnail(&mut nav_rgba, nw, nh, 6);
+                        finalize_sampled_rgba_thumbnail(
+                            &mut nav_rgba,
+                            nw,
+                            nh,
+                            NAV_THUMB_CHECKER_CELL,
+                        );
                         mem_images::put_rgba(&format!("navigator/{doc_id}"), &nav_rgba, nw, nh)
                     });
 
@@ -2132,7 +2143,13 @@ impl CoreState {
         let mut updated = false;
         for layer in &mut doc.layers {
             if layer.thumb_dirty {
-                let (tw, th, thumb_rgba) = render_argb_thumbnail_rgba(&layer.pixels, w, h, 128, 4);
+                let (tw, th, thumb_rgba) = render_argb_thumbnail_rgba(
+                    &layer.pixels,
+                    w,
+                    h,
+                    128,
+                    LAYER_THUMB_CHECKER_CELL,
+                );
                 layer.thumbnail_url = mem_images::put_rgba(
                     &format!("layer/{doc_id}/{}", layer.id),
                     &thumb_rgba,
@@ -2153,7 +2170,7 @@ impl CoreState {
         if doc.composite_cache_rgba.len() >= required && w > 0 && h > 0 {
             let (nw, nh, mut nav_rgba) =
                 sample_rgba_thumbnail_strided(&doc.composite_cache_rgba, w, h, 256);
-            finalize_sampled_rgba_thumbnail(&mut nav_rgba, nw, nh, 6);
+            finalize_sampled_rgba_thumbnail(&mut nav_rgba, nw, nh, NAV_THUMB_CHECKER_CELL);
             doc.navigator_thumbnail_url =
                 mem_images::put_rgba(&format!("navigator/{doc_id}"), &nav_rgba, nw, nh);
             updated = true;

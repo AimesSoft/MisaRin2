@@ -1962,6 +1962,7 @@ impl misarin::Commands for MisaRinEngine {
             let layer = LiveLayer::blank(name, doc.width, doc.height);
             let new_id = layer.id.clone();
             doc.layers.insert(insert_at, layer);
+            doc.refresh_layer_thumbnail(insert_at);
             doc.selected_layer_id = new_id;
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();
@@ -6841,6 +6842,70 @@ mod platform_service_tests {
         // Out-of-bounds indices are rejected.
         assert!(engine.reorder_layer(-1, 0).is_err());
         assert!(engine.reorder_layer(0, 3).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn add_layer_renders_bright_checkerboard_thumbnail_immediately() {
+        let dir = std::env::temp_dir().join(format!(
+            "misarin2-add-layer-thumb-{}",
+            std::process::id()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+        engine.add_layer().unwrap();
+
+        let new_layer_summary = &engine.state().layers[0];
+        assert_eq!(new_layer_summary.name, "图层 3");
+        assert!(
+            !mem_images::is_blank_placeholder(&new_layer_summary.thumbnail_url),
+            "newly added transparent layer must render checkerboard immediately, not 1x1 blank placeholder"
+        );
+
+        {
+            let core = engine.shared_core();
+            let guard = core.lock().unwrap();
+            let doc = guard.active_doc();
+            let new_layer = doc
+                .layers
+                .iter()
+                .find(|l| l.id == new_layer_summary.id)
+                .expect("new layer must exist");
+            assert!(
+                !new_layer.thumb_dirty,
+                "newly added transparent layer must have thumb_dirty cleared immediately"
+            );
+        }
+
+        let bytes = bern::files::read_served(&new_layer_summary.thumbnail_url.url)
+            .expect("new layer thumbnail must be served immediately");
+        let img = image::load_from_memory(&bytes)
+            .expect("valid thumbnail PNG")
+            .to_rgba8();
+        assert!(
+            img.width() > 1 && img.height() > 1,
+            "thumbnail must be full preview dimensions, not 1x1 placeholder"
+        );
+        let light_px = img.get_pixel(2, 2).0;
+        let dark_px = img
+            .get_pixel(2 + crate::document::LAYER_THUMB_CHECKER_CELL, 2)
+            .0;
+        assert!(
+            light_px[0] >= 240 && light_px[1] >= 240 && light_px[2] >= 240,
+            "new layer light checker cell must be bright, got {light_px:?}"
+        );
+        assert!(
+            (180..=220).contains(&dark_px[0])
+                && (180..=220).contains(&dark_px[1])
+                && (180..=220).contains(&dark_px[2]),
+            "new layer dark checker cell must be crisp gray, got {dark_px:?}"
+        );
+        assert!(
+            light_px[0].saturating_sub(dark_px[0]) >= 35,
+            "new layer checker contrast must be >= 35"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

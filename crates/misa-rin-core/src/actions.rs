@@ -3569,6 +3569,7 @@ pub fn execute_action_command(
             let layer = LiveLayer::blank(name, doc.width, doc.height);
             let new_id = layer.id.clone();
             doc.layers.insert(insert_at, layer);
+            doc.refresh_layer_thumbnail(insert_at);
             doc.selected_layer_id = new_id;
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();

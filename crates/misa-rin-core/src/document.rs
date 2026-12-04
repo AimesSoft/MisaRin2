@@ -2981,13 +2981,42 @@ impl LiveDocument {
         out
     }
 
+    /// Immediately render and publish a single layer's thumbnail so newly created blank
+    /// transparent layers display a bright checkerboard immediately instead of flashing
+    /// a 1×1 placeholder until the async debounce fires.
+    pub fn refresh_layer_thumbnail(&mut self, idx: usize) {
+        let Some(layer) = self.layers.get_mut(idx) else {
+            return;
+        };
+        let (tw, th, thumb_rgba) = render_argb_thumbnail_rgba(
+            &layer.pixels,
+            self.width,
+            self.height,
+            128,
+            LAYER_THUMB_CHECKER_CELL,
+        );
+        layer.thumbnail_url = mem_images::put_rgba(
+            &format!("layer/{}/{}", self.id, layer.id),
+            &thumb_rgba,
+            tw,
+            th,
+        );
+        layer.thumb_dirty = false;
+    }
+
     pub fn refresh_thumbnails(&mut self) {
         let w = self.width;
         let h = self.height;
         let doc_id = self.id.clone();
         for layer in &mut self.layers {
             if layer.thumb_dirty {
-                let (tw, th, thumb_rgba) = render_argb_thumbnail_rgba(&layer.pixels, w, h, 128, 4);
+                let (tw, th, thumb_rgba) = render_argb_thumbnail_rgba(
+                    &layer.pixels,
+                    w,
+                    h,
+                    128,
+                    LAYER_THUMB_CHECKER_CELL,
+                );
                 layer.thumbnail_url = mem_images::put_rgba(
                     &format!("layer/{doc_id}/{}", layer.id),
                     &thumb_rgba,
@@ -2998,7 +3027,13 @@ impl LiveDocument {
             }
         }
         self.ensure_composite_cache_rgba();
-        let (nw, nh, nav_rgba) = render_rgba_thumbnail_rgba(&self.composite_cache_rgba, w, h, 256, 6);
+        let (nw, nh, nav_rgba) = render_rgba_thumbnail_rgba(
+            &self.composite_cache_rgba,
+            w,
+            h,
+            256,
+            NAV_THUMB_CHECKER_CELL,
+        );
         self.navigator_thumbnail_url = mem_images::put_rgba(
             &format!("navigator/{doc_id}"),
             &nav_rgba,
@@ -7047,14 +7082,30 @@ fn thumbnail_dimensions(src_w: u32, src_h: u32, max_side: u32) -> (u32, u32) {
     }
 }
 
+pub(crate) const LAYER_THUMB_CHECKER_CELL: u32 = 16;
+pub(crate) const NAV_THUMB_CHECKER_CELL: u32 = 16;
+
 #[inline]
-fn blend_over_darkroom_checker(r: f64, g: f64, b: f64, a: f64, x: u32, y: u32, cell: u32) -> [u8; 4] {
+fn effective_checker_cell(dst_w: u32, dst_h: u32, checker_cell: u32) -> u32 {
+    checker_cell.min((dst_w.min(dst_h) / 2).max(2)).max(2)
+}
+
+#[inline]
+fn blend_over_transparent_checker(
+    r: f64,
+    g: f64,
+    b: f64,
+    a: f64,
+    x: u32,
+    y: u32,
+    cell: u32,
+) -> [u8; 4] {
     let cell = cell.max(2);
     let checker_light = ((x / cell) + (y / cell)) & 1 == 0;
     let (bg_r, bg_g, bg_b) = if checker_light {
-        (44.0, 44.0, 51.0)
+        (252.0, 252.0, 252.0)
     } else {
-        (31.0, 31.0, 36.0)
+        (200.0, 200.0, 206.0)
     };
     let alpha = (a / 255.0).clamp(0.0, 1.0);
     let inv = 1.0 - alpha;
@@ -7088,7 +7139,7 @@ fn apply_thumbnail_border(rgba: &mut [u8], w: u32, h: u32) {
 }
 
 /// Downscale ARGB layer pixels directly into an opaque framed RGBA8 thumbnail
-/// (subtle darkroom checkerboard behind transparent regions + crisp 1px border).
+/// (bright standard gray-white transparency checkerboard behind transparent regions + crisp 1px border).
 pub(crate) fn render_argb_thumbnail_rgba(
     pixels: &[u32],
     src_w: u32,
@@ -7097,6 +7148,7 @@ pub(crate) fn render_argb_thumbnail_rgba(
     checker_cell: u32,
 ) -> (u32, u32, Vec<u8>) {
     let (dst_w, dst_h) = thumbnail_dimensions(src_w, src_h, max_side);
+    let cell = effective_checker_cell(dst_w, dst_h, checker_cell);
     let sw = src_w as usize;
     let sh = src_h as usize;
     let dw = dst_w as usize;
@@ -7105,7 +7157,7 @@ pub(crate) fn render_argb_thumbnail_rgba(
     if sw == 0 || sh == 0 || pixels.len() < sw * sh {
         for y in 0..dh {
             for x in 0..dw {
-                let px = blend_over_darkroom_checker(0.0, 0.0, 0.0, 0.0, x as u32, y as u32, checker_cell);
+                let px = blend_over_transparent_checker(0.0, 0.0, 0.0, 0.0, x as u32, y as u32, cell);
                 let idx = (y * dw + x) * 4;
                 out[idx..idx + 4].copy_from_slice(&px);
             }
@@ -7142,7 +7194,7 @@ pub(crate) fn render_argb_thumbnail_rgba(
             let out_a = w00 * a00 + w10 * a10 + w01 * a01 + w11 * a11;
 
             let px = if out_a <= 1e-6 {
-                blend_over_darkroom_checker(0.0, 0.0, 0.0, 0.0, x as u32, y as u32, checker_cell)
+                blend_over_transparent_checker(0.0, 0.0, 0.0, 0.0, x as u32, y as u32, cell)
             } else {
                 let r = (w00 * (((p00 >> 16) & 0xff) as f64) * a00
                     + w10 * (((p10 >> 16) & 0xff) as f64) * a10
@@ -7159,7 +7211,7 @@ pub(crate) fn render_argb_thumbnail_rgba(
                     + w01 * ((p01 & 0xff) as f64) * a01
                     + w11 * ((p11 & 0xff) as f64) * a11)
                     / out_a;
-                blend_over_darkroom_checker(r, g, b, out_a, x as u32, y as u32, checker_cell)
+                blend_over_transparent_checker(r, g, b, out_a, x as u32, y as u32, cell)
             };
             let idx = (y * dw + x) * 4;
             out[idx..idx + 4].copy_from_slice(&px);
@@ -7179,6 +7231,7 @@ pub(crate) fn render_rgba_thumbnail_rgba(
     checker_cell: u32,
 ) -> (u32, u32, Vec<u8>) {
     let (dst_w, dst_h) = thumbnail_dimensions(src_w, src_h, max_side);
+    let cell = effective_checker_cell(dst_w, dst_h, checker_cell);
     let sw = src_w as usize;
     let sh = src_h as usize;
     let dw = dst_w as usize;
@@ -7187,7 +7240,7 @@ pub(crate) fn render_rgba_thumbnail_rgba(
     if sw == 0 || sh == 0 || src_rgba.len() < sw * sh * 4 {
         for y in 0..dh {
             for x in 0..dw {
-                let px = blend_over_darkroom_checker(0.0, 0.0, 0.0, 0.0, x as u32, y as u32, checker_cell);
+                let px = blend_over_transparent_checker(0.0, 0.0, 0.0, 0.0, x as u32, y as u32, cell);
                 let idx = (y * dw + x) * 4;
                 out[idx..idx + 4].copy_from_slice(&px);
             }
@@ -7224,7 +7277,7 @@ pub(crate) fn render_rgba_thumbnail_rgba(
             let out_a = w00 * a00 + w10 * a10 + w01 * a01 + w11 * a11;
 
             let px = if out_a <= 1e-6 {
-                blend_over_darkroom_checker(0.0, 0.0, 0.0, 0.0, x as u32, y as u32, checker_cell)
+                blend_over_transparent_checker(0.0, 0.0, 0.0, 0.0, x as u32, y as u32, cell)
             } else {
                 let r = (w00 * src_rgba[i00] as f64 * a00
                     + w10 * src_rgba[i10] as f64 * a10
@@ -7241,7 +7294,7 @@ pub(crate) fn render_rgba_thumbnail_rgba(
                     + w01 * src_rgba[i01 + 2] as f64 * a01
                     + w11 * src_rgba[i11 + 2] as f64 * a11)
                     / out_a;
-                blend_over_darkroom_checker(r, g, b, out_a, x as u32, y as u32, checker_cell)
+                blend_over_transparent_checker(r, g, b, out_a, x as u32, y as u32, cell)
             };
             let idx = (y * dw + x) * 4;
             out[idx..idx + 4].copy_from_slice(&px);
@@ -7287,7 +7340,7 @@ pub(crate) fn sample_rgba_thumbnail_strided(
     (dst_w, dst_h, sampled)
 }
 
-/// Composite darkroom checkerboard + 1px crisp border onto a pre-sampled thumbnail grid
+/// Composite bright transparency checkerboard + 1px crisp border onto a pre-sampled thumbnail grid
 /// completely outside any `CoreState` lock.
 pub(crate) fn finalize_sampled_rgba_thumbnail(
     sampled: &mut [u8],
@@ -7295,6 +7348,7 @@ pub(crate) fn finalize_sampled_rgba_thumbnail(
     dst_h: u32,
     checker_cell: u32,
 ) {
+    let cell = effective_checker_cell(dst_w, dst_h, checker_cell);
     let dw = dst_w as usize;
     let dh = dst_h as usize;
     if sampled.len() < dw * dh * 4 {
@@ -7308,14 +7362,14 @@ pub(crate) fn finalize_sampled_rgba_thumbnail(
             if a == 255 {
                 continue;
             }
-            let px = blend_over_darkroom_checker(
+            let px = blend_over_transparent_checker(
                 sampled[off] as f64,
                 sampled[off + 1] as f64,
                 sampled[off + 2] as f64,
                 a as f64,
                 x as u32,
                 y as u32,
-                checker_cell,
+                cell,
             );
             sampled[off..off + 4].copy_from_slice(&px);
         }
@@ -7513,17 +7567,41 @@ mod tests {
         assert_eq!(bg_img.get_pixel(0, 0).0, [62, 62, 72, 255]);
         assert_eq!(bg_img.get_pixel(64, 36).0, [255, 255, 255, 255]);
 
-        // Blank transparent layer thumbnail: opaque darkroom checkerboard + border (never invisible).
+        // Blank transparent layer thumbnail: bright gray-white checkerboard + border (never dark/black).
         let top_bytes = bern::files::read_served(&doc.layers[1].thumbnail_url.url)
             .expect("top layer thumbnail must be served");
         let top_img = image::load_from_memory(&top_bytes).expect("valid top layer PNG").to_rgba8();
         assert_eq!(top_img.dimensions(), (128, 72));
         assert_eq!(top_img.get_pixel(0, 0).0, [62, 62, 72, 255]);
-        assert_eq!(top_img.get_pixel(2, 2).0[3], 255, "transparent layer thumbnail must be opaque checkerboard");
+        let light_px = top_img.get_pixel(2, 2).0;
+        let dark_px = top_img.get_pixel(2 + LAYER_THUMB_CHECKER_CELL, 2).0;
+        assert_eq!(light_px[3], 255, "transparent layer thumbnail must be opaque checkerboard");
+        assert_eq!(dark_px[3], 255, "transparent layer thumbnail must be opaque checkerboard");
+        assert!(
+            light_px[0] >= 240 && light_px[1] >= 240 && light_px[2] >= 240,
+            "light checker cell must be bright white-gray, got {light_px:?}"
+        );
+        assert!(
+            (180..=220).contains(&dark_px[0])
+                && (180..=220).contains(&dark_px[1])
+                && (180..=220).contains(&dark_px[2]),
+            "dark checker cell must be crisp light-gray (180..=220), got {dark_px:?}"
+        );
+        assert!(
+            light_px[0].saturating_sub(dark_px[0]) >= 35,
+            "checker cells must have strong contrast (>= 35), got light={light_px:?}, dark={dark_px:?}"
+        );
+
+        // Small canvas (16x16) adaptive checker cell protection must still show distinct cells.
+        let tiny_doc = LiveDocument::new("tiny-thumb", 16, 16, 0x0000_0000);
+        let tiny_bytes = bern::files::read_served(&tiny_doc.layers[1].thumbnail_url.url)
+            .expect("tiny layer thumbnail must be served");
+        let tiny_img = image::load_from_memory(&tiny_bytes).expect("valid tiny PNG").to_rgba8();
+        assert_eq!(tiny_img.dimensions(), (16, 16));
         assert_ne!(
-            top_img.get_pixel(2, 2).0,
-            top_img.get_pixel(6, 2).0,
-            "transparent layer thumbnail should display darkroom checkerboard contrast"
+            tiny_img.get_pixel(2, 2).0,
+            tiny_img.get_pixel(10, 2).0,
+            "16x16 canvas must adapt checker cell size and still show alternating cells"
         );
     }
 

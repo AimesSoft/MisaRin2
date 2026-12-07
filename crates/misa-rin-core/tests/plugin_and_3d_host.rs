@@ -1,0 +1,682 @@
+use std::fs;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use misa_rin_core::{
+    mem_images,
+    misarin_bridge_card_drag, misarin_bridge_card_focus,
+    misarin_bridge_viewport3d_copy_bgra_premul, misarin_bridge_viewport3d_copy_rgba,
+    misarin_bridge_viewport3d_orbit, misarin_bridge_viewport3d_reset,
+    misarin_bridge_viewport3d_resize, misarin_bridge_viewport3d_revision,
+    misarin_bridge_viewport3d_zoom, native_bridge, MisaRinEngine,
+};
+use misa_rin_protocol::misarin::{
+    BakePreset, BakeResolution, BedrockModelKind, Commands, CubeExportFormat, CubeMaterialMode,
+    DialogKind, Engine, PluginSource,
+};
+
+static PLUGIN_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "misarin2-plugin3d-{tag}-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+fn wait_until(engine: &mut MisaRinEngine, timeout: Duration, mut pred: impl FnMut(&MisaRinEngine) -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        engine.wake();
+        if pred(engine) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    engine.wake();
+    pred(engine)
+}
+
+#[test]
+fn plugin_discovery_icons_persistence_and_install_uninstall() {
+    let _guard = PLUGIN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("discovery");
+
+    // 1. Bundled official plugins discovered & SVG icons rasterized into mem_images PNGs.
+    {
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        let plugins = &engine.state().plugins;
+        assert!(
+            plugins.items.len() >= 2,
+            "应发现至少 2 个官方预装外部插件"
+        );
+        let bedrock = plugins
+            .items
+            .iter()
+            .find(|p| p.id == "minecraft-bedrock-3d")
+            .expect("minecraft-bedrock-3d 应存在");
+        assert_eq!(bedrock.source, PluginSource::Bundled);
+        assert!(bedrock.enabled);
+        assert!(!mem_images::is_blank_placeholder(&bedrock.icon_url));
+        let icon_png = bern::files::read_served(&bedrock.icon_url.url)
+            .expect("minecraft-bedrock-3d SVG 图标应光栅化为 PNG 并注册到 mem_images");
+        assert!(icon_png.starts_with(b"\x89PNG"));
+
+        let cube = plugins
+            .items
+            .iter()
+            .find(|p| p.id == "cube-3d-text")
+            .expect("cube-3d-text 应存在");
+        assert_eq!(cube.source, PluginSource::Bundled);
+        assert!(cube.enabled);
+        let cube_icon = bern::files::read_served(&cube.icon_url.url)
+            .expect("cube-3d-text SVG 图标应光栅化为 PNG 并注册到 mem_images");
+        assert!(cube_icon.starts_with(b"\x89PNG"));
+
+        assert!(
+            plugins
+                .enabled_menus
+                .iter()
+                .any(|m| m.plugin_id == "minecraft-bedrock-3d" && m.action_id == "open_steve")
+        );
+        assert!(
+            plugins
+                .enabled_menus
+                .iter()
+                .any(|m| m.plugin_id == "cube-3d-text" && m.action_id == "open_cube3d")
+        );
+
+        // Bundled plugin cannot be uninstalled.
+        assert!(engine.uninstall_plugin("minecraft-bedrock-3d".into()).is_err());
+
+        // 2. Disable plugin -> immediately removed from enabled_menus & persisted to plugins_state.json
+        //    without modifying .rinconfig.
+        engine
+            .set_plugin_enabled("cube-3d-text".into(), false)
+            .unwrap();
+        assert!(
+            !engine
+                .state()
+                .plugins
+                .enabled_menus
+                .iter()
+                .any(|m| m.plugin_id == "cube-3d-text")
+        );
+        let state_file = dir.join("plugins_state.json");
+        assert!(state_file.is_file(), "应持久化到 plugins_state.json");
+        assert!(
+            !dir.join("app_preferences.rinconfig").is_file(),
+            "切换插件开关不应修改 .rinconfig"
+        );
+
+        // 3. Install user plugin from .zip archive & verify path traversal protection.
+        let bad_zip_path = dir.join("traversal.mrplugin");
+        {
+            let file = fs::File::create(&bad_zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("../escape.txt", opts).unwrap();
+            zw.write_all(b"evil").unwrap();
+            zw.finish().unwrap();
+        }
+        assert!(
+            engine
+                .install_plugin_from_path(bad_zip_path.to_string_lossy().into_owned())
+                .is_err(),
+            "含路径穿越 .. 的插件包必须被拒绝"
+        );
+
+        let good_zip_path = dir.join("sample-plugin.mrplugin");
+        {
+            let file = fs::File::create(&good_zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("sample-ext/plugin.json", opts).unwrap();
+            zw.write_all(
+                r#"{
+                  "schema_version": 1,
+                  "id": "sample-ext",
+                  "title": "示例外部插件",
+                  "description": "ZIP 安装测试",
+                  "version": "0.1.0",
+                  "author": "Tester",
+                  "icon": "icon.svg",
+                  "entry": "main.js",
+                  "default_enabled": true,
+                  "permissions": ["ui.floating_card"],
+                  "menus": [{ "id": "ping", "label": "打开测试卡片" }]
+                }"#
+                .as_bytes(),
+            )
+            .unwrap();
+            zw.start_file("sample-ext/icon.svg", opts).unwrap();
+            zw.write_all(
+                r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" fill="#44aaee"/></svg>"##
+                    .as_bytes(),
+            )
+            .unwrap();
+            zw.start_file("sample-ext/main.js", opts).unwrap();
+            zw.write_all(
+                br#"globalThis.__misarinPlugins = globalThis.__misarinPlugins || {};
+globalThis.__misarinPlugins["sample-ext"] = {
+  async onMenuAction(actionId) { return { ok: true, actionId }; }
+};"#,
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+        engine
+            .install_plugin_from_path(good_zip_path.to_string_lossy().into_owned())
+            .unwrap();
+        let installed = engine
+            .state()
+            .plugins
+            .items
+            .iter()
+            .find(|p| p.id == "sample-ext")
+            .expect("ZIP 安装的用户插件应出现在列表中");
+        assert_eq!(installed.source, PluginSource::User);
+        assert!(installed.enabled);
+        assert!(!mem_images::is_blank_placeholder(&installed.icon_url));
+
+        // Uninstall user plugin cleanly.
+        engine.uninstall_plugin("sample-ext".into()).unwrap();
+        assert!(
+            !engine
+                .state()
+                .plugins
+                .items
+                .iter()
+                .any(|p| p.id == "sample-ext")
+        );
+    }
+
+    // 4. Restart engine with same user_data_dir: disabled state of cube-3d-text persists.
+    {
+        let engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        let cube = engine
+            .state()
+            .plugins
+            .items
+            .iter()
+            .find(|p| p.id == "cube-3d-text")
+            .unwrap();
+        assert!(!cube.enabled, "重启后插件禁用状态应从 plugins_state.json 恢复");
+        assert!(
+            !engine
+                .state()
+                .plugins
+                .enabled_menus
+                .iter()
+                .any(|m| m.plugin_id == "cube-3d-text")
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn external_js_plugins_drive_host3d_cards_live_texture_sync_zero_copy_ffi_and_async_bake() {
+    let _guard = PLUGIN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("js_host3d");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.bind_native_bridge();
+    let _cli_reg = engine.install_in_process_cli_host();
+
+    engine
+        .new_canvas_with_options("MC皮肤".into(), 64, 64, 0xFF22_55CCu32 as i64)
+        .unwrap();
+
+    // 1. Invoke external JS plugin `minecraft-bedrock-3d` via Boa 0.22 to open Steve + Alex + Cube cards.
+    engine
+        .invoke_plugin_menu(
+            "minecraft-bedrock-3d".into(),
+            "open_steve".into(),
+            "{}".into(),
+        )
+        .unwrap();
+    assert!(
+        wait_until(&mut engine, Duration::from_secs(6), |e| {
+            e.state().plugins.floating_cards.len() == 1
+                && e.state().plugins.floating_cards[0].viewport_revision > 0
+        }),
+        "外部 JS 插件应经 Boa + bern.cli 打开 Steve 悬浮卡片并完成首次 3D 渲染"
+    );
+
+    engine
+        .invoke_plugin_menu(
+            "minecraft-bedrock-3d".into(),
+            "open_alex".into(),
+            "{}".into(),
+        )
+        .unwrap();
+    assert!(
+        wait_until(&mut engine, Duration::from_secs(6), |e| {
+            e.state().plugins.floating_cards.len() == 2
+                && e.state()
+                    .plugins
+                    .floating_cards
+                    .iter()
+                    .all(|c| c.viewport_revision > 0)
+        }),
+        "多开第 2 张 Alex 悬浮卡片应独立渲染"
+    );
+
+    // Check +28px cascade offset & z-order focus + C FFI drag.
+    let card1 = engine.state().plugins.floating_cards[0].clone();
+    let card2 = engine.state().plugins.floating_cards[1].clone();
+    assert!((card2.x - card1.x - 28.0).abs() < 1e-6);
+    assert!((card2.y - card1.y - 28.0).abs() < 1e-6);
+    assert!(card2.z_order > card1.z_order);
+
+    assert_eq!(
+        misarin_bridge_card_focus(card1.id.as_ptr(), card1.id.len()),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_card_drag(card1.id.as_ptr(), card1.id.len(), 45.0, 30.0),
+        1
+    );
+    engine.wake();
+    let card1_after = engine
+        .state()
+        .plugins
+        .floating_cards
+        .iter()
+        .find(|c| c.id == card1.id)
+        .unwrap()
+        .clone();
+    let card2_after = engine
+        .state()
+        .plugins
+        .floating_cards
+        .iter()
+        .find(|c| c.id == card2.id)
+        .unwrap()
+        .clone();
+    assert!(card1_after.z_order > card2_after.z_order, "点击聚焦应置顶卡片");
+    assert!((card1_after.x - (card1.x + 45.0)).abs() < 1e-6);
+    assert!((card1_after.y - (card1.y + 30.0)).abs() < 1e-6);
+
+    // 2. Zero-copy C FFI viewport3d frame read (RGBA8 & Premul BGRA8) + orbit / zoom / reset / resize.
+    let vp_id = card1.viewport_id.clone();
+    let rev1 = misarin_bridge_viewport3d_revision(vp_id.as_ptr(), vp_id.len());
+    assert!(rev1 > 0);
+
+    let mut w = 0u32;
+    let mut h = 0u32;
+    let probe = misarin_bridge_viewport3d_copy_rgba(
+        vp_id.as_ptr(),
+        vp_id.len(),
+        std::ptr::null_mut(),
+        0,
+        &mut w,
+        &mut h,
+    );
+    assert!(probe < 0 && w >= 64 && h >= 64);
+    let required = (-probe) as usize;
+    let mut rgba_before = vec![0u8; required];
+    let written = misarin_bridge_viewport3d_copy_rgba(
+        vp_id.as_ptr(),
+        vp_id.len(),
+        rgba_before.as_mut_ptr(),
+        rgba_before.len(),
+        &mut w,
+        &mut h,
+    );
+    assert_eq!(written as usize, required);
+
+    let mut bgra = vec![0u8; required];
+    let bgra_written = misarin_bridge_viewport3d_copy_bgra_premul(
+        vp_id.as_ptr(),
+        vp_id.len(),
+        bgra.as_mut_ptr(),
+        bgra.len(),
+        &mut w,
+        &mut h,
+    );
+    assert_eq!(bgra_written as usize, required);
+    // Verify channel swap on opaque pixels (B <-> R).
+    if rgba_before[3] == 255 {
+        assert_eq!(bgra[0], rgba_before[2]);
+        assert_eq!(bgra[1], rgba_before[1]);
+        assert_eq!(bgra[2], rgba_before[0]);
+        assert_eq!(bgra[3], 255);
+    }
+
+    assert_eq!(
+        misarin_bridge_viewport3d_orbit(vp_id.as_ptr(), vp_id.len(), 35.0, -10.0),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_viewport3d_zoom(vp_id.as_ptr(), vp_id.len(), 1.25),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_viewport3d_resize(vp_id.as_ptr(), vp_id.len(), 320, 280),
+        1
+    );
+    assert!(
+        wait_until(&mut engine, Duration::from_secs(6), |_| {
+            let f = native_bridge::read_viewport3d_frame(&vp_id);
+            f.is_some_and(|frame| frame.revision > rev1 && frame.width == 320 && frame.height == 280)
+        }),
+        "orbit/zoom/resize 应异步刷新零拷贝 3D 帧缓冲"
+    );
+
+    let rev_before_reset = misarin_bridge_viewport3d_revision(vp_id.as_ptr(), vp_id.len());
+    assert_eq!(
+        misarin_bridge_viewport3d_reset(vp_id.as_ptr(), vp_id.len()),
+        1
+    );
+    assert!(wait_until(&mut engine, Duration::from_secs(6), |_| {
+        misarin_bridge_viewport3d_revision(vp_id.as_ptr(), vp_id.len()) > rev_before_reset
+    }));
+
+    // 3. Live canvas painting -> automatic 3D skin texture sync!
+    let frame_before_paint = native_bridge::read_viewport3d_frame(&vp_id).unwrap();
+    let rev_before_paint = frame_before_paint.revision;
+    let active_layer_id = engine.state().selected_layer_id.clone();
+    engine.set_primary_color_hex("#FF2233".into()).unwrap();
+    engine.fill_layer(active_layer_id).unwrap();
+
+    assert!(
+        wait_until(&mut engine, Duration::from_secs(6), |_| {
+            misarin_bridge_viewport3d_revision(vp_id.as_ptr(), vp_id.len()) > rev_before_paint
+        }),
+        "画布像素修改后，打开的 Bedrock 3D 悬浮卡片贴图应自动异步重绘"
+    );
+    let frame_after_paint = native_bridge::read_viewport3d_frame(&vp_id).unwrap();
+    assert_ne!(
+        *frame_before_paint.rgba, *frame_after_paint.rgba,
+        "画布改为亮红色后，3D 皮肤渲染帧像素必须随之变化"
+    );
+
+    // 4. Card actions via external JS `onCardAction`: SixView locks orbit, Actions modal, Bake modal + async insert to canvas!
+    engine
+        .plugin_card_action(card1.id.clone(), "toggle_six_view".into())
+        .unwrap();
+    assert!(
+        wait_until(&mut engine, Duration::from_secs(5), |e| {
+            e.state()
+                .plugins
+                .floating_cards
+                .iter()
+                .find(|c| c.id == card1.id)
+                .is_some_and(|c| c.show_six_view_labels)
+        }),
+        "点击六视图按钮应经插件 JS 切换到六视图模式"
+    );
+    assert_eq!(
+        misarin_bridge_viewport3d_orbit(vp_id.as_ptr(), vp_id.len(), 20.0, 5.0),
+        0,
+        "六视图模式下应锁定旋转手势"
+    );
+
+    // Open Actions modal via JS `onCardAction` and select an animation.
+    engine
+        .plugin_card_action(card1.id.clone(), "actions".into())
+        .unwrap();
+    assert!(
+        wait_until(&mut engine, Duration::from_secs(5), |e| {
+            e.state().active_dialog == DialogKind::BedrockActions
+                && e.state().bedrock_actions.viewport_revision > 0
+        }),
+        "动作弹窗打开后应自动渲染独立 3D 预览"
+    );
+    engine
+        .host3d_bedrock_actions_set_filter("芳文跳".into(), "all".into())
+        .unwrap();
+    assert!(
+        engine
+            .state()
+            .bedrock_actions
+            .filtered_animations
+            .iter()
+            .any(|a| a.name == "animation.dfsteve_armor.houbunjump_pose"
+                && a.display_name == "芳文跳"),
+        "动作搜索应支持按中文显示名（如 芳文跳）过滤"
+    );
+    engine
+        .host3d_bedrock_actions_set_filter("walk".into(), "dynamic".into())
+        .unwrap();
+    assert!(
+        engine
+            .state()
+            .bedrock_actions
+            .filtered_animations
+            .iter()
+            .all(|a| a.is_dynamic && a.name.to_ascii_lowercase().contains("walk"))
+    );
+
+    // Open Bake modal via JS `onCardAction` -> immediate async bake preview + insert to canvas layer!
+    engine
+        .plugin_card_action(card1.id.clone(), "bake".into())
+        .unwrap();
+    assert!(
+        wait_until(&mut engine, Duration::from_secs(10), |e| {
+            e.state().active_dialog == DialogKind::BedrockBake
+                && e.state().bedrock.bake.viewport_revision > 0
+        }),
+        "打开烘焙弹窗应立即异步渲染烘焙视口，不再空白"
+    );
+
+    // Set fast custom 128x96 resolution and insert bake output as a new canvas layer asynchronously.
+    engine
+        .set_bedrock_bake_params(
+            BakePreset::Normal,
+            12.0,
+            true,
+            false,
+            false,
+            true,
+            true,
+            1.0,
+            1.0,
+            BakeResolution::Custom,
+            128,
+            96,
+        )
+        .unwrap();
+    let hour_before = engine.state().bedrock.bake.time_hours;
+    engine.host3d_bedrock_bake_step_time(0.5).unwrap();
+    assert!((engine.state().bedrock.bake.time_hours - (hour_before + 1.0)).abs() < 1e-6);
+
+    let layers_before = engine.state().layers.len();
+    engine.host3d_bedrock_bake_insert_to_canvas().unwrap();
+    assert!(
+        wait_until(&mut engine, Duration::from_secs(10), |e| {
+            e.state().layers.len() == layers_before + 1
+        }),
+        "烘焙结果应异步插入当前画布成为新图层"
+    );
+    assert_eq!(engine.state().layers[0].name, "Bedrock 3D 烘焙");
+
+    // 5. Disabling plugin immediately tears down its cards, 3D viewports & active modal.
+    engine
+        .set_plugin_enabled("minecraft-bedrock-3d".into(), false)
+        .unwrap();
+    assert!(engine.state().plugins.floating_cards.is_empty());
+    assert_eq!(engine.state().active_dialog, DialogKind::None);
+    assert_eq!(
+        misarin_bridge_viewport3d_revision(vp_id.as_ptr(), vp_id.len()),
+        0
+    );
+
+    // 6. Invoke external JS plugin `cube-3d-text` via Boa 0.22 + test output_size, fov, export_format & texture path.
+    engine
+        .invoke_plugin_menu("cube-3d-text".into(), "open_cube3d".into(), "{}".into())
+        .unwrap();
+    assert!(
+        wait_until(&mut engine, Duration::from_secs(8), |e| {
+            e.state().active_dialog == DialogKind::Cube3dText
+                && e.state().cube3d.viewport_revision > 0
+        }),
+        "cube-3d-text 外部 JS 插件应打开 3D 艺术字弹窗并渲染零拷贝视口"
+    );
+    assert_eq!(engine.state().cube3d.viewport_id, "cube3d:preview");
+    assert_eq!(engine.state().cube3d.output_width, 1600);
+    assert_eq!(engine.state().cube3d.output_height, 900);
+    assert!((engine.state().cube3d.fov_deg - 35.0).abs() < 1e-6);
+
+    engine.cube3d_set_output_size(800, 450).unwrap();
+    assert_eq!(engine.state().cube3d.output_width, 800);
+    assert_eq!(engine.state().cube3d.output_height, 450);
+
+    engine.cube3d_set_export_format(CubeExportFormat::Glb).unwrap();
+    assert_eq!(engine.state().cube3d.suggested_export_name, "cube_3d_text.glb");
+    engine.cube3d_set_export_format(CubeExportFormat::Obj).unwrap();
+    assert_eq!(engine.state().cube3d.suggested_export_name, "cube_3d_text.obj");
+
+    let cube_rev_before = misarin_bridge_viewport3d_revision(
+        b"cube3d:preview".as_ptr(),
+        b"cube3d:preview".len(),
+    );
+    engine.cube3d_set_fov(0.0).unwrap();
+    assert!(wait_until(&mut engine, Duration::from_secs(6), |_| {
+        misarin_bridge_viewport3d_revision(b"cube3d:preview".as_ptr(), b"cube3d:preview".len())
+            > cube_rev_before
+    }));
+
+    engine
+        .cube3d_set_active_face_texture_path("custom_tex.png".into())
+        .unwrap();
+    assert_eq!(
+        engine.state().cube3d.active_face_slot.mode,
+        CubeMaterialMode::Texture
+    );
+    assert_eq!(
+        engine.state().cube3d.active_face_slot.texture_path,
+        "custom_tex.png"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bedrock_cube_card_hides_actions_and_disables_six_view() {
+    let _guard = PLUGIN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("cube_card");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+    engine
+        .host3d_open_bedrock_card(BedrockModelKind::Cube, String::new())
+        .unwrap();
+    assert_eq!(engine.state().plugins.floating_cards.len(), 1);
+    let card = &engine.state().plugins.floating_cards[0];
+    assert!(
+        !card.actions.iter().any(|a| a.id == "actions"),
+        "方块模型卡片应隐藏动作按钮"
+    );
+    let six = card
+        .actions
+        .iter()
+        .find(|a| a.id == "toggle_six_view")
+        .expect("应保留六视图按钮但置为禁用");
+    assert!(!six.enabled, "方块模型卡片的六视图按钮应禁用");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn host3d_viewport_resize_allows_hidpi_bounds_and_has_no_4px_deadzone() {
+    let _guard = PLUGIN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("host3d_hidpi_resize");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+    engine
+        .host3d_open_bedrock_card(BedrockModelKind::Steve, String::new())
+        .unwrap();
+    let vp_id = engine.state().plugins.floating_cards[0].viewport_id.clone();
+
+    // 1. HiDPI sizes > 1024 up to 1600 must be honored without clamping at 1024,
+    //    and exact same dimensions return 0 while a 1px delta returns 1 (no 4px deadzone).
+    let rev_before_1200 = misarin_bridge_viewport3d_revision(vp_id.as_ptr(), vp_id.len());
+    assert_eq!(
+        misarin_bridge_viewport3d_resize(vp_id.as_ptr(), vp_id.len(), 1200, 900),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_viewport3d_resize(vp_id.as_ptr(), vp_id.len(), 1200, 900),
+        0,
+        "identical viewport dimensions should be skipped"
+    );
+    assert!(wait_until(&mut engine, Duration::from_secs(6), |_| {
+        misarin_bridge_viewport3d_revision(vp_id.as_ptr(), vp_id.len()) > rev_before_1200
+    }));
+    let (rw, rh) = match native_bridge::copy_viewport3d_rgba(&vp_id, &mut []) {
+        Ok((w, h, _, _)) | Err((w, h, _, _)) => (w, h),
+    };
+    assert_eq!((rw, rh), (1200, 900));
+
+    let rev_before_1px = misarin_bridge_viewport3d_revision(vp_id.as_ptr(), vp_id.len());
+    assert_eq!(
+        misarin_bridge_viewport3d_resize(vp_id.as_ptr(), vp_id.len(), 1201, 900),
+        1,
+        "1px width delta must not be swallowed by a 4px resize deadzone"
+    );
+    assert!(wait_until(&mut engine, Duration::from_secs(6), |_| {
+        misarin_bridge_viewport3d_revision(vp_id.as_ptr(), vp_id.len()) > rev_before_1px
+    }));
+    let (rw2, rh2) = match native_bridge::copy_viewport3d_rgba(&vp_id, &mut []) {
+        Ok((w, h, _, _)) | Err((w, h, _, _)) => (w, h),
+    };
+    assert_eq!((rw2, rh2), (1201, 900));
+
+    // 2. Cube3D viewport also honors 1px/2px delta and HiDPI dimensions > 1024.
+    engine.open_dialog(DialogKind::Cube3dText).unwrap();
+    let cube_vp = b"cube3d:preview";
+    let rev_cube = misarin_bridge_viewport3d_revision(cube_vp.as_ptr(), cube_vp.len());
+    assert_eq!(
+        misarin_bridge_viewport3d_resize(cube_vp.as_ptr(), cube_vp.len(), 1200, 800),
+        1
+    );
+    assert!(wait_until(&mut engine, Duration::from_secs(6), |_| {
+        misarin_bridge_viewport3d_revision(cube_vp.as_ptr(), cube_vp.len()) > rev_cube
+    }));
+    let rev_cube_1px = misarin_bridge_viewport3d_revision(cube_vp.as_ptr(), cube_vp.len());
+    assert_eq!(
+        misarin_bridge_viewport3d_resize(cube_vp.as_ptr(), cube_vp.len(), 1202, 801),
+        1,
+        "cube3d 2px/1px delta must trigger re-render without 4px deadzone"
+    );
+    assert!(wait_until(&mut engine, Duration::from_secs(6), |_| {
+        misarin_bridge_viewport3d_revision(cube_vp.as_ptr(), cube_vp.len()) > rev_cube_1px
+    }));
+
+    // 3. bedrock:bake and bedrock:actions also honor 1px resize and > 640 / > 768 bounds up to 1280.
+    let bake_vp = b"bedrock:bake";
+    assert_eq!(
+        misarin_bridge_viewport3d_resize(bake_vp.as_ptr(), bake_vp.len(), 1024, 960),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_viewport3d_resize(bake_vp.as_ptr(), bake_vp.len(), 1025, 960),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_viewport3d_resize(bake_vp.as_ptr(), bake_vp.len(), 1025, 960),
+        0
+    );
+
+    let act_vp = b"bedrock:actions";
+    assert_eq!(
+        misarin_bridge_viewport3d_resize(act_vp.as_ptr(), act_vp.len(), 1100, 1000),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_viewport3d_resize(act_vp.as_ptr(), act_vp.len(), 1101, 1000),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_viewport3d_resize(act_vp.as_ptr(), act_vp.len(), 1101, 1000),
+        0
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

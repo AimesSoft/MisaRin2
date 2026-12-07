@@ -247,13 +247,13 @@ pub mod misarin {
     /// Perspective ruler mode.
     #[value]
     pub enum PerspectiveMode {
-        #[label(tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Off", "ja" => "オフ", "ko" => "끄기" })]
+        #[label(tr! { "zh-Hans" => "关", "zh-Hant" => "關", "en" => "Off", "ja" => "切", "ko" => "끔" })]
         Off,
-        #[label(tr! { "zh-Hans" => "一点透视", "zh-Hant" => "一點透視", "en" => "1-Point", "ja" => "1点透視", "ko" => "1점 투시" })]
+        #[label(tr! { "zh-Hans" => "1点", "zh-Hant" => "1點", "en" => "1P", "ja" => "1点", "ko" => "1점" })]
         OnePoint,
-        #[label(tr! { "zh-Hans" => "两点透视", "zh-Hant" => "兩點透視", "en" => "2-Point", "ja" => "2点透視", "ko" => "2점 투시" })]
+        #[label(tr! { "zh-Hans" => "2点", "zh-Hant" => "2點", "en" => "2P", "ja" => "2点", "ko" => "2점" })]
         TwoPoint,
-        #[label(tr! { "zh-Hans" => "三点透视", "zh-Hant" => "三點透視", "en" => "3-Point", "ja" => "3点透視", "ko" => "3점 투시" })]
+        #[label(tr! { "zh-Hans" => "3点", "zh-Hant" => "3點", "en" => "3P", "ja" => "3点", "ko" => "3점" })]
         ThreePoint,
     }
 
@@ -401,6 +401,49 @@ pub mod misarin {
         Uhd4k,
         #[label(tr! { "zh-Hans" => "自定义", "zh-Hant" => "自訂", "en" => "Custom", "ja" => "カスタム", "ko" => "사용자 지정" })]
         Custom,
+    }
+
+    /// Bedrock progressive path-tracing photography atmosphere preset.
+    #[value]
+    pub enum BakeAtmosphere {
+        #[label(tr! { "zh-Hans" => "晨曦水镜", "zh-Hant" => "晨曦水鏡", "en" => "Dawn Water", "ja" => "朝焼けの水鏡", "ko" => "새벽 물거울" })]
+        DawnWater,
+        #[label(tr! { "zh-Hans" => "日落火烧云", "zh-Hant" => "日落火燒雲", "en" => "Sunset Clouds", "ja" => "夕焼け雲", "ko" => "노을 구름" })]
+        SunsetClouds,
+        #[label(tr! { "zh-Hans" => "月夜微光", "zh-Hant" => "月夜微光", "en" => "Moonlit Night", "ja" => "月夜の微光", "ko" => "달밤의 미광" })]
+        MoonlitNight,
+        #[label(tr! { "zh-Hans" => "手办棚拍", "zh-Hant" => "公仔棚拍", "en" => "Studio Figure", "ja" => "フィギュア撮影", "ko" => "피규어 스튜디오" })]
+        StudioFigure,
+        #[label(tr! { "zh-Hans" => "透明精修", "zh-Hant" => "透明精修", "en" => "Transparent Cutout", "ja" => "透過仕上げ", "ko" => "투명 누끼" })]
+        TransparentCutout,
+    }
+
+    /// Bedrock physical ground plane material preset.
+    #[value]
+    pub enum BakeGroundMaterial {
+        #[label(tr! { "zh-Hans" => "浅水镜面", "zh-Hant" => "淺水鏡面", "en" => "Water Mirror", "ja" => "浅瀬の水鏡", "ko" => "얕은 수면 거울" })]
+        WaterMirror,
+        #[label(tr! { "zh-Hans" => "雨后湿地", "zh-Hant" => "雨後濕地", "en" => "Wet Reflective", "ja" => "雨上がりの路面", "ko" => "젖은 반사 지면" })]
+        WetReflective,
+        #[label(tr! { "zh-Hans" => "影棚地台", "zh-Hant" => "影棚地台", "en" => "Studio Floor", "ja" => "スタジオ床", "ko" => "스튜디오 바닥" })]
+        StudioFloor,
+        #[label(tr! { "zh-Hans" => "柔光素面", "zh-Hant" => "柔光素面", "en" => "Matte Ground", "ja" => "マット地面", "ko" => "매트 지면" })]
+        MatteGround,
+        #[label(tr! { "zh-Hans" => "透明捕影", "zh-Hant" => "透明捕影", "en" => "Transparent Shadow", "ja" => "透過シャドウ", "ko" => "투명 그림자" })]
+        TransparentShadow,
+    }
+
+    /// Bedrock offline export & progressive target sample quality preset.
+    #[value]
+    pub enum BakeQuality {
+        #[label(tr! { "zh-Hans" => "快速 32 spp", "zh-Hant" => "快速 32 spp", "en" => "Fast (32 spp)", "ja" => "高速 32 spp", "ko" => "빠름 32 spp" })]
+        Fast,
+        #[label(tr! { "zh-Hans" => "标准 64 spp", "zh-Hant" => "標準 64 spp", "en" => "Standard (64 spp)", "ja" => "標準 64 spp", "ko" => "표준 64 spp" })]
+        Standard,
+        #[label(tr! { "zh-Hans" => "电影 128 spp", "zh-Hant" => "電影 128 spp", "en" => "Cinema (128 spp)", "ja" => "シネマ 128 spp", "ko" => "시네마 128 spp" })]
+        Cinema,
+        #[label(tr! { "zh-Hans" => "极致 256 spp", "zh-Hant" => "極致 256 spp", "en" => "Ultra (256 spp)", "ja" => "ウルトラ 256 spp", "ko" => "울트라 256 spp" })]
+        Ultra,
     }
 
     /// Cube 3D Text 7 independent material faces.
@@ -574,6 +617,38 @@ pub mod misarin {
         ActionStopPrompt,
         #[label(tr! { "zh-Hans" => "批处理", "zh-Hant" => "批次處理", "en" => "Batch", "ja" => "バッチ", "ko" => "일괄 처리" })]
         BatchProcess,
+        #[label(tr! { "zh-Hans" => "插件管理", "zh-Hant" => "外掛管理", "en" => "Plugin Manager", "ja" => "プラグイン管理", "ko" => "플러그인 관리" })]
+        PluginManager,
+        #[label(tr! { "zh-Hans" => "插件窗口", "zh-Hant" => "外掛視窗", "en" => "Plugin Window", "ja" => "プラグイン画面", "ko" => "플러그인 창" })]
+        PluginModal,
+        #[label(tr! { "zh-Hans" => "切换动作", "zh-Hant" => "切換動作", "en" => "Bedrock Actions", "ja" => "アクション切替", "ko" => "동작 전환" })]
+        BedrockActions,
+    }
+
+    /// Origin of an external plugin package.
+    #[value]
+    pub enum PluginSource {
+        #[label(tr! { "zh-Hans" => "预装", "zh-Hant" => "預裝", "en" => "Bundled", "ja" => "標準付属", "ko" => "기본 탑재" })]
+        Bundled,
+        #[label(tr! { "zh-Hans" => "用户安装", "zh-Hant" => "使用者安裝", "en" => "User Installed", "ja" => "ユーザー追加", "ko" => "사용자 설치" })]
+        User,
+    }
+
+    /// Declarative field widget kind inside a generic plugin modal.
+    #[value]
+    pub enum PluginModalFieldKind {
+        #[label(tr! { "zh-Hans" => "标题", "zh-Hant" => "標題", "en" => "Heading", "ja" => "見出し", "ko" => "제목" })]
+        Heading,
+        #[label(tr! { "zh-Hans" => "文本", "zh-Hant" => "文字", "en" => "Text", "ja" => "テキスト", "ko" => "텍스트" })]
+        Text,
+        #[label(tr! { "zh-Hans" => "滑块", "zh-Hant" => "滑桿", "en" => "Slider", "ja" => "スライダー", "ko" => "슬라이더" })]
+        Slider,
+        #[label(tr! { "zh-Hans" => "开关", "zh-Hant" => "開關", "en" => "Toggle", "ja" => "スイッチ", "ko" => "토글" })]
+        Toggle,
+        #[label(tr! { "zh-Hans" => "下拉选择", "zh-Hant" => "下拉選單", "en" => "Select", "ja" => "選択", "ko" => "선택" })]
+        Select,
+        #[label(tr! { "zh-Hans" => "按钮", "zh-Hant" => "按鈕", "en" => "Button", "ja" => "ボタン", "ko" => "버튼" })]
+        Button,
     }
 
     /// Photoshop-style color tag for an action (shown in Button Mode and options).
@@ -1044,6 +1119,8 @@ pub mod misarin {
     pub struct BedrockAnimationInfo {
         #[content]
         pub name: String,
+        #[content]
+        pub display_name: String,
         pub is_dynamic: bool,
         pub length_sec: f64,
     }
@@ -1066,6 +1143,46 @@ pub mod misarin {
         pub last_baked_url: MediaSource,
         #[content]
         pub last_export_path: Option<String>,
+        #[content]
+        pub card_id: String,
+        #[content]
+        pub viewport_id: String,
+        pub viewport_revision: i64,
+        pub view_mode: BedrockViewMode,
+        pub atmosphere: BakeAtmosphere,
+        pub ground_material: BakeGroundMaterial,
+        pub quality: BakeQuality,
+        pub sun_azimuth_deg: f64,
+        pub cloud_coverage: f64,
+        pub atmosphere_density: f64,
+        pub surface_roughness: f64,
+        pub surface_clearcoat: f64,
+        pub surface_metallic: f64,
+        pub edge_bevel: f64,
+        pub bloom_strength: f64,
+        pub fov_deg: f64,
+        pub dof_aperture: f64,
+        pub current_samples: i64,
+        pub target_samples: i64,
+        pub progressive_done: bool,
+    }
+
+    /// Bedrock pose / loop animation selector modal state.
+    #[value]
+    pub struct BedrockActionsModalState {
+        #[content]
+        pub card_id: String,
+        #[content]
+        pub viewport_id: String,
+        pub viewport_revision: i64,
+        pub preview_url: MediaSource,
+        #[content]
+        pub search: String,
+        #[content]
+        pub category: String,
+        #[content]
+        pub selected_animation: String,
+        pub filtered_animations: Vec<BedrockAnimationInfo>,
     }
 
     /// Minecraft Bedrock 3D reference model state.
@@ -1159,6 +1276,15 @@ pub mod misarin {
         pub ssaa_2x: bool,
         pub trim_transparent: bool,
         pub preview_url: MediaSource,
+        #[content]
+        pub viewport_id: String,
+        pub viewport_revision: i64,
+        pub output_width: i64,
+        pub output_height: i64,
+        pub fov_deg: f64,
+        pub export_format: CubeExportFormat,
+        #[content]
+        pub suggested_export_name: String,
     }
 
     /// Artwork export dialog options.
@@ -1355,6 +1481,136 @@ pub mod misarin {
         pub last_error: String,
     }
 
+    /// Menu item declared by an external plugin manifest.
+    #[value]
+    pub struct PluginMenuEntryState {
+        #[content]
+        pub id: String,
+        #[content]
+        pub plugin_id: String,
+        #[content]
+        pub action_id: String,
+        #[content]
+        pub label: String,
+        #[content]
+        pub submenu: String,
+    }
+
+    /// Discovered external plugin package metadata & runtime status.
+    #[value]
+    pub struct PluginInfoState {
+        #[content]
+        pub id: String,
+        #[content]
+        pub title: String,
+        #[content]
+        pub description: String,
+        #[content]
+        pub version: String,
+        #[content]
+        pub author: String,
+        pub icon_url: MediaSource,
+        pub enabled: bool,
+        pub source: PluginSource,
+        pub permissions: Vec<String>,
+        pub menus: Vec<PluginMenuEntryState>,
+        pub has_error: bool,
+        #[content]
+        pub error_message: String,
+    }
+
+    /// Header action button inside a floating plugin card.
+    #[value]
+    pub struct FloatingCardActionState {
+        #[content]
+        pub id: String,
+        #[content]
+        pub label: String,
+        #[content]
+        pub icon: String,
+        pub active: bool,
+        pub enabled: bool,
+    }
+
+    /// Canvas-embedded draggable floating card owned by an external plugin.
+    #[value]
+    pub struct FloatingCardState {
+        #[content]
+        pub id: String,
+        #[content]
+        pub plugin_id: String,
+        #[content]
+        pub title: String,
+        #[content]
+        pub subtitle: String,
+        pub x: f64,
+        pub y: f64,
+        pub width: f64,
+        pub height: f64,
+        pub z_order: i64,
+        #[content]
+        pub viewport_id: String,
+        pub viewport_revision: i64,
+        pub viewport_url: MediaSource,
+        pub show_zoom_slider: bool,
+        pub zoom: f64,
+        pub zoom_min: f64,
+        pub zoom_max: f64,
+        pub show_six_view_labels: bool,
+        pub actions: Vec<FloatingCardActionState>,
+    }
+
+    /// Single declarative input/control field inside a generic plugin modal.
+    #[value]
+    pub struct PluginModalFieldState {
+        #[content]
+        pub id: String,
+        pub kind: PluginModalFieldKind,
+        #[content]
+        pub label: String,
+        #[content]
+        pub value_text: String,
+        pub value_num: f64,
+        pub min_num: f64,
+        pub max_num: f64,
+        pub value_bool: bool,
+        pub options: Vec<String>,
+    }
+
+    /// Generic data-driven plugin modal dialog state.
+    #[value]
+    pub struct PluginModalState {
+        pub active: bool,
+        #[content]
+        pub plugin_id: String,
+        #[content]
+        pub modal_id: String,
+        #[content]
+        pub title: String,
+        #[content]
+        pub description: String,
+        #[content]
+        pub viewport_id: String,
+        pub viewport_revision: i64,
+        pub viewport_url: MediaSource,
+        pub fields: Vec<PluginModalFieldState>,
+        #[content]
+        pub primary_action_id: String,
+        #[content]
+        pub primary_action_label: String,
+    }
+
+    /// External plugins registry, dynamic menus, floating cards & active generic modal.
+    #[value]
+    pub struct PluginsState {
+        pub items: Vec<PluginInfoState>,
+        pub enabled_menus: Vec<PluginMenuEntryState>,
+        pub floating_cards: Vec<FloatingCardState>,
+        pub active_modal: PluginModalState,
+        #[content]
+        pub last_notice: String,
+    }
+
     // =========================================================================
     // 3. Application State
     // =========================================================================
@@ -1427,6 +1683,8 @@ pub mod misarin {
         pub text_tool: TextToolState,
         /// Floating reference image cards.
         pub reference_cards: Vec<ReferenceCardInfo>,
+        /// Total count of open reference image cards (drives conditional multi-card tab strip).
+        pub reference_card_count: i64,
         /// Active reference image card id shown in the floating Reference Image window.
         #[content]
         pub active_reference_id: String,
@@ -1452,6 +1710,10 @@ pub mod misarin {
         pub preferences: PreferencesState,
         /// Photoshop-style Actions panel, recording, playback, scripting & batch state.
         pub actions: ActionsState,
+        /// External plugins runtime, dynamic menus, floating cards & declarative plugin modal state.
+        pub plugins: PluginsState,
+        /// Bedrock pose/animation picker modal state.
+        pub bedrock_actions: BedrockActionsModalState,
     }
 
     // =========================================================================
@@ -2175,6 +2437,29 @@ pub mod misarin {
         fn render_bedrock_bake_preview(&mut self) -> Result<(), CommandError>;
         /// Bake at configured resolution (up to 8192px) and export PNG to disk.
         fn export_bedrock_bake_png(&mut self, output_path: String) -> Result<(), CommandError>;
+        /// Apply a one-click photography atmosphere preset and refresh the progressive bake preview.
+        #[idempotent]
+        fn apply_bedrock_bake_atmosphere(
+            &mut self,
+            atmosphere: BakeAtmosphere,
+        ) -> Result<(), CommandError>;
+        /// Set physical studio parameters (ground material, quality, sun azimuth, clouds, atmosphere, surface PBR, bevel, bloom, lens FOV & DOF).
+        #[idempotent]
+        fn set_bedrock_bake_studio_params(
+            &mut self,
+            ground_material: BakeGroundMaterial,
+            quality: BakeQuality,
+            sun_azimuth_deg: f64,
+            cloud_coverage: f64,
+            atmosphere_density: f64,
+            surface_roughness: f64,
+            surface_clearcoat: f64,
+            surface_metallic: f64,
+            edge_bevel: f64,
+            bloom_strength: f64,
+            fov_deg: f64,
+            dof_aperture: f64,
+        ) -> Result<(), CommandError>;
 
         // --- 3D Art Text Generator (Cube 3D Text) ---
         fn cube3d_add_object(&mut self, content: String) -> Result<(), CommandError>;
@@ -2612,6 +2897,176 @@ pub mod misarin {
         ) -> Result<(), CommandError>;
         /// Cancel an in-progress batch action run.
         fn cancel_batch_action(&mut self) -> Result<(), CommandError>;
+
+        // --- External Plugins Runtime & Declarative Plugin UI ---
+        /// Rescan bundled and user plugin directories and refresh plugin metadata & icons.
+        fn refresh_plugins(&mut self) -> Result<(), CommandError>;
+        /// Enable or disable an external plugin by id (persists to `plugins_state.json`).
+        #[idempotent]
+        fn set_plugin_enabled(&mut self, plugin_id: String, enabled: bool)
+            -> Result<(), CommandError>;
+        /// Install a third-party external plugin from a `.zip`/`.mrplugin` archive or a directory containing `plugin.json`.
+        fn install_plugin_from_path(&mut self, path: String) -> Result<(), CommandError>;
+        /// Uninstall a user-installed external plugin by id (bundled plugins cannot be uninstalled).
+        fn uninstall_plugin(&mut self, plugin_id: String) -> Result<(), CommandError>;
+        /// Invoke a plugin menu action inside that plugin's isolated JS runtime (`onMenuAction`).
+        fn invoke_plugin_menu(
+            &mut self,
+            plugin_id: String,
+            action_id: String,
+            payload_json: String,
+        ) -> Result<(), CommandError>;
+
+        /// Open or replace a canvas-embedded floating card owned by an external plugin.
+        #[allow(clippy::too_many_arguments)]
+        fn plugin_open_floating_card(
+            &mut self,
+            plugin_id: String,
+            card_id: String,
+            title: String,
+            subtitle: String,
+            width: f64,
+            height: f64,
+            viewport_id: String,
+            show_zoom_slider: bool,
+            zoom: f64,
+            zoom_min: f64,
+            zoom_max: f64,
+            show_six_view_labels: bool,
+            actions_json: String,
+        ) -> Result<(), CommandError>;
+        /// Update mutable display properties of an open floating card.
+        #[idempotent]
+        fn plugin_update_floating_card(
+            &mut self,
+            card_id: String,
+            title: String,
+            subtitle: String,
+            zoom: f64,
+            show_six_view_labels: bool,
+            actions_json: String,
+        ) -> Result<(), CommandError>;
+        /// Close a floating card and release its associated 3D viewport resources.
+        fn plugin_close_floating_card(&mut self, card_id: String) -> Result<(), CommandError>;
+        /// Raise a floating card to the top of the z-order stack.
+        #[idempotent]
+        fn plugin_focus_floating_card(&mut self, card_id: String) -> Result<(), CommandError>;
+        /// Translate a floating card's canvas-stage position by `(dx, dy)` logical pixels.
+        #[idempotent]
+        fn plugin_move_floating_card(
+            &mut self,
+            card_id: String,
+            dx: f64,
+            dy: f64,
+        ) -> Result<(), CommandError>;
+        /// Set the zoom slider value on a floating card (and sync its bound 3D scene camera).
+        #[idempotent]
+        fn plugin_set_floating_card_zoom(
+            &mut self,
+            card_id: String,
+            zoom: f64,
+        ) -> Result<(), CommandError>;
+        /// Dispatch a header button click on a floating card back to its owning plugin (`onCardAction`).
+        fn plugin_card_action(
+            &mut self,
+            card_id: String,
+            action_id: String,
+        ) -> Result<(), CommandError>;
+
+        /// Open a generic declarative plugin modal dialog (`DialogKind::PluginModal`).
+        #[allow(clippy::too_many_arguments)]
+        fn plugin_open_modal(
+            &mut self,
+            plugin_id: String,
+            modal_id: String,
+            title: String,
+            description: String,
+            viewport_id: String,
+            fields_json: String,
+            primary_action_id: String,
+            primary_action_label: String,
+        ) -> Result<(), CommandError>;
+        /// Update a field value inside the active generic plugin modal.
+        #[idempotent]
+        fn plugin_modal_set_field(
+            &mut self,
+            field_id: String,
+            value_text: String,
+            value_num: f64,
+            value_bool: bool,
+        ) -> Result<(), CommandError>;
+        /// Trigger a button/primary action inside the active generic plugin modal (`onModalAction`).
+        fn plugin_modal_action(&mut self, action_id: String) -> Result<(), CommandError>;
+
+        // --- Host 3D High-Performance Primitives (consumed by external plugins via `bern.cli`) ---
+        /// Open a new multi-instance Bedrock 3D floating card (Steve / Alex / Cube / Custom JSON).
+        fn host3d_open_bedrock_card(
+            &mut self,
+            model_kind: BedrockModelKind,
+            import_json_path: String,
+        ) -> Result<(), CommandError>;
+        /// Force-refresh the active canvas skin texture onto a Bedrock 3D floating card.
+        fn host3d_bedrock_card_refresh_texture(&mut self, card_id: String)
+            -> Result<(), CommandError>;
+        /// Reset a Bedrock 3D floating card's camera (yaw, pitch, zoom).
+        fn host3d_bedrock_card_reset_camera(&mut self, card_id: String)
+            -> Result<(), CommandError>;
+        /// Toggle Single <-> SixView mode on a Bedrock 3D floating card.
+        fn host3d_bedrock_card_toggle_six_view(&mut self, card_id: String)
+            -> Result<(), CommandError>;
+        /// Open the Bedrock pose/animation picker modal (`DialogKind::BedrockActions`) bound to `card_id`.
+        fn host3d_bedrock_card_open_actions(&mut self, card_id: String)
+            -> Result<(), CommandError>;
+        /// Filter Bedrock animations by search query and category (`"all"` | `"static"` | `"dynamic"`).
+        #[idempotent]
+        fn host3d_bedrock_actions_set_filter(
+            &mut self,
+            search: String,
+            category: String,
+        ) -> Result<(), CommandError>;
+        /// Select a Bedrock pose/animation in the actions modal (applies to preview and bound card).
+        fn host3d_bedrock_actions_select(
+            &mut self,
+            animation_name: String,
+        ) -> Result<(), CommandError>;
+        /// Open the Bedrock offline bake modal (`DialogKind::BedrockBake`) synchronized from `card_id`.
+        fn host3d_bedrock_card_open_bake(&mut self, card_id: String) -> Result<(), CommandError>;
+        /// Step time-of-day (hours) or animation time during bake preview playback.
+        fn host3d_bedrock_bake_step_time(&mut self, delta_sec: f64) -> Result<(), CommandError>;
+        /// Asynchronously bake at configured resolution and insert the resulting image as a new layer on the active canvas.
+        fn host3d_bedrock_bake_insert_to_canvas(&mut self) -> Result<(), CommandError>;
+        /// Orbit any active 3D viewport (`bedrock:card:<id>`, `bedrock:actions`, `bedrock:bake`, `cube3d:preview`).
+        #[idempotent]
+        fn host3d_viewport_orbit(
+            &mut self,
+            viewport_id: String,
+            dyaw_deg: f64,
+            dpitch_deg: f64,
+        ) -> Result<(), CommandError>;
+        /// Zoom any active 3D viewport by multiplicative `factor`.
+        #[idempotent]
+        fn host3d_viewport_zoom(
+            &mut self,
+            viewport_id: String,
+            factor: f64,
+        ) -> Result<(), CommandError>;
+        /// Reset camera transform of any active 3D viewport.
+        fn host3d_viewport_reset(&mut self, viewport_id: String) -> Result<(), CommandError>;
+        /// Open the Cube 3D Art Text generator modal (`DialogKind::Cube3dText`) and schedule its 3D viewport render.
+        fn host3d_open_cube3d_modal(&mut self) -> Result<(), CommandError>;
+        /// Set custom PNG/canvas output resolution for Cube 3D Art Text (clamped to `64..=4096`).
+        #[idempotent]
+        fn cube3d_set_output_size(&mut self, width: i64, height: i64) -> Result<(), CommandError>;
+        /// Set perspective FOV in degrees for Cube 3D Art Text (`0.0` = orthographic, `1.0..=120.0` = perspective).
+        #[idempotent]
+        fn cube3d_set_fov(&mut self, fov_deg: f64) -> Result<(), CommandError>;
+        /// Set preferred export format and update `suggested_export_name` extension accordingly.
+        #[idempotent]
+        fn cube3d_set_export_format(&mut self, format: CubeExportFormat)
+            -> Result<(), CommandError>;
+        /// Set custom image texture file path on the currently active Cube 3D material face and switch mode to `Texture`.
+        fn cube3d_set_active_face_texture_path(&mut self, path: String)
+            -> Result<(), CommandError>;
     }
 
     #[queries]

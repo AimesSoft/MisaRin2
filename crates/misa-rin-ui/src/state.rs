@@ -14,7 +14,7 @@ pub enum InspectorTab {
     Layers,
     #[label(tr! { "zh-Hans" => "色轮与笔刷", "zh-Hant" => "色輪與筆刷", "en" => "Color & Brush", "ja" => "カラー・ブラシ", "ko" => "색상/브러시" })]
     ColorBrush,
-    #[label(tr! { "zh-Hans" => "参考与 3D", "zh-Hant" => "參考與 3D", "en" => "Ref & 3D", "ja" => "資料・3D", "ko" => "레퍼런스/3D" })]
+    #[label(tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Reference", "ja" => "資料", "ko" => "레퍼런스" })]
     Reference3d,
     #[label(tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" })]
     Actions,
@@ -25,7 +25,7 @@ pub enum InspectorTab {
 pub enum DesktopInnerTab {
     #[label(tr! { "zh-Hans" => "画室", "zh-Hant" => "畫室", "en" => "Studio", "ja" => "アトリエ", "ko" => "스튜디오" })]
     Studio,
-    #[label(tr! { "zh-Hans" => "3D·参考", "zh-Hant" => "3D·參考", "en" => "3D & Ref", "ja" => "3D・資料", "ko" => "3D/참고" })]
+    #[label(tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Reference", "ja" => "資料", "ko" => "참고" })]
     Reference3d,
     #[label(tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" })]
     Actions,
@@ -42,7 +42,7 @@ pub enum CompactSheet {
     Color,
     #[label(tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" })]
     Layers,
-    #[label(tr! { "zh-Hans" => "画布与 3D", "zh-Hant" => "畫布與 3D", "en" => "Canvas & 3D", "ja" => "キャンバス・3D", "ko" => "캔버스/3D" })]
+    #[label(tr! { "zh-Hans" => "参考与导航", "zh-Hant" => "參考與導覽", "en" => "Reference", "ja" => "資料・ナビ", "ko" => "참고" })]
     Canvas3d,
     #[label(tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" })]
     Actions,
@@ -72,8 +72,30 @@ pub enum CommandCategory {
     LayerSelect,
     #[label(tr! { "zh-Hans" => "滤镜与调整", "zh-Hant" => "濾鏡與調整", "en" => "Filters", "ja" => "フィルター", "ko" => "필터" })]
     Filters,
-    #[label(tr! { "zh-Hans" => "视图与 3D", "zh-Hant" => "檢視與 3D", "en" => "View & 3D", "ja" => "表示・3D", "ko" => "보기/3D" })]
+    #[label(tr! { "zh-Hans" => "视图与插件", "zh-Hant" => "檢視與外掛", "en" => "View & Plugins", "ja" => "表示・プラグイン", "ko" => "보기/플러그인" })]
     View3d,
+}
+
+/// Right-hand inspector tab inside the Cube 3D Art Text modal.
+#[bern::value]
+pub enum Cube3dEditorTab {
+    #[label(tr! { "zh-Hans" => "文本与几何", "zh-Hant" => "文字與幾何", "en" => "Text & Geometry", "ja" => "テキスト・形状", "ko" => "텍스트/지오메트리" })]
+    Geometry,
+    #[label(tr! { "zh-Hans" => "材质与贴图", "zh-Hant" => "材質與貼圖", "en" => "Materials", "ja" => "材質・テクスチャ", "ko" => "재질/텍스처" })]
+    Material,
+    #[label(tr! { "zh-Hans" => "输出与导出", "zh-Hant" => "輸出與匯出", "en" => "Output & Export", "ja" => "出力・書き出し", "ko" => "출력/내보내기" })]
+    Output,
+}
+
+/// Right-hand inspector tab inside the Bedrock 3D photography bake modal.
+#[bern::value]
+pub enum BedrockBakeTab {
+    #[label(tr! { "zh-Hans" => "光影与天空", "zh-Hant" => "光影與天空", "en" => "Sky & Lighting", "ja" => "光影・空", "ko" => "조명/하늘" })]
+    SkyLighting,
+    #[label(tr! { "zh-Hans" => "材质与镜头", "zh-Hant" => "材質與鏡頭", "en" => "Material & Camera", "ja" => "材質・カメラ", "ko" => "재질/카메라" })]
+    MaterialCamera,
+    #[label(tr! { "zh-Hans" => "模型与导出", "zh-Hant" => "模型與匯出", "en" => "Model & Export", "ja" => "モデル・書き出し", "ko" => "모델/내보내기" })]
+    ModelExport,
 }
 
 /// Main window session draft shared across the menu bar, workspace, panels, and modals.
@@ -81,16 +103,31 @@ pub enum CommandCategory {
 pub struct StudioDraft {
     // --- File pick / save / drop handles ---
     pub open_file: Option<MediaSource>,
+    pub open_pick_trigger: i64,
     pub drop_file: Option<MediaSource>,
+    pub drop_pick_trigger: i64,
     pub ref_image_file: Option<MediaSource>,
     pub ref_pick_trigger: i64,
     pub brush_import_file: Option<MediaSource>,
+    pub brush_import_pick_trigger: i64,
     pub brush_shape_file: Option<MediaSource>,
+    pub brush_shape_pick_trigger: i64,
     pub palette_import_file: Option<MediaSource>,
     pub palette_pick_trigger: i64,
     pub bedrock_json_file: Option<MediaSource>,
+    pub bedrock_pick_trigger: i64,
+    pub plugin_install_file: Option<MediaSource>,
+    pub plugin_install_pick_trigger: i64,
+    pub plugin_bedrock_import_file: Option<MediaSource>,
+    pub plugin_bedrock_import_trigger: i64,
     pub cube3d_ttf_file: Option<MediaSource>,
+    pub cube3d_ttf_pick_trigger: i64,
     pub cube3d_json_in: Option<MediaSource>,
+    pub cube3d_ws_pick_trigger: i64,
+    pub cube3d_mat_json_in: Option<MediaSource>,
+    pub cube3d_mat_pick_trigger: i64,
+    pub cube3d_texture_file: Option<MediaSource>,
+    pub cube3d_texture_pick_trigger: i64,
     pub pick_trigger: bool,
     pub save_project_path: String,
     pub export_artwork_path: String,
@@ -172,6 +209,10 @@ pub struct StudioDraft {
     // --- Cube 3D Art Text local add/export controls ---
     pub cube3d_new_text: String,
     pub cube3d_export_format: CubeExportFormat,
+    pub cube3d_tab: Cube3dEditorTab,
+
+    // --- Bedrock 3D Bake modal active inspector tab ---
+    pub bedrock_bake_tab: BedrockBakeTab,
 
     // --- Autosave project manager multi-selection ---
     pub selected_autosaves: Vec<String>,
@@ -290,6 +331,7 @@ pub struct StudioDraft {
 
     // --- Actions panel & dialogs ---
     pub import_actions_file: Option<MediaSource>,
+    pub actions_import_pick_trigger: i64,
     pub export_action_set_path: String,
     pub batch_source_folder: Option<MediaSource>,
     pub batch_dest_folder: Option<MediaSource>,
@@ -322,6 +364,7 @@ pub struct StudioDraft {
     pub batch_prefix: String,
     pub batch_suffix: String,
     pub batch_stop_on_error: bool,
+    pub pixel_image_refresh_tick: i64,
 }
 
 /// Dedicated per-window session state for the floating Reference Image utility window.

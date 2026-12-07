@@ -444,6 +444,7 @@ struct OverlayData {
     cursor_y: f64,
     cursor_diameter: f64,
     selection_polygons: Vec<Vec<(f64, f64)>>,
+    selection_fill_alpha: f64,
     selection_preview: Option<SelectionPreviewData>,
     shape_preview: Option<ShapePreviewData>,
     perspective_visible: bool,
@@ -488,6 +489,11 @@ impl OverlayData {
                 }
             }
         }
+
+        let selection_fill_alpha = root
+            .get("selection_fill_alpha")
+            .and_then(JsonVal::as_f64)
+            .unwrap_or(0.0);
 
         let selection_preview = root
             .get("selection_preview")
@@ -830,6 +836,7 @@ impl OverlayData {
                 .and_then(JsonVal::as_f64)
                 .unwrap_or(8.0),
             selection_polygons,
+            selection_fill_alpha,
             selection_preview,
             shape_preview,
             perspective_visible,
@@ -1804,15 +1811,11 @@ impl CanvasState {
         }
         let _ = cr.fill();
 
-        // Composited RGBA canvas image (nearest-neighbor when zoomed >= 100%)
+        // Composited RGBA canvas image (strict nearest-neighbor at all zoom levels)
         if let Some(ref surface) = self.surface {
             let _ = cr.set_source_surface(surface, 0.0, 0.0);
             let pattern = cr.source();
-            pattern.set_filter(if z >= 1.0 {
-                cairo::Filter::Nearest
-            } else {
-                cairo::Filter::Fast
-            });
+            pattern.set_filter(cairo::Filter::Nearest);
             let _ = cr.paint();
         }
 
@@ -1889,6 +1892,17 @@ impl CanvasState {
                     }
                     cr.close_path();
                 }
+                if ov.selection_fill_alpha > 0.0 {
+                    cr.set_fill_rule(cairo::FillRule::EvenOdd);
+                    cr.set_source_rgba(
+                        138.0 / 255.0,
+                        43.0 / 255.0,
+                        226.0 / 255.0,
+                        ov.selection_fill_alpha,
+                    );
+                    let _ = cr.fill_preserve();
+                    cr.set_fill_rule(cairo::FillRule::Winding);
+                }
                 cr.set_line_width(1.25);
                 cr.set_source_rgba(1.0, 1.0, 1.0, 0.95);
                 let _ = cr.stroke_preserve();
@@ -1928,6 +1942,15 @@ impl CanvasState {
                         .iter()
                         .map(|&(px, py)| self.canvas_to_view(px, py, vw, vh))
                         .collect();
+                    if view_pts.len() >= 3 {
+                        cr.move_to(view_pts[0].0, view_pts[0].1);
+                        for &(vx, vy) in &view_pts[1..] {
+                            cr.line_to(vx, vy);
+                        }
+                        cr.close_path();
+                        cr.set_source_rgba(138.0 / 255.0, 43.0 / 255.0, 226.0 / 255.0, 85.0 / 255.0);
+                        let _ = cr.fill();
+                    }
                     cr.move_to(view_pts[0].0, view_pts[0].1);
                     for &(vx, vy) in &view_pts[1..] {
                         cr.line_to(vx, vy);
@@ -1935,23 +1958,11 @@ impl CanvasState {
                     if sp.closed {
                         cr.close_path();
                     }
-                    if sp.closed && view_pts.len() >= 3 {
-                        if sp.additive {
-                            cr.set_source_rgba(0.20, 0.80, 0.58, 0.14);
-                        } else {
-                            cr.set_source_rgba(0.24, 0.62, 1.0, 0.14);
-                        }
-                        let _ = cr.fill_preserve();
-                    }
                     cr.set_line_width(1.4);
                     cr.set_source_rgba(1.0, 1.0, 1.0, 0.92);
                     let _ = cr.stroke_preserve();
                     cr.set_dash(&[5.0, 5.0], self.marching_phase);
-                    if sp.additive {
-                        cr.set_source_rgba(0.12, 0.72, 0.48, 0.96);
-                    } else {
-                        cr.set_source_rgba(0.14, 0.52, 0.98, 0.96);
-                    }
+                    cr.set_source_rgba(138.0 / 255.0, 43.0 / 255.0, 226.0 / 255.0, 0.98);
                     let _ = cr.stroke();
                     cr.set_dash(&[], 0.0);
 
@@ -1966,7 +1977,7 @@ impl CanvasState {
                             cr.arc(vx, vy, r, 0.0, std::f64::consts::TAU);
                             cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
                             let _ = cr.fill_preserve();
-                            cr.set_source_rgba(0.14, 0.52, 0.98, 1.0);
+                            cr.set_source_rgba(138.0 / 255.0, 43.0 / 255.0, 226.0 / 255.0, 1.0);
                             cr.set_line_width(1.3);
                             let _ = cr.stroke();
                         }

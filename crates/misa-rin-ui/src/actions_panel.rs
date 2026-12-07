@@ -328,7 +328,7 @@ pub fn actions_panel_header(app: misarin::Client, #[session] draft: StudioDraft)
                         },
                         pick: draft.import_actions_file,
                         files: ".mra .atn .json",
-                    ) => draft.pick_trigger.toggle()
+                    ) => draft.actions_import_pick_trigger.add(1)
                     MenuItem(
                         id: act_menu_save,
                         label: tr! {

@@ -4,8 +4,8 @@
 // Features:
 // - Zero-copy cached RGBA pixel fetch via `misarin_bridge_ref_rgba` (re-fetched ONLY when
 //   `card_id` or `misarin_bridge_ref_revision()` / `props.revision` changes).
-// - Checkerboard transparency backdrop, centered aspect-fit layout, crisp nearest-neighbor
-//   magnification (`effScale >= 1.0`) and smooth downsampling (`effScale < 1.0`).
+// - Checkerboard transparency backdrop, centered aspect-fit layout, strict nearest-neighbor
+//   sampling at all zoom levels with HiDPI physical-pixel WriteableBitmap alignment.
 // - Independent zoom (`0.35x` - `8.0x`) with cursor-anchored mouse wheel zoom & left-drag pan.
 // - Pixel-accurate eyedropper when `eyedropper_active` is true OR `Alt` (`VK_MENU`) is held:
 //   locks pan/zoom, shows dual-contrast crosshair + live sampled color ring, calls
@@ -50,6 +50,12 @@ struct ReferenceViewerState : std::enable_shared_from_this<ReferenceViewerState>
     controls::Grid root;
     controls::Image viewImage;
     controls::Canvas overlayCanvas;
+    media::RectangleGeometry rootClip;
+    media::RectangleGeometry overlayClip;
+    xaml::DispatcherTimer liveTimer{nullptr};
+    winrt::weak_ref<xaml::XamlRoot> xamlRootWeak{nullptr};
+    winrt::event_token xamlRootChangedToken{};
+    double lastRasterScale = 1.0;
 
     // Crosshair & eyedropper preview ring shapes (zero-allocation 120Hz overlay updates)
     xaml::Shapes::Line crossHOuter;
@@ -79,6 +85,7 @@ struct ReferenceViewerState : std::enable_shared_from_this<ReferenceViewerState>
     double panX = 0.0;
     double panY = 0.0;
     bool isDark = true;
+    double darkBrightness = 0.50;
     bool eyedropperProp = false;
 
     // Interaction state
@@ -192,9 +199,45 @@ struct ReferenceViewerState : std::enable_shared_from_this<ReferenceViewerState>
         return true;
     }
 
+    double RasterScale() const {
+        double s = root.XamlRoot() ? root.XamlRoot().RasterizationScale() : 1.0;
+        return (std::isfinite(s) && s > 0.0) ? s : 1.0;
+    }
+
+    void AttachXamlRootHook() {
+        DetachXamlRootHook();
+        auto xr = root.XamlRoot();
+        if (!xr) return;
+        xamlRootWeak = winrt::make_weak(xr);
+        lastRasterScale = RasterScale();
+        std::weak_ptr<ReferenceViewerState> weak = shared_from_this();
+        xamlRootChangedToken = xr.Changed([weak](auto const&, auto const&) {
+            auto st = weak.lock();
+            if (!st) return;
+            double curScale = st->RasterScale();
+            if (std::fabs(curScale - st->lastRasterScale) > 1e-4) {
+                st->lastRasterScale = curScale;
+                st->RenderViewportBitmap();
+                st->UpdateOverlay();
+            }
+        });
+    }
+
+    void DetachXamlRootHook() {
+        if (xamlRootChangedToken.value != 0) {
+            if (auto xr = xamlRootWeak.get()) {
+                xr.Changed(xamlRootChangedToken);
+            }
+            xamlRootChangedToken = {};
+        }
+        xamlRootWeak = nullptr;
+    }
+
     void RenderViewportBitmap() {
-        int32_t targetW = (std::clamp)(static_cast<int32_t>(std::lround(viewW)), 1, 2048);
-        int32_t targetH = (std::clamp)(static_cast<int32_t>(std::lround(viewH)), 1, 2048);
+        double scale = RasterScale();
+        lastRasterScale = scale;
+        int32_t targetW = (std::clamp)(static_cast<int32_t>(std::lround(viewW * scale)), 1, 4096);
+        int32_t targetH = (std::clamp)(static_cast<int32_t>(std::lround(viewH * scale)), 1, 4096);
         if (!bitmap || bmpW != targetW || bmpH != targetH) {
             bitmap = media::Imaging::WriteableBitmap(targetW, targetH);
             bmpW = targetW;
@@ -208,8 +251,10 @@ struct ReferenceViewerState : std::enable_shared_from_this<ReferenceViewerState>
             return;
         }
 
-        // Neutral darkroom / light surround background
-        uint8_t bgC = isDark ? 0x24 : 0xEA;
+        // Neutral darkroom / light surround background synced with darkBrightness
+        double clampedB = (std::clamp)(std::isfinite(darkBrightness) ? darkBrightness : 0.50, 0.0, 1.0);
+        uint8_t darkBgC = static_cast<uint8_t>(std::lround(20.0 + clampedB * 40.0));
+        uint8_t bgC = isDark ? darkBgC : 0xEA;
         // Checkerboard colors behind transparent reference regions
         uint8_t chkA = isDark ? 0x30 : 0xD8;
         uint8_t chkB = isDark ? 0x26 : 0xEC;
@@ -241,57 +286,33 @@ struct ReferenceViewerState : std::enable_shared_from_this<ReferenceViewerState>
         int32_t xEnd = (std::min)(targetW, static_cast<int32_t>(std::ceil(dx0 + dw)));
         int32_t yEnd = (std::min)(targetH, static_cast<int32_t>(std::ceil(dy0 + dh)));
 
-        bool nearest = (dr.effScale * sxScale) >= 1.0;
         double invDw = 1.0 / (std::max)(1e-9, dw);
         double invDh = 1.0 / (std::max)(1e-9, dh);
         uint32_t maxSx = srcW - 1;
         uint32_t maxSy = srcH - 1;
+        int32_t tilePx = (std::max)(1, static_cast<int32_t>(std::lround(8.0 * scale)));
 
         for (int32_t py = yStart; py < yEnd; ++py) {
             double v = ((static_cast<double>(py) + 0.5) - dy0) * invDh;
             if (v < 0.0 || v >= 1.0) continue;
-            double srcYf = v * static_cast<double>(srcH) - 0.5;
             uint32_t sy0 = static_cast<uint32_t>((std::clamp)(static_cast<int32_t>(std::floor(v * srcH)), 0, static_cast<int32_t>(maxSy)));
 
-            int32_t by0 = (std::clamp)(static_cast<int32_t>(std::floor(srcYf)), 0, static_cast<int32_t>(maxSy));
-            int32_t by1 = (std::min)(static_cast<int32_t>(maxSy), by0 + 1);
-            double fy = (std::clamp)(srcYf - static_cast<double>(by0), 0.0, 1.0);
-
             size_t rowOff = static_cast<size_t>(py) * targetW * 4;
-            int32_t chkRow = (py >> 3) & 1;
+            int32_t chkRow = (py / tilePx) & 1;
 
             for (int32_t px = xStart; px < xEnd; ++px) {
                 double u = ((static_cast<double>(px) + 0.5) - dx0) * invDw;
                 if (u < 0.0 || u >= 1.0) continue;
 
-                uint8_t sr, sg, sb, sa;
-                if (nearest) {
-                    uint32_t sx0 = static_cast<uint32_t>((std::clamp)(static_cast<int32_t>(std::floor(u * srcW)), 0, static_cast<int32_t>(maxSx)));
-                    size_t sOff = (static_cast<size_t>(sy0) * srcW + sx0) * 4;
-                    sr = srcRgba[sOff + 0];
-                    sg = srcRgba[sOff + 1];
-                    sb = srcRgba[sOff + 2];
-                    sa = srcRgba[sOff + 3];
-                } else {
-                    double srcXf = u * static_cast<double>(srcW) - 0.5;
-                    int32_t bx0 = (std::clamp)(static_cast<int32_t>(std::floor(srcXf)), 0, static_cast<int32_t>(maxSx));
-                    int32_t bx1 = (std::min)(static_cast<int32_t>(maxSx), bx0 + 1);
-                    double fx = (std::clamp)(srcXf - static_cast<double>(bx0), 0.0, 1.0);
-                    double w00 = (1.0 - fx) * (1.0 - fy);
-                    double w10 = fx * (1.0 - fy);
-                    double w01 = (1.0 - fx) * fy;
-                    double w11 = fx * fy;
-                    size_t o00 = (static_cast<size_t>(by0) * srcW + bx0) * 4;
-                    size_t o10 = (static_cast<size_t>(by0) * srcW + bx1) * 4;
-                    size_t o01 = (static_cast<size_t>(by1) * srcW + bx0) * 4;
-                    size_t o11 = (static_cast<size_t>(by1) * srcW + bx1) * 4;
-                    sr = static_cast<uint8_t>(srcRgba[o00 + 0] * w00 + srcRgba[o10 + 0] * w10 + srcRgba[o01 + 0] * w01 + srcRgba[o11 + 0] * w11);
-                    sg = static_cast<uint8_t>(srcRgba[o00 + 1] * w00 + srcRgba[o10 + 1] * w10 + srcRgba[o01 + 1] * w01 + srcRgba[o11 + 1] * w11);
-                    sb = static_cast<uint8_t>(srcRgba[o00 + 2] * w00 + srcRgba[o10 + 2] * w10 + srcRgba[o01 + 2] * w01 + srcRgba[o11 + 2] * w11);
-                    sa = static_cast<uint8_t>(srcRgba[o00 + 3] * w00 + srcRgba[o10 + 3] * w10 + srcRgba[o01 + 3] * w01 + srcRgba[o11 + 3] * w11);
-                }
+                // Strict nearest-neighbor sampling at all zoom levels
+                uint32_t sx0 = static_cast<uint32_t>((std::clamp)(static_cast<int32_t>(std::floor(u * srcW)), 0, static_cast<int32_t>(maxSx)));
+                size_t sOff = (static_cast<size_t>(sy0) * srcW + sx0) * 4;
+                uint8_t sr = srcRgba[sOff + 0];
+                uint8_t sg = srcRgba[sOff + 1];
+                uint8_t sb = srcRgba[sOff + 2];
+                uint8_t sa = srcRgba[sOff + 3];
 
-                uint8_t chk = (((px >> 3) & 1) ^ chkRow) ? chkA : chkB;
+                uint8_t chk = (((px / tilePx) & 1) ^ chkRow) ? chkA : chkB;
                 uint8_t outR, outG, outB;
                 if (sa == 255) {
                     outR = sr;
@@ -400,11 +421,14 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
 
     state->root.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
     state->root.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+    state->root.UseLayoutRounding(true);
     // Transparent brush ensures hit-testing works in both WinUI 3 and XAML Islands.
-    state->root.Background(media::SolidColorBrush(winrt::Windows::UI::Color{255, 0x24, 0x24, 0x24}));
+    state->root.Background(media::SolidColorBrush(winrt::Windows::UI::Color{255, 0x28, 0x28, 0x28}));
+    state->root.Clip(state->rootClip);
 
     state->viewImage.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
     state->viewImage.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+    state->viewImage.UseLayoutRounding(true);
     state->viewImage.Stretch(media::Stretch::Fill);
     state->viewImage.IsHitTestVisible(false);
 
@@ -447,6 +471,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     state->overlayCanvas.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
     state->overlayCanvas.VerticalAlignment(xaml::VerticalAlignment::Stretch);
     state->overlayCanvas.IsHitTestVisible(false);
+    state->overlayCanvas.Clip(state->overlayClip);
     state->overlayCanvas.Children().Append(state->previewRingOuter);
     state->overlayCanvas.Children().Append(state->previewRingColor);
     state->overlayCanvas.Children().Append(state->previewRingInner);
@@ -463,8 +488,50 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         if (sz.Width > 1.0 && sz.Height > 1.0) {
             state->viewW = sz.Width;
             state->viewH = sz.Height;
+            winrt::Windows::Foundation::Rect clipRect{
+                0.0f,
+                0.0f,
+                static_cast<float>(sz.Width),
+                static_cast<float>(sz.Height)
+            };
+            state->rootClip.Rect(clipRect);
+            state->overlayClip.Rect(clipRect);
             state->RenderViewportBitmap();
             state->UpdateOverlay();
+        }
+    });
+
+    // Lightweight 30Hz revision poller for live canvas-linked reference cards (atomic read only when idle).
+    state->liveTimer = xaml::DispatcherTimer();
+    state->liveTimer.Interval(std::chrono::milliseconds(33));
+    std::weak_ptr<ReferenceViewerState> weakState = state;
+    state->liveTimer.Tick([weakState](auto const&, auto const&) {
+        auto st = weakState.lock();
+        if (!st || st->cardId.empty()) {
+            return;
+        }
+        uint64_t curRev = misarin_bridge_ref_revision();
+        if (curRev != st->fetchedBridgeRev && st->RefreshSourcePixelsIfNeeded(false)) {
+            st->RenderViewportBitmap();
+            st->UpdateOverlay();
+        }
+    });
+    state->root.Loaded([weakState](auto const&, auto const&) {
+        if (auto st = weakState.lock()) {
+            st->AttachXamlRootHook();
+            st->RenderViewportBitmap();
+            st->UpdateOverlay();
+            if (st->liveTimer) {
+                st->liveTimer.Start();
+            }
+        }
+    });
+    state->root.Unloaded([weakState](auto const&, auto const&) {
+        if (auto st = weakState.lock()) {
+            st->DetachXamlRootHook();
+            if (st->liveTimer) {
+                st->liveTimer.Stop();
+            }
         }
     });
 
@@ -606,14 +673,17 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         (void)props.img_width();
         (void)props.img_height();
         bool nextEye = props.eyedropper_active();
-        (void)props.dark_brightness();
+        double rawDb = props.dark_brightness();
+        double nextDb = (std::clamp)(std::isfinite(rawDb) ? rawDb : 0.50, 0.0, 1.0);
+        bool brightnessChanged = std::fabs(nextDb - state->darkBrightness) > 1e-4;
+        state->darkBrightness = nextDb;
 
         bool cardChanged = (nextCardId != state->cardId);
         bool propRevChanged = (nextPropRev != state->lastPropRev);
         state->cardId = std::move(nextCardId);
         state->eyedropperProp = nextEye;
 
-        bool needRedraw = darkChanged || cardChanged;
+        bool needRedraw = darkChanged || brightnessChanged || cardChanged;
         if (state->RefreshSourcePixelsIfNeeded(cardChanged)) {
             needRedraw = true;
         }
@@ -628,7 +698,8 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             state->lastPropRev = nextPropRev;
         }
 
-        uint8_t bgC = dark ? 0x24 : 0xEA;
+        uint8_t darkBgC = static_cast<uint8_t>(std::lround(20.0 + nextDb * 40.0));
+        uint8_t bgC = dark ? darkBgC : 0xEA;
         state->root.Background(media::SolidColorBrush(winrt::Windows::UI::Color{255, bgC, bgC, bgC}));
 
         if (needRedraw) {

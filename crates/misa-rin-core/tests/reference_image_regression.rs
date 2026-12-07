@@ -262,3 +262,125 @@ fn test_reference_eyedrop_preview_vs_commit_and_native_bridge() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_live_canvas_reference_updates_in_realtime_and_freezes_on_doc_close() {
+    let _guard = REF_BRIDGE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let dir = temp_test_dir("live_canvas_ref");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+    // Create a small white 16x16 canvas and link a live canvas reference card.
+    engine.new_canvas(16, 16).expect("new 16x16 canvas");
+    let s_init = engine.state();
+    let doc_id = s_init.active_tab_id.clone();
+    let layer_id = s_init.selected_layer_id.clone();
+
+    engine
+        .add_reference_from_canvas()
+        .expect("create live canvas reference card");
+    let s1 = engine.state();
+    assert_eq!(s1.reference_card_count, 1);
+    let card_id = s1.active_reference_id.clone();
+
+    let rev_before_draw = misarin_bridge_ref_revision();
+    let mut w = 0u32;
+    let mut h = 0u32;
+    let mut rev = 0u64;
+    let mut buf = vec![0u8; 16 * 16 * 4];
+    let n0 = misarin_bridge_ref_rgba(
+        card_id.as_ptr(),
+        card_id.len(),
+        buf.as_mut_ptr(),
+        buf.len(),
+        &mut w,
+        &mut h,
+        &mut rev,
+    );
+    assert_eq!(n0, 16 * 16 * 4);
+    assert_eq!((w, h), (16, 16));
+    assert_eq!(&buf[0..4], &[255, 255, 255, 255]);
+
+    // Fill the active layer with vivid magenta (#FF00AA).
+    engine
+        .set_primary_color_argb(0xFFFF_00AAu32 as i64)
+        .expect("set magenta");
+    engine
+        .fill_layer(layer_id)
+        .expect("fill active layer magenta");
+
+    // 1. Bridge ref revision must have bumped automatically on canvas pixel update.
+    let rev_after_draw = misarin_bridge_ref_revision();
+    assert!(
+        rev_after_draw > rev_before_draw,
+        "live canvas edit must bump misarin_bridge_ref_revision()"
+    );
+
+    // 2. misarin_bridge_ref_rgba must immediately reflect the newly painted magenta pixels.
+    let n1 = misarin_bridge_ref_rgba(
+        card_id.as_ptr(),
+        card_id.len(),
+        buf.as_mut_ptr(),
+        buf.len(),
+        &mut w,
+        &mut h,
+        &mut rev,
+    );
+    assert_eq!(n1, 16 * 16 * 4);
+    assert_eq!(rev, rev_after_draw);
+    assert_eq!(&buf[(8 * 16 + 8) * 4..(8 * 16 + 8) * 4 + 4], &[255, 0, 170, 255]);
+
+    // 3. Eyedropper on the reference card must sample the updated magenta color.
+    engine
+        .set_primary_color_argb(0xFF00_0000u32 as i64)
+        .expect("reset primary to black");
+    engine
+        .eyedrop_reference_card(card_id.clone(), 0.5, 0.5)
+        .expect("eyedrop live canvas ref");
+    assert_eq!(engine.state().color.primary_argb, 0x00FF_00AA);
+
+    // 4. Close the source document: the card must freeze the last frame (magenta) instead of blanking out.
+    engine.close_tab(doc_id).expect("close source tab");
+    let mut frozen_buf = vec![0u8; 16 * 16 * 4];
+    let n2 = misarin_bridge_ref_rgba(
+        card_id.as_ptr(),
+        card_id.len(),
+        frozen_buf.as_mut_ptr(),
+        frozen_buf.len(),
+        &mut w,
+        &mut h,
+        &mut rev,
+    );
+    assert_eq!(n2, 16 * 16 * 4);
+    assert_eq!((w, h), (16, 16));
+    assert_eq!(
+        &frozen_buf[(8 * 16 + 8) * 4..(8 * 16 + 8) * 4 + 4],
+        &[255, 0, 170, 255],
+        "closing source doc must preserve last composited frame in frozen card"
+    );
+
+    // Further edits on the replacement document must not alter the frozen card.
+    let next_layer_id = engine.state().selected_layer_id.clone();
+    engine
+        .set_primary_color_argb(0xFF00_FF00u32 as i64)
+        .expect("set green");
+    engine
+        .fill_layer(next_layer_id)
+        .expect("fill replacement doc green");
+    let n3 = misarin_bridge_ref_rgba(
+        card_id.as_ptr(),
+        card_id.len(),
+        frozen_buf.as_mut_ptr(),
+        frozen_buf.len(),
+        &mut w,
+        &mut h,
+        &mut rev,
+    );
+    assert_eq!(n3, 16 * 16 * 4);
+    assert_eq!(
+        &frozen_buf[(8 * 16 + 8) * 4..(8 * 16 + 8) * 4 + 4],
+        &[255, 0, 170, 255],
+        "frozen card must remain unchanged after source document closed"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

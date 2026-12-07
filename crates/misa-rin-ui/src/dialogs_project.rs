@@ -3,6 +3,7 @@
 //! 13b. Recent Projects (thumbnails, dimensions, open)
 //! 14. SVG Rasterization Size (longest-edge pixels, default 1024 px, quick presets)
 
+use crate::plugin_ui::{pixel_image_view, pixel_image_view_props};
 use crate::state::StudioDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin;
@@ -97,7 +98,13 @@ pub fn autosave_manager_modal(app: misarin::Client, #[session] draft: StudioDraf
                     selection: draft.selected_autosaves,
                 ) |proj| {
                     TableColumn(title: tr! { "zh-Hans" => "预览", "zh-Hant" => "預覽", "en" => "Preview", "ja" => "プレビュー", "ko" => "미리보기" }, width: 64) {
-                        Image(source: proj.preview_url, width: 40, height: 40, fit: contain, label: proj.name)
+                        Stack(width: 40, height: 40) {
+                            pixel_image_view(
+                                source: proj.preview_url,
+                                checker: true,
+                                checker_cell: 4,
+                            )
+                        }
                     }
                     TableColumn(title: tr! { "zh-Hans" => "工程名称", "zh-Hant" => "專案名稱", "en" => "Project", "ja" => "プロジェクト名", "ko" => "프로젝트" }, width: 220) {
                         Text(content: proj.name, lines: 1)
@@ -225,7 +232,13 @@ pub fn recent_projects_modal(app: misarin::Client) -> impl View {
                         ForEach(items: app.recent_projects, key: id) |proj| {
                             Stack(variant: layer_row) {
                             Row(gap: 8, padding_x: 8, padding_y: 6, align: center) {
-                                Image(source: proj.preview_url, width: 42, height: 42, fit: contain, label: proj.name)
+                                Stack(width: 42, height: 42) {
+                                    pixel_image_view(
+                                        source: proj.preview_url,
+                                        checker: true,
+                                        checker_cell: 4,
+                                    )
+                                }
                                 Column(gap: 2) {
                                     Text(content: proj.name, style: body, lines: 1)
                                     Text(

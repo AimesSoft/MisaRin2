@@ -9,6 +9,7 @@ use crate::actions_dialogs::*;
 use crate::AppWindows;
 use crate::dialogs_3d::*;
 use crate::dialogs_project::*;
+use crate::plugin_ui::*;
 use crate::state::{NewCanvasBg, StudioDraft};
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
@@ -48,6 +49,9 @@ pub fn dialog_host(app: misarin::Client) -> impl View {
             DialogKind::InsertActionScript => { insert_action_script_modal(app: app) }
             DialogKind::ActionStopPrompt => { action_stop_prompt_modal(app: app) }
             DialogKind::BatchProcess => { batch_process_modal(app: app) }
+            DialogKind::PluginManager => { plugin_manager_modal(app: app) }
+            DialogKind::PluginModal => { plugin_generic_modal(app: app) }
+            DialogKind::BedrockActions => { bedrock_actions_modal(app: app) }
         }
     }
 }
@@ -1628,6 +1632,13 @@ pub fn preferences_modal(app: misarin::Client, #[session] draft: StudioDraft) ->
                                         ) => app.set_perf_overlay(app.perf.enabled)
                                     }
                                 }
+                                Section(title: tr! { "zh-Hans" => "扩展插件", "zh-Hant" => "擴充外掛", "en" => "Plugins", "ja" => "プラグイン", "ko" => "플러그인" }) {
+                                    Button(
+                                        id: pref_open_plugins,
+                                        label: tr! { "zh-Hans" => "插件管理…", "zh-Hant" => "外掛管理…", "en" => "Plugin Manager…", "ja" => "プラグイン管理…", "ko" => "플러그인 관리…" },
+                                        variant: sharp_btn,
+                                    ) => app.open_dialog(DialogKind::PluginManager)
+                                }
                             }
                             PreferencesTab::Canvas => {
                                 Section(title: tr! { "zh-Hans" => "默认新建画布", "zh-Hant" => "預設新建畫布", "en" => "Default New Canvas", "ja" => "新規キャンバス既定値", "ko" => "기본 새 캔버스" }) {
@@ -1779,7 +1790,7 @@ pub fn preferences_modal(app: misarin::Client, #[session] draft: StudioDraft) ->
                                             pick: draft.brush_shape_file,
                                             files: "picture .svg",
                                             variant: sharp_btn,
-                                        ) => draft.pick_trigger.toggle()
+                                        ) => draft.brush_shape_pick_trigger.add(1)
                                     }
                                 }
                             }
@@ -1980,7 +1991,7 @@ pub fn brush_library_modal(app: misarin::Client, #[session] draft: StudioDraft) 
                             pick: draft.brush_import_file,
                             files: ".mrb .abr",
                             variant: sharp_btn,
-                        ) => draft.pick_trigger.toggle()
+                        ) => draft.brush_import_pick_trigger.add(1)
                     }
                     Tooltip(
                         content: tr! {
@@ -2945,7 +2956,7 @@ pub fn brush_editor_modal(app: misarin::Client, #[session] draft: StudioDraft) -
                             pick: draft.brush_shape_file,
                             files: "picture .svg",
                             variant: sharp_btn,
-                        ) => draft.pick_trigger.toggle()
+                        ) => draft.brush_shape_pick_trigger.add(1)
                     }
                     Spacer
                     Button(id: be_cancel, label: tr! { "zh-Hans" => "取消", "zh-Hant" => "取消", "en" => "Cancel", "ja" => "キャンセル", "ko" => "취소" }, role: cancel, variant: sharp_btn) => app.close_dialog()
@@ -3036,31 +3047,33 @@ pub fn font_picker_modal(app: misarin::Client, #[session] draft: StudioDraft) ->
                         )
                     }
                 }
-                Query(
-                    id: fp_font_query,
-                    query: app.search_fonts(draft.font_search_query),
-                    loading: tr! { "zh-Hans" => "正在筛选字体…", "zh-Hant" => "正在篩選字體…", "en" => "Filtering fonts…", "ja" => "フォントを検索中…", "ko" => "글꼴 검색 중…" },
-                    empty: tr! { "zh-Hans" => "未找到匹配的系统字体", "zh-Hant" => "找不到相符的系統字體", "en" => "No matching system fonts", "ja" => "一致するフォントがありません", "ko" => "일치하는 시스템 글꼴이 없습니다" },
-                    failed: tr! { "zh-Hans" => "字体列表加载失败", "zh-Hant" => "字體清單載入失敗", "en" => "Failed to load fonts", "ja" => "フォント読み込み失敗", "ko" => "글꼴 목록 로드 실패" },
-                    icon: "assets/icons/tool_text.svg",
-                ) |fonts| {
-                    List {
-                        ForEach(items: fonts, key: name) |font| {
-                            if font.name == app.text_tool.font_family {
-                                Button(
-                                    id: fp_font_active,
-                                    label: font.name,
-                                    width: fill,
-                                    prominence: prominent,
-                                    variant: sharp_primary,
-                                ) => app.set_text_tool_font(font.name)
-                            } else {
-                                Button(
-                                    id: fp_font_item,
-                                    label: font.name,
-                                    width: fill,
-                                    variant: sharp_btn,
-                                ) => app.set_text_tool_font(font.name)
+                ScrollView {
+                    Query(
+                        id: fp_font_query,
+                        query: app.search_fonts(draft.font_search_query),
+                        loading: tr! { "zh-Hans" => "正在筛选字体…", "zh-Hant" => "正在篩選字體…", "en" => "Filtering fonts…", "ja" => "フォントを検索中…", "ko" => "글꼴 검색 중…" },
+                        empty: tr! { "zh-Hans" => "未找到匹配的系统字体", "zh-Hant" => "找不到相符的系統字體", "en" => "No matching system fonts", "ja" => "一致するフォントがありません", "ko" => "일치하는 시스템 글꼴이 없습니다" },
+                        failed: tr! { "zh-Hans" => "字体列表加载失败", "zh-Hant" => "字體清單載入失敗", "en" => "Failed to load fonts", "ja" => "フォント読み込み失敗", "ko" => "글꼴 목록 로드 실패" },
+                        icon: "assets/icons/tool_text.svg",
+                    ) |fonts| {
+                        Column(gap: 4) {
+                            ForEach(items: fonts, key: name) |font| {
+                                if font.name == app.text_tool.font_family {
+                                    Button(
+                                        id: fp_font_active,
+                                        label: font.name,
+                                        width: fill,
+                                        prominence: prominent,
+                                        variant: sharp_primary,
+                                    ) => app.set_text_tool_font(font.name)
+                                } else {
+                                    Button(
+                                        id: fp_font_item,
+                                        label: font.name,
+                                        width: fill,
+                                        variant: sharp_btn,
+                                    ) => app.set_text_tool_font(font.name)
+                                }
                             }
                         }
                     }
@@ -3081,28 +3094,6 @@ pub fn font_picker_modal(app: misarin::Client, #[session] draft: StudioDraft) ->
                 }
                 Divider
                 Row(gap: 8, align: center) {
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "3D 字体生成器",
-                            "zh-Hant" => "3D 字體產生器",
-                            "en" => "3D Art Text Studio",
-                            "ja" => "3D テキストスタジオ",
-                            "ko" => "3D 아트 텍스트 스튜디오"
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "打开 3D 艺术字工作室，将所选字体挤出为可调材质的立体文字。",
-                            "zh-Hant" => "開啟 3D 藝術字工作室，將所選字體擠出為可調材質的立體文字。",
-                            "en" => "Launch the 3D text generator to extrude fonts into stylized multi-face 3D lettering.",
-                            "ja" => "3D テキスト生成画面を開き、フォントを立体ロゴや見出しへ加工します。",
-                            "ko" => "3D 텍스트 생성기를 열어 선택한 글꼴을 입체 로고와 제목으로 제작합니다."
-                        },
-                    ) {
-                        Button(
-                            id: fp_cube3d,
-                            label: tr! { "zh-Hans" => "3D 字体预览与生成…", "zh-Hant" => "3D 字體預覽與產生…", "en" => "3D Font Preview…", "ja" => "3D フォントプレビュー…", "ko" => "3D 글꼴 미리보기…" },
-                            variant: sharp_btn,
-                        ) => app.open_dialog(DialogKind::Cube3dText)
-                    }
                     Spacer
                     Button(id: fp_ok, label: tr! { "zh-Hans" => "完成", "zh-Hant" => "完成", "en" => "Done", "ja" => "完了", "ko" => "완료" }, prominence: prominent, variant: sharp_primary) => app.close_dialog()
                 }

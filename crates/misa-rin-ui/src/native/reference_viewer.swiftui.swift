@@ -65,6 +65,7 @@ private final class ReferenceViewerRenderer {
     var panX: Double = 0.0
     var panY: Double = 0.0
     var isDark: Bool = true
+    var darkBrightness: Double = 0.50
     var eyedropperProp: Bool = false
     var optionHeld: Bool = false
 
@@ -86,10 +87,29 @@ private final class ReferenceViewerRenderer {
         eyedropperProp || optionHeld
     }
 
+    /// Lightweight check for live canvas-linked reference updates (single atomic read when idle).
+    @discardableResult
+    func pollBridgeRevisionIfNeeded() -> Bool {
+        guard !cardId.isEmpty else { return false }
+        let curRev = misarin_bridge_ref_revision()
+        guard curRev != fetchedBridgeRev else { return false }
+        return refreshPixelsIfNeeded(force: false)
+    }
+
+    private func darkBackgroundGray() -> CGFloat {
+        let b = min(max(darkBrightness.isFinite ? darkBrightness : 0.50, 0.0), 1.0)
+        return CGFloat((20.0 + b * 40.0) / 255.0)
+    }
+
     func applyProps(_ props: ReferenceViewerNativeProps, dark: Bool) -> Bool {
         var changed = false
         if dark != isDark {
             isDark = dark
+            changed = true
+        }
+        let nextBrightness = props.darkBrightness.isFinite ? min(max(props.darkBrightness, 0.0), 1.0) : 0.50
+        if abs(nextBrightness - darkBrightness) > 1e-4 {
+            darkBrightness = nextBrightness
             changed = true
         }
         let cardChanged = (props.cardId != cardId)
@@ -262,47 +282,57 @@ private final class ReferenceViewerRenderer {
     }
 
     func draw(in ctx: CGContext, viewSize: CGSize) {
+        guard viewSize.width > 0.5, viewSize.height > 0.5 else { return }
         let bounds = CGRect(origin: .zero, size: viewSize)
 
-        // 1. Neutral darkroom / light surround
-        let bg: CGFloat = isDark ? (36.0 / 255.0) : (234.0 / 255.0)
+        // Strictly clip all rendering to the view's own bounds (prevents macOS 14+ NSView overflow
+        // over titlebar / toolbar / sibling strips when panned or zoomed).
+        ctx.saveGState()
+        ctx.clip(to: bounds)
+        defer { ctx.restoreGState() }
+
+        // 1. Neutral darkroom / light surround synced with `darkBrightness`
+        let bg: CGFloat = isDark ? darkBackgroundGray() : (234.0 / 255.0)
         ctx.setFillColor(red: bg, green: bg, blue: bg, alpha: 1.0)
         ctx.fill(bounds)
 
         let dr = computeDrawRect(in: viewSize)
         if dr.valid, let img = cachedImage {
-            // 2. Transparency checkerboard clipped to image rect
-            ctx.saveGState()
-            ctx.clip(to: dr.rect)
-            let tile: CGFloat = 8.0
-            let cA: CGFloat = isDark ? (48.0 / 255.0) : (216.0 / 255.0)
-            let cB: CGFloat = isDark ? (38.0 / 255.0) : (236.0 / 255.0)
-            ctx.setFillColor(red: cB, green: cB, blue: cB, alpha: 1.0)
-            ctx.fill(dr.rect)
-            ctx.setFillColor(red: cA, green: cA, blue: cA, alpha: 1.0)
-            let col0 = Int(floor(max(0.0, dr.rect.minX) / tile))
-            let col1 = Int(ceil(min(viewSize.width, dr.rect.maxX) / tile))
-            let row0 = Int(floor(max(0.0, dr.rect.minY) / tile))
-            let row1 = Int(ceil(min(viewSize.height, dr.rect.maxY) / tile))
-            for row in row0..<row1 {
-                for col in col0..<col1 where ((row + col) & 1) == 0 {
-                    ctx.fill(CGRect(x: CGFloat(col) * tile, y: CGFloat(row) * tile, width: tile, height: tile))
+            let clippedImgRect = bounds.intersection(dr.rect)
+            if !clippedImgRect.isEmpty {
+                // 2. Transparency checkerboard clipped to intersection of bounds & image rect
+                ctx.saveGState()
+                ctx.clip(to: clippedImgRect)
+                let tile: CGFloat = 8.0
+                let cA: CGFloat = isDark ? (48.0 / 255.0) : (216.0 / 255.0)
+                let cB: CGFloat = isDark ? (38.0 / 255.0) : (236.0 / 255.0)
+                ctx.setFillColor(red: cB, green: cB, blue: cB, alpha: 1.0)
+                ctx.fill(clippedImgRect)
+                ctx.setFillColor(red: cA, green: cA, blue: cA, alpha: 1.0)
+                let col0 = Int(floor(clippedImgRect.minX / tile))
+                let col1 = Int(ceil(clippedImgRect.maxX / tile))
+                let row0 = Int(floor(clippedImgRect.minY / tile))
+                let row1 = Int(ceil(clippedImgRect.maxY / tile))
+                for row in row0..<row1 {
+                    for col in col0..<col1 where ((row + col) & 1) == 0 {
+                        ctx.fill(CGRect(x: CGFloat(col) * tile, y: CGFloat(row) * tile, width: tile, height: tile))
+                    }
                 }
+
+                // 3. Draw image (flipped locally because macOS view is flipped top-down, strict nearest-neighbor)
+                ctx.interpolationQuality = .none
+                ctx.translateBy(x: 0, y: dr.rect.minY + dr.rect.maxY)
+                ctx.scaleBy(x: 1.0, y: -1.0)
+                ctx.draw(img, in: dr.rect)
+                ctx.restoreGState()
+
+                // Subtle 1px frame border around image (clipped to bounds by outer clip)
+                ctx.saveGState()
+                ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: isDark ? 0.10 : 0.18)
+                ctx.setLineWidth(1.0)
+                ctx.stroke(dr.rect.insetBy(dx: 0.5, dy: 0.5))
+                ctx.restoreGState()
             }
-
-            // 3. Draw image (flipped locally because macOS view is flipped top-down)
-            ctx.interpolationQuality = dr.effScale >= 1.0 ? .none : .medium
-            ctx.translateBy(x: 0, y: dr.rect.minY + dr.rect.maxY)
-            ctx.scaleBy(x: 1.0, y: -1.0)
-            ctx.draw(img, in: dr.rect)
-            ctx.restoreGState()
-
-            // Subtle 1px frame border around image
-            ctx.saveGState()
-            ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: isDark ? 0.10 : 0.18)
-            ctx.setLineWidth(1.0)
-            ctx.stroke(dr.rect.insetBy(dx: 0.5, dy: 0.5))
-            ctx.restoreGState()
         }
 
         // 4. Eyedropper crosshair & live sampled color preview ring
@@ -361,9 +391,58 @@ private final class MacReferenceViewerNSView: NSView {
     let renderer = ReferenceViewerRenderer()
     private var lastDragPoint: CGPoint = .zero
     private var trackingAreaRef: NSTrackingArea?
+    private var liveRefreshTimer: Timer?
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        clipsToBounds = true
+        layer?.masksToBounds = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layout() {
+        super.layout()
+        clipsToBounds = true
+        layer?.masksToBounds = true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            startLiveRefreshTimerIfNeeded()
+        } else {
+            stopLiveRefreshTimer()
+        }
+    }
+
+    func startLiveRefreshTimerIfNeeded() {
+        guard liveRefreshTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let win = self.window, win.isVisible, !self.isHiddenOrHasHiddenAncestor else {
+                    return
+                }
+                if self.renderer.pollBridgeRevisionIfNeeded() {
+                    self.needsDisplay = true
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        liveRefreshTimer = timer
+    }
+
+    func stopLiveRefreshTimer() {
+        liveRefreshTimer?.invalidate()
+        liveRefreshTimer = nil
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -522,6 +601,10 @@ private struct MacReferenceViewerRepresentable: NSViewRepresentable {
             view.needsDisplay = true
         }
     }
+
+    static func dismantleNSView(_ nsView: MacReferenceViewerNSView, coordinator: ()) {
+        nsView.stopLiveRefreshTimer()
+    }
 }
 #endif
 
@@ -533,15 +616,46 @@ private final class IOSReferenceViewerUIView: UIView {
     let renderer = ReferenceViewerRenderer()
     private var lastTouchPoint: CGPoint = .zero
     private var lastPinchScale: CGFloat = 1.0
+    private var liveRefreshTimer: Timer?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         contentMode = .redraw
         backgroundColor = .clear
+        clipsToBounds = true
+        layer.masksToBounds = true
         isMultipleTouchEnabled = true
 
         let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
         addGestureRecognizer(pinch)
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            startLiveRefreshTimerIfNeeded()
+        } else {
+            stopLiveRefreshTimer()
+        }
+    }
+
+    func startLiveRefreshTimerIfNeeded() {
+        guard liveRefreshTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.window != nil, !self.isHidden else { return }
+                if self.renderer.pollBridgeRevisionIfNeeded() {
+                    self.setNeedsDisplay()
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        liveRefreshTimer = timer
+    }
+
+    func stopLiveRefreshTimer() {
+        liveRefreshTimer?.invalidate()
+        liveRefreshTimer = nil
     }
 
     @available(*, unavailable)
@@ -652,6 +766,10 @@ private struct IOSReferenceViewerRepresentable: UIViewRepresentable {
             view.setNeedsDisplay()
         }
     }
+
+    static func dismantleUIView(_ uiView: IOSReferenceViewerUIView, coordinator: ()) {
+        uiView.stopLiveRefreshTimer()
+    }
 }
 #endif
 
@@ -666,12 +784,15 @@ struct ReferenceViewerNativeView: View {
         #if os(macOS)
         MacReferenceViewerRepresentable(props: props, actions: actions, dark: theme.dark)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
         #elseif os(iOS)
         IOSReferenceViewerRepresentable(props: props, actions: actions, dark: theme.dark)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
         #else
         Color.clear
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
         #endif
     }
 }

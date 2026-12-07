@@ -507,6 +507,7 @@ private struct CanvasOverlayPayload: Decodable, Sendable {
     let view: ViewInfo
     let cursor: CursorInfo
     let selection_polygons: [[[Double]]]
+    let selection_fill_alpha: Double?
     let selection_preview: SelectionPreviewInfo?
     let shape_preview: ShapePreviewInfo?
     let perspective: PerspectiveInfo
@@ -706,12 +707,10 @@ private final class MetalCanvasBackend {
     private let glyphPipeline: MTLRenderPipelineState
     private let nearestSampler: MTLSamplerState
     private let linearSampler: MTLSamplerState
-    private let linearMipmapSampler: MTLSamplerState
 
     private(set) var texture: MTLTexture?
     private(set) var textureWidth: Int = 0
     private(set) var textureHeight: Int = 0
-    private var mipmapsDirty: Bool = false
 
     // Pre-baked ruler glyph atlas (rebuilt only when scale / isDark / darkRulerRgb changes).
     private let rulerFont: CTFont = CTFontCreateUIFontForLanguage(.userFixedPitch, 8.5, nil)
@@ -793,20 +792,12 @@ private final class MetalCanvasBackend {
         linearDesc.sAddressMode = .clampToEdge
         linearDesc.tAddressMode = .clampToEdge
 
-        let mipDesc = MTLSamplerDescriptor()
-        mipDesc.minFilter = .linear
-        mipDesc.magFilter = .linear
-        mipDesc.mipFilter = .linear
-        mipDesc.sAddressMode = .clampToEdge
-        mipDesc.tAddressMode = .clampToEdge
-
         guard let canvasPipeline = try? device.makeRenderPipelineState(descriptor: canvasDesc),
               let shadowPipeline = try? device.makeRenderPipelineState(descriptor: shadowDesc),
               let solidPipeline = try? device.makeRenderPipelineState(descriptor: solidDesc),
               let glyphPipeline = try? device.makeRenderPipelineState(descriptor: glyphDesc),
               let nearestSampler = device.makeSamplerState(descriptor: nearestDesc),
-              let linearSampler = device.makeSamplerState(descriptor: linearDesc),
-              let linearMipmapSampler = device.makeSamplerState(descriptor: mipDesc) else {
+              let linearSampler = device.makeSamplerState(descriptor: linearDesc) else {
             return nil
         }
 
@@ -818,7 +809,6 @@ private final class MetalCanvasBackend {
         self.glyphPipeline = glyphPipeline
         self.nearestSampler = nearestSampler
         self.linearSampler = linearSampler
-        self.linearMipmapSampler = linearMipmapSampler
         self.uiVertices.reserveCapacity(4096)
         self.labelAsciiScratch.reserveCapacity(16)
     }
@@ -845,7 +835,7 @@ private final class MetalCanvasBackend {
                 pixelFormat: .bgra8Unorm,
                 width: width,
                 height: height,
-                mipmapped: (width > 1 || height > 1)
+                mipmapped: false
             )
             desc.usage = [.shaderRead]
             guard let created = device.makeTexture(descriptor: desc) else {
@@ -860,7 +850,6 @@ private final class MetalCanvasBackend {
             texture = created
             textureWidth = width
             textureHeight = height
-            mipmapsDirty = true
             return true
         }
         guard let tex = texture else { return false }
@@ -871,7 +860,6 @@ private final class MetalCanvasBackend {
                 withBytes: bytes,
                 bytesPerRow: width * 4
             )
-            mipmapsDirty = true
             return true
         }
         let clampedX = min(max(0, x), width - 1)
@@ -885,7 +873,6 @@ private final class MetalCanvasBackend {
             withBytes: bytes,
             bytesPerRow: rw * 4
         )
-        mipmapsDirty = true
         return true
     }
 
@@ -1217,13 +1204,6 @@ private final class MetalCanvasBackend {
         guard drawableW >= 1, drawableH >= 1 else { return false }
 
         let z = max(0.05, renderer.zoom)
-        if z < 1.0, mipmapsDirty, let tex = texture, tex.mipmapLevelCount > 1 {
-            if let blit = cmdBuf.makeBlitCommandEncoder() {
-                blit.generateMipmaps(for: tex)
-                blit.endEncoding()
-                mipmapsDirty = false
-            }
-        }
 
         let darkCanvasRgb = misarin_bridge_dark_canvas_bg_rgb()
         let canvasGray = Double(darkCanvasRgb & 0xFF) / 255.0
@@ -1628,18 +1608,10 @@ private final class MetalCanvasBackend {
                 let (nx, ny) = toNdc(vx, vy)
                 return MetalCanvasVertex(ndcX: nx, ndcY: ny, u: u, v: v)
             }
-            let activeCanvasSampler: MTLSamplerState
-            if z >= 1.0 {
-                activeCanvasSampler = nearestSampler
-            } else if tex.mipmapLevelCount > 1 && !mipmapsDirty {
-                activeCanvasSampler = linearMipmapSampler
-            } else {
-                activeCanvasSampler = linearSampler
-            }
             encoder.setRenderPipelineState(canvasPipeline)
             encoder.setVertexBytes(&canvasVerts, length: MemoryLayout<MetalCanvasVertex>.stride * 4, index: 0)
             encoder.setFragmentTexture(tex, index: 0)
-            encoder.setFragmentSamplerState(activeCanvasSampler, index: 0)
+            encoder.setFragmentSamplerState(nearestSampler, index: 0)
             encoder.setFragmentBytes(&uniforms, length: MemoryLayout<MetalCanvasUniforms>.stride, index: 0)
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
 
@@ -1861,7 +1833,7 @@ private final class MetalCanvasBackend {
             bitmapInfo: bitmapInfo,
             provider: provider,
             decode: nil,
-            shouldInterpolate: true,
+            shouldInterpolate: false,
             intent: .defaultIntent
         )
     }
@@ -3336,10 +3308,10 @@ private final class CanvasSurfaceRenderer {
         ctx.clip(to: canvasRect)
         drawCheckerboard(in: ctx, rect: canvasRect, zoom: z)
 
-        // Composited Premultiplied BGRA8 bitmap (crisp nearest-neighbor at >= 100% zoom)
+        // Composited Premultiplied BGRA8 bitmap (strict nearest-neighbor at all zoom levels)
         if let cgImage = cachedImage {
             ctx.saveGState()
-            ctx.interpolationQuality = z >= 1.0 ? .none : .low
+            ctx.interpolationQuality = .none
             // Flip locally so row 0 renders at top-left in a top-left-origin context.
             ctx.translateBy(x: 0, y: ch)
             ctx.scaleBy(x: 1.0, y: -1.0)
@@ -3848,6 +3820,17 @@ private final class CanvasSurfaceRenderer {
             }
             path.closeSubpath()
         }
+        if let fillAlpha = overlay.selection_fill_alpha, fillAlpha > 0.0 {
+            ctx.setFillColor(
+                red: 138.0 / 255.0,
+                green: 43.0 / 255.0,
+                blue: 226.0 / 255.0,
+                alpha: CGFloat(fillAlpha)
+            )
+            ctx.addPath(path)
+            ctx.fillPath(using: .evenOdd)
+        }
+
         ctx.setLineWidth(1.25)
         ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.95)
         ctx.addPath(path)
@@ -3891,7 +3874,7 @@ private final class CanvasSurfaceRenderer {
                     fillPath.addLine(to: pt)
                 }
                 fillPath.closeSubpath()
-                ctx.setFillColor(red: 138.0 / 255.0, green: 92.0 / 255.0, blue: 246.0 / 255.0, alpha: 0.16)
+                ctx.setFillColor(red: 138.0 / 255.0, green: 43.0 / 255.0, blue: 226.0 / 255.0, alpha: 85.0 / 255.0)
                 ctx.addPath(fillPath)
                 ctx.fillPath()
             }
@@ -3911,7 +3894,7 @@ private final class CanvasSurfaceRenderer {
                 ctx.strokePath()
 
                 ctx.setLineDash(phase: 0, lengths: [5.0, 4.0])
-                ctx.setStrokeColor(red: 138.0 / 255.0, green: 92.0 / 255.0, blue: 246.0 / 255.0, alpha: 0.98)
+                ctx.setStrokeColor(red: 138.0 / 255.0, green: 43.0 / 255.0, blue: 226.0 / 255.0, alpha: 0.98)
                 ctx.addPath(linePath)
                 ctx.strokePath()
             }
@@ -3927,7 +3910,7 @@ private final class CanvasSurfaceRenderer {
                 ctx.strokePath()
 
                 ctx.setLineDash(phase: 0, lengths: [5.0, 4.0])
-                ctx.setStrokeColor(red: 167.0 / 255.0, green: 139.0 / 255.0, blue: 250.0 / 255.0, alpha: 0.96)
+                ctx.setStrokeColor(red: 172.0 / 255.0, green: 108.0 / 255.0, blue: 242.0 / 255.0, alpha: 0.96)
                 ctx.beginPath()
                 ctx.move(to: pFrom)
                 ctx.addLine(to: pHover)
@@ -3940,7 +3923,7 @@ private final class CanvasSurfaceRenderer {
                 let dot = CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)
                 ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
                 ctx.fillEllipse(in: dot)
-                ctx.setStrokeColor(red: 138.0 / 255.0, green: 92.0 / 255.0, blue: 246.0 / 255.0, alpha: 1.0)
+                ctx.setStrokeColor(red: 138.0 / 255.0, green: 43.0 / 255.0, blue: 226.0 / 255.0, alpha: 1.0)
                 ctx.setLineWidth(1.5)
                 ctx.strokeEllipse(in: dot)
             }
@@ -3968,7 +3951,7 @@ private final class CanvasSurfaceRenderer {
             }
             path.closeSubpath()
 
-            ctx.setFillColor(red: 138.0 / 255.0, green: 92.0 / 255.0, blue: 246.0 / 255.0, alpha: 0.16)
+            ctx.setFillColor(red: 138.0 / 255.0, green: 43.0 / 255.0, blue: 226.0 / 255.0, alpha: 85.0 / 255.0)
             ctx.addPath(path)
             ctx.fillPath()
 
@@ -3979,7 +3962,7 @@ private final class CanvasSurfaceRenderer {
             ctx.strokePath()
 
             ctx.setLineDash(phase: 0, lengths: [5.0, 4.0])
-            ctx.setStrokeColor(red: 138.0 / 255.0, green: 92.0 / 255.0, blue: 246.0 / 255.0, alpha: 0.98)
+            ctx.setStrokeColor(red: 138.0 / 255.0, green: 43.0 / 255.0, blue: 226.0 / 255.0, alpha: 0.98)
             ctx.addPath(path)
             ctx.strokePath()
         }

@@ -13,6 +13,7 @@ pub mod dialogs_project;
 pub mod menu;
 pub mod palette_window;
 pub mod panels;
+pub mod plugin_ui;
 pub mod reference_window;
 pub mod state;
 pub mod tool_bar;
@@ -112,7 +113,7 @@ style! {
     }
     Stack.layer_row_active {
         background: fill.strong,
-        corner: 0,
+        corner: 2,
     }
     Stack.swatch_rose {
         background: color(light: "#E84C6F", dark: "#E84C6F"),
@@ -427,7 +428,7 @@ style! {
         disabled: foreground(disabled.foreground),
     }
     IconButton.action_modal_off {
-        foreground: color(light: "#9A9AA6", dark: "#585862"),
+        foreground: icon.secondary,
         corner: 2,
         padding: 1,
         hover: background(fill.strong) + foreground(icon.primary),
@@ -445,13 +446,13 @@ style! {
         disabled: background(disabled.surface) + foreground(disabled.foreground) + border(control.border),
     }
     IconButton.action_modal_on {
-        background: accent,
-        foreground: on_accent,
-        border: accent,
+        background: fill.strong,
+        foreground: icon.primary,
+        border: icon.secondary,
         corner: 2,
         padding: 1,
-        hover: background(selection.foreground) + foreground(on_accent) + border(selection.foreground),
-        pressed: background(text.primary) + foreground(on_accent) + border(text.primary),
+        hover: background(selection.background) + foreground(icon.primary) + border(icon.primary),
+        pressed: background(selection.background) + foreground(selection.foreground) + border(selection.foreground),
         disabled: background(disabled.surface) + foreground(disabled.foreground) + border(control.border),
     }
     IconButton.action_check_on {
@@ -558,6 +559,39 @@ style! {
         pressed: background(color(light: "#55555C", dark: "#3D3D42")) + foreground(color(light: "#FFFFFF", dark: "#FFFFFF")),
         disabled: background(disabled.surface) + foreground(disabled.foreground),
     }
+
+    // --- External Plugins: floating 3D cards & plugin manager cards ---
+    Stack.floating_card_shell {
+        background: surface.raised,
+        border: control.border,
+        corner: 4,
+    }
+    Stack.floating_card_header {
+        background: surface.panel,
+        corner: 0,
+    }
+    Stack.floating_card_footer {
+        background: surface.panel,
+        corner: 0,
+    }
+    Stack.plugin_card_row {
+        background: surface.panel,
+        border: control.border,
+        corner: 4,
+    }
+    Stack.plugin_notice_bar {
+        background: fill.subtle,
+        border: control.border,
+        corner: 2,
+    }
+    IconButton.floating_card_close {
+        foreground: icon.secondary,
+        corner: 2,
+        padding: 3,
+        hover: background(color(light: "#DC2626", dark: "#B91C1C")) + foreground(color(light: "#FFFFFF", dark: "#FFFFFF")),
+        pressed: background(color(light: "#991B1B", dark: "#991B1B")) + foreground(color(light: "#FFFFFF", dark: "#FFFFFF")),
+        disabled: foreground(disabled.foreground),
+    }
 }
 
 #[component]
@@ -655,7 +689,7 @@ pub fn app(
                         shortcut: "cmd+o",
                         pick: draft.open_file,
                         files: ".rin .psd .sai2 picture .svg .gpl .ase .aseprite",
-                    ) => draft.pick_trigger.toggle()
+                    ) => draft.open_pick_trigger.add(1)
                     CommandItem(
                         id: mb_recent,
                         label: tr! { "zh-Hans" => "最近项目…", "zh-Hant" => "最近專案…", "en" => "Recent Projects…", "ja" => "最近使った項目…", "ko" => "최근 프로젝트…" },
@@ -935,12 +969,33 @@ pub fn app(
                             label: tr! { "zh-Hans" => "打开参考图像浮窗", "zh-Hant" => "開啟參考圖像浮動視窗", "en" => "Open Reference Window", "ja" => "参照画像ウィンドウを開く", "ko" => "레퍼런스 창 열기" },
                         ) => windows.reference_window.open()
                     }
-                    Divider
-                    CommandItem(id: mb_cube3d, label: tr! { "zh-Hans" => "3D 艺术字生成器…", "zh-Hant" => "3D 藝術字產生器…", "en" => "Cube 3D Art Text…", "ja" => "3D テキスト生成…", "ko" => "3D 아트 텍스트…" }) => app.open_dialog(DialogKind::Cube3dText)
-                    CommandItem(id: mb_bedrock_bake, label: tr! { "zh-Hans" => "Bedrock 3D 离线烘焙…", "zh-Hant" => "Bedrock 3D 離線烘焙…", "en" => "Bedrock Offline Bake…", "ja" => "Bedrock オフラインベイク…", "ko" => "Bedrock 오프라인 베이크…" }) => app.open_dialog(DialogKind::BedrockBake)
                 }
 
-                // 9. View menu
+                // 9. Plugins menu (dynamic external plugins & manager)
+                CommandMenu(label: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Plugins", "ja" => "プラグイン", "ko" => "플러그인" }) {
+                    CommandItem(
+                        id: mb_plugin_manager,
+                        label: tr! { "zh-Hans" => "插件管理…", "zh-Hant" => "外掛管理…", "en" => "Plugin Manager…", "ja" => "プラグイン管理…", "ko" => "플러그인 관리…" },
+                    ) => app.open_dialog(DialogKind::PluginManager)
+                    Divider
+                    ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                        if item.plugin_id == "minecraft-bedrock-3d" && item.action_id == "import_model" {
+                            CommandItem(
+                                id: mb_plugin_import_bedrock,
+                                label: item.label,
+                                pick: draft.plugin_bedrock_import_file,
+                                files: ".json",
+                            ) => draft.plugin_bedrock_import_trigger.add(1)
+                        } else {
+                            CommandItem(
+                                id: mb_plugin_item,
+                                label: item.label,
+                            ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                        }
+                    }
+                }
+
+                // 10. View menu
                 CommandMenu(role: view) {
                     CommandItem(
                         id: mb_reset_view,
@@ -1025,20 +1080,15 @@ pub fn app(
                 }
 
                 // 11. Window menu
+                // Note: macOS SwiftUI automatically adds every `Window(...)` scene in `WindowSet`
+                // (`参考图像`, `浮动调色盘`) into the system Window menu, so we must NOT duplicate
+                // them here; Tools menu & sidebar entries remain available on all platforms.
                 CommandMenu(role: window) {
                     CommandItem(
                         id: mb_win_actions,
                         label: tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" },
                         checked: draft.desktop_inner_tab == DesktopInnerTab::Actions,
                     ) => app.open_actions_panel()
-                    CommandItem(
-                        id: mb_win_ref,
-                        label: tr! { "zh-Hans" => "参考图像", "zh-Hant" => "參考圖像", "en" => "Reference Images", "ja" => "参照画像", "ko" => "레퍼런스 이미지" },
-                    ) => windows.reference_window.open()
-                    CommandItem(
-                        id: mb_win_palette,
-                        label: tr! { "zh-Hans" => "浮动调色盘", "zh-Hant" => "浮動調色盤", "en" => "Floating Palette", "ja" => "フローティングパレット", "ko" => "플로팅 팔레트" },
-                    ) => windows.palette_window.open()
                     Divider
                     CommandItem(
                         id: mb_fullscreen,

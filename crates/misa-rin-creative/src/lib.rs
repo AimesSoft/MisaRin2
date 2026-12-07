@@ -1,9 +1,11 @@
 //! MisaRin2 笔触动力学、工具几何、横竖排漫画文本排版、3D 艺术字几何引擎与 Bedrock 3D 参考模型渲染烘焙引擎。
 
 pub mod bedrock_model;
+pub mod bedrock_pathtracer;
 pub mod bedrock_renderer;
 pub mod cube_text;
 pub mod geometry;
+pub mod gpu_pathtracer;
 pub mod stroke_dynamics;
 pub mod text_engine;
 
@@ -12,6 +14,17 @@ pub use bedrock_model::{
     BedrockAnimationLibrary, BedrockBone, BedrockBoneAnimation, BedrockBonePose, BedrockCube,
     BedrockCubeUv, BedrockGeometryModel, BedrockMesh, BedrockMeshTriangle, BedrockModelError,
     BedrockModelMesh, BedrockMolangContext, BedrockUvFace, KeyframeLerpMode, MolangExpr,
+};
+pub use bedrock_pathtracer::{
+    render_path_traced_bake, DirectionalAreaLight, GroundMaterialKind, HdrEnvMap, PathTraceOptions,
+    ProgressiveBakeSession, SkyEnvironmentKind,
+};
+pub use gpu_pathtracer::{
+    encode_ground_material, encode_sky_mode, GpuAreaLight, GpuBvhNode, GpuPathTraceScenePacket,
+    GpuPathTraceUniforms, GpuPathTracerContext, GpuSubViewCamera, GpuTriangle,
+    GPU_BVH_INDEX_MASK, GPU_BVH_LEAF_FLAG, GPU_MAX_AREA_LIGHTS, GPU_SCENE_BLOB_HEADER_BYTES,
+    GPU_SCENE_BLOB_MAGIC, GPU_SCENE_BLOB_VERSION, GPU_TRI_EDGE0_BEVEL_BIT,
+    GPU_TRI_EDGE1_BEVEL_BIT, GPU_TRI_EDGE2_BEVEL_BIT,
 };
 pub use bedrock_renderer::{
     composite_volumetric_skybox_parallel, compute_lighting_for_time, compute_skybox_palette,

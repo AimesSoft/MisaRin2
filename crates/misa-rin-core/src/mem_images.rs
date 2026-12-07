@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::io::{self, Cursor, Read};
 #[cfg(not(target_family = "wasm"))]
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 
 use bern::media::MediaSource;
 use misa_rin_formats::export::{encode_png_rgba, resize_rgba, ResampleFilter};
@@ -26,8 +26,16 @@ const SCHEME: &str = "misarin-mem";
 const MAX_RECENT_URLS_PER_SLOT: usize = 3;
 
 #[cfg(not(target_family = "wasm"))]
+pub struct RawImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Arc<Vec<u8>>,
+}
+
+#[cfg(not(target_family = "wasm"))]
 struct MemImageRegistry {
     by_url: HashMap<String, Vec<u8>>,
+    by_url_rgba: HashMap<String, RawImage>,
     slot_recent_urls: HashMap<String, VecDeque<String>>,
 }
 
@@ -43,9 +51,28 @@ fn registry() -> &'static RwLock<MemImageRegistry> {
     REGISTRY.get_or_init(|| {
         RwLock::new(MemImageRegistry {
             by_url: HashMap::new(),
+            by_url_rgba: HashMap::new(),
             slot_recent_urls: HashMap::new(),
         })
     })
+}
+
+/// Read the cached pure straight RGBA8 pixel buffer for `url` without PNG re-decoding.
+/// Returns `None` on WASM or if `url` has no raw RGBA entry (or was evicted).
+pub fn read_raw_rgba(url: &str) -> Option<(u32, u32, Arc<Vec<u8>>)> {
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = url;
+        None
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let guard = registry()
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let raw = guard.by_url_rgba.get(url)?;
+        Some((raw.width, raw.height, Arc::clone(&raw.rgba)))
+    }
 }
 
 #[cfg(target_family = "wasm")]
@@ -102,6 +129,35 @@ pub fn ensure_registered() {
     });
 }
 
+#[cfg(not(target_family = "wasm"))]
+fn put_png_with_raw(slot: &str, png_bytes: Vec<u8>, raw: Option<RawImage>) -> MediaSource {
+    ensure_registered();
+    let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let clean_slot = slot.trim_matches('/');
+    let url = format!("{SCHEME}:/{clean_slot}/v{seq}.png");
+
+    let mut guard = registry()
+        .write()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let reg = &mut *guard;
+    reg.by_url.insert(url.clone(), png_bytes);
+    if let Some(raw_img) = raw {
+        reg.by_url_rgba.insert(url.clone(), raw_img);
+    }
+    let queue = reg
+        .slot_recent_urls
+        .entry(clean_slot.to_string())
+        .or_default();
+    queue.push_back(url.clone());
+    while queue.len() > MAX_RECENT_URLS_PER_SLOT {
+        if let Some(old_url) = queue.pop_front() {
+            reg.by_url.remove(&old_url);
+            reg.by_url_rgba.remove(&old_url);
+        }
+    }
+    MediaSource::new(url)
+}
+
 /// Store pre-encoded PNG bytes under a logical `slot` and return a versioned `MediaSource`.
 pub fn put_png(slot: &str, png_bytes: Vec<u8>) -> MediaSource {
     #[cfg(target_family = "wasm")]
@@ -112,43 +168,64 @@ pub fn put_png(slot: &str, png_bytes: Vec<u8>) -> MediaSource {
     }
     #[cfg(not(target_family = "wasm"))]
     {
-        ensure_registered();
-        let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
-        let clean_slot = slot.trim_matches('/');
-        let url = format!("{SCHEME}:/{clean_slot}/v{seq}.png");
-
-        let mut guard = registry()
-            .write()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let reg = &mut *guard;
-        reg.by_url.insert(url.clone(), png_bytes);
-        let queue = reg
-            .slot_recent_urls
-            .entry(clean_slot.to_string())
-            .or_default();
-        queue.push_back(url.clone());
-        while queue.len() > MAX_RECENT_URLS_PER_SLOT {
-            if let Some(old_url) = queue.pop_front() {
-                reg.by_url.remove(&old_url);
-            }
-        }
-        MediaSource::new(url)
+        put_png_with_raw(slot, png_bytes, None)
     }
 }
 
-/// Encode RGBA8 pixels to PNG and store them under `slot`.
-pub fn put_rgba(slot: &str, rgba: &[u8], width: u32, height: u32) -> MediaSource {
+/// Publish a pixel-art-clean thumbnail under `slot`:
+/// - On native targets: encodes `fallback_png_rgba` (`fb_w × fb_h`) as PNG under a versioned
+///   `misarin-mem:` URL and stores the pure, un-upscaled straight RGBA8 buffer
+///   `(raw_w, raw_h, raw_rgba)` under the exact same URL in `by_url_rgba` for zero-blend
+///   physical-pixel native rendering.
+/// - On WASM targets: encodes `fallback_png_rgba` inline as a `data:image/png;base64,...` URI.
+pub fn put_pixel_thumbnail(
+    slot: &str,
+    raw_rgba: &[u8],
+    raw_w: u32,
+    raw_h: u32,
+    fallback_png_rgba: &[u8],
+    fb_w: u32,
+    fb_h: u32,
+) -> MediaSource {
     ensure_registered();
-    if width == 0 || height == 0 || rgba.len() != (width as usize) * (height as usize) * 4 {
+    let fb_expected = (fb_w as usize).saturating_mul(fb_h as usize).saturating_mul(4);
+    if fb_w == 0 || fb_h == 0 || fallback_png_rgba.len() != fb_expected {
         return blank_placeholder();
     }
-    match encode_png_rgba(rgba, width, height) {
-        Ok(png) => put_png(slot, png),
-        Err(_) => blank_placeholder(),
+    let Ok(png) = encode_png_rgba(fallback_png_rgba, fb_w, fb_h) else {
+        return blank_placeholder();
+    };
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = (slot, raw_rgba, raw_w, raw_h);
+        let b64 = encode_base64(&png);
+        MediaSource::new(format!("data:image/png;base64,{b64}"))
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let raw_expected = (raw_w as usize).saturating_mul(raw_h as usize).saturating_mul(4);
+        let raw = if raw_w > 0 && raw_h > 0 && raw_rgba.len() == raw_expected {
+            Some(RawImage {
+                width: raw_w,
+                height: raw_h,
+                rgba: Arc::new(raw_rgba.to_vec()),
+            })
+        } else {
+            None
+        };
+        put_png_with_raw(slot, png, raw)
     }
 }
 
-/// Downscale RGBA8 pixels to fit within `max_side` (keeping aspect ratio) and publish as PNG.
+/// Encode RGBA8 pixels to PNG and store both PNG and raw RGBA pixels under `slot`.
+pub fn put_rgba(slot: &str, rgba: &[u8], width: u32, height: u32) -> MediaSource {
+    put_pixel_thumbnail(slot, rgba, width, height, rgba, width, height)
+}
+
+/// Resize RGBA8 pixels using strict nearest-neighbor sampling (proportional downscale for large
+/// images, integer upscale for small pixel-art images up to `max_side`) and publish as PNG.
+/// For small images (`width.max(height) <= max_side`), `by_url_rgba` retains the original
+/// un-upscaled `(width, height, rgba)` pixels while the fallback PNG uses integer upscaling.
 pub fn put_thumbnail(
     slot: &str,
     rgba: &[u8],
@@ -157,19 +234,23 @@ pub fn put_thumbnail(
     max_side: u32,
 ) -> MediaSource {
     ensure_registered();
-    if width == 0 || height == 0 || rgba.len() != (width as usize) * (height as usize) * 4 {
+    let expected = (width as usize).saturating_mul(height as usize).saturating_mul(4);
+    if width == 0 || height == 0 || rgba.len() != expected {
         return blank_placeholder();
     }
-    let max_side = max_side.max(1);
-    let longest = width.max(height);
-    if longest <= max_side {
+    let (dst_w, dst_h) = crate::document::thumbnail_dimensions_nearest(width, height, max_side);
+    if dst_w == width && dst_h == height {
         return put_rgba(slot, rgba, width, height);
     }
-    let scale = max_side as f64 / longest as f64;
-    let dst_w = ((width as f64 * scale).round() as u32).max(1);
-    let dst_h = ((height as f64 * scale).round() as u32).max(1);
-    match resize_rgba(rgba, width, height, dst_w, dst_h, ResampleFilter::Bilinear) {
-        Ok(resized) => put_rgba(slot, &resized, dst_w, dst_h),
+    let is_small = width.max(height) <= max_side.max(1);
+    match resize_rgba(rgba, width, height, dst_w, dst_h, ResampleFilter::Nearest) {
+        Ok(resized) => {
+            if is_small {
+                put_pixel_thumbnail(slot, rgba, width, height, &resized, dst_w, dst_h)
+            } else {
+                put_rgba(slot, &resized, dst_w, dst_h)
+            }
+        }
         Err(_) => put_rgba(slot, rgba, width, height),
     }
 }
@@ -190,6 +271,7 @@ pub fn remove_slot(slot: &str) {
         if let Some(urls) = reg.slot_recent_urls.remove(clean_slot) {
             for old_url in urls {
                 reg.by_url.remove(&old_url);
+                reg.by_url_rgba.remove(&old_url);
             }
         }
     }
@@ -404,5 +486,179 @@ mod tests {
         }
         assert!(bern::files::read_served(&s1.url).is_some());
         assert!(bern::files::read_served(&t1.url).is_some());
+    }
+
+    #[test]
+    fn put_thumbnail_uses_nearest_upscale_and_downscale_without_bilinear_blur() {
+        const COL_A: [u8; 4] = [0x10, 0x20, 0xF0, 0xFF];
+        const COL_B: [u8; 4] = [0xF0, 0xD0, 0x10, 0xFF];
+
+        // 1. Small 64×64 checkerboard upscales cleanly 4× -> 256×256 with zero blended pixels.
+        let mut small = vec![0u8; 64 * 64 * 4];
+        for y in 0..64usize {
+            for x in 0..64usize {
+                let c = if (x + y) & 1 == 0 { COL_A } else { COL_B };
+                let off = (y * 64 + x) * 4;
+                small[off..off + 4].copy_from_slice(&c);
+            }
+        }
+        let up_src = put_thumbnail("test/nearest-up", &small, 64, 64, 256);
+        let up_png = bern::files::read_served(&up_src.url).expect("upscaled thumb served");
+        let up_dec = image::load_from_memory(&up_png).expect("decode upscaled thumb").to_rgba8();
+        assert_eq!(up_dec.dimensions(), (256, 256));
+        for (x, y, px) in up_dec.enumerate_pixels() {
+            assert!(
+                px.0 == COL_A || px.0 == COL_B,
+                "upscaled put_thumbnail pixel ({x},{y})={:?} must not be interpolated",
+                px.0
+            );
+        }
+
+        // 2. Large 512×256 stripe image downscales proportionally -> 128×64 with zero blended pixels.
+        let mut large = vec![0u8; 512 * 256 * 4];
+        for y in 0..256usize {
+            for x in 0..512usize {
+                let c = if ((x / 4) + (y / 4)) & 1 == 0 { COL_A } else { COL_B };
+                let off = (y * 512 + x) * 4;
+                large[off..off + 4].copy_from_slice(&c);
+            }
+        }
+        let down_src = put_thumbnail("test/nearest-down", &large, 512, 256, 128);
+        let down_png = bern::files::read_served(&down_src.url).expect("downscaled thumb served");
+        let down_dec = image::load_from_memory(&down_png).expect("decode downscaled thumb").to_rgba8();
+        assert_eq!(down_dec.dimensions(), (128, 64));
+        for (x, y, px) in down_dec.enumerate_pixels() {
+            assert!(
+                px.0 == COL_A || px.0 == COL_B,
+                "downscaled put_thumbnail pixel ({x},{y})={:?} must not be interpolated",
+                px.0
+            );
+        }
+
+        remove_slot("test/nearest-up");
+        remove_slot("test/nearest-down");
+    }
+
+    #[test]
+    fn put_pixel_thumbnail_caches_raw_rgba_syncs_eviction_and_serves_c_ffi() {
+        let slot = "test/pixel-thumbnail-raw-ffi";
+        remove_slot(slot);
+
+        // Build a 64×64 ARGB pixel-art image containing fully transparent, semi-transparent,
+        // and opaque pixels so we can verify zero checkerboard/border contamination in raw RGBA.
+        let (w, h) = (64u32, 64u32);
+        let mut argb = vec![0x0000_0000u32; (w * h) as usize];
+        // Opaque red at (0, 0) (border position in fallback PNG must stay pure red in raw RGBA)
+        argb[0] = 0xFFFF_1020;
+        // Transparent pixel at (1, 0) (must stay alpha=0 in raw RGBA, no checkerboard)
+        argb[1] = 0x0000_0000;
+        // Semi-transparent cyan at (32, 32)
+        argb[32 * 64 + 32] = 0x8010_C0E0;
+        // Opaque green at (63, 63)
+        argb[63 * 64 + 63] = 0xFF20_E040;
+
+        let (raw_w, raw_h, raw_rgba) = crate::document::sample_argb_raw_nearest(&argb, w, h, 128);
+        assert_eq!((raw_w, raw_h), (64, 64));
+        assert_eq!(&raw_rgba[0..4], &[0xFF, 0x10, 0x20, 0xFF]);
+        assert_eq!(&raw_rgba[4..8], &[0x00, 0x00, 0x00, 0x00]);
+        let mid = (32 * 64 + 32) * 4;
+        assert_eq!(&raw_rgba[mid..mid + 4], &[0x10, 0xC0, 0xE0, 0x80]);
+
+        let (fb_w, fb_h, fb_rgba) = crate::document::render_fallback_thumbnail_from_raw(
+            &raw_rgba,
+            raw_w,
+            raw_h,
+            128,
+            crate::document::LAYER_THUMB_CHECKER_CELL,
+        );
+        assert_eq!((fb_w, fb_h), (128, 128));
+
+        let s1 = put_pixel_thumbnail(slot, &raw_rgba, raw_w, raw_h, &fb_rgba, fb_w, fb_h);
+
+        // 1. `read_raw_rgba` returns exact un-upscaled 64×64 pure RGBA without checkerboard/border.
+        let (got_w, got_h, got_rgba) = read_raw_rgba(&s1.url).expect("raw RGBA must be cached");
+        assert_eq!((got_w, got_h), (64, 64));
+        assert_eq!(got_rgba.as_slice(), raw_rgba.as_slice());
+
+        // Fallback PNG still serves the 128×128 framed image.
+        let fb_png = bern::files::read_served(&s1.url).expect("fallback PNG must be served");
+        let fb_dec = image::load_from_memory(&fb_png).expect("decode fallback PNG").to_rgba8();
+        assert_eq!(fb_dec.dimensions(), (128, 128));
+        assert_eq!(fb_dec.get_pixel(0, 0).0, [62, 62, 72, 255]); // 1px border only in fallback
+
+        // 2. Verify C ABI `misarin_pixel_image_meta` and `misarin_pixel_image_copy_rgba`.
+        let url_bytes = s1.url.as_bytes();
+        let mut ffi_w: u32 = 0;
+        let mut ffi_h: u32 = 0;
+        let meta_ok = crate::native_bridge::misarin_pixel_image_meta(
+            url_bytes.as_ptr(),
+            url_bytes.len(),
+            &mut ffi_w,
+            &mut ffi_h,
+        );
+        assert_eq!(meta_ok, 1);
+        assert_eq!((ffi_w, ffi_h), (64, 64));
+
+        // Too-small destination buffer must fail safely with 0.
+        let mut small_buf = vec![0u8; 16];
+        let copy_too_small = crate::native_bridge::misarin_pixel_image_copy_rgba(
+            url_bytes.as_ptr(),
+            url_bytes.len(),
+            small_buf.as_mut_ptr(),
+            small_buf.len(),
+            &mut ffi_w,
+            &mut ffi_h,
+        );
+        assert_eq!(copy_too_small, 0);
+
+        // Exact buffer copies raw RGBA bytes faithfully.
+        let mut ffi_buf = vec![0u8; (64 * 64 * 4) as usize];
+        ffi_w = 0;
+        ffi_h = 0;
+        let copy_ok = crate::native_bridge::misarin_pixel_image_copy_rgba(
+            url_bytes.as_ptr(),
+            url_bytes.len(),
+            ffi_buf.as_mut_ptr(),
+            ffi_buf.len(),
+            &mut ffi_w,
+            &mut ffi_h,
+        );
+        assert_eq!(copy_ok, 1);
+        assert_eq!((ffi_w, ffi_h), (64, 64));
+        assert_eq!(ffi_buf, raw_rgba);
+
+        // 3. `put_thumbnail` keeps un-upscaled raw RGBA for small images (<= max_side).
+        let small_thumb = put_thumbnail("test/pixel-thumb-small", &raw_rgba, 64, 64, 256);
+        let (st_w, st_h, st_raw) =
+            read_raw_rgba(&small_thumb.url).expect("put_thumbnail must cache raw RGBA");
+        assert_eq!((st_w, st_h), (64, 64));
+        assert_eq!(st_raw.as_slice(), raw_rgba.as_slice());
+        remove_slot("test/pixel-thumb-small");
+        assert!(read_raw_rgba(&small_thumb.url).is_none());
+
+        // 4. LRU eviction & `remove_slot` must evict `by_url_rgba` synchronously with `by_url`.
+        let s2 = put_pixel_thumbnail(slot, &raw_rgba, raw_w, raw_h, &fb_rgba, fb_w, fb_h);
+        let s3 = put_pixel_thumbnail(slot, &raw_rgba, raw_w, raw_h, &fb_rgba, fb_w, fb_h);
+        let s4 = put_pixel_thumbnail(slot, &raw_rgba, raw_w, raw_h, &fb_rgba, fb_w, fb_h);
+
+        assert!(read_raw_rgba(&s1.url).is_none(), "evicted 1st URL must be removed from by_url_rgba");
+        assert!(bern::files::read_served(&s1.url).is_none());
+        assert_eq!(
+            crate::native_bridge::misarin_pixel_image_meta(
+                s1.url.as_ptr(),
+                s1.url.len(),
+                &mut ffi_w,
+                &mut ffi_h,
+            ),
+            0
+        );
+        assert!(read_raw_rgba(&s2.url).is_some());
+        assert!(read_raw_rgba(&s3.url).is_some());
+        assert!(read_raw_rgba(&s4.url).is_some());
+
+        remove_slot(slot);
+        assert!(read_raw_rgba(&s2.url).is_none());
+        assert!(read_raw_rgba(&s3.url).is_none());
+        assert!(read_raw_rgba(&s4.url).is_none());
     }
 }

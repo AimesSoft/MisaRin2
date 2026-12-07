@@ -536,6 +536,11 @@ fn test_bedrock_3d_realtime_cycles_bake_and_cube3d_art_text() {
     engine
         .export_bedrock_bake_png(bake_png_path.to_string_lossy().into_owned())
         .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !bake_png_path.is_file() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        engine.wake();
+    }
     assert!(fs::read(&bake_png_path).unwrap().starts_with(b"\x89PNG"));
 
     // Cube 3D Art Text preview, material preset, canvas insertion, and PNG/OBJ/GLB export

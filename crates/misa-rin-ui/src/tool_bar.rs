@@ -381,6 +381,15 @@ pub fn document_global_actions(app: misarin::Client, bar_height: f64) -> impl Vi
                 ) => app.redo()
             }
             Divider
+            Button(
+                id: doc_plugins,
+                label: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Plugins", "ja" => "プラグイン", "ko" => "플러그인" },
+                icon: "assets/icons/sparkles.svg",
+                height: 24,
+                prominence: plain,
+                variant: topbar_doc_action,
+            ) => app.open_dialog(DialogKind::PluginManager)
+            Divider
             Tooltip(
                 content: tr! {
                     "zh-Hans" => "保存工程 (.rin)",
@@ -1929,11 +1938,20 @@ pub fn pen_dynamics_popover(app: misarin::Client) -> impl View {
                     "ko" => "펜 압력을 선 굵기와 불투명도에 실시간 반영합니다. 끄면 하드웨어 필압을 무시합니다.",
                 },
             ) {
-                Switch(
-                    id: dyn_stylus_pressure,
-                    label: tr! { "zh-Hans" => "手写笔压感", "zh-Hant" => "手寫筆筆壓", "en" => "Stylus Pressure", "ja" => "ペン筆圧", "ko" => "스타일러스 필압" },
-                    checked: app.tools.stylus_pressure_enabled,
-                ) => app.set_stylus_pressure(app.tools.stylus_pressure_enabled, app.tools.stylus_pressure_curve)
+                Row(gap: 8, align: center) {
+                    Text(
+                        content: tr! { "zh-Hans" => "手写笔压感", "zh-Hant" => "手寫筆筆壓", "en" => "Stylus Pressure", "ja" => "ペン筆圧", "ko" => "스타일러스 필압" },
+                        style: caption,
+                        lines: 1,
+                    )
+                    Spacer
+                    Switch(
+                        id: dyn_stylus_pressure,
+                        label: tr! { "zh-Hans" => "手写笔压感", "zh-Hant" => "手寫筆筆壓", "en" => "Stylus Pressure", "ja" => "ペン筆圧", "ko" => "스타일러스 필압" },
+                        label_hidden: true,
+                        checked: app.tools.stylus_pressure_enabled,
+                    ) => app.set_stylus_pressure(app.tools.stylus_pressure_enabled, app.tools.stylus_pressure_curve)
+                }
             }
 
             Divider
@@ -1954,11 +1972,20 @@ pub fn pen_dynamics_popover(app: misarin::Client) -> impl View {
                     "ko" => "필압 기기가 없어도 그리기 속도로 굵기 변화를 흉내 내 자연스러운 필선을 만듭니다.",
                 },
             ) {
-                Switch(
-                    id: dyn_sim_pressure,
-                    label: tr! { "zh-Hans" => "模拟压感出入锋", "zh-Hant" => "模擬筆壓出入鋒", "en" => "Simulated Pressure Taper", "ja" => "入り抜き筆圧シミュレート", "ko" => "가상 필압 시작/끝 처리" },
-                    checked: app.tools.simulate_pressure,
-                ) => app.set_simulate_pressure(app.tools.simulate_pressure, app.tools.pressure_profile)
+                Row(gap: 8, align: center) {
+                    Text(
+                        content: tr! { "zh-Hans" => "模拟压感出入锋", "zh-Hant" => "模擬筆壓出入鋒", "en" => "Simulated Pressure Taper", "ja" => "入り抜き筆圧シミュレート", "ko" => "가상 필압 시작/끝 처리" },
+                        style: caption,
+                        lines: 1,
+                    )
+                    Spacer
+                    Switch(
+                        id: dyn_sim_pressure,
+                        label: tr! { "zh-Hans" => "模拟压感出入锋", "zh-Hant" => "模擬筆壓出入鋒", "en" => "Simulated Pressure Taper", "ja" => "入り抜き筆圧シミュレート", "ko" => "가상 필압 시작/끝 처리" },
+                        label_hidden: true,
+                        checked: app.tools.simulate_pressure,
+                    ) => app.set_simulate_pressure(app.tools.simulate_pressure, app.tools.pressure_profile)
+                }
             }
 
             if app.tools.simulate_pressure {
@@ -2006,11 +2033,20 @@ pub fn pen_dynamics_popover(app: misarin::Client) -> impl View {
                     "ko" => "선의 시작과 끝을 자동으로 날카롭게 가늘어지게 해 깔끔한 선화를 만듭니다.",
                 },
             ) {
-                Switch(
-                    id: dyn_sharp_peak,
-                    label: tr! { "zh-Hans" => "自动锐尖收笔", "zh-Hant" => "自動銳尖收筆", "en" => "Auto Sharp Peak Taper", "ja" => "自動シャープ先端", "ko" => "자동 뾰족 끝 처리" },
-                    checked: app.tools.auto_sharp_peak,
-                ) => app.set_auto_sharp_peak(app.tools.auto_sharp_peak)
+                Row(gap: 8, align: center) {
+                    Text(
+                        content: tr! { "zh-Hans" => "自动锐尖收笔", "zh-Hant" => "自動銳尖收筆", "en" => "Auto Sharp Peak Taper", "ja" => "自動シャープ先端", "ko" => "자동 뾰족 끝 처리" },
+                        style: caption,
+                        lines: 1,
+                    )
+                    Spacer
+                    Switch(
+                        id: dyn_sharp_peak,
+                        label: tr! { "zh-Hans" => "自动锐尖收笔", "zh-Hant" => "自動銳尖收筆", "en" => "Auto Sharp Peak Taper", "ja" => "自動シャープ先端", "ko" => "자동 뾰족 끝 처리" },
+                        label_hidden: true,
+                        checked: app.tools.auto_sharp_peak,
+                    ) => app.set_auto_sharp_peak(app.tools.auto_sharp_peak)
+                }
             }
 
             Divider
@@ -2031,11 +2067,20 @@ pub fn pen_dynamics_popover(app: misarin::Client) -> impl View {
                     "ko" => "현재 브러시의 질감과 모양을 그대로 유지한 채 픽셀을 투명하게 지웁니다.",
                 },
             ) {
-                Switch(
-                    id: dyn_global_eraser,
-                    label: tr! { "zh-Hans" => "透明色擦除模式", "zh-Hant" => "透明色擦除模式", "en" => "Transparent Eraser Mode", "ja" => "透明色消しゴムモード", "ko" => "투명색 지우개 모드" },
-                    checked: app.tools.global_eraser_mode,
-                ) => app.set_global_eraser_mode(app.tools.global_eraser_mode)
+                Row(gap: 8, align: center) {
+                    Text(
+                        content: tr! { "zh-Hans" => "透明色擦除模式", "zh-Hant" => "透明色擦除模式", "en" => "Transparent Eraser Mode", "ja" => "透明色消しゴムモード", "ko" => "투명색 지우개 모드" },
+                        style: caption,
+                        lines: 1,
+                    )
+                    Spacer
+                    Switch(
+                        id: dyn_global_eraser,
+                        label: tr! { "zh-Hans" => "透明色擦除模式", "zh-Hant" => "透明色擦除模式", "en" => "Transparent Eraser Mode", "ja" => "透明色消しゴムモード", "ko" => "투명색 지우개 모드" },
+                        label_hidden: true,
+                        checked: app.tools.global_eraser_mode,
+                    ) => app.set_global_eraser_mode(app.tools.global_eraser_mode)
+                }
             }
         }
     }
@@ -4254,16 +4299,6 @@ pub fn text_typography_popover(app: misarin::Client, #[session] draft: StudioDra
                     )
                 }
             }
-
-            Divider
-
-            Button(
-                id: txt_cube3d_btn,
-                label: tr! { "zh-Hans" => "3D 艺术字…", "zh-Hant" => "3D 藝術字…", "en" => "Cube 3D Text…", "ja" => "3D テキスト…", "ko" => "3D 아트 텍스트…" },
-                width: fill,
-                height: 26,
-                variant: sharp_btn,
-            ) => app.open_dialog(DialogKind::Cube3dText)
         }
     }
 }

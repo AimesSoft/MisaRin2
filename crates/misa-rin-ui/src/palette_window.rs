@@ -1,8 +1,9 @@
 //! Floating Palette utility window (`Window(id: palette_window)`).
 //!
-//! Layout follows `let-layout-explain`: compact top bar for canvas extraction, gradient,
-//! import & new palette creation, horizontal palette tab strip, active palette action row,
-//! clickable dynamic swatch grid with right-click context menu, and bottom recent-color strip.
+//! Layout follows `let-layout-explain`: native titlebar `Toolbar` hosts extract, gradient,
+//! import & new-palette actions (no wasted top strip), followed by the horizontal palette tab
+//! strip, active palette action row, clickable dynamic swatch grid with right-click context menu,
+//! and bottom recent-color strip.
 
 use crate::state::PaletteWindowDraft;
 use bern::prelude::*;
@@ -19,150 +20,75 @@ pub fn palette_window_body(
                 Watch(value: pal_draft.palette_pick_trigger) => app.import_palette_file(src.url)
             }
 
-            Column(gap: 0) {
-                // Top action bar: extract from canvas, gradient, import, new palette
-                Stack(variant: tab_strip, height: 32) {
-                    Row(gap: 4, padding_x: 6, padding_y: 0, height: 32, align: center) {
-                        Tooltip(
-                            content: tr! {
-                                "zh-Hans" => "从画布提色 (8 色)",
-                                "zh-Hant" => "從畫布提色 (8 色)",
-                                "en" => "Extract from Canvas (8)",
-                                "ja" => "キャンバスから抽出 (8色)",
-                                "ko" => "캔버스에서 추출 (8색)"
-                            },
-                        ) {
-                            IconButton(
-                                id: pal_win_extract,
-                                icon: "assets/icons/tool_eyedropper.svg",
-                                font_size: 12,
-                                height: 24,
-                                prominence: plain,
-                                variant: sharp_tool,
-                                label: tr! {
-                                    "zh-Hans" => "画布提色",
-                                    "zh-Hant" => "畫布提色",
-                                    "en" => "Extract",
-                                    "ja" => "抽出",
-                                    "ko" => "추출"
-                                },
-                            ) => app.extract_palette_from_canvas(8)
-                        }
-
-                        Tooltip(
-                            content: tr! {
-                                "zh-Hans" => "主色渐变调色盘",
-                                "zh-Hant" => "主色漸層調色盤",
-                                "en" => "Gradient from Primary",
-                                "ja" => "描画色グラデーション",
-                                "ko" => "전경색 그라데이션"
-                            },
-                        ) {
-                            IconButton(
-                                id: pal_win_gradient,
-                                icon: "assets/icons/sparkles.svg",
-                                font_size: 12,
-                                height: 24,
-                                prominence: plain,
-                                variant: sharp_tool,
-                                label: tr! {
-                                    "zh-Hans" => "主色渐变",
-                                    "zh-Hant" => "主色漸層",
-                                    "en" => "Gradient",
-                                    "ja" => "グラデーション",
-                                    "ko" => "그라데이션"
-                                },
-                            ) => app.generate_gradient_palette()
-                        }
-
-                        Tooltip(
-                            content: tr! {
-                                "zh-Hans" => "导入调色盘…",
-                                "zh-Hant" => "匯入調色盤…",
-                                "en" => "Import Palette…",
-                                "ja" => "パレットを読み込み…",
-                                "ko" => "팔레트 가져오기…"
-                            },
-                        ) {
-                            IconButton(
-                                id: pal_win_import,
-                                icon: "assets/icons/folder.svg",
-                                font_size: 12,
-                                height: 24,
-                                pick: pal_draft.palette_import_file,
-                                files: ".gpl .ase .aseprite .json",
-                                prominence: plain,
-                                variant: sharp_tool,
-                                label: tr! {
-                                    "zh-Hans" => "导入",
-                                    "zh-Hant" => "匯入",
-                                    "en" => "Import",
-                                    "ja" => "読込",
-                                    "ko" => "가져오기"
-                                },
-                            ) => pal_draft.palette_pick_trigger.add(1)
-                        }
-
-                        Spacer
-
-                        if pal_draft.new_palette_open {
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "新建调色盘",
-                                    "zh-Hant" => "新建調色盤",
-                                    "en" => "New Palette",
-                                    "ja" => "新規パレット",
-                                    "ko" => "새 팔레트"
-                                },
-                            ) {
-                                IconButton(
-                                    id: pal_win_new_on,
-                                    icon: "plus",
-                                    font_size: 11,
-                                    height: 24,
-                                    variant: sharp_tool_active,
-                                    label: tr! {
-                                        "zh-Hans" => "新建",
-                                        "zh-Hant" => "新建",
-                                        "en" => "New",
-                                        "ja" => "新規",
-                                        "ko" => "신규"
-                                    },
-                                ) => pal_draft.new_palette_open.toggle()
-                            }
-                        } else {
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "新建调色盘",
-                                    "zh-Hant" => "新建調色盤",
-                                    "en" => "New Palette",
-                                    "ja" => "新規パレット",
-                                    "ko" => "새 팔레트"
-                                },
-                            ) {
-                                IconButton(
-                                    id: pal_win_new_off,
-                                    icon: "plus",
-                                    font_size: 11,
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: sharp_tool,
-                                    label: tr! {
-                                        "zh-Hans" => "新建",
-                                        "zh-Hant" => "新建",
-                                        "en" => "New",
-                                        "ja" => "新規",
-                                        "ko" => "신규"
-                                    },
-                                ) => pal_draft.new_palette_open.toggle()
-                            }
-                        }
-                    }
+            // Native titlebar trailing toolbar
+            Toolbar {
+                IconButton(
+                    id: pal_win_extract,
+                    icon: "assets/icons/tool_eyedropper.svg",
+                    label: tr! {
+                        "zh-Hans" => "从画布提色 (8 色)",
+                        "zh-Hant" => "從畫布提色 (8 色)",
+                        "en" => "Extract from Canvas (8)",
+                        "ja" => "キャンバスから抽出 (8色)",
+                        "ko" => "캔버스에서 추출 (8색)"
+                    },
+                ) => app.extract_palette_from_canvas(8)
+                IconButton(
+                    id: pal_win_gradient,
+                    icon: "assets/icons/sparkles.svg",
+                    label: tr! {
+                        "zh-Hans" => "主色渐变调色盘",
+                        "zh-Hant" => "主色漸層調色盤",
+                        "en" => "Gradient from Primary",
+                        "ja" => "描画色グラデーション",
+                        "ko" => "전경색 그라데이션"
+                    },
+                ) => app.generate_gradient_palette()
+                IconButton(
+                    id: pal_win_import,
+                    icon: "assets/icons/folder.svg",
+                    pick: pal_draft.palette_import_file,
+                    files: ".gpl .ase .aseprite .json",
+                    label: tr! {
+                        "zh-Hans" => "导入调色盘…",
+                        "zh-Hant" => "匯入調色盤…",
+                        "en" => "Import Palette…",
+                        "ja" => "パレットを読み込み…",
+                        "ko" => "팔레트 가져오기…"
+                    },
+                ) => pal_draft.palette_pick_trigger.add(1)
+                Divider
+                if pal_draft.new_palette_open {
+                    IconButton(
+                        id: pal_win_new_on,
+                        icon: "plus",
+                        prominence: prominent,
+                        label: tr! {
+                            "zh-Hans" => "收起新建调色盘",
+                            "zh-Hant" => "收起新建調色盤",
+                            "en" => "Close New Palette",
+                            "ja" => "新規パレットを閉じる",
+                            "ko" => "새 팔레트 닫기"
+                        },
+                    ) => pal_draft.new_palette_open.toggle()
+                } else {
+                    IconButton(
+                        id: pal_win_new_off,
+                        icon: "plus",
+                        label: tr! {
+                            "zh-Hans" => "新建调色盘",
+                            "zh-Hant" => "新建調色盤",
+                            "en" => "New Palette",
+                            "ja" => "新規パレット",
+                            "ko" => "새 팔레트"
+                        },
+                    ) => pal_draft.new_palette_open.toggle()
                 }
+            }
 
+            Column(gap: 0) {
                 // Inline new-palette creator row
                 if pal_draft.new_palette_open {
-                    Divider
                     Stack(variant: dock_panel) {
                         Row(gap: 6, padding_x: 8, padding_y: 6, align: center) {
                             TextInput(
@@ -199,15 +125,14 @@ pub fn palette_window_body(
                             ) => app.create_palette_card(pal_draft.new_palette_name)
                         }
                     }
+                    Divider
                 }
-
-                Divider
 
                 // Palette switcher strip
                 if app.color.active_palette_id != "" {
-                    Stack(variant: dock_panel, height: 28) {
-                        ScrollView(axis: horizontal, indicators: hidden) {
-                            Row(gap: 2, padding_x: 6, padding_y: 2, height: 28, align: center) {
+                    Stack(variant: dock_panel) {
+                        Column(gap: 0, padding_x: 6, padding_y: 4) {
+                            Flow(gap: 3) {
                                 ForEach(items: app.color.palette_cards, key: id) |card| {
                                     if card.id == app.color.active_palette_id {
                                         Stack(variant: doc_tab_active, height: 22) {

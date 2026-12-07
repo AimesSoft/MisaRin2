@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -450,6 +451,7 @@ private data class OverlayState(
     val cursorY: Double = 0.0,
     val cursorDiameter: Double = 8.0,
     val selectionPolygons: List<List<Pair<Double, Double>>> = emptyList(),
+    val selectionFillAlpha: Float = 0f,
     val selectionPreview: SelectionPreviewData? = null,
     val shapePreview: ShapePreviewData? = null,
     val perspectiveVisible: Boolean = false,
@@ -626,6 +628,13 @@ private class CanvasSurfaceHolder {
                 val pts = parsePt2List(rawPolys.optJSONArray(i))
                 if (pts.size >= 2) polys.add(pts)
             }
+        }
+
+        val rawSelFillAlpha = json.optDouble("selection_fill_alpha", 0.0)
+        val selectionFillAlpha = if (rawSelFillAlpha.isFinite() && rawSelFillAlpha > 0.0) {
+            rawSelFillAlpha.toFloat().coerceIn(0f, 1f)
+        } else {
+            0f
         }
 
         val selPreviewObj = json.optJSONObject("selection_preview")
@@ -839,6 +848,7 @@ private class CanvasSurfaceHolder {
             cursorY = cursor?.optDouble("y", 0.0) ?: 0.0,
             cursorDiameter = cursor?.optDouble("diameter", 8.0) ?: 8.0,
             selectionPolygons = polys,
+            selectionFillAlpha = selectionFillAlpha,
             selectionPreview = selectionPreview,
             shapePreview = shapePreview,
             perspectiveVisible = pVisible,
@@ -1915,7 +1925,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                             srcSize = IntSize(bmp.width, bmp.height),
                             dstOffset = IntOffset.Zero,
                             dstSize = IntSize(cw.toInt(), ch.toInt()),
-                            filterQuality = if (z >= 1f) FilterQuality.None else FilterQuality.Low,
+                            filterQuality = FilterQuality.None,
                         )
                     }
 
@@ -1963,7 +1973,9 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
 
             // 2. Animated marching ants selection polygons
             if (ov.selectionPolygons.isNotEmpty()) {
-                val path = Path()
+                val path = Path().apply {
+                    fillType = PathFillType.EvenOdd
+                }
                 for (poly in ov.selectionPolygons) {
                     if (poly.size < 2) continue
                     val first = holder.canvasToView(poly[0].first, poly[0].second, size, rulerPx)
@@ -1973,6 +1985,17 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                         path.lineTo(pt.x, pt.y)
                     }
                     path.close()
+                }
+                if (ov.selectionFillAlpha > 0f) {
+                    drawPath(
+                        path,
+                        color = Color(
+                            red = 138f / 255f,
+                            green = 43f / 255f,
+                            blue = 226f / 255f,
+                            alpha = ov.selectionFillAlpha,
+                        ),
+                    )
                 }
                 drawPath(path, color = Color(0xF2FFFFFF), style = Stroke(width = 2f))
                 drawPath(
@@ -2018,6 +2041,16 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                 }
                 if (canvasPts.size >= 2) {
                     val viewPts = canvasPts.map { holder.canvasToView(it.first, it.second, size, rulerPx) }
+                    if (viewPts.size >= 3) {
+                        val fillPath = Path().apply {
+                            moveTo(viewPts[0].x, viewPts[0].y)
+                            for (idx in 1 until viewPts.size) {
+                                lineTo(viewPts[idx].x, viewPts[idx].y)
+                            }
+                            close()
+                        }
+                        drawPath(fillPath, color = Color(0x558A2BE2))
+                    }
                     val path = Path().apply {
                         moveTo(viewPts[0].x, viewPts[0].y)
                         for (idx in 1 until viewPts.size) {
@@ -2025,11 +2058,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                         }
                         if (sp.closed) close()
                     }
-                    if (sp.closed && viewPts.size >= 3) {
-                        val tint = if (sp.additive) Color(0x2433CC94) else Color(0x243D9EFF)
-                        drawPath(path, color = tint)
-                    }
-                    val accent = if (sp.additive) Color(0xF51FB87A) else Color(0xF52485FA)
+                    val accent = Color(0xFA8A2BE2)
                     drawPath(path, color = Color(0xEBFFFFFF), style = Stroke(width = 2.2f))
                     drawPath(
                         path,
@@ -2045,7 +2074,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                             val r = if (i == 0) 6.5f else 4.5f
                             drawCircle(color = Color.White, radius = r, center = viewPts[i])
                             drawCircle(
-                                color = Color(0xFF2485FA),
+                                color = Color(0xFF8A2BE2),
                                 radius = r,
                                 center = viewPts[i],
                                 style = Stroke(width = 2f),

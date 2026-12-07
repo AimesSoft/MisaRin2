@@ -10,6 +10,7 @@
 
 use crate::actions_panel::*;
 use crate::AppWindows;
+use crate::plugin_ui::{pixel_image_view, pixel_image_view_props};
 use crate::state::{DesktopInnerTab, InspectorTab, StudioDraft};
 use crate::tool_bar::{scrub_tick_track, scrub_tick_track_props};
 use bern::prelude::*;
@@ -54,16 +55,16 @@ pub fn desktop_inner_dock_column(
                             if draft.desktop_inner_tab == DesktopInnerTab::Reference3d {
                                 Button(
                                     id: inner_tab_ref3d_on,
-                                    label: tr! { "zh-Hans" => "3D·参考", "zh-Hant" => "3D·參考", "en" => "3D & Ref", "ja" => "3D・資料", "ko" => "3D/참고" },
+                                    label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Reference", "ja" => "資料", "ko" => "참고" },
                                     height: 24,
                                     prominence: plain,
                                     variant: bare_tab_active,
                                 ) => draft.desktop_inner_tab.set(DesktopInnerTab::Reference3d)
-                                Stack(variant: active_accent_line, width: 42, height: 2) {}
+                                Stack(variant: active_accent_line, width: 28, height: 2) {}
                             } else {
                                 Button(
                                     id: inner_tab_ref3d_off,
-                                    label: tr! { "zh-Hans" => "3D·参考", "zh-Hant" => "3D·參考", "en" => "3D & Ref", "ja" => "3D・資料", "ko" => "3D/참고" },
+                                    label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Reference", "ja" => "資料", "ko" => "참고" },
                                     height: 24,
                                     prominence: plain,
                                     variant: bare_tab_idle,
@@ -202,16 +203,16 @@ pub fn right_inspector_dock(
                             if draft.inspector_tab == InspectorTab::Reference3d {
                                 Button(
                                     id: ipad_tab_ref_on,
-                                    label: tr! { "zh-Hans" => "3D·参考", "zh-Hant" => "3D·參考", "en" => "3D", "ja" => "3D", "ko" => "3D" },
+                                    label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
                                     height: 24,
                                     prominence: plain,
                                     variant: bare_tab_active,
                                 ) => draft.inspector_tab.set(InspectorTab::Reference3d)
-                                Stack(variant: active_accent_line, width: 32, height: 2) {}
+                                Stack(variant: active_accent_line, width: 28, height: 2) {}
                             } else {
                                 Button(
                                     id: ipad_tab_ref_off,
-                                    label: tr! { "zh-Hans" => "3D·参考", "zh-Hant" => "3D·參考", "en" => "3D", "ja" => "3D", "ko" => "3D" },
+                                    label: tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" },
                                     height: 24,
                                     prominence: plain,
                                     variant: bare_tab_idle,
@@ -333,12 +334,13 @@ pub fn navigator_section(app: misarin::Client) -> impl View {
                     "ko" => "세부를 그리는 동안 캔버스 전체 구도를 실시간으로 확인할 수 있습니다."
                 },
             ) {
-                Image(
-                    source: app.view.navigator_thumbnail_url,
-                    height: 96,
-                    fit: contain,
-                    label: tr! { "zh-Hans" => "导航器缩略图", "zh-Hant" => "導覽器縮圖", "en" => "Navigator Thumbnail", "ja" => "ナビゲーター", "ko" => "내비게이터 썸네일" },
-                )
+                Stack(height: 96) {
+                    pixel_image_view(
+                        source: app.view.navigator_thumbnail_url,
+                        checker: true,
+                        checker_cell: 6,
+                    )
+                }
             }
             Row(gap: 4, align: center) {
                 Tooltip(
@@ -703,7 +705,7 @@ pub fn color_wheel_section(
                         id: color_mode_pick,
                         label: tr! { "zh-Hans" => "取色模式", "zh-Hant" => "取色模式", "en" => "Picker Mode", "ja" => "ピッカー形式", "ko" => "선택 모드" },
                         selected: app.color.picker_mode,
-                        style: segmented,
+                        style: menu,
                         label_hidden: true,
                     ) => app.set_color_picker_mode(app.color.picker_mode)
 
@@ -1658,10 +1660,7 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                     ) |layer| {
                         if layer.id == app.selected_layer_id {
                             Stack(variant: layer_row_active) {
-                                Row(gap: 0, align: center) {
-                                    Stack(variant: active_accent_line, width: 2, height: 38) {}
-                                    layer_row_content(app: app, layer: layer, active: true)
-                                }
+                                layer_row_content(app: app, layer: layer, active: true)
                             }
                         } else {
                             Stack(variant: layer_row) {
@@ -1939,14 +1938,13 @@ pub fn layer_row_content(app: misarin::Client, layer: LayerSummary, active: bool
                 }
             }
 
-            Image(
-                source: layer.thumbnail_url,
-                width: 34,
-                height: 26,
-                fit: contain,
-                corner: 1,
-                label: layer.name,
-            )
+            Stack(width: 34, height: 26) {
+                pixel_image_view(
+                    source: layer.thumbnail_url,
+                    checker: true,
+                    checker_cell: 4,
+                )
+            }
 
             Column(gap: 1) {
                 if active {
@@ -2137,12 +2135,13 @@ pub fn reference_and_3d_panel(
                                     label: tr! { "zh-Hans" => "关闭参考图", "zh-Hant" => "關閉參考圖", "en" => "Close Reference", "ja" => "閉じる", "ko" => "닫기" },
                                 ) => app.close_reference_card(card.id)
                             }
-                            Image(
-                                source: card.image_url,
-                                height: 84,
-                                fit: contain,
-                                label: card.title,
-                            )
+                            Stack(height: 84) {
+                                pixel_image_view(
+                                    source: card.image_url,
+                                    checker: true,
+                                    checker_cell: 6,
+                                )
+                            }
                         }
                     }
                 } else {
@@ -2166,12 +2165,13 @@ pub fn reference_and_3d_panel(
                                     label: tr! { "zh-Hans" => "关闭参考图", "zh-Hant" => "關閉參考圖", "en" => "Close Reference", "ja" => "閉じる", "ko" => "닫기" },
                                 ) => app.close_reference_card(card.id)
                             }
-                            Image(
-                                source: card.image_url,
-                                height: 84,
-                                fit: contain,
-                                label: card.title,
-                            )
+                            Stack(height: 84) {
+                                pixel_image_view(
+                                    source: card.image_url,
+                                    checker: true,
+                                    checker_cell: 6,
+                                )
+                            }
                         }
                     }
                 }
@@ -2179,307 +2179,7 @@ pub fn reference_and_3d_panel(
 
             Divider
 
-            // 2. Minecraft Bedrock 3D Reference Model live card
-            Row(gap: 4, align: center) {
-                Text(
-                    content: tr! { "zh-Hans" => "Bedrock 3D", "zh-Hant" => "Bedrock 3D", "en" => "Bedrock 3D", "ja" => "Bedrock 3D", "ko" => "Bedrock 3D" },
-                    style: caption,
-                    bold: true,
-                    lines: 1,
-                )
-                Spacer
-                Tooltip(
-                    content: tr! {
-                        "zh-Hans" => "Bedrock 3D 离线烘焙",
-                        "zh-Hant" => "Bedrock 3D 離線烘焙",
-                        "en" => "Bedrock 3D Offline Bake",
-                        "ja" => "Bedrock 3D オフラインベイク",
-                        "ko" => "Bedrock 3D 오프라인 베이크"
-                    },
-                    detail: tr! {
-                        "zh-Hans" => "打开离线烘焙设置，将 3D 参考模型按多视角渲染为参考图或贴图。",
-                        "zh-Hant" => "開啟離線烘焙設定，將 3D 參考模型依多視角算繪為參考圖或貼圖。",
-                        "en" => "Open offline baking options to render the 3D model into reference views or textures.",
-                        "ja" => "3D 参考モデルを複数アングルで書き出すオフラインベイク設定を開きます。",
-                        "ko" => "오프라인 베이크 설정을 열어 3D 모델을 다각도 레퍼런스나 텍스처로 렌더링합니다."
-                    },
-                ) {
-                    Button(
-                        id: br_open_bake,
-                        label: tr! { "zh-Hans" => "烘焙…", "zh-Hant" => "烘焙…", "en" => "Bake…", "ja" => "ベイク…", "ko" => "베이크…" },
-                        height: 24,
-                        prominence: plain,
-                        variant: sharp_toggle_off,
-                    ) => app.open_dialog(DialogKind::BedrockBake)
-                }
-            }
-
-            Image(
-                source: app.bedrock.preview_url,
-                height: 136,
-                fit: contain,
-                label: app.bedrock.model_name,
-            )
-
-            Row(gap: 4, align: center) {
-                Tooltip(
-                    content: tr! {
-                        "zh-Hans" => "3D 参考模型",
-                        "zh-Hant" => "3D 參考模型",
-                        "en" => "3D Reference Model",
-                        "ja" => "3D 参考モデル選択",
-                        "ko" => "3D 참고 모델 선택"
-                    },
-                    detail: tr! {
-                        "zh-Hans" => "切换内置 Steve、Alex、方块或已导入的 Bedrock 3D 模型。",
-                        "zh-Hant" => "切換內建 Steve、Alex、方塊或已匯入的 Bedrock 3D 模型。",
-                        "en" => "Switch between built-in Steve, Alex, Cube, or custom imported Bedrock 3D models.",
-                        "ja" => "内蔵の Steve・Alex・ブロックモデルや読み込み済み Bedrock モデルを切り替えます。",
-                        "ko" => "내장 Steve, Alex, 큐브 모델 또는 가져온 사용자 지정 Bedrock 3D 모델로 전환합니다."
-                    },
-                ) {
-                    Picker(
-                        id: br_model_kind,
-                        label: tr! { "zh-Hans" => "模型", "zh-Hant" => "模型", "en" => "Model", "ja" => "モデル", "ko" => "모델" },
-                        selected: app.bedrock.model_kind,
-                        style: menu,
-                        label_hidden: true,
-                    ) => app.select_bedrock_model(app.bedrock.model_kind)
-                }
-                Tooltip(
-                    content: tr! {
-                        "zh-Hans" => "3D 视图模式",
-                        "zh-Hant" => "3D 檢視模式",
-                        "en" => "3D View Mode",
-                        "ja" => "3D ビュー形式",
-                        "ko" => "3D 보기 모드"
-                    },
-                    detail: tr! {
-                        "zh-Hans" => "在自由单视图与六视图等观察模式间切换，方便对照多角度结构。",
-                        "zh-Hant" => "在自由單檢視與六檢視等觀察模式間切換，方便對照多角度結構。",
-                        "en" => "Switch between single turntable view and multi-angle orthographic inspection views.",
-                        "ja" => "自由回転の単一ビューと六面図などの表示モードを切り替えて立体構造を確認します。",
-                        "ko" => "자유 회전 단일 뷰와 6면도 등 다각도 보기 모드를 전환해 구조를 확인합니다."
-                    },
-                ) {
-                    Picker(
-                        id: br_view_mode,
-                        label: tr! { "zh-Hans" => "视图", "zh-Hant" => "檢視", "en" => "View", "ja" => "ビュー", "ko" => "뷰" },
-                        selected: app.bedrock.view_mode,
-                        style: menu,
-                        label_hidden: true,
-                    ) => app.set_bedrock_view_mode(app.bedrock.view_mode)
-                }
-            }
-
-            Row(gap: 4, align: center) {
-                Tooltip(
-                    content: tr! {
-                        "zh-Hans" => "模型姿态与动画",
-                        "zh-Hant" => "模型姿態與動畫",
-                        "en" => "Model Pose & Animation",
-                        "ja" => "ポーズ・アニメーション",
-                        "ko" => "모델 포즈 및 애니메이션"
-                    },
-                    detail: tr! {
-                        "zh-Hans" => "选择预设角色动作或静态姿态，为人物透视与动态构图提供参考。",
-                        "zh-Hant" => "選擇預設角色動作或靜態姿態，為人物透視與動態構圖提供參考。",
-                        "en" => "Choose a preset pose or motion cycle to guide character perspective and action framing.",
-                        "ja" => "プリセットのキャラクター動作やポーズを選び、動きやパースの資料にします。",
-                        "ko" => "프리셋 캐릭터 동작이나 정지 포즈를 선택해 투시와 동세 구도에 참고합니다."
-                    },
-                ) {
-                    Picker(
-                        id: br_anim_pick,
-                        label: tr! { "zh-Hans" => "姿态/动画", "zh-Hant" => "姿態/動畫", "en" => "Pose / Anim", "ja" => "ポーズ/アニメ", "ko" => "포즈/애니" },
-                        selected: app.bedrock.active_animation,
-                        items: app.bedrock.animations,
-                        key: name,
-                        item_label: name,
-                        style: menu,
-                        label_hidden: true,
-                    ) => app.select_bedrock_animation(app.bedrock.active_animation)
-                }
-                Tooltip(
-                    content: tr! {
-                        "zh-Hans" => "播放 / 暂停动画",
-                        "zh-Hant" => "播放 / 暫停動畫",
-                        "en" => "Play / Pause Animation",
-                        "ja" => "アニメーション再生 / 一時停止",
-                        "ko" => "애니메이션 재생 / 일시정지"
-                    },
-                    detail: tr! {
-                        "zh-Hans" => "控制当前 3D 模型姿态动画的播放与暂停，便于定格所需动态帧。",
-                        "zh-Hant" => "控制目前 3D 模型姿態動畫的播放與暫停，便於定格所需動態影格。",
-                        "en" => "Toggle playback of the active 3D animation to freeze the exact pose frame you need.",
-                        "ja" => "3D モデルのモーション再生を切り替え、描きたい瞬間で一時停止できます。",
-                        "ko" => "현재 3D 모델 애니메이션을 재생하거나 멈춰 원하는 동작 프레임을 고정합니다."
-                    },
-                ) {
-                    IconButton(
-                        id: br_play_toggle,
-                        icon: "assets/icons/play.svg",
-                        font_size: 11,
-                        height: 24,
-                        prominence: plain,
-                        variant: sharp_tool,
-                        label: tr! { "zh-Hans" => "播放/暂停", "zh-Hant" => "播放/暫停", "en" => "Play / Pause", "ja" => "再生/一時停止", "ko" => "재생/일시정지" },
-                    ) => app.set_bedrock_playback(!app.bedrock.playing, app.bedrock.anim_time_sec)
-                }
-                Tooltip(
-                    content: tr! {
-                        "zh-Hans" => "导入 Bedrock 模型",
-                        "zh-Hant" => "匯入 Bedrock 模型",
-                        "en" => "Import Bedrock JSON Model",
-                        "ja" => "Bedrock JSON モデルを読込",
-                        "ko" => "Bedrock JSON 모델 가져오기"
-                    },
-                    detail: tr! {
-                        "zh-Hans" => "从本地加载自定义 Bedrock JSON 几何模型，用于角色或道具绘画参考。",
-                        "zh-Hant" => "從本機載入自訂 Bedrock JSON 幾何模型，用於角色或道具繪畫參考。",
-                        "en" => "Load a local Bedrock JSON geometry file as a live 3D reference for characters or props.",
-                        "ja" => "ローカルの Bedrock JSON ジオメトリを読み込み、キャラや小物の立体資料にします。",
-                        "ko" => "로컬 Bedrock JSON 지오메트리 모델을 불러와 캐릭터·소품 드로잉에 참고합니다."
-                    },
-                ) {
-                    IconButton(
-                        id: br_import_json,
-                        icon: "assets/icons/folder.svg",
-                        font_size: 11,
-                        height: 24,
-                        pick: draft.bedrock_json_file,
-                        files: ".json",
-                        prominence: plain,
-                        variant: sharp_tool,
-                        label: tr! { "zh-Hans" => "导入 JSON", "zh-Hant" => "匯入 JSON", "en" => "Import JSON", "ja" => "JSON 読込", "ko" => "JSON 가져오기" },
-                    ) => draft.pick_trigger.toggle()
-                }
-            }
-
-            if app.bedrock.playing {
-                Timer(interval: 0.05, enabled: app.bedrock.playing) => app.step_bedrock_animation(0.05)
-            }
-
-            Column(gap: 4) {
-                Row(gap: 6, align: center) {
-                    Text(content: tr! { "zh-Hans" => "偏航", "zh-Hant" => "偏航", "en" => "Yaw", "ja" => "Yaw", "ko" => "Yaw" }, style: caption2, emphasis: secondary)
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "模型水平偏航 (Yaw)",
-                            "zh-Hant" => "模型水平偏航 (Yaw)",
-                            "en" => "Model Horizontal Yaw",
-                            "ja" => "モデル水平回転 (Yaw)",
-                            "ko" => "모델 수평 회전 (Yaw)"
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "在 -180° 至 180° 间水平旋转 3D 参考模型视角，观察各侧面轮廓。",
-                            "zh-Hant" => "在 -180° 至 180° 間水平旋轉 3D 參考模型視角，觀察各側面輪廓。",
-                            "en" => "Rotate the 3D reference camera horizontally from -180° to 180° to inspect every side.",
-                            "ja" => "-180°〜180° の範囲で 3D モデルの水平アングルを回転して側面を確認します。",
-                            "ko" => "-180°에서 180°까지 3D 참고 모델 시점을 수평 회전해 각 측면 윤곽을 봅니다."
-                        },
-                    ) {
-                        Slider(
-                            id: br_yaw,
-                            label: tr! { "zh-Hans" => "偏航", "zh-Hant" => "偏航", "en" => "Yaw", "ja" => "Yaw", "ko" => "Yaw" },
-                            label_hidden: true,
-                            current: app.bedrock.yaw_deg,
-                            continuous: true,
-                            min: -180,
-                            max: 180,
-                            step: 1,
-                        ) => app.set_bedrock_camera(app.bedrock.yaw_deg, app.bedrock.pitch_deg, app.bedrock.zoom)
-                    }
-                }
-                Row(gap: 6, align: center) {
-                    Text(content: tr! { "zh-Hans" => "俯仰", "zh-Hant" => "俯仰", "en" => "Pitch", "ja" => "Pitch", "ko" => "Pitch" }, style: caption2, emphasis: secondary)
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "模型俯仰角度 (Pitch)",
-                            "zh-Hant" => "模型俯仰角度 (Pitch)",
-                            "en" => "Model Camera Pitch",
-                            "ja" => "モデル俯仰角 (Pitch)",
-                            "ko" => "모델 상하 각도 (Pitch)"
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "在 -89° 至 89° 间上下倾斜视角，模拟仰视或俯视透视构图。",
-                            "zh-Hant" => "在 -89° 至 89° 間上下傾斜視角，模擬仰視或俯視透視構圖。",
-                            "en" => "Tilt the 3D camera between -89° and 89° to preview low-angle or bird's-eye views.",
-                            "ja" => "-89°〜89° で視点を上下に傾け、アオリや俯瞰の構図を確認します。",
-                            "ko" => "-89°에서 89° 사이로 시점을 기울여 로우 앵글이나 하이 앵글 투시를 확인합니다."
-                        },
-                    ) {
-                        Slider(
-                            id: br_pitch,
-                            label: tr! { "zh-Hans" => "俯仰", "zh-Hant" => "俯仰", "en" => "Pitch", "ja" => "Pitch", "ko" => "Pitch" },
-                            label_hidden: true,
-                            current: app.bedrock.pitch_deg,
-                            continuous: true,
-                            min: -89,
-                            max: 89,
-                            step: 1,
-                        ) => app.set_bedrock_camera(app.bedrock.yaw_deg, app.bedrock.pitch_deg, app.bedrock.zoom)
-                    }
-                }
-                Row(gap: 6, align: center) {
-                    Text(content: tr! { "zh-Hans" => "缩放", "zh-Hant" => "縮放", "en" => "Zoom", "ja" => "Zoom", "ko" => "Zoom" }, style: caption2, emphasis: secondary)
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "模型视图缩放",
-                            "zh-Hant" => "模型檢視縮放",
-                            "en" => "Model Camera Zoom",
-                            "ja" => "モデル表示拡大率",
-                            "ko" => "모델 시점 확대"
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "拉近或推远 3D 参考模型镜头距离，便于查看整体比例或局部细节。",
-                            "zh-Hant" => "拉近或推遠 3D 參考模型鏡頭距離，便於檢視整體比例或局部細節。",
-                            "en" => "Move the 3D reference camera closer or farther to inspect full proportions or details.",
-                            "ja" => "3D 参考モデルのカメラ距離を調整し、全体バランスや細部を確認します。",
-                            "ko" => "3D 참고 모델 카메라 거리를 조절해 전체 비율이나 세부 구조를 살펴봅니다."
-                        },
-                    ) {
-                        Slider(
-                            id: br_zoom,
-                            label: tr! { "zh-Hans" => "缩放", "zh-Hant" => "縮放", "en" => "Zoom", "ja" => "Zoom", "ko" => "Zoom" },
-                            label_hidden: true,
-                            current: app.bedrock.zoom,
-                            continuous: true,
-                            min: 0.3,
-                            max: 4,
-                            step: 0.05,
-                        ) => app.set_bedrock_camera(app.bedrock.yaw_deg, app.bedrock.pitch_deg, app.bedrock.zoom)
-                    }
-                }
-            }
-
-            Tooltip(
-                content: tr! {
-                    "zh-Hans" => "立体 3D 艺术字生成器",
-                    "zh-Hant" => "立體 3D 藝術字產生器",
-                    "en" => "Cube 3D Art Text Generator",
-                    "ja" => "立体 3D アートテキスト生成",
-                    "ko" => "입체 3D 아트 텍스트 생성기"
-                },
-                detail: tr! {
-                    "zh-Hans" => "打开立体方块字编辑器，生成带透视与光影的 3D 艺术字图层。",
-                    "zh-Hant" => "開啟立體方塊字編輯器，產生帶透視與光影的 3D 藝術字圖層。",
-                    "en" => "Open the 3D block lettering workshop to render perspective shaded title layers.",
-                    "ja" => "立体ブロック文字エディタを開き、パースと陰影付きの 3D タイトル層を作成します。",
-                    "ko" => "입체 블록 글자 편집기를 열어 투시와 음영이 적용된 3D 타이틀 레이어를 만듭니다."
-                },
-            ) {
-                Button(
-                    id: br_open_cube3d,
-                    label: tr! { "zh-Hans" => "3D 艺术字生成器…", "zh-Hant" => "3D 藝術字產生器…", "en" => "Cube 3D Text…", "ja" => "3D テキスト…", "ko" => "3D 아트 텍스트…" },
-                    width: fill,
-                    variant: sharp_btn,
-                ) => app.open_dialog(DialogKind::Cube3dText)
-            }
-
-            Divider
-
-            // 3. 1/2/3-Point Perspective Ruler Controls
+            // 2. 1/2/3-Point Perspective Ruler Controls
             Row(gap: 4, align: center) {
                 Text(
                     content: tr! { "zh-Hans" => "透视尺", "zh-Hant" => "透視尺", "en" => "Perspective", "ja" => "パース定規", "ko" => "투시 자" },

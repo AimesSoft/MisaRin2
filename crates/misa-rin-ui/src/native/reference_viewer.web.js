@@ -17,6 +17,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   host.style.width = "100%";
   host.style.height = "100%";
   host.style.position = "relative";
+  host.style.overflow = "hidden";
 
   const canvas = document.createElement("canvas");
   canvas.style.cssText =
@@ -40,6 +41,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     panX: 0.0,
     panY: 0.0,
     isDark: true,
+    darkBrightness: 0.50,
     eyedropperProp: false,
     altHeld: false,
     dragMode: DRAG_NONE,
@@ -165,7 +167,13 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     const dpr = state.dpr;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.fillStyle = state.isDark ? "#242424" : "#eaeaea";
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, w, h);
+    ctx.clip();
+
+    const darkGray = Math.round(20 + clamp(state.darkBrightness, 0, 1) * 40);
+    ctx.fillStyle = state.isDark ? `rgb(${darkGray}, ${darkGray}, ${darkGray})` : "#eaeaea";
     ctx.fillRect(0, 0, w, h);
 
     const dr = computeDrawRect();
@@ -191,7 +199,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
         }
       }
 
-      ctx.imageSmoothingEnabled = dr.effScale < 1.0;
+      ctx.imageSmoothingEnabled = false;
       ctx.drawImage(srcCanvas, dr.x, dr.y, dr.w, dr.h);
       ctx.restore();
 
@@ -258,6 +266,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       ctx.stroke();
       ctx.restore();
     }
+    ctx.restore();
   }
 
   function localPoint(e) {
@@ -441,7 +450,8 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     void props.imgWidth?.();
     void props.imgHeight?.();
     state.eyedropperProp = Boolean(props.eyedropperActive?.());
-    void props.darkBrightness?.();
+    const rawDb = Number(props.darkBrightness?.() ?? 0.50);
+    state.darkBrightness = Number.isFinite(rawDb) ? clamp(rawDb, 0, 1) : 0.50;
 
     const cardChanged = nextCardId !== state.cardId;
     const propRevChanged = nextPropRev !== state.lastPropRev;
@@ -465,7 +475,19 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   updateCursorStyle();
   draw();
 
+  // Lightweight 30Hz revision poller for live canvas-linked reference updates.
+  const liveTimerId = window.setInterval(() => {
+    if (document.hidden || !state.cardId) return;
+    const bridge = globalThis.__misarinBridge;
+    if (!bridge || typeof bridge.refRevision !== "function") return;
+    const curRev = Number(bridge.refRevision()) || 0;
+    if (curRev !== state.fetchedBridgeRev && refreshPixelsIfNeeded(false)) {
+      draw();
+    }
+  }, 33);
+
   onCleanup(() => {
+    window.clearInterval(liveTimerId);
     ro.disconnect();
     canvas.removeEventListener("wheel", onWheel);
     canvas.removeEventListener("pointerdown", onPointerDown);

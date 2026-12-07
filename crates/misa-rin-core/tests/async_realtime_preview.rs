@@ -11,8 +11,9 @@ use misa_rin_core::{
     mem_images, native_bridge, MisaRinEngine,
 };
 use misa_rin_protocol::misarin::{
-    BakePreset, BakeResolution, Commands, CubeMaterialFace, CubeMaterialMode, CubeOverlayKind,
-    DialogKind, Engine, FilterKind, FilterSessionState,
+    BakeAtmosphere, BakeGroundMaterial, BakePreset, BakeQuality, BakeResolution, Commands,
+    CubeMaterialFace, CubeMaterialMode, CubeOverlayKind, DialogKind, Engine, FilterKind,
+    FilterSessionState,
 };
 
 static ASYNC_PREVIEW_LOCK: Mutex<()> = Mutex::new(());
@@ -599,6 +600,138 @@ fn bedrock_bake_params_and_cube3d_all_params_async_preview() {
     let layers_before = engine.state().layers.len();
     engine.cube3d_insert_to_canvas_layer().unwrap();
     assert_eq!(engine.state().layers.len(), layers_before + 1);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bedrock_progressive_atmosphere_presets_converge_with_valid_pixels() {
+    let _guard = ASYNC_PREVIEW_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = temp_test_dir("bedrock_atmospheres");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine
+        .new_canvas_with_options("路径追踪预设".into(), 64, 64, 0xFFE6_8A45u32 as i64)
+        .unwrap();
+
+    // 默认预设应为晨曦水镜 DawnWater
+    assert_eq!(
+        engine.state().bedrock.bake.atmosphere,
+        BakeAtmosphere::DawnWater
+    );
+    assert_eq!(engine.state().bedrock.bake.preset, BakePreset::Cycles);
+    assert_eq!(
+        engine.state().bedrock.bake.ground_material,
+        BakeGroundMaterial::WaterMirror
+    );
+
+    // 设为 96x96 + Fast (24 spp) 便于 debug CI 快速完成全渐进收敛
+    let mut bake = engine.state().bedrock.bake.clone();
+    bake.resolution = BakeResolution::Custom;
+    bake.custom_width = 96;
+    bake.custom_height = 96;
+    bake.quality = BakeQuality::Fast;
+    engine.update_bedrock_bake_options(bake).unwrap();
+
+    let wait_converged = |engine: &mut MisaRinEngine| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline {
+            engine.wake();
+            let b = &engine.state().bedrock.bake;
+            if b.progressive_done && b.current_samples >= b.target_samples && b.target_samples >= 24
+            {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        false
+    };
+
+    // 1. 日落火烧云 SunsetClouds
+    engine
+        .apply_bedrock_bake_atmosphere(BakeAtmosphere::SunsetClouds)
+        .unwrap();
+    assert_eq!(
+        engine.state().bedrock.bake.ground_material,
+        BakeGroundMaterial::WetReflective
+    );
+    assert!((engine.state().bedrock.bake.time_hours - 17.55).abs() < 1e-6);
+    assert!(
+        wait_converged(&mut engine),
+        "SunsetClouds 渐进路径追踪应在限定时间内完成收敛"
+    );
+    let sunset_frame = native_bridge::read_viewport3d_frame("bedrock:bake")
+        .expect("SunsetClouds 应发布有效 bedrock:bake 帧");
+    assert_eq!((sunset_frame.width, sunset_frame.height), (96, 96));
+    let sunset_bright = sunset_frame
+        .rgba
+        .chunks_exact(4)
+        .filter(|px| px[3] > 200 && (px[0] > 10 || px[1] > 10 || px[2] > 10))
+        .count();
+    assert!(
+        sunset_bright > 1000,
+        "SunsetClouds 帧应包含大量非黑有效像素，实测 {sunset_bright}"
+    );
+
+    // 2. 手办棚拍 StudioFigure（关闭天空时仍由 StudioSoftbox 照亮，不黑屏）
+    engine
+        .apply_bedrock_bake_atmosphere(BakeAtmosphere::StudioFigure)
+        .unwrap();
+    assert_eq!(
+        engine.state().bedrock.bake.ground_material,
+        BakeGroundMaterial::StudioFloor
+    );
+    assert!(!engine.state().bedrock.bake.show_sky);
+    assert!(
+        wait_converged(&mut engine),
+        "StudioFigure 渐进路径追踪应在限定时间内完成收敛"
+    );
+    let studio_frame = native_bridge::read_viewport3d_frame("bedrock:bake")
+        .expect("StudioFigure 应发布有效 bedrock:bake 帧");
+    let studio_bright = studio_frame
+        .rgba
+        .chunks_exact(4)
+        .filter(|px| px[3] > 200 && (px[0] > 15 || px[1] > 15 || px[2] > 15))
+        .count();
+    assert!(
+        studio_bright > 500,
+        "StudioFigure 关天空时应由 StudioSoftbox 照亮模型，实测非黑像素 {studio_bright}"
+    );
+
+    // 3. 透明精修 TransparentCutout（同时存在完全透明背景与有效主体/阴影像素）
+    engine
+        .apply_bedrock_bake_atmosphere(BakeAtmosphere::TransparentCutout)
+        .unwrap();
+    assert!(engine.state().bedrock.bake.transparent_bg);
+    assert_eq!(
+        engine.state().bedrock.bake.ground_material,
+        BakeGroundMaterial::TransparentShadow
+    );
+    assert!(
+        wait_converged(&mut engine),
+        "TransparentCutout 渐进路径追踪应在限定时间内完成收敛"
+    );
+    let cutout_frame = native_bridge::read_viewport3d_frame("bedrock:bake")
+        .expect("TransparentCutout 应发布有效 bedrock:bake 帧");
+    let transparent_px = cutout_frame
+        .rgba
+        .chunks_exact(4)
+        .filter(|px| px[3] == 0)
+        .count();
+    let opaque_model_px = cutout_frame
+        .rgba
+        .chunks_exact(4)
+        .filter(|px| px[3] >= 240 && (px[0] > 10 || px[1] > 10 || px[2] > 10))
+        .count();
+    assert!(
+        transparent_px > 1000,
+        "TransparentCutout 应包含透明背景像素，实测 {transparent_px}"
+    );
+    assert!(
+        opaque_model_px > 200,
+        "TransparentCutout 应包含完整照亮的模型主体像素，实测 {opaque_model_px}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

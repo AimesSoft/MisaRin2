@@ -20,8 +20,12 @@ log.workspace = true
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
 
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+bern-script = { git = "https://github.com/AimesSoft/Bern.git", rev = "28cc8954c6ffc4bf4811a2511a3aca7d94507f7c", features = ["boa"] }
+
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 rayon = "1.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni-sys = "0.4"

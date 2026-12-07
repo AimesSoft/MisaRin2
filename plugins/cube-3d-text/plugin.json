@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "id": "cube-3d-text",
+  "title": "3D 艺术字生成器",
+  "description": "多对象 3D 像素与矢量艺术字排版工具，内置 18 套风格材质与自定义贴图，支持可拖拽实时预览、一键插入画布图层与 PNG / GLB / glTF / OBJ / STL 导出。",
+  "version": "1.0.0",
+  "author": "MisaRin",
+  "icon": "icon.svg",
+  "entry": "main.js",
+  "default_enabled": true,
+  "permissions": [
+    "host3d.text",
+    "canvas.insert_layer",
+    "ui.modal",
+    "file.pick",
+    "file.save"
+  ],
+  "menus": [
+    { "id": "open_cube3d", "label": "3D 艺术字生成器…" }
+  ]
+}

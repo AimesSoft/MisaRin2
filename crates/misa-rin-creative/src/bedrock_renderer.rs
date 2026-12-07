@@ -21,6 +21,8 @@ use image::ImageEncoder;
 #[cfg(not(target_family = "wasm"))]
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use std::fs;
 use std::path::Path;
@@ -30,8 +32,13 @@ use thiserror::Error;
 pub const CAMERA_ZOOM_MIN: f64 = 0.35;
 pub const CAMERA_ZOOM_MAX: f64 = 6.0;
 pub const BAKE_MAX_SIDE_PX: u32 = 8192;
+pub const BAKE_MAX_PIXELS: u64 = 16_000_000;
 const SHADOW_DIRECTION_EPSILON: f64 = 1e-6;
 const LINEAR_TO_SRGB_TABLE_SIZE: usize = 4096;
+/// 单视图相机构图占比（基于三维包围球对角线，确保正方体任意旋转四角完整在视口内且角色饱满清晰）。
+pub(crate) const SINGLE_VIEW_FILL_RATIO: f64 = 0.86;
+/// 四视图 / 六视图相机构图占比（为每格角标与四周留出清晰边距，避免顶头或贴边）。
+pub(crate) const GRID_VIEW_FILL_RATIO: f64 = 0.72;
 
 #[derive(Debug, Error)]
 pub enum BedrockRenderError {
@@ -40,6 +47,12 @@ pub enum BedrockRenderError {
         width: u32,
         height: u32,
         max_side: u32,
+    },
+    #[error("渲染像素总数超限: {width}x{height}（上限 {max_pixels} 像素）")]
+    TooManyPixels {
+        width: u32,
+        height: u32,
+        max_pixels: u64,
     },
     #[error("纹理数据长度不匹配: 期望 {expected} 字节，实际 {actual} 字节")]
     InvalidTextureLength { expected: usize, actual: usize },
@@ -51,18 +64,37 @@ pub enum BedrockRenderError {
     PngDecode(String),
 }
 
+#[inline]
+pub fn validate_render_dimensions(width: u32, height: u32) -> Result<(u32, u32), BedrockRenderError> {
+    if width == 0 || height == 0 || width > BAKE_MAX_SIDE_PX || height > BAKE_MAX_SIDE_PX {
+        return Err(BedrockRenderError::InvalidResolution {
+            width,
+            height,
+            max_side: BAKE_MAX_SIDE_PX,
+        });
+    }
+    if (width as u64).saturating_mul(height as u64) > BAKE_MAX_PIXELS {
+        return Err(BedrockRenderError::TooManyPixels {
+            width,
+            height,
+            max_pixels: BAKE_MAX_PIXELS,
+        });
+    }
+    Ok((width, height))
+}
+
 // ============================================================================
 // 1. sRGB <-> Linear 查表与色彩工具
 // ============================================================================
 
-struct ColorLuts {
-    srgb_to_linear: [f32; 256],
-    linear_to_srgb: Vec<u8>,
+pub(crate) struct ColorLuts {
+    pub(crate) srgb_to_linear: [f32; 256],
+    pub(crate) linear_to_srgb: Vec<u8>,
 }
 
 static COLOR_LUTS: OnceLock<ColorLuts> = OnceLock::new();
 
-fn color_luts() -> &'static ColorLuts {
+pub(crate) fn color_luts() -> &'static ColorLuts {
     COLOR_LUTS.get_or_init(|| {
         let mut srgb_to_linear = [0.0f32; 256];
         for (i, slot) in srgb_to_linear.iter_mut().enumerate() {
@@ -170,6 +202,11 @@ pub struct RenderedFrame {
 }
 
 impl RenderedFrame {
+    #[inline]
+    pub fn into_rgba(self) -> (u32, u32, Vec<u8>) {
+        (self.width, self.height, self.rgba)
+    }
+
     pub fn encode_png(&self) -> Result<Vec<u8>, BedrockRenderError> {
         let mut buf = Vec::new();
         let encoder = image::codecs::png::PngEncoder::new(&mut buf);
@@ -305,14 +342,7 @@ impl BakeResolutionPreset {
             Self::Uhd4k => (3840, 2160),
             Self::Custom { width, height } => (width, height),
         };
-        if w == 0 || h == 0 || w > BAKE_MAX_SIDE_PX || h > BAKE_MAX_SIDE_PX {
-            return Err(BedrockRenderError::InvalidResolution {
-                width: w,
-                height: h,
-                max_side: BAKE_MAX_SIDE_PX,
-            });
-        }
-        Ok((w, h))
+        validate_render_dimensions(w, h)
     }
 }
 
@@ -361,6 +391,7 @@ impl Default for RealtimeRenderOptions {
 pub struct BakeRenderOptions {
     pub resolution: BakeResolutionPreset,
     pub preset: BakeRendererPreset,
+    pub view_mode: RenderViewMode,
     pub yaw: f64,
     pub pitch: f64,
     pub zoom: f64,
@@ -382,6 +413,7 @@ impl Default for BakeRenderOptions {
         Self {
             resolution: BakeResolutionPreset::FullHd,
             preset: BakeRendererPreset::Cycles,
+            view_mode: RenderViewMode::Single,
             yaw: 0.0,
             pitch: 0.0,
             zoom: 1.0,
@@ -621,6 +653,62 @@ pub fn compute_skybox_palette(
 pub struct BedrockRenderer;
 
 impl BedrockRenderer {
+    /// 实时 CPU Z-Buffer 渲染，直接返回直通 RGBA8 `(width, height, pixels)`，无需 PNG 编码。
+    pub fn render_realtime_rgba(
+        base_model: &BedrockModelMesh,
+        texture: Option<TextureView<'_>>,
+        animation: Option<(&BedrockAnimation, f64)>,
+        options: &RealtimeRenderOptions,
+    ) -> Result<(u32, u32, Vec<u8>), BedrockRenderError> {
+        Self::render_realtime(base_model, texture, animation, options).map(RenderedFrame::into_rgba)
+    }
+
+    /// 离线高质量烘焙渲染，直接返回直通 RGBA8 `(width, height, pixels)`，无需 PNG 编码。
+    pub fn bake_render_rgba(
+        base_model: &BedrockModelMesh,
+        texture: Option<TextureView<'_>>,
+        animation: Option<(&BedrockAnimation, f64)>,
+        cloud_noise: Option<&CloudNoiseTexture>,
+        options: &BakeRenderOptions,
+    ) -> Result<(u32, u32, Vec<u8>), BedrockRenderError> {
+        Self::bake_render(base_model, texture, animation, cloud_noise, options)
+            .map(RenderedFrame::into_rgba)
+    }
+
+    /// 创建蒙特卡洛渐进式路径追踪会话（供渐进式预览与交互 Worker 分批调用）。
+    pub fn create_path_trace_session(
+        base_model: &BedrockModelMesh,
+        texture: Option<TextureView<'_>>,
+        animation: Option<(&BedrockAnimation, f64)>,
+        cloud_noise: Option<&CloudNoiseTexture>,
+        options: &crate::bedrock_pathtracer::PathTraceOptions,
+    ) -> Result<crate::bedrock_pathtracer::ProgressiveBakeSession, BedrockRenderError> {
+        crate::bedrock_pathtracer::ProgressiveBakeSession::new(
+            base_model,
+            texture,
+            animation,
+            cloud_noise,
+            options,
+        )
+    }
+
+    /// 一次性物理路径追踪烘焙渲染，直接返回直通 RGBA8 `(width, height, pixels)`。
+    pub fn bake_path_trace_rgba(
+        base_model: &BedrockModelMesh,
+        texture: Option<TextureView<'_>>,
+        animation: Option<(&BedrockAnimation, f64)>,
+        cloud_noise: Option<&CloudNoiseTexture>,
+        options: &crate::bedrock_pathtracer::PathTraceOptions,
+    ) -> Result<(u32, u32, Vec<u8>), BedrockRenderError> {
+        crate::bedrock_pathtracer::render_path_traced_bake(
+            base_model,
+            texture,
+            animation,
+            cloud_noise,
+            options,
+        )
+    }
+
     /// 实时 CPU Z-Buffer 渲染（支持单视图 / 四视图 / 六视图、动画帧采样与画布 RGBA 贴图映射）。
     pub fn render_realtime(
         base_model: &BedrockModelMesh,
@@ -628,17 +716,7 @@ impl BedrockRenderer {
         animation: Option<(&BedrockAnimation, f64)>,
         options: &RealtimeRenderOptions,
     ) -> Result<RenderedFrame, BedrockRenderError> {
-        if options.width == 0
-            || options.height == 0
-            || options.width > BAKE_MAX_SIDE_PX
-            || options.height > BAKE_MAX_SIDE_PX
-        {
-            return Err(BedrockRenderError::InvalidResolution {
-                width: options.width,
-                height: options.height,
-                max_side: BAKE_MAX_SIDE_PX,
-            });
-        }
+        validate_render_dimensions(options.width, options.height)?;
 
         let mesh = resolve_frame_mesh(base_model, animation);
         let zoom = options.zoom.clamp(CAMERA_ZOOM_MIN, CAMERA_ZOOM_MAX);
@@ -656,6 +734,7 @@ impl BedrockRenderer {
                         yaw: options.yaw,
                         pitch,
                         zoom,
+                        fill_ratio: SINGLE_VIEW_FILL_RATIO,
                         light_direction: options.light_direction,
                         ambient: options.ambient,
                         diffuse: options.diffuse,
@@ -717,7 +796,7 @@ impl BedrockRenderer {
         }
     }
 
-    /// 离线高质量烘焙渲染（支持 `Normal`/`Cinematic`/`Cycles`、24 小时昼夜光照、自阴影/地面软阴影/接触阴影、以及 `rayon` 多核体积云天空盒）。
+    /// 离线高质量烘焙渲染（`Cycles` 预设路由至纯 Rust 物理路径追踪引擎；`Normal`/`Cinematic` 保留经典 Z-Buffer + 体积云管线）。
     pub fn bake_render(
         base_model: &BedrockModelMesh,
         texture: Option<TextureView<'_>>,
@@ -726,6 +805,22 @@ impl BedrockRenderer {
         options: &BakeRenderOptions,
     ) -> Result<RenderedFrame, BedrockRenderError> {
         let (width, height) = options.resolution.dimensions()?;
+        if options.preset == BakeRendererPreset::Cycles {
+            let pt_opts =
+                crate::bedrock_pathtracer::PathTraceOptions::from_bake_options(options, width, height);
+            let (out_w, out_h, rgba) = crate::bedrock_pathtracer::render_path_traced_bake(
+                base_model,
+                texture,
+                animation,
+                cloud_noise,
+                &pt_opts,
+            )?;
+            return Ok(RenderedFrame {
+                width: out_w,
+                height: out_h,
+                rgba,
+            });
+        }
         let mesh = resolve_frame_mesh(base_model, animation);
 
         let yaw = if options.yaw.is_finite() { options.yaw } else { 0.0 };
@@ -810,10 +905,16 @@ impl BedrockRenderer {
             0
         };
 
+        let fill_ratio = match options.view_mode {
+            RenderViewMode::Single => SINGLE_VIEW_FILL_RATIO,
+            RenderViewMode::Quad | RenderViewMode::SixView => GRID_VIEW_FILL_RATIO,
+        };
+
         let scene_params = SceneRenderParams {
             yaw,
             pitch,
             zoom,
+            fill_ratio,
             light_direction: baked_lighting
                 .map(|l| l.light_direction)
                 .unwrap_or_else(default_light_direction),
@@ -865,74 +966,212 @@ impl BedrockRenderer {
             contact_shadow_depth_epsilon: 0.012,
         };
 
-        let mut frame = render_single_view_buffers(
-            base_model,
-            &mesh,
-            texture,
-            width,
-            height,
-            &scene_params,
-        );
+        let render_bake_view = |view_w: u32, view_h: u32, view_yaw: f64, view_pitch: f64| -> RenderedFrame {
+            let mut params = scene_params;
+            params.yaw = view_yaw;
+            params.pitch = view_pitch;
+            let mut frame = render_single_view_buffers(
+                base_model,
+                &mesh,
+                texture,
+                view_w,
+                view_h,
+                &params,
+            );
 
-        if !options.transparent_background {
-            let normal_bg = Rgba8::from_hex(if options.is_dark_theme {
-                0x101010
-            } else {
-                0xF7F7F7
-            });
-            let normal_sky_color = Rgba8::from_hex(0xBFD9FF);
+            if !options.transparent_background {
+                let normal_bg = Rgba8::from_hex(if options.is_dark_theme {
+                    0x101010
+                } else {
+                    0xF7F7F7
+                });
+                let normal_sky_color = Rgba8::from_hex(0xBFD9FF);
 
-            if options.show_sky && uses_baked {
-                let lighting = baked_lighting.unwrap();
-                let palette = compute_skybox_palette(
-                    options.time_hours,
-                    false,
-                    lighting.sky_color,
-                    lighting.sun_color,
-                );
-                let cloud_params = VolumetricCloudParams {
+                if options.show_sky && uses_baked {
+                    let lighting = baked_lighting.unwrap();
+                    let palette = compute_skybox_palette(
+                        options.time_hours,
+                        false,
+                        lighting.sky_color,
+                        lighting.sun_color,
+                    );
+                    let cloud_params = VolumetricCloudParams {
+                        width: view_w,
+                        height: view_h,
+                        time_hours: options.time_hours as f32,
+                        seed: options.seed as f32,
+                        camera_yaw: view_yaw as f32,
+                        camera_pitch: view_pitch as f32,
+                        camera_zoom: zoom as f32,
+                        sun_dir: lighting.light_direction.as_vec3().normalize(),
+                        sun_color: lighting.sun_color.to_rgb_f32(),
+                        zenith_color: palette.zenith.to_rgb_f32(),
+                        horizon_color: palette.horizon.to_rgb_f32(),
+                        cloud_color: palette.cloud_color.to_rgb_f32(),
+                        cloud_height: 60.0,
+                        tile_world_size: 260.0,
+                        block_texel_size: 24.0,
+                        cloud_opacity: palette.cloud_opacity.clamp(0.0, 1.0) as f32,
+                        shadow_strength: palette.shader_shadow_strength.clamp(0.0, 1.0) as f32,
+                    };
+                    composite_volumetric_skybox_parallel(&mut frame.rgba, &cloud_params, cloud_noise);
+                } else {
+                    let bg = if options.show_sky && !uses_baked {
+                        normal_sky_color
+                    } else {
+                        baked_lighting.map(|l| l.background).unwrap_or(normal_bg)
+                    };
+                    composite_opaque_background(&mut frame.rgba, bg);
+                }
+            }
+            frame
+        };
+
+        match options.view_mode {
+            RenderViewMode::Single => Ok(render_bake_view(width, height, yaw, pitch)),
+            RenderViewMode::Quad => {
+                // 2x2：前、后、左、右
+                let views = [
+                    (0.0, 0.0),
+                    (PI, 0.0),
+                    (-FRAC_PI_2, 0.0),
+                    (FRAC_PI_2, 0.0),
+                ];
+                Ok(compose_bake_grid_views(
                     width,
                     height,
-                    time_hours: options.time_hours as f32,
-                    seed: options.seed as f32,
-                    camera_yaw: yaw as f32,
-                    camera_pitch: pitch as f32,
-                    camera_zoom: zoom as f32,
-                    sun_dir: lighting.light_direction.as_vec3().normalize(),
-                    sun_color: lighting.sun_color.to_rgb_f32(),
-                    zenith_color: palette.zenith.to_rgb_f32(),
-                    horizon_color: palette.horizon.to_rgb_f32(),
-                    cloud_color: palette.cloud_color.to_rgb_f32(),
-                    cloud_height: 60.0,
-                    tile_world_size: 260.0,
-                    block_texel_size: 24.0,
-                    cloud_opacity: palette.cloud_opacity.clamp(0.0, 1.0) as f32,
-                    shadow_strength: palette.shader_shadow_strength.clamp(0.0, 1.0) as f32,
-                };
-                composite_volumetric_skybox_parallel(&mut frame.rgba, &cloud_params, cloud_noise);
-            } else {
-                let bg = if options.show_sky && !uses_baked {
-                    normal_sky_color
-                } else {
-                    baked_lighting.map(|l| l.background).unwrap_or(normal_bg)
-                };
-                composite_opaque_background(&mut frame.rgba, bg);
+                    2,
+                    2,
+                    &views,
+                    options.transparent_background,
+                    options.is_dark_theme,
+                    render_bake_view,
+                ))
+            }
+            RenderViewMode::SixView => {
+                // 2x3：正、底、背、左、顶、右（对应正/背/顶/底/左/右六个标准视角）
+                let views = [
+                    (0.0, 0.0),
+                    (0.0, FRAC_PI_2),
+                    (PI, 0.0),
+                    (-FRAC_PI_2, 0.0),
+                    (0.0, -FRAC_PI_2),
+                    (FRAC_PI_2, 0.0),
+                ];
+                Ok(compose_bake_grid_views(
+                    width,
+                    height,
+                    2,
+                    3,
+                    &views,
+                    options.transparent_background,
+                    options.is_dark_theme,
+                    render_bake_view,
+                ))
             }
         }
-
-        Ok(frame)
     }
 }
 
-fn resolve_frame_mesh(
-    base_model: &BedrockModelMesh,
+#[allow(clippy::too_many_arguments)]
+fn compose_bake_grid_views<F>(
+    width: u32,
+    height: u32,
+    cols: u32,
+    rows: u32,
+    views: &[(f64, f64)],
+    transparent_background: bool,
+    is_dark_theme: bool,
+    render_cell: F,
+) -> RenderedFrame
+where
+    F: Fn(u32, u32, f64, f64) -> RenderedFrame + Sync,
+{
+    let col_edge = |c: u32| -> u32 { ((c as u64 * width as u64) / cols as u64) as u32 };
+    let row_edge = |r: u32| -> u32 { ((r as u64 * height as u64) / rows as u64) as u32 };
+
+    let cell_specs: Vec<(u32, u32, u32, u32, f64, f64)> = views
+        .iter()
+        .enumerate()
+        .map(|(idx, &(vyaw, vpitch))| {
+            let col = (idx as u32) % cols;
+            let row = (idx as u32) / cols;
+            let x0 = col_edge(col);
+            let x1 = col_edge(col + 1).max(x0 + 1).min(width);
+            let y0 = row_edge(row);
+            let y1 = row_edge(row + 1).max(y0 + 1).min(height);
+            (x0, y0, x1 - x0, y1 - y0, vyaw, vpitch)
+        })
+        .collect();
+
+    #[cfg(not(target_family = "wasm"))]
+    let rendered_cells: Vec<(u32, u32, RenderedFrame)> = cell_specs
+        .par_iter()
+        .map(|&(ox, oy, cw, ch, vyaw, vpitch)| (ox, oy, render_cell(cw, ch, vyaw, vpitch)))
+        .collect();
+    #[cfg(target_family = "wasm")]
+    let rendered_cells: Vec<(u32, u32, RenderedFrame)> = cell_specs
+        .iter()
+        .map(|&(ox, oy, cw, ch, vyaw, vpitch)| (ox, oy, render_cell(cw, ch, vyaw, vpitch)))
+        .collect();
+
+    let mut canvas = vec![0u8; (width as usize) * (height as usize) * 4];
+    for (ox, oy, cell) in rendered_cells {
+        for y in 0..cell.height {
+            let dy = oy + y;
+            if dy >= height {
+                break;
+            }
+            let copy_w = cell.width.min(width - ox) as usize;
+            let src_start = (y * cell.width) as usize * 4;
+            let dst_start = (dy * width + ox) as usize * 4;
+            canvas[dst_start..dst_start + copy_w * 4]
+                .copy_from_slice(&cell.rgba[src_start..src_start + copy_w * 4]);
+        }
+    }
+
+    if !transparent_background {
+        let grid_line_color = if is_dark_theme {
+            Rgba8([54, 54, 62, 255])
+        } else {
+            Rgba8([180, 180, 180, 255])
+        };
+        for c in 1..cols {
+            let x = col_edge(c).min(width - 1);
+            for y in 0..height {
+                let di = ((y * width + x) * 4) as usize;
+                canvas[di..di + 4].copy_from_slice(&grid_line_color.0);
+            }
+        }
+        for r in 1..rows {
+            let y = row_edge(r).min(height - 1);
+            for x in 0..width {
+                let di = ((y * width + x) * 4) as usize;
+                canvas[di..di + 4].copy_from_slice(&grid_line_color.0);
+            }
+        }
+    }
+
+    RenderedFrame {
+        width,
+        height,
+        rgba: canvas,
+    }
+}
+
+pub(crate) fn resolve_frame_mesh<'a>(
+    base_model: &'a BedrockModelMesh,
     animation: Option<(&BedrockAnimation, f64)>,
-) -> BedrockMesh {
+) -> Cow<'a, BedrockMesh> {
     match animation {
-        None => base_model.mesh.clone(),
+        None => Cow::Borrowed(&base_model.mesh),
         Some((anim, time_sec)) => {
             let pose = anim.sample_pose(&base_model.model, time_sec, Some(time_sec), 0.0, 1.0);
-            build_bedrock_mesh_for_pose(&base_model.model, base_model.center, &pose)
+            Cow::Owned(build_bedrock_mesh_for_pose(
+                &base_model.model,
+                base_model.center,
+                &pose,
+            ))
         }
     }
 }
@@ -968,6 +1207,7 @@ fn render_grid_views(
                 yaw: vyaw,
                 pitch: vpitch,
                 zoom,
+                fill_ratio: GRID_VIEW_FILL_RATIO,
                 light_direction: options.light_direction,
                 ambient: options.ambient,
                 diffuse: options.diffuse,
@@ -1068,10 +1308,12 @@ fn render_grid_views(
 // 4. CPU Z-Buffer 光栅化管线 + 自阴影 + 地面软阴影 + 接触阴影
 // ============================================================================
 
+#[derive(Clone, Copy)]
 struct SceneRenderParams {
     yaw: f64,
     pitch: f64,
     zoom: f64,
+    fill_ratio: f64,
     light_direction: DVec3,
     ambient: f64,
     diffuse: f64,
@@ -1103,6 +1345,79 @@ struct SceneRenderParams {
     contact_shadow_depth_epsilon: f64,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CameraFraming {
+    pub(crate) target: DVec3,
+    pub(crate) extent: f64,
+    pub(crate) fill_ratio: f64,
+}
+
+/// 根据应用骨骼动画后的实际网格包围盒计算相机中心与三维对角线构图范围：
+/// - 使用三维包围盒对角线（包围球直径）保证正方体等模型旋转到任意斜视角时四角仍在视口内；
+/// - 将相机中心对准变形后网格的实际几何中心，避免跳跃/趴卧等动画姿态裁头或裁脚；
+/// - 对极端飞头彩蛋动画（如 `anime_head` 瞬移 138 格）设定 `2.0 * base_diag` 上限保护。
+pub(crate) fn compute_camera_framing(
+    base_model: &BedrockModelMesh,
+    mesh: &BedrockMesh,
+    fill_ratio: f64,
+) -> Option<CameraFraming> {
+    let base_size = base_model.mesh.size();
+    let base_max_axis = base_size
+        .x
+        .abs()
+        .max(base_size.y.abs().max(base_size.z.abs()));
+    let base_diag = base_size.length().max(base_max_axis);
+    if !base_diag.is_finite() || base_diag <= 0.0 {
+        return None;
+    }
+
+    let mesh_size = mesh.size();
+    let mesh_max_axis = mesh_size
+        .x
+        .abs()
+        .max(mesh_size.y.abs().max(mesh_size.z.abs()));
+    let mesh_diag = mesh_size.length().max(mesh_max_axis);
+    if !mesh_diag.is_finite() || mesh_diag <= 0.0 {
+        return Some(CameraFraming {
+            target: DVec3::ZERO,
+            extent: base_diag,
+            fill_ratio: fill_ratio.clamp(0.4, 0.95),
+        });
+    }
+
+    let max_extent = base_diag * 2.0;
+    let extent = mesh_diag.max(base_diag).min(max_extent);
+    let raw_center = mesh.center();
+    let target = if mesh_diag <= max_extent {
+        raw_center
+    } else {
+        raw_center * (max_extent / mesh_diag)
+    };
+    Some(CameraFraming {
+        target,
+        extent,
+        fill_ratio: fill_ratio.clamp(0.4, 0.95),
+    })
+}
+
+struct RenderScratchBuffers {
+    color_buffer: Vec<u8>,
+    depth_buffer: Vec<f32>,
+    shadow_mask: Vec<u8>,
+    shadow_scratch: Vec<u8>,
+}
+
+thread_local! {
+    static RENDER_SCRATCH: RefCell<RenderScratchBuffers> = const {
+        RefCell::new(RenderScratchBuffers {
+            color_buffer: Vec::new(),
+            depth_buffer: Vec::new(),
+            shadow_mask: Vec::new(),
+            shadow_scratch: Vec::new(),
+        })
+    };
+}
+
 fn render_single_view_buffers(
     base_model: &BedrockModelMesh,
     mesh: &BedrockMesh,
@@ -1114,59 +1429,202 @@ fn render_single_view_buffers(
     let w = width as usize;
     let h = height as usize;
     let pixel_count = w * h;
-    let mut color_buffer = vec![0u8; pixel_count * 4];
-    let mut depth_buffer = vec![0.0f32; pixel_count];
+    let color_bytes = pixel_count * 4;
 
-    let model_size = base_model.mesh.size();
-    let extent_scalar = model_size
-        .x
-        .abs()
-        .max(model_size.y.abs().max(model_size.z.abs()));
-    if extent_scalar <= 0.0 || mesh.triangles.is_empty() {
+    let Some(framing) = compute_camera_framing(base_model, mesh, params.fill_ratio) else {
         return RenderedFrame {
             width,
             height,
-            rgba: color_buffer,
+            rgba: vec![0u8; color_bytes],
+        };
+    };
+    if mesh.triangles.is_empty() {
+        return RenderedFrame {
+            width,
+            height,
+            rgba: vec![0u8; color_bytes],
         };
     }
 
-    let model_y_offset = if params.show_ground && params.align_model_to_ground {
-        params.ground_y - base_model.mesh.bounds_min.y
-    } else {
-        0.0
-    };
-    let light_dir = if params.light_direction.length_squared() > 0.0 {
-        params.light_direction.normalize()
-    } else {
-        default_light_direction()
-    };
+    RENDER_SCRATCH.with(|scratch_cell| {
+        let mut scratch = scratch_cell.borrow_mut();
+        let RenderScratchBuffers {
+            color_buffer,
+            depth_buffer,
+            shadow_mask,
+            shadow_scratch,
+        } = &mut *scratch;
 
-    let mut shadow_mask = if params.show_ground_shadow || params.enable_contact_shadow {
-        vec![0u8; pixel_count]
-    } else {
-        Vec::new()
-    };
-    let mut shadow_scratch = if params.show_ground_shadow || params.enable_contact_shadow {
-        vec![0u8; pixel_count]
-    } else {
-        Vec::new()
-    };
+        if color_buffer.len() != color_bytes {
+            color_buffer.resize(color_bytes, 0);
+        }
+        color_buffer.fill(0);
 
-    // 1. 地面与地面平面投影软阴影
-    if params.show_ground {
-        let ground_half_size = (extent_scalar * 128.0).max(256.0);
-        let ground_mesh = build_ground_mesh(params.ground_y, ground_half_size, true);
+        if depth_buffer.len() != pixel_count {
+            depth_buffer.resize(pixel_count, 0.0);
+        }
+        depth_buffer.fill(0.0);
+
+        let extent_scalar = framing.extent;
+        let model_y_offset = if params.show_ground && params.align_model_to_ground {
+            params.ground_y - base_model.mesh.bounds_min.y
+        } else {
+            0.0
+        };
+        // 统一将场景平移至相机目标中心：保持模型与地面的相对高度不变，同时让动画姿态居中不裁头。
+        let model_offset = DVec3::new(
+            -framing.target.x,
+            model_y_offset - framing.target.y,
+            -framing.target.z,
+        );
+        let ground_y_shifted = params.ground_y - framing.target.y;
+
+        let light_dir = if params.light_direction.length_squared() > 0.0 {
+            params.light_direction.normalize()
+        } else {
+            default_light_direction()
+        };
+
+        if params.show_ground_shadow || params.enable_contact_shadow {
+            if shadow_mask.len() != pixel_count {
+                shadow_mask.resize(pixel_count, 0);
+            }
+            if shadow_scratch.len() != pixel_count {
+                shadow_scratch.resize(pixel_count, 0);
+            }
+        }
+
+        // 1. 地面与地面平面投影软阴影
+        if params.show_ground {
+            let ground_half_size = (extent_scalar * 128.0).max(256.0);
+            let ground_mesh = build_ground_mesh(ground_y_shifted, ground_half_size, true);
+            rasterize_mesh(
+                &ground_mesh,
+                color_buffer,
+                depth_buffer,
+                w,
+                h,
+                extent_scalar,
+                framing.fill_ratio,
+                params.yaw,
+                params.pitch,
+                params.zoom,
+                DVec3::ZERO,
+                light_dir,
+                params.ambient,
+                params.diffuse,
+                params.sun_color,
+                params.sky_color,
+                params.ground_bounce_color,
+                params.specular_strength,
+                params.roughness,
+                params.exposure,
+                params.tone_map,
+                params.light_follows_camera,
+                None,
+                0,
+                0,
+                params.ground_color,
+                None,
+                0.0,
+                0.02,
+                0.03,
+                0,
+            );
+
+            if params.show_ground_shadow {
+                shadow_mask.fill(0);
+                rasterize_planar_shadow_mask(
+                    mesh,
+                    shadow_mask,
+                    depth_buffer,
+                    w,
+                    h,
+                    extent_scalar,
+                    framing.fill_ratio,
+                    params.yaw,
+                    params.pitch,
+                    params.zoom,
+                    light_dir,
+                    params.light_follows_camera,
+                    ground_y_shifted,
+                    model_offset,
+                    texture,
+                    base_model.model.texture_width,
+                    base_model.model.texture_height,
+                    1,
+                );
+                if params.ground_shadow_blur_radius > 0 {
+                    blur_mask(
+                        shadow_mask,
+                        shadow_scratch,
+                        w,
+                        h,
+                        params.ground_shadow_blur_radius,
+                    );
+                }
+                if params.ground_shadow_into_alpha && params.ground_color.0[3] == 0 {
+                    apply_shadow_mask_to_alpha(
+                        color_buffer,
+                        depth_buffer,
+                        shadow_mask,
+                        params.ground_shadow_strength,
+                    );
+                } else {
+                    apply_shadow_mask(
+                        color_buffer,
+                        depth_buffer,
+                        shadow_mask,
+                        params.ground_shadow_strength,
+                    );
+                }
+            }
+
+            if params.tone_map {
+                apply_ground_distance_fade(
+                    color_buffer,
+                    depth_buffer,
+                    w,
+                    h,
+                    extent_scalar * 2.4,
+                    ground_half_size,
+                );
+            }
+        }
+
+        // 2. 构建正交自阴影深度图
+        let self_shadow_map = if params.enable_self_shadow && params.self_shadow_strength > 0.0 {
+            build_self_shadow_map(
+                mesh,
+                extent_scalar,
+                params.yaw,
+                params.pitch,
+                model_offset,
+                light_dir,
+                params.light_follows_camera,
+                params.self_shadow_map_size,
+                texture,
+                base_model.model.texture_width,
+                base_model.model.texture_height,
+                1,
+            )
+        } else {
+            None
+        };
+
+        // 3. 光栅化角色 3D 网格
         rasterize_mesh(
-            &ground_mesh,
-            &mut color_buffer,
-            &mut depth_buffer,
+            mesh,
+            color_buffer,
+            depth_buffer,
             w,
             h,
-            model_size,
+            extent_scalar,
+            framing.fill_ratio,
             params.yaw,
             params.pitch,
             params.zoom,
-            0.0,
+            model_offset,
             light_dir,
             params.ambient,
             params.diffuse,
@@ -1178,161 +1636,49 @@ fn render_single_view_buffers(
             params.exposure,
             params.tone_map,
             params.light_follows_camera,
-            None,
-            0,
-            0,
-            params.ground_color,
-            None,
-            0.0,
-            0.02,
-            0.03,
-            0,
-        );
-
-        if params.show_ground_shadow {
-            shadow_mask.fill(0);
-            rasterize_planar_shadow_mask(
-                mesh,
-                &mut shadow_mask,
-                &depth_buffer,
-                w,
-                h,
-                model_size,
-                params.yaw,
-                params.pitch,
-                params.zoom,
-                light_dir,
-                params.light_follows_camera,
-                params.ground_y,
-                model_y_offset,
-                texture,
-                base_model.model.texture_width,
-                base_model.model.texture_height,
-                1,
-            );
-            if params.ground_shadow_blur_radius > 0 {
-                blur_mask(
-                    &mut shadow_mask,
-                    &mut shadow_scratch,
-                    w,
-                    h,
-                    params.ground_shadow_blur_radius,
-                );
-            }
-            if params.ground_shadow_into_alpha && params.ground_color.0[3] == 0 {
-                apply_shadow_mask_to_alpha(
-                    &mut color_buffer,
-                    &depth_buffer,
-                    &shadow_mask,
-                    params.ground_shadow_strength,
-                );
-            } else {
-                apply_shadow_mask(
-                    &mut color_buffer,
-                    &depth_buffer,
-                    &shadow_mask,
-                    params.ground_shadow_strength,
-                );
-            }
-        }
-
-        if params.tone_map {
-            apply_ground_distance_fade(
-                &mut color_buffer,
-                &depth_buffer,
-                w,
-                h,
-                extent_scalar * 2.4,
-                ground_half_size,
-            );
-        }
-    }
-
-    // 2. 构建正交自阴影深度图
-    let self_shadow_map = if params.enable_self_shadow && params.self_shadow_strength > 0.0 {
-        build_self_shadow_map(
-            mesh,
-            model_size,
-            params.yaw,
-            params.pitch,
-            model_y_offset,
-            light_dir,
-            params.light_follows_camera,
-            params.self_shadow_map_size,
             texture,
             base_model.model.texture_width,
             base_model.model.texture_height,
-            1,
-        )
-    } else {
-        None
-    };
-
-    // 3. 光栅化角色 3D 网格
-    rasterize_mesh(
-        mesh,
-        &mut color_buffer,
-        &mut depth_buffer,
-        w,
-        h,
-        model_size,
-        params.yaw,
-        params.pitch,
-        params.zoom,
-        model_y_offset,
-        light_dir,
-        params.ambient,
-        params.diffuse,
-        params.sun_color,
-        params.sky_color,
-        params.ground_bounce_color,
-        params.specular_strength,
-        params.roughness,
-        params.exposure,
-        params.tone_map,
-        params.light_follows_camera,
-        texture,
-        base_model.model.texture_width,
-        base_model.model.texture_height,
-        Rgba8::from_rgb(200, 204, 212),
-        self_shadow_map.as_ref(),
-        params.self_shadow_strength,
-        params.self_shadow_bias,
-        params.self_shadow_slope_bias,
-        params.self_shadow_pcf_radius,
-    );
-
-    // 4. 屏幕空间接触阴影
-    if params.enable_contact_shadow && params.contact_shadow_strength > 0.0 {
-        rasterize_contact_shadow_mask(
-            &depth_buffer,
-            &mut shadow_mask,
-            w,
-            h,
-            params.contact_shadow_depth_epsilon,
+            Rgba8::from_rgb(200, 204, 212),
+            self_shadow_map.as_ref(),
+            params.self_shadow_strength,
+            params.self_shadow_bias,
+            params.self_shadow_slope_bias,
+            params.self_shadow_pcf_radius,
         );
-        if params.contact_shadow_blur_radius > 0 {
-            blur_mask(
-                &mut shadow_mask,
-                &mut shadow_scratch,
+
+        // 4. 屏幕空间接触阴影
+        if params.enable_contact_shadow && params.contact_shadow_strength > 0.0 {
+            rasterize_contact_shadow_mask(
+                depth_buffer,
+                shadow_mask,
                 w,
                 h,
-                params.contact_shadow_blur_radius,
+                params.contact_shadow_depth_epsilon,
+            );
+            if params.contact_shadow_blur_radius > 0 {
+                blur_mask(
+                    shadow_mask,
+                    shadow_scratch,
+                    w,
+                    h,
+                    params.contact_shadow_blur_radius,
+                );
+            }
+            apply_shadow_mask(
+                color_buffer,
+                depth_buffer,
+                shadow_mask,
+                params.contact_shadow_strength,
             );
         }
-        apply_shadow_mask(
-            &mut color_buffer,
-            &depth_buffer,
-            &shadow_mask,
-            params.contact_shadow_strength,
-        );
-    }
 
-    RenderedFrame {
-        width,
-        height,
-        rgba: color_buffer,
-    }
+        RenderedFrame {
+            width,
+            height,
+            rgba: color_buffer.clone(),
+        }
+    })
 }
 
 struct SelfShadowMap {
@@ -1350,10 +1696,10 @@ struct SelfShadowMap {
 #[allow(clippy::too_many_arguments)]
 fn build_self_shadow_map(
     mesh: &BedrockMesh,
-    model_extent: DVec3,
+    extent: f64,
     yaw: f64,
     pitch: f64,
-    translate_y: f64,
+    model_offset: DVec3,
     light_direction: DVec3,
     light_follows_camera: bool,
     map_size: usize,
@@ -1366,10 +1712,6 @@ fn build_self_shadow_map(
         return None;
     }
     let size = map_size.clamp(64, 2048);
-    let extent = model_extent
-        .x
-        .abs()
-        .max(model_extent.y.abs().max(model_extent.z.abs()));
     if extent <= 0.0 {
         return None;
     }
@@ -1377,7 +1719,7 @@ fn build_self_shadow_map(
         return None;
     }
     let light_dir = light_direction.normalize();
-    let rot = DMat4::from_rotation_y(yaw) * DMat4::from_rotation_x(pitch);
+    let rot = DMat4::from_rotation_x(pitch) * DMat4::from_rotation_y(yaw);
 
     let light_dir_view = if light_follows_camera {
         light_dir
@@ -1398,7 +1740,7 @@ fn build_self_shadow_map(
 
     for tri in &mesh.triangles {
         for p in [tri.p0, tri.p1, tri.p2] {
-            let pw = rot.transform_vector3(DVec3::new(p.x, p.y + translate_y, p.z));
+            let pw = rot.transform_vector3(p + model_offset);
             let u = pw.dot(right);
             let v = pw.dot(up);
             u_min = u_min.min(u);
@@ -1433,9 +1775,9 @@ fn build_self_shadow_map(
         .unwrap_or(1.0);
 
     for tri in &mesh.triangles {
-        let p0w = rot.transform_vector3(DVec3::new(tri.p0.x, tri.p0.y + translate_y, tri.p0.z));
-        let p1w = rot.transform_vector3(DVec3::new(tri.p1.x, tri.p1.y + translate_y, tri.p1.z));
-        let p2w = rot.transform_vector3(DVec3::new(tri.p2.x, tri.p2.y + translate_y, tri.p2.z));
+        let p0w = rot.transform_vector3(tri.p0 + model_offset);
+        let p1w = rot.transform_vector3(tri.p1 + model_offset);
+        let p2w = rot.transform_vector3(tri.p2 + model_offset);
 
         let u0 = (p0w.dot(right) - u_min) * u_scale;
         let v0 = (p0w.dot(up) - v_min) * v_scale;
@@ -1452,12 +1794,20 @@ fn build_self_shadow_map(
         if area == 0.0 {
             continue;
         }
-        let inv_area = 1.0 / area;
+        let sign = if area > 0.0 { 1.0 } else { -1.0 };
+        let abs_inv_area = sign / area;
 
-        let x_start = (u0.min(u1.min(u2)).floor() as isize).clamp(0, size as isize - 1) as usize;
-        let x_end = (u0.max(u1.max(u2)).ceil() as isize).clamp(0, size as isize - 1) as usize;
-        let y_start = (v0.min(v1.min(v2)).floor() as isize).clamp(0, size as isize - 1) as usize;
-        let y_end = (v0.max(v1.max(v2)).ceil() as isize).clamp(0, size as isize - 1) as usize;
+        let x_min = u0.min(u1.min(u2));
+        let x_max = u0.max(u1.max(u2));
+        let y_min = v0.min(v1.min(v2));
+        let y_max = v0.max(v1.max(v2));
+        if x_max < 0.0 || x_min >= size as f64 || y_max < 0.0 || y_min >= size as f64 {
+            continue;
+        }
+        let x_start = (x_min.floor() as isize).clamp(0, size as isize - 1) as usize;
+        let x_end = (x_max.ceil() as isize).clamp(0, size as isize - 1) as usize;
+        let y_start = (y_min.floor() as isize).clamp(0, size as isize - 1) as usize;
+        let y_end = (y_max.ceil() as isize).clamp(0, size as isize - 1) as usize;
 
         let tu0 = tri.uv0.x * tex_u_scale;
         let tv0 = tri.uv0.y * tex_v_scale;
@@ -1466,42 +1816,57 @@ fn build_self_shadow_map(
         let tu2 = tri.uv2.x * tex_u_scale;
         let tv2 = tri.uv2.y * tex_v_scale;
 
+        let px0 = x_start as f64 + 0.5;
+        let py0 = y_start as f64 + 0.5;
+        let mut w0_row = edge_fn(u1, v1, u2, v2, px0, py0) * sign;
+        let mut w1_row = edge_fn(u2, v2, u0, v0, px0, py0) * sign;
+        let mut w2_row = edge_fn(u0, v0, u1, v1, px0, py0) * sign;
+        let dw0_dx = (v2 - v1) * sign;
+        let dw1_dx = (v0 - v2) * sign;
+        let dw2_dx = (v1 - v0) * sign;
+        let dw0_dy = (u1 - u2) * sign;
+        let dw1_dy = (u2 - u0) * sign;
+        let dw2_dy = (u0 - u1) * sign;
+        let alpha_min = alpha_cutoff.max(1);
+
         for y in y_start..=y_end {
-            let py = y as f64 + 0.5;
             let row = y * size;
+            let mut w0 = w0_row;
+            let mut w1 = w1_row;
+            let mut w2 = w2_row;
             for x in x_start..=x_end {
-                let px = x as f64 + 0.5;
-                let w0 = edge_fn(u1, v1, u2, v2, px, py);
-                let w1 = edge_fn(u2, v2, u0, v0, px, py);
-                let w2 = edge_fn(u0, v0, u1, v1, px, py);
-                if area > 0.0 {
-                    if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
-                        continue;
-                    }
-                } else if w0 > 0.0 || w1 > 0.0 || w2 > 0.0 {
-                    continue;
-                }
-                let a = w0 * inv_area;
-                let b = w1 * inv_area;
-                let c = w2 * inv_area;
+                if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
+                    let a = w0 * abs_inv_area;
+                    let b = w1 * abs_inv_area;
+                    let c = w2 * abs_inv_area;
 
-                if alpha_test {
-                    let tex = texture.unwrap();
-                    let ut = (a * tu0 + b * tu1 + c * tu2).floor() as isize;
-                    let vt = (a * tv0 + b * tv1 + c * tv2).floor() as isize;
-                    let us = ut.clamp(0, tex.width as isize - 1) as usize;
-                    let vs = vt.clamp(0, tex.height as isize - 1) as usize;
-                    if tex.rgba[(vs * tex.width as usize + us) * 4 + 3] < alpha_cutoff.max(1) {
-                        continue;
+                    let mut visible = true;
+                    if alpha_test {
+                        let tex = texture.unwrap();
+                        let ut = (a * tu0 + b * tu1 + c * tu2).floor() as isize;
+                        let vt = (a * tv0 + b * tv1 + c * tv2).floor() as isize;
+                        let us = ut.clamp(0, tex.width as isize - 1) as usize;
+                        let vs = vt.clamp(0, tex.height as isize - 1) as usize;
+                        if tex.rgba[(vs * tex.width as usize + us) * 4 + 3] < alpha_min {
+                            visible = false;
+                        }
+                    }
+
+                    if visible {
+                        let depth_val = (a * d0 + b * d1 + c * d2) as f32;
+                        let idx = row + x;
+                        if depth_val > depth[idx] {
+                            depth[idx] = depth_val;
+                        }
                     }
                 }
-
-                let depth_val = (a * d0 + b * d1 + c * d2) as f32;
-                let idx = row + x;
-                if depth_val > depth[idx] {
-                    depth[idx] = depth_val;
-                }
+                w0 += dw0_dx;
+                w1 += dw1_dx;
+                w2 += dw2_dx;
             }
+            w0_row += dw0_dy;
+            w1_row += dw1_dy;
+            w2_row += dw2_dy;
         }
     }
 
@@ -1594,11 +1959,12 @@ fn rasterize_mesh(
     depth_buffer: &mut [f32],
     width: usize,
     height: usize,
-    model_extent: DVec3,
+    extent: f64,
+    fill_ratio: f64,
     yaw: f64,
     pitch: f64,
     zoom: f64,
-    translate_y: f64,
+    model_offset: DVec3,
     light_direction: DVec3,
     ambient: f64,
     diffuse: f64,
@@ -1623,10 +1989,6 @@ fn rasterize_mesh(
     if mesh.triangles.is_empty() || width == 0 || height == 0 {
         return;
     }
-    let extent = model_extent
-        .x
-        .abs()
-        .max(model_extent.y.abs().max(model_extent.z.abs()));
     if extent <= 0.0 {
         return;
     }
@@ -1686,10 +2048,10 @@ fn rasterize_mesh(
     );
     let untex_a8 = untextured_base_color.0[3];
 
-    let rot = DMat4::from_rotation_y(yaw) * DMat4::from_rotation_x(pitch);
+    let rot = DMat4::from_rotation_x(pitch) * DMat4::from_rotation_y(yaw);
     let center_x = width as f64 * 0.5;
     let center_y = height as f64 * 0.5;
-    let base_scale = ((width.min(height) as f64) / extent) * 0.9;
+    let base_scale = ((width.min(height) as f64) / extent) * fill_ratio;
     let scale = base_scale * zoom;
     let camera_distance = extent * 2.4;
     let near_plane = (camera_distance * 0.01).max(1e-3);
@@ -1715,9 +2077,9 @@ fn rasterize_mesh(
 
     for tri in &mesh.triangles {
         let n = rot.transform_vector3(tri.normal);
-        let p0w = rot.transform_vector3(DVec3::new(tri.p0.x, tri.p0.y + translate_y, tri.p0.z));
-        let p1w = rot.transform_vector3(DVec3::new(tri.p1.x, tri.p1.y + translate_y, tri.p1.z));
-        let p2w = rot.transform_vector3(DVec3::new(tri.p2.x, tri.p2.y + translate_y, tri.p2.z));
+        let p0w = rot.transform_vector3(tri.p0 + model_offset);
+        let p1w = rot.transform_vector3(tri.p1 + model_offset);
+        let p2w = rot.transform_vector3(tri.p2 + model_offset);
 
         let centroid = (p0w + p1w + p2w) / 3.0;
         let view_vec = DVec3::new(-centroid.x, -centroid.y, -(centroid.z + camera_distance));
@@ -1858,12 +2220,20 @@ fn rasterize_mesh(
             if area == 0.0 {
                 continue;
             }
-            let inv_area = 1.0 / area;
+            let sign = if area > 0.0 { 1.0 } else { -1.0 };
+            let abs_inv_area = sign / area;
 
-            let x_start = (x0.min(x1.min(x2)).floor() as isize).clamp(0, width as isize - 1) as usize;
-            let x_end = (x0.max(x1.max(x2)).ceil() as isize).clamp(0, width as isize - 1) as usize;
-            let y_start = (y0.min(y1.min(y2)).floor() as isize).clamp(0, height as isize - 1) as usize;
-            let y_end = (y0.max(y1.max(y2)).ceil() as isize).clamp(0, height as isize - 1) as usize;
+            let x_min = x0.min(x1.min(x2));
+            let x_max = x0.max(x1.max(x2));
+            let y_min = y0.min(y1.min(y2));
+            let y_max = y0.max(y1.max(y2));
+            if x_max < 0.0 || x_min >= width as f64 || y_max < 0.0 || y_min >= height as f64 {
+                continue;
+            }
+            let x_start = (x_min.floor() as isize).clamp(0, width as isize - 1) as usize;
+            let x_end = (x_max.ceil() as isize).clamp(0, width as isize - 1) as usize;
+            let y_start = (y_min.floor() as isize).clamp(0, height as isize - 1) as usize;
+            let y_end = (y_max.ceil() as isize).clamp(0, height as isize - 1) as usize;
 
             let u0z = va.u * inv_z0;
             let v0z = va.v * inv_z0;
@@ -1882,100 +2252,131 @@ fn rasterize_mesh(
             let sv2z = vc.sv * inv_z2;
             let sd2z = vc.sd * inv_z2;
 
+            let px0 = x_start as f64 + 0.5;
+            let py0 = y_start as f64 + 0.5;
+            let mut w0_row = edge_fn(x1, y1, x2, y2, px0, py0) * sign;
+            let mut w1_row = edge_fn(x2, y2, x0, y0, px0, py0) * sign;
+            let mut w2_row = edge_fn(x0, y0, x1, y1, px0, py0) * sign;
+            let dw0_dx = (y2 - y1) * sign;
+            let dw1_dx = (y0 - y2) * sign;
+            let dw2_dx = (y1 - y0) * sign;
+            let dw0_dy = (x1 - x2) * sign;
+            let dw1_dy = (x2 - x0) * sign;
+            let dw2_dy = (x0 - x1) * sign;
+
+            let tex_ref = if has_texture { texture } else { None };
+            let (tex_w_usize, tex_max_u, tex_max_v) = if let Some(tex) = tex_ref {
+                (
+                    tex.width as usize,
+                    tex.width as isize - 1,
+                    tex.height as isize - 1,
+                )
+            } else {
+                (0, 0, 0)
+            };
+            let full_light_col = tri_amb + tri_sun;
+            let full_spec_col = tri_spec;
+
             for y in y_start..=y_end {
-                let py = y as f64 + 0.5;
                 let row = y * width;
+                let mut w0 = w0_row;
+                let mut w1 = w1_row;
+                let mut w2 = w2_row;
                 for x in x_start..=x_end {
-                    let px = x as f64 + 0.5;
-                    let w0 = edge_fn(x1, y1, x2, y2, px, py);
-                    let w1 = edge_fn(x2, y2, x0, y0, px, py);
-                    let w2 = edge_fn(x0, y0, x1, y1, px, py);
-                    if area > 0.0 {
-                        if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
-                            continue;
+                    if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
+                        let a = w0 * abs_inv_area;
+                        let b = w1 * abs_inv_area;
+                        let c = w2 * abs_inv_area;
+                        let inv_z = a * inv_z0 + b * inv_z1 + c * inv_z2;
+                        if inv_z > 0.0 {
+                            let idx = row + x;
+                            let inv_z_f32 = inv_z as f32;
+                            if inv_z_f32 > depth_buffer[idx] {
+                                let z = 1.0 / inv_z;
+                                let mut skip_pixel = false;
+                                let (base_lin, a_out) = if let Some(tex) = tex_ref {
+                                    let u = (a * u0z + b * u1z + c * u2z) * z;
+                                    let v = (a * v0z + b * v1z + c * v2z) * z;
+                                    let tu = (u.floor() as isize).clamp(0, tex_max_u) as usize;
+                                    let tv = (v.floor() as isize).clamp(0, tex_max_v) as usize;
+                                    let ti = (tv * tex_w_usize + tu) * 4;
+                                    let ta = tex.rgba[ti + 3];
+                                    if ta == 0 {
+                                        skip_pixel = true;
+                                        (DVec3::ZERO, 0)
+                                    } else {
+                                        (
+                                            DVec3::new(
+                                                s2l[tex.rgba[ti] as usize] as f64,
+                                                s2l[tex.rgba[ti + 1] as usize] as f64,
+                                                s2l[tex.rgba[ti + 2] as usize] as f64,
+                                            ),
+                                            ta,
+                                        )
+                                    }
+                                } else {
+                                    (untex_lin, untex_a8)
+                                };
+
+                                if !skip_pixel {
+                                    let (light_col, spec_col) = if tri_use_ss {
+                                        if let Some(smap) = self_shadow_map {
+                                            let su = (a * su0z + b * su1z + c * su2z) * z;
+                                            let sv = (a * sv0z + b * sv1z + c * sv2z) * z;
+                                            let sd = (a * sd0z + b * sd1z + c * sd2z) * z;
+                                            let shadow = compute_self_shadow_factor(
+                                                smap,
+                                                su,
+                                                sv,
+                                                sd,
+                                                ss_radius_c,
+                                                tri_bias,
+                                                ss_str_c,
+                                            );
+                                            (tri_amb + tri_sun * shadow, tri_spec * shadow)
+                                        } else {
+                                            (full_light_col, full_spec_col)
+                                        }
+                                    } else {
+                                        (full_light_col, full_spec_col)
+                                    };
+
+                                    let r_lin = (base_lin.x * light_col.x + spec_col.x) * exposure_c;
+                                    let g_lin = (base_lin.y * light_col.y + spec_col.y) * exposure_c;
+                                    let b_lin = (base_lin.z * light_col.z + spec_col.z) * exposure_c;
+
+                                    let r_map = if tone_map { r_lin / (1.0 + r_lin) } else { r_lin };
+                                    let g_map = if tone_map { g_lin / (1.0 + g_lin) } else { g_lin };
+                                    let b_map = if tone_map { b_lin / (1.0 + b_lin) } else { b_lin };
+
+                                    let r_out = l2s[(r_map.clamp(0.0, 1.0) * lin_max).round() as usize];
+                                    let g_out = l2s[(g_map.clamp(0.0, 1.0) * lin_max).round() as usize];
+                                    let b_out = l2s[(b_map.clamp(0.0, 1.0) * lin_max).round() as usize];
+
+                                    depth_buffer[idx] = inv_z_f32;
+                                    let bi = idx * 4;
+                                    if a_out == 0 {
+                                        color_buffer[bi] = 0;
+                                        color_buffer[bi + 1] = 0;
+                                        color_buffer[bi + 2] = 0;
+                                        color_buffer[bi + 3] = 0;
+                                    } else {
+                                        color_buffer[bi] = r_out;
+                                        color_buffer[bi + 1] = g_out;
+                                        color_buffer[bi + 2] = b_out;
+                                        color_buffer[bi + 3] = a_out;
+                                    }
+                                }
+                            }
                         }
-                    } else if w0 > 0.0 || w1 > 0.0 || w2 > 0.0 {
-                        continue;
                     }
-
-                    let a = w0 * inv_area;
-                    let b = w1 * inv_area;
-                    let c = w2 * inv_area;
-                    let inv_z = a * inv_z0 + b * inv_z1 + c * inv_z2;
-                    if inv_z <= 0.0 {
-                        continue;
-                    }
-
-                    let idx = row + x;
-                    if (inv_z as f32) <= depth_buffer[idx] {
-                        continue;
-                    }
-
-                    let (base_lin, a_out) = if has_texture {
-                        let tex = texture.unwrap();
-                        let u = (a * u0z + b * u1z + c * u2z) / inv_z;
-                        let v = (a * v0z + b * v1z + c * v2z) / inv_z;
-                        let tu = (u.floor() as isize).clamp(0, tex.width as isize - 1) as usize;
-                        let tv = (v.floor() as isize).clamp(0, tex.height as isize - 1) as usize;
-                        let ti = (tv * tex.width as usize + tu) * 4;
-                        let ta = tex.rgba[ti + 3];
-                        if ta == 0 {
-                            continue;
-                        }
-                        (
-                            DVec3::new(
-                                s2l[tex.rgba[ti] as usize] as f64,
-                                s2l[tex.rgba[ti + 1] as usize] as f64,
-                                s2l[tex.rgba[ti + 2] as usize] as f64,
-                            ),
-                            ta,
-                        )
-                    } else {
-                        (untex_lin, untex_a8)
-                    };
-
-                    let shadow = if tri_use_ss {
-                        if let Some(smap) = self_shadow_map {
-                            let su = (a * su0z + b * su1z + c * su2z) / inv_z;
-                            let sv = (a * sv0z + b * sv1z + c * sv2z) / inv_z;
-                            let sd = (a * sd0z + b * sd1z + c * sd2z) / inv_z;
-                            compute_self_shadow_factor(
-                                smap,
-                                su,
-                                sv,
-                                sd,
-                                ss_radius_c,
-                                tri_bias,
-                                ss_str_c,
-                            )
-                        } else {
-                            1.0
-                        }
-                    } else {
-                        1.0
-                    };
-
-                    let light_col = tri_amb + tri_sun * shadow;
-                    let spec_col = tri_spec * shadow;
-                    let r_lin = (base_lin.x * light_col.x + spec_col.x) * exposure_c;
-                    let g_lin = (base_lin.y * light_col.y + spec_col.y) * exposure_c;
-                    let b_lin = (base_lin.z * light_col.z + spec_col.z) * exposure_c;
-
-                    let r_map = if tone_map { r_lin / (1.0 + r_lin) } else { r_lin };
-                    let g_map = if tone_map { g_lin / (1.0 + g_lin) } else { g_lin };
-                    let b_map = if tone_map { b_lin / (1.0 + b_lin) } else { b_lin };
-
-                    let r_out = l2s[(r_map.clamp(0.0, 1.0) * lin_max).round() as usize];
-                    let g_out = l2s[(g_map.clamp(0.0, 1.0) * lin_max).round() as usize];
-                    let b_out = l2s[(b_map.clamp(0.0, 1.0) * lin_max).round() as usize];
-
-                    depth_buffer[idx] = inv_z as f32;
-                    let bi = idx * 4;
-                    color_buffer[bi] = r_out;
-                    color_buffer[bi + 1] = g_out;
-                    color_buffer[bi + 2] = b_out;
-                    color_buffer[bi + 3] = a_out;
+                    w0 += dw0_dx;
+                    w1 += dw1_dx;
+                    w2 += dw2_dx;
                 }
+                w0_row += dw0_dy;
+                w1_row += dw1_dy;
+                w2_row += dw2_dy;
             }
         }
     }
@@ -2040,14 +2441,15 @@ fn rasterize_planar_shadow_mask(
     depth_buffer: &[f32],
     width: usize,
     height: usize,
-    model_extent: DVec3,
+    extent: f64,
+    fill_ratio: f64,
     yaw: f64,
     pitch: f64,
     zoom: f64,
     light_direction: DVec3,
     light_follows_camera: bool,
     ground_y: f64,
-    translate_y: f64,
+    model_offset: DVec3,
     texture: Option<TextureView<'_>>,
     model_tex_w: u32,
     model_tex_h: u32,
@@ -2056,15 +2458,11 @@ fn rasterize_planar_shadow_mask(
     if mesh.triangles.is_empty() || width == 0 || height == 0 {
         return;
     }
-    let extent = model_extent
-        .x
-        .abs()
-        .max(model_extent.y.abs().max(model_extent.z.abs()));
     if extent <= 0.0 {
         return;
     }
 
-    let rot = DMat4::from_rotation_y(yaw) * DMat4::from_rotation_x(pitch);
+    let rot = DMat4::from_rotation_x(pitch) * DMat4::from_rotation_y(yaw);
     let light_dir = if light_direction.length_squared() > 0.0 {
         light_direction.normalize()
     } else {
@@ -2082,7 +2480,7 @@ fn rasterize_planar_shadow_mask(
 
     let center_x = width as f64 * 0.5;
     let center_y = height as f64 * 0.5;
-    let scale = ((width.min(height) as f64) / extent) * 0.9 * zoom;
+    let scale = ((width.min(height) as f64) / extent) * fill_ratio * zoom;
     let camera_distance = extent * 2.4;
 
     let alpha_test = texture.is_some() && model_tex_w > 0 && model_tex_h > 0;
@@ -2094,9 +2492,13 @@ fn rasterize_planar_shadow_mask(
         .unwrap_or(1.0);
 
     let project = |p: DVec3| -> DVec3 {
-        let y = p.y + translate_y;
-        let t = (ground_y - y) / shadow_dir.y;
-        DVec3::new(p.x + shadow_dir.x * t, y + shadow_dir.y * t, p.z + shadow_dir.z * t)
+        let shifted = p + model_offset;
+        let t = (ground_y - shifted.y) / shadow_dir.y;
+        DVec3::new(
+            shifted.x + shadow_dir.x * t,
+            shifted.y + shadow_dir.y * t,
+            shifted.z + shadow_dir.z * t,
+        )
     };
 
     for tri in &mesh.triangles {
@@ -2125,12 +2527,20 @@ fn rasterize_planar_shadow_mask(
         if area == 0.0 {
             continue;
         }
-        let inv_area = 1.0 / area;
+        let sign = if area > 0.0 { 1.0 } else { -1.0 };
+        let abs_inv_area = sign / area;
 
-        let x_start = (x0.min(x1.min(x2)).floor() as isize).clamp(0, width as isize - 1) as usize;
-        let x_end = (x0.max(x1.max(x2)).ceil() as isize).clamp(0, width as isize - 1) as usize;
-        let y_start = (y0.min(y1.min(y2)).floor() as isize).clamp(0, height as isize - 1) as usize;
-        let y_end = (y0.max(y1.max(y2)).ceil() as isize).clamp(0, height as isize - 1) as usize;
+        let x_min = x0.min(x1.min(x2));
+        let x_max = x0.max(x1.max(x2));
+        let y_min = y0.min(y1.min(y2));
+        let y_max = y0.max(y1.max(y2));
+        if x_max < 0.0 || x_min >= width as f64 || y_max < 0.0 || y_min >= height as f64 {
+            continue;
+        }
+        let x_start = (x_min.floor() as isize).clamp(0, width as isize - 1) as usize;
+        let x_end = (x_max.ceil() as isize).clamp(0, width as isize - 1) as usize;
+        let y_start = (y_min.floor() as isize).clamp(0, height as isize - 1) as usize;
+        let y_end = (y_max.ceil() as isize).clamp(0, height as isize - 1) as usize;
 
         let tu0 = tri.uv0.x * tex_u_scale;
         let tv0 = tri.uv0.y * tex_v_scale;
@@ -2139,42 +2549,58 @@ fn rasterize_planar_shadow_mask(
         let tu2 = tri.uv2.x * tex_u_scale;
         let tv2 = tri.uv2.y * tex_v_scale;
 
+        let px0 = x_start as f64 + 0.5;
+        let py0 = y_start as f64 + 0.5;
+        let mut w0_row = edge_fn(x1, y1, x2, y2, px0, py0) * sign;
+        let mut w1_row = edge_fn(x2, y2, x0, y0, px0, py0) * sign;
+        let mut w2_row = edge_fn(x0, y0, x1, y1, px0, py0) * sign;
+        let dw0_dx = (y2 - y1) * sign;
+        let dw1_dx = (y0 - y2) * sign;
+        let dw2_dx = (y1 - y0) * sign;
+        let dw0_dy = (x1 - x2) * sign;
+        let dw1_dy = (x2 - x0) * sign;
+        let dw2_dy = (x0 - x1) * sign;
+        let alpha_min = alpha_cutoff.max(1);
+
         for y in y_start..=y_end {
-            let py = y as f64 + 0.5;
             let row = y * width;
+            let mut w0 = w0_row;
+            let mut w1 = w1_row;
+            let mut w2 = w2_row;
             for x in x_start..=x_end {
-                let px = x as f64 + 0.5;
-                let w0 = edge_fn(x1, y1, x2, y2, px, py);
-                let w1 = edge_fn(x2, y2, x0, y0, px, py);
-                let w2 = edge_fn(x0, y0, x1, y1, px, py);
-                if area > 0.0 {
-                    if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
-                        continue;
+                if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
+                    let alpha = w0 * abs_inv_area;
+                    let beta = w1 * abs_inv_area;
+                    let gamma = w2 * abs_inv_area;
+                    if alpha * za + beta * zb + gamma * zc > 0.0 {
+                        let idx = row + x;
+                        if depth_buffer[idx] > 0.0 {
+                            let mut visible = true;
+                            if alpha_test {
+                                let tex = texture.unwrap();
+                                let us = ((alpha * tu0 + beta * tu1 + gamma * tu2).floor() as isize)
+                                    .clamp(0, tex.width as isize - 1)
+                                    as usize;
+                                let vs = ((alpha * tv0 + beta * tv1 + gamma * tv2).floor() as isize)
+                                    .clamp(0, tex.height as isize - 1)
+                                    as usize;
+                                if tex.rgba[(vs * tex.width as usize + us) * 4 + 3] < alpha_min {
+                                    visible = false;
+                                }
+                            }
+                            if visible {
+                                mask[idx] = 255;
+                            }
+                        }
                     }
-                } else if w0 > 0.0 || w1 > 0.0 || w2 > 0.0 {
-                    continue;
                 }
-                let alpha = w0 * inv_area;
-                let beta = w1 * inv_area;
-                let gamma = w2 * inv_area;
-                if alpha * za + beta * zb + gamma * zc <= 0.0 {
-                    continue;
-                }
-                if alpha_test {
-                    let tex = texture.unwrap();
-                    let us = ((alpha * tu0 + beta * tu1 + gamma * tu2).floor() as isize)
-                        .clamp(0, tex.width as isize - 1) as usize;
-                    let vs = ((alpha * tv0 + beta * tv1 + gamma * tv2).floor() as isize)
-                        .clamp(0, tex.height as isize - 1) as usize;
-                    if tex.rgba[(vs * tex.width as usize + us) * 4 + 3] < alpha_cutoff.max(1) {
-                        continue;
-                    }
-                }
-                let idx = row + x;
-                if depth_buffer[idx] > 0.0 {
-                    mask[idx] = 255;
-                }
+                w0 += dw0_dx;
+                w1 += dw1_dx;
+                w2 += dw2_dx;
             }
+            w0_row += dw0_dy;
+            w1_row += dw1_dy;
+            w2_row += dw2_dy;
         }
     }
 }
@@ -2383,12 +2809,7 @@ fn apply_ground_distance_fade(
             color_buffer[bi..bi + 4].fill(0);
             continue;
         }
-        let half_a = (a as u32) >> 1;
-        let a32 = a as u32;
-        let fa = fade_alpha as u32;
-        color_buffer[bi] = ((color_buffer[bi] as u32 * fa + half_a) / a32) as u8;
-        color_buffer[bi + 1] = ((color_buffer[bi + 1] as u32 * fa + half_a) / a32) as u8;
-        color_buffer[bi + 2] = ((color_buffer[bi + 2] as u32 * fa + half_a) / a32) as u8;
+        // `color_buffer` 存储直通（Straight）RGBA8：淡出仅衰减 Alpha，保持直通 RGB 不被重复预乘。
         color_buffer[bi + 3] = fade_alpha;
     }
 }
@@ -2409,10 +2830,11 @@ fn composite_opaque_background(rgba: &mut [u8], background: Rgba8) {
             px[3] = 255;
             continue;
         }
+        // 直通（Straight）前景覆叠到不透明背景：out = fg * a + bg * (1 - a)
         let inv_a = 255 - a;
-        px[0] = (px[0] as u32 + (bg_r * inv_a + 127) / 255).min(255) as u8;
-        px[1] = (px[1] as u32 + (bg_g * inv_a + 127) / 255).min(255) as u8;
-        px[2] = (px[2] as u32 + (bg_b * inv_a + 127) / 255).min(255) as u8;
+        px[0] = ((px[0] as u32 * a + bg_r * inv_a + 127) / 255) as u8;
+        px[1] = ((px[1] as u32 * a + bg_g * inv_a + 127) / 255) as u8;
+        px[2] = ((px[2] as u32 * a + bg_b * inv_a + 127) / 255) as u8;
         px[3] = 255;
     }
 }
@@ -2489,11 +2911,12 @@ pub fn composite_volumetric_skybox_parallel(
                 row[bi + 2] = bg_b as u8;
                 row[bi + 3] = 255;
             } else {
+                // 直通（Straight）前景覆叠到天空盒：out = fg * a + bg * (1 - a)
                 let a = fg_a as u32;
                 let inv_a = 255 - a;
-                row[bi] = (row[bi] as u32 + (bg_r * inv_a + 127) / 255).min(255) as u8;
-                row[bi + 1] = (row[bi + 1] as u32 + (bg_g * inv_a + 127) / 255).min(255) as u8;
-                row[bi + 2] = (row[bi + 2] as u32 + (bg_b * inv_a + 127) / 255).min(255) as u8;
+                row[bi] = ((row[bi] as u32 * a + bg_r * inv_a + 127) / 255) as u8;
+                row[bi + 1] = ((row[bi + 1] as u32 * a + bg_g * inv_a + 127) / 255) as u8;
+                row[bi + 2] = ((row[bi + 2] as u32 * a + bg_b * inv_a + 127) / 255) as u8;
                 row[bi + 3] = 255;
             }
         }
@@ -3049,6 +3472,7 @@ mod tests {
                     height: 144,
                 },
                 preset: BakeRendererPreset::Cycles,
+                view_mode: RenderViewMode::Single,
                 yaw: 0.55,
                 pitch: -0.18,
                 zoom: 1.0,
@@ -3106,17 +3530,390 @@ mod tests {
         let has_opaque = night_transparent.rgba.chunks_exact(4).any(|p| p[3] == 255);
         assert!(has_transparent && has_opaque);
 
+        // 校验像素保护上限：单边最大 8192px，总像素上限 16_000_000
         assert!(BakeResolutionPreset::Custom {
             width: 8192,
-            height: 8192
+            height: 1953,
         }
         .dimensions()
         .is_ok());
         assert!(BakeResolutionPreset::Custom {
-            width: 8193,
-            height: 100
+            width: 4000,
+            height: 4000,
         }
         .dimensions()
-        .is_err());
+        .is_ok());
+        assert!(matches!(
+            BakeResolutionPreset::Custom {
+                width: 8192,
+                height: 8192,
+            }
+            .dimensions(),
+            Err(BedrockRenderError::TooManyPixels { .. })
+        ));
+        assert!(matches!(
+            BakeResolutionPreset::Custom {
+                width: 8193,
+                height: 100,
+            }
+            .dimensions(),
+            Err(BedrockRenderError::InvalidResolution { .. })
+        ));
+    }
+
+    #[test]
+    fn test_straight_alpha_compositing_no_white_halo() {
+        // 1) 纯色背景覆叠：直通半透明前景 [200, 100, 50, 128] 叠在 [40, 80, 160, 255] 上
+        // 若误用预乘公式会出现 fg + bg * (1 - a) = 200 + 20 = 220（泛白亮边）；
+        // 正确直通公式为 (fg * 128 + bg * 127 + 127) / 255 = [120, 90, 105, 255]。
+        let mut buf = vec![200u8, 100, 50, 128, 0, 0, 0, 128, 0, 0, 0, 0, 10, 20, 30, 255];
+        composite_opaque_background(&mut buf, Rgba8::from_rgb(40, 80, 160));
+        assert_eq!(&buf[0..4], &[120, 90, 105, 255]);
+        // 黑色半透明阴影 [0, 0, 0, 128] 叠在 [40, 80, 160] 上 -> 约一半亮度 [20, 40, 80]
+        assert_eq!(&buf[4..8], &[20, 40, 80, 255]);
+        // 全透明像素 -> 纯背景色
+        assert_eq!(&buf[8..12], &[40, 80, 160, 255]);
+        // 全不透明像素 -> 保持前景
+        assert_eq!(&buf[12..16], &[10, 20, 30, 255]);
+
+        // 2) 体积云天空盒覆叠：先渲染纯天空盒作参考，再将 [220, 180, 140, 128] 与天空盒合成
+        let cloud_params = VolumetricCloudParams {
+            width: 4,
+            height: 4,
+            time_hours: 12.0,
+            seed: 42.0,
+            camera_yaw: 0.0,
+            camera_pitch: 0.0,
+            camera_zoom: 1.0,
+            sun_dir: Vec3::new(0.0, 1.0, 0.0),
+            sun_color: Vec3::ONE,
+            zenith_color: Vec3::new(0.2, 0.5, 0.9),
+            horizon_color: Vec3::new(0.7, 0.85, 1.0),
+            cloud_color: Vec3::ONE,
+            cloud_height: 60.0,
+            tile_world_size: 260.0,
+            block_texel_size: 24.0,
+            cloud_opacity: 0.5,
+            shadow_strength: 0.3,
+        };
+        let sky_only = render_volumetric_skybox_parallel(&cloud_params, None);
+        let fg = [220u8, 180, 140, 128];
+        let mut composed = vec![0u8; 4 * 4 * 4];
+        for px in composed.chunks_exact_mut(4) {
+            px.copy_from_slice(&fg);
+        }
+        composite_volumetric_skybox_parallel(&mut composed, &cloud_params, None);
+        for i in 0..(4 * 4) {
+            let off = i * 4;
+            for c in 0..3 {
+                let expected =
+                    ((fg[c] as u32 * 128 + sky_only.rgba[off + c] as u32 * 127 + 127) / 255) as u8;
+                assert_eq!(
+                    composed[off + c],
+                    expected,
+                    "skybox pixel {i} channel {c} should use straight-alpha over"
+                );
+            }
+            assert_eq!(composed[off + 3], 255);
+        }
+    }
+
+    #[test]
+    fn test_bake_six_view_and_transparent_ground_shadow_into_alpha() {
+        let dir = assets_dir();
+        let steve =
+            BedrockGeometryModel::from_file(dir.join("bedrock_models/armor_steve.json"), None)
+                .unwrap();
+        let base_mesh = build_bedrock_model_mesh(steve);
+        let skin = make_checker_skin_64x64();
+        let tex = TextureView::new(&skin, 64, 64).unwrap();
+
+        // 1) 六视图 2x3 烘焙（直接返回 RGBA8）
+        let (w, h, six_rgba) = BedrockRenderer::bake_render_rgba(
+            &base_mesh,
+            Some(tex),
+            None,
+            None,
+            &BakeRenderOptions {
+                resolution: BakeResolutionPreset::Custom {
+                    width: 240,
+                    height: 360,
+                },
+                preset: BakeRendererPreset::Normal,
+                view_mode: RenderViewMode::SixView,
+                show_sky: false,
+                show_ground: false,
+                transparent_background: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!((w, h), (240, 360));
+        assert_eq!(six_rgba.len(), 240 * 360 * 4);
+        // 验证 2x3 的全部 6 个子格都有渲染像素
+        for row in 0..3u32 {
+            for col in 0..2u32 {
+                let mut opaque_in_cell = 0usize;
+                for y in (row * 120)..((row + 1) * 120) {
+                    for x in (col * 120)..((col + 1) * 120) {
+                        if six_rgba[((y * w + x) * 4 + 3) as usize] > 0 {
+                            opaque_in_cell += 1;
+                        }
+                    }
+                }
+                assert!(
+                    opaque_in_cell > 100,
+                    "SixView bake cell ({col}, {row}) should contain model pixels, got {opaque_in_cell}"
+                );
+            }
+        }
+
+        // 2) 透明背景 + 烘焙光照：地面投影应写入 Alpha 通道（黑色半透明像素 [0,0,0,a] 且 0 < a < 255）
+        let (_, _, trans_rgba) = BedrockRenderer::bake_render_rgba(
+            &base_mesh,
+            Some(tex),
+            None,
+            None,
+            &BakeRenderOptions {
+                resolution: BakeResolutionPreset::Custom {
+                    width: 192,
+                    height: 192,
+                },
+                preset: BakeRendererPreset::Cycles,
+                view_mode: RenderViewMode::Single,
+                yaw: 0.45,
+                pitch: -0.35,
+                zoom: 0.9,
+                time_hours: 10.5,
+                show_sky: false,
+                show_ground: true,
+                transparent_background: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let shadow_alpha_pixels = trans_rgba
+            .chunks_exact(4)
+            .filter(|px| px[0] == 0 && px[1] == 0 && px[2] == 0 && px[3] > 0 && px[3] < 255)
+            .count();
+        assert!(
+            shadow_alpha_pixels > 20,
+            "transparent bake should write ground shadow into alpha channel, got {shadow_alpha_pixels}"
+        );
+    }
+
+    #[test]
+    fn test_transparent_64x64_skin_outer_layer_alpha_zero_and_uv_v_orientation() {
+        let steve = BedrockGeometryModel::from_file(
+            assets_dir().join("bedrock_models/armor_steve.json"),
+            None,
+        )
+        .unwrap();
+        let base_mesh = build_bedrock_model_mesh(steve);
+
+        // 透明底 64x64 皮肤画布：所有外层区域（hat [32..64, 0..16]、jacket [16..40, 32..48]、
+        // sleeves/pants）均保持 Alpha=0，仅在内层头/脸与内层躯干填色。
+        let mut skin = vec![0u8; 64 * 64 * 4];
+        let mut fill_rect = |x0: usize, y0: usize, w: usize, h: usize, rgba: [u8; 4]| {
+            for y in y0..(y0 + h) {
+                for x in x0..(x0 + w) {
+                    let i = (y * 64 + x) * 4;
+                    skin[i..i + 4].copy_from_slice(&rgba);
+                }
+            }
+        };
+        // 内层脸部 North 面 UV: x=[8..16), y=[8..16)
+        // 上半脸填暖红肤色（额头），下半脸填偏黄肤色（下巴），同时验证 V 轴未上下翻转
+        fill_rect(8, 8, 8, 4, [235, 130, 110, 255]);
+        fill_rect(8, 12, 8, 4, [230, 195, 120, 255]);
+        // 内层躯干 North 面 UV: x=[20..28), y=[20..32) 填蓝衣色
+        fill_rect(20, 20, 8, 12, [40, 145, 225, 255]);
+
+        let tex = TextureView::new(&skin, 64, 64).unwrap();
+        let frame = BedrockRenderer::render_realtime(
+            &base_mesh,
+            Some(tex),
+            None,
+            &RealtimeRenderOptions {
+                width: 200,
+                height: 200,
+                yaw: 0.0,
+                pitch: 0.0,
+                zoom: 1.0,
+                view_mode: RenderViewMode::Single,
+                background: Rgba8::TRANSPARENT,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let sample = |x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * frame.width + x) * 4) as usize;
+            [frame.rgba[i], frame.rgba[i + 1], frame.rgba[i + 2], frame.rgba[i + 3]]
+        };
+
+        // 找出中心竖线 x=100 上全部不透明像素的垂直范围
+        let col_x = frame.width / 2;
+        let opaque_ys: Vec<u32> = (0..frame.height)
+            .filter(|&y| sample(col_x, y)[3] == 255)
+            .collect();
+        assert!(
+            opaque_ys.len() > 60,
+            "transparent-outer Steve should paint inner face & torso, got {} pixels on center column",
+            opaque_ys.len()
+        );
+        let y_top = *opaque_ys.first().unwrap();
+        let y_bot = *opaque_ys.last().unwrap();
+        let span = y_bot - y_top;
+
+        // 额头（靠近头顶 ~10% 高度处）与下巴（~30% 高度处）应透出内层肤色且非纯白
+        let forehead = sample(col_x, y_top + span / 10);
+        let chin = sample(col_x, y_top + (span * 3) / 10);
+        // 躯干中心（~68% 高度处）应透出内层蓝衣色
+        let torso = sample(col_x, y_top + (span * 68) / 100);
+
+        assert_eq!(forehead[3], 255, "forehead should be opaque");
+        assert!(
+            forehead[0] > forehead[2] + 35 && forehead[0] > 120,
+            "forehead should render warm skin tone (not white/blank), got {forehead:?}"
+        );
+        assert_eq!(chin[3], 255, "chin should be opaque");
+        assert!(
+            chin[1] > forehead[1] + 20,
+            "V axis should not be flipped: chin ({chin:?}) should be greener/yellower than forehead ({forehead:?})"
+        );
+        assert_eq!(torso[3], 255, "torso should be opaque");
+        assert!(
+            torso[2] > torso[0] + 50 && torso[2] > 120,
+            "torso should render blue shirt (not white/blank), got {torso:?}"
+        );
+    }
+
+    #[test]
+    fn test_animated_jump_pose_cube_corners_and_six_view_margins() {
+        let dir = assets_dir();
+        let steve =
+            BedrockGeometryModel::from_file(dir.join("bedrock_models/armor_steve.json"), None)
+                .unwrap();
+        let steve_mesh = build_bedrock_model_mesh(steve);
+        let anim_lib = BedrockAnimationLibrary::from_file(
+            dir.join("bedrock_models/dfsteve_armor.animation.json"),
+        )
+        .unwrap();
+        let skin = make_checker_skin_64x64();
+        let tex = TextureView::new(&skin, 64, 64).unwrap();
+
+        // 1) 芳文跳（houbunjump_pose）与睡觉（sleep_pose）居中且不裁头、不裁脚
+        for pose_id in [
+            "animation.dfsteve_armor.houbunjump_pose",
+            "animation.dfsteve_armor.sleep_pose",
+        ] {
+            let anim = anim_lib.animations.get(pose_id).expect("missing pose");
+            let frame = BedrockRenderer::render_realtime(
+                &steve_mesh,
+                Some(tex),
+                Some((anim, 0.0)),
+                &RealtimeRenderOptions {
+                    width: 240,
+                    height: 240,
+                    yaw: 0.25,
+                    pitch: -0.1,
+                    zoom: 1.0,
+                    view_mode: RenderViewMode::Single,
+                    background: Rgba8::TRANSPARENT,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let top_hits = (0..frame.width)
+                .filter(|&x| frame.rgba[(x as usize) * 4 + 3] > 0)
+                .count();
+            let bot_y = (frame.height - 1) as usize;
+            let bot_hits = (0..frame.width)
+                .filter(|&x| frame.rgba[(bot_y * frame.width as usize + x as usize) * 4 + 3] > 0)
+                .count();
+            assert_eq!(top_hits, 0, "{pose_id} should not clip at top border");
+            assert_eq!(bot_hits, 0, "{pose_id} should not clip at bottom border");
+        }
+
+        // 2) cube.json 在典型与极端斜视角下四角完整落在视口内
+        let cube =
+            BedrockGeometryModel::from_file(dir.join("bedrock_models/cube.json"), None).unwrap();
+        let cube_mesh = build_bedrock_model_mesh(cube);
+        for (yaw_deg, pitch_deg) in [(35.0f64, -25.0f64), (45.0, -35.26), (-45.0, 35.26)] {
+            let frame = BedrockRenderer::render_realtime(
+                &cube_mesh,
+                Some(tex),
+                None,
+                &RealtimeRenderOptions {
+                    width: 220,
+                    height: 220,
+                    yaw: yaw_deg.to_radians(),
+                    pitch: pitch_deg.to_radians(),
+                    zoom: 1.0,
+                    view_mode: RenderViewMode::Single,
+                    background: Rgba8::TRANSPARENT,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let w = frame.width as usize;
+            let h = frame.height as usize;
+            let edge_hits = (0..w)
+                .filter(|&x| {
+                    frame.rgba[x * 4 + 3] > 0 || frame.rgba[((h - 1) * w + x) * 4 + 3] > 0
+                })
+                .count()
+                + (0..h)
+                    .filter(|&y| {
+                        frame.rgba[(y * w) * 4 + 3] > 0
+                            || frame.rgba[(y * w + (w - 1)) * 4 + 3] > 0
+                    })
+                    .count();
+            assert_eq!(
+                edge_hits, 0,
+                "cube at ({yaw_deg}, {pitch_deg}) should stay strictly inside viewport borders"
+            );
+        }
+
+        // 3) 六视图 2x3 每个子格顶部与底部均有清晰留白（至少 6% 高度）
+        let six = BedrockRenderer::render_realtime(
+            &steve_mesh,
+            Some(tex),
+            None,
+            &RealtimeRenderOptions {
+                width: 240,
+                height: 360,
+                zoom: 1.0,
+                view_mode: RenderViewMode::SixView,
+                background: Rgba8::TRANSPARENT,
+                grid_line_color: Rgba8::TRANSPARENT,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let cell_w = 120usize;
+        let cell_h = 120usize;
+        let min_margin = 8usize;
+        for row in 0..3usize {
+            for col in 0..2usize {
+                let mut min_y = cell_h;
+                let mut max_y = 0usize;
+                for ly in 0..cell_h {
+                    for lx in 0..cell_w {
+                        let gx = col * cell_w + lx;
+                        let gy = row * cell_h + ly;
+                        if six.rgba[(gy * six.width as usize + gx) * 4 + 3] > 0 {
+                            min_y = min_y.min(ly);
+                            max_y = max_y.max(ly);
+                        }
+                    }
+                }
+                assert!(
+                    min_y >= min_margin && max_y + min_margin < cell_h,
+                    "SixView cell ({col},{row}) margins too tight: min_y={min_y}, max_y={max_y} in {cell_h}px"
+                );
+            }
+        }
     }
 }

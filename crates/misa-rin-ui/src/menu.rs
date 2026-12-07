@@ -41,7 +41,7 @@ pub fn compact_main_menu(
                 icon: "assets/icons/folder.svg",
                 pick: draft.open_file,
                 files: ".rin .psd .sai2 picture .svg .gpl .ase .aseprite",
-            ) => draft.pick_trigger.toggle()
+            ) => draft.open_pick_trigger.add(1)
             MenuItem(
                 id: tm_recent,
                 label: tr! { "zh-Hans" => "最近项目…", "zh-Hant" => "最近專案…", "en" => "Recent Projects…", "ja" => "最近使った項目…", "ko" => "최근 프로젝트…" },
@@ -125,22 +125,17 @@ pub fn compact_main_menu(
                 label: tr! { "zh-Hans" => "顺时针旋转 90°", "zh-Hant" => "順時針旋轉 90°", "en" => "Rotate 90° CW", "ja" => "時計回りに 90° 回転", "ko" => "시계 방향 90° 회전" },
             ) => app.rotate_canvas_90_cw()
             Divider
-            // Filters & 3D Studios
+            // Filters & Plugins
             MenuItem(
                 id: tm_filters,
                 label: tr! { "zh-Hans" => "滤镜与调色…", "zh-Hant" => "濾鏡與調色…", "en" => "Filters & Adjustments…", "ja" => "フィルター・色調補正…", "ko" => "필터 및 보정…" },
                 icon: "assets/icons/sparkles.svg",
             ) => app.begin_filter(FilterKind::HueSaturation)
             MenuItem(
-                id: tm_cube3d,
-                label: tr! { "zh-Hans" => "3D 艺术字生成器…", "zh-Hant" => "3D 藝術字產生器…", "en" => "Cube 3D Text…", "ja" => "3D テキスト生成…", "ko" => "3D 아트 텍스트…" },
-                icon: "assets/icons/tool_text.svg",
-            ) => app.open_dialog(DialogKind::Cube3dText)
-            MenuItem(
-                id: tm_bedrock_bake,
-                label: tr! { "zh-Hans" => "Bedrock 3D 离线烘焙…", "zh-Hant" => "Bedrock 3D 離線烘焙…", "en" => "Bedrock Offline Bake…", "ja" => "Bedrock オフラインベイク…", "ko" => "Bedrock 오프라인 베이크…" },
-                icon: "assets/icons/camera.svg",
-            ) => app.open_dialog(DialogKind::BedrockBake)
+                id: tm_plugin_manager,
+                label: tr! { "zh-Hans" => "插件管理…", "zh-Hant" => "外掛管理…", "en" => "Plugin Manager…", "ja" => "プラグイン管理…", "ko" => "플러그인 관리…" },
+                icon: "assets/icons/sliders.svg",
+            ) => app.open_dialog(DialogKind::PluginManager)
             MenuItem(
                 id: tm_brush_lib,
                 label: tr! { "zh-Hans" => "笔刷库管理…", "zh-Hant" => "筆刷庫管理…", "en" => "Brush Library…", "ja" => "ブラシライブラリ…", "ko" => "브러시 라이브러리…" },
@@ -312,7 +307,7 @@ pub fn command_palette_modal(
                         }
 
                         if draft.command_category == CommandCategory::All || draft.command_category == CommandCategory::View3d {
-                            Section(title: tr! { "zh-Hans" => "视图、工作区与 3D", "zh-Hant" => "檢視、工作區與 3D", "en" => "View, Workspace & 3D", "ja" => "表示・ワークスペース・3D", "ko" => "보기, 작업공간 및 3D" }) {
+                            Section(title: tr! { "zh-Hans" => "视图与工作区", "zh-Hant" => "檢視與工作區", "en" => "View & Workspace", "ja" => "表示・ワークスペース", "ko" => "보기 및 작업공간" }) {
                                 Flow(gap: 6) {
                                     Button(id: cp_reset_v, label: tr! { "zh-Hans" => "复位视图", "zh-Hant" => "重設檢視", "en" => "Reset View", "ja" => "表示リセット", "ko" => "보기 초기화" }, variant: sharp_btn) => app.reset_view()
                                     Button(id: cp_grid, label: tr! { "zh-Hans" => "像素网格", "zh-Hant" => "像素網格", "en" => "Pixel Grid", "ja" => "ピクセルグリッド", "ko" => "픽셀 격자" }, variant: sharp_btn) => app.toggle_pixel_grid()
@@ -330,11 +325,31 @@ pub fn command_palette_modal(
                                     Button(id: cp_ref_snap, label: tr! { "zh-Hans" => "创建参考图像", "zh-Hant" => "建立參考圖像", "en" => "Create Reference Image", "ja" => "参照画像を作成", "ko" => "레퍼런스 이미지 만들기" }, variant: sharp_btn) => app.add_reference_from_canvas()
                                     Button(id: cp_ref_import, label: tr! { "zh-Hans" => "导入参考图像…", "zh-Hant" => "匯入參考圖像…", "en" => "Import Reference Image…", "ja" => "参照画像を読み込み…", "ko" => "레퍼런스 이미지 가져오기…" }, pick: draft.ref_image_file, files: "picture", variant: sharp_btn) => draft.ref_pick_trigger.add(1)
                                     Button(id: cp_ref_win, label: tr! { "zh-Hans" => "打开参考图像浮窗", "zh-Hant" => "開啟參考圖像浮動視窗", "en" => "Open Reference Window", "ja" => "参照画像ウィンドウ", "ko" => "레퍼런스 창 열기" }, variant: sharp_btn) => windows.reference_window.open()
-                                    Button(id: cp_cube3d, label: tr! { "zh-Hans" => "3D 艺术字", "zh-Hant" => "3D 藝術字", "en" => "Cube 3D Text", "ja" => "3D テキスト", "ko" => "3D 아트 텍스트" }, variant: sharp_btn) => app.open_dialog(DialogKind::Cube3dText)
-                                    Button(id: cp_bedrock, label: tr! { "zh-Hans" => "Bedrock 烘焙", "zh-Hant" => "Bedrock 烘焙", "en" => "Bedrock Bake", "ja" => "Bedrock ベイク", "ko" => "Bedrock 베이크" }, variant: sharp_btn) => app.open_dialog(DialogKind::BedrockBake)
                                     Button(id: cp_layout_sai, label: tr! { "zh-Hans" => "SAI2 布局", "zh-Hant" => "SAI2 版面", "en" => "SAI2 Layout", "ja" => "SAI2 レイアウト", "ko" => "SAI2 레이아웃" }, variant: sharp_btn) => app.set_workspace_layout(WorkspaceLayout::Sai2)
                                     Button(id: cp_layout_csp, label: tr! { "zh-Hans" => "CSP 布局", "zh-Hant" => "CSP 版面", "en" => "CSP Layout", "ja" => "CSP レイアウト", "ko" => "CSP 레이아웃" }, variant: sharp_btn) => app.set_workspace_layout(WorkspaceLayout::Csp)
                                     Button(id: cp_layout_flt, label: tr! { "zh-Hans" => "浮动布局", "zh-Hant" => "浮動版面", "en" => "Floating Layout", "ja" => "フローティング", "ko" => "플로팅 레이아웃" }, variant: sharp_btn) => app.set_workspace_layout(WorkspaceLayout::Floating)
+                                }
+                            }
+                            Section(title: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Plugins", "ja" => "プラグイン", "ko" => "플러그인" }) {
+                                Flow(gap: 6) {
+                                    Button(id: cp_plugin_mgr, label: tr! { "zh-Hans" => "插件管理…", "zh-Hant" => "外掛管理…", "en" => "Plugin Manager…", "ja" => "プラグイン管理…", "ko" => "플러그인 관리…" }, variant: sharp_btn) => app.open_dialog(DialogKind::PluginManager)
+                                    ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                                        if item.plugin_id == "minecraft-bedrock-3d" && item.action_id == "import_model" {
+                                            Button(
+                                                id: cp_plugin_import_bedrock,
+                                                label: item.label,
+                                                pick: draft.plugin_bedrock_import_file,
+                                                files: ".json",
+                                                variant: sharp_btn,
+                                            ) => draft.plugin_bedrock_import_trigger.add(1)
+                                        } else {
+                                            Button(
+                                                id: cp_plugin_item,
+                                                label: item.label,
+                                                variant: sharp_btn,
+                                            ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                                        }
+                                    }
                                 }
                             }
                         }

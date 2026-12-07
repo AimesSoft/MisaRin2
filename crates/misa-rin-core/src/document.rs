@@ -621,6 +621,9 @@ pub struct LiveReferenceCard {
     pub revision: u64,
     pub rgba: Vec<u8>,
     pub image_url: MediaSource,
+    /// Optional live source document id for canvas-linked reference cards (`add_reference_from_canvas`).
+    /// `None` for static imported images or snapshots frozen after their source document closed.
+    pub source_doc_id: Option<String>,
     pub pos_x: f64,
     pub pos_y: f64,
     pub width: f64,
@@ -993,22 +996,19 @@ impl LiveDocument {
 
     pub fn to_project_document(&mut self) -> ProjectDocument {
         let comp_rgba = self.ensure_composite_rgba(false).to_vec();
+        let (preview_w, preview_h) =
+            thumbnail_dimensions_nearest(self.width, self.height, PROJECT_PREVIEW_MAX_SIDE);
         let preview_bytes = misa_rin_formats::export::resize_rgba(
             &comp_rgba,
             self.width,
             self.height,
-            self.width.min(256),
-            self.height.min(256),
-            ResampleFilter::Bilinear,
+            preview_w,
+            preview_h,
+            ResampleFilter::Nearest,
         )
         .ok()
         .and_then(|small| {
-            misa_rin_formats::export::encode_png_rgba(
-                &small,
-                self.width.min(256),
-                self.height.min(256),
-            )
-            .ok()
+            misa_rin_formats::export::encode_png_rgba(&small, preview_w, preview_h).ok()
         });
 
         let layers = self
@@ -2989,18 +2989,23 @@ impl LiveDocument {
         let Some(layer) = self.layers.get_mut(idx) else {
             return;
         };
-        let (tw, th, thumb_rgba) = render_argb_thumbnail_rgba(
-            &layer.pixels,
-            self.width,
-            self.height,
-            128,
+        let (raw_w, raw_h, raw_rgba) =
+            sample_argb_raw_nearest(&layer.pixels, self.width, self.height, LAYER_THUMB_MAX_SIDE);
+        let (fb_w, fb_h, fb_rgba) = render_fallback_thumbnail_from_raw(
+            &raw_rgba,
+            raw_w,
+            raw_h,
+            LAYER_THUMB_MAX_SIDE,
             LAYER_THUMB_CHECKER_CELL,
         );
-        layer.thumbnail_url = mem_images::put_rgba(
+        layer.thumbnail_url = mem_images::put_pixel_thumbnail(
             &format!("layer/{}/{}", self.id, layer.id),
-            &thumb_rgba,
-            tw,
-            th,
+            &raw_rgba,
+            raw_w,
+            raw_h,
+            &fb_rgba,
+            fb_w,
+            fb_h,
         );
         layer.thumb_dirty = false;
     }
@@ -3011,35 +3016,45 @@ impl LiveDocument {
         let doc_id = self.id.clone();
         for layer in &mut self.layers {
             if layer.thumb_dirty {
-                let (tw, th, thumb_rgba) = render_argb_thumbnail_rgba(
-                    &layer.pixels,
-                    w,
-                    h,
-                    128,
+                let (raw_w, raw_h, raw_rgba) =
+                    sample_argb_raw_nearest(&layer.pixels, w, h, LAYER_THUMB_MAX_SIDE);
+                let (fb_w, fb_h, fb_rgba) = render_fallback_thumbnail_from_raw(
+                    &raw_rgba,
+                    raw_w,
+                    raw_h,
+                    LAYER_THUMB_MAX_SIDE,
                     LAYER_THUMB_CHECKER_CELL,
                 );
-                layer.thumbnail_url = mem_images::put_rgba(
+                layer.thumbnail_url = mem_images::put_pixel_thumbnail(
                     &format!("layer/{doc_id}/{}", layer.id),
-                    &thumb_rgba,
-                    tw,
-                    th,
+                    &raw_rgba,
+                    raw_w,
+                    raw_h,
+                    &fb_rgba,
+                    fb_w,
+                    fb_h,
                 );
                 layer.thumb_dirty = false;
             }
         }
         self.ensure_composite_cache_rgba();
-        let (nw, nh, nav_rgba) = render_rgba_thumbnail_rgba(
-            &self.composite_cache_rgba,
-            w,
-            h,
-            256,
+        let (raw_w, raw_h, raw_rgba) =
+            sample_rgba_raw_nearest(&self.composite_cache_rgba, w, h, NAV_THUMB_MAX_SIDE);
+        let (fb_w, fb_h, fb_rgba) = render_fallback_thumbnail_from_raw(
+            &raw_rgba,
+            raw_w,
+            raw_h,
+            NAV_THUMB_MAX_SIDE,
             NAV_THUMB_CHECKER_CELL,
         );
-        self.navigator_thumbnail_url = mem_images::put_rgba(
+        self.navigator_thumbnail_url = mem_images::put_pixel_thumbnail(
             &format!("navigator/{doc_id}"),
-            &nav_rgba,
-            nw,
-            nh,
+            &raw_rgba,
+            raw_w,
+            raw_h,
+            &fb_rgba,
+            fb_w,
+            fb_h,
         );
     }
 
@@ -7067,19 +7082,34 @@ pub fn default_spray_settings(size: f64) -> KritaSprayEngineSettings {
     }
 }
 
-fn thumbnail_dimensions(src_w: u32, src_h: u32, max_side: u32) -> (u32, u32) {
+pub(crate) const LAYER_THUMB_MAX_SIDE: u32 = 128;
+pub(crate) const NAV_THUMB_MAX_SIDE: u32 = 512;
+pub(crate) const PROJECT_PREVIEW_MAX_SIDE: u32 = 256;
+
+/// Compute crisp nearest-neighbor thumbnail dimensions for `(src_w, src_h)` against `target_max_side`:
+/// - When `src_max > target_max_side`: downscale proportionally so the longest side equals `target_max_side` (min 1px).
+/// - When `src_max < target_max_side`: integer-upscale by `scale = (target_max_side / src_max).max(1)` so small
+///   pixel-art canvases (e.g. 16×16 / 32×32 / 64×64) stay razor-sharp on HiDPI displays without system bilinear blur.
+pub(crate) fn thumbnail_dimensions_nearest(
+    src_w: u32,
+    src_h: u32,
+    target_max_side: u32,
+) -> (u32, u32) {
     let sw = src_w.max(1);
     let sh = src_h.max(1);
-    let max_side = max_side.max(2);
-    let longest = sw.max(sh);
-    if longest <= max_side {
-        (sw, sh)
-    } else {
-        let scale = max_side as f64 / longest as f64;
+    let target_max_side = target_max_side.max(1);
+    let src_max = sw.max(sh);
+    if src_max > target_max_side {
+        let scale = target_max_side as f64 / src_max as f64;
         (
-            ((sw as f64 * scale).round() as u32).max(2),
-            ((sh as f64 * scale).round() as u32).max(2),
+            ((sw as f64 * scale).round() as u32).max(1),
+            ((sh as f64 * scale).round() as u32).max(1),
         )
+    } else if src_max < target_max_side {
+        let scale = (target_max_side / src_max).max(1);
+        (sw.saturating_mul(scale), sh.saturating_mul(scale))
+    } else {
+        (sw, sh)
     }
 }
 
@@ -7139,8 +7169,10 @@ fn apply_thumbnail_border(rgba: &mut [u8], w: u32, h: u32) {
     }
 }
 
-/// Downscale ARGB layer pixels directly into an opaque framed RGBA8 thumbnail
-/// (bright standard gray-white transparency checkerboard behind transparent regions + crisp 1px border).
+/// Nearest-neighbor sample ARGB layer pixels into an opaque framed RGBA8 thumbnail
+/// (integer-upscaled for small canvases, composited over a bright gray-white transparency
+/// checkerboard with a crisp 1px border).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn render_argb_thumbnail_rgba(
     pixels: &[u32],
     src_w: u32,
@@ -7148,7 +7180,7 @@ pub(crate) fn render_argb_thumbnail_rgba(
     max_side: u32,
     checker_cell: u32,
 ) -> (u32, u32, Vec<u8>) {
-    let (dst_w, dst_h) = thumbnail_dimensions(src_w, src_h, max_side);
+    let (dst_w, dst_h) = thumbnail_dimensions_nearest(src_w, src_h, max_side);
     let cell = effective_checker_cell(dst_w, dst_h, checker_cell);
     let sw = src_w as usize;
     let sh = src_h as usize;
@@ -7167,63 +7199,53 @@ pub(crate) fn render_argb_thumbnail_rgba(
         return (dst_w, dst_h, out);
     }
 
+    let sw64 = sw as u64;
+    let sh64 = sh as u64;
+    let dw64 = dw as u64;
+    let dh64 = dh as u64;
+    let mut x_map: Vec<usize> = Vec::with_capacity(dw);
+    for x in 0..dw {
+        let sx = ((((x as u64) * 2 + 1) * sw64) / (dw64 * 2)) as usize;
+        x_map.push(sx.min(sw - 1));
+    }
+
     for y in 0..dh {
-        let fy = ((y as f64 + 0.5) * (sh as f64) / (dh as f64) - 0.5).clamp(0.0, (sh - 1) as f64);
-        let y0 = fy.floor() as usize;
-        let y1 = (y0 + 1).min(sh - 1);
-        let wy = fy - y0 as f64;
-        for x in 0..dw {
-            let fx = ((x as f64 + 0.5) * (sw as f64) / (dw as f64) - 0.5).clamp(0.0, (sw - 1) as f64);
-            let x0 = fx.floor() as usize;
-            let x1 = (x0 + 1).min(sw - 1);
-            let wx = fx - x0 as f64;
-
-            let p00 = pixels[y0 * sw + x0];
-            let p10 = pixels[y0 * sw + x1];
-            let p01 = pixels[y1 * sw + x0];
-            let p11 = pixels[y1 * sw + x1];
-
-            let w00 = (1.0 - wx) * (1.0 - wy);
-            let w10 = wx * (1.0 - wy);
-            let w01 = (1.0 - wx) * wy;
-            let w11 = wx * wy;
-
-            let a00 = ((p00 >> 24) & 0xff) as f64;
-            let a10 = ((p10 >> 24) & 0xff) as f64;
-            let a01 = ((p01 >> 24) & 0xff) as f64;
-            let a11 = ((p11 >> 24) & 0xff) as f64;
-            let out_a = w00 * a00 + w10 * a10 + w01 * a01 + w11 * a11;
-
-            let px = if out_a <= 1e-6 {
-                blend_over_transparent_checker(0.0, 0.0, 0.0, 0.0, x as u32, y as u32, cell)
+        let sy = ((((y as u64) * 2 + 1) * sh64) / (dh64 * 2)) as usize;
+        let src_row = sy.min(sh - 1) * sw;
+        let dst_row = y * dw * 4;
+        for (x, &sx) in x_map.iter().enumerate() {
+            let p = pixels[src_row + sx];
+            let a = ((p >> 24) & 0xff) as u8;
+            let idx = dst_row + x * 4;
+            if a == 255 {
+                out[idx] = ((p >> 16) & 0xff) as u8;
+                out[idx + 1] = ((p >> 8) & 0xff) as u8;
+                out[idx + 2] = (p & 0xff) as u8;
+                out[idx + 3] = 255;
             } else {
-                let r = (w00 * (((p00 >> 16) & 0xff) as f64) * a00
-                    + w10 * (((p10 >> 16) & 0xff) as f64) * a10
-                    + w01 * (((p01 >> 16) & 0xff) as f64) * a01
-                    + w11 * (((p11 >> 16) & 0xff) as f64) * a11)
-                    / out_a;
-                let g = (w00 * (((p00 >> 8) & 0xff) as f64) * a00
-                    + w10 * (((p10 >> 8) & 0xff) as f64) * a10
-                    + w01 * (((p01 >> 8) & 0xff) as f64) * a01
-                    + w11 * (((p11 >> 8) & 0xff) as f64) * a11)
-                    / out_a;
-                let b = (w00 * ((p00 & 0xff) as f64) * a00
-                    + w10 * ((p10 & 0xff) as f64) * a10
-                    + w01 * ((p01 & 0xff) as f64) * a01
-                    + w11 * ((p11 & 0xff) as f64) * a11)
-                    / out_a;
-                blend_over_transparent_checker(r, g, b, out_a, x as u32, y as u32, cell)
-            };
-            let idx = (y * dw + x) * 4;
-            out[idx..idx + 4].copy_from_slice(&px);
+                let px = if a == 0 {
+                    blend_over_transparent_checker(0.0, 0.0, 0.0, 0.0, x as u32, y as u32, cell)
+                } else {
+                    blend_over_transparent_checker(
+                        ((p >> 16) & 0xff) as f64,
+                        ((p >> 8) & 0xff) as f64,
+                        (p & 0xff) as f64,
+                        a as f64,
+                        x as u32,
+                        y as u32,
+                        cell,
+                    )
+                };
+                out[idx..idx + 4].copy_from_slice(&px);
+            }
         }
     }
     apply_thumbnail_border(&mut out, dst_w, dst_h);
     (dst_w, dst_h, out)
 }
 
-/// Downscale composited RGBA8 pixels directly into an opaque framed RGBA8 thumbnail
-/// for the Navigator panel.
+/// Nearest-neighbor sample composited RGBA8 pixels into an opaque framed RGBA8 thumbnail
+/// for the Navigator panel (integer-upscaled for small canvases).
 pub(crate) fn render_rgba_thumbnail_rgba(
     src_rgba: &[u8],
     src_w: u32,
@@ -7231,7 +7253,7 @@ pub(crate) fn render_rgba_thumbnail_rgba(
     max_side: u32,
     checker_cell: u32,
 ) -> (u32, u32, Vec<u8>) {
-    let (dst_w, dst_h) = thumbnail_dimensions(src_w, src_h, max_side);
+    let (dst_w, dst_h) = thumbnail_dimensions_nearest(src_w, src_h, max_side);
     let cell = effective_checker_cell(dst_w, dst_h, checker_cell);
     let sw = src_w as usize;
     let sh = src_h as usize;
@@ -7250,71 +7272,59 @@ pub(crate) fn render_rgba_thumbnail_rgba(
         return (dst_w, dst_h, out);
     }
 
+    let sw64 = sw as u64;
+    let sh64 = sh as u64;
+    let dw64 = dw as u64;
+    let dh64 = dh as u64;
+    let mut x_map: Vec<usize> = Vec::with_capacity(dw);
+    for x in 0..dw {
+        let sx = ((((x as u64) * 2 + 1) * sw64) / (dw64 * 2)) as usize;
+        x_map.push(sx.min(sw - 1) * 4);
+    }
+
     for y in 0..dh {
-        let fy = ((y as f64 + 0.5) * (sh as f64) / (dh as f64) - 0.5).clamp(0.0, (sh - 1) as f64);
-        let y0 = fy.floor() as usize;
-        let y1 = (y0 + 1).min(sh - 1);
-        let wy = fy - y0 as f64;
-        for x in 0..dw {
-            let fx = ((x as f64 + 0.5) * (sw as f64) / (dw as f64) - 0.5).clamp(0.0, (sw - 1) as f64);
-            let x0 = fx.floor() as usize;
-            let x1 = (x0 + 1).min(sw - 1);
-            let wx = fx - x0 as f64;
-
-            let i00 = (y0 * sw + x0) * 4;
-            let i10 = (y0 * sw + x1) * 4;
-            let i01 = (y1 * sw + x0) * 4;
-            let i11 = (y1 * sw + x1) * 4;
-
-            let w00 = (1.0 - wx) * (1.0 - wy);
-            let w10 = wx * (1.0 - wy);
-            let w01 = (1.0 - wx) * wy;
-            let w11 = wx * wy;
-
-            let a00 = src_rgba[i00 + 3] as f64;
-            let a10 = src_rgba[i10 + 3] as f64;
-            let a01 = src_rgba[i01 + 3] as f64;
-            let a11 = src_rgba[i11 + 3] as f64;
-            let out_a = w00 * a00 + w10 * a10 + w01 * a01 + w11 * a11;
-
-            let px = if out_a <= 1e-6 {
-                blend_over_transparent_checker(0.0, 0.0, 0.0, 0.0, x as u32, y as u32, cell)
+        let sy = ((((y as u64) * 2 + 1) * sh64) / (dh64 * 2)) as usize;
+        let src_row = sy.min(sh - 1) * sw * 4;
+        let dst_row = y * dw * 4;
+        for (x, &sx_off) in x_map.iter().enumerate() {
+            let s = src_row + sx_off;
+            let a = src_rgba[s + 3];
+            let idx = dst_row + x * 4;
+            if a == 255 {
+                out[idx..idx + 4].copy_from_slice(&src_rgba[s..s + 4]);
             } else {
-                let r = (w00 * src_rgba[i00] as f64 * a00
-                    + w10 * src_rgba[i10] as f64 * a10
-                    + w01 * src_rgba[i01] as f64 * a01
-                    + w11 * src_rgba[i11] as f64 * a11)
-                    / out_a;
-                let g = (w00 * src_rgba[i00 + 1] as f64 * a00
-                    + w10 * src_rgba[i10 + 1] as f64 * a10
-                    + w01 * src_rgba[i01 + 1] as f64 * a01
-                    + w11 * src_rgba[i11 + 1] as f64 * a11)
-                    / out_a;
-                let b = (w00 * src_rgba[i00 + 2] as f64 * a00
-                    + w10 * src_rgba[i10 + 2] as f64 * a10
-                    + w01 * src_rgba[i01 + 2] as f64 * a01
-                    + w11 * src_rgba[i11 + 2] as f64 * a11)
-                    / out_a;
-                blend_over_transparent_checker(r, g, b, out_a, x as u32, y as u32, cell)
-            };
-            let idx = (y * dw + x) * 4;
-            out[idx..idx + 4].copy_from_slice(&px);
+                let px = if a == 0 {
+                    blend_over_transparent_checker(0.0, 0.0, 0.0, 0.0, x as u32, y as u32, cell)
+                } else {
+                    blend_over_transparent_checker(
+                        src_rgba[s] as f64,
+                        src_rgba[s + 1] as f64,
+                        src_rgba[s + 2] as f64,
+                        a as f64,
+                        x as u32,
+                        y as u32,
+                        cell,
+                    )
+                };
+                out[idx..idx + 4].copy_from_slice(&px);
+            }
         }
     }
     apply_thumbnail_border(&mut out, dst_w, dst_h);
     (dst_w, dst_h, out)
 }
 
-/// Ultra-fast strided sampling of composited RGBA8 into a tiny `<= max_side` raw RGBA8 grid
-/// (reads only `dst_w * dst_h` pixels — ~36k pixels for 1080p -> 256x144, < 0.05ms) so
+/// Ultra-fast nearest-neighbor strided sampling of composited RGBA8 into a target thumbnail grid
+/// (supports both proportional downscale and integer upscale for small pixel canvases) so
 /// background thumbnail workers never clone the full 8–32MB composite buffer under lock.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn sample_rgba_thumbnail_strided(
     src_rgba: &[u8],
     src_w: u32,
     src_h: u32,
     max_side: u32,
 ) -> (u32, u32, Vec<u8>) {
-    let (dst_w, dst_h) = thumbnail_dimensions(src_w, src_h, max_side);
+    let (dst_w, dst_h) = thumbnail_dimensions_nearest(src_w, src_h, max_side);
     let sw = src_w as usize;
     let sh = src_h as usize;
     let dw = dst_w as usize;
@@ -7323,14 +7333,18 @@ pub(crate) fn sample_rgba_thumbnail_strided(
     if sw == 0 || sh == 0 || src_rgba.len() < sw * sh * 4 {
         return (dst_w, dst_h, sampled);
     }
+    let sw64 = sw as u64;
+    let sh64 = sh as u64;
+    let dw64 = dw as u64;
+    let dh64 = dh as u64;
     let mut x_map: Vec<usize> = Vec::with_capacity(dw);
     for x in 0..dw {
-        let sx = ((x * 2 + 1) * sw / (dw * 2)).min(sw - 1);
-        x_map.push(sx * 4);
+        let sx = ((((x as u64) * 2 + 1) * sw64) / (dw64 * 2)) as usize;
+        x_map.push(sx.min(sw - 1) * 4);
     }
     for y in 0..dh {
-        let sy = ((y * 2 + 1) * sh / (dh * 2)).min(sh - 1);
-        let src_row = sy * sw * 4;
+        let sy = ((((y as u64) * 2 + 1) * sh64) / (dh64 * 2)) as usize;
+        let src_row = sy.min(sh - 1) * sw * 4;
         let dst_row = y * dw * 4;
         for (x, &sx_off) in x_map.iter().enumerate() {
             let s = src_row + sx_off;
@@ -7339,6 +7353,140 @@ pub(crate) fn sample_rgba_thumbnail_strided(
         }
     }
     (dst_w, dst_h, sampled)
+}
+
+/// Compute raw thumbnail dimensions that strictly downscale large canvases (`src_max > max_side`)
+/// and NEVER upscale small pixel-art canvases (`src_max <= max_side`).
+#[inline]
+fn raw_thumbnail_dimensions_nearest(src_w: u32, src_h: u32, max_side: u32) -> (u32, u32) {
+    let sw = src_w.max(1);
+    let sh = src_h.max(1);
+    let max_side = max_side.max(1);
+    let src_max = sw.max(sh);
+    if src_max > max_side {
+        let scale = max_side as f64 / src_max as f64;
+        (
+            ((sw as f64 * scale).round() as u32).max(1),
+            ((sh as f64 * scale).round() as u32).max(1),
+        )
+    } else {
+        (sw, sh)
+    }
+}
+
+/// Strict nearest-neighbor raw RGBA8 sampler from ARGB32 layer pixels:
+/// - Only downscales when `src_w.max(src_h) > max_side`; NEVER upscales small canvases.
+/// - Preserves full straight Alpha channel without baking any checkerboard or border.
+pub(crate) fn sample_argb_raw_nearest(
+    pixels: &[u32],
+    src_w: u32,
+    src_h: u32,
+    max_side: u32,
+) -> (u32, u32, Vec<u8>) {
+    let (dst_w, dst_h) = raw_thumbnail_dimensions_nearest(src_w, src_h, max_side);
+    let sw = src_w as usize;
+    let sh = src_h as usize;
+    let dw = dst_w as usize;
+    let dh = dst_h as usize;
+    let mut out = vec![0u8; dw * dh * 4];
+    if sw == 0 || sh == 0 || pixels.len() < sw * sh {
+        return (dst_w, dst_h, out);
+    }
+    if dw == sw && dh == sh {
+        for (i, &p) in pixels[..sw * sh].iter().enumerate() {
+            let off = i * 4;
+            out[off] = ((p >> 16) & 0xff) as u8;
+            out[off + 1] = ((p >> 8) & 0xff) as u8;
+            out[off + 2] = (p & 0xff) as u8;
+            out[off + 3] = ((p >> 24) & 0xff) as u8;
+        }
+        return (dst_w, dst_h, out);
+    }
+    let sw64 = sw as u64;
+    let sh64 = sh as u64;
+    let dw64 = dw as u64;
+    let dh64 = dh as u64;
+    let mut x_map: Vec<usize> = Vec::with_capacity(dw);
+    for x in 0..dw {
+        let sx = ((((x as u64) * 2 + 1) * sw64) / (dw64 * 2)) as usize;
+        x_map.push(sx.min(sw - 1));
+    }
+    for y in 0..dh {
+        let sy = ((((y as u64) * 2 + 1) * sh64) / (dh64 * 2)) as usize;
+        let src_row = sy.min(sh - 1) * sw;
+        let dst_row = y * dw * 4;
+        for (x, &sx) in x_map.iter().enumerate() {
+            let p = pixels[src_row + sx];
+            let off = dst_row + x * 4;
+            out[off] = ((p >> 16) & 0xff) as u8;
+            out[off + 1] = ((p >> 8) & 0xff) as u8;
+            out[off + 2] = (p & 0xff) as u8;
+            out[off + 3] = ((p >> 24) & 0xff) as u8;
+        }
+    }
+    (dst_w, dst_h, out)
+}
+
+/// Strict nearest-neighbor raw RGBA8 sampler from composited RGBA8 pixels:
+/// - Only downscales when `src_w.max(src_h) > max_side`; NEVER upscales small canvases.
+/// - Preserves full straight Alpha channel without baking any checkerboard or border.
+pub(crate) fn sample_rgba_raw_nearest(
+    src_rgba: &[u8],
+    src_w: u32,
+    src_h: u32,
+    max_side: u32,
+) -> (u32, u32, Vec<u8>) {
+    let (dst_w, dst_h) = raw_thumbnail_dimensions_nearest(src_w, src_h, max_side);
+    let sw = src_w as usize;
+    let sh = src_h as usize;
+    let dw = dst_w as usize;
+    let dh = dst_h as usize;
+    if sw == 0 || sh == 0 || src_rgba.len() < sw * sh * 4 {
+        return (dst_w, dst_h, vec![0u8; dw * dh * 4]);
+    }
+    if dw == sw && dh == sh {
+        return (dst_w, dst_h, src_rgba[..sw * sh * 4].to_vec());
+    }
+    let mut out = vec![0u8; dw * dh * 4];
+    let sw64 = sw as u64;
+    let sh64 = sh as u64;
+    let dw64 = dw as u64;
+    let dh64 = dh as u64;
+    let mut x_map: Vec<usize> = Vec::with_capacity(dw);
+    for x in 0..dw {
+        let sx = ((((x as u64) * 2 + 1) * sw64) / (dw64 * 2)) as usize;
+        x_map.push(sx.min(sw - 1) * 4);
+    }
+    for y in 0..dh {
+        let sy = ((((y as u64) * 2 + 1) * sh64) / (dh64 * 2)) as usize;
+        let src_row = sy.min(sh - 1) * sw * 4;
+        let dst_row = y * dw * 4;
+        for (x, &sx_off) in x_map.iter().enumerate() {
+            let s = src_row + sx_off;
+            let d = dst_row + x * 4;
+            out[d..d + 4].copy_from_slice(&src_rgba[s..s + 4]);
+        }
+    }
+    (dst_w, dst_h, out)
+}
+
+/// Build an opaque framed fallback thumbnail (checkerboard + 1px border, integer-upscaled for
+/// small pixel art) directly from pre-sampled raw RGBA pixels without re-reading the full canvas.
+pub(crate) fn render_fallback_thumbnail_from_raw(
+    raw_rgba: &[u8],
+    raw_w: u32,
+    raw_h: u32,
+    max_side: u32,
+    checker_cell: u32,
+) -> (u32, u32, Vec<u8>) {
+    let (fb_w, fb_h) = thumbnail_dimensions_nearest(raw_w, raw_h, max_side);
+    if fb_w == raw_w && fb_h == raw_h {
+        let mut fb_rgba = raw_rgba.to_vec();
+        finalize_sampled_rgba_thumbnail(&mut fb_rgba, fb_w, fb_h, checker_cell);
+        (fb_w, fb_h, fb_rgba)
+    } else {
+        render_rgba_thumbnail_rgba(raw_rgba, raw_w, raw_h, max_side, checker_cell)
+    }
 }
 
 /// Composite bright transparency checkerboard + 1px crisp border onto a pre-sampled thumbnail grid
@@ -7552,13 +7700,13 @@ mod tests {
     fn thumbnails_encode_white_navigator_and_framed_layer_previews() {
         let doc = LiveDocument::new("thumb-check", 1920, 1080, 0xFFFF_FFFF);
 
-        // Navigator thumbnail: 256x144 PNG, crisp 1px darkroom border, pure white interior.
+        // Navigator thumbnail: 512x288 PNG, crisp 1px darkroom border, pure white interior.
         let nav_bytes = bern::files::read_served(&doc.navigator_thumbnail_url.url)
             .expect("navigator thumbnail must be served");
         let nav_img = image::load_from_memory(&nav_bytes).expect("valid navigator PNG").to_rgba8();
-        assert_eq!(nav_img.dimensions(), (256, 144));
+        assert_eq!(nav_img.dimensions(), (512, 288));
         assert_eq!(nav_img.get_pixel(0, 0).0, [62, 62, 72, 255], "1px darkroom border");
-        assert_eq!(nav_img.get_pixel(128, 72).0, [255, 255, 255, 255], "opaque white canvas center");
+        assert_eq!(nav_img.get_pixel(256, 144).0, [255, 255, 255, 255], "opaque white canvas center");
 
         // Background layer thumbnail: 128x72 PNG, crisp border + white interior.
         let bg_bytes = bern::files::read_served(&doc.layers[0].thumbnail_url.url)
@@ -7593,16 +7741,16 @@ mod tests {
             "checker cells must have strong contrast (>= 35), got light={light_px:?}, dark={dark_px:?}"
         );
 
-        // Small canvas (16x16) adaptive checker cell protection must still show distinct cells.
+        // Small canvas (16x16) integer-upscales 8x -> 128x128 with crisp checkerboard cells & 1px border.
         let tiny_doc = LiveDocument::new("tiny-thumb", 16, 16, 0x0000_0000);
         let tiny_bytes = bern::files::read_served(&tiny_doc.layers[1].thumbnail_url.url)
             .expect("tiny layer thumbnail must be served");
         let tiny_img = image::load_from_memory(&tiny_bytes).expect("valid tiny PNG").to_rgba8();
-        assert_eq!(tiny_img.dimensions(), (16, 16));
+        assert_eq!(tiny_img.dimensions(), (128, 128));
         assert_ne!(
             tiny_img.get_pixel(2, 2).0,
-            tiny_img.get_pixel(10, 2).0,
-            "16x16 canvas must adapt checker cell size and still show alternating cells"
+            tiny_img.get_pixel(2 + LAYER_THUMB_CHECKER_CELL, 2).0,
+            "16x16 canvas upscaled to 128x128 must show crisp alternating checkerboard cells"
         );
     }
 
@@ -7724,5 +7872,181 @@ mod tests {
         assert_eq!(buf[bw_off], buf[bw_off + 1]);
         assert_eq!(buf[bw_off + 1], buf[bw_off + 2]);
         assert_eq!(buf[bw_off + 3], 255);
+    }
+
+    #[test]
+    fn nearest_thumbnails_preserve_exact_hard_edge_colors_without_bilinear_blending() {
+        const COL_A_ARGB: u32 = 0xFF12_34E8;
+        const COL_B_ARGB: u32 = 0xFFE8_C010;
+        const COL_A_RGBA: [u8; 4] = [0x12, 0x34, 0xE8, 0xFF];
+        const COL_B_RGBA: [u8; 4] = [0xE8, 0xC0, 0x10, 0xFF];
+        const BORDER: [u8; 4] = [62, 62, 72, 255];
+
+        // 1. 64×64 hard-edge checkerboard + alternating stripe canvas.
+        let w = 64u32;
+        let h = 64u32;
+        let mut doc = LiveDocument::new("nearest-64", w, h, COL_A_ARGB);
+        {
+            let px = doc.layers[0].pixels_mut();
+            for y in 0..h as usize {
+                for x in 0..w as usize {
+                    // Top half: 1px checkerboard; bottom half: 1px vertical stripes.
+                    let is_b = if y < 32 {
+                        (x + y) & 1 == 1
+                    } else {
+                        x & 1 == 1
+                    };
+                    px[y * w as usize + x] = if is_b { COL_B_ARGB } else { COL_A_ARGB };
+                }
+            }
+        }
+        doc.layers[0].thumb_dirty = true;
+        doc.mark_changed(false);
+        doc.ensure_composite_cache_rgba();
+
+        // Navigator thumbnail: 64×64 -> integer 8× upscale -> 512×512.
+        let (nw, nh, nav_rgba) = render_rgba_thumbnail_rgba(
+            &doc.composite_cache_rgba,
+            w,
+            h,
+            NAV_THUMB_MAX_SIDE,
+            NAV_THUMB_CHECKER_CELL,
+        );
+        assert_eq!((nw, nh), (512, 512));
+        for y in 0..nh as usize {
+            for x in 0..nw as usize {
+                let off = (y * nw as usize + x) * 4;
+                let got = [
+                    nav_rgba[off],
+                    nav_rgba[off + 1],
+                    nav_rgba[off + 2],
+                    nav_rgba[off + 3],
+                ];
+                if x == 0 || y == 0 || x == nw as usize - 1 || y == nh as usize - 1 {
+                    assert_eq!(got, BORDER, "border pixel mismatch at ({x}, {y})");
+                } else {
+                    let sx = x / 8;
+                    let sy = y / 8;
+                    let is_b = if sy < 32 { (sx + sy) & 1 == 1 } else { sx & 1 == 1 };
+                    let expected = if is_b { COL_B_RGBA } else { COL_A_RGBA };
+                    assert_eq!(
+                        got, expected,
+                        "navigator thumbnail pixel ({x},{y}) must match exact nearest color without interpolation"
+                    );
+                }
+            }
+        }
+
+        // Strided async worker path must match synchronous render_rgba_thumbnail_rgba byte-for-byte.
+        let (sw_nav, sh_nav, mut strided_nav) =
+            sample_rgba_thumbnail_strided(&doc.composite_cache_rgba, w, h, NAV_THUMB_MAX_SIDE);
+        finalize_sampled_rgba_thumbnail(&mut strided_nav, sw_nav, sh_nav, NAV_THUMB_CHECKER_CELL);
+        assert_eq!((sw_nav, sh_nav), (512, 512));
+        assert_eq!(strided_nav, nav_rgba);
+
+        // Layer thumbnail: 64×64 -> integer 2× upscale -> 128×128.
+        let (lw, lh, layer_rgba) = render_argb_thumbnail_rgba(
+            &doc.layers[0].pixels,
+            w,
+            h,
+            LAYER_THUMB_MAX_SIDE,
+            LAYER_THUMB_CHECKER_CELL,
+        );
+        assert_eq!((lw, lh), (128, 128));
+        for y in 0..lh as usize {
+            for x in 0..lw as usize {
+                let off = (y * lw as usize + x) * 4;
+                let got = [
+                    layer_rgba[off],
+                    layer_rgba[off + 1],
+                    layer_rgba[off + 2],
+                    layer_rgba[off + 3],
+                ];
+                if x == 0 || y == 0 || x == lw as usize - 1 || y == lh as usize - 1 {
+                    assert_eq!(got, BORDER, "layer thumb border mismatch at ({x}, {y})");
+                } else {
+                    let sx = x / 2;
+                    let sy = y / 2;
+                    let is_b = if sy < 32 { (sx + sy) & 1 == 1 } else { sx & 1 == 1 };
+                    let expected = if is_b { COL_B_RGBA } else { COL_A_RGBA };
+                    assert_eq!(
+                        got, expected,
+                        "layer thumbnail pixel ({x},{y}) must match exact nearest color without interpolation"
+                    );
+                }
+            }
+        }
+
+        // 2. Project document preview for 64×64 upscales 4× to 256×256 with zero blended pixels.
+        let proj = doc.to_project_document();
+        let preview_png = proj.preview_bytes.expect("project preview png must exist");
+        let decoded = image::load_from_memory(&preview_png)
+            .expect("decode project preview png")
+            .to_rgba8();
+        assert_eq!(decoded.dimensions(), (256, 256));
+        for (x, y, px) in decoded.enumerate_pixels() {
+            assert!(
+                px.0 == COL_A_RGBA || px.0 == COL_B_RGBA,
+                "project preview pixel ({x},{y})={:?} has unexpected blended color",
+                px.0
+            );
+        }
+
+        // 3. Non-square large canvas (512×128) keeps exact aspect ratio (256×64) in project preview
+        //    and has zero blended colors in nearest downscale.
+        let mut wide = LiveDocument::new("wide-512x128", 512, 128, COL_A_ARGB);
+        {
+            let px = wide.layers[0].pixels_mut();
+            for y in 0..128usize {
+                for x in 0..512usize {
+                    px[y * 512 + x] = if (x / 4 + y / 4) & 1 == 1 {
+                        COL_B_ARGB
+                    } else {
+                        COL_A_ARGB
+                    };
+                }
+            }
+        }
+        wide.mark_changed(false);
+        let wide_proj = wide.to_project_document();
+        let wide_dec = image::load_from_memory(&wide_proj.preview_bytes.expect("wide preview png"))
+            .expect("decode wide preview png")
+            .to_rgba8();
+        assert_eq!(wide_dec.dimensions(), (256, 64));
+        for (x, y, px) in wide_dec.enumerate_pixels() {
+            assert!(
+                px.0 == COL_A_RGBA || px.0 == COL_B_RGBA,
+                "wide preview pixel ({x},{y})={:?} has unexpected blended color",
+                px.0
+            );
+        }
+
+        // 4. `refresh_thumbnails` publishes un-upscaled 64×64 raw RGBA into `mem_images::by_url_rgba`
+        //    (preserving alpha with no checkerboard/border), and downscales 512×128 -> 256×64 / 128×32.
+        doc.layers[0].thumb_dirty = true;
+        doc.refresh_thumbnails();
+        let (nav_rw, nav_rh, nav_raw) =
+            mem_images::read_raw_rgba(&doc.navigator_thumbnail_url.url)
+                .expect("navigator raw RGBA cached");
+        assert_eq!((nav_rw, nav_rh), (64, 64));
+        assert_eq!(&nav_raw[0..4], &COL_A_RGBA);
+        let (layer_rw, layer_rh, layer_raw) =
+            mem_images::read_raw_rgba(&doc.layers[0].thumbnail_url.url)
+                .expect("layer raw RGBA cached");
+        assert_eq!((layer_rw, layer_rh), (64, 64));
+        assert_eq!(&layer_raw[0..4], &COL_A_RGBA);
+        // Transparent layer keeps alpha=0 in raw RGBA (no baked checkerboard).
+        let (trw, trh, traw) =
+            mem_images::read_raw_rgba(&doc.layers[1].thumbnail_url.url)
+                .expect("transparent layer raw RGBA cached");
+        assert_eq!((trw, trh), (64, 64));
+        assert_eq!(&traw[0..4], &[0, 0, 0, 0]);
+        // Large 512×128 downscales proportionally without upscaling or interpolation.
+        let (dw, dh, draw) =
+            sample_argb_raw_nearest(&wide.layers[0].pixels, 512, 128, LAYER_THUMB_MAX_SIDE);
+        assert_eq!((dw, dh), (128, 32));
+        for px in draw.chunks_exact(4) {
+            assert!(px == COL_A_RGBA || px == COL_B_RGBA);
+        }
     }
 }

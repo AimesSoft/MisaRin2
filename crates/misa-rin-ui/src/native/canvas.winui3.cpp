@@ -495,7 +495,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     winrt::com_ptr<ID2D1StrokeStyle> textPointDashStroke;
     winrt::com_ptr<ID2D1StrokeStyle> curveCtrlDashStroke;
     winrt::com_ptr<ID2D1StrokeStyle> roundSolidStroke;
-    std::vector<winrt::com_ptr<ID2D1PathGeometry>> cachedSelectionGeometries;
+    winrt::com_ptr<ID2D1PathGeometry> cachedSelectionGeometry;
     bool selectionGeometriesDirty = true;
 
     // Glyph atlas metadata (physical-pixel-snapped DIP advances & source rects).
@@ -563,6 +563,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     std::vector<PerspLine> perspectiveLines;
     std::vector<Pt2> perspectiveHandles;
     std::vector<std::vector<Pt2>> selectionPolygons;
+    float selectionFillAlpha = 0.0f;
     SelectionPreview selectionPreview;
     ShapePreview shapePreview;
     PerspectivePenPreview perspectivePenPreview;
@@ -1615,7 +1616,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         solidBrush = nullptr;
         checkerBrush = nullptr;
         canvasBitmap = nullptr;
-        cachedSelectionGeometries.clear();
+        cachedSelectionGeometry = nullptr;
         selectionGeometriesDirty = true;
         selectionSolidStroke = nullptr;
         for (auto& s : selectionDashStrokes) s = nullptr;
@@ -2374,8 +2375,18 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             }
         }
 
-        // Selection polygons (committed marching ants) -> rebuild cached canvas-space D2D geometries once.
+        // Selection polygons (committed marching ants) -> rebuild cached canvas-space D2D geometry once.
         selectionPolygons.clear();
+        selectionFillAlpha = 0.0f;
+        if (obj.HasKey(L"selection_fill_alpha")) {
+            auto alphaVal = obj.Lookup(L"selection_fill_alpha");
+            if (alphaVal && alphaVal.ValueType() == winrt::Windows::Data::Json::JsonValueType::Number) {
+                double rawAlpha = alphaVal.GetNumber();
+                if (std::isfinite(rawAlpha)) {
+                    selectionFillAlpha = static_cast<float>((std::min)(1.0, (std::max)(0.0, rawAlpha)));
+                }
+            }
+        }
         hasMarchingAnts = false;
         winrt::Windows::Data::Json::JsonArray polys{nullptr};
         if (TryGetArray(obj, L"selection_polygons", polys)) {
@@ -2658,26 +2669,29 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
 
     void RebuildSelectionGeometriesIfNeeded() {
         if (!selectionGeometriesDirty || !d2dFactory) return;
-        cachedSelectionGeometries.clear();
-        cachedSelectionGeometries.reserve(selectionPolygons.size());
-        for (auto const& poly : selectionPolygons) {
-            if (poly.size() < 2) continue;
+        cachedSelectionGeometry = nullptr;
+        if (!selectionPolygons.empty()) {
             winrt::com_ptr<ID2D1PathGeometry> geo;
             winrt::com_ptr<ID2D1GeometrySink> sink;
-            if (FAILED(d2dFactory->CreatePathGeometry(geo.put())) ||
-                FAILED(geo->Open(sink.put()))) {
-                continue;
-            }
-            sink->BeginFigure(
-                D2D1::Point2F(static_cast<float>(poly[0].x), static_cast<float>(poly[0].y)),
-                D2D1_FIGURE_BEGIN_HOLLOW
-            );
-            for (size_t i = 1; i < poly.size(); ++i) {
-                sink->AddLine(D2D1::Point2F(static_cast<float>(poly[i].x), static_cast<float>(poly[i].y)));
-            }
-            sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-            if (SUCCEEDED(sink->Close())) {
-                cachedSelectionGeometries.push_back(std::move(geo));
+            if (SUCCEEDED(d2dFactory->CreatePathGeometry(geo.put())) &&
+                SUCCEEDED(geo->Open(sink.put()))) {
+                sink->SetFillMode(D2D1_FILL_MODE_ALTERNATE);
+                bool hasAny = false;
+                for (auto const& poly : selectionPolygons) {
+                    if (poly.size() < 2) continue;
+                    sink->BeginFigure(
+                        D2D1::Point2F(static_cast<float>(poly[0].x), static_cast<float>(poly[0].y)),
+                        D2D1_FIGURE_BEGIN_FILLED
+                    );
+                    for (size_t i = 1; i < poly.size(); ++i) {
+                        sink->AddLine(D2D1::Point2F(static_cast<float>(poly[i].x), static_cast<float>(poly[i].y)));
+                    }
+                    sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                    hasAny = true;
+                }
+                if (hasAny && SUCCEEDED(sink->Close())) {
+                    cachedSelectionGeometry = std::move(geo);
+                }
             }
         }
         selectionGeometriesDirty = false;
@@ -3172,20 +3186,26 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         // 2. Selection marching ants polygons (reused canvas-space PathGeometry + FIXED stroke styles)
         if (!selectionPolygons.empty()) {
             RebuildSelectionGeometriesIfNeeded();
-            if (!cachedSelectionGeometries.empty() && selectionSolidStroke) {
+            if (cachedSelectionGeometry && selectionSolidStroke) {
                 double wrapped = std::fmod(marchingPhase, 10.0);
                 if (wrapped < 0.0) wrapped += 10.0;
                 size_t slot = static_cast<size_t>(wrapped * (static_cast<double>(kMarchingDashSlots) / 10.0)) % kMarchingDashSlots;
                 ID2D1StrokeStyle* dashStyle = selectionDashStrokes[slot].get();
 
                 d2dContext->SetTransform(overlayWorld);
-                for (auto const& geo : cachedSelectionGeometries) {
-                    if (!geo) continue;
-                    solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f));
-                    d2dContext->DrawGeometry(geo.get(), solidBrush.get(), 1.25f, selectionSolidStroke.get());
-                    solidBrush->SetColor(D2D1::ColorF(16.0f / 255.0f, 16.0f / 255.0f, 20.0f / 255.0f, 0.96f));
-                    d2dContext->DrawGeometry(geo.get(), solidBrush.get(), 1.25f, dashStyle);
+                if (selectionFillAlpha > 0.0f) {
+                    solidBrush->SetColor(D2D1::ColorF(
+                        138.0f / 255.0f,
+                        43.0f / 255.0f,
+                        226.0f / 255.0f,
+                        selectionFillAlpha
+                    ));
+                    d2dContext->FillGeometry(cachedSelectionGeometry.get(), solidBrush.get());
                 }
+                solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.96f));
+                d2dContext->DrawGeometry(cachedSelectionGeometry.get(), solidBrush.get(), 1.25f, selectionSolidStroke.get());
+                solidBrush->SetColor(D2D1::ColorF(16.0f / 255.0f, 16.0f / 255.0f, 20.0f / 255.0f, 0.96f));
+                d2dContext->DrawGeometry(cachedSelectionGeometry.get(), solidBrush.get(), 1.25f, dashStyle);
                 d2dContext->SetTransform(D2D1::Matrix3x2F::Identity());
             }
         }
@@ -3214,7 +3234,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                         }
                         sink->EndFigure(D2D1_FIGURE_END_CLOSED);
                         if (SUCCEEDED(sink->Close())) {
-                            solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 92.0f / 255.0f, 246.0f / 255.0f, 0.16f));
+                            solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 43.0f / 255.0f, 226.0f / 255.0f, 85.0f / 255.0f));
                             d2dContext->FillGeometry(fillGeo.get(), solidBrush.get());
                         }
                     }
@@ -3232,7 +3252,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                         if (SUCCEEDED(sink->Close())) {
                             solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.90f));
                             d2dContext->DrawGeometry(lineGeo.get(), solidBrush.get(), 1.5f);
-                            solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 92.0f / 255.0f, 246.0f / 255.0f, 0.98f));
+                            solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 43.0f / 255.0f, 226.0f / 255.0f, 0.98f));
                             d2dContext->DrawGeometry(lineGeo.get(), solidBrush.get(), 1.5f, dashStyle);
                         }
                     }
@@ -3242,7 +3262,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                     auto pHover = CanvasToView(selectionPreview.hover.x, selectionPreview.hover.y, vw, vh);
                     solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.85f));
                     d2dContext->DrawLine(pFrom, pHover, solidBrush.get(), 1.25f);
-                    solidBrush->SetColor(D2D1::ColorF(167.0f / 255.0f, 139.0f / 255.0f, 250.0f / 255.0f, 0.96f));
+                    solidBrush->SetColor(D2D1::ColorF(172.0f / 255.0f, 108.0f / 255.0f, 242.0f / 255.0f, 0.96f));
                     d2dContext->DrawLine(pFrom, pHover, solidBrush.get(), 1.25f, dashStyle);
                 }
                 for (size_t i = 0; i < committedCount; ++i) {
@@ -3250,7 +3270,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                     auto ell = D2D1::Ellipse(p, i == 0 ? 4.0f : 3.0f, i == 0 ? 4.0f : 3.0f);
                     solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
                     d2dContext->FillEllipse(ell, solidBrush.get());
-                    solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 92.0f / 255.0f, 246.0f / 255.0f, 1.0f));
+                    solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 43.0f / 255.0f, 226.0f / 255.0f, 1.0f));
                     d2dContext->DrawEllipse(ell, solidBrush.get(), 1.5f);
                 }
             } else {
@@ -3272,11 +3292,11 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                     }
                     sink->EndFigure(D2D1_FIGURE_END_CLOSED);
                     if (SUCCEEDED(sink->Close())) {
-                        solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 92.0f / 255.0f, 246.0f / 255.0f, 0.16f));
+                        solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 43.0f / 255.0f, 226.0f / 255.0f, 85.0f / 255.0f));
                         d2dContext->FillGeometry(geo.get(), solidBrush.get());
                         solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.90f));
                         d2dContext->DrawGeometry(geo.get(), solidBrush.get(), 1.5f);
-                        solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 92.0f / 255.0f, 246.0f / 255.0f, 0.98f));
+                        solidBrush->SetColor(D2D1::ColorF(138.0f / 255.0f, 43.0f / 255.0f, 226.0f / 255.0f, 0.98f));
                         d2dContext->DrawGeometry(geo.get(), solidBrush.get(), 1.5f, dashStyle);
                     }
                 }
@@ -3808,14 +3828,15 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         }
 
         if (canvasBitmap) {
-            // Align with macOS Metal/CG, Linux GTK, Android Compose, and Web:
-            // keep crisp nearest-neighbor at >= 100% zoom regardless of DPI scale,
-            // and use hardware multi-sample anti-aliased filtering when zoomed out < 100%.
-            bool useNearest = (zoom >= 1.0);
-            D2D1_INTERPOLATION_MODE interp = useNearest
-                ? D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
-                : D2D1_INTERPOLATION_MODE_MULTI_SAMPLE_LINEAR;
-            d2dContext->DrawBitmap(canvasBitmap.get(), &canvasRect, 1.0f, interp, nullptr, nullptr);
+            // Strict nearest-neighbor sampling across all zoom levels (pixel-crisp at every scale).
+            d2dContext->DrawBitmap(
+                canvasBitmap.get(),
+                &canvasRect,
+                1.0f,
+                D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                nullptr,
+                nullptr
+            );
         }
 
         // Pixel grid when enabled and zoomed >= 4.0x (culled to visible viewport bounds)

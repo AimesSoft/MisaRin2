@@ -16,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -33,6 +34,7 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 // In-process JNI bridge backed by `misa-rin-core/src/native_bridge.rs` inside `libbern_app.so`.
 internal object MisaRinReferenceViewerBridge {
@@ -119,33 +121,37 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
     val latestEyedropper by rememberUpdatedState(props.eyedropperActive)
     val latestCardId by rememberUpdatedState(props.cardId)
 
+    fun reloadFromBridge(cardId: String, curBridgeRev: Long) {
+        val idBytes = cardId.toByteArray(Charsets.UTF_8)
+        val meta = runCatching { MisaRinReferenceViewerBridge.nativeRefMeta(idBytes) }.getOrNull()
+        val w = meta?.getOrNull(0)?.toInt() ?: 0
+        val h = meta?.getOrNull(1)?.toInt() ?: 0
+        val rev = meta?.getOrNull(2) ?: curBridgeRev
+        if (w > 0 && h > 0) {
+            val rgba = runCatching { MisaRinReferenceViewerBridge.nativeRefRgba(idBytes) }.getOrDefault(ByteArray(0))
+            val img = decodeRgbaBitmap(rgba, w, h)
+            srcW = w
+            srcH = h
+            srcRgba = rgba
+            cachedImage = img
+            fetchedBridgeRev = rev
+        } else {
+            srcW = 0
+            srcH = 0
+            srcRgba = ByteArray(0)
+            cachedImage = null
+            fetchedBridgeRev = rev
+        }
+        cachedCardId = cardId
+    }
+
     LaunchedEffect(props.cardId, props.revision, props.zoom, props.panX, props.panY, props.imgWidth, props.imgHeight) {
         val cardChanged = props.cardId != cachedCardId
         val propRevChanged = props.revision != lastPropRev
         val curBridgeRev = runCatching { MisaRinReferenceViewerBridge.nativeRefRevision() }.getOrDefault(0L)
 
         if (cardChanged || curBridgeRev != fetchedBridgeRev || cachedImage == null) {
-            val idBytes = props.cardId.toByteArray(Charsets.UTF_8)
-            val meta = runCatching { MisaRinReferenceViewerBridge.nativeRefMeta(idBytes) }.getOrNull()
-            val w = meta?.getOrNull(0)?.toInt() ?: 0
-            val h = meta?.getOrNull(1)?.toInt() ?: 0
-            val rev = meta?.getOrNull(2) ?: curBridgeRev
-            if (w > 0 && h > 0) {
-                val rgba = runCatching { MisaRinReferenceViewerBridge.nativeRefRgba(idBytes) }.getOrDefault(ByteArray(0))
-                val img = decodeRgbaBitmap(rgba, w, h)
-                srcW = w
-                srcH = h
-                srcRgba = rgba
-                cachedImage = img
-                fetchedBridgeRev = rev
-            } else {
-                srcW = 0
-                srcH = 0
-                srcRgba = ByteArray(0)
-                cachedImage = null
-                fetchedBridgeRev = rev
-            }
-            cachedCardId = props.cardId
+            reloadFromBridge(props.cardId, curBridgeRev)
         }
 
         if (!interacting && (cardChanged || propRevChanged)) {
@@ -155,6 +161,18 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
             lastPropRev = props.revision
         } else if (propRevChanged) {
             lastPropRev = props.revision
+        }
+    }
+
+    // Lightweight 30Hz bridge revision listener for live canvas-linked reference updates.
+    LaunchedEffect(props.cardId) {
+        if (props.cardId.isEmpty()) return@LaunchedEffect
+        while (true) {
+            delay(33L)
+            val curBridgeRev = runCatching { MisaRinReferenceViewerBridge.nativeRefRevision() }.getOrDefault(0L)
+            if (curBridgeRev != fetchedBridgeRev) {
+                reloadFromBridge(latestCardId, curBridgeRev)
+            }
         }
     }
 
@@ -187,6 +205,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
     Canvas(
         modifier = Modifier
             .fillMaxSize()
+            .clipToBounds()
             .pointerInput(Unit) {
                 awaitEachGesture {
                     var inEyedrop = false
@@ -253,48 +272,56 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                 }
             },
     ) {
-        val bgColor = if (theme.dark) Color(0xFF242424) else Color(0xFFEAEAEA)
+        val db = if (props.darkBrightness.isFinite()) props.darkBrightness.coerceIn(0.0, 1.0) else 0.50
+        val darkGray = (20.0 + db * 40.0).roundToInt().coerceIn(0, 255)
+        val bgColor = if (theme.dark) Color(darkGray, darkGray, darkGray, 255) else Color(0xFFEAEAEA)
         drawRect(color = bgColor, size = size)
 
         val dr = computeDrawRect(size.width, size.height, srcW, srcH, zoom, panX, panY, density)
         val img = cachedImage
         if (dr != null && img != null) {
-            clipRect(
-                left = dr.x,
-                top = dr.y,
-                right = dr.x + dr.w,
-                bottom = dr.y + dr.h,
-            ) {
-                val tile = 8f * density
-                val cA = if (theme.dark) Color(0xFF303030) else Color(0xFFD8D8D8)
-                val cB = if (theme.dark) Color(0xFF262626) else Color(0xFFECECEC)
-                drawRect(color = cB, topLeft = Offset(dr.x, dr.y), size = Size(dr.w, dr.h))
-                val col0 = floor(maxOf(0f, dr.x) / tile).toInt()
-                val col1 = ceil(minOf(size.width, dr.x + dr.w) / tile).toInt()
-                val row0 = floor(maxOf(0f, dr.y) / tile).toInt()
-                val row1 = ceil(minOf(size.height, dr.y + dr.h) / tile).toInt()
-                for (r in row0 until row1) {
-                    for (c in col0 until col1) {
-                        if (((r + c) and 1) == 0) {
-                            drawRect(color = cA, topLeft = Offset(c * tile, r * tile), size = Size(tile, tile))
+            val clipL = maxOf(0f, dr.x)
+            val clipT = maxOf(0f, dr.y)
+            val clipR = minOf(size.width, dr.x + dr.w)
+            val clipB = minOf(size.height, dr.y + dr.h)
+            if (clipR > clipL && clipB > clipT) {
+                clipRect(
+                    left = clipL,
+                    top = clipT,
+                    right = clipR,
+                    bottom = clipB,
+                ) {
+                    val tile = 8f * density
+                    val cA = if (theme.dark) Color(0xFF303030) else Color(0xFFD8D8D8)
+                    val cB = if (theme.dark) Color(0xFF262626) else Color(0xFFECECEC)
+                    drawRect(color = cB, topLeft = Offset(clipL, clipT), size = Size(clipR - clipL, clipB - clipT))
+                    val col0 = floor(clipL / tile).toInt()
+                    val col1 = ceil(clipR / tile).toInt()
+                    val row0 = floor(clipT / tile).toInt()
+                    val row1 = ceil(clipB / tile).toInt()
+                    for (r in row0 until row1) {
+                        for (c in col0 until col1) {
+                            if (((r + c) and 1) == 0) {
+                                drawRect(color = cA, topLeft = Offset(c * tile, r * tile), size = Size(tile, tile))
+                            }
                         }
                     }
+
+                    drawImage(
+                        image = img,
+                        dstOffset = IntOffset(dr.x.roundToInt(), dr.y.roundToInt()),
+                        dstSize = IntSize(dr.w.roundToInt().coerceAtLeast(1), dr.h.roundToInt().coerceAtLeast(1)),
+                        filterQuality = FilterQuality.None,
+                    )
                 }
 
-                drawImage(
-                    image = img,
-                    dstOffset = IntOffset(dr.x.roundToInt(), dr.y.roundToInt()),
-                    dstSize = IntSize(dr.w.roundToInt().coerceAtLeast(1), dr.h.roundToInt().coerceAtLeast(1)),
-                    filterQuality = if (dr.effScale >= 1f) FilterQuality.None else FilterQuality.Medium,
+                drawRect(
+                    color = Color.White.copy(alpha = if (theme.dark) 0.10f else 0.18f),
+                    topLeft = Offset(dr.x, dr.y),
+                    size = Size(dr.w, dr.h),
+                    style = Stroke(width = density),
                 )
             }
-
-            drawRect(
-                color = Color.White.copy(alpha = if (theme.dark) 0.10f else 0.18f),
-                topLeft = Offset(dr.x, dr.y),
-                size = Size(dr.w, dr.h),
-                style = Stroke(width = density),
-            )
         }
 
         if (hoverActive && latestEyedropper && srcW > 0 && srcH > 0) {

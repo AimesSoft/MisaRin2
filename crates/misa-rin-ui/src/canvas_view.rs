@@ -3,6 +3,7 @@
 //! manga text overlay bar, performance telemetry HUD, quick brush wheel).
 
 use crate::dialogs::{filter_params_controls, filter_params_controls_props};
+use crate::plugin_ui::{plugin_floating_cards_overlay, plugin_floating_cards_overlay_props};
 use crate::state::StudioDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, CanvasTool, FilterKind};
@@ -198,52 +199,55 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
             Column(gap: 6, padding: 8) {
                 // 1. Performance & stroke latency telemetry HUD
                 if app.perf.enabled {
-                    Stack(variant: hud_panel) {
-                        Row(gap: 12, padding_x: 10, padding_y: 4, align: center) {
-                            Text(
-                                content: tr! {
-                                    "zh-Hans" => "FPS {fps} · CPU {cpu}% · 延迟 {lat} ms · Rev {rev}",
-                                    "zh-Hant" => "FPS {fps} · CPU {cpu}% · 延遲 {lat} ms · Rev {rev}",
-                                    "en" => "FPS {fps} · CPU {cpu}% · Latency {lat} ms · Rev {rev}",
-                                    "ja" => "FPS {fps} · CPU {cpu}% · 遅延 {lat} ms · Rev {rev}",
-                                    "ko" => "FPS {fps} · CPU {cpu}% · 지연 {lat} ms · Rev {rev}";
-                                    fps: app.perf.fps,
-                                    cpu: app.perf.cpu_percent,
-                                    lat: app.perf.stroke_latency_ms,
-                                    rev: app.perf.canvas_revision
-                                },
-                                style: code,
-                            )
-                            Spacer
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "关闭性能监控浮层",
-                                    "zh-Hant" => "關閉效能監控浮層",
-                                    "en" => "Close Performance HUD",
-                                    "ja" => "パフォーマンス表示を閉じる",
-                                    "ko" => "성능 오버레이 닫기"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "隐藏画布顶部的帧率、CPU 占用与笔触延迟实时统计条。",
-                                    "zh-Hant" => "隱藏畫布頂部的幀率、CPU 佔用與筆觸延遲即時統計列。",
-                                    "en" => "Hide the live FPS, CPU usage, and stroke latency overlay strip on the canvas.",
-                                    "ja" => "キャンバス上部の FPS・CPU 使用率・ストローク遅延の計測バーを非表示にします。",
-                                    "ko" => "캔버스 상단의 실시간 FPS, CPU 사용률 및 브러시 지연 표시줄을 숨깁니다."
-                                },
-                            ) {
-                                IconButton(
-                                    id: hud_close_perf,
-                                    icon: "xmark",
-                                    font_size: 11,
-                                    prominence: plain,
-                                    label: tr! {
-                                        "zh-Hans" => "关闭性能浮层",
-                                        "zh-Hant" => "關閉效能浮層",
+                    Row(gap: 0, align: top) {
+                        Spacer
+                        Stack(variant: hud_panel) {
+                            Row(gap: 8, padding_x: 10, padding_y: 4, align: center) {
+                                Text(
+                                    content: tr! {
+                                        "zh-Hans" => "FPS {fps} · CPU {cpu}% · 延迟 {lat} ms · Rev {rev}",
+                                        "zh-Hant" => "FPS {fps} · CPU {cpu}% · 延遲 {lat} ms · Rev {rev}",
+                                        "en" => "FPS {fps} · CPU {cpu}% · Latency {lat} ms · Rev {rev}",
+                                        "ja" => "FPS {fps} · CPU {cpu}% · 遅延 {lat} ms · Rev {rev}",
+                                        "ko" => "FPS {fps} · CPU {cpu}% · 지연 {lat} ms · Rev {rev}";
+                                        fps: app.perf.fps,
+                                        cpu: app.perf.cpu_percent,
+                                        lat: app.perf.stroke_latency_ms,
+                                        rev: app.perf.canvas_revision
+                                    },
+                                    style: code,
+                                    lines: 1,
+                                )
+                                Tooltip(
+                                    content: tr! {
+                                        "zh-Hans" => "关闭性能监控浮层",
+                                        "zh-Hant" => "關閉效能監控浮層",
                                         "en" => "Close Performance HUD",
                                         "ja" => "パフォーマンス表示を閉じる",
                                         "ko" => "성능 오버레이 닫기"
                                     },
-                                ) => app.set_perf_overlay(false)
+                                    detail: tr! {
+                                        "zh-Hans" => "隐藏画布顶部的帧率、CPU 占用与笔触延迟实时统计条。",
+                                        "zh-Hant" => "隱藏畫布頂部的幀率、CPU 佔用與筆觸延遲即時統計列。",
+                                        "en" => "Hide the live FPS, CPU usage, and stroke latency overlay strip on the canvas.",
+                                        "ja" => "キャンバス上部の FPS・CPU 使用率・ストローク遅延の計測バーを非表示にします。",
+                                        "ko" => "캔버스 상단의 실시간 FPS, CPU 사용률 및 브러시 지연 표시줄을 숨깁니다."
+                                    },
+                                ) {
+                                    IconButton(
+                                        id: hud_close_perf,
+                                        icon: "xmark",
+                                        font_size: 11,
+                                        prominence: plain,
+                                        label: tr! {
+                                            "zh-Hans" => "关闭性能浮层",
+                                            "zh-Hant" => "關閉效能浮層",
+                                            "en" => "Close Performance HUD",
+                                            "ja" => "パフォーマンス表示を閉じる",
+                                            "ko" => "성능 오버레이 닫기"
+                                        },
+                                    ) => app.set_perf_overlay(false)
+                                }
                             }
                         }
                     }
@@ -270,6 +274,9 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                     quick_brush_wheel(app: app)
                 }
             }
+
+            // 6. Canvas-embedded draggable external plugin floating cards (multi-instance 3D / tools)
+            plugin_floating_cards_overlay(app: app)
         }
     }
 }
@@ -981,106 +988,109 @@ pub fn text_tool_overlay_bar(app: misarin::Client) -> impl View {
 #[component]
 pub fn quick_brush_wheel(app: misarin::Client) -> impl View {
     ui! {
-        Stack(variant: hud_panel) {
-            Column(gap: 6, padding: 8) {
-            Row(gap: 8, align: center) {
-                Text(
-                    content: tr! {
-                        "zh-Hans" => "快捷笔刷轮盘",
-                        "zh-Hant" => "快捷筆刷輪盤",
-                        "en" => "Quick Brush Wheel",
-                        "ja" => "クイックブラシホイール",
-                        "ko" => "빠른 브러시 휠"
-                    },
-                    style: caption,
-                    bold: true,
-                )
-                Spacer
-                Tooltip(
-                    content: tr! {
-                        "zh-Hans" => "关闭快捷轮盘",
-                        "zh-Hant" => "關閉快捷輪盤",
-                        "en" => "Close Quick Brush Wheel",
-                        "ja" => "クイックホイールを閉じる",
-                        "ko" => "빠른 브러시 휠 닫기"
-                    },
-                    detail: tr! {
-                        "zh-Hans" => "收起画布上的快捷笔刷轮盘，可随时在底部状态栏再次打开。",
-                        "zh-Hant" => "收合畫布上的快捷筆刷輪盤，可隨時在底部狀態列再次開啟。",
-                        "en" => "Dismiss the floating brush wheel overlay; reopen it anytime from the status bar.",
-                        "ja" => "キャンバス上のブラシホイールを閉じます。下部ステータスバーからいつでも再開できます。",
-                        "ko" => "캔버스 위 브러시 휠을 닫습니다. 하단 상태 표시줄에서 언제든 다시 열 수 있습니다."
-                    },
-                ) {
-                    IconButton(
-                        id: wheel_close,
-                        icon: "xmark",
-                        font_size: 11,
-                        prominence: plain,
-                        label: tr! {
-                            "zh-Hans" => "关闭轮盘",
-                            "zh-Hant" => "關閉輪盤",
-                            "en" => "Close Wheel",
-                            "ja" => "ホイールを閉じる",
-                            "ko" => "휠 닫기"
-                        },
-                    ) => app.set_brush_wheel_open(false)
-                }
-            }
-            Flow(gap: 4) {
-                ForEach(items: app.brushes, key: id) |brush| {
-                    if brush.id == app.selected_brush_id {
+        Row(gap: 0, align: top) {
+            Spacer
+            Stack(variant: hud_panel, width: 344) {
+                Column(gap: 6, padding: 8) {
+                    Row(gap: 8, align: center) {
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "快捷笔刷轮盘",
+                                "zh-Hant" => "快捷筆刷輪盤",
+                                "en" => "Quick Brush Wheel",
+                                "ja" => "クイックブラシホイール",
+                                "ko" => "빠른 브러시 휠"
+                            },
+                            style: caption,
+                            bold: true,
+                        )
+                        Spacer
                         Tooltip(
                             content: tr! {
-                                "zh-Hans" => "{name}（当前笔刷）",
-                                "zh-Hant" => "{name}（目前筆刷）",
-                                "en" => "{name} (Active Brush)",
-                                "ja" => "{name}（使用中）",
-                                "ko" => "{name} (현재 브러시)";
-                                name: brush.name
+                                "zh-Hans" => "关闭快捷轮盘",
+                                "zh-Hant" => "關閉快捷輪盤",
+                                "en" => "Close Quick Brush Wheel",
+                                "ja" => "クイックホイールを閉じる",
+                                "ko" => "빠른 브러시 휠 닫기"
                             },
                             detail: tr! {
-                                "zh-Hans" => "当前正在使用的画笔预设，点击其他轮盘项即可快速更换笔刷。",
-                                "zh-Hant" => "目前正在使用的畫筆預設，點擊其他輪盤項即可快速更換筆刷。",
-                                "en" => "Currently active brush preset; click any other item on the wheel to switch.",
-                                "ja" => "現在使用中のブラシプリセットです。他の項目をクリックして素早く持ち替えられます。",
-                                "ko" => "현재 사용 중인 브러시 프리셋입니다. 휠의 다른 항목을 눌러 바로 전환할 수 있습니다."
+                                "zh-Hans" => "收起画布上的快捷笔刷轮盘，可随时在底部状态栏再次打开。",
+                                "zh-Hant" => "收合畫布上的快捷筆刷輪盤，可隨時在底部狀態列再次開啟。",
+                                "en" => "Dismiss the floating brush wheel overlay; reopen it anytime from the status bar.",
+                                "ja" => "キャンバス上のブラシホイールを閉じます。下部ステータスバーからいつでも再開できます。",
+                                "ko" => "캔버스 위 브러시 휠을 닫습니다. 하단 상태 표시줄에서 언제든 다시 열 수 있습니다."
                             },
                         ) {
-                            Button(
-                                id: wheel_brush_active,
-                                label: brush.name,
-                                prominence: prominent,
-                                variant: sharp_primary,
-                            ) => app.select_brush(brush.id)
+                            IconButton(
+                                id: wheel_close,
+                                icon: "xmark",
+                                font_size: 11,
+                                prominence: plain,
+                                label: tr! {
+                                    "zh-Hans" => "关闭轮盘",
+                                    "zh-Hant" => "關閉輪盤",
+                                    "en" => "Close Wheel",
+                                    "ja" => "ホイールを閉じる",
+                                    "ko" => "휠 닫기"
+                                },
+                            ) => app.set_brush_wheel_open(false)
                         }
-                    } else {
-                        Tooltip(
-                            content: tr! {
-                                "zh-Hans" => "{name}",
-                                "zh-Hant" => "{name}",
-                                "en" => "{name}",
-                                "ja" => "{name}",
-                                "ko" => "{name}";
-                                name: brush.name
-                            },
-                            detail: tr! {
-                                "zh-Hans" => "点击快速切换为此笔刷预设，立即应用其笔尖形状与压感配置。",
-                                "zh-Hant" => "點擊快速切換為此筆刷預設，立即套用其筆尖形狀與壓感設定。",
-                                "en" => "Click to switch immediately to this brush preset with its tip shape and dynamics.",
-                                "ja" => "クリックしてこのブラシプリセットへ即座に切り替え、先端形状と筆圧設定を適用します。",
-                                "ko" => "클릭하여 이 브러시 프리셋으로 즉시 전환하고 팁 모양과 필압 설정을 적용합니다."
-                            },
-                        ) {
-                            Button(
-                                id: wheel_brush_item,
-                                label: brush.name,
-                                variant: sharp_btn,
-                            ) => app.select_brush(brush.id)
+                    }
+                    Flow(gap: 4) {
+                        ForEach(items: app.brushes, key: id) |brush| {
+                            if brush.id == app.selected_brush_id {
+                                Tooltip(
+                                    content: tr! {
+                                        "zh-Hans" => "{name}（当前笔刷）",
+                                        "zh-Hant" => "{name}（目前筆刷）",
+                                        "en" => "{name} (Active Brush)",
+                                        "ja" => "{name}（使用中）",
+                                        "ko" => "{name} (현재 브러시)";
+                                        name: brush.name
+                                    },
+                                    detail: tr! {
+                                        "zh-Hans" => "当前正在使用的画笔预设，点击其他轮盘项即可快速更换笔刷。",
+                                        "zh-Hant" => "目前正在使用的畫筆預設，點擊其他輪盤項即可快速更換筆刷。",
+                                        "en" => "Currently active brush preset; click any other item on the wheel to switch.",
+                                        "ja" => "現在使用中のブラシプリセットです。他の項目をクリックして素早く持ち替えられます。",
+                                        "ko" => "현재 사용 중인 브러시 프리셋입니다. 휠의 다른 항목을 눌러 바로 전환할 수 있습니다."
+                                    },
+                                ) {
+                                    Button(
+                                        id: wheel_brush_active,
+                                        label: brush.name,
+                                        prominence: prominent,
+                                        variant: sharp_primary,
+                                    ) => app.select_brush(brush.id)
+                                }
+                            } else {
+                                Tooltip(
+                                    content: tr! {
+                                        "zh-Hans" => "{name}",
+                                        "zh-Hant" => "{name}",
+                                        "en" => "{name}",
+                                        "ja" => "{name}",
+                                        "ko" => "{name}";
+                                        name: brush.name
+                                    },
+                                    detail: tr! {
+                                        "zh-Hans" => "点击快速切换为此笔刷预设，立即应用其笔尖形状与压感配置。",
+                                        "zh-Hant" => "點擊快速切換為此筆刷預設，立即套用其筆尖形狀與壓感設定。",
+                                        "en" => "Click to switch immediately to this brush preset with its tip shape and dynamics.",
+                                        "ja" => "クリックしてこのブラシプリセットへ即座に切り替え、先端形状と筆圧設定を適用します。",
+                                        "ko" => "클릭하여 이 브러시 프리셋으로 즉시 전환하고 팁 모양과 필압 설정을 적용합니다."
+                                    },
+                                ) {
+                                    Button(
+                                        id: wheel_brush_item,
+                                        label: brush.name,
+                                        variant: sharp_btn,
+                                    ) => app.select_brush(brush.id)
+                                }
+                            }
                         }
                     }
                 }
-            }
             }
         }
     }

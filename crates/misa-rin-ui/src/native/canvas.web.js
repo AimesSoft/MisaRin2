@@ -1587,6 +1587,14 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
         }
         c.closePath();
       }
+      const selectionFillAlpha =
+        typeof ov.selection_fill_alpha === "number" && Number.isFinite(ov.selection_fill_alpha)
+          ? ov.selection_fill_alpha
+          : 0;
+      if (selectionFillAlpha > 0) {
+        c.fillStyle = `rgba(138, 43, 226, ${selectionFillAlpha})`;
+        c.fill("evenodd");
+      }
       c.lineWidth = 1.25;
       c.setLineDash([]);
       c.strokeStyle = "rgba(255, 255, 255, 0.95)";
@@ -1628,28 +1636,30 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       }
       if (canvasPts.length >= 2) {
         const viewPts = canvasPts.map((pt) => canvasToView(pt[0], pt[1]));
+        const closed = sp.closed !== false;
+        if (viewPts.length >= 3) {
+          c.beginPath();
+          c.moveTo(viewPts[0][0], viewPts[0][1]);
+          for (let i = 1; i < viewPts.length; i++) {
+            c.lineTo(viewPts[i][0], viewPts[i][1]);
+          }
+          c.closePath();
+          c.fillStyle = "rgba(138, 43, 226, 0.333333)";
+          c.fill();
+        }
         c.beginPath();
         c.moveTo(viewPts[0][0], viewPts[0][1]);
         for (let i = 1; i < viewPts.length; i++) {
           c.lineTo(viewPts[i][0], viewPts[i][1]);
         }
-        const closed = sp.closed !== false;
         if (closed) c.closePath();
-        if (closed && viewPts.length >= 3) {
-          c.fillStyle = sp.additive
-            ? "rgba(51, 204, 148, 0.14)"
-            : "rgba(61, 158, 255, 0.14)";
-          c.fill();
-        }
         c.lineWidth = 1.4;
         c.setLineDash([]);
         c.strokeStyle = "rgba(255, 255, 255, 0.92)";
         c.stroke();
         c.setLineDash([5, 5]);
         c.lineDashOffset = -state.marchingPhase;
-        c.strokeStyle = sp.additive
-          ? "rgba(31, 184, 122, 0.96)"
-          : "rgba(36, 133, 250, 0.96)";
+        c.strokeStyle = "rgba(138, 43, 226, 0.98)";
         c.stroke();
         c.setLineDash([]);
         c.lineDashOffset = 0;
@@ -1662,7 +1672,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
             c.arc(vx, vy, i === 0 ? 4.5 : 3.2, 0, Math.PI * 2);
             c.fillStyle = "#ffffff";
             c.fill();
-            c.strokeStyle = "rgb(36, 133, 250)";
+            c.strokeStyle = "rgb(138, 43, 226)";
             c.lineWidth = 1.3;
             c.stroke();
           }
@@ -2133,13 +2143,9 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, glState.tex);
 
-    const wantLinear = z < 1.0;
-    if (wantLinear !== glState.texFilterLinear) {
-      const mode = wantLinear ? gl.LINEAR : gl.NEAREST;
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mode);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, mode);
-      glState.texFilterLinear = wantLinear;
-    }
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    glState.texFilterLinear = false;
 
     const [bgR, bgG, bgB] = state.isDark
       ? rgbFloatsFromPacked(state.darkCanvasBgRgb, 0)
@@ -2263,10 +2269,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
     // Composited RGBA canvas image (mirror & B&W proof are baked in by renderCompositeRgba)
     if (state.hasPixels && offW > 0 && offH > 0 && offscreen) {
-      ctx2d.imageSmoothingEnabled = z < 1.0;
-      if (z < 1.0) {
-        ctx2d.imageSmoothingQuality = "medium";
-      }
+      ctx2d.imageSmoothingEnabled = false;
       ctx2d.drawImage(offscreen, 0, 0, cw, ch);
     }
 

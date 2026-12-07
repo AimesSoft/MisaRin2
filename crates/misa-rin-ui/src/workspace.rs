@@ -17,7 +17,9 @@ use crate::panels::*;
 use crate::state::{CompactSheet, DesktopInnerTab, InspectorTab, StudioDraft};
 use crate::tool_bar::*;
 use bern::prelude::*;
-use misa_rin_protocol::misarin::{self, CanvasTool, DialogKind, WorkspaceLayout};
+use misa_rin_protocol::misarin::{
+    self, BedrockModelKind, CanvasTool, DialogKind, WorkspaceLayout,
+};
 
 #[component]
 pub fn studio_workspace(
@@ -52,14 +54,14 @@ pub fn studio_workspace(
                         phone_workspace(app: app, windows: windows)
                     }
                 }
-            } => draft.pick_trigger.toggle()
+            } => draft.drop_pick_trigger.add(1)
 
-            // Reactive file-pick & drag-drop dispatchers
+            // Reactive file-pick & drag-drop dispatchers (monotonic triggers ensure re-picking the same path always fires)
             if let Some(src) = draft.open_file {
-                Watch(value: src.url) => app.open_file(src.url)
+                Watch(value: draft.open_pick_trigger) => app.open_file(src.url)
             }
             if let Some(src) = draft.drop_file {
-                Watch(value: src.url) => app.open_file(src.url)
+                Watch(value: draft.drop_pick_trigger) => app.open_file(src.url)
             }
             if let Some(src) = draft.ref_image_file {
                 Watch(value: draft.ref_pick_trigger) => app.import_reference_image(src.url)
@@ -71,25 +73,37 @@ pub fn studio_workspace(
                 Watch(value: app.panels.palette_open_revision) => windows.palette_window.open()
             }
             if let Some(src) = draft.brush_import_file {
-                Watch(value: src.url) => app.import_brush_file(src.url)
+                Watch(value: draft.brush_import_pick_trigger) => app.import_brush_file(src.url)
             }
             if let Some(src) = draft.brush_shape_file {
-                Watch(value: src.url) => app.import_brush_shape_file(src.url)
+                Watch(value: draft.brush_shape_pick_trigger) => app.import_brush_shape_file(src.url)
             }
             if let Some(src) = draft.palette_import_file {
                 Watch(value: draft.palette_pick_trigger) => app.import_palette_file(src.url)
             }
             if let Some(src) = draft.bedrock_json_file {
-                Watch(value: src.url) => app.import_bedrock_model_json(src.url)
+                Watch(value: draft.bedrock_pick_trigger) => app.import_bedrock_model_json(src.url)
+            }
+            if let Some(src) = draft.plugin_install_file {
+                Watch(value: draft.plugin_install_pick_trigger) => app.install_plugin_from_path(src.url)
+            }
+            if let Some(src) = draft.plugin_bedrock_import_file {
+                Watch(value: draft.plugin_bedrock_import_trigger) => app.host3d_open_bedrock_card(BedrockModelKind::Custom, src.url)
             }
             if let Some(src) = draft.cube3d_ttf_file {
-                Watch(value: src.url) => app.cube3d_convert_ttf_font(src.url)
+                Watch(value: draft.cube3d_ttf_pick_trigger) => app.cube3d_convert_ttf_font(src.url)
             }
             if let Some(src) = draft.cube3d_json_in {
-                Watch(value: src.url) => app.cube3d_import_workspace_json(src.url)
+                Watch(value: draft.cube3d_ws_pick_trigger) => app.cube3d_import_workspace_json(src.url)
+            }
+            if let Some(src) = draft.cube3d_mat_json_in {
+                Watch(value: draft.cube3d_mat_pick_trigger) => app.cube3d_import_material_json(src.url)
+            }
+            if let Some(src) = draft.cube3d_texture_file {
+                Watch(value: draft.cube3d_texture_pick_trigger) => app.cube3d_set_active_face_texture_path(src.url)
             }
             if let Some(src) = draft.import_actions_file {
-                Watch(value: src.url) => app.import_actions_file(src.url)
+                Watch(value: draft.actions_import_pick_trigger) => app.import_actions_file(src.url)
             }
 
             // Actions panel reveal & modal prefill draft synchronization
@@ -755,18 +769,18 @@ pub fn phone_workspace(
                         Divider
                         Tooltip(
                             content: tr! {
-                                "zh-Hans" => "画布与 3D 参考面板",
-                                "zh-Hant" => "畫布與 3D 參考面板",
-                                "en" => "Canvas & 3D Reference",
-                                "ja" => "キャンバス・3D 資料パネル",
-                                "ko" => "캔버스 및 3D 레퍼런스"
+                                "zh-Hans" => "参考与导航面板",
+                                "zh-Hant" => "參考與導覽面板",
+                                "en" => "Reference & Navigator",
+                                "ja" => "資料・ナビゲーター",
+                                "ko" => "참고 및 내비게이터"
                             },
                             detail: tr! {
-                                "zh-Hans" => "展开底部抽屉，查看导航器、参考图卡片、3D 模型与透视尺设置。",
-                                "zh-Hant" => "展開底部抽屜，檢視導覽器、參考圖卡片、3D 模型與透視尺設定。",
-                                "en" => "Open the bottom sheet for the navigator, reference cards, 3D pose model, and perspective ruler.",
-                                "ja" => "ボトムシートを開き、ナビゲーター・参照画像・3D モデル・パース定規を操作します。",
-                                "ko" => "하단 시트를 열어 내비게이터, 참고 이미지, 3D 모델 및 투시 자를 조작합니다."
+                                "zh-Hans" => "展开底部抽屉，查看导航器、参考图卡片与透视尺设置。",
+                                "zh-Hant" => "展開底部抽屜，檢視導覽器、參考圖卡片與透視尺設定。",
+                                "en" => "Open the bottom sheet for the navigator, reference cards, and perspective ruler.",
+                                "ja" => "ボトムシートを開き、ナビゲーター・参照画像・パース定規を操作します。",
+                                "ko" => "하단 시트를 열어 내비게이터, 참고 이미지 및 투시 자를 조작합니다."
                             },
                         ) {
                             Button(

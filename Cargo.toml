@@ -11,13 +11,13 @@ members = [
 exclude = ["third_party/psd"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 rust-version = "1.99"
 
 [workspace.dependencies]
-bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "132bdf2be7aab96b55d23f315d48e5a9a9201978" }
+bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "28cc8954c6ffc4bf4811a2511a3aca7d94507f7c" }
 misa-rin-engine = { path = "crates/misa-rin-engine" }
 misa-rin-formats = { path = "crates/misa-rin-formats" }
 misa-rin-creative = { path = "crates/misa-rin-creative" }
@@ -44,6 +44,27 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.glam]
+opt-level = 3
+
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3
+
+[profile.dev.package.simd-adler32]
+opt-level = 3
+
+[profile.dev.package.rayon]
 opt-level = 3
 
 [profile.release]

@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Minecraft 3D Reference Model">
+  <defs>
+    <linearGradient id="mc-top" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#8BD35B"/>
+      <stop offset="100%" stop-color="#5DAE3B"/>
+    </linearGradient>
+    <linearGradient id="mc-left" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#9A6B46"/>
+      <stop offset="100%" stop-color="#744B2D"/>
+    </linearGradient>
+    <linearGradient id="mc-right" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#7A5032"/>
+      <stop offset="100%" stop-color="#57361F"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Subtle grounding shadow -->
+  <ellipse cx="32" cy="57.5" rx="20" ry="3.8" fill="#000000" fill-opacity="0.22"/>
+
+  <!-- Outer hexagonal silhouette for crisp contrast in both light and dark themes -->
+  <polygon points="32,6 56,19 56,45 32,58 8,45 8,19" fill="#2A1D14" stroke="#1E140E" stroke-width="2" stroke-linejoin="round"/>
+
+  <!-- Top grass face -->
+  <polygon points="32,7.5 54.5,19.7 32,32 9.5,19.7" fill="url(#mc-top)"/>
+  <!-- Pixel texture accents on top face -->
+  <polygon points="32,12.5 39,16.3 32,20.1 25,16.3" fill="#A2E36E" fill-opacity="0.55"/>
+  <polygon points="41.5,17.6 47.5,20.9 41.5,24.2 35.5,20.9" fill="#4E9630" fill-opacity="0.45"/>
+  <polygon points="22.5,17.6 28.5,20.9 22.5,24.2 16.5,20.9" fill="#4E9630" fill-opacity="0.38"/>
+  <polygon points="32,22.8 38,26.1 32,29.4 26,26.1" fill="#A2E36E" fill-opacity="0.4"/>
+
+  <!-- Left dirt face -->
+  <polygon points="9.5,19.7 32,32 32,56.5 9.5,44.2" fill="url(#mc-left)"/>
+  <!-- Left stepped grass overhang -->
+  <polygon points="9.5,19.7 32,32 32,40.5 26.4,37.4 26.4,34.4 20.8,31.3 20.8,34.8 15.1,31.7 15.1,28.1 9.5,25.0" fill="#529C35"/>
+  <!-- Left dirt pixel details -->
+  <polygon points="13.5,35.5 18.5,38.2 18.5,43.0 13.5,40.3" fill="#5E3B22" fill-opacity="0.55"/>
+  <polygon points="22.0,42.2 27.5,45.2 27.5,49.8 22.0,46.8" fill="#B17F55" fill-opacity="0.45"/>
+  <polygon points="14.5,43.2 19.0,45.7 19.0,49.2 14.5,46.7" fill="#A8764D" fill-opacity="0.35"/>
+
+  <!-- Right dirt face (shadow side) -->
+  <polygon points="54.5,19.7 32,32 32,56.5 54.5,44.2" fill="url(#mc-right)"/>
+  <!-- Right stepped grass overhang -->
+  <polygon points="54.5,19.7 32,32 32,40.5 37.6,37.4 37.6,33.6 43.2,30.5 43.2,34.2 48.9,31.1 48.9,27.5 54.5,24.4" fill="#3D7B26"/>
+  <!-- Right dirt pixel details -->
+  <polygon points="36.0,42.5 41.2,39.6 41.2,44.4 36.0,47.3" fill="#3E2514" fill-opacity="0.55"/>
+  <polygon points="45.0,36.2 50.2,33.3 50.2,37.8 45.0,40.7" fill="#92633E" fill-opacity="0.42"/>
+  <polygon points="43.5,43.4 48.5,40.6 48.5,44.8 43.5,47.6" fill="#3E2514" fill-opacity="0.45"/>
+
+  <!-- Crisp inner rim highlights for dark-theme legibility -->
+  <polyline points="9.5,19.7 32,7.5 54.5,19.7" fill="none" stroke="#C5F59A" stroke-width="1.2" stroke-opacity="0.7" stroke-linejoin="round"/>
+  <polyline points="9.5,19.7 32,32 54.5,19.7" fill="none" stroke="#B7ED86" stroke-width="1" stroke-opacity="0.55" stroke-linejoin="round"/>
+  <line x1="32" y1="32" x2="32" y2="56.5" stroke="#362012" stroke-width="1.2" stroke-opacity="0.65"/>
+</svg>

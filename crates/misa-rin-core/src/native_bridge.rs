@@ -24,6 +24,7 @@
 //! - `nativeOverlayJson`
 //! - `nativeRevision`
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 #[cfg(not(target_family = "wasm"))]
@@ -41,6 +42,7 @@ static BRIDGE_PIXEL_REVISION: AtomicU64 = AtomicU64::new(1);
 static BRIDGE_OVERLAY_REVISION: AtomicU64 = AtomicU64::new(1);
 static BRIDGE_VIEWPORT_REVISION: AtomicU64 = AtomicU64::new(1);
 static REF_BRIDGE_REVISION: AtomicU64 = AtomicU64::new(1);
+static HAS_LIVE_CANVAS_REF: AtomicBool = AtomicBool::new(false);
 static LAST_REF_WAKE_MS: AtomicU64 = AtomicU64::new(0);
 #[cfg(not(target_family = "wasm"))]
 static REF_TRAILING_SCHEDULED: AtomicBool = AtomicBool::new(false);
@@ -157,19 +159,26 @@ fn waker_slot() -> &'static RwLock<Option<Waker>> {
 
 /// Register the active `CoreState` instance for the in-process `NativeView` bridge.
 pub fn register_core(core: Arc<Mutex<CoreState>>) {
-    let (dark_brightness, show_fps_overlay, text_editing) = {
+    let (dark_brightness, show_fps_overlay, text_editing, has_live_ref) = {
         let guard = core
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        let has_live = guard.reference_cards.iter().any(|c| {
+            c.source_doc_id
+                .as_deref()
+                .is_some_and(|doc_id| guard.documents.iter().any(|d| d.id == doc_id))
+        });
         (
             guard.appearance_tuning.dark_brightness,
             guard.prefs.show_fps_overlay,
             guard.is_text_editing_active(),
+            has_live,
         )
     };
     sync_dark_palette_colors(dark_brightness);
     set_perf_overlay_enabled(show_fps_overlay);
     sync_text_editing_flag_value(text_editing);
+    set_has_live_canvas_ref(has_live_ref);
     GESTURE_UI_SYNC_NEEDED.store(false, Ordering::Release);
     *core_slot()
         .write()
@@ -244,7 +253,11 @@ pub fn current_revision() -> u64 {
 }
 
 /// Increment and return the monotonic pixel-content revision counter.
+/// Also bumps `REF_BRIDGE_REVISION` lock-free when any live canvas-linked reference card is active.
 pub fn bump_pixel_revision() -> u64 {
+    if HAS_LIVE_CANVAS_REF.load(Ordering::Relaxed) {
+        bump_ref_revision();
+    }
     BRIDGE_PIXEL_REVISION.fetch_add(1, Ordering::AcqRel) + 1
 }
 
@@ -281,6 +294,12 @@ pub fn bump_ref_revision() -> u64 {
 /// Read the current monotonic reference-image revision without locking.
 pub fn current_ref_revision() -> u64 {
     REF_BRIDGE_REVISION.load(Ordering::Acquire)
+}
+
+/// Update the lock-free flag indicating whether at least one live canvas-linked reference card exists.
+#[inline]
+pub fn set_has_live_canvas_ref(active: bool) {
+    HAS_LIVE_CANVAS_REF.store(active, Ordering::Release);
 }
 
 fn wake_engine_ref_throttled() {
@@ -583,40 +602,25 @@ pub fn read_ref_rgba_into(
     let Some(core_arc) = active_core() else {
         return Ok((0, 0, rev, 0));
     };
-    let guard = core_arc
+    let mut guard = core_arc
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
-    let Some(card) = guard.resolve_reference_card(card_id) else {
-        return Ok((0, 0, rev, 0));
-    };
-    let w = card.img_width;
-    let h = card.img_height;
-    let required = (w as usize).saturating_mul(h as usize).saturating_mul(4);
-    if required == 0 || card.rgba.len() < required {
-        return Ok((0, 0, rev, 0));
+    let rev = current_ref_revision();
+    match guard.copy_reference_card_rgba_into(card_id, out_buf) {
+        Ok((w, h, written)) => Ok((w, h, rev, written)),
+        Err((w, h, required)) => Err((w, h, rev, required)),
     }
-    if out_buf.len() < required {
-        return Err((w, h, rev, required));
-    }
-    out_buf[..required].copy_from_slice(&card.rgba[..required]);
-    Ok((w, h, rev, required))
 }
 
 /// Read raw Straight RGBA8 pixels for a reference image card into an owned `Vec<u8>`.
 pub fn read_ref_rgba_vec(card_id: &str) -> Option<(u32, u32, u64, Vec<u8>)> {
-    let rev = current_ref_revision();
     let core_arc = active_core()?;
-    let guard = core_arc
+    let mut guard = core_arc
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
-    let card = guard.resolve_reference_card(card_id)?;
-    let w = card.img_width;
-    let h = card.img_height;
-    let required = (w as usize).saturating_mul(h as usize).saturating_mul(4);
-    if required == 0 || card.rgba.len() < required {
-        return None;
-    }
-    Some((w, h, rev, card.rgba[..required].to_vec()))
+    let rev = current_ref_revision();
+    let (w, h, rgba) = guard.read_reference_card_rgba_vec(card_id)?;
+    Some((w, h, rev, rgba))
 }
 
 /// Update a reference image card's zoom/pan from the native viewer with throttled UI wakeups.
@@ -791,6 +795,7 @@ pub struct OverlaySnapshot {
     pub cursor_y: f64,
     pub cursor_diameter: f64,
     pub selection_polygons: Vec<Vec<[u32; 2]>>,
+    pub selection_fill_alpha: f64,
     pub perspective_visible: bool,
     pub perspective_lines: Vec<(f64, f64, f64, f64, bool)>,
     pub perspective_handles: Vec<(f64, f64)>,
@@ -898,6 +903,7 @@ pub fn overlay_snapshot() -> Option<OverlaySnapshot> {
         cursor_y: guard.hover_y,
         cursor_diameter,
         selection_polygons: doc.selection_ant_polygons(),
+        selection_fill_alpha: CoreState::selection_fill_alpha(&guard.active_tool),
         perspective_visible,
         perspective_lines,
         perspective_handles,
@@ -1750,42 +1756,64 @@ pub extern "C" fn misarin_bridge_ref_rgba(
         }
     };
 
-    let rev = current_ref_revision();
     let Some(core_arc) = active_core() else {
         return 0;
     };
-    let guard = core_arc
+    let mut guard = core_arc
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
-    let Some(card) = guard.resolve_reference_card(card_id) else {
-        return 0;
-    };
-    let w = card.img_width;
-    let h = card.img_height;
-    let required = (w as usize).saturating_mul(h as usize).saturating_mul(4);
-    if required == 0 || card.rgba.len() < required {
-        return 0;
-    }
-
-    if !out_w.is_null() {
-        unsafe { *out_w = w; }
-    }
-    if !out_h.is_null() {
-        unsafe { *out_h = h; }
-    }
-    if !out_rev.is_null() {
-        unsafe { *out_rev = rev; }
-    }
-
-    if out_buf.is_null() || buf_len < required {
+    let rev = current_ref_revision();
+    if out_buf.is_null() {
+        let Some((w, h)) = guard.resolve_reference_card_dims(card_id) else {
+            return 0;
+        };
+        let required = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+        if required == 0 {
+            return 0;
+        }
+        if !out_w.is_null() {
+            unsafe { *out_w = w; }
+        }
+        if !out_h.is_null() {
+            unsafe { *out_h = h; }
+        }
+        if !out_rev.is_null() {
+            unsafe { *out_rev = rev; }
+        }
         return -(required.min(i32::MAX as usize) as i32);
     }
 
-    // SAFETY: `out_buf` is non-null with at least `required` writable bytes.
-    unsafe {
-        std::ptr::copy_nonoverlapping(card.rgba.as_ptr(), out_buf, required);
+    // SAFETY: `out_buf` is non-null with `buf_len` writable bytes.
+    let out_slice = unsafe { std::slice::from_raw_parts_mut(out_buf, buf_len) };
+    match guard.copy_reference_card_rgba_into(card_id, out_slice) {
+        Ok((w, h, written)) => {
+            if written == 0 {
+                return 0;
+            }
+            if !out_w.is_null() {
+                unsafe { *out_w = w; }
+            }
+            if !out_h.is_null() {
+                unsafe { *out_h = h; }
+            }
+            if !out_rev.is_null() {
+                unsafe { *out_rev = rev; }
+            }
+            written.min(i32::MAX as usize) as i32
+        }
+        Err((w, h, required)) => {
+            if !out_w.is_null() {
+                unsafe { *out_w = w; }
+            }
+            if !out_h.is_null() {
+                unsafe { *out_h = h; }
+            }
+            if !out_rev.is_null() {
+                unsafe { *out_rev = rev; }
+            }
+            -(required.min(i32::MAX as usize) as i32)
+        }
     }
-    required.min(i32::MAX as usize) as i32
 }
 
 /// Update a reference image card's viewport transform (`zoom`, `pan_x`, `pan_y`) from a native viewer.
@@ -1836,6 +1864,483 @@ pub extern "C" fn misarin_bridge_ref_eyedrop(
         }
     };
     dispatch_ref_eyedrop(card_id, u, v, commit != 0)
+}
+
+// =============================================================================
+// Zero-Copy 3D Viewport Frame Store & Floating Card Drag Bridge
+// =============================================================================
+
+/// Thread-safe rendered 3D viewport frame (Straight RGBA8 + Premultiplied BGRA8).
+#[derive(Clone)]
+pub struct Viewport3dFrame {
+    pub width: u32,
+    pub height: u32,
+    pub revision: u64,
+    pub rgba: Arc<Vec<u8>>,
+    pub bgra_premul: Arc<Vec<u8>>,
+}
+
+static VIEWPORT3D_FRAMES: OnceLock<RwLock<HashMap<String, Viewport3dFrame>>> = OnceLock::new();
+static NEXT_VIEWPORT3D_REV: AtomicU64 = AtomicU64::new(1);
+
+fn viewport3d_store() -> &'static RwLock<HashMap<String, Viewport3dFrame>> {
+    VIEWPORT3D_FRAMES.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+#[inline]
+fn rgba_to_bgra_premul(rgba: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; rgba.len()];
+    for (src, dst) in rgba.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
+        let a = src[3];
+        if a == 255 {
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+            dst[3] = 255;
+        } else if a != 0 {
+            let au = a as u32;
+            let tb = src[2] as u32 * au + 128;
+            let tg = src[1] as u32 * au + 128;
+            let tr = src[0] as u32 * au + 128;
+            dst[0] = ((tb + (tb >> 8)) >> 8) as u8;
+            dst[1] = ((tg + (tg >> 8)) >> 8) as u8;
+            dst[2] = ((tr + (tr >> 8)) >> 8) as u8;
+            dst[3] = a;
+        }
+    }
+    out
+}
+
+/// Publish a newly rendered Straight RGBA8 3D viewport frame into the zero-copy frame store.
+/// Returns the monotonically increasing revision for `viewport_id`.
+pub fn publish_viewport3d_rgba(viewport_id: &str, width: u32, height: u32, rgba: Vec<u8>) -> u64 {
+    let key = viewport_id.trim();
+    if key.is_empty()
+        || width == 0
+        || height == 0
+        || rgba.len() != (width as usize).saturating_mul(height as usize).saturating_mul(4)
+    {
+        return 0;
+    }
+    let bgra = rgba_to_bgra_premul(&rgba);
+    let rev = NEXT_VIEWPORT3D_REV.fetch_add(1, Ordering::AcqRel);
+    let frame = Viewport3dFrame {
+        width,
+        height,
+        revision: rev,
+        rgba: Arc::new(rgba),
+        bgra_premul: Arc::new(bgra),
+    };
+    viewport3d_store()
+        .write()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .insert(key.to_string(), frame);
+    rev
+}
+
+/// Remove a closed 3D viewport from the zero-copy frame store.
+pub fn remove_viewport3d(viewport_id: &str) {
+    let key = viewport_id.trim();
+    if key.is_empty() {
+        return;
+    }
+    viewport3d_store()
+        .write()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .remove(key);
+}
+
+/// Read the latest revision of a 3D viewport (`0` if not yet published).
+pub fn viewport3d_revision(viewport_id: &str) -> u64 {
+    let key = viewport_id.trim();
+    if key.is_empty() {
+        return 0;
+    }
+    viewport3d_store()
+        .read()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get(key)
+        .map(|f| f.revision)
+        .unwrap_or(0)
+}
+
+/// Clone the zero-copy `Arc` handles of the latest 3D viewport frame (ideal for GTK 4 / Rust callers).
+pub fn read_viewport3d_frame(viewport_id: &str) -> Option<Viewport3dFrame> {
+    let key = viewport_id.trim();
+    if key.is_empty() {
+        return None;
+    }
+    viewport3d_store()
+        .read()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get(key)
+        .cloned()
+}
+
+/// Copy Straight RGBA8 pixels of `viewport_id` into `out_buf`.
+/// - Returns `Ok((w, h, rev, written))` on success (or `Ok((0, 0, 0, 0))` if not found).
+/// - Returns `Err((w, h, rev, required))` if `out_buf.len() < required`.
+pub fn copy_viewport3d_rgba(
+    viewport_id: &str,
+    out_buf: &mut [u8],
+) -> Result<(u32, u32, u64, usize), (u32, u32, u64, usize)> {
+    let Some(frame) = read_viewport3d_frame(viewport_id) else {
+        return Ok((0, 0, 0, 0));
+    };
+    let required = frame.rgba.len();
+    if out_buf.len() < required {
+        return Err((frame.width, frame.height, frame.revision, required));
+    }
+    out_buf[..required].copy_from_slice(&frame.rgba);
+    Ok((frame.width, frame.height, frame.revision, required))
+}
+
+/// Copy Premultiplied BGRA8 pixels of `viewport_id` into `out_buf`.
+pub fn copy_viewport3d_bgra_premul(
+    viewport_id: &str,
+    out_buf: &mut [u8],
+) -> Result<(u32, u32, u64, usize), (u32, u32, u64, usize)> {
+    let Some(frame) = read_viewport3d_frame(viewport_id) else {
+        return Ok((0, 0, 0, 0));
+    };
+    let required = frame.bgra_premul.len();
+    if out_buf.len() < required {
+        return Err((frame.width, frame.height, frame.revision, required));
+    }
+    out_buf[..required].copy_from_slice(&frame.bgra_premul);
+    Ok((frame.width, frame.height, frame.revision, required))
+}
+
+/// Dispatch an interactive 3D viewport orbit gesture (`dyaw_deg`, `dpitch_deg`) without blocking.
+/// Runs entirely on the zero-copy 3D worker -> `VIEWPORT3D_FRAMES` path without waking the full UI tree.
+pub fn dispatch_viewport3d_orbit(viewport_id: &str, dyaw_deg: f64, dpitch_deg: f64) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let mut guard = core_arc
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    guard.host3d_viewport_orbit(viewport_id, dyaw_deg, dpitch_deg)
+}
+
+/// Dispatch an interactive 3D viewport zoom gesture (multiplicative `factor`) without blocking.
+pub fn dispatch_viewport3d_zoom(viewport_id: &str, factor: f64) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let changed = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let ok = guard.host3d_viewport_zoom(viewport_id, factor);
+        if ok {
+            guard.bridge_mutated = true;
+        }
+        ok
+    };
+    if changed {
+        wake_engine_ref_throttled();
+    }
+    changed
+}
+
+/// Dispatch a 3D viewport camera reset (e.g., double-click) without blocking.
+pub fn dispatch_viewport3d_reset(viewport_id: &str) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let changed = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let ok = guard.host3d_viewport_reset(viewport_id);
+        if ok {
+            guard.bridge_mutated = true;
+        }
+        ok
+    };
+    if changed {
+        wake_engine();
+    }
+    changed
+}
+
+/// Notify the 3D viewport renderer of its native surface pixel dimensions `(width, height)`.
+pub fn dispatch_viewport3d_resize(viewport_id: &str, width: u32, height: u32) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let mut guard = core_arc
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    guard.host3d_viewport_resize(viewport_id, width, height)
+}
+
+/// Focus (bring to front) a canvas-embedded floating card by `card_id`.
+pub fn dispatch_card_focus(card_id: &str) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let changed = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let ok = guard.focus_floating_card(card_id);
+        if ok {
+            guard.bridge_mutated = true;
+        }
+        ok
+    };
+    if changed {
+        wake_engine();
+    }
+    changed
+}
+
+/// Drag-move a canvas-embedded floating card by `(dx, dy)` logical pixels.
+pub fn dispatch_card_drag(card_id: &str, dx: f64, dy: f64) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let changed = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let ok = guard.move_floating_card(card_id, dx, dy);
+        if ok {
+            guard.bridge_mutated = true;
+        }
+        ok
+    };
+    if changed {
+        wake_engine();
+    }
+    changed
+}
+
+#[inline]
+unsafe fn read_utf8_id<'a>(id_ptr: *const u8, id_len: usize) -> Option<&'a str> {
+    if id_ptr.is_null() || id_len == 0 {
+        return None;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(id_ptr, id_len) };
+    std::str::from_utf8(bytes).ok()
+}
+
+/// Monotonic revision of a published 3D viewport frame (`0` if unpublished or invalid id).
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_viewport3d_revision(id_ptr: *const u8, id_len: usize) -> u64 {
+    let Some(id) = (unsafe { read_utf8_id(id_ptr, id_len) }) else {
+        return 0;
+    };
+    viewport3d_revision(id)
+}
+
+/// Copy Straight RGBA8 pixels for `viewport_id` into `out_ptr`.
+///
+/// Buffer protocol:
+/// - Returns `0` when the viewport has no rendered frame yet.
+/// - Returns `-(required as i32)` when `out_ptr` is null or `out_cap < required` (still fills `out_w`/`out_h`).
+/// - Returns bytes written (`> 0`) on success.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_viewport3d_copy_rgba(
+    id_ptr: *const u8,
+    id_len: usize,
+    out_ptr: *mut u8,
+    out_cap: usize,
+    out_w: *mut u32,
+    out_h: *mut u32,
+) -> i32 {
+    let Some(id) = (unsafe { read_utf8_id(id_ptr, id_len) }) else {
+        return 0;
+    };
+    let Some(frame) = read_viewport3d_frame(id) else {
+        return 0;
+    };
+    let required = frame.rgba.len();
+    if required == 0 {
+        return 0;
+    }
+    if !out_w.is_null() {
+        unsafe { *out_w = frame.width; }
+    }
+    if !out_h.is_null() {
+        unsafe { *out_h = frame.height; }
+    }
+    if out_ptr.is_null() || out_cap < required {
+        return -(required.min(i32::MAX as usize) as i32);
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(frame.rgba.as_ptr(), out_ptr, required);
+    }
+    required.min(i32::MAX as usize) as i32
+}
+
+/// Copy Premultiplied BGRA8 pixels for `viewport_id` into `out_ptr` (for Metal/Direct2D/CoreGraphics).
+/// Uses the same buffer protocol as `misarin_bridge_viewport3d_copy_rgba`.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_viewport3d_copy_bgra_premul(
+    id_ptr: *const u8,
+    id_len: usize,
+    out_ptr: *mut u8,
+    out_cap: usize,
+    out_w: *mut u32,
+    out_h: *mut u32,
+) -> i32 {
+    let Some(id) = (unsafe { read_utf8_id(id_ptr, id_len) }) else {
+        return 0;
+    };
+    let Some(frame) = read_viewport3d_frame(id) else {
+        return 0;
+    };
+    let required = frame.bgra_premul.len();
+    if required == 0 {
+        return 0;
+    }
+    if !out_w.is_null() {
+        unsafe { *out_w = frame.width; }
+    }
+    if !out_h.is_null() {
+        unsafe { *out_h = frame.height; }
+    }
+    if out_ptr.is_null() || out_cap < required {
+        return -(required.min(i32::MAX as usize) as i32);
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(frame.bgra_premul.as_ptr(), out_ptr, required);
+    }
+    required.min(i32::MAX as usize) as i32
+}
+
+/// Orbit a 3D viewport by `(dyaw_deg, dpitch_deg)`. Returns `1` if handled, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_viewport3d_orbit(
+    id_ptr: *const u8,
+    id_len: usize,
+    dyaw_deg: f64,
+    dpitch_deg: f64,
+) -> i32 {
+    let Some(id) = (unsafe { read_utf8_id(id_ptr, id_len) }) else {
+        return 0;
+    };
+    i32::from(dispatch_viewport3d_orbit(id, dyaw_deg, dpitch_deg))
+}
+
+/// Zoom a 3D viewport by multiplicative `factor`. Returns `1` if handled, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_viewport3d_zoom(
+    id_ptr: *const u8,
+    id_len: usize,
+    factor: f64,
+) -> i32 {
+    let Some(id) = (unsafe { read_utf8_id(id_ptr, id_len) }) else {
+        return 0;
+    };
+    i32::from(dispatch_viewport3d_zoom(id, factor))
+}
+
+/// Reset a 3D viewport's camera transform. Returns `1` if handled, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_viewport3d_reset(id_ptr: *const u8, id_len: usize) -> i32 {
+    let Some(id) = (unsafe { read_utf8_id(id_ptr, id_len) }) else {
+        return 0;
+    };
+    i32::from(dispatch_viewport3d_reset(id))
+}
+
+/// Update target render resolution `(width, height)` for a 3D viewport. Returns `1` if resized, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_viewport3d_resize(
+    id_ptr: *const u8,
+    id_len: usize,
+    width: u32,
+    height: u32,
+) -> i32 {
+    let Some(id) = (unsafe { read_utf8_id(id_ptr, id_len) }) else {
+        return 0;
+    };
+    i32::from(dispatch_viewport3d_resize(id, width, height))
+}
+
+/// Focus (bring to front) a canvas floating card by `card_id`. Returns `1` if changed, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_card_focus(id_ptr: *const u8, id_len: usize) -> i32 {
+    let Some(id) = (unsafe { read_utf8_id(id_ptr, id_len) }) else {
+        return 0;
+    };
+    i32::from(dispatch_card_focus(id))
+}
+
+/// Drag-move a canvas floating card by `(dx, dy)` logical pixels. Returns `1` if moved, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_card_drag(
+    id_ptr: *const u8,
+    id_len: usize,
+    dx: f64,
+    dy: f64,
+) -> i32 {
+    let Some(id) = (unsafe { read_utf8_id(id_ptr, id_len) }) else {
+        return 0;
+    };
+    i32::from(dispatch_card_drag(id, dx, dy))
+}
+
+/// Query raw straight-RGBA8 pixel dimensions for an in-memory `misarin-mem:` thumbnail URL.
+/// Writes `*out_w = w`, `*out_h = h` and returns `1` if found, otherwise returns `0`.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_pixel_image_meta(
+    url_ptr: *const u8,
+    url_len: usize,
+    out_w: *mut u32,
+    out_h: *mut u32,
+) -> u8 {
+    let Some(url) = (unsafe { read_utf8_id(url_ptr, url_len) }) else {
+        return 0;
+    };
+    let Some((w, h, _rgba)) = crate::mem_images::read_raw_rgba(url) else {
+        return 0;
+    };
+    if !out_w.is_null() {
+        unsafe { *out_w = w; }
+    }
+    if !out_h.is_null() {
+        unsafe { *out_h = h; }
+    }
+    1
+}
+
+/// Copy raw straight-RGBA8 pixels for an in-memory `misarin-mem:` thumbnail URL into `dst_ptr`.
+/// If found and `dst_cap >= rgba.len()`, copies bytes into `dst_ptr`, writes `*out_w`, `*out_h`,
+/// and returns `1`; otherwise returns `0`.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_pixel_image_copy_rgba(
+    url_ptr: *const u8,
+    url_len: usize,
+    dst_ptr: *mut u8,
+    dst_cap: usize,
+    out_w: *mut u32,
+    out_h: *mut u32,
+) -> u8 {
+    let Some(url) = (unsafe { read_utf8_id(url_ptr, url_len) }) else {
+        return 0;
+    };
+    let Some((w, h, rgba)) = crate::mem_images::read_raw_rgba(url) else {
+        return 0;
+    };
+    let required = rgba.len();
+    if required == 0 || dst_ptr.is_null() || dst_cap < required {
+        return 0;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(rgba.as_ptr(), dst_ptr, required);
+    }
+    if !out_w.is_null() {
+        unsafe { *out_w = w; }
+    }
+    if !out_h.is_null() {
+        unsafe { *out_h = h; }
+    }
+    1
 }
 
 // =============================================================================
@@ -2421,9 +2926,7 @@ mod android_jni {
         let (w, h) = active_core()
             .and_then(|arc| {
                 let guard = arc.lock().unwrap_or_else(|p| p.into_inner());
-                guard
-                    .resolve_reference_card(&card_id)
-                    .map(|c| (c.img_width, c.img_height))
+                guard.resolve_reference_card_dims(&card_id)
             })
             .unwrap_or((0, 0));
         unsafe {
@@ -2518,6 +3021,443 @@ mod android_jni {
         Java_com_misarin_studio_native_1reference_1window_1body_1reference_1viewer_MisaRinReferenceViewerBridge_nativeRefViewUpdate,
         Java_com_misarin_studio_native_1reference_1window_1body_1reference_1viewer_MisaRinReferenceViewerBridge_nativeRefEyedrop
     );
+
+    unsafe fn jni_viewport3d_meta(env: *mut JNIEnv, viewport_id_bytes: jbyteArray) -> jlongArray {
+        let viewport_id =
+            unsafe { jni_read_utf8_bytes(env, viewport_id_bytes) }.unwrap_or_default();
+        let (w, h, rev) = read_viewport3d_frame(&viewport_id)
+            .map(|f| (f.width as jlong, f.height as jlong, f.revision as jlong))
+            .unwrap_or((0, 0, 0));
+        unsafe {
+            let arr = ((**env).v1_6.NewLongArray)(env, 3);
+            if !arr.is_null() {
+                let vals: [jlong; 3] = [w, h, rev];
+                ((**env).v1_6.SetLongArrayRegion)(env, arr, 0, 3, vals.as_ptr());
+            }
+            arr
+        }
+    }
+
+    unsafe fn jni_viewport3d_rgba(env: *mut JNIEnv, viewport_id_bytes: jbyteArray) -> jbyteArray {
+        let viewport_id =
+            unsafe { jni_read_utf8_bytes(env, viewport_id_bytes) }.unwrap_or_default();
+        let Some(frame) = read_viewport3d_frame(&viewport_id) else {
+            return unsafe { jni_make_byte_array(env, &[]) };
+        };
+        unsafe { jni_make_byte_array(env, &frame.rgba) }
+    }
+
+    macro_rules! export_jni_viewport3d_for_class {
+        (
+            $rev_fn:ident,
+            $meta_fn:ident,
+            $rgba_fn:ident,
+            $orbit_fn:ident,
+            $zoom_fn:ident,
+            $reset_fn:ident,
+            $resize_fn:ident
+        ) => {
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $rev_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                viewport_id_bytes: jbyteArray,
+            ) -> jlong {
+                let viewport_id =
+                    unsafe { jni_read_utf8_bytes(env, viewport_id_bytes) }.unwrap_or_default();
+                viewport3d_revision(&viewport_id) as jlong
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $meta_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                viewport_id_bytes: jbyteArray,
+            ) -> jlongArray {
+                unsafe { jni_viewport3d_meta(env, viewport_id_bytes) }
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $rgba_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                viewport_id_bytes: jbyteArray,
+            ) -> jbyteArray {
+                unsafe { jni_viewport3d_rgba(env, viewport_id_bytes) }
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $orbit_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                viewport_id_bytes: jbyteArray,
+                dyaw_deg: jdouble,
+                dpitch_deg: jdouble,
+            ) -> jint {
+                let viewport_id =
+                    unsafe { jni_read_utf8_bytes(env, viewport_id_bytes) }.unwrap_or_default();
+                i32::from(dispatch_viewport3d_orbit(&viewport_id, dyaw_deg, dpitch_deg)) as jint
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $zoom_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                viewport_id_bytes: jbyteArray,
+                factor: jdouble,
+            ) -> jint {
+                let viewport_id =
+                    unsafe { jni_read_utf8_bytes(env, viewport_id_bytes) }.unwrap_or_default();
+                i32::from(dispatch_viewport3d_zoom(&viewport_id, factor)) as jint
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $reset_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                viewport_id_bytes: jbyteArray,
+            ) -> jint {
+                let viewport_id =
+                    unsafe { jni_read_utf8_bytes(env, viewport_id_bytes) }.unwrap_or_default();
+                i32::from(dispatch_viewport3d_reset(&viewport_id)) as jint
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $resize_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                viewport_id_bytes: jbyteArray,
+                width: jint,
+                height: jint,
+            ) -> jint {
+                let viewport_id =
+                    unsafe { jni_read_utf8_bytes(env, viewport_id_bytes) }.unwrap_or_default();
+                i32::from(dispatch_viewport3d_resize(
+                    &viewport_id,
+                    width.max(0) as u32,
+                    height.max(0) as u32,
+                )) as jint
+            }
+        };
+    }
+
+    // Export JNI symbols for `MisaRinViewport3dBridge` across Bern's generated `native_<scope>_viewport_3d` sub-packages.
+    export_jni_viewport3d_for_class!(
+        Java_com_misarin_studio_native_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
+        Java_com_misarin_studio_native_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dMeta,
+        Java_com_misarin_studio_native_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRgba,
+        Java_com_misarin_studio_native_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
+        Java_com_misarin_studio_native_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
+        Java_com_misarin_studio_native_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
+        Java_com_misarin_studio_native_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+    );
+    export_jni_viewport3d_for_class!(
+        Java_com_misarin_studio_native_1cube3d_1text_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
+        Java_com_misarin_studio_native_1cube3d_1text_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dMeta,
+        Java_com_misarin_studio_native_1cube3d_1text_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRgba,
+        Java_com_misarin_studio_native_1cube3d_1text_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
+        Java_com_misarin_studio_native_1cube3d_1text_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
+        Java_com_misarin_studio_native_1cube3d_1text_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
+        Java_com_misarin_studio_native_1cube3d_1text_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+    );
+    export_jni_viewport3d_for_class!(
+        Java_com_misarin_studio_native_1bedrock_1bake_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
+        Java_com_misarin_studio_native_1bedrock_1bake_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dMeta,
+        Java_com_misarin_studio_native_1bedrock_1bake_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRgba,
+        Java_com_misarin_studio_native_1bedrock_1bake_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
+        Java_com_misarin_studio_native_1bedrock_1bake_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
+        Java_com_misarin_studio_native_1bedrock_1bake_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
+        Java_com_misarin_studio_native_1bedrock_1bake_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+    );
+    export_jni_viewport3d_for_class!(
+        Java_com_misarin_studio_native_1bedrock_1actions_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
+        Java_com_misarin_studio_native_1bedrock_1actions_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dMeta,
+        Java_com_misarin_studio_native_1bedrock_1actions_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRgba,
+        Java_com_misarin_studio_native_1bedrock_1actions_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
+        Java_com_misarin_studio_native_1bedrock_1actions_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
+        Java_com_misarin_studio_native_1bedrock_1actions_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
+        Java_com_misarin_studio_native_1bedrock_1actions_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+    );
+    export_jni_viewport3d_for_class!(
+        Java_com_misarin_studio_native_1bedrock_1preview_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
+        Java_com_misarin_studio_native_1bedrock_1preview_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dMeta,
+        Java_com_misarin_studio_native_1bedrock_1preview_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRgba,
+        Java_com_misarin_studio_native_1bedrock_1preview_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
+        Java_com_misarin_studio_native_1bedrock_1preview_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
+        Java_com_misarin_studio_native_1bedrock_1preview_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
+        Java_com_misarin_studio_native_1bedrock_1preview_1modal_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+    );
+    export_jni_viewport3d_for_class!(
+        Java_com_misarin_studio_native_1reference_1and_13d_1panel_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
+        Java_com_misarin_studio_native_1reference_1and_13d_1panel_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dMeta,
+        Java_com_misarin_studio_native_1reference_1and_13d_1panel_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRgba,
+        Java_com_misarin_studio_native_1reference_1and_13d_1panel_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
+        Java_com_misarin_studio_native_1reference_1and_13d_1panel_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
+        Java_com_misarin_studio_native_1reference_1and_13d_1panel_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
+        Java_com_misarin_studio_native_1reference_1and_13d_1panel_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+    );
+    export_jni_viewport3d_for_class!(
+        Java_com_misarin_studio_native_1canvas_1stage_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
+        Java_com_misarin_studio_native_1canvas_1stage_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dMeta,
+        Java_com_misarin_studio_native_1canvas_1stage_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRgba,
+        Java_com_misarin_studio_native_1canvas_1stage_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
+        Java_com_misarin_studio_native_1canvas_1stage_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
+        Java_com_misarin_studio_native_1canvas_1stage_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
+        Java_com_misarin_studio_native_1canvas_1stage_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+    );
+    export_jni_viewport3d_for_class!(
+        Java_com_misarin_studio_native_1floating_1cards_1overlay_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
+        Java_com_misarin_studio_native_1floating_1cards_1overlay_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dMeta,
+        Java_com_misarin_studio_native_1floating_1cards_1overlay_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRgba,
+        Java_com_misarin_studio_native_1floating_1cards_1overlay_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
+        Java_com_misarin_studio_native_1floating_1cards_1overlay_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
+        Java_com_misarin_studio_native_1floating_1cards_1overlay_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
+        Java_com_misarin_studio_native_1floating_1cards_1overlay_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+    );
+    export_jni_viewport3d_for_class!(
+        Java_com_misarin_studio_native_1floating_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
+        Java_com_misarin_studio_native_1floating_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dMeta,
+        Java_com_misarin_studio_native_1floating_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRgba,
+        Java_com_misarin_studio_native_1floating_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
+        Java_com_misarin_studio_native_1floating_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
+        Java_com_misarin_studio_native_1floating_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
+        Java_com_misarin_studio_native_1floating_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+    );
+    export_jni_viewport3d_for_class!(
+        Java_com_misarin_studio_native_1floating_1card_1item_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
+        Java_com_misarin_studio_native_1floating_1card_1item_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dMeta,
+        Java_com_misarin_studio_native_1floating_1card_1item_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRgba,
+        Java_com_misarin_studio_native_1floating_1card_1item_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
+        Java_com_misarin_studio_native_1floating_1card_1item_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
+        Java_com_misarin_studio_native_1floating_1card_1item_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
+        Java_com_misarin_studio_native_1floating_1card_1item_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+    );
+    export_jni_viewport3d_for_class!(
+        Java_com_misarin_studio_native_1floating_1card_1view_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
+        Java_com_misarin_studio_native_1floating_1card_1view_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dMeta,
+        Java_com_misarin_studio_native_1floating_1card_1view_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRgba,
+        Java_com_misarin_studio_native_1floating_1card_1view_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
+        Java_com_misarin_studio_native_1floating_1card_1view_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
+        Java_com_misarin_studio_native_1floating_1card_1view_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
+        Java_com_misarin_studio_native_1floating_1card_1view_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+    );
+    export_jni_viewport3d_for_class!(
+        Java_com_misarin_studio_native_1bedrock_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
+        Java_com_misarin_studio_native_1bedrock_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dMeta,
+        Java_com_misarin_studio_native_1bedrock_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRgba,
+        Java_com_misarin_studio_native_1bedrock_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
+        Java_com_misarin_studio_native_1bedrock_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
+        Java_com_misarin_studio_native_1bedrock_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
+        Java_com_misarin_studio_native_1bedrock_1card_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+    );
+    export_jni_viewport3d_for_class!(
+        Java_com_misarin_studio_native_1dialogs_13d_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
+        Java_com_misarin_studio_native_1dialogs_13d_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dMeta,
+        Java_com_misarin_studio_native_1dialogs_13d_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRgba,
+        Java_com_misarin_studio_native_1dialogs_13d_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
+        Java_com_misarin_studio_native_1dialogs_13d_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
+        Java_com_misarin_studio_native_1dialogs_13d_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
+        Java_com_misarin_studio_native_1dialogs_13d_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+    );
+    export_jni_viewport3d_for_class!(
+        Java_com_misarin_studio_native_1studio_1workspace_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
+        Java_com_misarin_studio_native_1studio_1workspace_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dMeta,
+        Java_com_misarin_studio_native_1studio_1workspace_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRgba,
+        Java_com_misarin_studio_native_1studio_1workspace_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
+        Java_com_misarin_studio_native_1studio_1workspace_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
+        Java_com_misarin_studio_native_1studio_1workspace_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
+        Java_com_misarin_studio_native_1studio_1workspace_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+    );
+    export_jni_viewport3d_for_class!(
+        Java_com_misarin_studio_native_1viewport_13d_1host_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRevision,
+        Java_com_misarin_studio_native_1viewport_13d_1host_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dMeta,
+        Java_com_misarin_studio_native_1viewport_13d_1host_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dRgba,
+        Java_com_misarin_studio_native_1viewport_13d_1host_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dOrbit,
+        Java_com_misarin_studio_native_1viewport_13d_1host_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dZoom,
+        Java_com_misarin_studio_native_1viewport_13d_1host_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dReset,
+        Java_com_misarin_studio_native_1viewport_13d_1host_1viewport_13d_MisaRinViewport3dBridge_nativeViewport3dResize
+    );
+
+    macro_rules! export_jni_card_drag_for_class {
+        ($focus_fn:ident, $drag_fn:ident) => {
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $focus_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                card_id_bytes: jbyteArray,
+            ) -> jint {
+                let card_id =
+                    unsafe { jni_read_utf8_bytes(env, card_id_bytes) }.unwrap_or_default();
+                i32::from(dispatch_card_focus(&card_id)) as jint
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $drag_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                card_id_bytes: jbyteArray,
+                dx: jdouble,
+                dy: jdouble,
+            ) -> jint {
+                let card_id =
+                    unsafe { jni_read_utf8_bytes(env, card_id_bytes) }.unwrap_or_default();
+                i32::from(dispatch_card_drag(&card_id, dx, dy)) as jint
+            }
+        };
+    }
+
+    // Export JNI symbols for `MisaRinFloatingDragBarBridge` across Bern's generated `native_<scope>_floating_drag_bar` sub-packages.
+    export_jni_card_drag_for_class!(
+        Java_com_misarin_studio_native_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardFocus,
+        Java_com_misarin_studio_native_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardDrag
+    );
+    export_jni_card_drag_for_class!(
+        Java_com_misarin_studio_native_1canvas_1stage_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardFocus,
+        Java_com_misarin_studio_native_1canvas_1stage_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardDrag
+    );
+    export_jni_card_drag_for_class!(
+        Java_com_misarin_studio_native_1floating_1cards_1overlay_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardFocus,
+        Java_com_misarin_studio_native_1floating_1cards_1overlay_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardDrag
+    );
+    export_jni_card_drag_for_class!(
+        Java_com_misarin_studio_native_1floating_1card_1overlay_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardFocus,
+        Java_com_misarin_studio_native_1floating_1card_1overlay_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardDrag
+    );
+    export_jni_card_drag_for_class!(
+        Java_com_misarin_studio_native_1floating_1card_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardFocus,
+        Java_com_misarin_studio_native_1floating_1card_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardDrag
+    );
+    export_jni_card_drag_for_class!(
+        Java_com_misarin_studio_native_1floating_1card_1item_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardFocus,
+        Java_com_misarin_studio_native_1floating_1card_1item_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardDrag
+    );
+    export_jni_card_drag_for_class!(
+        Java_com_misarin_studio_native_1floating_1card_1view_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardFocus,
+        Java_com_misarin_studio_native_1floating_1card_1view_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardDrag
+    );
+    export_jni_card_drag_for_class!(
+        Java_com_misarin_studio_native_1floating_1card_1header_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardFocus,
+        Java_com_misarin_studio_native_1floating_1card_1header_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardDrag
+    );
+    export_jni_card_drag_for_class!(
+        Java_com_misarin_studio_native_1floating_1card_1chrome_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardFocus,
+        Java_com_misarin_studio_native_1floating_1card_1chrome_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardDrag
+    );
+    export_jni_card_drag_for_class!(
+        Java_com_misarin_studio_native_1studio_1workspace_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardFocus,
+        Java_com_misarin_studio_native_1studio_1workspace_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardDrag
+    );
+    export_jni_card_drag_for_class!(
+        Java_com_misarin_studio_native_1desktop_1workspace_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardFocus,
+        Java_com_misarin_studio_native_1desktop_1workspace_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardDrag
+    );
+    export_jni_card_drag_for_class!(
+        Java_com_misarin_studio_native_1workspace_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardFocus,
+        Java_com_misarin_studio_native_1workspace_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardDrag
+    );
+    export_jni_card_drag_for_class!(
+        Java_com_misarin_studio_native_1floating_1drag_1bar_1host_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardFocus,
+        Java_com_misarin_studio_native_1floating_1drag_1bar_1host_1floating_1drag_1bar_MisaRinFloatingDragBarBridge_nativeCardDrag
+    );
+
+    unsafe fn jni_pixel_image_meta(env: *mut JNIEnv, url_bytes: jbyteArray) -> jlongArray {
+        let url = unsafe { jni_read_utf8_bytes(env, url_bytes) }.unwrap_or_default();
+        let (w, h) = crate::mem_images::read_raw_rgba(&url)
+            .map(|(w, h, _)| (w as jlong, h as jlong))
+            .unwrap_or((0, 0));
+        unsafe {
+            let arr = ((**env).v1_6.NewLongArray)(env, 2);
+            if !arr.is_null() {
+                let vals: [jlong; 2] = [w, h];
+                ((**env).v1_6.SetLongArrayRegion)(env, arr, 0, 2, vals.as_ptr());
+            }
+            arr
+        }
+    }
+
+    unsafe fn jni_pixel_image_rgba(env: *mut JNIEnv, url_bytes: jbyteArray) -> jbyteArray {
+        let url = unsafe { jni_read_utf8_bytes(env, url_bytes) }.unwrap_or_default();
+        let Some((_w, _h, rgba)) = crate::mem_images::read_raw_rgba(&url) else {
+            return unsafe { jni_make_byte_array(env, &[]) };
+        };
+        unsafe { jni_make_byte_array(env, &rgba) }
+    }
+
+    macro_rules! export_jni_pixel_image_for_class {
+        ($meta_fn:ident, $rgba_fn:ident) => {
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $meta_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                url_bytes: jbyteArray,
+            ) -> jlongArray {
+                unsafe { jni_pixel_image_meta(env, url_bytes) }
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $rgba_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                url_bytes: jbyteArray,
+            ) -> jbyteArray {
+                unsafe { jni_pixel_image_rgba(env, url_bytes) }
+            }
+        };
+    }
+
+    // Export JNI symbols for `MisaRinPixelImageBridge` across Bern's generated `native_<scope>_pixel_image` sub-packages.
+    export_jni_pixel_image_for_class!(
+        Java_com_misarin_studio_native_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageMeta,
+        Java_com_misarin_studio_native_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageRgba
+    );
+    export_jni_pixel_image_for_class!(
+        Java_com_misarin_studio_native_1pixel_1image_1view_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageMeta,
+        Java_com_misarin_studio_native_1pixel_1image_1view_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageRgba
+    );
+    export_jni_pixel_image_for_class!(
+        Java_com_misarin_studio_native_1pixel_1image_1host_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageMeta,
+        Java_com_misarin_studio_native_1pixel_1image_1host_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageRgba
+    );
+    export_jni_pixel_image_for_class!(
+        Java_com_misarin_studio_native_1navigator_1section_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageMeta,
+        Java_com_misarin_studio_native_1navigator_1section_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageRgba
+    );
+    export_jni_pixel_image_for_class!(
+        Java_com_misarin_studio_native_1canvas_1stage_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageMeta,
+        Java_com_misarin_studio_native_1canvas_1stage_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageRgba
+    );
+    export_jni_pixel_image_for_class!(
+        Java_com_misarin_studio_native_1layer_1row_1content_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageMeta,
+        Java_com_misarin_studio_native_1layer_1row_1content_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageRgba
+    );
+    export_jni_pixel_image_for_class!(
+        Java_com_misarin_studio_native_1layers_1panel_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageMeta,
+        Java_com_misarin_studio_native_1layers_1panel_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageRgba
+    );
+    export_jni_pixel_image_for_class!(
+        Java_com_misarin_studio_native_1layers_1panel_1docked_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageMeta,
+        Java_com_misarin_studio_native_1layers_1panel_1docked_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageRgba
+    );
+    export_jni_pixel_image_for_class!(
+        Java_com_misarin_studio_native_1autosave_1manager_1modal_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageMeta,
+        Java_com_misarin_studio_native_1autosave_1manager_1modal_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageRgba
+    );
+    export_jni_pixel_image_for_class!(
+        Java_com_misarin_studio_native_1recent_1projects_1modal_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageMeta,
+        Java_com_misarin_studio_native_1recent_1projects_1modal_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageRgba
+    );
+    export_jni_pixel_image_for_class!(
+        Java_com_misarin_studio_native_1studio_1workspace_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageMeta,
+        Java_com_misarin_studio_native_1studio_1workspace_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageRgba
+    );
+    export_jni_pixel_image_for_class!(
+        Java_com_misarin_studio_native_1reference_1and_13d_1panel_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageMeta,
+        Java_com_misarin_studio_native_1reference_1and_13d_1panel_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageRgba
+    );
+    export_jni_pixel_image_for_class!(
+        Java_com_misarin_studio_native_1plugin_1ui_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageMeta,
+        Java_com_misarin_studio_native_1plugin_1ui_1pixel_1image_MisaRinPixelImageBridge_nativePixelImageRgba
+    );
 }
 
 // =============================================================================
@@ -2544,6 +3484,59 @@ pub fn dispatch_flush_thumbnails() -> bool {
         wake_engine();
     }
     updated
+}
+
+#[cfg(target_family = "wasm")]
+static VIEWPORT3D_GPU_PACKETS: OnceLock<RwLock<HashMap<String, (u64, Arc<Vec<u8>>)>>> =
+    OnceLock::new();
+
+#[cfg(target_family = "wasm")]
+static NEXT_VIEWPORT3D_GPU_PACKET_REV: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(target_family = "wasm")]
+fn viewport3d_gpu_packet_store() -> &'static RwLock<HashMap<String, (u64, Arc<Vec<u8>>)>> {
+    VIEWPORT3D_GPU_PACKETS.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// Publish the latest `"MRPT"` v1 binary GPU path-trace scene packet for `viewport_id` (WebGPU).
+#[cfg(target_family = "wasm")]
+pub fn publish_viewport3d_gpu_packet(viewport_id: &str, blob: Vec<u8>) {
+    let key = viewport_id.trim();
+    if key.is_empty() || blob.is_empty() {
+        return;
+    }
+    let rev = NEXT_VIEWPORT3D_GPU_PACKET_REV.fetch_add(1, Ordering::AcqRel);
+    viewport3d_gpu_packet_store()
+        .write()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .insert(key.to_string(), (rev, Arc::new(blob)));
+}
+
+#[cfg(target_family = "wasm")]
+pub fn viewport3d_gpu_packet_revision(viewport_id: &str) -> u64 {
+    let key = viewport_id.trim();
+    if key.is_empty() {
+        return 0;
+    }
+    viewport3d_gpu_packet_store()
+        .read()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get(key)
+        .map(|(rev, _)| *rev)
+        .unwrap_or(0)
+}
+
+#[cfg(target_family = "wasm")]
+pub fn read_viewport3d_gpu_packet(viewport_id: &str) -> Option<(u64, Arc<Vec<u8>>)> {
+    let key = viewport_id.trim();
+    if key.is_empty() {
+        return None;
+    }
+    viewport3d_gpu_packet_store()
+        .read()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .get(key)
+        .cloned()
 }
 
 #[cfg(target_family = "wasm")]
@@ -2837,12 +3830,12 @@ pub mod wasm_bridge {
             let guard = core_arc
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            let Some(card) = guard.resolve_reference_card(card_id) else {
+            let Some((w, h)) = guard.resolve_reference_card_dims(card_id) else {
                 return vec![0, 0, (rev & 0xffff_ffff) as i32, ((rev >> 32) & 0xffff_ffff) as i32];
             };
             vec![
-                card.img_width as i32,
-                card.img_height as i32,
+                w as i32,
+                h as i32,
                 (rev & 0xffff_ffff) as i32,
                 ((rev >> 32) & 0xffff_ffff) as i32,
             ]
@@ -2930,6 +3923,79 @@ pub mod wasm_bridge {
             } else {
                 0
             }
+        }
+
+        #[wasm_bindgen(js_name = "viewport3dRevision")]
+        pub fn viewport3d_revision(&self, viewport_id: &str) -> f64 {
+            super::viewport3d_revision(viewport_id) as f64
+        }
+
+        #[wasm_bindgen(js_name = "viewport3dMeta")]
+        pub fn viewport3d_meta(&self, viewport_id: &str) -> Vec<i32> {
+            let Some(frame) = super::read_viewport3d_frame(viewport_id) else {
+                return vec![0, 0, 0, 0];
+            };
+            vec![
+                frame.width as i32,
+                frame.height as i32,
+                (frame.revision & 0xffff_ffff) as i32,
+                ((frame.revision >> 32) & 0xffff_ffff) as i32,
+            ]
+        }
+
+        #[wasm_bindgen(js_name = "viewport3dRgba")]
+        pub fn viewport3d_rgba(&self, viewport_id: &str) -> js_sys::Uint8Array {
+            let Some(frame) = super::read_viewport3d_frame(viewport_id) else {
+                return js_sys::Uint8Array::new_with_length(0);
+            };
+            js_sys::Uint8Array::from(frame.rgba.as_slice())
+        }
+
+        #[wasm_bindgen(js_name = "viewport3dGpuPacketRevision")]
+        pub fn viewport3d_gpu_packet_revision(&self, viewport_id: &str) -> u64 {
+            super::viewport3d_gpu_packet_revision(viewport_id)
+        }
+
+        #[wasm_bindgen(js_name = "viewport3dGpuPacket")]
+        pub fn viewport3d_gpu_packet(&self, viewport_id: &str) -> js_sys::Uint8Array {
+            let Some((_, blob)) = super::read_viewport3d_gpu_packet(viewport_id) else {
+                return js_sys::Uint8Array::new_with_length(0);
+            };
+            js_sys::Uint8Array::from(blob.as_slice())
+        }
+
+        #[wasm_bindgen(js_name = "viewport3dOrbit")]
+        pub fn viewport3d_orbit(&self, viewport_id: &str, dyaw_deg: f64, dpitch_deg: f64) -> i32 {
+            i32::from(super::dispatch_viewport3d_orbit(
+                viewport_id,
+                dyaw_deg,
+                dpitch_deg,
+            ))
+        }
+
+        #[wasm_bindgen(js_name = "viewport3dZoom")]
+        pub fn viewport3d_zoom(&self, viewport_id: &str, factor: f64) -> i32 {
+            i32::from(super::dispatch_viewport3d_zoom(viewport_id, factor))
+        }
+
+        #[wasm_bindgen(js_name = "viewport3dReset")]
+        pub fn viewport3d_reset(&self, viewport_id: &str) -> i32 {
+            i32::from(super::dispatch_viewport3d_reset(viewport_id))
+        }
+
+        #[wasm_bindgen(js_name = "viewport3dResize")]
+        pub fn viewport3d_resize(&self, viewport_id: &str, width: u32, height: u32) -> i32 {
+            i32::from(super::dispatch_viewport3d_resize(viewport_id, width, height))
+        }
+
+        #[wasm_bindgen(js_name = "cardFocus")]
+        pub fn card_focus(&self, card_id: &str) -> i32 {
+            i32::from(super::dispatch_card_focus(card_id))
+        }
+
+        #[wasm_bindgen(js_name = "cardDrag")]
+        pub fn card_drag(&self, card_id: &str, dx: f64, dy: f64) -> i32 {
+            i32::from(super::dispatch_card_drag(card_id, dx, dy))
         }
     }
 }

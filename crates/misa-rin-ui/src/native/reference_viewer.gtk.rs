@@ -39,6 +39,7 @@ struct ReferenceViewerState {
     pan_x: f64,
     pan_y: f64,
     is_dark: bool,
+    dark_brightness: f64,
     eyedropper_prop: bool,
     alt_held: bool,
 
@@ -68,6 +69,7 @@ impl ReferenceViewerState {
             pan_x: 0.0,
             pan_y: 0.0,
             is_dark: true,
+            dark_brightness: 0.50,
             eyedropper_prop: false,
             alt_held: false,
             drag_mode: DragMode::None,
@@ -244,7 +246,13 @@ impl ReferenceViewerState {
         let vw = width.max(1) as f64;
         let vh = height.max(1) as f64;
 
-        let bg = if self.is_dark { 36.0 / 255.0 } else { 234.0 / 255.0 };
+        // Strictly clip all drawing to the DrawingArea bounds.
+        let _ = cr.save();
+        cr.rectangle(0.0, 0.0, vw, vh);
+        cr.clip();
+
+        let dark_bg = (20.0 + self.dark_brightness.clamp(0.0, 1.0) * 40.0) / 255.0;
+        let bg = if self.is_dark { dark_bg } else { 234.0 / 255.0 };
         cr.set_source_rgb(bg, bg, bg);
         let _ = cr.paint();
 
@@ -277,12 +285,7 @@ impl ReferenceViewerState {
             cr.translate(dr.x, dr.y);
             cr.scale(dr.eff_scale, dr.eff_scale);
             let _ = cr.set_source_surface(surf, 0.0, 0.0);
-            let filter = if dr.eff_scale >= 1.0 {
-                cairo::Filter::Nearest
-            } else {
-                cairo::Filter::Bilinear
-            };
-            cr.source().set_filter(filter);
+            cr.source().set_filter(cairo::Filter::Nearest);
             let _ = cr.paint();
             let _ = cr.restore();
 
@@ -340,6 +343,7 @@ impl ReferenceViewerState {
             cr.line_to(x, y + arm);
             let _ = cr.stroke();
         }
+        let _ = cr.restore();
     }
 }
 
@@ -348,6 +352,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
     area.set_hexpand(true);
     area.set_vexpand(true);
     area.set_focusable(true);
+    area.set_overflow(gtk::Overflow::Hidden);
 
     let state = Rc::new(RefCell::new(ReferenceViewerState::new()));
 
@@ -536,7 +541,12 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             let _ = (props.img_width)();
             let _ = (props.img_height)();
             let next_eye = (props.eyedropper_active)();
-            let _ = (props.dark_brightness)();
+            let next_db = (props.dark_brightness)();
+            st.dark_brightness = if next_db.is_finite() {
+                next_db.clamp(0.0, 1.0)
+            } else {
+                0.50
+            };
 
             let card_changed = next_card_id != st.card_id;
             let prop_rev_changed = next_rev != st.last_prop_rev;
@@ -553,6 +563,30 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 st.last_prop_rev = next_rev;
             }
             area_c.queue_draw();
+        });
+    }
+
+    // Lightweight 30Hz revision poller for live canvas-linked reference updates; auto-stops on widget drop.
+    {
+        let weak_state = Rc::downgrade(&state);
+        let weak_area = area.downgrade();
+        gtk::glib::timeout_add_local(std::time::Duration::from_millis(33), move || {
+            let (Some(st_rc), Some(area_c)) = (weak_state.upgrade(), weak_area.upgrade()) else {
+                return gtk::glib::ControlFlow::Break;
+            };
+            if !area_c.is_mapped() {
+                return gtk::glib::ControlFlow::Continue;
+            }
+            let Ok(mut st) = st_rc.try_borrow_mut() else {
+                return gtk::glib::ControlFlow::Continue;
+            };
+            if !st.card_id.is_empty()
+                && native_bridge::current_ref_revision() != st.fetched_bridge_rev
+                && st.refresh_pixels_if_needed(false)
+            {
+                area_c.queue_draw();
+            }
+            gtk::glib::ControlFlow::Continue
         });
     }
 

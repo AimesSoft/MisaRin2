@@ -31,25 +31,27 @@ use misa_rin_formats::{
     sai2::{export_sai2_bytes, import_sai2_bytes},
 };
 use misa_rin_protocol::misarin::{
-    self, ActionLabelColor, ActionPlaybackMode, AppLocale, AppThemeMode, BakePreset,
-    BakeResolution, BatchDestinationKind, BatchSourceKind, BedrockBakeState, BedrockModelKind,
-    BedrockViewMode, BitmapExportFormat, BlendMode, BrushPresetInfo, BrushShapeKind, CanvasAnchor,
-    CanvasTool, ColorPickerMode, CubeExportFormat, CubeMaterialFace, CubeMaterialMode,
-    CubeMaterialSlotState, CubeOverlayKind, CubeTextObjectState, DarkThemeTone, DialogKind,
-    ExportDialogState, ExportModeKind, FilterKind, FilterSessionState, NamedOption,
-    PaletteExportFormat, PerspectiveMode, PreferencesTab, PressureProfile, ResampleMode,
-    SelectionShape, ShapeVariant, SprayMode, State, StrokeSliderRange, SwallowColorLineMode,
-    TextAlign, TextOrientation, TextToolState, WorkspaceLayout,
+    self, ActionLabelColor, ActionPlaybackMode, AppLocale, AppThemeMode, BakeAtmosphere,
+    BakeGroundMaterial, BakePreset, BakeQuality, BakeResolution, BatchDestinationKind,
+    BatchSourceKind, BedrockBakeState, BedrockModelKind, BedrockViewMode, BitmapExportFormat,
+    BlendMode, BrushPresetInfo, BrushShapeKind, CanvasAnchor, CanvasTool, ColorPickerMode,
+    CubeExportFormat, CubeMaterialFace, CubeMaterialMode, CubeMaterialSlotState, CubeOverlayKind,
+    CubeTextObjectState, DarkThemeTone, DialogKind, ExportDialogState, ExportModeKind, FilterKind,
+    FilterSessionState, FloatingCardState, NamedOption, PaletteExportFormat, PerspectiveMode,
+    PluginModalState, PreferencesTab, PressureProfile, ResampleMode, SelectionShape, ShapeVariant,
+    SprayMode, State, StrokeSliderRange, SwallowColorLineMode, TextAlign, TextOrientation,
+    TextToolState, WorkspaceLayout,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::{
     actions::{self, WaitingDialogTarget},
     core_state::{
-        argb_to_hex, brush_preset_from_info, brush_preset_to_info, build_palette_swatch,
-        create_palette_card, create_reference_card, dark_tone_to_pref, layout_to_pref,
-        linear_pos_to_int, locale_to_pref, log_pos_to_size, log_pos_to_zoom, make_layer_from_rgba,
-        normalize_opaque_color_argb, parse_hex_argb, pct_to_ratio, pressure_profile_to_pref,
+        argb_to_hex, brush_preset_from_info, brush_preset_to_info, build_bedrock_card_actions,
+        build_palette_swatch, create_palette_card, create_reference_card, dark_tone_to_pref,
+        layout_to_pref, linear_pos_to_int, locale_to_pref, log_pos_to_size, log_pos_to_zoom,
+        make_layer_from_rgba, normalize_opaque_color_argb, parse_floating_card_actions_json,
+        parse_hex_argb, parse_plugin_modal_fields_json, pct_to_ratio, pressure_profile_to_pref,
         rebuild_palette_card_swatches, slider_range_to_pref, spray_mode_to_pref,
         step_ratio_by_delta, swallow_mode_from_pref, swallow_mode_to_pref, theme_to_pref,
         ClipboardPixels, CoreState, PendingOpacityTransaction, PendingPerspectiveTransaction,
@@ -60,6 +62,7 @@ use crate::{
         blend_to_rin, perspective_guide_eq, sanitize_perspective_guide, LiveDocument, LiveLayer,
     },
     file_io, mem_images, native_bridge,
+    plugin_manager::default_plugin_modal_state,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::core_state::{project_lists_metadata_equal, scan_project_lists};
@@ -369,6 +372,9 @@ impl MisaRinEngine {
                     guard.active_doc_mut().mark_present_full_dirty();
                 }
                 pixels_changed = guard.active_doc().pixel_revision != prev_pixel_rev;
+                if pixels_changed || doc_switched {
+                    guard.schedule_live_bedrock_texture_sync_if_needed();
+                }
                 overlay_changed = doc_switched || OverlayFingerprint::capture(&guard) != overlay_before;
                 viewport_changed = doc_switched || ViewportFingerprint::capture(&guard) != viewport_before;
                 #[cfg(target_family = "wasm")]
@@ -582,6 +588,10 @@ impl misarin::Engine for MisaRinEngine {
                 }
             }
 
+            if guard.plugins.poll_pending_evals() {
+                changed = true;
+            }
+
             let prev_doc_id = guard.active_doc().id.clone();
             let prev_pixel_rev = guard.active_doc().pixel_revision;
             let overlay_before = OverlayFingerprint::capture(&guard);
@@ -783,6 +793,7 @@ impl misarin::Commands for MisaRinEngine {
             let Some(pos) = core.documents.iter().position(|d| d.id == tab_id) else {
                 return Err(CommandError::new("not_found", "未找到目标标签页"));
             };
+            core.freeze_reference_cards_for_doc(&tab_id);
             core.invalidate_filter_jobs();
             if core.documents.len() == 1 {
                 let w = u32::from(core.prefs.new_canvas_width).clamp(1, 16000);
@@ -932,6 +943,8 @@ impl misarin::Commands for MisaRinEngine {
                     }
                 }
                 DialogKind::BedrockBake => {
+                    core.sync_bedrock_bake_from_card("");
+                    core.schedule_bedrock_bake_preview();
                     if core.bedrock_preview_needs_refresh() {
                         AsyncDialogTask::Bedrock {
                             generation: core.bedrock_preview_gen,
@@ -939,6 +952,11 @@ impl misarin::Commands for MisaRinEngine {
                     } else {
                         AsyncDialogTask::None
                     }
+                }
+                DialogKind::BedrockActions => {
+                    let card_id = core.bedrock_actions_state.card_id.clone();
+                    let _ = core.open_bedrock_actions_modal(&card_id);
+                    AsyncDialogTask::None
                 }
                 DialogKind::AutosaveManager | DialogKind::RecentProjects => {
                     if !core.project_lists_refresh_in_flight {
@@ -967,11 +985,50 @@ impl misarin::Commands for MisaRinEngine {
             } => {
                 let core_arc = Arc::clone(&self.inner);
                 let mut run_cube3d = move || -> bool {
-                    let rendered = if need_preview {
-                        host.render_preview_png(&state, 384, 224).ok()
+                    let (vw, vh) = {
+                        let guard = core_arc
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        (
+                            guard.cube3d_viewport_w.clamp(64, 1600),
+                            guard.cube3d_viewport_h.clamp(64, 1600),
+                        )
+                    };
+                    let rendered_rev = if need_preview {
+                        host.render_preview_rgba(&state, vw, vh)
+                            .ok()
+                            .map(|(rw, rh, rgba)| {
+                                native_bridge::publish_viewport3d_rgba(
+                                    "cube3d:preview",
+                                    rw,
+                                    rh,
+                                    rgba,
+                                )
+                            })
                     } else {
                         None
                     };
+                    let need_png = if rendered_rev.is_some() {
+                        let guard = core_arc
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        guard.cube3d_preview_gen == generation
+                            && (cfg!(target_family = "wasm")
+                                || guard.cube3d_state.viewport_revision == 0
+                                || mem_images::is_blank_placeholder(
+                                    &guard.cube3d_state.preview_url,
+                                ))
+                    } else {
+                        false
+                    };
+                    let png = if need_png {
+                        native_bridge::read_viewport3d_frame("cube3d:preview").and_then(|frame| {
+                            encode_png_rgba(&frame.rgba, frame.width, frame.height).ok()
+                        })
+                    } else {
+                        None
+                    };
+                    let rendered = rendered_rev.map(|vp_rev| (vp_rev, png));
                     let mut should_wake = false;
                     {
                         let mut guard = core_arc
@@ -982,10 +1039,13 @@ impl misarin::Commands for MisaRinEngine {
                             guard.bridge_mutated = true;
                             should_wake = true;
                         }
-                        if let Some(png) = rendered {
+                        if let Some((vp_rev, png)) = rendered {
                             if guard.cube3d_preview_gen == generation {
-                                guard.cube3d_state.preview_url =
-                                    mem_images::put_png("cube3d/preview", png);
+                                guard.cube3d_state.viewport_revision = vp_rev as i64;
+                                if let Some(png) = png {
+                                    guard.cube3d_state.preview_url =
+                                        mem_images::put_png("cube3d/preview", png);
+                                }
                                 guard.cube3d_preview_gen =
                                     guard.cube3d_preview_gen.wrapping_add(1);
                                 guard.bridge_mutated = true;
@@ -4054,7 +4114,7 @@ impl misarin::Commands for MisaRinEngine {
                 return Ok(());
             }
             let card = create_palette_card(
-                format!("画布提色 ({})", colors.len()),
+                "画布提色".to_string(),
                 &colors,
                 core.palette_cards.len(),
             );
@@ -4598,9 +4658,15 @@ impl misarin::Commands for MisaRinEngine {
 
     fn add_reference_from_canvas(&mut self) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let (w, h, rgba, title) = {
+            let (doc_id, w, h, rgba, title) = {
                 let doc = core.active_doc_mut();
-                (doc.width, doc.height, doc.ensure_composite_rgba(false), doc.title.clone())
+                (
+                    doc.id.clone(),
+                    doc.width,
+                    doc.height,
+                    doc.ensure_composite_rgba(false),
+                    doc.title.clone(),
+                )
             };
             let card = create_reference_card(
                 format!("快照: {title}"),
@@ -4608,13 +4674,15 @@ impl misarin::Commands for MisaRinEngine {
                 h,
                 rgba,
                 core.reference_cards.len(),
+                Some(doc_id),
             );
             core.active_reference_id = card.id.clone();
             core.reference_cards.push(card);
+            core.sync_live_canvas_ref_flag();
             core.panels.reference_panel_open = true;
             core.panels.reference_open_revision = core.panels.reference_open_revision.saturating_add(1);
             native_bridge::bump_ref_revision();
-            core.status_notice = "已从画布创建参考图卡片".to_string();
+            core.status_notice = "已从画布创建实时参考图卡片".to_string();
             Ok(())
         })
     }
@@ -4636,6 +4704,7 @@ impl misarin::Commands for MisaRinEngine {
                 decoded.height,
                 decoded.rgba,
                 core.reference_cards.len(),
+                None,
             );
             core.active_reference_id = card.id.clone();
             core.reference_cards.push(card);
@@ -4733,6 +4802,7 @@ impl misarin::Commands for MisaRinEngine {
                     .map(|c| c.id.clone())
                     .unwrap_or_default();
             }
+            core.sync_live_canvas_ref_flag();
             native_bridge::bump_ref_revision();
             Ok(())
         })
@@ -4769,15 +4839,20 @@ impl misarin::Commands for MisaRinEngine {
     }
 
     // =========================================================================
-    // Minecraft Bedrock 3D Reference Model & Offline Bake
+    // Minecraft Bedrock 3D Reference Model & Offline Bake (100% Non-Blocking Async)
     // =========================================================================
 
     fn select_bedrock_model(&mut self, kind: BedrockModelKind) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.bedrock_state.model_kind = kind.clone();
-            core.bedrock_state.model_name = core.bedrock_host.model_display_name(kind);
-            core.refresh_bedrock_preview()
-                .map_err(|e| CommandError::new("bedrock_render_failed", e))?;
+            core.bedrock_state.model_name = core.bedrock_host.model_display_name(kind.clone());
+            if kind != BedrockModelKind::Custom {
+                core.bedrock_bake_custom_mesh = None;
+            }
+            core.schedule_bedrock_camera_render();
+            if core.active_dialog == DialogKind::BedrockBake {
+                core.schedule_bedrock_bake_preview();
+            }
             Ok(())
         })
     }
@@ -4785,14 +4860,29 @@ impl misarin::Commands for MisaRinEngine {
     fn import_bedrock_model_json(&mut self, path: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             let json_text = file_io::read_string(&path)?;
-            let name = core
+            #[cfg(not(target_family = "wasm"))]
+            let source_path = if file_io::is_url_target(&path) {
+                bern::files::file_path(&path)
+            } else {
+                Some(PathBuf::from(&path))
+            };
+            #[cfg(target_family = "wasm")]
+            let source_path: Option<PathBuf> = None;
+
+            let (name, mesh) = core
                 .bedrock_host
-                .import_custom_model_json(&json_text)
+                .parse_custom_model_json_with_path(&json_text, source_path.as_deref())
                 .map_err(|e| CommandError::new("bedrock_import_failed", e))?;
+            let _ = core
+                .bedrock_host
+                .import_custom_model_json_with_path(&json_text, source_path.as_deref());
             core.bedrock_state.model_kind = BedrockModelKind::Custom;
             core.bedrock_state.model_name = name;
-            core.refresh_bedrock_preview()
-                .map_err(|e| CommandError::new("bedrock_render_failed", e))?;
+            core.bedrock_bake_custom_mesh = Some(mesh);
+            core.schedule_bedrock_camera_render();
+            if core.active_dialog == DialogKind::BedrockBake {
+                core.schedule_bedrock_bake_preview();
+            }
             Ok(())
         })
     }
@@ -4801,8 +4891,10 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(false, |core| {
             core.bedrock_state.active_animation = animation_name;
             core.bedrock_state.anim_time_sec = 0.0;
-            core.refresh_bedrock_preview()
-                .map_err(|e| CommandError::new("bedrock_render_failed", e))?;
+            core.schedule_bedrock_camera_render();
+            if core.active_dialog == DialogKind::BedrockBake {
+                core.schedule_bedrock_bake_preview();
+            }
             Ok(())
         })
     }
@@ -4811,17 +4903,41 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(false, |core| {
             core.bedrock_state.playing = playing;
             core.bedrock_state.anim_time_sec = time_sec.max(0.0);
-            core.refresh_bedrock_preview()
-                .map_err(|e| CommandError::new("bedrock_render_failed", e))?;
+            core.schedule_bedrock_camera_render();
+            if core.active_dialog == DialogKind::BedrockBake {
+                core.schedule_bedrock_bake_preview();
+            }
             Ok(())
         })
     }
 
     fn step_bedrock_animation(&mut self, delta_sec: f64) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            core.bedrock_state.anim_time_sec = (core.bedrock_state.anim_time_sec + delta_sec).max(0.0);
-            core.refresh_bedrock_preview()
-                .map_err(|e| CommandError::new("bedrock_render_failed", e))?;
+            let delta = if delta_sec.is_finite() { delta_sec } else { 0.0 };
+            core.bedrock_state.anim_time_sec = (core.bedrock_state.anim_time_sec + delta).max(0.0);
+
+            let playing_cards: Vec<String> = core
+                .bedrock_scenes
+                .iter_mut()
+                .filter(|(_, s)| s.playing && !s.animation_name.trim().is_empty())
+                .map(|(id, s)| {
+                    s.anim_time_sec = (s.anim_time_sec + delta).max(0.0);
+                    id.clone()
+                })
+                .collect();
+            for cid in playing_cards {
+                core.schedule_bedrock_card_render(&cid);
+            }
+            if core.active_dialog == DialogKind::BedrockActions
+                && !core.bedrock_actions_state.selected_animation.trim().is_empty()
+            {
+                core.bedrock_actions_anim_time_sec =
+                    (core.bedrock_actions_anim_time_sec + delta).max(0.0);
+                core.schedule_bedrock_actions_render();
+            }
+            if core.active_dialog == DialogKind::BedrockBake {
+                core.schedule_bedrock_bake_preview();
+            }
             Ok(())
         })
     }
@@ -4837,15 +4953,21 @@ impl misarin::Commands for MisaRinEngine {
             core.bedrock_state.pitch_deg = pitch_deg.clamp(-89.0, 89.0);
             core.bedrock_state.zoom = zoom.clamp(0.35, 6.0);
             core.schedule_bedrock_camera_render();
+            if core.active_dialog == DialogKind::BedrockBake {
+                core.schedule_bedrock_bake_preview();
+            }
             Ok(())
         })
     }
 
     fn set_bedrock_view_mode(&mut self, mode: BedrockViewMode) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            core.bedrock_state.view_mode = mode;
-            core.refresh_bedrock_preview()
-                .map_err(|e| CommandError::new("bedrock_render_failed", e))?;
+            core.bedrock_state.view_mode = mode.clone();
+            core.bedrock_state.bake.view_mode = mode;
+            core.schedule_bedrock_camera_render();
+            if core.active_dialog == DialogKind::BedrockBake {
+                core.schedule_bedrock_bake_preview();
+            }
             Ok(())
         })
     }
@@ -4854,11 +4976,23 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(false, |core| {
             let last_url = core.bedrock_state.bake.last_baked_url.clone();
             let last_path = core.bedrock_state.bake.last_export_path.clone();
+            let card_id = core.bedrock_state.bake.card_id.clone();
+            let viewport_id = if bake.viewport_id.trim().is_empty() {
+                core.bedrock_state.bake.viewport_id.clone()
+            } else {
+                bake.viewport_id.clone()
+            };
+            let vp_rev = core.bedrock_state.bake.viewport_revision;
             core.bedrock_state.bake = bake;
             core.bedrock_state.bake.custom_width = core.bedrock_state.bake.custom_width.clamp(64, 8192);
             core.bedrock_state.bake.custom_height = core.bedrock_state.bake.custom_height.clamp(64, 8192);
             core.bedrock_state.bake.last_baked_url = last_url;
             core.bedrock_state.bake.last_export_path = last_path;
+            if core.bedrock_state.bake.card_id.trim().is_empty() {
+                core.bedrock_state.bake.card_id = card_id;
+            }
+            core.bedrock_state.bake.viewport_id = viewport_id;
+            core.bedrock_state.bake.viewport_revision = vp_rev;
             core.schedule_bedrock_bake_preview();
             Ok(())
         })
@@ -4889,8 +5023,8 @@ impl misarin::Commands for MisaRinEngine {
             b.show_sky = show_sky;
             b.show_ground = show_ground;
             b.transparent_bg = transparent_bg;
-            b.brightness = brightness.clamp(0.2, 2.5);
-            b.contrast = contrast.clamp(0.2, 2.5);
+            b.brightness = brightness.clamp(0.5, 2.0);
+            b.contrast = contrast.clamp(0.0, 2.0);
             b.resolution = resolution;
             b.custom_width = custom_width.clamp(64, 8192);
             b.custom_height = custom_height.clamp(64, 8192);
@@ -4901,65 +5035,60 @@ impl misarin::Commands for MisaRinEngine {
 
     fn render_bedrock_bake_preview(&mut self) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let (w, h, rgba) = {
-                let doc = core.active_doc_mut();
-                (doc.width, doc.height, doc.ensure_composite_rgba(false))
-            };
-            let png = core
-                .bedrock_host
-                .render_bake_png(
-                    core.bedrock_state.model_kind.clone(),
-                    &core.bedrock_state.active_animation,
-                    core.bedrock_state.anim_time_sec,
-                    core.bedrock_state.yaw_deg,
-                    core.bedrock_state.pitch_deg,
-                    core.bedrock_state.zoom,
-                    &core.bedrock_state.bake,
-                    &rgba,
-                    w,
-                    h,
-                    Some(320),
-                )
-                .map_err(|e| CommandError::new("bedrock_bake_failed", e))?;
-            core.bedrock_state.bake.last_baked_url = mem_images::put_png("bedrock/bake_preview", png);
-            core.bedrock_bake_preview_gen = core.bedrock_bake_preview_gen.wrapping_add(1);
-            core.status_notice = "Bedrock 烘焙预览已完成".to_string();
+            core.schedule_bedrock_bake_preview();
+            core.status_notice = "正在后台刷新 Bedrock 烘焙预览…".to_string();
             Ok(())
         })
     }
 
     fn export_bedrock_bake_png(&mut self, output_path: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let (w, h, rgba) = {
-                let doc = core.active_doc_mut();
-                (doc.width, doc.height, doc.ensure_composite_rgba(false))
-            };
-            let png = core
-                .bedrock_host
-                .render_bake_png(
-                    core.bedrock_state.model_kind.clone(),
-                    &core.bedrock_state.active_animation,
-                    core.bedrock_state.anim_time_sec,
-                    core.bedrock_state.yaw_deg,
-                    core.bedrock_state.pitch_deg,
-                    core.bedrock_state.zoom,
-                    &core.bedrock_state.bake,
-                    &rgba,
-                    w,
-                    h,
-                    None,
-                )
-                .map_err(|e| CommandError::new("bedrock_bake_failed", e))?;
-            let target = file_io::normalize_download_ext(&output_path, "png");
-            let display = file_io::write_bytes(&target, &png)?;
-            core.bedrock_state.bake.last_baked_url = mem_images::put_png("bedrock/bake_export", png);
-            core.bedrock_bake_preview_gen = core.bedrock_bake_preview_gen.wrapping_add(1);
-            core.bedrock_state.bake.last_export_path = Some(if file_io::is_url_target(&target) {
-                display.clone()
-            } else {
-                target
-            });
-            core.status_notice = format!("已导出 Bedrock 烘焙图: {display}");
+            core.schedule_bedrock_bake_export_png(output_path)
+                .map_err(|e| CommandError::new("bedrock_bake_failed", e))
+        })
+    }
+
+    fn apply_bedrock_bake_atmosphere(
+        &mut self,
+        atmosphere: BakeAtmosphere,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.apply_bedrock_bake_atmosphere(atmosphere);
+            Ok(())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn set_bedrock_bake_studio_params(
+        &mut self,
+        ground_material: BakeGroundMaterial,
+        quality: BakeQuality,
+        sun_azimuth_deg: f64,
+        cloud_coverage: f64,
+        atmosphere_density: f64,
+        surface_roughness: f64,
+        surface_clearcoat: f64,
+        surface_metallic: f64,
+        edge_bevel: f64,
+        bloom_strength: f64,
+        fov_deg: f64,
+        dof_aperture: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.set_bedrock_bake_studio_params(
+                ground_material,
+                quality,
+                sun_azimuth_deg,
+                cloud_coverage,
+                atmosphere_density,
+                surface_roughness,
+                surface_clearcoat,
+                surface_metallic,
+                edge_bevel,
+                bloom_strength,
+                fov_deg,
+                dof_aperture,
+            );
             Ok(())
         })
     }
@@ -5316,9 +5445,11 @@ impl misarin::Commands for MisaRinEngine {
 
     fn cube3d_insert_to_canvas_layer(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            let out_w = core.cube3d_state.output_width.clamp(64, 4096) as u32;
+            let out_h = core.cube3d_state.output_height.clamp(64, 4096) as u32;
             let (rw, rh, rgba) = core
                 .cube3d_host
-                .render_rgba(&core.cube3d_state, 640, 360)
+                .render_rgba_sized(&core.cube3d_state, out_w, out_h, false)
                 .map_err(|e| CommandError::new("cube3d_render_failed", e))?;
             let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
@@ -5330,7 +5461,7 @@ impl misarin::Commands for MisaRinEngine {
             doc.mark_changed(true);
             core.schedule_thumbnail_refresh();
             core.active_dialog = DialogKind::None;
-            core.status_notice = "已将 3D 艺术字插入画布图层".to_string();
+            core.status_notice = format!("已将 3D 艺术字 ({rw}×{rh}) 插入画布图层");
             Ok(())
         })
     }
@@ -5348,6 +5479,8 @@ impl misarin::Commands for MisaRinEngine {
                 CubeExportFormat::Obj => "obj",
                 CubeExportFormat::Stl => "stl",
             };
+            core.cube3d_state.export_format = format.clone();
+            core.cube3d_state.suggested_export_name = Cube3dHost::suggested_export_name(&format);
             let bytes = core
                 .cube3d_host
                 .export_bytes(&core.cube3d_state, format)
@@ -6802,6 +6935,946 @@ impl misarin::Commands for MisaRinEngine {
             Ok(())
         })
     }
+
+    // =========================================================================
+    // External Plugins Runtime & Declarative Plugin UI
+    // =========================================================================
+
+    fn refresh_plugins(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.plugins.refresh();
+            core.plugins.last_notice = "已刷新插件列表".to_string();
+            core.status_notice = core.plugins.last_notice.clone();
+            Ok(())
+        })
+    }
+
+    fn set_plugin_enabled(&mut self, plugin_id: String, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let was_disabled = core
+                .plugins
+                .set_enabled(&plugin_id, enabled)
+                .map_err(|e| CommandError::new("plugin_error", e))?;
+            if was_disabled || !enabled {
+                core.cleanup_disabled_plugin(&plugin_id);
+            }
+            core.status_notice = core.plugins.last_notice.clone();
+            Ok(())
+        })
+    }
+
+    fn install_plugin_from_path(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let _id = core
+                .plugins
+                .install_from_path(&path)
+                .map_err(|e| CommandError::new("plugin_install_failed", e))?;
+            core.status_notice = core.plugins.last_notice.clone();
+            Ok(())
+        })
+    }
+
+    fn uninstall_plugin(&mut self, plugin_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.cleanup_disabled_plugin(&plugin_id);
+            core.plugins
+                .uninstall(&plugin_id)
+                .map_err(|e| CommandError::new("plugin_uninstall_failed", e))?;
+            core.status_notice = core.plugins.last_notice.clone();
+            Ok(())
+        })
+    }
+
+    fn invoke_plugin_menu(
+        &mut self,
+        plugin_id: String,
+        action_id: String,
+        payload_json: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let payload = if payload_json.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str::<Value>(&payload_json).unwrap_or_else(|_| json!({}))
+            };
+            core.plugins
+                .invoke_hook(
+                    &plugin_id,
+                    "onMenuAction",
+                    vec![Value::String(action_id), payload],
+                )
+                .map_err(|e| CommandError::new("plugin_exec_failed", e))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plugin_open_floating_card(
+        &mut self,
+        plugin_id: String,
+        card_id: String,
+        title: String,
+        subtitle: String,
+        width: f64,
+        height: f64,
+        viewport_id: String,
+        show_zoom_slider: bool,
+        zoom: f64,
+        zoom_min: f64,
+        zoom_max: f64,
+        show_six_view_labels: bool,
+        actions_json: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let cid = if card_id.trim().is_empty() {
+                let seq = core.next_card_seq;
+                core.next_card_seq = core.next_card_seq.wrapping_add(1);
+                format!("{plugin_id}_card_{seq}")
+            } else {
+                card_id.trim().to_string()
+            };
+            let actions = parse_floating_card_actions_json(&actions_json);
+            let z = core.next_card_z_order;
+            core.next_card_z_order += 1;
+            let min_z = zoom_min.max(0.05);
+            let max_z = zoom_max.max(min_z);
+            let clamped_zoom = zoom.clamp(min_z, max_z);
+
+            if let Some(existing) = core.floating_cards.iter_mut().find(|c| c.id == cid) {
+                existing.plugin_id = plugin_id;
+                existing.title = title;
+                existing.subtitle = subtitle;
+                existing.width = width.clamp(180.0, 1600.0);
+                existing.height = height.clamp(160.0, 1400.0);
+                existing.z_order = z;
+                existing.viewport_id = viewport_id;
+                existing.show_zoom_slider = show_zoom_slider;
+                existing.zoom = clamped_zoom;
+                existing.zoom_min = min_z;
+                existing.zoom_max = max_z;
+                existing.show_six_view_labels = show_six_view_labels;
+                existing.actions = actions;
+            } else {
+                let cascade = (core.floating_cards.len() % 8) as f64 * 28.0;
+                core.floating_cards.push(FloatingCardState {
+                    id: cid,
+                    plugin_id,
+                    title,
+                    subtitle,
+                    x: 28.0 + cascade,
+                    y: 28.0 + cascade,
+                    width: width.clamp(180.0, 1600.0),
+                    height: height.clamp(160.0, 1400.0),
+                    z_order: z,
+                    viewport_id,
+                    viewport_revision: 0,
+                    viewport_url: mem_images::blank_placeholder(),
+                    show_zoom_slider,
+                    zoom: clamped_zoom,
+                    zoom_min: min_z,
+                    zoom_max: max_z,
+                    show_six_view_labels,
+                    actions,
+                });
+            }
+            Ok(())
+        })
+    }
+
+    fn plugin_update_floating_card(
+        &mut self,
+        card_id: String,
+        title: String,
+        subtitle: String,
+        zoom: f64,
+        show_six_view_labels: bool,
+        actions_json: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let Some(card) = core.floating_cards.iter_mut().find(|c| c.id == card_id) else {
+                return Err(CommandError::new("not_found", "未找到悬浮卡片"));
+            };
+            if !title.is_empty() {
+                card.title = title;
+            }
+            card.subtitle = subtitle;
+            if zoom.is_finite() && zoom > 0.0 {
+                card.zoom = zoom.clamp(card.zoom_min.max(0.05), card.zoom_max.max(0.05));
+            }
+            card.show_six_view_labels = show_six_view_labels;
+            if !actions_json.trim().is_empty() {
+                card.actions = parse_floating_card_actions_json(&actions_json);
+            }
+            Ok(())
+        })
+    }
+
+    fn plugin_close_floating_card(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.close_floating_card(&card_id);
+            Ok(())
+        })
+    }
+
+    fn plugin_focus_floating_card(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.focus_floating_card(&card_id);
+            Ok(())
+        })
+    }
+
+    fn plugin_move_floating_card(
+        &mut self,
+        card_id: String,
+        dx: f64,
+        dy: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.move_floating_card(&card_id, dx, dy);
+            Ok(())
+        })
+    }
+
+    fn plugin_set_floating_card_zoom(
+        &mut self,
+        card_id: String,
+        zoom: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.set_floating_card_zoom(&card_id, zoom);
+            Ok(())
+        })
+    }
+
+    fn plugin_card_action(
+        &mut self,
+        card_id: String,
+        action_id: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let Some(plugin_id) = core
+                .floating_cards
+                .iter()
+                .find(|c| c.id == card_id)
+                .map(|c| c.plugin_id.clone())
+            else {
+                return Err(CommandError::new("not_found", "未找到悬浮卡片"));
+            };
+            if action_id == "close" && !core.plugins.is_enabled(&plugin_id) {
+                core.close_floating_card(&card_id);
+                return Ok(());
+            }
+            core.plugins
+                .invoke_hook(
+                    &plugin_id,
+                    "onCardAction",
+                    vec![
+                        Value::String(card_id),
+                        Value::String(action_id),
+                        json!({}),
+                    ],
+                )
+                .map_err(|e| CommandError::new("plugin_exec_failed", e))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plugin_open_modal(
+        &mut self,
+        plugin_id: String,
+        modal_id: String,
+        title: String,
+        description: String,
+        viewport_id: String,
+        fields_json: String,
+        primary_action_id: String,
+        primary_action_label: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let vp_rev = if viewport_id.trim().is_empty() {
+                0
+            } else {
+                native_bridge::viewport3d_revision(&viewport_id) as i64
+            };
+            core.plugin_modal = PluginModalState {
+                active: true,
+                plugin_id,
+                modal_id,
+                title,
+                description,
+                viewport_id,
+                viewport_revision: vp_rev,
+                viewport_url: mem_images::blank_placeholder(),
+                fields: parse_plugin_modal_fields_json(&fields_json),
+                primary_action_id,
+                primary_action_label,
+            };
+            core.active_dialog = DialogKind::PluginModal;
+            Ok(())
+        })
+    }
+
+    fn plugin_modal_set_field(
+        &mut self,
+        field_id: String,
+        value_text: String,
+        value_num: f64,
+        value_bool: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if let Some(field) = core
+                .plugin_modal
+                .fields
+                .iter_mut()
+                .find(|f| f.id == field_id)
+            {
+                field.value_text = value_text;
+                if value_num.is_finite() {
+                    field.value_num = value_num.clamp(field.min_num, field.max_num.max(field.min_num));
+                }
+                field.value_bool = value_bool;
+            }
+            Ok(())
+        })
+    }
+
+    fn plugin_modal_action(&mut self, action_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if !core.plugin_modal.active {
+                return Err(CommandError::new("invalid_state", "当前无打开的插件弹窗"));
+            }
+            if action_id == "close" {
+                core.plugin_modal = default_plugin_modal_state();
+                if core.active_dialog == DialogKind::PluginModal {
+                    core.active_dialog = DialogKind::None;
+                }
+                return Ok(());
+            }
+            let plugin_id = core.plugin_modal.plugin_id.clone();
+            let modal_id = core.plugin_modal.modal_id.clone();
+            let mut fields_map = serde_json::Map::new();
+            for f in &core.plugin_modal.fields {
+                fields_map.insert(
+                    f.id.clone(),
+                    json!({
+                        "text": f.value_text,
+                        "num": f.value_num,
+                        "bool": f.value_bool,
+                    }),
+                );
+            }
+            core.plugins
+                .invoke_hook(
+                    &plugin_id,
+                    "onModalAction",
+                    vec![
+                        Value::String(modal_id),
+                        Value::String(action_id),
+                        json!({ "fields": fields_map }),
+                    ],
+                )
+                .map_err(|e| CommandError::new("plugin_exec_failed", e))
+        })
+    }
+
+    // =========================================================================
+    // Host 3D High-Performance Primitives
+    // =========================================================================
+
+    fn host3d_open_bedrock_card(
+        &mut self,
+        model_kind: BedrockModelKind,
+        import_json_path: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let card_id = core
+                .open_bedrock_floating_card(model_kind, &import_json_path)
+                .map_err(|e| CommandError::new("host3d_open_failed", e))?;
+            core.status_notice = format!("已打开 3D 参考模型卡片 ({card_id})");
+            Ok(())
+        })
+    }
+
+    fn host3d_bedrock_card_refresh_texture(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.bedrock_cached_skin = None;
+            if card_id.trim().is_empty() {
+                let ids: Vec<String> = core.bedrock_scenes.keys().cloned().collect();
+                for id in ids {
+                    core.schedule_bedrock_card_render(&id);
+                }
+            } else {
+                if !core.bedrock_scenes.contains_key(&card_id) {
+                    return Err(CommandError::new("not_found", "未找到目标 3D 卡片"));
+                }
+                core.schedule_bedrock_card_render(&card_id);
+            }
+            core.status_notice = "已刷新 3D 皮肤贴图".to_string();
+            Ok(())
+        })
+    }
+
+    fn host3d_bedrock_card_reset_camera(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let vp = format!("bedrock:card:{card_id}");
+            if !core.host3d_viewport_reset(&vp) {
+                return Err(CommandError::new("not_found", "未找到目标 3D 卡片"));
+            }
+            Ok(())
+        })
+    }
+
+    fn host3d_bedrock_card_toggle_six_view(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let Some((model_kind, next_mode)) = core.bedrock_scenes.get_mut(&card_id).map(|scene| {
+                if scene.model_kind != BedrockModelKind::Cube {
+                    scene.view_mode = match scene.view_mode {
+                        BedrockViewMode::SixView => BedrockViewMode::Single,
+                        _ => BedrockViewMode::SixView,
+                    };
+                }
+                (scene.model_kind.clone(), scene.view_mode.clone())
+            }) else {
+                return Err(CommandError::new("not_found", "未找到目标 3D 卡片"));
+            };
+            if let Some(card) = core.floating_cards.iter_mut().find(|c| c.id == card_id) {
+                card.show_six_view_labels = next_mode == BedrockViewMode::SixView;
+                card.actions = build_bedrock_card_actions(&model_kind, &next_mode);
+            }
+            core.schedule_bedrock_card_render(&card_id);
+            Ok(())
+        })
+    }
+
+    fn host3d_bedrock_card_open_actions(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.open_bedrock_actions_modal(&card_id)
+                .map_err(|e| CommandError::new("host3d_actions_failed", e))
+        })
+    }
+
+    fn host3d_bedrock_actions_set_filter(
+        &mut self,
+        search: String,
+        category: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.bedrock_actions_state.search = search;
+            core.bedrock_actions_state.category = if category.trim().is_empty() {
+                "all".to_string()
+            } else {
+                category
+            };
+            core.rebuild_filtered_bedrock_animations();
+            Ok(())
+        })
+    }
+
+    fn host3d_bedrock_actions_select(&mut self, animation_name: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let is_dynamic = core
+                .bedrock_state
+                .animations
+                .iter()
+                .find(|a| a.name == animation_name)
+                .is_some_and(|a| a.is_dynamic);
+            core.bedrock_actions_state.selected_animation = animation_name.clone();
+            core.bedrock_actions_anim_time_sec = 0.0;
+            let card_id = core.bedrock_actions_state.card_id.clone();
+            if let Some(scene) = core.bedrock_scenes.get_mut(&card_id) {
+                scene.animation_name = animation_name.clone();
+                scene.anim_time_sec = 0.0;
+                scene.playing = is_dynamic && !animation_name.trim().is_empty();
+                if let Some(card) = core.floating_cards.iter_mut().find(|c| c.id == card_id) {
+                    card.subtitle = if animation_name.trim().is_empty() {
+                        "无动作".to_string()
+                    } else {
+                        animation_name.clone()
+                    };
+                }
+                core.schedule_bedrock_card_render(&card_id);
+            }
+            core.bedrock_state.active_animation = animation_name;
+            core.bedrock_state.anim_time_sec = 0.0;
+            core.bedrock_state.playing = is_dynamic;
+            core.schedule_bedrock_actions_render();
+            Ok(())
+        })
+    }
+
+    fn host3d_bedrock_card_open_bake(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.sync_bedrock_bake_from_card(&card_id);
+            core.active_dialog = DialogKind::BedrockBake;
+            core.schedule_bedrock_bake_preview();
+            Ok(())
+        })
+    }
+
+    fn host3d_bedrock_bake_step_time(&mut self, delta_sec: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let delta = if delta_sec.is_finite() { delta_sec } else { 0.0 };
+            if core.bedrock_state.bake.animate_time {
+                // Advance 24h daylight cycle (~2.0 hours per second of real time)
+                core.bedrock_state.bake.time_hours =
+                    (core.bedrock_state.bake.time_hours + delta * 2.0).rem_euclid(24.0);
+            } else if !core.bedrock_state.active_animation.trim().is_empty() {
+                core.bedrock_state.anim_time_sec =
+                    (core.bedrock_state.anim_time_sec + delta).max(0.0);
+            }
+            core.schedule_bedrock_bake_preview();
+            Ok(())
+        })
+    }
+
+    fn host3d_bedrock_bake_insert_to_canvas(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.schedule_bedrock_bake_insert_to_canvas()
+                .map_err(|e| CommandError::new("bedrock_bake_failed", e))
+        })
+    }
+
+    fn host3d_viewport_orbit(
+        &mut self,
+        viewport_id: String,
+        dyaw_deg: f64,
+        dpitch_deg: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.host3d_viewport_orbit(&viewport_id, dyaw_deg, dpitch_deg);
+            Ok(())
+        })
+    }
+
+    fn host3d_viewport_zoom(
+        &mut self,
+        viewport_id: String,
+        factor: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.host3d_viewport_zoom(&viewport_id, factor);
+            Ok(())
+        })
+    }
+
+    fn host3d_viewport_reset(&mut self, viewport_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.host3d_viewport_reset(&viewport_id);
+            Ok(())
+        })
+    }
+
+    fn host3d_open_cube3d_modal(&mut self) -> Result<(), CommandError> {
+        self.open_dialog(DialogKind::Cube3dText)?;
+        self.with_core(false, |core| {
+            core.schedule_cube3d_render();
+            Ok(())
+        })
+    }
+
+    fn cube3d_set_output_size(&mut self, width: i64, height: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.cube3d_state.output_width = width.clamp(64, 4096);
+            core.cube3d_state.output_height = height.clamp(64, 4096);
+            Ok(())
+        })
+    }
+
+    fn cube3d_set_fov(&mut self, fov_deg: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let clamped = if fov_deg.is_finite() {
+                fov_deg.clamp(0.0, 120.0)
+            } else {
+                35.0
+            };
+            core.cube3d_state.fov_deg = clamped;
+            core.schedule_cube3d_render();
+            Ok(())
+        })
+    }
+
+    fn cube3d_set_export_format(&mut self, format: CubeExportFormat) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.cube3d_state.suggested_export_name = Cube3dHost::suggested_export_name(&format);
+            core.cube3d_state.export_format = format;
+            Ok(())
+        })
+    }
+
+    fn cube3d_set_active_face_texture_path(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let face = core.cube3d_state.active_face.clone();
+            let sel = core.cube3d_state.selected_object_id.clone();
+            let idx = core
+                .cube3d_state
+                .objects
+                .iter()
+                .position(|o| o.id == sel)
+                .unwrap_or(0);
+            let obj = core
+                .cube3d_state
+                .objects
+                .get_mut(idx)
+                .ok_or_else(|| CommandError::new("not_found", "未找到 3D 文本对象"))?;
+            let mut slot = get_face_slot(obj, &face);
+            slot.texture_path = path.trim().to_string();
+            if !slot.texture_path.is_empty() {
+                slot.mode = CubeMaterialMode::Texture;
+            }
+            apply_face_slot(obj, face, slot.clone());
+            core.cube3d_state.active_face_slot = slot;
+            core.schedule_cube3d_render();
+            Ok(())
+        })
+    }
+}
+
+/// Install an in-process `bern::script::CliDispatcher` backed directly by this engine's `CoreState`.
+///
+/// Used in headless integration tests where no full `bern::run` host is mounted; enforces each
+/// plugin's `CliPolicy` allowlist and executes `misarin.*` commands off the Boa thread so locks
+/// never deadlock.
+impl MisaRinEngine {
+    pub fn install_in_process_cli_host(&self) -> bern::script::CliRegistration {
+        struct CoreCliDispatcher {
+            core: Arc<Mutex<CoreState>>,
+        }
+
+        impl bern::script::CliDispatcher for CoreCliDispatcher {
+            fn dispatch(
+                &self,
+                input: bern::script::CliInput,
+                policy: Arc<bern::script::CliPolicy>,
+                done: Box<dyn FnOnce(std::result::Result<Value, bern::script::CliError>) + Send>,
+            ) {
+                let (target, params): (String, serde_json::Map<String, Value>) = match input {
+                    bern::script::CliInput::Command { target, params, .. } => (target, params),
+                    bern::script::CliInput::Line { line, .. } => {
+                        let parts = bern::script::split_line(&line).unwrap_or_default();
+                        let target = parts.first().cloned().unwrap_or_default();
+                        (target, serde_json::Map::new())
+                    }
+                    bern::script::CliInput::Args { args, .. } => {
+                        let target = args.first().cloned().unwrap_or_default();
+                        (target, serde_json::Map::new())
+                    }
+                };
+
+                let kind = if target == "state" {
+                    bern::script::CliTargetKind::State
+                } else {
+                    bern::script::CliTargetKind::EngineCommand
+                };
+                if !policy.allows_target(&target, kind) {
+                    done(Err(bern::script::CliError::new(
+                        "permission_denied",
+                        format!("CliPolicy denied target: {target}"),
+                    )));
+                    return;
+                }
+
+                let core = Arc::clone(&self.core);
+                let run = move || {
+                    let result = dispatch_plugin_cli_on_core(&core, &target, &params);
+                    native_bridge::wake_ui();
+                    done(result);
+                };
+                #[cfg(not(target_family = "wasm"))]
+                std::thread::spawn(run);
+                #[cfg(target_family = "wasm")]
+                run();
+            }
+        }
+
+        bern::script::host::install_cli(Arc::new(CoreCliDispatcher {
+            core: Arc::clone(&self.inner),
+        }))
+    }
+}
+
+fn dispatch_plugin_cli_on_core(
+    core_arc: &Arc<Mutex<CoreState>>,
+    target: &str,
+    params: &serde_json::Map<String, Value>,
+) -> std::result::Result<Value, bern::script::CliError> {
+    let str_param = |k: &str| -> String {
+        params
+            .get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let f64_param = |k: &str, def: f64| -> f64 {
+        params.get(k).and_then(|v| v.as_f64()).unwrap_or(def)
+    };
+    let i64_param = |k: &str, def: i64| -> i64 {
+        params.get(k).and_then(|v| v.as_i64()).unwrap_or(def)
+    };
+    let bool_param = |k: &str, def: bool| -> bool {
+        params.get(k).and_then(|v| v.as_bool()).unwrap_or(def)
+    };
+
+    let mut core = core_arc
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let out: std::result::Result<Value, String> = match target {
+        "state" => Ok(json!({
+            "active_dialog": format!("{:?}", core.active_dialog),
+            "floating_card_count": core.floating_cards.len(),
+        })),
+        "misarin.host3d_open_bedrock_card" => {
+            let kind = match str_param("model_kind").as_str() {
+                "Alex" => BedrockModelKind::Alex,
+                "Cube" => BedrockModelKind::Cube,
+                "Custom" => BedrockModelKind::Custom,
+                _ => BedrockModelKind::Steve,
+            };
+            let path = str_param("import_json_path");
+            core.open_bedrock_floating_card(kind, &path)
+                .map(|cid| json!({ "ok": true, "card_id": cid }))
+        }
+        "misarin.host3d_bedrock_card_refresh_texture" => {
+            let cid = str_param("card_id");
+            core.bedrock_cached_skin = None;
+            if cid.is_empty() {
+                let ids: Vec<String> = core.bedrock_scenes.keys().cloned().collect();
+                for id in ids {
+                    core.schedule_bedrock_card_render(&id);
+                }
+            } else {
+                core.schedule_bedrock_card_render(&cid);
+            }
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_bedrock_card_reset_camera" => {
+            let cid = str_param("card_id");
+            let ok = core.host3d_viewport_reset(&format!("bedrock:card:{cid}"));
+            Ok(json!({ "ok": ok }))
+        }
+        "misarin.host3d_bedrock_card_toggle_six_view" => {
+            let cid = str_param("card_id");
+            if let Some((model_kind, next_mode)) = core.bedrock_scenes.get_mut(&cid).map(|s| {
+                if s.model_kind != BedrockModelKind::Cube {
+                    s.view_mode = match s.view_mode {
+                        BedrockViewMode::SixView => BedrockViewMode::Single,
+                        _ => BedrockViewMode::SixView,
+                    };
+                }
+                (s.model_kind.clone(), s.view_mode.clone())
+            }) {
+                if let Some(card) = core.floating_cards.iter_mut().find(|c| c.id == cid) {
+                    card.show_six_view_labels = next_mode == BedrockViewMode::SixView;
+                    card.actions = build_bedrock_card_actions(&model_kind, &next_mode);
+                }
+                core.schedule_bedrock_card_render(&cid);
+                Ok(json!({ "ok": true }))
+            } else {
+                Err(format!("card not found: {cid}"))
+            }
+        }
+        "misarin.host3d_bedrock_card_open_actions" => {
+            let cid = str_param("card_id");
+            core.open_bedrock_actions_modal(&cid)
+                .map(|()| json!({ "ok": true }))
+        }
+        "misarin.host3d_bedrock_actions_set_filter" => {
+            core.bedrock_actions_state.search = str_param("search");
+            let cat = str_param("category");
+            core.bedrock_actions_state.category = if cat.is_empty() { "all".into() } else { cat };
+            core.rebuild_filtered_bedrock_animations();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_bedrock_actions_select" => {
+            let anim = str_param("animation_name");
+            let is_dyn = core
+                .bedrock_state
+                .animations
+                .iter()
+                .find(|a| a.name == anim)
+                .is_some_and(|a| a.is_dynamic);
+            core.bedrock_actions_state.selected_animation = anim.clone();
+            let cid = core.bedrock_actions_state.card_id.clone();
+            if let Some(scene) = core.bedrock_scenes.get_mut(&cid) {
+                scene.animation_name = anim.clone();
+                scene.anim_time_sec = 0.0;
+                scene.playing = is_dyn && !anim.trim().is_empty();
+                if let Some(card) = core.floating_cards.iter_mut().find(|c| c.id == cid) {
+                    card.subtitle = if anim.trim().is_empty() {
+                        "无动作".into()
+                    } else {
+                        anim.clone()
+                    };
+                }
+                core.schedule_bedrock_card_render(&cid);
+            }
+            core.schedule_bedrock_actions_render();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_bedrock_card_open_bake" => {
+            let cid = str_param("card_id");
+            core.sync_bedrock_bake_from_card(&cid);
+            core.active_dialog = DialogKind::BedrockBake;
+            core.schedule_bedrock_bake_preview();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_bedrock_bake_step_time" => {
+            let delta = f64_param("delta_sec", 0.0);
+            if core.bedrock_state.bake.animate_time {
+                core.bedrock_state.bake.time_hours =
+                    (core.bedrock_state.bake.time_hours + delta * 2.0).rem_euclid(24.0);
+            }
+            core.schedule_bedrock_bake_preview();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_bedrock_bake_insert_to_canvas" => core
+            .schedule_bedrock_bake_insert_to_canvas()
+            .map(|()| json!({ "ok": true })),
+        "misarin.apply_bedrock_bake_atmosphere" => {
+            let atmosphere = match str_param("atmosphere").as_str() {
+                "SunsetClouds" | "sunset_clouds" => BakeAtmosphere::SunsetClouds,
+                "MoonlitNight" | "moonlit_night" => BakeAtmosphere::MoonlitNight,
+                "StudioFigure" | "studio_figure" => BakeAtmosphere::StudioFigure,
+                "TransparentCutout" | "transparent_cutout" => BakeAtmosphere::TransparentCutout,
+                _ => BakeAtmosphere::DawnWater,
+            };
+            core.apply_bedrock_bake_atmosphere(atmosphere);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.set_bedrock_bake_studio_params" => {
+            let ground_material = match str_param("ground_material").as_str() {
+                "WetReflective" | "wet_reflective" => BakeGroundMaterial::WetReflective,
+                "StudioFloor" | "studio_floor" => BakeGroundMaterial::StudioFloor,
+                "MatteGround" | "matte_ground" => BakeGroundMaterial::MatteGround,
+                "TransparentShadow" | "transparent_shadow" => BakeGroundMaterial::TransparentShadow,
+                _ => BakeGroundMaterial::WaterMirror,
+            };
+            let quality = match str_param("quality").as_str() {
+                "Fast" | "fast" => BakeQuality::Fast,
+                "Cinema" | "cinema" => BakeQuality::Cinema,
+                "Ultra" | "ultra" => BakeQuality::Ultra,
+                _ => BakeQuality::Standard,
+            };
+            let b = core.bedrock_state.bake.clone();
+            core.set_bedrock_bake_studio_params(
+                ground_material,
+                quality,
+                f64_param("sun_azimuth_deg", b.sun_azimuth_deg),
+                f64_param("cloud_coverage", b.cloud_coverage),
+                f64_param("atmosphere_density", b.atmosphere_density),
+                f64_param("surface_roughness", b.surface_roughness),
+                f64_param("surface_clearcoat", b.surface_clearcoat),
+                f64_param("surface_metallic", b.surface_metallic),
+                f64_param("edge_bevel", b.edge_bevel),
+                f64_param("bloom_strength", b.bloom_strength),
+                f64_param("fov_deg", b.fov_deg),
+                f64_param("dof_aperture", b.dof_aperture),
+            );
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_viewport_orbit" => {
+            let ok = core.host3d_viewport_orbit(
+                &str_param("viewport_id"),
+                f64_param("dyaw_deg", 0.0),
+                f64_param("dpitch_deg", 0.0),
+            );
+            Ok(json!({ "ok": ok }))
+        }
+        "misarin.host3d_viewport_zoom" => {
+            let ok = core.host3d_viewport_zoom(
+                &str_param("viewport_id"),
+                f64_param("factor", 1.0),
+            );
+            Ok(json!({ "ok": ok }))
+        }
+        "misarin.host3d_viewport_reset" => {
+            let ok = core.host3d_viewport_reset(&str_param("viewport_id"));
+            Ok(json!({ "ok": ok }))
+        }
+        "misarin.host3d_open_cube3d_modal" => {
+            core.active_dialog = DialogKind::Cube3dText;
+            core.schedule_cube3d_render();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.cube3d_set_output_size" => {
+            core.cube3d_state.output_width = i64_param("width", 1600).clamp(64, 4096);
+            core.cube3d_state.output_height = i64_param("height", 900).clamp(64, 4096);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.cube3d_set_fov" => {
+            core.cube3d_state.fov_deg = f64_param("fov_deg", 35.0).clamp(0.0, 120.0);
+            core.schedule_cube3d_render();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.plugin_open_floating_card" => {
+            let cid = {
+                let raw = str_param("card_id");
+                if raw.trim().is_empty() {
+                    let seq = core.next_card_seq;
+                    core.next_card_seq = core.next_card_seq.wrapping_add(1);
+                    format!("card_{seq}")
+                } else {
+                    raw
+                }
+            };
+            let z = core.next_card_z_order;
+            core.next_card_z_order += 1;
+            let cascade = (core.floating_cards.len() % 8) as f64 * 28.0;
+            let card = FloatingCardState {
+                id: cid.clone(),
+                plugin_id: str_param("plugin_id"),
+                title: str_param("title"),
+                subtitle: str_param("subtitle"),
+                x: 28.0 + cascade,
+                y: 28.0 + cascade,
+                width: f64_param("width", 420.0).clamp(180.0, 1600.0),
+                height: f64_param("height", 440.0).clamp(160.0, 1400.0),
+                z_order: z,
+                viewport_id: str_param("viewport_id"),
+                viewport_revision: 0,
+                viewport_url: mem_images::blank_placeholder(),
+                show_zoom_slider: bool_param("show_zoom_slider", true),
+                zoom: f64_param("zoom", 1.0),
+                zoom_min: f64_param("zoom_min", 0.35),
+                zoom_max: f64_param("zoom_max", 6.0),
+                show_six_view_labels: bool_param("show_six_view_labels", false),
+                actions: parse_floating_card_actions_json(&str_param("actions_json")),
+            };
+            if let Some(existing) = core.floating_cards.iter_mut().find(|c| c.id == cid) {
+                *existing = card;
+            } else {
+                core.floating_cards.push(card);
+            }
+            Ok(json!({ "ok": true, "card_id": cid }))
+        }
+        "misarin.plugin_close_floating_card" => {
+            let ok = core.close_floating_card(&str_param("card_id"));
+            Ok(json!({ "ok": ok }))
+        }
+        "misarin.plugin_open_modal" => {
+            core.plugin_modal = PluginModalState {
+                active: true,
+                plugin_id: str_param("plugin_id"),
+                modal_id: str_param("modal_id"),
+                title: str_param("title"),
+                description: str_param("description"),
+                viewport_id: str_param("viewport_id"),
+                viewport_revision: 0,
+                viewport_url: mem_images::blank_placeholder(),
+                fields: parse_plugin_modal_fields_json(&str_param("fields_json")),
+                primary_action_id: str_param("primary_action_id"),
+                primary_action_label: str_param("primary_action_label"),
+            };
+            core.active_dialog = DialogKind::PluginModal;
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.close_dialog" => {
+            core.active_dialog = DialogKind::None;
+            core.plugin_modal = default_plugin_modal_state();
+            Ok(json!({ "ok": true }))
+        }
+        other => Err(format!("unsupported in-process test CLI target: {other}")),
+    };
+    core.bridge_mutated = true;
+    out.map_err(|msg| bern::script::CliError::new("command_failed", msg))
 }
 
 /// Keep rin/blend imports clean when used by tests/consumers.

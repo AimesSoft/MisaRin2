@@ -1,7 +1,7 @@
 //! Shared in-process core state backing both `MisaRinEngine` (Bern commands) and
 //! `native_bridge` (120Hz `NativeView` pointer/gesture/composite/overlay FFI).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(not(target_family = "wasm"))]
@@ -9,6 +9,7 @@ use std::sync::{Condvar, OnceLock};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use bern::resources::Resources;
 use bern::CommandError;
 
 use misa_rin_creative::{
@@ -19,6 +20,10 @@ use misa_rin_creative::{
     StrokeDynamics, StrokePressureSimulator, StrokeStabilizer, TextEngine, TextHandleKind,
     TextLayoutGeometry,
 };
+#[cfg(not(target_family = "wasm"))]
+use misa_rin_creative::{gpu_pathtracer::gpu_safe_batch_spp, GpuPathTracerContext};
+#[cfg(target_family = "wasm")]
+use misa_rin_creative::GpuPathTraceScenePacket;
 use misa_rin_engine::{
     api::cpu_brush::cpu_brush_apply_streamline_samples,
     cpu_brush::cpu_brush_sample_segment_points_with_residual,
@@ -26,6 +31,7 @@ use misa_rin_engine::{
 use misa_rin_formats::{
     blend::{argb_to_rgba, rgba_to_argb},
     brush_library::{BrushLibrary, BrushPreset, BrushShape},
+    export::encode_png_rgba,
     palette::{
         default_builtin_palette_library, parse_palette_library_json,
         serialize_palette_library_json, PaletteColor, PaletteLibrary, StoredPaletteCard,
@@ -44,33 +50,36 @@ use misa_rin_formats::{
 #[cfg(not(target_family = "wasm"))]
 use misa_rin_formats::rin::ProjectSummary;
 use misa_rin_protocol::misarin::{
-    AppLocale, AppThemeMode, BakePreset, BakeResolution, BedrockBakeState, BedrockModelKind,
-    BedrockState, BedrockViewMode, BitmapExportFormat, BrushPresetInfo, BrushShapeInfo,
-    BrushShapeKind, CanvasTool, ColorPickerMode, ColorState, Cube3dTextState, CubeMaterialFace,
+    AppLocale, AppThemeMode, BakeAtmosphere, BakeGroundMaterial, BakePreset, BakeQuality,
+    BakeResolution, BedrockActionsModalState, BedrockBakeState, BedrockModelKind, BedrockState,
+    BedrockViewMode, BitmapExportFormat, BrushPresetInfo, BrushShapeInfo, BrushShapeKind,
+    CanvasTool, ColorPickerMode, ColorState, Cube3dTextState, CubeExportFormat, CubeMaterialFace,
     DarkThemeTone, DialogKind, ExportDialogState, ExportModeKind, FilterKind, FilterSessionState,
-    NamedOption, PaletteCardInfo, PaletteSwatchInfo, PerfMetrics, PreferencesState, PreferencesTab,
-    PressureProfile,
-    ProjectRecordInfo, ReferenceCardInfo, ResampleMode, SelectionShape, ShapeVariant, SprayMode,
-    State, StrokeSliderRange, SwallowColorLineMode, TextAlign, TextOrientation, TextToolState,
-    ToolSettings, ViewTransformState, WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
+    FloatingCardActionState, FloatingCardState, NamedOption, PaletteCardInfo, PaletteSwatchInfo,
+    PerfMetrics, PluginModalFieldKind, PluginModalFieldState, PluginModalState, PreferencesState,
+    PreferencesTab, PressureProfile, ProjectRecordInfo, ReferenceCardInfo, ResampleMode,
+    SelectionShape, ShapeVariant, SprayMode, State, StrokeSliderRange, SwallowColorLineMode,
+    TextAlign, TextOrientation, TextToolState, ToolSettings, ViewTransformState, WorkspaceLayout,
+    WorkspacePanelsState, WorkspaceTabSummary,
 };
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::{
-    bedrock_host::BedrockHost,
+    bedrock_host::{default_bedrock_bake_state, resolve_bake_dimensions, BedrockHost},
     clock::MonotonicInstant,
     cube3d_host::{default_cube_object, get_face_slot, Cube3dHost},
     document::{
         compute_filter_full_preview, default_spray_settings, filter_is_identity,
-        finalize_sampled_rgba_thumbnail, perspective_guide_eq, pressure_profile_to_creative,
-        render_argb_thumbnail_rgba, sample_rgba_thumbnail_strided, sanitize_perspective_guide,
+        perspective_guide_eq, pressure_profile_to_creative, render_fallback_thumbnail_from_raw,
+        sample_argb_raw_nearest, sample_rgba_raw_nearest, sanitize_perspective_guide,
         text_align_from_rin, text_align_to_rin, text_orientation_from_rin, text_orientation_to_rin,
         ActiveStrokeSession, ActiveTextPreview, BrushDrawParams, CurvePenInteractiveState,
         LayerMetaSnapshot, LayerOverflowBuffer, LiveDocument, LiveLayer, LiveReferenceCard,
         PerspectivePenPreview, SelectionPreviewOverlay, ShapePreviewOverlay,
-        LAYER_THUMB_CHECKER_CELL, NAV_THUMB_CHECKER_CELL,
+        LAYER_THUMB_CHECKER_CELL, LAYER_THUMB_MAX_SIDE, NAV_THUMB_CHECKER_CELL, NAV_THUMB_MAX_SIDE,
     },
-    mem_images,
+    file_io, mem_images,
+    plugin_manager::{default_plugin_modal_state, PluginManager},
     text_editor::{
         handle_kind_str, is_corner_handle, normalize_rotation_deg, resize_anchor_local,
         solve_origin_for_fixed_anchor, TextBoxHit, TextDraftSnapshot, TextEditorState,
@@ -381,11 +390,11 @@ impl ThumbDebouncer {
                                 && !doc.composite_cache_rgba.is_empty()
                                 && doc.composite_cache_rgba.len() >= required
                             {
-                                Some(sample_rgba_thumbnail_strided(
+                                Some(sample_rgba_raw_nearest(
                                     &doc.composite_cache_rgba,
                                     w,
                                     h,
-                                    256,
+                                    NAV_THUMB_MAX_SIDE,
                                 ))
                             } else {
                                 None
@@ -413,30 +422,44 @@ impl ThumbDebouncer {
                     // `Arc::strong_count` returns to 1 as fast as possible.
                     let mut rendered_layers = Vec::with_capacity(dirty_layers.len());
                     for (layer_id, orig_pixel_gen, pixels_arc) in dirty_layers {
-                        let (tw, th, thumb_rgba) = render_argb_thumbnail_rgba(
-                            &pixels_arc,
-                            w,
-                            h,
-                            128,
+                        let (raw_w, raw_h, raw_rgba) =
+                            sample_argb_raw_nearest(&pixels_arc, w, h, LAYER_THUMB_MAX_SIDE);
+                        drop(pixels_arc);
+                        let (fb_w, fb_h, fb_rgba) = render_fallback_thumbnail_from_raw(
+                            &raw_rgba,
+                            raw_w,
+                            raw_h,
+                            LAYER_THUMB_MAX_SIDE,
                             LAYER_THUMB_CHECKER_CELL,
                         );
-                        drop(pixels_arc);
-                        let url = mem_images::put_rgba(
+                        let url = mem_images::put_pixel_thumbnail(
                             &format!("layer/{doc_id}/{layer_id}"),
-                            &thumb_rgba,
-                            tw,
-                            th,
+                            &raw_rgba,
+                            raw_w,
+                            raw_h,
+                            &fb_rgba,
+                            fb_w,
+                            fb_h,
                         );
                         rendered_layers.push((layer_id, orig_pixel_gen, url));
                     }
-                    let nav_url = nav_sample.map(|(nw, nh, mut nav_rgba)| {
-                        finalize_sampled_rgba_thumbnail(
-                            &mut nav_rgba,
-                            nw,
-                            nh,
+                    let nav_url = nav_sample.map(|(raw_w, raw_h, raw_rgba)| {
+                        let (fb_w, fb_h, fb_rgba) = render_fallback_thumbnail_from_raw(
+                            &raw_rgba,
+                            raw_w,
+                            raw_h,
+                            NAV_THUMB_MAX_SIDE,
                             NAV_THUMB_CHECKER_CELL,
                         );
-                        mem_images::put_rgba(&format!("navigator/{doc_id}"), &nav_rgba, nw, nh)
+                        mem_images::put_pixel_thumbnail(
+                            &format!("navigator/{doc_id}"),
+                            &raw_rgba,
+                            raw_w,
+                            raw_h,
+                            &fb_rgba,
+                            fb_w,
+                            fb_h,
+                        )
                     });
 
                     let mut should_wake = false;
@@ -467,6 +490,18 @@ impl ThumbDebouncer {
                         }
                         if should_wake {
                             guard.bridge_mutated = true;
+                        }
+                        if !stroke_busy {
+                            guard.schedule_live_bedrock_texture_sync_if_needed();
+                        }
+                    } else {
+                        let mut guard = core_arc
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        let stroke_busy = worker.stroke_active.load(Ordering::Acquire)
+                            || guard.active_doc().active_stroke.is_some();
+                        if !stroke_busy {
+                            guard.schedule_live_bedrock_texture_sync_if_needed();
                         }
                     }
                     if should_wake && !worker.stroke_active.load(Ordering::Acquire) {
@@ -585,10 +620,44 @@ impl ThumbDebouncer {
     fn shutdown(&self) {}
 }
 
+/// Live per-card Minecraft Bedrock 3D scene handle stored inside `CoreState`.
+#[derive(Clone)]
+pub struct BedrockCardScene {
+    pub card_id: String,
+    pub viewport_id: String,
+    pub model_kind: BedrockModelKind,
+    pub model_name: String,
+    pub custom_mesh: Option<Arc<misa_rin_creative::BedrockModelMesh>>,
+    pub animation_name: String,
+    pub anim_time_sec: f64,
+    pub playing: bool,
+    pub yaw_deg: f64,
+    pub pitch_deg: f64,
+    pub zoom: f64,
+    pub view_mode: BedrockViewMode,
+    pub viewport_width: u32,
+    pub viewport_height: u32,
+    pub render_gen: u64,
+    pub auto_sync_canvas: bool,
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone)]
+enum BedrockRenderTarget {
+    LegacyPreview,
+    FloatingCard { card_id: String },
+    ActionsModal,
+}
+
 #[cfg(not(target_family = "wasm"))]
 struct BedrockRenderJob {
+    target: BedrockRenderTarget,
+    viewport_id: String,
+    width: u32,
+    height: u32,
     host: BedrockHost,
     model_kind: BedrockModelKind,
+    custom_mesh: Option<Arc<misa_rin_creative::BedrockModelMesh>>,
     active_animation: String,
     anim_time_sec: f64,
     yaw_deg: f64,
@@ -605,7 +674,8 @@ struct BedrockRenderJob {
 
 #[cfg(not(target_family = "wasm"))]
 struct BedrockWorkerState {
-    latest: Option<BedrockRenderJob>,
+    latest_by_viewport: HashMap<String, BedrockRenderJob>,
+    order: VecDeque<String>,
     shutdown: bool,
     core: Weak<Mutex<CoreState>>,
 }
@@ -621,7 +691,8 @@ impl BedrockAsyncWorker {
     fn new() -> Arc<Self> {
         let worker = Arc::new(Self {
             state: Mutex::new(BedrockWorkerState {
-                latest: None,
+                latest_by_viewport: HashMap::new(),
+                order: VecDeque::new(),
                 shutdown: false,
                 core: Weak::new(),
             }),
@@ -630,59 +701,348 @@ impl BedrockAsyncWorker {
         let bg = Arc::clone(&worker);
         let _ = std::thread::Builder::new()
             .name("misarin-bedrock-3d".into())
-            .spawn(move || loop {
-                let (job, core_arc) = {
-                    let mut guard = bg
-                        .state
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner());
-                    loop {
-                        if guard.shutdown {
-                            return;
-                        }
-                        if let Some(job) = guard.latest.take() {
-                            break (job, guard.core.upgrade());
-                        }
-                        guard = bg
-                            .cv
-                            .wait(guard)
+            .spawn(move || {
+                const ANIM_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
+                let mut last_anim_tick = std::time::Instant::now();
+                let mut anim_was_active = false;
+                loop {
+                    let (job, core_arc) = {
+                        let mut guard = bg
+                            .state
+                            .lock()
                             .unwrap_or_else(|poison| poison.into_inner());
+                        loop {
+                            if guard.shutdown {
+                                return;
+                            }
+                            if let Some(vp_key) = guard.order.pop_front() {
+                                if let Some(job) = guard.latest_by_viewport.remove(&vp_key) {
+                                    break (job, guard.core.upgrade());
+                                }
+                                continue;
+                            }
+                            let core_opt = guard.core.upgrade();
+                            // Release bg.state lock before locking CoreState to keep lock order
+                            // strictly CoreState -> BedrockWorkerState.
+                            drop(guard);
+
+                            let mut anim_jobs: Vec<BedrockRenderJob> = Vec::new();
+                            let mut has_active_anim = false;
+                            if let Some(ref core_arc) = core_opt {
+                                let mut cguard = core_arc
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                                let actions_dynamic = cguard.active_dialog
+                                    == DialogKind::BedrockActions
+                                    && !cguard
+                                        .bedrock_actions_state
+                                        .selected_animation
+                                        .trim()
+                                        .is_empty()
+                                    && cguard.bedrock_state.animations.iter().any(|a| {
+                                        a.name == cguard.bedrock_actions_state.selected_animation
+                                            && a.is_dynamic
+                                    });
+                                let any_card_playing = cguard
+                                    .bedrock_scenes
+                                    .values()
+                                    .any(|s| s.playing && !s.animation_name.trim().is_empty());
+                                has_active_anim = any_card_playing || actions_dynamic;
+                                if has_active_anim {
+                                    let now = std::time::Instant::now();
+                                    let elapsed = if anim_was_active {
+                                        now.saturating_duration_since(last_anim_tick)
+                                    } else {
+                                        last_anim_tick = now;
+                                        anim_was_active = true;
+                                        Duration::ZERO
+                                    };
+                                    if elapsed >= ANIM_FRAME_INTERVAL {
+                                        let dt = elapsed.as_secs_f64().clamp(0.0, 0.1);
+                                        last_anim_tick = now;
+                                        let (doc_id, doc_rev, skin_w, skin_h, skin_rgba) =
+                                            cguard.cached_bedrock_skin_texture();
+                                        let host = cguard.bedrock_host.clone();
+                                        let playing_ids: Vec<String> = cguard
+                                            .bedrock_scenes
+                                            .iter()
+                                            .filter(|(_, s)| {
+                                                s.playing && !s.animation_name.trim().is_empty()
+                                            })
+                                            .map(|(id, _)| id.clone())
+                                            .collect();
+                                        for card_id in playing_ids {
+                                            if let Some(scene) =
+                                                cguard.bedrock_scenes.get_mut(&card_id)
+                                            {
+                                                scene.anim_time_sec =
+                                                    (scene.anim_time_sec + dt).max(0.0);
+                                                scene.render_gen = scene.render_gen.wrapping_add(1);
+                                                anim_jobs.push(BedrockRenderJob {
+                                                    target: BedrockRenderTarget::FloatingCard {
+                                                        card_id,
+                                                    },
+                                                    viewport_id: scene.viewport_id.clone(),
+                                                    width: scene.viewport_width.clamp(64, 1600),
+                                                    height: scene.viewport_height.clamp(64, 1600),
+                                                    host: host.clone(),
+                                                    model_kind: scene.model_kind.clone(),
+                                                    custom_mesh: scene.custom_mesh.clone(),
+                                                    active_animation: scene.animation_name.clone(),
+                                                    anim_time_sec: scene.anim_time_sec,
+                                                    yaw_deg: scene.yaw_deg,
+                                                    pitch_deg: scene.pitch_deg,
+                                                    zoom: scene.zoom,
+                                                    view_mode: scene.view_mode.clone(),
+                                                    doc_id: doc_id.clone(),
+                                                    doc_rev,
+                                                    skin_w,
+                                                    skin_h,
+                                                    skin_rgba: Arc::clone(&skin_rgba),
+                                                    generation: scene.render_gen,
+                                                });
+                                            }
+                                        }
+                                        if actions_dynamic {
+                                            cguard.bedrock_actions_anim_time_sec =
+                                                (cguard.bedrock_actions_anim_time_sec + dt)
+                                                    .max(0.0);
+                                            cguard.bedrock_actions_gen =
+                                                cguard.bedrock_actions_gen.wrapping_add(1);
+                                            let card_id =
+                                                cguard.bedrock_actions_state.card_id.clone();
+                                            let (model_kind, custom_mesh) = cguard
+                                                .bedrock_scenes
+                                                .get(&card_id)
+                                                .map(|s| {
+                                                    (s.model_kind.clone(), s.custom_mesh.clone())
+                                                })
+                                                .unwrap_or_else(|| {
+                                                    (cguard.bedrock_state.model_kind.clone(), None)
+                                                });
+                                            anim_jobs.push(BedrockRenderJob {
+                                                target: BedrockRenderTarget::ActionsModal,
+                                                viewport_id: "bedrock:actions".to_string(),
+                                                width: cguard
+                                                    .bedrock_actions_viewport_w
+                                                    .clamp(128, 1280),
+                                                height: cguard
+                                                    .bedrock_actions_viewport_h
+                                                    .clamp(128, 1280),
+                                                host,
+                                                model_kind,
+                                                custom_mesh,
+                                                active_animation: cguard
+                                                    .bedrock_actions_state
+                                                    .selected_animation
+                                                    .clone(),
+                                                anim_time_sec: cguard.bedrock_actions_anim_time_sec,
+                                                yaw_deg: cguard.bedrock_actions_yaw_deg,
+                                                pitch_deg: cguard.bedrock_actions_pitch_deg,
+                                                zoom: cguard.bedrock_actions_zoom,
+                                                view_mode: BedrockViewMode::Single,
+                                                doc_id,
+                                                doc_rev,
+                                                skin_w,
+                                                skin_h,
+                                                skin_rgba,
+                                                generation: cguard.bedrock_actions_gen,
+                                            });
+                                        }
+                                    }
+                                } else {
+                                    anim_was_active = false;
+                                }
+                            } else {
+                                anim_was_active = false;
+                            }
+
+                            guard = bg
+                                .state
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner());
+                            if guard.shutdown {
+                                return;
+                            }
+                            if !anim_jobs.is_empty() {
+                                for job in anim_jobs {
+                                    let key = job.viewport_id.clone();
+                                    if !guard.latest_by_viewport.contains_key(&key) {
+                                        guard.latest_by_viewport.insert(key.clone(), job);
+                                        guard.order.push_back(key);
+                                    }
+                                }
+                                continue;
+                            }
+                            if !guard.order.is_empty() {
+                                continue;
+                            }
+                            if has_active_anim {
+                                let wait_dur = ANIM_FRAME_INTERVAL
+                                    .saturating_sub(last_anim_tick.elapsed())
+                                    .max(Duration::from_millis(1));
+                                let (g, _) = bg
+                                    .cv
+                                    .wait_timeout(guard, wait_dur)
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                                guard = g;
+                            } else {
+                                guard = bg
+                                    .cv
+                                    .wait(guard)
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                            }
+                        }
+                    };
+                    let Some(core_arc) = core_arc else {
+                        continue;
+                    };
+                    let Ok((rw, rh, rgba)) = job.host.render_preview_rgba_with_mesh(
+                        job.model_kind,
+                        job.custom_mesh.as_deref(),
+                        &job.active_animation,
+                        job.anim_time_sec,
+                        job.yaw_deg,
+                        job.pitch_deg,
+                        job.zoom,
+                        job.view_mode,
+                        &job.skin_rgba,
+                        job.skin_w,
+                        job.skin_h,
+                        job.width,
+                        job.height,
+                    ) else {
+                        continue;
+                    };
+                    // Publish immediately to the zero-copy native 3D viewport store with zero PNG delay.
+                    let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
+                        &job.viewport_id,
+                        rw,
+                        rh,
+                        rgba,
+                    );
+                    let mut should_wake = false;
+                    match &job.target {
+                        BedrockRenderTarget::LegacyPreview => {
+                            let is_current = {
+                                let guard = core_arc
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                                guard.bedrock_preview_gen == job.generation
+                            };
+                            if is_current {
+                                let png = crate::native_bridge::read_viewport3d_frame(
+                                    &job.viewport_id,
+                                )
+                                .and_then(|frame| {
+                                    encode_png_rgba(&frame.rgba, frame.width, frame.height).ok()
+                                });
+                                let mut guard = core_arc
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                                if guard.bedrock_preview_gen == job.generation {
+                                    if let Some(png) = png {
+                                        guard.bedrock_state.preview_url =
+                                            mem_images::put_png("bedrock/preview", png);
+                                    }
+                                    guard.bedrock_preview_doc_id = job.doc_id;
+                                    guard.bedrock_preview_doc_revision = job.doc_rev;
+                                    guard.bridge_mutated = true;
+                                    should_wake = true;
+                                }
+                            }
+                        }
+                        BedrockRenderTarget::FloatingCard { card_id } => {
+                            // Only encode fallback PNG and wake the Bern UI tree on the very first
+                            // frame; all subsequent orbit/zoom/animation frames bypass PNG & wake_ui.
+                            let need_init_ui = {
+                                let guard = core_arc
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                                let is_current = guard
+                                    .bedrock_scenes
+                                    .get(card_id)
+                                    .is_some_and(|s| s.render_gen == job.generation);
+                                is_current
+                                    && guard
+                                        .floating_cards
+                                        .iter()
+                                        .find(|c| &c.id == card_id)
+                                        .is_some_and(|c| {
+                                            c.viewport_revision == 0
+                                                || mem_images::is_blank_placeholder(&c.viewport_url)
+                                        })
+                            };
+                            if need_init_ui {
+                                let png = crate::native_bridge::read_viewport3d_frame(
+                                    &job.viewport_id,
+                                )
+                                .and_then(|frame| {
+                                    encode_png_rgba(&frame.rgba, frame.width, frame.height).ok()
+                                });
+                                let mut guard = core_arc
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                                let is_current = guard
+                                    .bedrock_scenes
+                                    .get(card_id)
+                                    .is_some_and(|s| s.render_gen == job.generation);
+                                if is_current {
+                                    let url = png.map(|bytes| {
+                                        mem_images::put_png(
+                                            &format!("vp3d/{}", job.viewport_id),
+                                            bytes,
+                                        )
+                                    });
+                                    if let Some(card) =
+                                        guard.floating_cards.iter_mut().find(|c| &c.id == card_id)
+                                    {
+                                        card.viewport_revision = vp_rev as i64;
+                                        if let Some(u) = url {
+                                            card.viewport_url = u;
+                                        }
+                                        guard.bridge_mutated = true;
+                                        should_wake = true;
+                                    }
+                                }
+                            }
+                        }
+                        BedrockRenderTarget::ActionsModal => {
+                            let need_init_ui = {
+                                let guard = core_arc
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                                guard.bedrock_actions_gen == job.generation
+                                    && (guard.bedrock_actions_state.viewport_revision == 0
+                                        || mem_images::is_blank_placeholder(
+                                            &guard.bedrock_actions_state.preview_url,
+                                        ))
+                            };
+                            if need_init_ui {
+                                let png = crate::native_bridge::read_viewport3d_frame(
+                                    &job.viewport_id,
+                                )
+                                .and_then(|frame| {
+                                    encode_png_rgba(&frame.rgba, frame.width, frame.height).ok()
+                                });
+                                let mut guard = core_arc
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                                if guard.bedrock_actions_gen == job.generation {
+                                    guard.bedrock_actions_state.viewport_revision = vp_rev as i64;
+                                    if let Some(bytes) = png {
+                                        guard.bedrock_actions_state.preview_url =
+                                            mem_images::put_png("bedrock/actions_preview", bytes);
+                                    }
+                                    guard.bridge_mutated = true;
+                                    should_wake = true;
+                                }
+                            }
+                        }
                     }
-                };
-                let Some(core_arc) = core_arc else {
-                    continue;
-                };
-                let Ok(png) = job.host.render_realtime_png(
-                    job.model_kind,
-                    &job.active_animation,
-                    job.anim_time_sec,
-                    job.yaw_deg,
-                    job.pitch_deg,
-                    job.zoom,
-                    job.view_mode,
-                    &job.skin_rgba,
-                    job.skin_w,
-                    job.skin_h,
-                    256,
-                ) else {
-                    continue;
-                };
-                let mut should_wake = false;
-                {
-                    let mut guard = core_arc
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner());
-                    if guard.bedrock_preview_gen == job.generation {
-                        guard.bedrock_state.preview_url =
-                            mem_images::put_png("bedrock/preview", png);
-                        guard.bedrock_preview_doc_id = job.doc_id;
-                        guard.bedrock_preview_doc_revision = job.doc_rev;
-                        guard.bridge_mutated = true;
-                        should_wake = true;
+                    if should_wake {
+                        crate::native_bridge::wake_ui();
                     }
-                }
-                if should_wake {
-                    crate::native_bridge::wake_ui();
                 }
             });
         worker
@@ -702,7 +1062,12 @@ impl BedrockAsyncWorker {
                 .state
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            guard.latest = Some(job);
+            let key = job.viewport_id.clone();
+            let already_queued = guard.latest_by_viewport.contains_key(&key);
+            guard.latest_by_viewport.insert(key.clone(), job);
+            if !already_queued {
+                guard.order.push_back(key);
+            }
         }
         self.cv.notify_one();
     }
@@ -737,6 +1102,8 @@ impl BedrockAsyncWorker {
 struct Cube3dRenderJob {
     host: Cube3dHost,
     state: Cube3dTextState,
+    width: u32,
+    height: u32,
     generation: u64,
 }
 
@@ -789,22 +1156,45 @@ impl Cube3dAsyncWorker {
                 let Some(core_arc) = core_arc else {
                     continue;
                 };
-                let Ok(png) = job.host.render_preview_png(&job.state, 384, 224) else {
+                let Ok((rw, rh, rgba)) =
+                    job.host.render_preview_rgba(&job.state, job.width, job.height)
+                else {
                     continue;
                 };
-                let mut should_wake = false;
-                {
-                    let mut guard = core_arc
+                // Publish immediately to the zero-copy native 3D viewport store before any fallback PNG work.
+                let vp_rev =
+                    crate::native_bridge::publish_viewport3d_rgba("cube3d:preview", rw, rh, rgba);
+                let need_init_ui = {
+                    let guard = core_arc
                         .lock()
                         .unwrap_or_else(|poison| poison.into_inner());
-                    if guard.cube3d_preview_gen == job.generation {
-                        guard.cube3d_state.preview_url = mem_images::put_png("cube3d/preview", png);
-                        guard.bridge_mutated = true;
-                        should_wake = true;
+                    guard.cube3d_preview_gen == job.generation
+                        && (guard.cube3d_state.viewport_revision == 0
+                            || mem_images::is_blank_placeholder(&guard.cube3d_state.preview_url))
+                };
+                if need_init_ui {
+                    let png = crate::native_bridge::read_viewport3d_frame("cube3d:preview")
+                        .and_then(|frame| {
+                            encode_png_rgba(&frame.rgba, frame.width, frame.height).ok()
+                        });
+                    let mut should_wake = false;
+                    {
+                        let mut guard = core_arc
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        if guard.cube3d_preview_gen == job.generation {
+                            guard.cube3d_state.viewport_revision = vp_rev as i64;
+                            if let Some(png) = png {
+                                guard.cube3d_state.preview_url =
+                                    mem_images::put_png("cube3d/preview", png);
+                            }
+                            guard.bridge_mutated = true;
+                            should_wake = true;
+                        }
                     }
-                }
-                if should_wake {
-                    crate::native_bridge::wake_ui();
+                    if should_wake {
+                        crate::native_bridge::wake_ui();
+                    }
                 }
             });
         worker
@@ -856,14 +1246,24 @@ impl Cube3dAsyncWorker {
 }
 
 #[cfg(not(target_family = "wasm"))]
+enum BedrockBakeJobKind {
+    Preview { max_side: u32 },
+    ExportPng { output_path: String },
+    InsertToCanvas,
+}
+
+#[cfg(not(target_family = "wasm"))]
 struct BedrockBakeRenderJob {
+    kind: BedrockBakeJobKind,
     host: BedrockHost,
     model_kind: BedrockModelKind,
+    custom_mesh: Option<Arc<misa_rin_creative::BedrockModelMesh>>,
     active_animation: String,
     anim_time_sec: f64,
     yaw_deg: f64,
     pitch_deg: f64,
     zoom: f64,
+    view_mode: BedrockViewMode,
     bake: BedrockBakeState,
     skin_w: u32,
     skin_h: u32,
@@ -871,11 +1271,226 @@ struct BedrockBakeRenderJob {
     generation: u64,
 }
 
+pub(crate) fn preview_target_samples_for_quality(quality: &BakeQuality) -> u32 {
+    match quality {
+        BakeQuality::Fast => 24,
+        BakeQuality::Standard => 48,
+        BakeQuality::Cinema => 64,
+        BakeQuality::Ultra => 96,
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn gpu_preview_target_samples_for_quality(quality: &BakeQuality) -> u32 {
+    match quality {
+        BakeQuality::Fast => 32,
+        BakeQuality::Standard => 64,
+        BakeQuality::Cinema => 128,
+        BakeQuality::Ultra => 192,
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn ensure_worker_gpu_ctx(gpu_ctx: &mut Option<GpuPathTracerContext>, attempted: &mut bool) {
+    if !*attempted {
+        *attempted = true;
+        if GpuPathTracerContext::is_available() {
+            *gpu_ctx = GpuPathTracerContext::new();
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn render_bedrock_bake_job_rgba(
+    job: &BedrockBakeRenderJob,
+    gpu_ctx: &mut Option<GpuPathTracerContext>,
+    gpu_ctx_init_attempted: &mut bool,
+    preview_max_side: Option<u32>,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    if job.bake.preset == BakePreset::Cycles {
+        ensure_worker_gpu_ctx(gpu_ctx, gpu_ctx_init_attempted);
+        if gpu_ctx.is_some() {
+            let (target_w, target_h) = resolve_bake_dimensions(&job.bake, preview_max_side);
+            let total_spp = if preview_max_side.is_some() {
+                32
+            } else {
+                export_samples_for_quality(&job.bake.quality)
+            };
+            let mut session = job.host.create_progressive_bake_session(
+                job.model_kind.clone(),
+                job.custom_mesh.as_deref(),
+                &job.active_animation,
+                job.anim_time_sec,
+                job.yaw_deg,
+                job.pitch_deg,
+                job.zoom,
+                job.view_mode.clone(),
+                &job.bake,
+                &job.skin_rgba,
+                job.skin_w,
+                job.skin_h,
+                target_w,
+                target_h,
+                true,
+            )?;
+            if session.sub_view_count() <= 1 {
+                // 单视图按像素量遵循防 Windows TDR 分批上限（4K <= 8 spp，其余 <= 16 spp）
+                let batch_cap = gpu_safe_batch_spp(target_w, target_h);
+                let mut remaining = total_spp;
+                while remaining > 0 {
+                    let step = batch_cap.min(remaining);
+                    session.render_samples_with_gpu(gpu_ctx, step, None);
+                    remaining = remaining.saturating_sub(step);
+                }
+            } else {
+                // 多视图内部对每一小格自动按防 TDR 分批，避免重复渲染各子格
+                session.render_samples_with_gpu(gpu_ctx, total_spp, None);
+            }
+            return Ok(session.resolve_rgba());
+        }
+    }
+
+    job.host.render_bake_rgba_with_mesh(
+        job.model_kind.clone(),
+        job.custom_mesh.as_deref(),
+        &job.active_animation,
+        job.anim_time_sec,
+        job.yaw_deg,
+        job.pitch_deg,
+        job.zoom,
+        job.view_mode.clone(),
+        &job.bake,
+        &job.skin_rgba,
+        job.skin_w,
+        job.skin_h,
+        preview_max_side,
+    )
+}
+
+pub(crate) fn export_samples_for_quality(quality: &BakeQuality) -> u32 {
+    match quality {
+        BakeQuality::Fast => 32,
+        BakeQuality::Standard => 64,
+        BakeQuality::Cinema => 128,
+        BakeQuality::Ultra => 256,
+    }
+}
+
+/// 将 5 套一键摄影氛围预设精确写入 `BedrockBakeState`。
+pub fn apply_atmosphere_to_bake_state(bake: &mut BedrockBakeState, atmosphere: BakeAtmosphere) {
+    bake.atmosphere = atmosphere.clone();
+    bake.preset = BakePreset::Cycles;
+    match atmosphere {
+        BakeAtmosphere::DawnWater => {
+            bake.time_hours = 6.6;
+            bake.sun_azimuth_deg = 38.0;
+            bake.show_sky = true;
+            bake.show_clouds = true;
+            bake.show_ground = true;
+            bake.transparent_bg = false;
+            bake.ground_material = BakeGroundMaterial::WaterMirror;
+            bake.cloud_coverage = 0.45;
+            bake.atmosphere_density = 0.45;
+            bake.surface_roughness = 0.40;
+            bake.surface_clearcoat = 0.25;
+            bake.surface_metallic = 0.0;
+            bake.edge_bevel = 0.65;
+            bake.bloom_strength = 0.35;
+            bake.fov_deg = 38.0;
+            bake.dof_aperture = 0.12;
+            bake.brightness = 1.0;
+            bake.contrast = 1.05;
+        }
+        BakeAtmosphere::SunsetClouds => {
+            bake.time_hours = 17.55;
+            bake.sun_azimuth_deg = -52.0;
+            bake.show_sky = true;
+            bake.show_clouds = true;
+            bake.show_ground = true;
+            bake.transparent_bg = false;
+            bake.ground_material = BakeGroundMaterial::WetReflective;
+            bake.cloud_coverage = 0.68;
+            bake.atmosphere_density = 0.58;
+            bake.surface_roughness = 0.36;
+            bake.surface_clearcoat = 0.30;
+            bake.surface_metallic = 0.0;
+            bake.edge_bevel = 0.70;
+            bake.bloom_strength = 0.48;
+            bake.fov_deg = 38.0;
+            bake.dof_aperture = 0.14;
+            bake.brightness = 1.02;
+            bake.contrast = 1.08;
+        }
+        BakeAtmosphere::MoonlitNight => {
+            bake.time_hours = 22.8;
+            bake.sun_azimuth_deg = 135.0;
+            bake.show_sky = true;
+            bake.show_clouds = true;
+            bake.show_ground = true;
+            bake.transparent_bg = false;
+            bake.ground_material = BakeGroundMaterial::WaterMirror;
+            bake.cloud_coverage = 0.28;
+            bake.atmosphere_density = 0.35;
+            bake.surface_roughness = 0.38;
+            bake.surface_clearcoat = 0.28;
+            bake.surface_metallic = 0.05;
+            bake.edge_bevel = 0.70;
+            bake.bloom_strength = 0.42;
+            bake.fov_deg = 38.0;
+            bake.dof_aperture = 0.12;
+            bake.brightness = 1.08;
+            bake.contrast = 1.05;
+        }
+        BakeAtmosphere::StudioFigure => {
+            bake.time_hours = 12.0;
+            bake.sun_azimuth_deg = 42.0;
+            bake.show_sky = false;
+            bake.show_clouds = false;
+            bake.show_ground = true;
+            bake.transparent_bg = false;
+            bake.ground_material = BakeGroundMaterial::StudioFloor;
+            bake.cloud_coverage = 0.0;
+            bake.atmosphere_density = 0.10;
+            bake.surface_roughness = 0.30;
+            bake.surface_clearcoat = 0.42;
+            bake.surface_metallic = 0.04;
+            bake.edge_bevel = 0.85;
+            bake.bloom_strength = 0.22;
+            bake.fov_deg = 34.0;
+            bake.dof_aperture = 0.20;
+            bake.brightness = 1.02;
+            bake.contrast = 1.06;
+        }
+        BakeAtmosphere::TransparentCutout => {
+            bake.time_hours = 10.5;
+            bake.sun_azimuth_deg = 35.0;
+            bake.show_sky = false;
+            bake.show_clouds = false;
+            bake.show_ground = true;
+            bake.transparent_bg = true;
+            bake.ground_material = BakeGroundMaterial::TransparentShadow;
+            bake.cloud_coverage = 0.0;
+            bake.atmosphere_density = 0.0;
+            bake.surface_roughness = 0.42;
+            bake.surface_clearcoat = 0.20;
+            bake.surface_metallic = 0.0;
+            bake.edge_bevel = 0.65;
+            bake.bloom_strength = 0.12;
+            bake.fov_deg = 36.0;
+            bake.dof_aperture = 0.0;
+            bake.brightness = 1.04;
+            bake.contrast = 1.02;
+        }
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 struct BedrockBakeWorkerState {
-    latest: Option<BedrockBakeRenderJob>,
+    latest_preview: Option<BedrockBakeRenderJob>,
+    actions_queue: VecDeque<BedrockBakeRenderJob>,
     shutdown: bool,
     core: Weak<Mutex<CoreState>>,
+    preview_cancel: Option<Arc<AtomicBool>>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -889,27 +1504,39 @@ impl BedrockBakeAsyncWorker {
     fn new() -> Arc<Self> {
         let worker = Arc::new(Self {
             state: Mutex::new(BedrockBakeWorkerState {
-                latest: None,
+                latest_preview: None,
+                actions_queue: VecDeque::new(),
                 shutdown: false,
                 core: Weak::new(),
+                preview_cancel: None,
             }),
             cv: Condvar::new(),
         });
         let bg = Arc::clone(&worker);
         let _ = std::thread::Builder::new()
             .name("misarin-bedrock-bake".into())
-            .spawn(move || loop {
-                let (job, core_arc) = {
+            .spawn(move || {
+                // 惰性初始化 Worker 独占原生 GPU 上下文（首次收到 Cycles 任务时才创建，不拖慢 App 启动）
+                let mut gpu_ctx: Option<GpuPathTracerContext> = None;
+                let mut gpu_ctx_init_attempted = false;
+                loop {
+                let (job, core_arc, cancel_flag) = {
                     let mut guard = bg
                         .state
                         .lock()
                         .unwrap_or_else(|poison| poison.into_inner());
+                    guard.preview_cancel = None;
                     loop {
                         if guard.shutdown {
                             return;
                         }
-                        if let Some(job) = guard.latest.take() {
-                            break (job, guard.core.upgrade());
+                        if let Some(job) = guard.actions_queue.pop_front() {
+                            break (job, guard.core.upgrade(), None);
+                        }
+                        if let Some(job) = guard.latest_preview.take() {
+                            let cancel = Arc::new(AtomicBool::new(false));
+                            guard.preview_cancel = Some(Arc::clone(&cancel));
+                            break (job, guard.core.upgrade(), Some(cancel));
                         }
                         guard = bg
                             .cv
@@ -920,35 +1547,426 @@ impl BedrockBakeAsyncWorker {
                 let Some(core_arc) = core_arc else {
                     continue;
                 };
-                let Ok(png) = job.host.render_bake_png(
-                    job.model_kind,
-                    &job.active_animation,
-                    job.anim_time_sec,
-                    job.yaw_deg,
-                    job.pitch_deg,
-                    job.zoom,
-                    &job.bake,
-                    &job.skin_rgba,
-                    job.skin_w,
-                    job.skin_h,
-                    Some(320),
-                ) else {
-                    continue;
-                };
-                let mut should_wake = false;
-                {
-                    let mut guard = core_arc
-                        .lock()
-                        .unwrap_or_else(|poison| poison.into_inner());
-                    if guard.bedrock_bake_preview_gen == job.generation {
-                        guard.bedrock_state.bake.last_baked_url =
-                            mem_images::put_png("bedrock/bake_preview", png);
-                        guard.bridge_mutated = true;
-                        should_wake = true;
+
+                match job.kind {
+                    BedrockBakeJobKind::Preview { max_side } => {
+                        let cancel = cancel_flag.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+                        if job.bake.preset == BakePreset::Cycles {
+                            ensure_worker_gpu_ctx(&mut gpu_ctx, &mut gpu_ctx_init_attempted);
+                            let use_gpu = gpu_ctx.is_some();
+                            let preview_cap = if use_gpu { 1280 } else { 960 };
+                            let (full_w, full_h) = resolve_bake_dimensions(
+                                &job.bake,
+                                Some(max_side.clamp(320, preview_cap)),
+                            );
+                            let target_spp = if use_gpu {
+                                gpu_preview_target_samples_for_quality(&job.bake.quality)
+                            } else {
+                                preview_target_samples_for_quality(&job.bake.quality)
+                            };
+
+                            // 无 GPU 时保留半分辨率 1 spp 降噪快预草图；有原生 GPU 时直接全预览分辨率极速出图
+                            if !use_gpu && full_w.max(full_h) >= 560 && !cancel.load(Ordering::Relaxed) {
+                                let fast_w = (full_w / 2).max(64);
+                                let fast_h = (full_h / 2).max(64);
+                                if let Ok(mut fast_session) =
+                                    job.host.create_progressive_bake_session(
+                                        job.model_kind.clone(),
+                                        job.custom_mesh.as_deref(),
+                                        &job.active_animation,
+                                        job.anim_time_sec,
+                                        job.yaw_deg,
+                                        job.pitch_deg,
+                                        job.zoom,
+                                        job.view_mode.clone(),
+                                        &job.bake,
+                                        &job.skin_rgba,
+                                        job.skin_w,
+                                        job.skin_h,
+                                        fast_w,
+                                        fast_h,
+                                        true,
+                                    )
+                                {
+                                    if fast_session.render_samples(1, Some(&cancel))
+                                        && !cancel.load(Ordering::Relaxed)
+                                    {
+                                        let (fw, fh, frgba) = fast_session.resolve_rgba();
+                                        if !cancel.load(Ordering::Relaxed) {
+                                            let need_init_png = {
+                                                let guard = core_arc
+                                                    .lock()
+                                                    .unwrap_or_else(|poison| poison.into_inner());
+                                                guard.bedrock_bake_preview_gen == job.generation
+                                                    && (guard.bedrock_state.bake.viewport_revision
+                                                        == 0
+                                                        || mem_images::is_blank_placeholder(
+                                                            &guard
+                                                                .bedrock_state
+                                                                .bake
+                                                                .last_baked_url,
+                                                        ))
+                                            };
+                                            let init_png = if need_init_png {
+                                                encode_png_rgba(&frgba, fw, fh).ok()
+                                            } else {
+                                                None
+                                            };
+                                            let vp_rev =
+                                                crate::native_bridge::publish_viewport3d_rgba(
+                                                    "bedrock:bake",
+                                                    fw,
+                                                    fh,
+                                                    frgba,
+                                                );
+                                            let mut should_wake = false;
+                                            {
+                                                let mut guard = core_arc
+                                                    .lock()
+                                                    .unwrap_or_else(|poison| poison.into_inner());
+                                                if guard.bedrock_bake_preview_gen == job.generation
+                                                {
+                                                    guard.bedrock_state.bake.viewport_revision =
+                                                        vp_rev as i64;
+                                                    guard.bedrock_state.bake.current_samples = 1;
+                                                    guard.bedrock_state.bake.target_samples =
+                                                        target_spp as i64;
+                                                    guard.bedrock_state.bake.progressive_done =
+                                                        false;
+                                                    if let Some(png) = init_png {
+                                                        guard.bedrock_state.bake.last_baked_url =
+                                                            mem_images::put_png(
+                                                                "bedrock/bake_preview",
+                                                                png,
+                                                            );
+                                                    }
+                                                    guard.bridge_mutated = true;
+                                                    should_wake = true;
+                                                }
+                                            }
+                                            if should_wake {
+                                                crate::native_bridge::wake_ui();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if cancel.load(Ordering::Relaxed) {
+                                continue;
+                            }
+
+                            // 渐进收敛阶段：全预览分辨率按递增批次采样并实时刷新视口与顶部进度徽章
+                            let mut session = match job.host.create_progressive_bake_session(
+                                job.model_kind.clone(),
+                                job.custom_mesh.as_deref(),
+                                &job.active_animation,
+                                job.anim_time_sec,
+                                job.yaw_deg,
+                                job.pitch_deg,
+                                job.zoom,
+                                job.view_mode.clone(),
+                                &job.bake,
+                                &job.skin_rgba,
+                                job.skin_w,
+                                job.skin_h,
+                                full_w,
+                                full_h,
+                                true,
+                            ) {
+                                Ok(s) => s,
+                                Err(err) => {
+                                    let mut guard = core_arc
+                                        .lock()
+                                        .unwrap_or_else(|poison| poison.into_inner());
+                                    guard.status_notice = format!("Bedrock 烘焙失败: {err}");
+                                    guard.bridge_mutated = true;
+                                    crate::native_bridge::wake_ui();
+                                    continue;
+                                }
+                            };
+
+                            let gpu_batches = [2u32, 6, 16, 24, 32, 48];
+                            let cpu_batches = [2u32, 6, 16, 24, 32, 32];
+                            let batches = if use_gpu { &gpu_batches } else { &cpu_batches };
+                            let tail_cap = if use_gpu { 48u32 } else { 32u32 };
+                            let mut remaining = target_spp;
+                            let mut batch_idx = 0usize;
+                            while remaining > 0 {
+                                if cancel.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                let batch_cap = batches.get(batch_idx).copied().unwrap_or(tail_cap);
+                                batch_idx += 1;
+                                let step = batch_cap.min(remaining);
+                                let step_ok = if use_gpu {
+                                    session.render_samples_with_gpu(
+                                        &mut gpu_ctx,
+                                        step,
+                                        Some(&cancel),
+                                    )
+                                } else {
+                                    session.render_samples(step, Some(&cancel))
+                                };
+                                if !step_ok || cancel.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                remaining = remaining.saturating_sub(step);
+                                let acc = session.accumulated_samples();
+                                let done = remaining == 0 || acc >= target_spp;
+                                let (bw, bh, rgba) = session.resolve_rgba();
+                                if cancel.load(Ordering::Relaxed) {
+                                    break;
+                                }
+
+                                let need_png = {
+                                    let guard = core_arc
+                                        .lock()
+                                        .unwrap_or_else(|poison| poison.into_inner());
+                                    guard.bedrock_bake_preview_gen == job.generation
+                                        && (done
+                                            || guard.bedrock_state.bake.viewport_revision == 0
+                                            || mem_images::is_blank_placeholder(
+                                                &guard.bedrock_state.bake.last_baked_url,
+                                            ))
+                                };
+                                let png = if need_png {
+                                    encode_png_rgba(&rgba, bw, bh).ok()
+                                } else {
+                                    None
+                                };
+                                let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
+                                    "bedrock:bake",
+                                    bw,
+                                    bh,
+                                    rgba,
+                                );
+                                let mut should_wake = false;
+                                {
+                                    let mut guard = core_arc
+                                        .lock()
+                                        .unwrap_or_else(|poison| poison.into_inner());
+                                    if guard.bedrock_bake_preview_gen == job.generation {
+                                        guard.bedrock_state.bake.viewport_revision = vp_rev as i64;
+                                        guard.bedrock_state.bake.current_samples = acc as i64;
+                                        guard.bedrock_state.bake.target_samples = target_spp as i64;
+                                        guard.bedrock_state.bake.progressive_done = done;
+                                        if let Some(png) = png {
+                                            guard.bedrock_state.bake.last_baked_url =
+                                                mem_images::put_png("bedrock/bake_preview", png);
+                                        }
+                                        guard.bridge_mutated = true;
+                                        should_wake = true;
+                                    }
+                                }
+                                if should_wake {
+                                    crate::native_bridge::wake_ui();
+                                }
+                            }
+                            continue;
+                        }
+
+                        // Normal / Cinematic：单帧极速光栅化输出
+                        let rendered = job.host.render_bake_rgba_with_mesh(
+                            job.model_kind,
+                            job.custom_mesh.as_deref(),
+                            &job.active_animation,
+                            job.anim_time_sec,
+                            job.yaw_deg,
+                            job.pitch_deg,
+                            job.zoom,
+                            job.view_mode,
+                            &job.bake,
+                            &job.skin_rgba,
+                            job.skin_w,
+                            job.skin_h,
+                            Some(max_side),
+                        );
+                        let Ok((bw, bh, rgba)) = rendered else {
+                            if let Err(err) = rendered {
+                                let mut guard = core_arc
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                                guard.status_notice = format!("Bedrock 烘焙失败: {err}");
+                                guard.bridge_mutated = true;
+                            }
+                            crate::native_bridge::wake_ui();
+                            continue;
+                        };
+                        if cancel.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        let is_latest_gen = {
+                            let guard = core_arc
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner());
+                            guard.bedrock_bake_preview_gen == job.generation
+                        };
+                        let png = if is_latest_gen {
+                            encode_png_rgba(&rgba, bw, bh).ok()
+                        } else {
+                            None
+                        };
+                        let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
+                            "bedrock:bake",
+                            bw,
+                            bh,
+                            rgba,
+                        );
+                        let mut should_wake = false;
+                        {
+                            let mut guard = core_arc
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner());
+                            if guard.bedrock_bake_preview_gen == job.generation {
+                                guard.bedrock_state.bake.viewport_revision = vp_rev as i64;
+                                guard.bedrock_state.bake.current_samples = 1;
+                                guard.bedrock_state.bake.target_samples = 1;
+                                guard.bedrock_state.bake.progressive_done = true;
+                                if let Some(png) = png {
+                                    guard.bedrock_state.bake.last_baked_url =
+                                        mem_images::put_png("bedrock/bake_preview", png);
+                                }
+                                guard.bridge_mutated = true;
+                                should_wake = true;
+                            }
+                        }
+                        if should_wake {
+                            crate::native_bridge::wake_ui();
+                        }
+                    }
+                    BedrockBakeJobKind::ExportPng { ref output_path } => {
+                        let rendered = render_bedrock_bake_job_rgba(
+                            &job,
+                            &mut gpu_ctx,
+                            &mut gpu_ctx_init_attempted,
+                            None,
+                        );
+                        let Ok((bw, bh, rgba)) = rendered else {
+                            if let Err(err) = rendered {
+                                let mut guard = core_arc
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                                guard.status_notice = format!("Bedrock 烘焙失败: {err}");
+                                guard.bridge_mutated = true;
+                            }
+                            crate::native_bridge::wake_ui();
+                            continue;
+                        };
+                        let Ok(png) = encode_png_rgba(&rgba, bw, bh) else {
+                            continue;
+                        };
+                        let export_spp = if job.bake.preset == BakePreset::Cycles {
+                            export_samples_for_quality(&job.bake.quality) as i64
+                        } else {
+                            1
+                        };
+                        let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
+                            "bedrock:bake",
+                            bw,
+                            bh,
+                            rgba,
+                        );
+                        let target = file_io::normalize_download_ext(output_path, "png");
+                        let write_res = file_io::write_bytes(&target, &png);
+                        {
+                            let mut guard = core_arc
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner());
+                            match write_res {
+                                Ok(display) => {
+                                    guard.bedrock_state.bake.viewport_revision = vp_rev as i64;
+                                    guard.bedrock_state.bake.current_samples = export_spp;
+                                    guard.bedrock_state.bake.target_samples = export_spp;
+                                    guard.bedrock_state.bake.progressive_done = true;
+                                    guard.bedrock_state.bake.last_baked_url =
+                                        mem_images::put_png("bedrock/bake_export", png);
+                                    guard.bedrock_state.bake.last_export_path =
+                                        Some(if file_io::is_url_target(&target) {
+                                            display.clone()
+                                        } else {
+                                            target
+                                        });
+                                    guard.status_notice =
+                                        format!("已导出 Bedrock 烘焙图: {display}");
+                                }
+                                Err(err) => {
+                                    guard.status_notice =
+                                        format!("导出 Bedrock 烘焙图失败: {}", err.message);
+                                }
+                            }
+                            guard.bridge_mutated = true;
+                        }
+                        crate::native_bridge::wake_ui();
+                    }
+                    BedrockBakeJobKind::InsertToCanvas => {
+                        let rendered = render_bedrock_bake_job_rgba(
+                            &job,
+                            &mut gpu_ctx,
+                            &mut gpu_ctx_init_attempted,
+                            None,
+                        );
+                        let Ok((bw, bh, rgba)) = rendered else {
+                            if let Err(err) = rendered {
+                                let mut guard = core_arc
+                                    .lock()
+                                    .unwrap_or_else(|poison| poison.into_inner());
+                                guard.status_notice = format!("Bedrock 烘焙失败: {err}");
+                                guard.bridge_mutated = true;
+                            }
+                            crate::native_bridge::wake_ui();
+                            continue;
+                        };
+                        let export_spp = if job.bake.preset == BakePreset::Cycles {
+                            export_samples_for_quality(&job.bake.quality) as i64
+                        } else {
+                            1
+                        };
+                        let png = encode_png_rgba(&rgba, bw, bh).ok();
+                        let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
+                            "bedrock:bake",
+                            bw,
+                            bh,
+                            rgba.clone(),
+                        );
+                        {
+                            let mut guard = core_arc
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner());
+                            let limit = guard.prefs.history_limit as usize;
+                            {
+                                let doc = guard.active_doc_mut();
+                                doc.push_undo(limit);
+                                let layer = make_layer_from_rgba(
+                                    "Bedrock 3D 烘焙",
+                                    &rgba,
+                                    bw,
+                                    bh,
+                                    doc.width,
+                                    doc.height,
+                                );
+                                let id = layer.id.clone();
+                                doc.layers.push(layer);
+                                doc.selected_layer_id = id;
+                                doc.mark_changed(true);
+                            }
+                            guard.bedrock_state.bake.viewport_revision = vp_rev as i64;
+                            guard.bedrock_state.bake.current_samples = export_spp;
+                            guard.bedrock_state.bake.target_samples = export_spp;
+                            guard.bedrock_state.bake.progressive_done = true;
+                            if let Some(png) = png {
+                                guard.bedrock_state.bake.last_baked_url =
+                                    mem_images::put_png("bedrock/bake_preview", png);
+                            }
+                            guard.schedule_thumbnail_refresh();
+                            guard.status_notice = "已将 Bedrock 烘焙图插入画布图层".to_string();
+                            guard.bridge_mutated = true;
+                        }
+                        crate::native_bridge::bump_pixel_revision();
+                        crate::native_bridge::bump_revision();
+                        crate::native_bridge::wake_ui();
                     }
                 }
-                if should_wake {
-                    crate::native_bridge::wake_ui();
                 }
             });
         worker
@@ -962,13 +1980,30 @@ impl BedrockBakeAsyncWorker {
         guard.core = core;
     }
 
-    fn enqueue(&self, job: BedrockBakeRenderJob) {
+    fn enqueue_preview(&self, job: BedrockBakeRenderJob) {
         {
             let mut guard = self
                 .state
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            guard.latest = Some(job);
+            if let Some(cancel) = &guard.preview_cancel {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            guard.latest_preview = Some(job);
+        }
+        self.cv.notify_one();
+    }
+
+    fn enqueue_action(&self, job: BedrockBakeRenderJob) {
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            if let Some(cancel) = &guard.preview_cancel {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            guard.actions_queue.push_back(job);
         }
         self.cv.notify_one();
     }
@@ -979,6 +2014,9 @@ impl BedrockBakeAsyncWorker {
                 .state
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
+            if let Some(cancel) = &guard.preview_cancel {
+                cancel.store(true, Ordering::Relaxed);
+            }
             guard.shutdown = true;
         }
         self.cv.notify_one();
@@ -1623,8 +2661,8 @@ pub struct CoreState {
     /// Cached serialized runtime darkroom palette JSON (rebuilt only when `dark_brightness` changes).
     pub cached_runtime_palette_json: String,
     pub cached_runtime_palette_brightness: f64,
-    /// Cached downsampled (max 512px) RGBA skin texture for Bedrock 3D preview (`doc_id`, `doc_rev`, `w`, `h`, `rgba`).
-    pub bedrock_cached_skin: Option<(String, u64, u32, u32, Arc<Vec<u8>>)>,
+    /// Cached downsampled (max 512px) RGBA skin texture for Bedrock 3D preview (`doc_id`, `doc_rev`, `pixel_rev`, `w`, `h`, `rgba`).
+    pub bedrock_cached_skin: Option<(String, u64, u64, u32, u32, Arc<Vec<u8>>)>,
     pub(crate) thumb_debouncer: Arc<ThumbDebouncer>,
     pub(crate) bedrock_worker: Arc<BedrockAsyncWorker>,
     pub(crate) bedrock_bake_worker: Arc<BedrockBakeAsyncWorker>,
@@ -1640,6 +2678,36 @@ pub struct CoreState {
     pub pending_text_draft_undo: Option<PendingTextDraftTransaction>,
     /// Photoshop-style Actions library, recorder, async playback & batch runtime.
     pub actions: crate::actions::ActionsRuntime,
+    /// External plugins manager & sandboxed JS runtime.
+    pub plugins: PluginManager,
+    /// Canvas-embedded draggable floating cards owned by external plugins.
+    pub floating_cards: Vec<FloatingCardState>,
+    /// Active generic declarative plugin modal state.
+    pub plugin_modal: PluginModalState,
+    /// Monotonic z-order counter for floating card stacking.
+    pub next_card_z_order: i64,
+    /// Monotonic sequence counter for auto-generated floating card ids.
+    pub next_card_seq: u64,
+    /// Multi-instance Bedrock 3D floating card scenes keyed by `card_id`.
+    pub bedrock_scenes: HashMap<String, BedrockCardScene>,
+    /// Bedrock pose/animation picker modal state & independent preview camera.
+    pub bedrock_actions_state: BedrockActionsModalState,
+    pub bedrock_actions_yaw_deg: f64,
+    pub bedrock_actions_pitch_deg: f64,
+    pub bedrock_actions_zoom: f64,
+    pub bedrock_actions_anim_time_sec: f64,
+    pub bedrock_actions_viewport_w: u32,
+    pub bedrock_actions_viewport_h: u32,
+    pub bedrock_actions_gen: u64,
+    /// Bake viewport target dimensions & optional custom mesh synced from card.
+    pub bedrock_bake_viewport_w: u32,
+    pub bedrock_bake_viewport_h: u32,
+    pub bedrock_bake_custom_mesh: Option<Arc<misa_rin_creative::BedrockModelMesh>>,
+    /// Cube 3D interactive preview viewport dimensions.
+    pub cube3d_viewport_w: u32,
+    pub cube3d_viewport_h: u32,
+    /// Last canvas `(doc_id, pixel_revision)` synced to live Bedrock 3D viewports.
+    pub bedrock_synced_doc: (String, u64),
 }
 
 impl Drop for CoreState {
@@ -1729,8 +2797,16 @@ impl CoreState {
         let (available_text_fonts, system_font_paths) = discover_system_fonts(&mut text_engine);
         let default_text_font = available_text_fonts.first().cloned().unwrap_or_default();
 
-        let bedrock_host = BedrockHost::load(&assets_dir);
-        let cube3d_host = Cube3dHost::load(&assets_dir);
+        let plugins = PluginManager::initialize(&user_data_dir);
+        let bedrock_host = BedrockHost::load_with_plugin_dir(
+            &assets_dir,
+            plugins.plugin_assets_dir("minecraft-bedrock-3d").as_deref(),
+        );
+        let cube3d_host = Cube3dHost::load_with_plugin_dir(
+            &assets_dir,
+            plugins.plugin_assets_dir("cube-3d-text").as_deref(),
+            true,
+        );
 
         let default_w = u32::from(prefs.new_canvas_width).clamp(1, 16000);
         let default_h = u32::from(prefs.new_canvas_height).clamp(1, 16000);
@@ -1756,22 +2832,24 @@ impl CoreState {
             zoom: 1.0,
             view_mode: BedrockViewMode::Single,
             preview_url: mem_images::blank_placeholder(),
-            bake: BedrockBakeState {
-                preset: BakePreset::Cycles,
-                time_hours: 12.0,
-                animate_time: false,
-                show_clouds: true,
-                show_sky: true,
-                show_ground: true,
-                transparent_bg: false,
-                brightness: 1.0,
-                contrast: 1.0,
-                resolution: BakeResolution::FullHd,
-                custom_width: 1920,
-                custom_height: 1080,
-                last_baked_url: mem_images::blank_placeholder(),
-                last_export_path: None,
+            bake: {
+                let mut bake = default_bedrock_bake_state();
+                apply_atmosphere_to_bake_state(&mut bake, BakeAtmosphere::DawnWater);
+                bake.quality = BakeQuality::Standard;
+                bake.resolution = BakeResolution::FullHd;
+                bake.viewport_id = "bedrock:bake".to_string();
+                bake
             },
+        };
+        let bedrock_actions_state = BedrockActionsModalState {
+            card_id: String::new(),
+            viewport_id: "bedrock:actions".to_string(),
+            viewport_revision: 0,
+            preview_url: mem_images::blank_placeholder(),
+            search: String::new(),
+            category: "all".to_string(),
+            selected_animation: String::new(),
+            filtered_animations: bedrock_state.animations.clone(),
         };
 
         let initial_cube_text = "MisaRin";
@@ -1806,6 +2884,13 @@ impl CoreState {
             ssaa_2x: true,
             trim_transparent: true,
             preview_url: mem_images::blank_placeholder(),
+            viewport_id: "cube3d:preview".to_string(),
+            viewport_revision: 0,
+            output_width: 1600,
+            output_height: 900,
+            fov_deg: 35.0,
+            export_format: CubeExportFormat::Png,
+            suggested_export_name: "cube_3d_text.png".to_string(),
         };
 
         let panels = WorkspacePanelsState {
@@ -1970,6 +3055,26 @@ impl CoreState {
             pending_perspective_undo: None,
             pending_text_draft_undo: None,
             actions,
+            plugins,
+            floating_cards: Vec::new(),
+            plugin_modal: default_plugin_modal_state(),
+            next_card_z_order: 1,
+            next_card_seq: 1,
+            bedrock_scenes: HashMap::new(),
+            bedrock_actions_state,
+            bedrock_actions_yaw_deg: 25.0,
+            bedrock_actions_pitch_deg: 12.0,
+            bedrock_actions_zoom: 1.0,
+            bedrock_actions_anim_time_sec: 0.0,
+            bedrock_actions_viewport_w: 768,
+            bedrock_actions_viewport_h: 768,
+            bedrock_actions_gen: 0,
+            bedrock_bake_viewport_w: 560,
+            bedrock_bake_viewport_h: 420,
+            bedrock_bake_custom_mesh: None,
+            cube3d_viewport_w: 560,
+            cube3d_viewport_h: 360,
+            bedrock_synced_doc: (String::new(), 0),
         };
         core.refresh_project_lists();
         let _ = core.refresh_bedrock_preview();
@@ -2080,6 +3185,18 @@ impl CoreState {
         }
     }
 
+    /// Semi-transparent `#8A2BE2` selection mask fill alpha matching MisaRin1:
+    /// - Magic wand: `0x55 / 255` (~33.3%)
+    /// - Selection pen: `0x33 / 255` (20.0%)
+    /// - Other tools: `0.0` (marching ants only)
+    pub fn selection_fill_alpha(tool: &CanvasTool) -> f64 {
+        match tool {
+            CanvasTool::MagicWand => 85.0 / 255.0,
+            CanvasTool::SelectionPen => 51.0 / 255.0,
+            _ => 0.0,
+        }
+    }
+
     /// Cursor style hint exported in `overlay_json` so native canvases only draw brush circles
     /// for brush-type tools and show native/tool-specific cursors for non-brush tools.
     pub fn cursor_kind_id(tool: &CanvasTool, free_transform_active: bool) -> &'static str {
@@ -2160,18 +3277,23 @@ impl CoreState {
         let mut updated = false;
         for layer in &mut doc.layers {
             if layer.thumb_dirty {
-                let (tw, th, thumb_rgba) = render_argb_thumbnail_rgba(
-                    &layer.pixels,
-                    w,
-                    h,
-                    128,
+                let (raw_w, raw_h, raw_rgba) =
+                    sample_argb_raw_nearest(&layer.pixels, w, h, LAYER_THUMB_MAX_SIDE);
+                let (fb_w, fb_h, fb_rgba) = render_fallback_thumbnail_from_raw(
+                    &raw_rgba,
+                    raw_w,
+                    raw_h,
+                    LAYER_THUMB_MAX_SIDE,
                     LAYER_THUMB_CHECKER_CELL,
                 );
-                layer.thumbnail_url = mem_images::put_rgba(
+                layer.thumbnail_url = mem_images::put_pixel_thumbnail(
                     &format!("layer/{doc_id}/{}", layer.id),
-                    &thumb_rgba,
-                    tw,
-                    th,
+                    &raw_rgba,
+                    raw_w,
+                    raw_h,
+                    &fb_rgba,
+                    fb_w,
+                    fb_h,
                 );
                 layer.thumb_dirty = false;
                 updated = true;
@@ -2185,11 +3307,24 @@ impl CoreState {
             doc.ensure_composite_cache_rgba();
         }
         if doc.composite_cache_rgba.len() >= required && w > 0 && h > 0 {
-            let (nw, nh, mut nav_rgba) =
-                sample_rgba_thumbnail_strided(&doc.composite_cache_rgba, w, h, 256);
-            finalize_sampled_rgba_thumbnail(&mut nav_rgba, nw, nh, NAV_THUMB_CHECKER_CELL);
-            doc.navigator_thumbnail_url =
-                mem_images::put_rgba(&format!("navigator/{doc_id}"), &nav_rgba, nw, nh);
+            let (raw_w, raw_h, raw_rgba) =
+                sample_rgba_raw_nearest(&doc.composite_cache_rgba, w, h, NAV_THUMB_MAX_SIDE);
+            let (fb_w, fb_h, fb_rgba) = render_fallback_thumbnail_from_raw(
+                &raw_rgba,
+                raw_w,
+                raw_h,
+                NAV_THUMB_MAX_SIDE,
+                NAV_THUMB_CHECKER_CELL,
+            );
+            doc.navigator_thumbnail_url = mem_images::put_pixel_thumbnail(
+                &format!("navigator/{doc_id}"),
+                &raw_rgba,
+                raw_w,
+                raw_h,
+                &fb_rgba,
+                fb_w,
+                fb_h,
+            );
             updated = true;
         }
         updated
@@ -2319,12 +3454,204 @@ impl CoreState {
         self.reference_cards.iter_mut().find(|c| c.id == target_id)
     }
 
+    /// Synchronize the lock-free `HAS_LIVE_CANVAS_REF` bridge flag so pixel edits only bump
+    /// `REF_BRIDGE_REVISION` when at least one live canvas-linked reference card is active.
+    pub fn sync_live_canvas_ref_flag(&self) {
+        let has_live = self.reference_cards.iter().any(|c| {
+            c.source_doc_id
+                .as_deref()
+                .is_some_and(|doc_id| self.documents.iter().any(|d| d.id == doc_id))
+        });
+        crate::native_bridge::set_has_live_canvas_ref(has_live);
+    }
+
+    /// Resolve a reference image card's effective pixel dimensions (live source document dims if linked).
+    pub fn resolve_reference_card_dims(&self, card_id: &str) -> Option<(u32, u32)> {
+        let card = self.resolve_reference_card(card_id)?;
+        if let Some(doc_id) = card.source_doc_id.as_deref() {
+            if let Some(doc) = self.documents.iter().find(|d| d.id == doc_id) {
+                return Some((doc.width, doc.height));
+            }
+        }
+        Some((card.img_width, card.img_height))
+    }
+
+    /// Copy straight RGBA8 pixels for a reference card into `out_buf`.
+    /// When the card is live-linked to an open source document, reads directly from the document's
+    /// up-to-date composite cache with zero PNG encoding or redundant full-buffer clones.
+    pub fn copy_reference_card_rgba_into(
+        &mut self,
+        card_id: &str,
+        out_buf: &mut [u8],
+    ) -> Result<(u32, u32, usize), (u32, u32, usize)> {
+        let target_id = if card_id.is_empty() {
+            self.active_reference_id.as_str()
+        } else {
+            card_id
+        };
+        if target_id.is_empty() {
+            return Ok((0, 0, 0));
+        }
+        let Some(card_idx) = self.reference_cards.iter().position(|c| c.id == target_id) else {
+            return Ok((0, 0, 0));
+        };
+        let live_doc_idx = self.reference_cards[card_idx]
+            .source_doc_id
+            .as_deref()
+            .and_then(|doc_id| self.documents.iter().position(|d| d.id == doc_id));
+
+        if let Some(doc_idx) = live_doc_idx {
+            let doc = &mut self.documents[doc_idx];
+            let w = doc.width;
+            let h = doc.height;
+            let required = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+            if required == 0 {
+                return Ok((0, 0, 0));
+            }
+            if out_buf.len() < required {
+                return Err((w, h, required));
+            }
+            let written = doc.write_composite_rgba_into(&mut out_buf[..required], false);
+            self.reference_cards[card_idx].img_width = w;
+            self.reference_cards[card_idx].img_height = h;
+            return Ok((w, h, written));
+        }
+
+        let card = &self.reference_cards[card_idx];
+        let w = card.img_width;
+        let h = card.img_height;
+        let required = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+        if required == 0 || card.rgba.len() < required {
+            return Ok((0, 0, 0));
+        }
+        if out_buf.len() < required {
+            return Err((w, h, required));
+        }
+        out_buf[..required].copy_from_slice(&card.rgba[..required]);
+        Ok((w, h, required))
+    }
+
+    /// Read straight RGBA8 pixels for a reference card into an owned `Vec<u8>`.
+    pub fn read_reference_card_rgba_vec(&mut self, card_id: &str) -> Option<(u32, u32, Vec<u8>)> {
+        let target_id = if card_id.is_empty() {
+            self.active_reference_id.as_str()
+        } else {
+            card_id
+        };
+        if target_id.is_empty() {
+            return None;
+        }
+        let card_idx = self.reference_cards.iter().position(|c| c.id == target_id)?;
+        let live_doc_idx = self.reference_cards[card_idx]
+            .source_doc_id
+            .as_deref()
+            .and_then(|doc_id| self.documents.iter().position(|d| d.id == doc_id));
+
+        if let Some(doc_idx) = live_doc_idx {
+            let doc = &mut self.documents[doc_idx];
+            let w = doc.width;
+            let h = doc.height;
+            if w == 0 || h == 0 {
+                return None;
+            }
+            let rgba = doc.ensure_composite_rgba(false);
+            self.reference_cards[card_idx].img_width = w;
+            self.reference_cards[card_idx].img_height = h;
+            return Some((w, h, rgba));
+        }
+
+        let card = &self.reference_cards[card_idx];
+        let w = card.img_width;
+        let h = card.img_height;
+        let required = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+        if required == 0 || card.rgba.len() < required {
+            return None;
+        }
+        Some((w, h, card.rgba[..required].to_vec()))
+    }
+
+    /// Freeze any live canvas-linked reference cards pointing to `doc_id` before closing/replacing
+    /// that document, persisting its last composited RGBA frame into the card so it stays intact.
+    pub fn freeze_reference_cards_for_doc(&mut self, doc_id: &str) {
+        let has_linked = self
+            .reference_cards
+            .iter()
+            .any(|c| c.source_doc_id.as_deref() == Some(doc_id));
+        if !has_linked {
+            return;
+        }
+        let frozen_frame = self
+            .documents
+            .iter_mut()
+            .find(|d| d.id == doc_id)
+            .map(|doc| {
+                let w = doc.width;
+                let h = doc.height;
+                let rgba = doc.ensure_composite_rgba(false);
+                (w, h, rgba)
+            });
+
+        for card in &mut self.reference_cards {
+            if card.source_doc_id.as_deref() == Some(doc_id) {
+                if let Some((w, h, ref rgba)) = frozen_frame {
+                    card.img_width = w;
+                    card.img_height = h;
+                    card.rgba = rgba.clone();
+                    card.image_url =
+                        mem_images::put_thumbnail(&format!("ref/{}", card.id), rgba, w, h, 512);
+                }
+                card.source_doc_id = None;
+                card.revision = card.revision.saturating_add(1);
+            }
+        }
+        self.sync_live_canvas_ref_flag();
+        crate::native_bridge::bump_ref_revision();
+    }
+
     /// Sample an opaque ARGB pixel (`0xFFRRGGBB`) from a reference image card at normalized `(u, v)` in `0..=1`.
-    pub fn sample_reference_card_argb(&self, card_id: &str, u: f64, v: f64) -> Option<u32> {
+    pub fn sample_reference_card_argb(&mut self, card_id: &str, u: f64, v: f64) -> Option<u32> {
         if !u.is_finite() || !v.is_finite() {
             return None;
         }
-        let card = self.resolve_reference_card(card_id)?;
+        let target_id = if card_id.is_empty() {
+            self.active_reference_id.as_str()
+        } else {
+            card_id
+        };
+        if target_id.is_empty() {
+            return None;
+        }
+        let card_idx = self.reference_cards.iter().position(|c| c.id == target_id)?;
+        let live_doc_idx = self.reference_cards[card_idx]
+            .source_doc_id
+            .as_deref()
+            .and_then(|doc_id| self.documents.iter().position(|d| d.id == doc_id));
+
+        if let Some(doc_idx) = live_doc_idx {
+            let doc = &mut self.documents[doc_idx];
+            if doc.width == 0 || doc.height == 0 {
+                return None;
+            }
+            doc.ensure_composite_cache_rgba();
+            let w = doc.width;
+            let h = doc.height;
+            let max_x = w.saturating_sub(1) as usize;
+            let max_y = h.saturating_sub(1) as usize;
+            let x = ((u.clamp(0.0, 1.0) * (w as f64)).floor() as usize).min(max_x);
+            let y = ((v.clamp(0.0, 1.0) * (h as f64)).floor() as usize).min(max_y);
+            let off = (y * w as usize + x) * 4;
+            if off + 3 >= doc.composite_cache_rgba.len() {
+                return None;
+            }
+            let r = doc.composite_cache_rgba[off] as u32;
+            let g = doc.composite_cache_rgba[off + 1] as u32;
+            let b = doc.composite_cache_rgba[off + 2] as u32;
+            self.reference_cards[card_idx].img_width = w;
+            self.reference_cards[card_idx].img_height = h;
+            return Some(0xFF00_0000 | (r << 16) | (g << 8) | b);
+        }
+
+        let card = &self.reference_cards[card_idx];
         if card.img_width == 0 || card.img_height == 0 {
             return None;
         }
@@ -3940,15 +5267,15 @@ impl CoreState {
         Ok(())
     }
 
-    /// Obtain a cached downsampled (max 512px) RGBA texture of the active canvas for Bedrock 3D
-    /// real-time preview, rebuilding only when `(doc.id, doc.revision)` changes.
+    /// Obtain a cached downsampled (max 2048px) RGBA texture of the active canvas for Bedrock 3D
+    /// real-time preview, rebuilding whenever `(doc.id, doc.revision, doc.pixel_revision)` changes.
     fn cached_bedrock_skin_texture(&mut self) -> (String, u64, u32, u32, Arc<Vec<u8>>) {
-        let (doc_id, doc_rev) = {
+        let (doc_id, doc_rev, doc_pix_rev) = {
             let doc = self.active_doc();
-            (doc.id.clone(), doc.revision)
+            (doc.id.clone(), doc.revision, doc.pixel_revision)
         };
-        if let Some((ref cid, crev, cw, ch, ref rgba)) = self.bedrock_cached_skin {
-            if *cid == doc_id && crev == doc_rev {
+        if let Some((ref cid, crev, cpix, cw, ch, ref rgba)) = self.bedrock_cached_skin {
+            if *cid == doc_id && crev == doc_rev && cpix == doc_pix_rev {
                 return (doc_id, doc_rev, cw, ch, Arc::clone(rgba));
             }
         }
@@ -3959,17 +5286,24 @@ impl CoreState {
                 &doc.composite_cache_rgba,
                 doc.width,
                 doc.height,
-                512,
+                2048,
             );
             (dw, dh, Arc::new(down))
         };
-        self.bedrock_cached_skin = Some((doc_id.clone(), doc_rev, w, h, Arc::clone(&rgba_arc)));
+        self.bedrock_cached_skin = Some((
+            doc_id.clone(),
+            doc_rev,
+            doc_pix_rev,
+            w,
+            h,
+            Arc::clone(&rgba_arc),
+        ));
         (doc_id, doc_rev, w, h, rgba_arc)
     }
 
     pub fn refresh_bedrock_preview(&mut self) -> Result<(), String> {
         let (doc_id, doc_rev, w, h, rgba) = self.cached_bedrock_skin_texture();
-        let png = self.bedrock_host.render_realtime_png(
+        let (rw, rh, out_rgba) = self.bedrock_host.render_preview_rgba_result(
             self.bedrock_state.model_kind.clone(),
             &self.bedrock_state.active_animation,
             self.bedrock_state.anim_time_sec,
@@ -3981,7 +5315,10 @@ impl CoreState {
             w,
             h,
             256,
+            256,
         )?;
+        let png = encode_png_rgba(&out_rgba, rw, rh).map_err(|e| e.to_string())?;
+        let _ = crate::native_bridge::publish_viewport3d_rgba("bedrock:preview", rw, rh, out_rgba);
         self.bedrock_state.preview_url = mem_images::put_png("bedrock/preview", png);
         self.bedrock_preview_doc_id = doc_id;
         self.bedrock_preview_doc_revision = doc_rev;
@@ -3989,13 +5326,13 @@ impl CoreState {
         Ok(())
     }
 
-    /// Enqueue a latest-wins background Bedrock 3D preview render (used by high-frequency camera sliders).
+    /// Enqueue a latest-wins background Bedrock 3D preview render (used by legacy preview & camera sliders).
     pub fn schedule_bedrock_camera_render(&mut self) {
         let (doc_id, doc_rev, skin_w, skin_h, skin_rgba) = self.cached_bedrock_skin_texture();
         self.bedrock_preview_gen = self.bedrock_preview_gen.wrapping_add(1);
         #[cfg(target_family = "wasm")]
         {
-            if let Ok(png) = self.bedrock_host.render_realtime_png(
+            if let Ok((rw, rh, out_rgba)) = self.bedrock_host.render_preview_rgba_result(
                 self.bedrock_state.model_kind.clone(),
                 &self.bedrock_state.active_animation,
                 self.bedrock_state.anim_time_sec,
@@ -4007,8 +5344,18 @@ impl CoreState {
                 skin_w,
                 skin_h,
                 256,
+                256,
             ) {
-                self.bedrock_state.preview_url = mem_images::put_png("bedrock/preview", png);
+                let png = encode_png_rgba(&out_rgba, rw, rh).ok();
+                let _ = crate::native_bridge::publish_viewport3d_rgba(
+                    "bedrock:preview",
+                    rw,
+                    rh,
+                    out_rgba,
+                );
+                if let Some(png) = png {
+                    self.bedrock_state.preview_url = mem_images::put_png("bedrock/preview", png);
+                }
                 self.bedrock_preview_doc_id = doc_id;
                 self.bedrock_preview_doc_revision = doc_rev;
                 self.bridge_mutated = true;
@@ -4017,8 +5364,13 @@ impl CoreState {
         #[cfg(not(target_family = "wasm"))]
         {
             let job = BedrockRenderJob {
+                target: BedrockRenderTarget::LegacyPreview,
+                viewport_id: "bedrock:preview".to_string(),
+                width: 256,
+                height: 256,
                 host: self.bedrock_host.clone(),
                 model_kind: self.bedrock_state.model_kind.clone(),
+                custom_mesh: None,
                 active_animation: self.bedrock_state.active_animation.clone(),
                 anim_time_sec: self.bedrock_state.anim_time_sec,
                 yaw_deg: self.bedrock_state.yaw_deg,
@@ -4036,58 +5388,332 @@ impl CoreState {
         }
     }
 
+    /// Apply one of the 5 photography atmosphere presets and schedule a progressive preview refresh.
+    pub fn apply_bedrock_bake_atmosphere(&mut self, atmosphere: BakeAtmosphere) {
+        apply_atmosphere_to_bake_state(&mut self.bedrock_state.bake, atmosphere);
+        self.schedule_bedrock_bake_preview();
+    }
+
+    /// Update physical studio parameters (strictly clamped) and schedule a progressive preview refresh.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_bedrock_bake_studio_params(
+        &mut self,
+        ground_material: BakeGroundMaterial,
+        quality: BakeQuality,
+        sun_azimuth_deg: f64,
+        cloud_coverage: f64,
+        atmosphere_density: f64,
+        surface_roughness: f64,
+        surface_clearcoat: f64,
+        surface_metallic: f64,
+        edge_bevel: f64,
+        bloom_strength: f64,
+        fov_deg: f64,
+        dof_aperture: f64,
+    ) {
+        let finite_or = |v: f64, fallback: f64| if v.is_finite() { v } else { fallback };
+        let b = &mut self.bedrock_state.bake;
+        b.ground_material = ground_material;
+        b.quality = quality;
+        b.sun_azimuth_deg = finite_or(sun_azimuth_deg, b.sun_azimuth_deg).clamp(-180.0, 180.0);
+        b.cloud_coverage = finite_or(cloud_coverage, b.cloud_coverage).clamp(0.0, 1.0);
+        b.atmosphere_density = finite_or(atmosphere_density, b.atmosphere_density).clamp(0.0, 1.0);
+        b.surface_roughness = finite_or(surface_roughness, b.surface_roughness).clamp(0.05, 1.0);
+        b.surface_clearcoat = finite_or(surface_clearcoat, b.surface_clearcoat).clamp(0.0, 1.0);
+        b.surface_metallic = finite_or(surface_metallic, b.surface_metallic).clamp(0.0, 1.0);
+        b.edge_bevel = finite_or(edge_bevel, b.edge_bevel).clamp(0.0, 1.0);
+        b.bloom_strength = finite_or(bloom_strength, b.bloom_strength).clamp(0.0, 1.0);
+        b.fov_deg = finite_or(fov_deg, b.fov_deg).clamp(18.0, 75.0);
+        b.dof_aperture = finite_or(dof_aperture, b.dof_aperture).clamp(0.0, 1.0);
+        self.schedule_bedrock_bake_preview();
+    }
+
     /// Enqueue a latest-wins background Bedrock offline-bake preview render whenever a model is loaded.
     pub fn schedule_bedrock_bake_preview(&mut self) {
-        if !self
-            .bedrock_host
-            .has_model(self.bedrock_state.model_kind.clone())
+        if self.bedrock_state.model_kind != BedrockModelKind::Custom
+            && !self
+                .bedrock_host
+                .has_model(self.bedrock_state.model_kind.clone())
         {
             return;
         }
         let (_doc_id, _doc_rev, skin_w, skin_h, skin_rgba) = self.cached_bedrock_skin_texture();
         self.bedrock_bake_preview_gen = self.bedrock_bake_preview_gen.wrapping_add(1);
+        let target_spp = match self.bedrock_state.bake.preset {
+            BakePreset::Cycles => {
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    if GpuPathTracerContext::is_available() {
+                        gpu_preview_target_samples_for_quality(&self.bedrock_state.bake.quality)
+                    } else {
+                        preview_target_samples_for_quality(&self.bedrock_state.bake.quality)
+                    }
+                }
+                #[cfg(target_family = "wasm")]
+                {
+                    preview_target_samples_for_quality(&self.bedrock_state.bake.quality)
+                }
+            }
+            BakePreset::Normal | BakePreset::Cinematic => 1,
+        };
+        self.bedrock_state.bake.current_samples = 0;
+        self.bedrock_state.bake.target_samples = target_spp as i64;
+        self.bedrock_state.bake.progressive_done = false;
+        let max_side = self
+            .bedrock_bake_viewport_w
+            .max(self.bedrock_bake_viewport_h)
+            .clamp(256, 1280);
         #[cfg(target_family = "wasm")]
         {
-            if let Ok(png) = self.bedrock_host.render_bake_png(
-                self.bedrock_state.model_kind.clone(),
-                &self.bedrock_state.active_animation,
-                self.bedrock_state.anim_time_sec,
-                self.bedrock_state.yaw_deg,
-                self.bedrock_state.pitch_deg,
-                self.bedrock_state.zoom,
-                &self.bedrock_state.bake,
-                &skin_rgba,
-                skin_w,
-                skin_h,
-                Some(320),
-            ) {
-                self.bedrock_state.bake.last_baked_url =
-                    mem_images::put_png("bedrock/bake_preview", png);
-                self.bridge_mutated = true;
+            if self.bedrock_state.bake.preset == BakePreset::Cycles {
+                let (target_w, target_h) =
+                    resolve_bake_dimensions(&self.bedrock_state.bake, Some(max_side));
+                if let Ok(mut session) = self.bedrock_host.create_progressive_bake_session(
+                    self.bedrock_state.model_kind.clone(),
+                    self.bedrock_bake_custom_mesh.as_deref(),
+                    &self.bedrock_state.active_animation,
+                    self.bedrock_state.anim_time_sec,
+                    self.bedrock_state.yaw_deg,
+                    self.bedrock_state.pitch_deg,
+                    self.bedrock_state.zoom,
+                    self.bedrock_state.bake.view_mode.clone(),
+                    &self.bedrock_state.bake,
+                    &skin_rgba,
+                    skin_w,
+                    skin_h,
+                    target_w,
+                    target_h,
+                    true,
+                ) {
+                    // 优先向 viewport_3d.web.js 推送 "MRPT" v1 二进制场景包驱动 WebGPU 渐进路径追踪
+                    let mut packet = GpuPathTraceScenePacket::from_session(&session);
+                    packet.uniforms.total_samples = target_spp.max(1);
+                    let blob = packet.to_binary_blob();
+                    crate::native_bridge::publish_viewport3d_gpu_packet("bedrock:bake", blob);
+
+                    // 保留完整 Canvas 2D fallback 帧（无 WebGPU 浏览器及多视图自动无缝回退显示）
+                    let fallback_spp = 8u32.min(target_spp.max(1));
+                    session.render_samples(fallback_spp, None);
+                    let (bw, bh, out_rgba) = session.resolve_rgba();
+                    let png = encode_png_rgba(&out_rgba, bw, bh).ok();
+                    let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
+                        "bedrock:bake",
+                        bw,
+                        bh,
+                        out_rgba,
+                    );
+                    self.bedrock_state.bake.viewport_revision = vp_rev as i64;
+                    self.bedrock_state.bake.current_samples = fallback_spp as i64;
+                    self.bedrock_state.bake.target_samples = target_spp as i64;
+                    self.bedrock_state.bake.progressive_done = fallback_spp >= target_spp;
+                    if let Some(png) = png {
+                        self.bedrock_state.bake.last_baked_url =
+                            mem_images::put_png("bedrock/bake_preview", png);
+                    }
+                    self.bridge_mutated = true;
+                }
+            } else {
+                // 非 Cycles 模式清除 WebGPU overlay 活跃态，回交 Canvas 2D 渲染
+                crate::native_bridge::publish_viewport3d_gpu_packet("bedrock:bake", vec![0u8; 4]);
+                if let Ok((bw, bh, out_rgba)) = self.bedrock_host.render_bake_rgba_with_mesh(
+                    self.bedrock_state.model_kind.clone(),
+                    self.bedrock_bake_custom_mesh.as_deref(),
+                    &self.bedrock_state.active_animation,
+                    self.bedrock_state.anim_time_sec,
+                    self.bedrock_state.yaw_deg,
+                    self.bedrock_state.pitch_deg,
+                    self.bedrock_state.zoom,
+                    self.bedrock_state.bake.view_mode.clone(),
+                    &self.bedrock_state.bake,
+                    &skin_rgba,
+                    skin_w,
+                    skin_h,
+                    Some(max_side),
+                ) {
+                    let png = encode_png_rgba(&out_rgba, bw, bh).ok();
+                    let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
+                        "bedrock:bake",
+                        bw,
+                        bh,
+                        out_rgba,
+                    );
+                    self.bedrock_state.bake.viewport_revision = vp_rev as i64;
+                    self.bedrock_state.bake.current_samples = 1;
+                    self.bedrock_state.bake.target_samples = 1;
+                    self.bedrock_state.bake.progressive_done = true;
+                    if let Some(png) = png {
+                        self.bedrock_state.bake.last_baked_url =
+                            mem_images::put_png("bedrock/bake_preview", png);
+                    }
+                    self.bridge_mutated = true;
+                }
             }
         }
         #[cfg(not(target_family = "wasm"))]
         {
             let job = BedrockBakeRenderJob {
+                kind: BedrockBakeJobKind::Preview { max_side },
                 host: self.bedrock_host.clone(),
                 model_kind: self.bedrock_state.model_kind.clone(),
+                custom_mesh: self.bedrock_bake_custom_mesh.clone(),
                 active_animation: self.bedrock_state.active_animation.clone(),
                 anim_time_sec: self.bedrock_state.anim_time_sec,
                 yaw_deg: self.bedrock_state.yaw_deg,
                 pitch_deg: self.bedrock_state.pitch_deg,
                 zoom: self.bedrock_state.zoom,
+                view_mode: self.bedrock_state.bake.view_mode.clone(),
                 bake: self.bedrock_state.bake.clone(),
                 skin_w,
                 skin_h,
                 skin_rgba,
                 generation: self.bedrock_bake_preview_gen,
             };
-            self.bedrock_bake_worker.enqueue(job);
+            self.bedrock_bake_worker.enqueue_preview(job);
+        }
+    }
+
+    /// Enqueue a full-resolution async Bedrock offline bake PNG export (never holds `CoreState` lock).
+    pub fn schedule_bedrock_bake_export_png(&mut self, output_path: String) -> Result<(), String> {
+        if output_path.trim().is_empty() {
+            return Err("导出路径为空".to_string());
+        }
+        let (skin_w, skin_h, skin_rgba) = {
+            let doc = self.active_doc_mut();
+            (doc.width, doc.height, Arc::new(doc.ensure_composite_rgba(false)))
+        };
+        self.bedrock_bake_preview_gen = self.bedrock_bake_preview_gen.wrapping_add(1);
+        #[cfg(target_family = "wasm")]
+        {
+            let (bw, bh, rgba) = self.bedrock_host.render_bake_rgba_with_mesh(
+                self.bedrock_state.model_kind.clone(),
+                self.bedrock_bake_custom_mesh.as_deref(),
+                &self.bedrock_state.active_animation,
+                self.bedrock_state.anim_time_sec,
+                self.bedrock_state.yaw_deg,
+                self.bedrock_state.pitch_deg,
+                self.bedrock_state.zoom,
+                self.bedrock_state.bake.view_mode.clone(),
+                &self.bedrock_state.bake,
+                &skin_rgba,
+                skin_w,
+                skin_h,
+                None,
+            )?;
+            let png = encode_png_rgba(&rgba, bw, bh).map_err(|e| e.to_string())?;
+            let target = file_io::normalize_download_ext(&output_path, "png");
+            let display = file_io::write_bytes(&target, &png).map_err(|e| e.message)?;
+            let vp_rev = crate::native_bridge::publish_viewport3d_rgba("bedrock:bake", bw, bh, rgba);
+            self.bedrock_state.bake.viewport_revision = vp_rev as i64;
+            self.bedrock_state.bake.last_baked_url = mem_images::put_png("bedrock/bake_export", png);
+            self.bedrock_state.bake.last_export_path = Some(if file_io::is_url_target(&target) {
+                display.clone()
+            } else {
+                target
+            });
+            self.status_notice = format!("已导出 Bedrock 烘焙图: {display}");
+            Ok(())
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let job = BedrockBakeRenderJob {
+                kind: BedrockBakeJobKind::ExportPng { output_path },
+                host: self.bedrock_host.clone(),
+                model_kind: self.bedrock_state.model_kind.clone(),
+                custom_mesh: self.bedrock_bake_custom_mesh.clone(),
+                active_animation: self.bedrock_state.active_animation.clone(),
+                anim_time_sec: self.bedrock_state.anim_time_sec,
+                yaw_deg: self.bedrock_state.yaw_deg,
+                pitch_deg: self.bedrock_state.pitch_deg,
+                zoom: self.bedrock_state.zoom,
+                view_mode: self.bedrock_state.bake.view_mode.clone(),
+                bake: self.bedrock_state.bake.clone(),
+                skin_w,
+                skin_h,
+                skin_rgba,
+                generation: self.bedrock_bake_preview_gen,
+            };
+            self.bedrock_bake_worker.enqueue_action(job);
+            self.status_notice = "正在后台导出 Bedrock 烘焙 PNG…".to_string();
+            Ok(())
+        }
+    }
+
+    /// Enqueue a full-resolution async Bedrock offline bake and insert the result as a new layer on the active canvas.
+    pub fn schedule_bedrock_bake_insert_to_canvas(&mut self) -> Result<(), String> {
+        let (skin_w, skin_h, skin_rgba) = {
+            let doc = self.active_doc_mut();
+            (doc.width, doc.height, Arc::new(doc.ensure_composite_rgba(false)))
+        };
+        self.bedrock_bake_preview_gen = self.bedrock_bake_preview_gen.wrapping_add(1);
+        #[cfg(target_family = "wasm")]
+        {
+            let (bw, bh, rgba) = self.bedrock_host.render_bake_rgba_with_mesh(
+                self.bedrock_state.model_kind.clone(),
+                self.bedrock_bake_custom_mesh.as_deref(),
+                &self.bedrock_state.active_animation,
+                self.bedrock_state.anim_time_sec,
+                self.bedrock_state.yaw_deg,
+                self.bedrock_state.pitch_deg,
+                self.bedrock_state.zoom,
+                self.bedrock_state.bake.view_mode.clone(),
+                &self.bedrock_state.bake,
+                &skin_rgba,
+                skin_w,
+                skin_h,
+                None,
+            )?;
+            let limit = self.prefs.history_limit as usize;
+            {
+                let doc = self.active_doc_mut();
+                doc.push_undo(limit);
+                let layer = make_layer_from_rgba("Bedrock 3D 烘焙", &rgba, bw, bh, doc.width, doc.height);
+                let id = layer.id.clone();
+                doc.layers.push(layer);
+                doc.selected_layer_id = id;
+                doc.mark_changed(true);
+            }
+            let png = encode_png_rgba(&rgba, bw, bh).ok();
+            let vp_rev = crate::native_bridge::publish_viewport3d_rgba("bedrock:bake", bw, bh, rgba);
+            self.bedrock_state.bake.viewport_revision = vp_rev as i64;
+            if let Some(png) = png {
+                self.bedrock_state.bake.last_baked_url = mem_images::put_png("bedrock/bake_preview", png);
+            }
+            self.schedule_thumbnail_refresh();
+            self.status_notice = "已将 Bedrock 烘焙图插入画布图层".to_string();
+            Ok(())
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let job = BedrockBakeRenderJob {
+                kind: BedrockBakeJobKind::InsertToCanvas,
+                host: self.bedrock_host.clone(),
+                model_kind: self.bedrock_state.model_kind.clone(),
+                custom_mesh: self.bedrock_bake_custom_mesh.clone(),
+                active_animation: self.bedrock_state.active_animation.clone(),
+                anim_time_sec: self.bedrock_state.anim_time_sec,
+                yaw_deg: self.bedrock_state.yaw_deg,
+                pitch_deg: self.bedrock_state.pitch_deg,
+                zoom: self.bedrock_state.zoom,
+                view_mode: self.bedrock_state.bake.view_mode.clone(),
+                bake: self.bedrock_state.bake.clone(),
+                skin_w,
+                skin_h,
+                skin_rgba,
+                generation: self.bedrock_bake_preview_gen,
+            };
+            self.bedrock_bake_worker.enqueue_action(job);
+            self.status_notice = "正在后台烘焙并插入画布图层…".to_string();
+            Ok(())
         }
     }
 
     pub fn refresh_cube3d_preview(&mut self) -> Result<(), String> {
-        let png = self.cube3d_host.render_preview_png(&self.cube3d_state, 384, 224)?;
+        let w = self.cube3d_viewport_w.clamp(64, 1600);
+        let h = self.cube3d_viewport_h.clamp(64, 1600);
+        let (rw, rh, rgba) = self.cube3d_host.render_preview_rgba(&self.cube3d_state, w, h)?;
+        let png = encode_png_rgba(&rgba, rw, rh).map_err(|e| e.to_string())?;
+        let vp_rev = crate::native_bridge::publish_viewport3d_rgba("cube3d:preview", rw, rh, rgba);
+        self.cube3d_state.viewport_revision = vp_rev as i64;
         self.cube3d_state.preview_url = mem_images::put_png("cube3d/preview", png);
         self.cube3d_preview_gen = self.cube3d_preview_gen.wrapping_add(1);
         Ok(())
@@ -4097,13 +5723,18 @@ impl CoreState {
     /// material, text/font, export-flag, or camera adjustment.
     pub fn schedule_cube3d_render(&mut self) {
         self.cube3d_preview_gen = self.cube3d_preview_gen.wrapping_add(1);
+        let w = self.cube3d_viewport_w.clamp(64, 1600);
+        let h = self.cube3d_viewport_h.clamp(64, 1600);
         #[cfg(target_family = "wasm")]
         {
-            if let Ok(png) = self
-                .cube3d_host
-                .render_preview_png(&self.cube3d_state, 384, 224)
-            {
-                self.cube3d_state.preview_url = mem_images::put_png("cube3d/preview", png);
+            if let Ok((rw, rh, rgba)) = self.cube3d_host.render_preview_rgba(&self.cube3d_state, w, h) {
+                let png = encode_png_rgba(&rgba, rw, rh).ok();
+                let vp_rev =
+                    crate::native_bridge::publish_viewport3d_rgba("cube3d:preview", rw, rh, rgba);
+                self.cube3d_state.viewport_revision = vp_rev as i64;
+                if let Some(png) = png {
+                    self.cube3d_state.preview_url = mem_images::put_png("cube3d/preview", png);
+                }
                 self.bridge_mutated = true;
             }
         }
@@ -4112,6 +5743,8 @@ impl CoreState {
             let job = Cube3dRenderJob {
                 host: self.cube3d_host.clone(),
                 state: self.cube3d_state.clone(),
+                width: w,
+                height: h,
                 generation: self.cube3d_preview_gen,
             };
             self.cube3d_worker.enqueue(job);
@@ -4121,6 +5754,664 @@ impl CoreState {
     /// Alias kept for camera-slider callers; routes through the unified latest-wins Cube 3D worker.
     pub fn schedule_cube3d_camera_render(&mut self) {
         self.schedule_cube3d_render();
+    }
+
+    // -------------------------------------------------------------------------
+    // Multi-Instance 3D Host Primitives, Floating Cards & Live Canvas Sync
+    // -------------------------------------------------------------------------
+
+    pub fn has_active_bedrock_viewports(&self) -> bool {
+        !self.bedrock_scenes.is_empty()
+            || self.active_dialog == DialogKind::BedrockActions
+            || self.active_dialog == DialogKind::BedrockBake
+    }
+
+    /// Automatically refresh all live canvas-bound Bedrock 3D viewports whenever the active canvas changes.
+    pub fn schedule_live_bedrock_texture_sync_if_needed(&mut self) {
+        if !self.has_active_bedrock_viewports() {
+            return;
+        }
+        let current_doc = {
+            let doc = self.active_doc();
+            (doc.id.clone(), doc.pixel_revision)
+        };
+        if current_doc == self.bedrock_synced_doc {
+            return;
+        }
+        self.bedrock_synced_doc = current_doc;
+        self.bedrock_cached_skin = None;
+
+        let card_ids: Vec<String> = self
+            .bedrock_scenes
+            .iter()
+            .filter(|(_, s)| s.auto_sync_canvas)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for card_id in card_ids {
+            self.schedule_bedrock_card_render(&card_id);
+        }
+        if self.active_dialog == DialogKind::BedrockActions {
+            self.schedule_bedrock_actions_render();
+        }
+        if self.active_dialog == DialogKind::BedrockBake {
+            self.schedule_bedrock_bake_preview();
+        }
+    }
+
+    pub fn schedule_bedrock_card_render(&mut self, card_id: &str) {
+        let Some(scene_snapshot) = self.bedrock_scenes.get_mut(card_id).map(|scene| {
+            scene.render_gen = scene.render_gen.wrapping_add(1);
+            scene.clone()
+        }) else {
+            return;
+        };
+        let (doc_id, doc_rev, skin_w, skin_h, skin_rgba) = self.cached_bedrock_skin_texture();
+        self.bedrock_synced_doc = (doc_id.clone(), self.active_doc().pixel_revision);
+
+        #[cfg(target_family = "wasm")]
+        {
+            if let Ok((rw, rh, rgba)) = self.bedrock_host.render_preview_rgba_with_mesh(
+                scene_snapshot.model_kind.clone(),
+                scene_snapshot.custom_mesh.as_deref(),
+                &scene_snapshot.animation_name,
+                scene_snapshot.anim_time_sec,
+                scene_snapshot.yaw_deg,
+                scene_snapshot.pitch_deg,
+                scene_snapshot.zoom,
+                scene_snapshot.view_mode.clone(),
+                &skin_rgba,
+                skin_w,
+                skin_h,
+                scene_snapshot.viewport_width,
+                scene_snapshot.viewport_height,
+            ) {
+                let png = encode_png_rgba(&rgba, rw, rh).ok();
+                let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
+                    &scene_snapshot.viewport_id,
+                    rw,
+                    rh,
+                    rgba,
+                );
+                if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) {
+                    card.viewport_revision = vp_rev as i64;
+                    if let Some(bytes) = png {
+                        card.viewport_url =
+                            mem_images::put_png(&format!("vp3d/{}", scene_snapshot.viewport_id), bytes);
+                    }
+                    self.bridge_mutated = true;
+                }
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let job = BedrockRenderJob {
+                target: BedrockRenderTarget::FloatingCard {
+                    card_id: card_id.to_string(),
+                },
+                viewport_id: scene_snapshot.viewport_id,
+                width: scene_snapshot.viewport_width.clamp(64, 1600),
+                height: scene_snapshot.viewport_height.clamp(64, 1600),
+                host: self.bedrock_host.clone(),
+                model_kind: scene_snapshot.model_kind,
+                custom_mesh: scene_snapshot.custom_mesh,
+                active_animation: scene_snapshot.animation_name,
+                anim_time_sec: scene_snapshot.anim_time_sec,
+                yaw_deg: scene_snapshot.yaw_deg,
+                pitch_deg: scene_snapshot.pitch_deg,
+                zoom: scene_snapshot.zoom,
+                view_mode: scene_snapshot.view_mode,
+                doc_id,
+                doc_rev,
+                skin_w,
+                skin_h,
+                skin_rgba,
+                generation: scene_snapshot.render_gen,
+            };
+            self.bedrock_worker.enqueue(job);
+        }
+    }
+
+    pub fn schedule_bedrock_actions_render(&mut self) {
+        let card_id = self.bedrock_actions_state.card_id.clone();
+        let (model_kind, custom_mesh) = self
+            .bedrock_scenes
+            .get(&card_id)
+            .map(|s| (s.model_kind.clone(), s.custom_mesh.clone()))
+            .unwrap_or_else(|| (self.bedrock_state.model_kind.clone(), None));
+        let anim_name = self.bedrock_actions_state.selected_animation.clone();
+        let anim_time = self.bedrock_actions_anim_time_sec;
+        let yaw = self.bedrock_actions_yaw_deg;
+        let pitch = self.bedrock_actions_pitch_deg;
+        let zoom = self.bedrock_actions_zoom;
+        let w = self.bedrock_actions_viewport_w.clamp(128, 1280);
+        let h = self.bedrock_actions_viewport_h.clamp(128, 1280);
+        self.bedrock_actions_gen = self.bedrock_actions_gen.wrapping_add(1);
+        let (doc_id, doc_rev, skin_w, skin_h, skin_rgba) = self.cached_bedrock_skin_texture();
+
+        #[cfg(target_family = "wasm")]
+        {
+            if let Ok((rw, rh, rgba)) = self.bedrock_host.render_preview_rgba_with_mesh(
+                model_kind,
+                custom_mesh.as_deref(),
+                &anim_name,
+                anim_time,
+                yaw,
+                pitch,
+                zoom,
+                BedrockViewMode::Single,
+                &skin_rgba,
+                skin_w,
+                skin_h,
+                w,
+                h,
+            ) {
+                let png = encode_png_rgba(&rgba, rw, rh).ok();
+                let vp_rev =
+                    crate::native_bridge::publish_viewport3d_rgba("bedrock:actions", rw, rh, rgba);
+                self.bedrock_actions_state.viewport_revision = vp_rev as i64;
+                if let Some(bytes) = png {
+                    self.bedrock_actions_state.preview_url =
+                        mem_images::put_png("bedrock/actions_preview", bytes);
+                }
+                self.bridge_mutated = true;
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let job = BedrockRenderJob {
+                target: BedrockRenderTarget::ActionsModal,
+                viewport_id: "bedrock:actions".to_string(),
+                width: w,
+                height: h,
+                host: self.bedrock_host.clone(),
+                model_kind,
+                custom_mesh,
+                active_animation: anim_name,
+                anim_time_sec: anim_time,
+                yaw_deg: yaw,
+                pitch_deg: pitch,
+                zoom,
+                view_mode: BedrockViewMode::Single,
+                doc_id,
+                doc_rev,
+                skin_w,
+                skin_h,
+                skin_rgba,
+                generation: self.bedrock_actions_gen,
+            };
+            self.bedrock_worker.enqueue(job);
+        }
+    }
+
+    pub fn open_bedrock_floating_card(
+        &mut self,
+        model_kind: BedrockModelKind,
+        import_json_path: &str,
+    ) -> Result<String, String> {
+        let mut effective_kind = model_kind;
+        let mut custom_mesh = None;
+        let model_name = if !import_json_path.trim().is_empty() {
+            let trimmed = import_json_path.trim();
+            let json_text = file_io::read_string(trimmed).map_err(|e| e.message)?;
+            #[cfg(not(target_family = "wasm"))]
+            let source_path = if file_io::is_url_target(trimmed) {
+                bern::files::file_path(trimmed)
+            } else {
+                Some(PathBuf::from(trimmed))
+            };
+            #[cfg(target_family = "wasm")]
+            let source_path: Option<PathBuf> = None;
+
+            let (name, mesh) = self
+                .bedrock_host
+                .parse_custom_model_json_with_path(&json_text, source_path.as_deref())?;
+            let _ = self
+                .bedrock_host
+                .import_custom_model_json_with_path(&json_text, source_path.as_deref());
+            effective_kind = BedrockModelKind::Custom;
+            custom_mesh = Some(mesh);
+            name
+        } else {
+            self.bedrock_host.model_display_name(effective_kind.clone())
+        };
+
+        let seq = self.next_card_seq;
+        self.next_card_seq = self.next_card_seq.wrapping_add(1);
+        let card_id = format!("bedrock_card_{seq}");
+        let viewport_id = format!("bedrock:card:{card_id}");
+
+        let cascade = (self.floating_cards.len() % 8) as f64 * 28.0;
+        let z = self.next_card_z_order;
+        self.next_card_z_order += 1;
+
+        let view_mode = BedrockViewMode::Single;
+        let actions = build_bedrock_card_actions(&effective_kind, &view_mode);
+        let title = match effective_kind {
+            BedrockModelKind::Steve => "Steve 模型".to_string(),
+            BedrockModelKind::Alex => "Alex 模型".to_string(),
+            BedrockModelKind::Cube => "方块模型".to_string(),
+            BedrockModelKind::Custom => model_name.clone(),
+        };
+
+        let scene = BedrockCardScene {
+            card_id: card_id.clone(),
+            viewport_id: viewport_id.clone(),
+            model_kind: effective_kind.clone(),
+            model_name: model_name.clone(),
+            custom_mesh,
+            animation_name: String::new(),
+            anim_time_sec: 0.0,
+            playing: false,
+            yaw_deg: 25.0,
+            pitch_deg: 12.0,
+            zoom: 1.0,
+            view_mode,
+            viewport_width: 840,
+            viewport_height: 756,
+            render_gen: 0,
+            auto_sync_canvas: true,
+        };
+        self.bedrock_scenes.insert(card_id.clone(), scene);
+
+        self.floating_cards.push(FloatingCardState {
+            id: card_id.clone(),
+            plugin_id: "minecraft-bedrock-3d".to_string(),
+            title,
+            subtitle: "无动作".to_string(),
+            x: 28.0 + cascade,
+            y: 28.0 + cascade,
+            width: 420.0,
+            height: 440.0,
+            z_order: z,
+            viewport_id,
+            viewport_revision: 0,
+            viewport_url: mem_images::blank_placeholder(),
+            show_zoom_slider: true,
+            zoom: 1.0,
+            zoom_min: 0.35,
+            zoom_max: 6.0,
+            show_six_view_labels: false,
+            actions,
+        });
+
+        self.schedule_bedrock_card_render(&card_id);
+        Ok(card_id)
+    }
+
+    pub fn focus_floating_card(&mut self, card_id: &str) -> bool {
+        let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) else {
+            return false;
+        };
+        if card.z_order + 1 == self.next_card_z_order {
+            return false;
+        }
+        card.z_order = self.next_card_z_order;
+        self.next_card_z_order += 1;
+        true
+    }
+
+    pub fn move_floating_card(&mut self, card_id: &str, dx: f64, dy: f64) -> bool {
+        if !dx.is_finite() || !dy.is_finite() {
+            return false;
+        }
+        let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) else {
+            return false;
+        };
+        let next_x = (card.x + dx).clamp(-360.0, 8000.0);
+        let next_y = (card.y + dy).clamp(0.0, 8000.0);
+        if (next_x - card.x).abs() < 1e-6 && (next_y - card.y).abs() < 1e-6 {
+            return false;
+        }
+        card.x = next_x;
+        card.y = next_y;
+        true
+    }
+
+    pub fn set_floating_card_zoom(&mut self, card_id: &str, zoom: f64) -> bool {
+        if !zoom.is_finite() {
+            return false;
+        }
+        let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) else {
+            return false;
+        };
+        let min_z = card.zoom_min.max(0.05);
+        let max_z = card.zoom_max.max(min_z);
+        let clamped = zoom.clamp(min_z, max_z);
+        card.zoom = clamped;
+        if let Some(scene) = self.bedrock_scenes.get_mut(card_id) {
+            scene.zoom = clamped;
+            self.schedule_bedrock_card_render(card_id);
+        }
+        true
+    }
+
+    pub fn close_floating_card(&mut self, card_id: &str) -> bool {
+        let Some(pos) = self.floating_cards.iter().position(|c| c.id == card_id) else {
+            return false;
+        };
+        let removed = self.floating_cards.remove(pos);
+        self.bedrock_scenes.remove(card_id);
+        if !removed.viewport_id.is_empty() {
+            crate::native_bridge::remove_viewport3d(&removed.viewport_id);
+            mem_images::remove_slot(&format!("vp3d/{}", removed.viewport_id));
+        }
+        if self.active_dialog == DialogKind::BedrockActions
+            && self.bedrock_actions_state.card_id == card_id
+        {
+            self.active_dialog = DialogKind::None;
+        }
+        true
+    }
+
+    pub fn cleanup_disabled_plugin(&mut self, plugin_id: &str) {
+        let card_ids: Vec<String> = self
+            .floating_cards
+            .iter()
+            .filter(|c| c.plugin_id == plugin_id)
+            .map(|c| c.id.clone())
+            .collect();
+        for cid in card_ids {
+            self.close_floating_card(&cid);
+        }
+        if self.plugin_modal.active && self.plugin_modal.plugin_id == plugin_id {
+            if !self.plugin_modal.viewport_id.is_empty() {
+                crate::native_bridge::remove_viewport3d(&self.plugin_modal.viewport_id);
+            }
+            self.plugin_modal = default_plugin_modal_state();
+            if self.active_dialog == DialogKind::PluginModal {
+                self.active_dialog = DialogKind::None;
+            }
+        }
+        if plugin_id == "minecraft-bedrock-3d"
+            && matches!(
+                self.active_dialog,
+                DialogKind::BedrockActions | DialogKind::BedrockBake
+            )
+        {
+            self.active_dialog = DialogKind::None;
+        }
+        if plugin_id == "cube-3d-text" && self.active_dialog == DialogKind::Cube3dText {
+            self.active_dialog = DialogKind::None;
+        }
+    }
+
+    pub fn open_bedrock_actions_modal(&mut self, card_id: &str) -> Result<(), String> {
+        let resolved_card_id = if card_id.trim().is_empty() {
+            self.floating_cards
+                .iter()
+                .filter(|c| self.bedrock_scenes.contains_key(&c.id))
+                .max_by_key(|c| c.z_order)
+                .map(|c| c.id.clone())
+                .unwrap_or_default()
+        } else {
+            card_id.trim().to_string()
+        };
+
+        let selected_anim = self
+            .bedrock_scenes
+            .get(&resolved_card_id)
+            .map(|s| s.animation_name.clone())
+            .unwrap_or_else(|| self.bedrock_state.active_animation.clone());
+
+        self.bedrock_actions_state.card_id = resolved_card_id;
+        self.bedrock_actions_state.viewport_id = "bedrock:actions".to_string();
+        self.bedrock_actions_state.search.clear();
+        self.bedrock_actions_state.category = "all".to_string();
+        self.bedrock_actions_state.selected_animation = selected_anim;
+        self.bedrock_actions_anim_time_sec = 0.0;
+        self.rebuild_filtered_bedrock_animations();
+        self.active_dialog = DialogKind::BedrockActions;
+        self.schedule_bedrock_actions_render();
+        Ok(())
+    }
+
+    pub fn rebuild_filtered_bedrock_animations(&mut self) {
+        let needle = self.bedrock_actions_state.search.trim().to_lowercase();
+        let cat = self.bedrock_actions_state.category.trim().to_ascii_lowercase();
+        self.bedrock_actions_state.filtered_animations = self
+            .bedrock_state
+            .animations
+            .iter()
+            .filter(|a| {
+                let cat_ok = match cat.as_str() {
+                    "static" => !a.is_dynamic,
+                    "dynamic" => a.is_dynamic,
+                    _ => true,
+                };
+                let search_ok = needle.is_empty()
+                    || a.display_name.to_lowercase().contains(&needle)
+                    || a.name.to_ascii_lowercase().contains(&needle);
+                cat_ok && search_ok
+            })
+            .cloned()
+            .collect();
+    }
+
+    pub fn sync_bedrock_bake_from_card(&mut self, card_id: &str) {
+        let resolved = if card_id.trim().is_empty() {
+            self.floating_cards
+                .iter()
+                .filter(|c| self.bedrock_scenes.contains_key(&c.id))
+                .max_by_key(|c| c.z_order)
+                .map(|c| c.id.clone())
+        } else {
+            Some(card_id.trim().to_string())
+        };
+        if let Some(cid) = resolved {
+            if let Some(scene) = self.bedrock_scenes.get(&cid).cloned() {
+                self.bedrock_state.model_kind = scene.model_kind;
+                self.bedrock_state.model_name = scene.model_name;
+                self.bedrock_state.active_animation = scene.animation_name;
+                self.bedrock_state.anim_time_sec = scene.anim_time_sec;
+                self.bedrock_state.yaw_deg = scene.yaw_deg;
+                self.bedrock_state.pitch_deg = scene.pitch_deg;
+                self.bedrock_state.zoom = scene.zoom;
+                self.bedrock_state.view_mode = scene.view_mode.clone();
+                self.bedrock_state.bake.card_id = cid;
+                self.bedrock_state.bake.view_mode = scene.view_mode;
+                self.bedrock_bake_custom_mesh = scene.custom_mesh;
+            }
+        }
+        self.bedrock_state.bake.viewport_id = "bedrock:bake".to_string();
+    }
+
+    pub fn host3d_viewport_orbit(
+        &mut self,
+        viewport_id: &str,
+        dyaw_deg: f64,
+        dpitch_deg: f64,
+    ) -> bool {
+        if !dyaw_deg.is_finite() || !dpitch_deg.is_finite() {
+            return false;
+        }
+        let vp = viewport_id.trim();
+        if vp == "cube3d:preview" {
+            self.cube3d_state.camera_yaw_deg += dyaw_deg;
+            self.cube3d_state.camera_pitch_deg =
+                (self.cube3d_state.camera_pitch_deg + dpitch_deg).clamp(-85.0, 85.0);
+            self.schedule_cube3d_render();
+            return true;
+        }
+        if vp == "bedrock:bake" {
+            if self.bedrock_state.bake.view_mode == BedrockViewMode::SixView {
+                return false;
+            }
+            self.bedrock_state.yaw_deg -= dyaw_deg;
+            self.bedrock_state.pitch_deg =
+                (self.bedrock_state.pitch_deg - dpitch_deg).clamp(-89.0, 89.0);
+            self.schedule_bedrock_bake_preview();
+            return true;
+        }
+        if vp == "bedrock:actions" {
+            self.bedrock_actions_yaw_deg -= dyaw_deg;
+            self.bedrock_actions_pitch_deg =
+                (self.bedrock_actions_pitch_deg - dpitch_deg).clamp(-89.0, 89.0);
+            self.schedule_bedrock_actions_render();
+            return true;
+        }
+        if vp == "bedrock:preview" {
+            if self.bedrock_state.view_mode == BedrockViewMode::SixView {
+                return false;
+            }
+            self.bedrock_state.yaw_deg -= dyaw_deg;
+            self.bedrock_state.pitch_deg =
+                (self.bedrock_state.pitch_deg - dpitch_deg).clamp(-89.0, 89.0);
+            self.schedule_bedrock_camera_render();
+            return true;
+        }
+        if let Some(card_id) = vp.strip_prefix("bedrock:card:") {
+            let Some(scene) = self.bedrock_scenes.get_mut(card_id) else {
+                return false;
+            };
+            if scene.view_mode == BedrockViewMode::SixView {
+                return false;
+            }
+            scene.yaw_deg -= dyaw_deg;
+            scene.pitch_deg = (scene.pitch_deg - dpitch_deg).clamp(-89.0, 89.0);
+            let cid = card_id.to_string();
+            self.schedule_bedrock_card_render(&cid);
+            return true;
+        }
+        false
+    }
+
+    pub fn host3d_viewport_zoom(&mut self, viewport_id: &str, factor: f64) -> bool {
+        if !factor.is_finite() || factor <= 0.0 {
+            return false;
+        }
+        let vp = viewport_id.trim();
+        if vp == "cube3d:preview" {
+            self.cube3d_state.camera_zoom = (self.cube3d_state.camera_zoom * factor).clamp(0.25, 6.0);
+            self.schedule_cube3d_render();
+            return true;
+        }
+        if vp == "bedrock:bake" {
+            self.bedrock_state.zoom = (self.bedrock_state.zoom * factor).clamp(0.35, 6.0);
+            self.schedule_bedrock_bake_preview();
+            return true;
+        }
+        if vp == "bedrock:actions" {
+            self.bedrock_actions_zoom = (self.bedrock_actions_zoom * factor).clamp(0.35, 6.0);
+            self.schedule_bedrock_actions_render();
+            return true;
+        }
+        if vp == "bedrock:preview" {
+            self.bedrock_state.zoom = (self.bedrock_state.zoom * factor).clamp(0.35, 6.0);
+            self.schedule_bedrock_camera_render();
+            return true;
+        }
+        if let Some(card_id) = vp.strip_prefix("bedrock:card:") {
+            let Some(scene) = self.bedrock_scenes.get_mut(card_id) else {
+                return false;
+            };
+            let next_zoom = (scene.zoom * factor).clamp(0.35, 6.0);
+            scene.zoom = next_zoom;
+            if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) {
+                card.zoom = next_zoom;
+            }
+            let cid = card_id.to_string();
+            self.schedule_bedrock_card_render(&cid);
+            return true;
+        }
+        false
+    }
+
+    pub fn host3d_viewport_reset(&mut self, viewport_id: &str) -> bool {
+        let vp = viewport_id.trim();
+        if vp == "cube3d:preview" {
+            self.cube3d_state.camera_yaw_deg = 18.0;
+            self.cube3d_state.camera_pitch_deg = 12.0;
+            self.cube3d_state.camera_zoom = 1.0;
+            self.schedule_cube3d_render();
+            return true;
+        }
+        if vp == "bedrock:bake" {
+            self.bedrock_state.yaw_deg = 25.0;
+            self.bedrock_state.pitch_deg = 12.0;
+            self.bedrock_state.zoom = 1.0;
+            self.schedule_bedrock_bake_preview();
+            return true;
+        }
+        if vp == "bedrock:actions" {
+            self.bedrock_actions_yaw_deg = 25.0;
+            self.bedrock_actions_pitch_deg = 12.0;
+            self.bedrock_actions_zoom = 1.0;
+            self.schedule_bedrock_actions_render();
+            return true;
+        }
+        if vp == "bedrock:preview" {
+            self.bedrock_state.yaw_deg = 25.0;
+            self.bedrock_state.pitch_deg = 12.0;
+            self.bedrock_state.zoom = 1.0;
+            self.schedule_bedrock_camera_render();
+            return true;
+        }
+        if let Some(card_id) = vp.strip_prefix("bedrock:card:") {
+            let Some(scene) = self.bedrock_scenes.get_mut(card_id) else {
+                return false;
+            };
+            scene.yaw_deg = 25.0;
+            scene.pitch_deg = 12.0;
+            scene.zoom = 1.0;
+            if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) {
+                card.zoom = 1.0;
+            }
+            let cid = card_id.to_string();
+            self.schedule_bedrock_card_render(&cid);
+            return true;
+        }
+        false
+    }
+
+    pub fn host3d_viewport_resize(&mut self, viewport_id: &str, width: u32, height: u32) -> bool {
+        let w = width.clamp(64, 1600);
+        let h = height.clamp(64, 1600);
+        let vp = viewport_id.trim();
+        if vp == "cube3d:preview" {
+            if self.cube3d_viewport_w == w && self.cube3d_viewport_h == h {
+                return false;
+            }
+            self.cube3d_viewport_w = w;
+            self.cube3d_viewport_h = h;
+            self.schedule_cube3d_render();
+            return true;
+        }
+        if vp == "bedrock:bake" {
+            if self.bedrock_bake_viewport_w == w && self.bedrock_bake_viewport_h == h {
+                return false;
+            }
+            self.bedrock_bake_viewport_w = w;
+            self.bedrock_bake_viewport_h = h;
+            if self.active_dialog == DialogKind::BedrockBake {
+                self.schedule_bedrock_bake_preview();
+            }
+            return true;
+        }
+        if vp == "bedrock:actions" {
+            if self.bedrock_actions_viewport_w == w && self.bedrock_actions_viewport_h == h {
+                return false;
+            }
+            self.bedrock_actions_viewport_w = w;
+            self.bedrock_actions_viewport_h = h;
+            if self.active_dialog == DialogKind::BedrockActions {
+                self.schedule_bedrock_actions_render();
+            }
+            return true;
+        }
+        if let Some(card_id) = vp.strip_prefix("bedrock:card:") {
+            let Some(scene) = self.bedrock_scenes.get_mut(card_id) else {
+                return false;
+            };
+            if scene.viewport_width == w && scene.viewport_height == h {
+                return false;
+            }
+            scene.viewport_width = w;
+            scene.viewport_height = h;
+            let cid = card_id.to_string();
+            self.schedule_bedrock_card_render(&cid);
+            return true;
+        }
+        false
     }
 
     // -------------------------------------------------------------------------
@@ -8497,6 +10788,7 @@ impl CoreState {
                 "kind": cursor_kind_str,
             },
             "selection_polygons": ants,
+            "selection_fill_alpha": Self::selection_fill_alpha(&self.active_tool),
             "selection_preview": selection_preview,
             "shape_preview": shape_preview,
             "perspective": {
@@ -8635,22 +10927,31 @@ impl CoreState {
         let reference_cards: Vec<ReferenceCardInfo> = self
             .reference_cards
             .iter()
-            .map(|c| ReferenceCardInfo {
-                id: c.id.clone(),
-                title: c.title.clone(),
-                image_url: c.image_url.clone(),
-                img_width: c.img_width as i64,
-                img_height: c.img_height as i64,
-                revision: c.revision as i64,
-                pos_x: c.pos_x,
-                pos_y: c.pos_y,
-                width: c.width,
-                height: c.height,
-                zoom: c.zoom,
-                pan_x: c.pan_x,
-                pan_y: c.pan_y,
+            .map(|c| {
+                let (w, h) = c
+                    .source_doc_id
+                    .as_deref()
+                    .and_then(|doc_id| self.documents.iter().find(|d| d.id == doc_id))
+                    .map(|d| (d.width, d.height))
+                    .unwrap_or((c.img_width, c.img_height));
+                ReferenceCardInfo {
+                    id: c.id.clone(),
+                    title: c.title.clone(),
+                    image_url: c.image_url.clone(),
+                    img_width: w as i64,
+                    img_height: h as i64,
+                    revision: c.revision as i64,
+                    pos_x: c.pos_x,
+                    pos_y: c.pos_y,
+                    width: c.width,
+                    height: c.height,
+                    zoom: c.zoom,
+                    pan_x: c.pan_x,
+                    pan_y: c.pan_y,
+                }
             })
             .collect();
+        let reference_card_count = reference_cards.len() as i64;
 
         let active_ref_card = self
             .reference_cards
@@ -8662,8 +10963,17 @@ impl CoreState {
         let active_reference_pan_x = active_ref_card.map(|c| c.pan_x).unwrap_or(0.0);
         let active_reference_pan_y = active_ref_card.map(|c| c.pan_y).unwrap_or(0.0);
         let active_reference_revision = active_ref_card.map(|c| c.revision as i64).unwrap_or(0);
-        let active_reference_width = active_ref_card.map(|c| c.img_width as i64).unwrap_or(0);
-        let active_reference_height = active_ref_card.map(|c| c.img_height as i64).unwrap_or(0);
+        let (active_reference_width, active_reference_height) = active_ref_card
+            .map(|c| {
+                let (w, h) = c
+                    .source_doc_id
+                    .as_deref()
+                    .and_then(|doc_id| self.documents.iter().find(|d| d.id == doc_id))
+                    .map(|d| (d.width, d.height))
+                    .unwrap_or((c.img_width, c.img_height));
+                (w as i64, h as i64)
+            })
+            .unwrap_or((0, 0));
         let active_reference_image_url = active_ref_card
             .map(|c| c.image_url.clone())
             .unwrap_or_else(mem_images::blank_placeholder);
@@ -8769,6 +11079,13 @@ impl CoreState {
             ssaa_2x: self.cube3d_state.ssaa_2x,
             trim_transparent: self.cube3d_state.trim_transparent,
             preview_url: self.cube3d_state.preview_url.clone(),
+            viewport_id: self.cube3d_state.viewport_id.clone(),
+            viewport_revision: self.cube3d_state.viewport_revision,
+            output_width: self.cube3d_state.output_width,
+            output_height: self.cube3d_state.output_height,
+            fov_deg: self.cube3d_state.fov_deg,
+            export_format: self.cube3d_state.export_format.clone(),
+            suggested_export_name: self.cube3d_state.suggested_export_name.clone(),
         };
 
         let text_can_undo = self.text_tool.session_active
@@ -9011,6 +11328,7 @@ impl CoreState {
             },
             text_tool,
             reference_cards,
+            reference_card_count,
             active_reference_id,
             active_reference_zoom,
             active_reference_pan_x,
@@ -9049,6 +11367,10 @@ impl CoreState {
                 stylus_diagnostics_log: self.stylus_diagnostics_log.clone(),
             },
             actions: self.actions.build_protocol_state(),
+            plugins: self
+                .plugins
+                .build_protocol_state(&self.floating_cards, &self.plugin_modal),
+            bedrock_actions: self.bedrock_actions_state.clone(),
         }
     }
 }
@@ -9112,6 +11434,13 @@ pub fn discover_system_fonts(text_engine: &mut TextEngine) -> (Vec<String>, Hash
 }
 
 pub fn discover_assets_dir() -> PathBuf {
+    #[cfg(not(target_family = "wasm"))]
+    if let Some(root) = Resources::host().root() {
+        let bundled = root.join("assets");
+        if bundled.is_dir() {
+            return bundled;
+        }
+    }
     let manifest_root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(|p| p.parent())
@@ -9135,6 +11464,162 @@ pub fn discover_assets_dir() -> PathBuf {
         }
     }
     PathBuf::from("assets")
+}
+
+/// Build the 1:1 MisaRin1 floating card header actions for a Minecraft Bedrock 3D card.
+pub fn build_bedrock_card_actions(
+    model_kind: &BedrockModelKind,
+    view_mode: &BedrockViewMode,
+) -> Vec<FloatingCardActionState> {
+    let is_cube = *model_kind == BedrockModelKind::Cube;
+    let mut actions = Vec::with_capacity(6);
+    if !is_cube {
+        actions.push(FloatingCardActionState {
+            id: "actions".to_string(),
+            label: "动作".to_string(),
+            icon: "figure.walk".to_string(),
+            active: false,
+            enabled: true,
+        });
+    }
+    actions.push(FloatingCardActionState {
+        id: "refresh_texture".to_string(),
+        label: "刷新贴图".to_string(),
+        icon: "arrow.clockwise".to_string(),
+        active: false,
+        enabled: true,
+    });
+    actions.push(FloatingCardActionState {
+        id: "reset_camera".to_string(),
+        label: "重置视角".to_string(),
+        icon: "viewfinder".to_string(),
+        active: false,
+        enabled: true,
+    });
+    actions.push(FloatingCardActionState {
+        id: "bake".to_string(),
+        label: "烘焙".to_string(),
+        icon: "camera".to_string(),
+        active: false,
+        enabled: true,
+    });
+    actions.push(FloatingCardActionState {
+        id: "toggle_six_view".to_string(),
+        label: "六视图".to_string(),
+        icon: "square.grid.2x2".to_string(),
+        active: *view_mode == BedrockViewMode::SixView,
+        enabled: !is_cube,
+    });
+    actions.push(FloatingCardActionState {
+        id: "close".to_string(),
+        label: "关闭".to_string(),
+        icon: "xmark".to_string(),
+        active: false,
+        enabled: true,
+    });
+    actions
+}
+
+/// Parse JSON array of `FloatingCardActionState` passed from JS plugins via `bern.cli`.
+pub fn parse_floating_card_actions_json(raw: &str) -> Vec<FloatingCardActionState> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(trimmed) else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .filter_map(|v| {
+            let obj = v.as_object()?;
+            let id = obj.get("id")?.as_str()?.trim().to_string();
+            if id.is_empty() {
+                return None;
+            }
+            Some(FloatingCardActionState {
+                id,
+                label: obj
+                    .get("label")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                icon: obj
+                    .get("icon")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                active: obj.get("active").and_then(|x| x.as_bool()).unwrap_or(false),
+                enabled: obj.get("enabled").and_then(|x| x.as_bool()).unwrap_or(true),
+            })
+        })
+        .collect()
+}
+
+/// Parse JSON array of `PluginModalFieldState` passed from JS plugins via `bern.cli`.
+pub fn parse_plugin_modal_fields_json(raw: &str) -> Vec<PluginModalFieldState> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(trimmed) else {
+        return Vec::new();
+    };
+    items
+        .into_iter()
+        .filter_map(|v| {
+            let obj = v.as_object()?;
+            let id = obj.get("id")?.as_str()?.trim().to_string();
+            if id.is_empty() {
+                return None;
+            }
+            let kind = match obj
+                .get("kind")
+                .and_then(|x| x.as_str())
+                .unwrap_or("text")
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "heading" => PluginModalFieldKind::Heading,
+                "slider" => PluginModalFieldKind::Slider,
+                "toggle" => PluginModalFieldKind::Toggle,
+                "select" => PluginModalFieldKind::Select,
+                "button" => PluginModalFieldKind::Button,
+                _ => PluginModalFieldKind::Text,
+            };
+            let options = obj
+                .get("options")
+                .and_then(|x| x.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|s| s.as_str().map(ToString::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(PluginModalFieldState {
+                id,
+                kind,
+                label: obj
+                    .get("label")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                value_text: obj
+                    .get("value_text")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                value_num: obj.get("value_num").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                min_num: obj.get("min_num").and_then(|x| x.as_f64()).unwrap_or(0.0),
+                max_num: obj.get("max_num").and_then(|x| x.as_f64()).unwrap_or(100.0),
+                value_bool: obj
+                    .get("value_bool")
+                    .and_then(|x| x.as_bool())
+                    .unwrap_or(false),
+                options,
+            })
+        })
+        .collect()
 }
 
 pub fn brush_shape_to_proto(s: BrushShape) -> BrushShapeKind {
@@ -9927,10 +12412,45 @@ pub fn project_lists_metadata_equal(a: &[ProjectRecordInfo], b: &[ProjectRecordI
 
 #[cfg(not(target_family = "wasm"))]
 fn summary_to_record(summary: ProjectSummary, file_size: u64, bucket: &str) -> ProjectRecordInfo {
+    let slot = format!("project/{bucket}/{}", summary.id);
+    let settings_w = summary.settings.width.round().max(0.0) as u32;
+    let settings_h = summary.settings.height.round().max(0.0) as u32;
     let preview_url = summary
         .preview_bytes
         .filter(|b| !b.is_empty())
-        .map(|bytes| mem_images::put_png(&format!("project/{bucket}/{}", summary.id), bytes))
+        .map(|bytes| {
+            if let Ok(decoded) = misa_rin_formats::export::decode_bitmap_image(&bytes) {
+                let raw_max_side = if settings_w > 0
+                    && settings_h > 0
+                    && settings_w < decoded.width
+                    && settings_h < decoded.height
+                    && decoded.width % settings_w == 0
+                    && decoded.height % settings_h == 0
+                    && (decoded.width / settings_w) == (decoded.height / settings_h)
+                {
+                    settings_w.max(settings_h)
+                } else {
+                    crate::document::PROJECT_PREVIEW_MAX_SIDE
+                };
+                let (raw_w, raw_h, raw_rgba) = sample_rgba_raw_nearest(
+                    &decoded.rgba,
+                    decoded.width,
+                    decoded.height,
+                    raw_max_side,
+                );
+                mem_images::put_pixel_thumbnail(
+                    &slot,
+                    &raw_rgba,
+                    raw_w,
+                    raw_h,
+                    &decoded.rgba,
+                    decoded.width,
+                    decoded.height,
+                )
+            } else {
+                mem_images::put_png(&slot, bytes)
+            }
+        })
         .unwrap_or_else(mem_images::blank_placeholder);
     ProjectRecordInfo {
         id: summary.id,
@@ -10229,9 +12749,10 @@ pub fn create_reference_card(
     height: u32,
     rgba: Vec<u8>,
     count_existing: usize,
+    source_doc_id: Option<String>,
 ) -> LiveReferenceCard {
     let id = format!("ref_{}", generate_project_id());
-    let image_url = mem_images::put_rgba(&format!("ref/{id}"), &rgba, width, height);
+    let image_url = mem_images::put_thumbnail(&format!("ref/{id}"), &rgba, width, height, 512);
     LiveReferenceCard {
         id,
         title: title.into(),
@@ -10240,6 +12761,7 @@ pub fn create_reference_card(
         revision: 1,
         rgba,
         image_url,
+        source_doc_id,
         pos_x: 48.0 + (count_existing as f64 * 28.0),
         pos_y: 72.0 + (count_existing as f64 * 28.0),
         width: (width as f64).clamp(160.0, 360.0),

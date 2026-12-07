@@ -9,6 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
+use bern::resources::Resources;
 use misa_rin_creative::cube_text::{
     cube_text_build_scene, cube_text_convert_ttf_face_to_font_json,
     cube_text_convert_ttf_to_font_json, cube_text_export_scene,
@@ -18,7 +19,7 @@ use misa_rin_creative::cube_text::{
 use misa_rin_creative::text_engine::{
     list_system_outline_fonts, read_system_font_face_bytes,
 };
-use misa_rin_formats::export::encode_png_rgba;
+use misa_rin_formats::export::{decode_bitmap_image, encode_png_rgba};
 use misa_rin_protocol::misarin::{
     Cube3dTextState, CubeExportFormat, CubeMaterialFace, CubeMaterialMode, CubeMaterialSlotState,
     CubeOverlayKind, CubeTextObjectState,
@@ -28,6 +29,83 @@ use serde_json::{json, Value};
 
 pub const SYSTEM_FONT_SUFFIX: &str = " [系统]";
 const SMALL_NON_CJK_TTF_LIMIT_BYTES: usize = 512 * 1024;
+const CUBE3D_MAX_SIDE_PX: u32 = 4096;
+const CUBE3D_MAX_PIXELS: u64 = 16_000_000;
+const PLUGIN_CUBE3D_ASSETS_REL: &str = "plugins/cube-3d-text/assets";
+
+const EMBEDDED_ASCII_FONT_ID: &str = "Unifont_ASCII_Regular";
+const EMBEDDED_ASCII_FONT_JSON: &str =
+    include_str!("../../../assets/cube_3d_text/font/Unifont_ASCII_Regular.json");
+const EMBEDDED_MATERIALS_INDEX_JSON: &str =
+    include_str!("../../../assets/cube_3d_text/materials/index.json");
+
+fn embedded_material_json(name: &str) -> Option<&'static str> {
+    match name {
+        "atmosphere" => Some(include_str!(
+            "../../../assets/cube_3d_text/materials/atmosphere.json"
+        )),
+        "bedrock_preview" => Some(include_str!(
+            "../../../assets/cube_3d_text/materials/bedrock_preview.json"
+        )),
+        "cherry" => Some(include_str!(
+            "../../../assets/cube_3d_text/materials/cherry.json"
+        )),
+        "cracked" => Some(include_str!(
+            "../../../assets/cube_3d_text/materials/cracked.json"
+        )),
+        "crystal" => Some(include_str!(
+            "../../../assets/cube_3d_text/materials/crystal.json"
+        )),
+        "deepdark" => Some(include_str!(
+            "../../../assets/cube_3d_text/materials/deepdark.json"
+        )),
+        "education" => Some(include_str!(
+            "../../../assets/cube_3d_text/materials/education.json"
+        )),
+        "gradient_blue" => Some(include_str!(
+            "../../../assets/cube_3d_text/materials/gradient_blue.json"
+        )),
+        "gradient_cyan" => Some(include_str!(
+            "../../../assets/cube_3d_text/materials/gradient_cyan.json"
+        )),
+        "gradient_green" => Some(include_str!(
+            "../../../assets/cube_3d_text/materials/gradient_green.json"
+        )),
+        "gradient_orange" => Some(include_str!(
+            "../../../assets/cube_3d_text/materials/gradient_orange.json"
+        )),
+        "gradient_pink" => Some(include_str!(
+            "../../../assets/cube_3d_text/materials/gradient_pink.json"
+        )),
+        "gradient_purple" => Some(include_str!(
+            "../../../assets/cube_3d_text/materials/gradient_purple.json"
+        )),
+        "gradient_red" => Some(include_str!(
+            "../../../assets/cube_3d_text/materials/gradient_red.json"
+        )),
+        "grass" => Some(include_str!(
+            "../../../assets/cube_3d_text/materials/grass.json"
+        )),
+        "snow" => Some(include_str!(
+            "../../../assets/cube_3d_text/materials/snow.json"
+        )),
+        "winter" => Some(include_str!(
+            "../../../assets/cube_3d_text/materials/winter.json"
+        )),
+        _ => None,
+    }
+}
+
+#[derive(Clone)]
+struct DecodedTexture {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+fn default_one_f64() -> f64 {
+    1.0
+}
 
 #[derive(Clone)]
 struct SystemFontEntry {
@@ -47,10 +125,13 @@ struct CachedFontAsset {
 
 #[derive(Clone)]
 pub struct Cube3dHost {
+    asset_roots: Vec<PathBuf>,
     font_paths: HashMap<String, PathBuf>,
     system_fonts: HashMap<String, SystemFontEntry>,
     system_family_aliases: HashMap<String, String>,
     font_cache: Arc<RwLock<HashMap<String, CachedFontAsset>>>,
+    texture_cache: Arc<RwLock<HashMap<String, Option<Arc<DecodedTexture>>>>>,
+    preset_texture_uvs: HashMap<String, (f32, f32, f32, f32)>,
     font_order: Vec<String>,
     preferred_cjk_font_id: Option<String>,
     material_presets: HashMap<String, CubeMaterialsBundle>,
@@ -77,6 +158,14 @@ pub struct CubeMaterialSlotJson {
     pub repeat: f64,
     pub offset: f64,
     pub image: String,
+    #[serde(default = "default_one_f64")]
+    pub repeat_x: f64,
+    #[serde(default = "default_one_f64")]
+    pub repeat_y: f64,
+    #[serde(default)]
+    pub offset_x: f64,
+    #[serde(default)]
+    pub offset_y: f64,
 }
 
 impl CubeMaterialSlotJson {
@@ -89,6 +178,10 @@ impl CubeMaterialSlotJson {
             repeat: 1.0,
             offset: 0.0,
             image: String::new(),
+            repeat_x: 1.0,
+            repeat_y: 1.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
         }
     }
 
@@ -98,23 +191,40 @@ impl CubeMaterialSlotJson {
             "texture" | "image" => CubeMaterialMode::Texture,
             _ => CubeMaterialMode::Color,
         };
+        let (repeat, offset) = if mode == CubeMaterialMode::Texture {
+            (
+                if self.repeat_x.is_finite() && self.repeat_x > 0.0 {
+                    self.repeat_x
+                } else {
+                    self.repeat
+                },
+                if self.offset_x.is_finite() {
+                    self.offset_x
+                } else {
+                    self.offset
+                },
+            )
+        } else {
+            (self.repeat, self.offset)
+        };
         CubeMaterialSlotState {
             mode,
             color_hex: self.color.clone(),
             gradient_start_hex: self.color_gradual_start.clone(),
             gradient_end_hex: self.color_gradual_end.clone(),
-            repeat: self.repeat,
-            offset: self.offset,
+            repeat,
+            offset,
             texture_path: self.image.clone(),
         }
     }
 
     pub fn from_protocol(slot: &CubeMaterialSlotState) -> Self {
+        let is_texture = slot.mode == CubeMaterialMode::Texture;
         Self {
             mode: match slot.mode {
                 CubeMaterialMode::Color => "color",
                 CubeMaterialMode::Gradient => "gradient",
-                CubeMaterialMode::Texture => "texture",
+                CubeMaterialMode::Texture => "image",
             }
             .to_string(),
             color: slot.color_hex.clone(),
@@ -123,6 +233,10 @@ impl CubeMaterialSlotJson {
             repeat: slot.repeat,
             offset: slot.offset,
             image: slot.texture_path.clone(),
+            repeat_x: if is_texture { slot.repeat } else { 1.0 },
+            repeat_y: 1.0,
+            offset_x: if is_texture { slot.offset } else { 0.0 },
+            offset_y: 0.0,
         }
     }
 }
@@ -165,57 +279,86 @@ impl CubeMaterialsBundle {
 
 impl Cube3dHost {
     pub fn load(assets_dir: &Path) -> Self {
-        Self::load_with_system_fonts(assets_dir, true)
+        Self::load_with_plugin_dir(assets_dir, None, true)
     }
 
     pub fn load_with_system_fonts(assets_dir: &Path, include_system_fonts: bool) -> Self {
+        Self::load_with_plugin_dir(assets_dir, None, include_system_fonts)
+    }
+
+    pub fn load_with_plugin_dir(
+        assets_dir: &Path,
+        plugin_assets_dir: Option<&Path>,
+        include_system_fonts: bool,
+    ) -> Self {
+        let resources = Resources::host();
+        let asset_roots = discover_cube3d_asset_roots(assets_dir, plugin_assets_dir, &resources);
+
+        let mut font_paths: HashMap<String, PathBuf> = HashMap::new();
+        let mut font_order: Vec<String> = Vec::new();
+        #[cfg_attr(not(target_family = "wasm"), allow(unused_mut))]
+        let mut initial_font_cache: HashMap<String, CachedFontAsset> = HashMap::new();
+
         #[cfg(not(target_family = "wasm"))]
-        let (font_paths, mut font_order, initial_font_cache) = {
-            let root = assets_dir.join("cube_3d_text");
-            let font_dir = root.join("font");
-            let mut font_paths = HashMap::new();
-            let mut font_order = Vec::new();
-            if let Ok(entries) = fs::read_dir(&font_dir) {
-                let mut paths: Vec<PathBuf> = entries
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| {
-                        p.is_file()
-                            && p.extension()
-                                .and_then(|e| e.to_str())
-                                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
-                    })
-                    .collect();
-                paths.sort();
-                for p in paths {
-                    if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-                        let id = stem.to_string();
-                        font_paths.insert(id.clone(), p);
-                        font_order.push(id);
+        {
+            for root in &asset_roots {
+                for sub in ["font", "fonts"] {
+                    let font_dir = root.join(sub);
+                    let Ok(entries) = fs::read_dir(&font_dir) else {
+                        continue;
+                    };
+                    let mut paths: Vec<PathBuf> = entries
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| {
+                            p.is_file()
+                                && p.extension()
+                                    .and_then(|e| e.to_str())
+                                    .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                        })
+                        .collect();
+                    paths.sort();
+                    for p in paths {
+                        if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                            let id = stem.to_string();
+                            if !font_paths.contains_key(&id) {
+                                font_paths.insert(id.clone(), p);
+                                font_order.push(id);
+                            }
+                        }
                     }
                 }
             }
-            (font_paths, font_order, HashMap::new())
-        };
+            for res_name in [
+                format!("{PLUGIN_CUBE3D_ASSETS_REL}/font/{EMBEDDED_ASCII_FONT_ID}.json"),
+                format!("assets/cube_3d_text/font/{EMBEDDED_ASCII_FONT_ID}.json"),
+            ] {
+                if !font_paths.contains_key(EMBEDDED_ASCII_FONT_ID) {
+                    if let Ok(path) = resources.path(&res_name) {
+                        font_paths.insert(EMBEDDED_ASCII_FONT_ID.to_string(), path);
+                        font_order.push(EMBEDDED_ASCII_FONT_ID.to_string());
+                    }
+                }
+            }
+            // Keep startup cache completely lazy (cached_font_count == 0); if disk assets are
+            // unavailable, register EMBEDDED_ASCII_FONT_ID and materialize lazily on first render.
+            if !font_order.iter().any(|f| f == EMBEDDED_ASCII_FONT_ID) {
+                font_order.push(EMBEDDED_ASCII_FONT_ID.to_string());
+            }
+        }
 
         #[cfg(target_family = "wasm")]
-        let (font_paths, mut font_order, initial_font_cache) = {
-            let _ = assets_dir;
-            let mut cache = HashMap::new();
-            cache.insert(
-                "Unifont_ASCII_Regular".to_string(),
+        {
+            let _ = (&assets_dir, &plugin_assets_dir);
+            initial_font_cache.insert(
+                EMBEDDED_ASCII_FONT_ID.to_string(),
                 CachedFontAsset {
-                    json: include_str!("../../../assets/cube_3d_text/font/Unifont_ASCII_Regular.json")
-                        .to_string(),
+                    json: EMBEDDED_ASCII_FONT_JSON.to_string(),
                     covered_chars: None,
                 },
             );
-            (
-                HashMap::new(),
-                vec!["Unifont_ASCII_Regular".to_string()],
-                cache,
-            )
-        };
+            font_order.push(EMBEDDED_ASCII_FONT_ID.to_string());
+        }
         // Prefer fast ASCII font first for quick initial preview if present.
         if let Some(pos) = font_order
             .iter()
@@ -272,102 +415,70 @@ impl Cube3dHost {
 
         let mut material_presets = HashMap::new();
         let mut material_preset_order = Vec::new();
+        let mut preset_texture_uvs = HashMap::new();
         material_presets.insert("default".to_string(), CubeMaterialsBundle::default_preset());
         material_preset_order.push("default".to_string());
 
+        let mut index_names: Vec<String> = read_cube3d_text_asset(
+            &asset_roots,
+            &resources,
+            "materials/index.json",
+        )
+        .and_then(|txt| serde_json::from_str(&txt).ok())
+        .or_else(|| serde_json::from_str(EMBEDDED_MATERIALS_INDEX_JSON).ok())
+        .unwrap_or_default();
+
+        // Also discover any extra plugin-provided material JSONs beyond index.json.
         #[cfg(not(target_family = "wasm"))]
-        {
-            let mat_dir = assets_dir.join("cube_3d_text").join("materials");
-            let index_path = mat_dir.join("index.json");
-            let names: Vec<String> = fs::read_to_string(&index_path)
-                .ok()
-                .and_then(|txt| serde_json::from_str(&txt).ok())
-                .unwrap_or_default();
-            for name in names {
-                let path = mat_dir.join(format!("{name}.json"));
-                let bundle = fs::read_to_string(&path)
-                    .ok()
-                    .and_then(|txt| parse_material_json_text(&txt).ok())
-                    .unwrap_or_else(CubeMaterialsBundle::default_preset);
-                material_presets.insert(name.clone(), bundle);
-                material_preset_order.push(name);
+        for root in &asset_roots {
+            let mat_dir = root.join("materials");
+            let Ok(entries) = fs::read_dir(&mat_dir) else {
+                continue;
+            };
+            let mut extra: Vec<String> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_file()
+                        && p.extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                })
+                .filter_map(|p| p.file_stem().and_then(|s| s.to_str()).map(str::to_string))
+                .filter(|stem| !stem.eq_ignore_ascii_case("index"))
+                .collect();
+            extra.sort();
+            for stem in extra {
+                if !index_names.iter().any(|n| n == &stem) {
+                    index_names.push(stem);
+                }
             }
         }
 
-        #[cfg(target_family = "wasm")]
-        {
-            let names: Vec<String> = serde_json::from_str(include_str!(
-                "../../../assets/cube_3d_text/materials/index.json"
-            ))
-            .unwrap_or_default();
-            for name in names {
-                let embedded = match name.as_str() {
-                    "atmosphere" => Some(include_str!(
-                        "../../../assets/cube_3d_text/materials/atmosphere.json"
-                    )),
-                    "bedrock_preview" => Some(include_str!(
-                        "../../../assets/cube_3d_text/materials/bedrock_preview.json"
-                    )),
-                    "cherry" => Some(include_str!(
-                        "../../../assets/cube_3d_text/materials/cherry.json"
-                    )),
-                    "cracked" => Some(include_str!(
-                        "../../../assets/cube_3d_text/materials/cracked.json"
-                    )),
-                    "crystal" => Some(include_str!(
-                        "../../../assets/cube_3d_text/materials/crystal.json"
-                    )),
-                    "deepdark" => Some(include_str!(
-                        "../../../assets/cube_3d_text/materials/deepdark.json"
-                    )),
-                    "education" => Some(include_str!(
-                        "../../../assets/cube_3d_text/materials/education.json"
-                    )),
-                    "gradient_blue" => Some(include_str!(
-                        "../../../assets/cube_3d_text/materials/gradient_blue.json"
-                    )),
-                    "gradient_cyan" => Some(include_str!(
-                        "../../../assets/cube_3d_text/materials/gradient_cyan.json"
-                    )),
-                    "gradient_green" => Some(include_str!(
-                        "../../../assets/cube_3d_text/materials/gradient_green.json"
-                    )),
-                    "gradient_orange" => Some(include_str!(
-                        "../../../assets/cube_3d_text/materials/gradient_orange.json"
-                    )),
-                    "gradient_pink" => Some(include_str!(
-                        "../../../assets/cube_3d_text/materials/gradient_pink.json"
-                    )),
-                    "gradient_purple" => Some(include_str!(
-                        "../../../assets/cube_3d_text/materials/gradient_purple.json"
-                    )),
-                    "gradient_red" => Some(include_str!(
-                        "../../../assets/cube_3d_text/materials/gradient_red.json"
-                    )),
-                    "grass" => Some(include_str!(
-                        "../../../assets/cube_3d_text/materials/grass.json"
-                    )),
-                    "snow" => Some(include_str!(
-                        "../../../assets/cube_3d_text/materials/snow.json"
-                    )),
-                    "winter" => Some(include_str!(
-                        "../../../assets/cube_3d_text/materials/winter.json"
-                    )),
-                    _ => None,
-                };
-                let bundle = embedded
-                    .and_then(|txt| parse_material_json_text(txt).ok())
-                    .unwrap_or_else(CubeMaterialsBundle::default_preset);
-                material_presets.insert(name.clone(), bundle);
-                material_preset_order.push(name);
+        for name in index_names {
+            if material_presets.contains_key(&name) {
+                continue;
             }
+            let rel = format!("materials/{name}.json");
+            let raw_text = read_cube3d_text_asset(&asset_roots, &resources, &rel)
+                .or_else(|| embedded_material_json(&name).map(str::to_string));
+            let bundle = raw_text
+                .as_deref()
+                .and_then(|txt| parse_material_json_text(txt).ok())
+                .unwrap_or_else(CubeMaterialsBundle::default_preset);
+            register_bundle_texture_uvs(&bundle, &mut preset_texture_uvs);
+            material_presets.insert(name.clone(), bundle);
+            material_preset_order.push(name);
         }
 
         Self {
+            asset_roots,
             font_paths,
             system_fonts,
             system_family_aliases,
             font_cache: Arc::new(RwLock::new(initial_font_cache)),
+            texture_cache: Arc::new(RwLock::new(HashMap::new())),
+            preset_texture_uvs,
             font_order,
             preferred_cjk_font_id,
             material_presets,
@@ -525,6 +636,21 @@ impl Cube3dHost {
 
         if let Some(path) = self.font_paths.get(&canonical).cloned() {
             let text = fs::read_to_string(&path).ok()?;
+            self.font_cache
+                .write()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .insert(
+                    canonical,
+                    CachedFontAsset {
+                        json: text.clone(),
+                        covered_chars: None,
+                    },
+                );
+            return Some(text);
+        }
+
+        if canonical == EMBEDDED_ASCII_FONT_ID {
+            let text = EMBEDDED_ASCII_FONT_JSON.to_string();
             self.font_cache
                 .write()
                 .unwrap_or_else(|poison| poison.into_inner())
@@ -711,13 +837,13 @@ impl Cube3dHost {
                         spacing_width: o.spacing_width as f32,
                         overlay: overlay_to_str(&o.overlay).to_string(),
                         materials: CubeTextMaterials {
-                            front: slot_to_engine(&o.front),
-                            back: slot_to_engine(&o.back),
-                            up: slot_to_engine(&o.up),
-                            down: slot_to_engine(&o.down),
-                            left: slot_to_engine(&o.left),
-                            right: slot_to_engine(&o.right),
-                            outline: slot_to_engine(&o.outline),
+                            front: slot_to_engine(&o.front, &self.preset_texture_uvs),
+                            back: slot_to_engine(&o.back, &self.preset_texture_uvs),
+                            up: slot_to_engine(&o.up, &self.preset_texture_uvs),
+                            down: slot_to_engine(&o.down, &self.preset_texture_uvs),
+                            left: slot_to_engine(&o.left, &self.preset_texture_uvs),
+                            right: slot_to_engine(&o.right, &self.preset_texture_uvs),
+                            outline: slot_to_engine(&o.outline, &self.preset_texture_uvs),
                         },
                     },
                 }
@@ -733,14 +859,37 @@ impl Cube3dHost {
     }
 
     /// Software-rasterize the Cube 3D Text scene into Straight RGBA8 (supports 2×2 SSAA,
-    /// transparent background, trim, and 8 highlight overlays).
+    /// transparent background, trim, textures, per-object overlays, and custom sizes).
     pub fn render_rgba(
         &mut self,
         state: &Cube3dTextState,
         width: u32,
         height: u32,
     ) -> Result<(u32, u32, Vec<u8>), String> {
-        self.render_rgba_inner(state, width, height, false)
+        self.render_rgba_sized(state, width, height, false)
+    }
+
+    /// Custom-size Straight RGBA8 render entry point (shared by zero-copy `viewport_3d`,
+    /// canvas layer insertion, and custom-resolution PNG export).
+    pub fn render_rgba_sized(
+        &mut self,
+        state: &Cube3dTextState,
+        width: u32,
+        height: u32,
+        for_preview: bool,
+    ) -> Result<(u32, u32, Vec<u8>), String> {
+        self.render_rgba_inner(state, width, height, for_preview)
+    }
+
+    /// Zero-copy preview RGBA8 frame (composites darkroom checkerboard when `transparent_bg`
+    /// is enabled, without paying PNG encode/decode overhead).
+    pub fn render_preview_rgba(
+        &mut self,
+        state: &Cube3dTextState,
+        width: u32,
+        height: u32,
+    ) -> Result<(u32, u32, Vec<u8>), String> {
+        self.render_rgba_sized(state, width, height, true)
     }
 
     /// Render a dialog preview PNG. When `transparent_bg` is enabled, composites over a crisp
@@ -755,6 +904,27 @@ impl Cube3dHost {
         encode_png_rgba(&rgba, w, h).map_err(|e| e.to_string())
     }
 
+    fn resolve_material_texture(&self, source: &str) -> Option<Arc<DecodedTexture>> {
+        let key = source.trim();
+        if key.is_empty() {
+            return None;
+        }
+        if let Some(cached) = self
+            .texture_cache
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .get(key)
+        {
+            return cached.clone();
+        }
+        let decoded = decode_texture_source(key, &self.asset_roots).map(Arc::new);
+        self.texture_cache
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(key.to_string(), decoded.clone());
+        decoded
+    }
+
     fn render_rgba_inner(
         &mut self,
         state: &Cube3dTextState,
@@ -762,10 +932,33 @@ impl Cube3dHost {
         height: u32,
         for_preview: bool,
     ) -> Result<(u32, u32, Vec<u8>), String> {
+        if width == 0 || height == 0 || width > CUBE3D_MAX_SIDE_PX || height > CUBE3D_MAX_SIDE_PX {
+            return Err(format!(
+                "无效的 Cube 3D 渲染分辨率: {width}x{height}（单边需在 1..={CUBE3D_MAX_SIDE_PX}）"
+            ));
+        }
+        let clamped_w = width.clamp(64, CUBE3D_MAX_SIDE_PX);
+        let clamped_h = height.clamp(64, CUBE3D_MAX_SIDE_PX);
+        if (clamped_w as u64).saturating_mul(clamped_h as u64) > CUBE3D_MAX_PIXELS {
+            return Err(format!(
+                "Cube 3D 渲染像素总数超限: {clamped_w}x{clamped_h}（上限 {CUBE3D_MAX_PIXELS} 像素）"
+            ));
+        }
+
         let scene = self.build_scene(state)?;
-        let ssaa = if state.ssaa_2x { 2u32 } else { 1u32 };
-        let rw = (width.clamp(64, 2048) * ssaa) as usize;
-        let rh = (height.clamp(64, 2048) * ssaa) as usize;
+        let want_ssaa = if state.ssaa_2x { 2u32 } else { 1u32 };
+        let ssaa = if want_ssaa == 2
+            && (clamped_w as u64)
+                .saturating_mul(2)
+                .saturating_mul((clamped_h as u64).saturating_mul(2))
+                <= CUBE3D_MAX_PIXELS
+        {
+            2u32
+        } else {
+            1u32
+        };
+        let rw = (clamped_w * ssaa) as usize;
+        let rh = (clamped_h * ssaa) as usize;
 
         let bg = if state.transparent_bg {
             [0u8, 0, 0, 0]
@@ -777,6 +970,45 @@ impl Cube3dHost {
             px.copy_from_slice(&bg);
         }
         let mut z_buf = vec![f32::INFINITY; rw * rh];
+
+        // Pre-decode & cache textures and per-object overlays indexed by scene material index.
+        let material_textures: Vec<Option<Arc<DecodedTexture>>> = scene
+            .materials
+            .iter()
+            .map(|m| {
+                let mode_lc = m.option.mode.to_ascii_lowercase();
+                if (mode_lc == "image" || mode_lc == "texture") && !m.option.image.trim().is_empty()
+                {
+                    self.resolve_material_texture(&m.option.image)
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        let non_empty_overlays: Vec<CubeOverlayKind> = state
+            .objects
+            .iter()
+            .filter(|o| !o.content.is_empty())
+            .map(|o| o.overlay.clone())
+            .collect();
+        let material_overlays: Vec<CubeOverlayKind> = scene
+            .materials
+            .iter()
+            .enumerate()
+            .map(|(mat_i, m)| {
+                if let Some(obj_idx) = parse_material_text_index(&m.name) {
+                    if let Some(obj) = state.objects.get(obj_idx) {
+                        return obj.overlay.clone();
+                    }
+                }
+                non_empty_overlays
+                    .get(mat_i / 7)
+                    .cloned()
+                    .or_else(|| state.objects.first().map(|o| o.overlay.clone()))
+                    .unwrap_or(CubeOverlayKind::Specular)
+            })
+            .collect();
 
         let bmin = [
             *scene.bounds_min.first().unwrap_or(&-1.0),
@@ -801,21 +1033,25 @@ impl Cube3dHost {
         let yaw = (state.camera_yaw_deg as f32).to_radians();
         let pitch = (state.camera_pitch_deg as f32).to_radians();
         let zoom = (state.camera_zoom as f32).clamp(0.25, 6.0);
+        let fov_deg = if state.fov_deg.is_finite() {
+            state.fov_deg.clamp(0.0, 120.0) as f32
+        } else {
+            35.0
+        };
+        let is_ortho = fov_deg <= 0.5;
         let (sy, cy) = yaw.sin_cos();
         let (sp, cp) = pitch.sin_cos();
         let scale = (rw.min(rh) as f32 * 0.42 * zoom) / (extent * 0.5).max(0.001);
-        let cam_dist = extent * 2.5;
+        let cam_dist = if is_ortho {
+            extent * 4.0
+        } else {
+            let tan_half = (fov_deg * 0.5).to_radians().tan().max(0.02);
+            (extent * 0.78 / tan_half).max(extent * 0.65)
+        };
         // Camera-space front-top key light + soft lower-left fill light for bright, clear front faces.
         let key_light = normalize3([0.30, 0.50, 0.81]);
         let fill_light = normalize3([-0.45, -0.20, 0.87]);
         let half_vec = normalize3([key_light[0], key_light[1], key_light[2] + 1.0]);
-        let overlay = state
-            .objects
-            .iter()
-            .find(|o| o.id == state.selected_object_id)
-            .or_else(|| state.objects.first())
-            .map(|o| o.overlay.clone())
-            .unwrap_or(CubeOverlayKind::Specular);
 
         let project = |p: [f32; 3]| -> [f32; 3] {
             let x0 = p[0] - center[0];
@@ -827,7 +1063,11 @@ impl Cube3dHost {
             // Rotate X (pitch)
             let y2 = y0 * cp - z1 * sp;
             let z2 = y0 * sp + z1 * cp;
-            let persp = cam_dist / (cam_dist - z2).max(0.1 * extent);
+            let persp = if is_ortho {
+                1.0
+            } else {
+                cam_dist / (cam_dist - z2).max(0.1 * extent)
+            };
             let sx = rw as f32 * 0.5 + x1 * scale * persp;
             let sy_scr = rh as f32 * 0.5 - y2 * scale * persp;
             [sx, sy_scr, cam_dist - z2]
@@ -869,7 +1109,14 @@ impl Cube3dHost {
             ]);
 
             let mat_idx = scene.material_indices.get(tri).copied().unwrap_or(0);
-            let mat = scene.materials.get(mat_idx.max(0) as usize);
+            let mat_usize = mat_idx.max(0) as usize;
+            let mat = scene.materials.get(mat_usize);
+            let mat_tex = material_textures
+                .get(mat_usize)
+                .and_then(|t| t.as_deref());
+            let tri_overlay = material_overlays
+                .get(mat_usize)
+                .unwrap_or(&CubeOverlayKind::Specular);
             let is_outline = mat
                 .map(|m| m.slot == "outline")
                 .unwrap_or_else(|| mat_idx >= 0 && mat_idx % 7 == 6);
@@ -918,7 +1165,7 @@ impl Cube3dHost {
                 let ndl_fill = (vn[0] * fill_light[0] + vn[1] * fill_light[1] + vn[2] * fill_light[2]).max(0.0);
                 let ndh = (vn[0] * half_vec[0] + vn[1] * half_vec[1] + vn[2] * half_vec[2]).max(0.0);
                 let ndv = vn[2].max(0.0);
-                compute_overlay_shade(ndl_key, ndl_fill, ndh, ndv, &overlay)
+                compute_overlay_shade(ndl_key, ndl_fill, ndh, ndv, tri_overlay)
             };
 
             for py in min_y..=max_y {
@@ -938,7 +1185,7 @@ impl Cube3dHost {
                     z_buf[idx] = z;
                     let u = w0 * u0 + w1 * u1 + w2 * u2;
                     let v = w0 * v0 + w1 * v1 + w2 * v2;
-                    let base = sample_material_rgb(mat.map(|m| &m.option), u, v);
+                    let base = sample_material_rgb(mat.map(|m| &m.option), mat_tex, u, v);
                     let r = ((base[0] as f32 * shade.0 + shade.1 * 255.0).clamp(0.0, 255.0)) as u8;
                     let g = ((base[1] as f32 * shade.0 + shade.1 * 255.0).clamp(0.0, 255.0)) as u8;
                     let b = ((base[2] as f32 * shade.0 + shade.1 * 255.0).clamp(0.0, 255.0)) as u8;
@@ -1027,13 +1274,25 @@ impl Cube3dHost {
         encode_png_rgba(&rgba, w, h).map_err(|e| e.to_string())
     }
 
-    pub fn export_bytes(
+    pub fn export_png_sized(
+        &mut self,
+        state: &Cube3dTextState,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u8>, String> {
+        let (w, h, rgba) = self.render_rgba_sized(state, width, height, false)?;
+        encode_png_rgba(&rgba, w, h).map_err(|e| e.to_string())
+    }
+
+    pub fn export_bytes_sized(
         &mut self,
         state: &Cube3dTextState,
         format: CubeExportFormat,
+        png_width: u32,
+        png_height: u32,
     ) -> Result<Vec<u8>, String> {
         match format {
-            CubeExportFormat::Png => self.render_png(state, 1024, 512),
+            CubeExportFormat::Png => self.export_png_sized(state, png_width, png_height),
             CubeExportFormat::Glb
             | CubeExportFormat::Gltf
             | CubeExportFormat::Obj
@@ -1051,6 +1310,35 @@ impl Cube3dHost {
                 Ok(exported.bytes)
             }
         }
+    }
+
+    pub fn export_bytes(
+        &mut self,
+        state: &Cube3dTextState,
+        format: CubeExportFormat,
+    ) -> Result<Vec<u8>, String> {
+        let w = if state.output_width > 0 {
+            state.output_width.clamp(64, CUBE3D_MAX_SIDE_PX as i64) as u32
+        } else {
+            1600
+        };
+        let h = if state.output_height > 0 {
+            state.output_height.clamp(64, CUBE3D_MAX_SIDE_PX as i64) as u32
+        } else {
+            900
+        };
+        self.export_bytes_sized(state, format, w, h)
+    }
+
+    pub fn suggested_export_name(format: &CubeExportFormat) -> String {
+        let ext = match format {
+            CubeExportFormat::Png => "png",
+            CubeExportFormat::Glb => "glb",
+            CubeExportFormat::Gltf => "gltf",
+            CubeExportFormat::Obj => "obj",
+            CubeExportFormat::Stl => "stl",
+        };
+        format!("cube_3d_text.{ext}")
     }
 
     pub fn export_file(
@@ -1292,6 +1580,10 @@ fn slot_to_json_value(s: &CubeMaterialSlotJson) -> Value {
         "colorGradualEnd": s.color_gradual_end,
         "repeat": s.repeat,
         "offset": s.offset,
+        "repeatX": s.repeat_x,
+        "repeatY": s.repeat_y,
+        "offsetX": s.offset_x,
+        "offsetY": s.offset_y,
         "image": s.image,
     })
 }
@@ -1325,8 +1617,34 @@ fn parse_material_json_text(text: &str) -> Result<CubeMaterialsBundle, String> {
             .and_then(|c| c.as_str())
             .unwrap_or(&color)
             .to_string();
-        let repeat = v.get("repeat").and_then(|r| r.as_f64()).unwrap_or(1.0);
-        let offset = v.get("offset").and_then(|o| o.as_f64()).unwrap_or(0.0);
+        let raw_repeat = v.get("repeat").and_then(|r| r.as_f64());
+        let raw_offset = v.get("offset").and_then(|o| o.as_f64());
+        let repeat_x = v
+            .get("repeatX")
+            .or_else(|| v.get("repeat_x"))
+            .and_then(|r| r.as_f64())
+            .or(raw_repeat)
+            .unwrap_or(1.0);
+        let repeat_y = v
+            .get("repeatY")
+            .or_else(|| v.get("repeat_y"))
+            .and_then(|r| r.as_f64())
+            .or(raw_repeat)
+            .unwrap_or(1.0);
+        let offset_x = v
+            .get("offsetX")
+            .or_else(|| v.get("offset_x"))
+            .and_then(|o| o.as_f64())
+            .or(raw_offset)
+            .unwrap_or(0.0);
+        let offset_y = v
+            .get("offsetY")
+            .or_else(|| v.get("offset_y"))
+            .and_then(|o| o.as_f64())
+            .or(raw_offset)
+            .unwrap_or(0.0);
+        let repeat = raw_repeat.unwrap_or(repeat_x);
+        let offset = raw_offset.unwrap_or(offset_x);
         let image = v
             .get("image")
             .and_then(|i| i.as_str())
@@ -1340,6 +1658,10 @@ fn parse_material_json_text(text: &str) -> Result<CubeMaterialsBundle, String> {
             repeat,
             offset,
             image,
+            repeat_x,
+            repeat_y,
+            offset_x,
+            offset_y,
         }
     };
     Ok(CubeMaterialsBundle {
@@ -1353,12 +1675,153 @@ fn parse_material_json_text(text: &str) -> Result<CubeMaterialsBundle, String> {
     })
 }
 
-fn slot_to_engine(slot: &CubeMaterialSlotState) -> CubeTextMaterialOption {
+fn register_bundle_texture_uvs(
+    bundle: &CubeMaterialsBundle,
+    out: &mut HashMap<String, (f32, f32, f32, f32)>,
+) {
+    for slot in [
+        &bundle.front,
+        &bundle.back,
+        &bundle.up,
+        &bundle.down,
+        &bundle.left,
+        &bundle.right,
+        &bundle.outline,
+    ] {
+        let mode_lc = slot.mode.to_ascii_lowercase();
+        let img = slot.image.trim();
+        if (mode_lc == "image" || mode_lc == "texture") && !img.is_empty() {
+            out.entry(img.to_string()).or_insert((
+                slot.repeat_x as f32,
+                slot.repeat_y as f32,
+                slot.offset_x as f32,
+                slot.offset_y as f32,
+            ));
+        }
+    }
+}
+
+fn discover_cube3d_asset_roots(
+    assets_dir: &Path,
+    explicit_plugin_dir: Option<&Path>,
+    resources: &Resources,
+) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let mut push_if_dir = |candidate: PathBuf| {
+        if candidate.is_dir() && !roots.contains(&candidate) {
+            roots.push(candidate);
+        }
+    };
+    if let Some(dir) = explicit_plugin_dir {
+        push_if_dir(dir.to_path_buf());
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        if let Some(parent) = assets_dir.parent() {
+            push_if_dir(parent.join(PLUGIN_CUBE3D_ASSETS_REL));
+        }
+        if let Some(res_root) = resources.root() {
+            push_if_dir(res_root.join(PLUGIN_CUBE3D_ASSETS_REL));
+            push_if_dir(res_root.join("assets").join("cube_3d_text"));
+        }
+        let manifest_plugin = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(PLUGIN_CUBE3D_ASSETS_REL);
+        push_if_dir(manifest_plugin);
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                for rel in [
+                    PLUGIN_CUBE3D_ASSETS_REL,
+                    "../Resources/plugins/cube-3d-text/assets",
+                    "../../plugins/cube-3d-text/assets",
+                ] {
+                    push_if_dir(dir.join(rel));
+                }
+            }
+        }
+        push_if_dir(assets_dir.join("cube_3d_text"));
+    }
+    #[cfg(target_family = "wasm")]
+    let _ = (assets_dir, resources);
+    roots
+}
+
+fn read_cube3d_text_asset(
+    asset_roots: &[PathBuf],
+    resources: &Resources,
+    rel: &str,
+) -> Option<String> {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        for root in asset_roots {
+            let candidate = root.join(rel);
+            if candidate.is_file() {
+                if let Ok(text) = fs::read_to_string(&candidate) {
+                    return Some(text);
+                }
+            }
+        }
+        for res_name in [
+            format!("{PLUGIN_CUBE3D_ASSETS_REL}/{rel}"),
+            format!("assets/cube_3d_text/{rel}"),
+        ] {
+            if let Ok(path) = resources.path(&res_name) {
+                if let Ok(text) = fs::read_to_string(&path) {
+                    return Some(text);
+                }
+            }
+        }
+    }
+    #[cfg(target_family = "wasm")]
+    let _ = (asset_roots, resources, rel);
+    None
+}
+
+fn slot_to_engine(
+    slot: &CubeMaterialSlotState,
+    preset_texture_uvs: &HashMap<String, (f32, f32, f32, f32)>,
+) -> CubeTextMaterialOption {
+    let (repeat_x, repeat_y, offset_x, offset_y) = if slot.mode == CubeMaterialMode::Texture {
+        let key = slot.texture_path.trim();
+        if let Some(&(def_rx, def_ry, def_ox, def_oy)) = preset_texture_uvs.get(key) {
+            let rx = if slot.repeat.is_finite() && slot.repeat > 0.0 {
+                slot.repeat as f32
+            } else {
+                def_rx
+            };
+            let ry = if (rx - def_rx).abs() < 1e-4 {
+                def_ry
+            } else {
+                (def_ry * (rx / def_rx.max(1e-4))).max(0.01)
+            };
+            let ox = if slot.offset.is_finite() {
+                slot.offset as f32
+            } else {
+                def_ox
+            };
+            (rx, ry, ox, def_oy)
+        } else {
+            let r = if slot.repeat.is_finite() && slot.repeat > 0.0 {
+                slot.repeat as f32
+            } else {
+                1.0
+            };
+            let o = if slot.offset.is_finite() {
+                slot.offset as f32
+            } else {
+                0.0
+            };
+            (r, r, o, 0.0)
+        }
+    } else {
+        (1.0, 1.0, 0.0, 0.0)
+    };
+
     CubeTextMaterialOption {
         mode: match slot.mode {
             CubeMaterialMode::Color => "color",
             CubeMaterialMode::Gradient => "gradient",
-            CubeMaterialMode::Texture => "texture",
+            CubeMaterialMode::Texture => "image",
         }
         .to_string(),
         color: slot.color_hex.clone(),
@@ -1367,11 +1830,18 @@ fn slot_to_engine(slot: &CubeMaterialSlotState) -> CubeTextMaterialOption {
         repeat: slot.repeat as f32,
         offset: slot.offset as f32,
         image: slot.texture_path.clone(),
-        repeat_x: 1.0,
-        repeat_y: 1.0,
-        offset_x: 0.0,
-        offset_y: 0.0,
+        repeat_x,
+        repeat_y,
+        offset_x,
+        offset_y,
     }
+}
+
+fn parse_material_text_index(material_name: &str) -> Option<usize> {
+    let rest = material_name.strip_prefix("text")?;
+    let (num_str, _) = rest.split_once('_')?;
+    let one_based = num_str.parse::<usize>().ok()?;
+    one_based.checked_sub(1)
 }
 
 fn overlay_to_str(overlay: &CubeOverlayKind) -> &'static str {
@@ -1443,39 +1913,256 @@ fn compute_overlay_shade(
     }
 }
 
-fn sample_material_rgb(opt: Option<&CubeTextMaterialOption>, _u: f32, v: f32) -> [u8; 3] {
+fn sample_material_rgb(
+    opt: Option<&CubeTextMaterialOption>,
+    tex: Option<&DecodedTexture>,
+    u: f32,
+    v: f32,
+) -> [u8; 3] {
     let Some(opt) = opt else {
         return [230, 230, 230];
     };
+    if opt.mode.eq_ignore_ascii_case("image") || opt.mode.eq_ignore_ascii_case("texture") {
+        let fallback = parse_color_rgb(&opt.color).unwrap_or([230, 230, 230]);
+        if let Some(tex) = tex {
+            if tex.width > 0 && tex.height > 0 {
+                let rx = if opt.repeat_x.is_finite() && opt.repeat_x.abs() > 1e-6 {
+                    opt.repeat_x
+                } else if opt.repeat.is_finite() && opt.repeat.abs() > 1e-6 {
+                    opt.repeat
+                } else {
+                    1.0
+                };
+                let ry = if opt.repeat_y.is_finite() && opt.repeat_y.abs() > 1e-6 {
+                    opt.repeat_y
+                } else if opt.repeat.is_finite() && opt.repeat.abs() > 1e-6 {
+                    opt.repeat
+                } else {
+                    1.0
+                };
+                let ox = if opt.offset_x.is_finite() {
+                    opt.offset_x
+                } else if opt.offset.is_finite() {
+                    opt.offset
+                } else {
+                    0.0
+                };
+                let oy = if opt.offset_y.is_finite() {
+                    opt.offset_y
+                } else {
+                    0.0
+                };
+                // OpenGL/Three.js UV has v=1 at top, while decoded bitmaps have y=0 at top.
+                let tu = (u * rx + ox).rem_euclid(1.0);
+                let tv = (1.0 - (v * ry + oy)).rem_euclid(1.0);
+                let tx = ((tu * tex.width as f32).floor() as usize).min(tex.width as usize - 1);
+                let ty = ((tv * tex.height as f32).floor() as usize).min(tex.height as usize - 1);
+                let off = (ty * tex.width as usize + tx) * 4;
+                if off + 3 < tex.rgba.len() {
+                    let a = tex.rgba[off + 3] as u32;
+                    if a == 255 {
+                        return [tex.rgba[off], tex.rgba[off + 1], tex.rgba[off + 2]];
+                    } else if a == 0 {
+                        return fallback;
+                    } else {
+                        let inv = 255 - a;
+                        return [
+                            ((tex.rgba[off] as u32 * a + fallback[0] as u32 * inv + 127) / 255)
+                                as u8,
+                            ((tex.rgba[off + 1] as u32 * a + fallback[1] as u32 * inv + 127) / 255)
+                                as u8,
+                            ((tex.rgba[off + 2] as u32 * a + fallback[2] as u32 * inv + 127) / 255)
+                                as u8,
+                        ];
+                    }
+                }
+            }
+        }
+        return fallback;
+    }
     if opt.mode.eq_ignore_ascii_case("gradient") {
-        let a = parse_hex_rgb(&opt.color_gradual_start).unwrap_or([220, 220, 220]);
-        let b = parse_hex_rgb(&opt.color_gradual_end).unwrap_or([120, 120, 120]);
-        let t = (v * opt.repeat.max(0.01) + opt.offset).rem_euclid(1.0);
+        let a = parse_color_rgb(&opt.color_gradual_start).unwrap_or([220, 220, 220]);
+        let b = parse_color_rgb(&opt.color_gradual_end).unwrap_or([120, 120, 120]);
+        let repeat = if opt.repeat.is_finite() && opt.repeat > 0.0 {
+            opt.repeat.max(0.01)
+        } else {
+            1.0
+        };
+        let offset = if opt.offset.is_finite() {
+            opt.offset
+        } else {
+            0.0
+        };
+        let t = (v * repeat + offset).rem_euclid(1.0);
         [
-            ((a[0] as f32) * (1.0 - t) + (b[0] as f32) * t) as u8,
-            ((a[1] as f32) * (1.0 - t) + (b[1] as f32) * t) as u8,
-            ((a[2] as f32) * (1.0 - t) + (b[2] as f32) * t) as u8,
+            ((a[0] as f32) * (1.0 - t) + (b[0] as f32) * t).round().clamp(0.0, 255.0) as u8,
+            ((a[1] as f32) * (1.0 - t) + (b[1] as f32) * t).round().clamp(0.0, 255.0) as u8,
+            ((a[2] as f32) * (1.0 - t) + (b[2] as f32) * t).round().clamp(0.0, 255.0) as u8,
         ]
     } else {
-        parse_hex_rgb(&opt.color).unwrap_or([230, 230, 230])
+        parse_color_rgb(&opt.color).unwrap_or([230, 230, 230])
     }
 }
 
-fn parse_hex_rgb(hex: &str) -> Option<[u8; 3]> {
-    let clean = hex.trim().trim_start_matches('#');
-    if clean.len() == 6 {
-        let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
-        let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
-        let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
-        Some([r, g, b])
-    } else if clean.len() == 8 {
-        let r = u8::from_str_radix(&clean[2..4], 16).ok()?;
-        let g = u8::from_str_radix(&clean[4..6], 16).ok()?;
-        let b = u8::from_str_radix(&clean[6..8], 16).ok()?;
-        Some([r, g, b])
-    } else {
-        None
+/// 全面解析 CSS/材质颜色：`#RGB`、`#RGBA`、`#RRGGBB`、`#AARRGGBB`、`rgb(r,g,b)`、`rgba(r,g,b,a)`。
+pub fn parse_color_rgb(raw: &str) -> Option<[u8; 3]> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
     }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("rgb(") || lower.starts_with("rgba(") {
+        let open = trimmed.find('(')?;
+        let close = trimmed.rfind(')')?;
+        if close <= open + 1 {
+            return None;
+        }
+        let inner = &trimmed[open + 1..close];
+        let parts: Vec<&str> = inner
+            .split(|c: char| c == ',' || c == '/' || c.is_whitespace())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if parts.len() < 3 {
+            return None;
+        }
+        let parse_channel = |token: &str| -> Option<u8> {
+            let t = token.trim();
+            if let Some(pct) = t.strip_suffix('%') {
+                let v = pct.trim().parse::<f64>().ok()?;
+                if !v.is_finite() {
+                    return None;
+                }
+                return Some((v * 2.55).round().clamp(0.0, 255.0) as u8);
+            }
+            let v = t.parse::<f64>().ok()?;
+            if !v.is_finite() {
+                return None;
+            }
+            Some(v.round().clamp(0.0, 255.0) as u8)
+        };
+        return Some([
+            parse_channel(parts[0])?,
+            parse_channel(parts[1])?,
+            parse_channel(parts[2])?,
+        ]);
+    }
+
+    let clean = trimmed.trim_start_matches('#');
+    match clean.len() {
+        3 => {
+            let r = u8::from_str_radix(&clean[0..1], 16).ok()?;
+            let g = u8::from_str_radix(&clean[1..2], 16).ok()?;
+            let b = u8::from_str_radix(&clean[2..3], 16).ok()?;
+            Some([r * 17, g * 17, b * 17])
+        }
+        4 => {
+            let r = u8::from_str_radix(&clean[0..1], 16).ok()?;
+            let g = u8::from_str_radix(&clean[1..2], 16).ok()?;
+            let b = u8::from_str_radix(&clean[2..3], 16).ok()?;
+            Some([r * 17, g * 17, b * 17])
+        }
+        6 => {
+            let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&clean[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&clean[4..6], 16).ok()?;
+            Some([r, g, b])
+        }
+        8 => {
+            // 与既有协议保持一致：8 位十六进制按 `#AARRGGBB` 解析
+            let r = u8::from_str_radix(&clean[2..4], 16).ok()?;
+            let g = u8::from_str_radix(&clean[4..6], 16).ok()?;
+            let b = u8::from_str_radix(&clean[6..8], 16).ok()?;
+            Some([r, g, b])
+        }
+        _ => None,
+    }
+}
+
+fn decode_texture_source(source: &str, asset_roots: &[PathBuf]) -> Option<DecodedTexture> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let bytes = if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("data:") {
+        let (meta, payload) = trimmed.split_once(',')?;
+        if meta.to_ascii_lowercase().contains(";base64") {
+            decode_base64(payload)?
+        } else {
+            return None;
+        }
+    } else {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let path_str = trimmed
+                .strip_prefix("file://")
+                .unwrap_or(trimmed);
+            let direct = PathBuf::from(path_str);
+            if direct.is_file() {
+                fs::read(&direct).ok()?
+            } else {
+                let mut found = None;
+                for root in asset_roots {
+                    let cand = root.join(path_str);
+                    if cand.is_file() {
+                        if let Ok(b) = fs::read(&cand) {
+                            found = Some(b);
+                            break;
+                        }
+                    }
+                    if let Some(parent) = root.parent() {
+                        let cand2 = parent.join(path_str);
+                        if cand2.is_file() {
+                            if let Ok(b) = fs::read(&cand2) {
+                                found = Some(b);
+                                break;
+                            }
+                        }
+                    }
+                }
+                found?
+            }
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = asset_roots;
+            return None;
+        }
+    };
+
+    let img = decode_bitmap_image(&bytes).ok()?;
+    if img.width == 0 || img.height == 0 {
+        return None;
+    }
+    Some(DecodedTexture {
+        width: img.width,
+        height: img.height,
+        rgba: img.rgba,
+    })
+}
+
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity((input.len() * 3) / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for &b in input.as_bytes() {
+        let val = match b {
+            b'A'..=b'Z' => (b - b'A') as u32,
+            b'a'..=b'z' => (b - b'a' + 26) as u32,
+            b'0'..=b'9' => (b - b'0' + 52) as u32,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => break,
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        };
+        buf = (buf << 6) | val;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Some(out)
 }
 
 fn trim_transparent_bounds(rgba: &[u8], width: u32, height: u32) -> Option<(u32, u32, Vec<u8>)> {
@@ -1622,6 +2309,13 @@ mod tests {
                 ssaa_2x: false,
                 trim_transparent: false,
                 preview_url: crate::mem_images::blank_placeholder(),
+                viewport_id: "cube3d:preview".to_string(),
+                viewport_revision: 0,
+                output_width: 1600,
+                output_height: 900,
+                fov_deg: 35.0,
+                export_format: CubeExportFormat::Png,
+                suggested_export_name: "cube_3d_text.png".to_string(),
             };
 
             let scene = host
@@ -1696,6 +2390,13 @@ mod tests {
             ssaa_2x: false,
             trim_transparent: false,
             preview_url: crate::mem_images::blank_placeholder(),
+            viewport_id: "cube3d:preview".to_string(),
+            viewport_revision: 0,
+            output_width: 1600,
+            output_height: 900,
+            fov_deg: 35.0,
+            export_format: CubeExportFormat::Png,
+            suggested_export_name: "cube_3d_text.png".to_string(),
         };
 
         let (w, h, rgba) = host
@@ -1706,5 +2407,220 @@ mod tests {
             rgba.chunks_exact(4).any(|px| px[3] > 0),
             "fallback ASCII render must produce visible pixels"
         );
+    }
+
+    #[test]
+    fn cube3d_color_parsing_and_all_18_material_presets_render_non_gray() {
+        // 1) 全面颜色格式解析验证
+        assert_eq!(parse_color_rgb("#f0a"), Some([255, 0, 170]));
+        assert_eq!(parse_color_rgb("#7f4668"), Some([127, 70, 104]));
+        assert_eq!(parse_color_rgb("#ff345678"), Some([0x34, 0x56, 0x78]));
+        assert_eq!(parse_color_rgb("rgb(248,193,39)"), Some([248, 193, 39]));
+        assert_eq!(parse_color_rgb("rgba( 59, 132, 136, 0.8 )"), Some([59, 132, 136]));
+
+        // 2) 遍历全部 18 套内置材质预设，验证非灰块渲染与 mode: "image" 纹理采样
+        let assets_dir = crate::core_state::discover_assets_dir();
+        let mut host = Cube3dHost::load_with_system_fonts(&assets_dir, false);
+        let presets = host.material_preset_names();
+        assert_eq!(
+            presets.len(),
+            18,
+            "应完整加载 18 套内置材质预设（default + 17 套 JSON），实际: {:?}",
+            presets
+        );
+
+        let image_presets = [
+            "cherry",
+            "deepdark",
+            "crystal",
+            "grass",
+            "snow",
+            "winter",
+            "atmosphere",
+            "cracked",
+        ];
+        for name in &presets {
+            let bundle = host
+                .get_material_preset(name)
+                .cloned()
+                .expect("material preset must exist");
+            let mut obj = default_cube_object("obj_1", "AB", "Unifont_ASCII_Regular");
+            obj.outline_width = 0.0;
+            bundle.apply_to_object(&mut obj);
+
+            let state = Cube3dTextState {
+                active_object: obj.clone(),
+                active_face: CubeMaterialFace::Front,
+                active_face_slot: get_face_slot(&obj, &CubeMaterialFace::Front),
+                objects: vec![obj],
+                selected_object_id: "obj_1".to_string(),
+                global_font_id: "Unifont_ASCII_Regular".to_string(),
+                available_fonts: host.available_fonts(),
+                font_items: Vec::new(),
+                material_presets: presets.clone(),
+                selected_material_preset: name.clone(),
+                camera_yaw_deg: 10.0,
+                camera_pitch_deg: 8.0,
+                camera_zoom: 1.2,
+                transparent_bg: true,
+                ssaa_2x: false,
+                trim_transparent: false,
+                preview_url: crate::mem_images::blank_placeholder(),
+                viewport_id: "cube3d:preview".to_string(),
+                viewport_revision: 0,
+                output_width: 1600,
+                output_height: 900,
+                fov_deg: 35.0,
+                export_format: CubeExportFormat::Png,
+                suggested_export_name: "cube_3d_text.png".to_string(),
+            };
+
+            let (w, h, rgba) = host
+                .render_rgba_sized(&state, 128, 96, false)
+                .unwrap_or_else(|e| panic!("preset `{name}` render failed: {e}"));
+            assert_eq!((w, h), (128, 96));
+
+            let opaque_pixels: Vec<[u8; 3]> = rgba
+                .chunks_exact(4)
+                .filter(|px| px[3] == 255)
+                .map(|px| [px[0], px[1], px[2]])
+                .collect();
+            assert!(
+                opaque_pixels.len() > 200,
+                "preset `{name}` should render visible pixels, got {}",
+                opaque_pixels.len()
+            );
+
+            // 非 default / cracked 的所有彩色或纹理预设，必须存在明显的彩色通道差（不再退化为灰白 [230,230,230]）
+            if name != "default" && name != "cracked" {
+                let colored = opaque_pixels
+                    .iter()
+                    .filter(|p| {
+                        let max_c = p[0].max(p[1]).max(p[2]);
+                        let min_c = p[0].min(p[1]).min(p[2]);
+                        max_c.saturating_sub(min_c) >= 12
+                    })
+                    .count();
+                assert!(
+                    colored > 80,
+                    "preset `{name}` should render colorful/textured pixels rather than gray fallback (colored={colored})"
+                );
+            }
+            if image_presets.contains(&name.as_str()) {
+                assert!(
+                    host.resolve_material_texture(&bundle.front.image).is_some(),
+                    "image preset `{name}` front texture data URI must decode and cache cleanly"
+                );
+                // 纹理贴图表面应具有多色像素变化（若退化为纯色/灰块，front 面仅会有极少单一色阶）
+                let unique_colors: HashSet<[u8; 3]> = opaque_pixels.iter().copied().collect();
+                assert!(
+                    unique_colors.len() >= 5,
+                    "image preset `{name}` should sample textured pixels with variation, got {} unique colors",
+                    unique_colors.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cube3d_multi_object_independent_overlays_and_sized_export() {
+        let assets_dir = crate::core_state::discover_assets_dir();
+        let mut host = Cube3dHost::load_with_system_fonts(&assets_dir, false);
+
+        let mut left_obj = default_cube_object("obj_left", "A", "Unifont_ASCII_Regular");
+        left_obj.x = -1.2;
+        left_obj.outline_width = 0.0;
+        left_obj.front.mode = CubeMaterialMode::Color;
+        left_obj.front.color_hex = "#4080C0".to_string();
+        left_obj.overlay = CubeOverlayKind::None;
+
+        let mut right_obj = default_cube_object("obj_right", "A", "Unifont_ASCII_Regular");
+        right_obj.x = 1.2;
+        right_obj.outline_width = 0.0;
+        right_obj.front.mode = CubeMaterialMode::Color;
+        right_obj.front.color_hex = "#4080C0".to_string();
+        right_obj.overlay = CubeOverlayKind::Gloss;
+
+        let mut state_select_left = Cube3dTextState {
+            active_object: left_obj.clone(),
+            active_face: CubeMaterialFace::Front,
+            active_face_slot: get_face_slot(&left_obj, &CubeMaterialFace::Front),
+            objects: vec![left_obj.clone(), right_obj.clone()],
+            selected_object_id: "obj_left".to_string(),
+            global_font_id: "Unifont_ASCII_Regular".to_string(),
+            available_fonts: host.available_fonts(),
+            font_items: Vec::new(),
+            material_presets: host.material_preset_names(),
+            selected_material_preset: "default".to_string(),
+            camera_yaw_deg: 0.0,
+            camera_pitch_deg: 0.0,
+            camera_zoom: 1.0,
+            transparent_bg: true,
+            ssaa_2x: false,
+            trim_transparent: false,
+            preview_url: crate::mem_images::blank_placeholder(),
+            viewport_id: "cube3d:preview".to_string(),
+            viewport_revision: 0,
+            output_width: 1600,
+            output_height: 900,
+            fov_deg: 35.0,
+            export_format: CubeExportFormat::Png,
+            suggested_export_name: "cube_3d_text.png".to_string(),
+        };
+
+        let (w1, h1, rgba_sel_left) = host
+            .render_rgba_sized(&state_select_left, 240, 120, false)
+            .expect("render with left selected");
+
+        state_select_left.selected_object_id = "obj_right".to_string();
+        let (w2, h2, rgba_sel_right) = host
+            .render_rgba_sized(&state_select_left, 240, 120, false)
+            .expect("render with right selected");
+
+        assert_eq!((w1, h1), (240, 120));
+        assert_eq!((w2, h2), (240, 120));
+        // 切换选中对象绝对不能影响各自独立 overlay 的渲染结果
+        assert_eq!(
+            rgba_sel_left, rgba_sel_right,
+            "switching selected_object_id must not cause overlay bleeding across objects"
+        );
+
+        // 左半屏 (None) 与右半屏 (Gloss) 平均亮度应有明显差异（Gloss 更亮）
+        let half_avg_luma = |x_range: std::ops::Range<usize>| -> f64 {
+            let mut sum = 0u64;
+            let mut cnt = 0u64;
+            for y in 0..120 {
+                for x in x_range.clone() {
+                    let off = (y * 240 + x) * 4;
+                    if rgba_sel_left[off + 3] == 255 {
+                        sum += rgba_sel_left[off] as u64
+                            + rgba_sel_left[off + 1] as u64
+                            + rgba_sel_left[off + 2] as u64;
+                        cnt += 1;
+                    }
+                }
+            }
+            assert!(cnt > 50);
+            sum as f64 / cnt as f64
+        };
+        let left_luma = half_avg_luma(0..120);
+        let right_luma = half_avg_luma(120..240);
+        assert!(
+            right_luma > left_luma + 15.0,
+            "Gloss object (right={right_luma:.1}) should be visibly brighter than None object (left={left_luma:.1})"
+        );
+
+        // 自定义分辨率 PNG 导出与零拷贝预览 RGBA 验证
+        let sized_png = host
+            .export_png_sized(&state_select_left, 320, 180)
+            .expect("export_png_sized should succeed");
+        let img = image::load_from_memory(&sized_png).unwrap();
+        assert_eq!((img.width(), img.height()), (320, 180));
+
+        let (pw, ph, preview_rgba) = host
+            .render_preview_rgba(&state_select_left, 200, 100)
+            .expect("render_preview_rgba should succeed");
+        assert_eq!((pw, ph), (200, 100));
+        assert_eq!(preview_rgba[3], 255, "preview RGBA composites checkerboard");
     }
 }

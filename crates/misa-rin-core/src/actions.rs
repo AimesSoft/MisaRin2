@@ -3090,6 +3090,7 @@ fn close_batch_tab_if_needed(
     };
     if let Some(pos) = core.documents.iter().position(|d| d.id == id) {
         if core.documents.len() > 1 {
+            core.freeze_reference_cards_for_doc(&id);
             core.invalidate_filter_jobs();
             core.documents.remove(pos);
             if core.active_doc_index >= core.documents.len() {

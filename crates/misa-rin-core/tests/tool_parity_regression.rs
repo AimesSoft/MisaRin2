@@ -922,3 +922,55 @@ fn test_shape_perspective_pen_curve_pen_and_text_parity() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn selection_fill_alpha_matches_misarin1_per_tool() {
+    let _guard = TEST_BRIDGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("selection-fill-alpha");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.bind_native_bridge();
+    engine
+        .new_canvas_with_options("sel-fill".into(), 64, 64, 0xFFFF_FFFFu32 as i64)
+        .unwrap();
+    engine.select_all().unwrap();
+
+    // Magic wand -> MisaRin1 0x558A2BE2 (~33.3%)
+    let rev0 = misarin_bridge_overlay_revision();
+    engine.select_tool(CanvasTool::MagicWand).unwrap();
+    let rev1 = misarin_bridge_overlay_revision();
+    assert!(rev1 > rev0, "切换至魔棒应刷新 overlay_revision");
+    let ov_wand = read_overlay_json();
+    assert!(
+        (ov_wand["selection_fill_alpha"].as_f64().unwrap() - (85.0 / 255.0)).abs() < 1e-6,
+        "魔棒下应使用 MisaRin1 的 0x55/255 半透明紫填充"
+    );
+
+    // Selection pen -> MisaRin1 0x338A2BE2 (20.0%)
+    engine.select_tool(CanvasTool::SelectionPen).unwrap();
+    let rev2 = misarin_bridge_overlay_revision();
+    assert!(rev2 > rev1, "切换至选区笔应刷新 overlay_revision");
+    let ov_sel_pen = read_overlay_json();
+    assert!(
+        (ov_sel_pen["selection_fill_alpha"].as_f64().unwrap() - (51.0 / 255.0)).abs() < 1e-6,
+        "选区笔下应使用 MisaRin1 的 0x33/255 半透明紫填充"
+    );
+    let snap_sel_pen = misa_rin_core::native_bridge::overlay_snapshot().expect("overlay snapshot");
+    assert!((snap_sel_pen.selection_fill_alpha - (51.0 / 255.0)).abs() < 1e-6);
+
+    // Selection tool (committed) & Pen / Eraser -> 0.0 (marching ants only)
+    let mut prev_rev = rev2;
+    for tool in [CanvasTool::Selection, CanvasTool::Pen, CanvasTool::Eraser] {
+        engine.select_tool(tool).unwrap();
+        let next_rev = misarin_bridge_overlay_revision();
+        assert!(next_rev > prev_rev, "切回其他工具应刷新 overlay_revision");
+        prev_rev = next_rev;
+        let ov = read_overlay_json();
+        assert_eq!(
+            ov["selection_fill_alpha"].as_f64().unwrap(),
+            0.0,
+            "非魔棒/选区笔工具下已确认选区仅显示蚂蚁线"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

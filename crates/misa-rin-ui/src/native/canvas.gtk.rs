@@ -2436,14 +2436,30 @@ impl CanvasState {
             if let Some((vx, vy)) = cursor_view_pos {
                 if !self.view_panning && !self.view_rotating && !self.space_pressed {
                     if ov.cursor_kind == "brush" {
-                        let r = (ov.cursor_diameter * z * 0.5).max(2.5);
-                        cr.arc(vx, vy, r, 0.0, std::f64::consts::TAU);
-                        cr.set_source_rgba(0.0, 0.0, 0.0, 0.72);
-                        cr.set_line_width(2.0);
-                        let _ = cr.stroke_preserve();
-                        cr.set_source_rgba(1.0, 1.0, 1.0, 0.92);
+                        let screen_diam = if ov.cursor_diameter.is_finite() && ov.cursor_diameter > 0.0 {
+                            ov.cursor_diameter * z
+                        } else {
+                            1.0
+                        };
+                        let r = (screen_diam * 0.5).max(0.5);
+                        let outer_r = r + 1.0;
+                        let inner_r = (r - 1.0).max(0.0);
                         cr.set_line_width(1.0);
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+                        cr.arc(vx, vy, outer_r, 0.0, std::f64::consts::TAU);
                         let _ = cr.stroke();
+                        cr.set_source_rgba(0.0, 0.0, 0.0, 1.0);
+                        cr.arc(vx, vy, r, 0.0, std::f64::consts::TAU);
+                        let _ = cr.stroke();
+                        if inner_r > 0.0 {
+                            cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+                            cr.arc(vx, vy, inner_r, 0.0, std::f64::consts::TAU);
+                            let _ = cr.stroke();
+                        } else {
+                            cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+                            cr.rectangle(vx - 0.5, vy - 0.5, 1.0, 1.0);
+                            let _ = cr.fill();
+                        }
                     } else if matches!(
                         ov.cursor_kind.as_str(),
                         "crosshair" | "eyedropper" | "bucket" | "wand"

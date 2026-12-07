@@ -2523,19 +2523,41 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
             }
             if (cursorCenter != null && !spacePressed) {
                 if (ov.cursorKind == "brush") {
-                    val radius = max(4f, (ov.cursorDiameter * z * 0.5).toFloat())
+                    val screenDiam = if (ov.cursorDiameter.isFinite() && ov.cursorDiameter > 0.0) {
+                        (ov.cursorDiameter * z).toFloat()
+                    } else {
+                        1f
+                    }
+                    val radius = max(0.5f, screenDiam * 0.5f)
+                    val ringW = 1f * d
+                    val outerRadius = radius + ringW
+                    val innerRadius = max(radius - ringW, 0f)
                     drawCircle(
-                        color = Color(0xB8000000),
-                        radius = radius,
+                        color = Color.White,
+                        radius = outerRadius,
                         center = cursorCenter,
-                        style = Stroke(width = 2.5f),
+                        style = Stroke(width = ringW),
                     )
                     drawCircle(
-                        color = Color(0xEBFFFFFF),
+                        color = Color.Black,
                         radius = radius,
                         center = cursorCenter,
-                        style = Stroke(width = 1.25f),
+                        style = Stroke(width = ringW),
                     )
+                    if (innerRadius > 0f) {
+                        drawCircle(
+                            color = Color.White,
+                            radius = innerRadius,
+                            center = cursorCenter,
+                            style = Stroke(width = ringW),
+                        )
+                    } else {
+                        drawRect(
+                            color = Color.White,
+                            topLeft = Offset(cursorCenter.x - ringW * 0.5f, cursorCenter.y - ringW * 0.5f),
+                            size = Size(ringW, ringW),
+                        )
+                    }
                 } else if (ov.cursorKind == "crosshair" ||
                     ov.cursorKind == "eyedropper" ||
                     ov.cursorKind == "bucket" ||

@@ -467,18 +467,32 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   const brushOuterCircle = document.createElementNS(SVG_NS, "circle");
   brushOuterCircle.setAttribute("cx", "0");
   brushOuterCircle.setAttribute("cy", "0");
-  brushOuterCircle.setAttribute("r", "4");
+  brushOuterCircle.setAttribute("r", "5");
   brushOuterCircle.setAttribute("fill", "none");
-  brushOuterCircle.setAttribute("stroke", "rgba(0, 0, 0, 0.72)");
-  brushOuterCircle.setAttribute("stroke-width", "2");
+  brushOuterCircle.setAttribute("stroke", "#ffffff");
+  brushOuterCircle.setAttribute("stroke-width", "1");
+  const brushMidCircle = document.createElementNS(SVG_NS, "circle");
+  brushMidCircle.setAttribute("cx", "0");
+  brushMidCircle.setAttribute("cy", "0");
+  brushMidCircle.setAttribute("r", "4");
+  brushMidCircle.setAttribute("fill", "none");
+  brushMidCircle.setAttribute("stroke", "#000000");
+  brushMidCircle.setAttribute("stroke-width", "1");
   const brushInnerCircle = document.createElementNS(SVG_NS, "circle");
   brushInnerCircle.setAttribute("cx", "0");
   brushInnerCircle.setAttribute("cy", "0");
-  brushInnerCircle.setAttribute("r", "4");
+  brushInnerCircle.setAttribute("r", "3");
   brushInnerCircle.setAttribute("fill", "none");
-  brushInnerCircle.setAttribute("stroke", "rgba(255, 255, 255, 0.92)");
+  brushInnerCircle.setAttribute("stroke", "#ffffff");
   brushInnerCircle.setAttribute("stroke-width", "1");
-  brushGroup.append(brushOuterCircle, brushInnerCircle);
+  const brushCenterDot = document.createElementNS(SVG_NS, "rect");
+  brushCenterDot.setAttribute("x", "-0.5");
+  brushCenterDot.setAttribute("y", "-0.5");
+  brushCenterDot.setAttribute("width", "1");
+  brushCenterDot.setAttribute("height", "1");
+  brushCenterDot.setAttribute("fill", "#ffffff");
+  brushCenterDot.style.display = "none";
+  brushGroup.append(brushOuterCircle, brushMidCircle, brushInnerCircle, brushCenterDot);
 
   const crosshairGroup = document.createElementNS(SVG_NS, "g");
   crosshairGroup.style.display = "none";
@@ -912,9 +926,10 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     ) {
       const kind = ov.cursor_kind || ov.cursor?.kind || "brush";
       if (kind === "brush") {
-        const diam = Number(ov.cursor?.diameter || 8);
+        const rawDiam = Number(ov.cursor?.diameter);
         const z = Math.max(0.05, state.zoom);
-        const rad = Math.max(2.5, diam * z * 0.5);
+        const screenDiam = Number.isFinite(rawDiam) && rawDiam > 0 ? rawDiam * z : 1;
+        const rad = Math.max(0.5, screenDiam * 0.5);
         if (rad <= 2048) {
           cursorMode = "brush";
           brushRad = Math.round(rad * 4) / 4;
@@ -942,13 +957,23 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       (cursorMode === "brush" && brushRad !== compositorCache.brushRad)
     ) {
       if (cursorMode === "brush") {
-        const half = Math.ceil(brushRad + 3);
+        const outerRad = brushRad + 1;
+        const innerRad = Math.max(brushRad - 1, 0);
+        const half = Math.ceil(outerRad + 2);
         const size = half * 2;
         cursorSvg.setAttribute("width", String(size));
         cursorSvg.setAttribute("height", String(size));
         cursorSvg.setAttribute("viewBox", `${-half} ${-half} ${size} ${size}`);
-        brushOuterCircle.setAttribute("r", String(brushRad));
-        brushInnerCircle.setAttribute("r", String(brushRad));
+        brushOuterCircle.setAttribute("r", String(outerRad));
+        brushMidCircle.setAttribute("r", String(brushRad));
+        if (innerRad > 0) {
+          brushInnerCircle.setAttribute("r", String(innerRad));
+          brushInnerCircle.style.display = "";
+          brushCenterDot.style.display = "none";
+        } else {
+          brushInnerCircle.style.display = "none";
+          brushCenterDot.style.display = "";
+        }
         brushGroup.style.display = "";
         crosshairGroup.style.display = "none";
         compositorCache.half = half;

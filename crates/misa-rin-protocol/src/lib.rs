@@ -1667,6 +1667,19 @@ pub mod misarin {
         pub layers: Vec<LayerSummary>,
         #[content]
         pub selected_layer_id: String,
+        /// Mirrored active layer properties for persistent declarative UI binding
+        /// (avoids `ForEach + if` teardown/rebuild of top controls on layer selection change).
+        pub has_active_layer: bool,
+        #[content]
+        pub active_layer_id: String,
+        #[content]
+        pub active_layer_name: String,
+        pub active_layer_blend_mode: BlendMode,
+        pub active_layer_opacity: f64,
+        pub active_layer_opacity_pct: i64,
+        pub active_layer_clipping_mask: bool,
+        pub active_layer_locked: bool,
+        pub active_layer_is_text: bool,
         /// Active selection state.
         pub selection: SelectionState,
         /// Active 10-handle free transform state.

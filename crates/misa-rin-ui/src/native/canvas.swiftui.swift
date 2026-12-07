@@ -2207,7 +2207,10 @@ private final class CanvasCursorLayerController {
                     wantCursorPos = CGPoint(x: c.x - r, y: c.y - r)
                     if kind == "brush" {
                         wantMode = 1
-                        let radius = max(2.5, CGFloat(ov.cursor.diameter * renderer.zoom * 0.5))
+                        let screenDiam = (ov.cursor.diameter.isFinite && ov.cursor.diameter > 0.0)
+                            ? (ov.cursor.diameter * renderer.zoom)
+                            : 1.0
+                        let radius = max(0.5, CGFloat(screenDiam * 0.5))
                         wantRadiusQ = Int((radius * 4.0).rounded())
                     } else {
                         wantMode = 2
@@ -2271,21 +2274,43 @@ private final class CanvasCursorLayerController {
 
         if shapeChanged {
             if wantMode == 1 {
-                let radius = CGFloat(wantRadiusQ) * 0.25
-                let ellipse = CGRect(
-                    x: -radius,
-                    y: -radius,
-                    width: radius * 2.0,
-                    height: radius * 2.0
+                let radius = max(0.5, CGFloat(wantRadiusQ) * 0.25)
+                let outerRadius = radius + 1.0
+                let innerRadius = max(radius - 1.0, 0.0)
+                let whiteRings = CGMutablePath()
+                whiteRings.addEllipse(in: CGRect(
+                    x: -outerRadius,
+                    y: -outerRadius,
+                    width: outerRadius * 2.0,
+                    height: outerRadius * 2.0
+                ))
+                if innerRadius > 0.0 {
+                    whiteRings.addEllipse(in: CGRect(
+                        x: -innerRadius,
+                        y: -innerRadius,
+                        width: innerRadius * 2.0,
+                        height: innerRadius * 2.0
+                    ))
+                    dotLayer.isHidden = true
+                } else {
+                    dotLayer.fillColor = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                    dotLayer.path = CGPath(rect: CGRect(x: -0.5, y: -0.5, width: 1.0, height: 1.0), transform: nil)
+                    dotLayer.isHidden = false
+                }
+                cursorLayer.path = whiteRings
+                cursorLayer.strokeColor = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                cursorLayer.lineWidth = 1.0
+                innerLayer.path = CGPath(
+                    ellipseIn: CGRect(
+                        x: -radius,
+                        y: -radius,
+                        width: radius * 2.0,
+                        height: radius * 2.0
+                    ),
+                    transform: nil
                 )
-                let circlePath = CGPath(ellipseIn: ellipse, transform: nil)
-                cursorLayer.path = circlePath
-                cursorLayer.strokeColor = CGColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.72)
-                cursorLayer.lineWidth = 2.0
-                innerLayer.path = circlePath
-                innerLayer.strokeColor = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.92)
+                innerLayer.strokeColor = CGColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
                 innerLayer.lineWidth = 1.0
-                dotLayer.isHidden = true
             } else if wantMode == 2 {
                 let gap: CGFloat = 3.0
                 let arm: CGFloat = 10.0
@@ -2304,6 +2329,8 @@ private final class CanvasCursorLayerController {
                 innerLayer.path = cross
                 innerLayer.strokeColor = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.96)
                 innerLayer.lineWidth = 1.1
+                dotLayer.fillColor = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.96)
+                dotLayer.path = CGPath(ellipseIn: CGRect(x: -1.25, y: -1.25, width: 2.5, height: 2.5), transform: nil)
                 dotLayer.isHidden = false
             }
             lastShapeKey = wantShapeKey
@@ -4537,19 +4564,39 @@ private final class CanvasSurfaceRenderer {
 
         ctx.saveGState()
         if kind == "brush" {
-            let radius = max(2.5, CGFloat(overlay.cursor.diameter * zoom * 0.5))
-            let outer = CGRect(
+            let screenDiam = (overlay.cursor.diameter.isFinite && overlay.cursor.diameter > 0.0)
+                ? (overlay.cursor.diameter * zoom)
+                : 1.0
+            let radius = max(0.5, CGFloat(screenDiam * 0.5))
+            let outerRadius = radius + 1.0
+            let innerRadius = max(radius - 1.0, 0.0)
+            ctx.setLineWidth(1.0)
+            ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+            ctx.strokeEllipse(in: CGRect(
+                x: center.x - outerRadius,
+                y: center.y - outerRadius,
+                width: outerRadius * 2.0,
+                height: outerRadius * 2.0
+            ))
+            ctx.setStrokeColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
+            ctx.strokeEllipse(in: CGRect(
                 x: center.x - radius,
                 y: center.y - radius,
-                width: radius * 2,
-                height: radius * 2
-            )
-            ctx.setStrokeColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.72)
-            ctx.setLineWidth(2.0)
-            ctx.strokeEllipse(in: outer)
-            ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.92)
-            ctx.setLineWidth(1.0)
-            ctx.strokeEllipse(in: outer)
+                width: radius * 2.0,
+                height: radius * 2.0
+            ))
+            if innerRadius > 0.0 {
+                ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                ctx.strokeEllipse(in: CGRect(
+                    x: center.x - innerRadius,
+                    y: center.y - innerRadius,
+                    width: innerRadius * 2.0,
+                    height: innerRadius * 2.0
+                ))
+            } else {
+                ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                ctx.fill(CGRect(x: center.x - 0.5, y: center.y - 0.5, width: 1.0, height: 1.0))
+            }
         } else if kind == "crosshair" || kind == "eyedropper" || kind == "bucket" || kind == "wand" {
             let gap: CGFloat = 3.0
             let arm: CGFloat = 10.0

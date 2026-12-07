@@ -270,6 +270,20 @@ style! {
         pressed: background(selection.background) + foreground(selection.foreground),
         disabled: foreground(disabled.foreground),
     }
+    Button.layer_row_body {
+        foreground: text.primary,
+        corner: 2,
+        padding: 2,
+        hover: background(fill.subtle) + foreground(text.primary),
+        pressed: background(fill.strong) + foreground(text.primary),
+        disabled: foreground(disabled.foreground),
+    }
+    Button.layer_thumb_hit {
+        corner: 0,
+        padding: 0,
+        hover: background(fill.subtle),
+        pressed: background(fill.strong),
+    }
     Button.sharp_tab {
         foreground: text.secondary,
         corner: 0,

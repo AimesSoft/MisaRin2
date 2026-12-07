@@ -292,6 +292,10 @@ private final class MacPixelImageNSView: NSView {
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { false }
 
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
@@ -413,10 +417,12 @@ struct PixelImageNativeView: View {
         MacPixelImageRepresentable(props: props)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
+            .allowsHitTesting(false)
         #else
         IOSPixelImageRepresentable(props: props)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
+            .allowsHitTesting(false)
         #endif
     }
 }

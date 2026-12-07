@@ -167,6 +167,7 @@ pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) 
             Shortcut(key: "f", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.toggle_mirror_preview()
             Shortcut(key: "x", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.swap_primary_secondary_colors()
             Shortcut(key: "d", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.reset_default_colors()
+            Shortcut(key: "cmd+d", enabled: app.selection.has_selection && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.deselect()
             Shortcut(key: "cmd+k", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => draft.command_palette_open.toggle()
 
             Shortcut(key: "return", enabled: app.free_transform.active && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.apply_free_transform()
@@ -211,8 +212,11 @@ pub fn desktop_workspace(
     }
 }
 
-/// Shared desktop workspace body (`main_split_ratio = 0.68` -> ~970px canvas+rail on left,
-/// ~448px 2-column dock on right (`min_second: 420`)).
+/// Shared desktop workspace body:
+/// - Floating / CSP: outer `main_dock_split` (`ratio: 0.68`, `min_first: 480`, `min_second: 388`)
+///   + nested `right_dock_split` (`ratio: 0.48`, `min_first: 184`, `min_second: 196`).
+/// - SAI2: outer `sai2_right_split` (`ratio: 0.82`, `min_first: 560`, `min_second: 196`)
+///   + inner `sai2_left_split` (`ratio: 0.20`, `min_first: 184`, `min_second: 340`).
 #[component]
 pub fn desktop_workspace_body(
     app: misarin::Client,
@@ -228,27 +232,47 @@ pub fn desktop_workspace_body(
                 Divider
 
                 if app.panels.right_panel_open {
-                    SplitPane(
-                        id: main_dock_split,
-                        axis: horizontal,
-                        ratio: draft.main_split_ratio,
-                        min_first: 500,
-                        min_second: 420,
-                    ) {
-                        Row(gap: 0) {
-                            if app.panels.left_panel_open {
-                                left_tool_rail(app: app)
-                                Divider
+                    if app.panels.layout == WorkspaceLayout::Sai2 {
+                        SplitPane(
+                            id: sai2_right_split,
+                            axis: horizontal,
+                            ratio: draft.sai2_right_split_ratio,
+                            min_first: 560,
+                            min_second: 196,
+                        ) {
+                            Row(gap: 0) {
+                                if app.panels.left_panel_open {
+                                    left_tool_rail(app: app)
+                                    Divider
+                                }
+                                SplitPane(
+                                    id: sai2_left_split,
+                                    axis: horizontal,
+                                    ratio: draft.sai2_left_split_ratio,
+                                    min_first: 184,
+                                    min_second: 340,
+                                ) {
+                                    desktop_inner_dock_column(app: app, windows: windows)
+                                    canvas_stage(app: app)
+                                }
                             }
-                            if app.panels.layout == WorkspaceLayout::Sai2 {
-                                desktop_inner_dock_column(app: app, windows: windows)
-                                Divider
-                            }
-                            canvas_stage(app: app)
-                        }
-                        if app.panels.layout == WorkspaceLayout::Sai2 {
                             layers_panel_docked(app: app)
-                        } else {
+                        }
+                    } else {
+                        SplitPane(
+                            id: main_dock_split,
+                            axis: horizontal,
+                            ratio: draft.main_split_ratio,
+                            min_first: 480,
+                            min_second: 388,
+                        ) {
+                            Row(gap: 0) {
+                                if app.panels.left_panel_open {
+                                    left_tool_rail(app: app)
+                                    Divider
+                                }
+                                canvas_stage(app: app)
+                            }
                             right_desktop_dock(app: app, windows: windows)
                         }
                     }

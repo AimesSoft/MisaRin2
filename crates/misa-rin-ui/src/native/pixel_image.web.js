@@ -14,6 +14,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   host.style.height = "100%";
   host.style.position = "relative";
   host.style.overflow = "hidden";
+  host.style.pointerEvents = "none";
 
   const canvas = document.createElement("canvas");
   canvas.style.cssText =

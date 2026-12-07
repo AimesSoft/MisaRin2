@@ -2645,7 +2645,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             overlayCursorVisible = cur.GetNamedBoolean(L"visible", false);
             cursorCanvasX = cur.GetNamedNumber(L"x", cursorCanvasX);
             cursorCanvasY = cur.GetNamedNumber(L"y", cursorCanvasY);
-            cursorDiameter = (std::max)(1.0, cur.GetNamedNumber(L"diameter", cursorDiameter));
+            cursorDiameter = (std::max)(0.5, cur.GetNamedNumber(L"diameter", cursorDiameter));
             if (cursorKind.empty()) {
                 cursorKind = GetStringOr(cur, L"kind", L"brush");
             }
@@ -3681,12 +3681,26 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         if (frameHoverValid && !frameNavOverlayHidden) {
             D2D1_POINT_2F center = D2D1::Point2F(static_cast<float>(frameHoverViewX), static_cast<float>(frameHoverViewY));
             if (cursorKind == L"brush") {
-                float radius = static_cast<float>((std::max)(2.5, cursorDiameter * zoom * 0.5));
-                auto ell = D2D1::Ellipse(center, radius, radius);
-                solidBrush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.72f));
-                d2dContext->DrawEllipse(ell, solidBrush.get(), 2.0f);
-                solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.92f));
-                d2dContext->DrawEllipse(ell, solidBrush.get(), 1.0f);
+                double screenDiam = (std::isfinite(cursorDiameter) && cursorDiameter > 0.0)
+                    ? (cursorDiameter * zoom)
+                    : 1.0;
+                float radius = static_cast<float>((std::max)(0.5, screenDiam * 0.5));
+                float outerRadius = radius + 1.0f;
+                float innerRadius = (std::max)(radius - 1.0f, 0.0f);
+                solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+                d2dContext->DrawEllipse(D2D1::Ellipse(center, outerRadius, outerRadius), solidBrush.get(), 1.0f);
+                solidBrush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f));
+                d2dContext->DrawEllipse(D2D1::Ellipse(center, radius, radius), solidBrush.get(), 1.0f);
+                if (innerRadius > 0.0f) {
+                    solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+                    d2dContext->DrawEllipse(D2D1::Ellipse(center, innerRadius, innerRadius), solidBrush.get(), 1.0f);
+                } else {
+                    solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+                    d2dContext->FillRectangle(
+                        D2D1::RectF(center.x - 0.5f, center.y - 0.5f, center.x + 0.5f, center.y + 0.5f),
+                        solidBrush.get()
+                    );
+                }
             } else if (cursorKind == L"crosshair" || cursorKind == L"eyedropper" ||
                        cursorKind == L"bucket" || cursorKind == L"wand") {
                 constexpr float kGap = 3.0f;

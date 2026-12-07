@@ -33,11 +33,15 @@ uint8_t misarin_pixel_image_copy_rgba(
 
 struct PixelImageState : std::enable_shared_from_this<PixelImageState> {
     static constexpr int32_t kMaxPhysicalDim = 1024;
+    static constexpr int32_t kFallbackMaxDim = 256;
+    static constexpr double kFallbackCheckerW = 34.0;
+    static constexpr double kFallbackCheckerH = 26.0;
     static constexpr uint32_t kMaxSourceDim = 16384u;
 
     controls::Grid root;
     controls::Image viewImage;
     media::RectangleGeometry rootClip;
+    bool clipAttached = false;
     winrt::weak_ref<xaml::XamlRoot> xamlRootWeak{nullptr};
     winrt::event_token xamlRootChangedToken{};
     double lastRasterScale = 0.0;
@@ -81,6 +85,10 @@ struct PixelImageState : std::enable_shared_from_this<PixelImageState> {
                 static_cast<float>(w),
                 static_cast<float>(h)
             });
+            if (!clipAttached) {
+                root.Clip(rootClip);
+                clipAttached = true;
+            }
         }
     }
 
@@ -129,7 +137,6 @@ struct PixelImageState : std::enable_shared_from_this<PixelImageState> {
         ++srcGeneration;
 
         if (lastSrc.empty()) {
-            ClearBitmap();
             return true;
         }
 
@@ -138,11 +145,9 @@ struct PixelImageState : std::enable_shared_from_this<PixelImageState> {
         uint32_t w = 0;
         uint32_t h = 0;
         if (misarin_pixel_image_meta(urlPtr, urlLen, &w, &h) == 0 || w == 0 || h == 0) {
-            ClearBitmap();
             return true;
         }
         if (w > kMaxSourceDim || h > kMaxSourceDim) {
-            ClearBitmap();
             return true;
         }
 
@@ -168,15 +173,20 @@ struct PixelImageState : std::enable_shared_from_this<PixelImageState> {
         }
 
         srcRgba.clear();
-        ClearBitmap();
         return true;
     }
 
-    bool ComputePhysicalSize(int32_t& outW, int32_t& outH, double& outScale) const {
-        auto xr = root.XamlRoot();
-        if (!xr) {
-            return false;
+    bool ComputePhysicalSize(bool hasSource, int32_t& outW, int32_t& outH, double& outScale) const {
+        double scale = 1.0;
+        if (auto xr = root.XamlRoot()) {
+            double s = xr.RasterizationScale();
+            if (std::isfinite(s) && s > 0.0) {
+                scale = s;
+            }
+        } else if (std::isfinite(lastRasterScale) && lastRasterScale > 0.0) {
+            scale = lastRasterScale;
         }
+
         double w = viewW;
         double h = viewH;
         if (w <= 0.0 || h <= 0.0) {
@@ -184,12 +194,25 @@ struct PixelImageState : std::enable_shared_from_this<PixelImageState> {
             h = root.ActualHeight();
         }
         if (!std::isfinite(w) || !std::isfinite(h) || w <= 0.0 || h <= 0.0) {
-            return false;
+            if (hasSource) {
+                double sw = static_cast<double>(srcW);
+                double sh = static_cast<double>(srcH);
+                double maxSide = (std::max)(sw, sh);
+                if (maxSide > static_cast<double>(kFallbackMaxDim)) {
+                    double k = static_cast<double>(kFallbackMaxDim) / maxSide;
+                    sw *= k;
+                    sh *= k;
+                }
+                w = (std::max)(1.0, sw);
+                h = (std::max)(1.0, sh);
+            } else if (checker) {
+                w = kFallbackCheckerW;
+                h = kFallbackCheckerH;
+            } else {
+                return false;
+            }
         }
-        double scale = xr.RasterizationScale();
-        if (!std::isfinite(scale) || scale <= 0.0) {
-            scale = 1.0;
-        }
+
         outW = (std::clamp)(
             static_cast<int32_t>(std::lround(w * scale)),
             1,
@@ -205,12 +228,9 @@ struct PixelImageState : std::enable_shared_from_this<PixelImageState> {
     }
 
     void Render(bool force) {
-        if (srcW == 0 || srcH == 0) {
-            ClearBitmap();
-            return;
-        }
         size_t expectedSrcBytes = static_cast<size_t>(srcW) * static_cast<size_t>(srcH) * 4u;
-        if (srcRgba.size() < expectedSrcBytes) {
+        bool hasSource = (srcW > 0 && srcH > 0 && srcRgba.size() >= expectedSrcBytes);
+        if (!hasSource && !checker) {
             ClearBitmap();
             return;
         }
@@ -218,7 +238,7 @@ struct PixelImageState : std::enable_shared_from_this<PixelImageState> {
         int32_t physW = 0;
         int32_t physH = 0;
         double scale = 1.0;
-        if (!ComputePhysicalSize(physW, physH, scale)) {
+        if (!ComputePhysicalSize(hasSource, physW, physH, scale)) {
             return;
         }
 
@@ -249,6 +269,45 @@ struct PixelImageState : std::enable_shared_from_this<PixelImageState> {
         // Clear surround to fully transparent (0, 0, 0, 0).
         std::memset(dst, 0, dstBytes);
 
+        int64_t baseCell = checkerCell > 2 ? checkerCell : int64_t{2};
+        int32_t cell = (std::max)(
+            2,
+            static_cast<int32_t>(std::lround(static_cast<double>(baseCell) * scale))
+        );
+
+        uint32_t* dstPixels = reinterpret_cast<uint32_t*>(dst);
+
+        // Premultiplied BGRA8 little-endian constants:
+        // Border: RGB(62, 62, 72), A=255 -> 0xFF3E3E48
+        // Light checker: RGB(252, 252, 252), A=255 -> 0xFFFCFCFC
+        // Dark checker: RGB(200, 200, 206), A=255 -> 0xFFC8C8CE
+        constexpr uint32_t kBorderBgra = 0xFF3E3E48u;
+        constexpr uint32_t kLightCheckerBgra = 0xFFFCFCFCu;
+        constexpr uint32_t kDarkCheckerBgra = 0xFFC8C8CEu;
+
+        if (!hasSource) {
+            bool drawBorder = physW >= 4 && physH >= 4;
+            for (int32_t ly = 0; ly < physH; ++ly) {
+                uint32_t* dstRow = dstPixels + static_cast<size_t>(ly) * static_cast<size_t>(physW);
+                bool rowIsBorder = drawBorder && (ly == 0 || ly == physH - 1);
+                int32_t cy = ly / cell;
+                for (int32_t lx = 0; lx < physW; ++lx) {
+                    if (rowIsBorder || (drawBorder && (lx == 0 || lx == physW - 1))) {
+                        dstRow[lx] = kBorderBgra;
+                    } else {
+                        bool even = (((lx / cell) + cy) & 1) == 0;
+                        dstRow[lx] = even ? kLightCheckerBgra : kDarkCheckerBgra;
+                    }
+                }
+            }
+            bitmap.Invalidate();
+            renderedGeneration = srcGeneration;
+            renderedScale = scale;
+            renderedChecker = checker;
+            renderedCheckerCell = checkerCell;
+            return;
+        }
+
         double fitScale = (std::min)(
             static_cast<double>(physW) / static_cast<double>(srcW),
             static_cast<double>(physH) / static_cast<double>(srcH)
@@ -266,12 +325,6 @@ struct PixelImageState : std::enable_shared_from_this<PixelImageState> {
         int32_t dstX = (physW - dstW) / 2;
         int32_t dstY = (physH - dstH) / 2;
 
-        int64_t baseCell = checkerCell > 2 ? checkerCell : int64_t{2};
-        int32_t cell = (std::max)(
-            2,
-            static_cast<int32_t>(std::lround(static_cast<double>(baseCell) * scale))
-        );
-
         sxTable.resize(static_cast<size_t>(dstW));
         uint64_t denomW = static_cast<uint64_t>(dstW) * 2u;
         for (int32_t lx = 0; lx < dstW; ++lx) {
@@ -280,18 +333,9 @@ struct PixelImageState : std::enable_shared_from_this<PixelImageState> {
             sxTable[static_cast<size_t>(lx)] = static_cast<uint32_t>(sx);
         }
 
-        uint32_t* dstPixels = reinterpret_cast<uint32_t*>(dst);
         uint8_t const* srcData = srcRgba.data();
         uint64_t denomH = static_cast<uint64_t>(dstH) * 2u;
         bool drawBorder = checker && dstW >= 4 && dstH >= 4;
-
-        // Premultiplied BGRA8 little-endian constants:
-        // Border: RGB(62, 62, 72), A=255 -> 0xFF3E3E48
-        // Light checker: RGB(252, 252, 252), A=255 -> 0xFFFCFCFC
-        // Dark checker: RGB(200, 200, 206), A=255 -> 0xFFC8C8CE
-        constexpr uint32_t kBorderBgra = 0xFF3E3E48u;
-        constexpr uint32_t kLightCheckerBgra = 0xFFFCFCFCu;
-        constexpr uint32_t kDarkCheckerBgra = 0xFFC8C8CEu;
 
         for (int32_t ly = 0; ly < dstH; ++ly) {
             uint64_t sy = ((static_cast<uint64_t>(ly) * 2u + 1u) * static_cast<uint64_t>(srcH)) / denomH;
@@ -363,7 +407,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     state->root.VerticalAlignment(xaml::VerticalAlignment::Stretch);
     state->root.UseLayoutRounding(true);
     state->root.Background(media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
-    state->root.Clip(state->rootClip);
+    state->root.IsHitTestVisible(false);
 
     state->viewImage.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
     state->viewImage.VerticalAlignment(xaml::VerticalAlignment::Stretch);
@@ -420,7 +464,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         state->checker = nextChecker;
         state->checkerCell = nextCell;
 
-        if (srcChanged || optChanged) {
+        if (srcChanged || optChanged || !state->bitmap) {
             state->Render(true);
         }
     });

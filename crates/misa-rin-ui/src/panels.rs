@@ -1,11 +1,12 @@
 //! Studio Graphite Native darkroom dock panels shared across PC (`expanded`),
 //! iPad (`medium`), and iPhone (`compact` `BottomSheet`):
 //! - PC Side-by-Side 2-Column Dock (`right_desktop_dock`):
-//!   - Inner Column (212px): subtle `画室 | 3D·参考` switcher, defaulting to `画室`
-//!     with 3 straight-cut 1px-divided sections: Navigator (96px thumb) | True Native HSV Color Wheel (176px) + 8 Swatches | Frameless Quick Brushes
-//!   - Outer Column (~236px): Permanent full Layers panel (27 blend modes, clip/lock/rename,
+//!   - Resizable nested horizontal `SplitPane` (`right_dock_split`, default ratio `0.48`):
+//!   - Inner Column (`min_first: 184`, default ~216px): subtle `画室 | 参考 | 动作` switcher, defaulting to `画室`
+//!     with 3 straight-cut 1px-divided sections: Navigator (96px thumb) | True Native HSV Color Wheel (184px) + 8 Swatches | Frameless Quick Brushes
+//!   - Outer Column (`min_second: 196`, default ~234px): Permanent full Layers panel (27 blend modes, clip/lock/rename,
 //!     opacity slider, full-bleed frameless `Reorderable` list with 34×26 thumbnails & ContextMenu,
-//!     and fixed 28px bottom bare-icon CRUD bar)
+//!     and fixed 30px bottom bare-icon CRUD bar)
 //! - iPad Collapsible Dock (`right_inspector_dock`): reuses the exact same panels in a 244px dock.
 
 use crate::actions_panel::*;
@@ -18,7 +19,7 @@ use misa_rin_protocol::misarin::{
     self, ColorPickerMode, DialogKind, LayerSummary, PerspectiveMode,
 };
 
-/// Shared 212px desktop inner dock column (`画室 | 3D·参考 | 动作`),
+/// Shared resizable desktop inner dock column (`画室 | 参考 | 动作`),
 /// reused by both default/CSP right dual-column dock and SAI2 left studio column.
 #[component]
 pub fn desktop_inner_dock_column(
@@ -27,7 +28,7 @@ pub fn desktop_inner_dock_column(
     #[session] draft: StudioDraft,
 ) -> impl View {
     ui! {
-        Stack(variant: dock_column, width: 212) {
+        Stack(variant: dock_column) {
             Column(gap: 0) {
                 Stack(variant: tab_strip, height: 30) {
                     Row(gap: 8, padding_x: 8, padding_y: 0, height: 30, align: center) {
@@ -126,7 +127,7 @@ pub fn desktop_inner_dock_column(
     }
 }
 
-/// PC (`expanded`) side-by-side 2-column professional darkroom dock (~448px = 212px + 1px + 236px).
+/// PC (`expanded`) side-by-side 2-column resizable darkroom dock (`画室/参考/动作` | `图层`).
 #[component]
 pub fn right_desktop_dock(
     app: misarin::Client,
@@ -135,10 +136,14 @@ pub fn right_desktop_dock(
 ) -> impl View {
     ui! {
         Stack(variant: dock_panel) {
-            Row(gap: 0) {
+            SplitPane(
+                id: right_dock_split,
+                axis: horizontal,
+                ratio: draft.right_split_ratio,
+                min_first: 184,
+                min_second: 196,
+            ) {
                 desktop_inner_dock_column(app: app, windows: windows)
-                Divider
-                // Outer column (~236px): Permanent full professional Layers panel
                 layers_panel_docked(app: app)
             }
         }
@@ -548,8 +553,8 @@ pub fn color_wheel_section(
                     }
                 }
 
-                // Compact 8-cell cel/studio quick swatches row
-                Row(gap: 4, align: center) {
+                // Compact 8-cell cel/studio quick swatches row (fits cleanly in 184px min width)
+                Flow(gap: 3) {
                     Tooltip(
                         content: tr! { "zh-Hans" => "赛璐璐红线", "zh-Hant" => "賽璐璐紅線", "en" => "Cel Red Line", "ja" => "赤色トレース線", "ko" => "셀 적색선" },
                     ) {
@@ -557,7 +562,7 @@ pub fn color_wheel_section(
                             id: sw_cel_red,
                             label: tr! { "zh-Hans" => "红线", "zh-Hant" => "紅線", "en" => "Red", "ja" => "赤", "ko" => "적" },
                         ) {
-                            Stack(variant: swatch_rose, width: 18, height: 18) {}
+                            Stack(variant: swatch_rose, width: 16, height: 16) {}
                         } => app.select_cel_color_line(0)
                     }
                     Tooltip(
@@ -567,7 +572,7 @@ pub fn color_wheel_section(
                             id: sw_ink,
                             label: tr! { "zh-Hans" => "墨黑", "zh-Hant" => "墨黑", "en" => "Ink", "ja" => "墨", "ko" => "먹색" },
                         ) {
-                            Stack(variant: swatch_ink, width: 18, height: 18) {}
+                            Stack(variant: swatch_ink, width: 16, height: 16) {}
                         } => app.set_primary_color_argb(4280032292)
                     }
                     Tooltip(
@@ -577,7 +582,7 @@ pub fn color_wheel_section(
                             id: sw_skin,
                             label: tr! { "zh-Hans" => "肤色", "zh-Hant" => "膚色", "en" => "Skin", "ja" => "肌", "ko" => "피부" },
                         ) {
-                            Stack(variant: swatch_skin, width: 18, height: 18) {}
+                            Stack(variant: swatch_skin, width: 16, height: 16) {}
                         } => app.set_primary_color_argb(4294169528)
                     }
                     Tooltip(
@@ -587,7 +592,7 @@ pub fn color_wheel_section(
                             id: sw_cel_blue,
                             label: tr! { "zh-Hans" => "蓝线", "zh-Hant" => "藍線", "en" => "Blue", "ja" => "青", "ko" => "청" },
                         ) {
-                            Stack(variant: swatch_sky, width: 18, height: 18) {}
+                            Stack(variant: swatch_sky, width: 16, height: 16) {}
                         } => app.select_cel_color_line(1)
                     }
                     Tooltip(
@@ -597,7 +602,7 @@ pub fn color_wheel_section(
                             id: sw_cel_green,
                             label: tr! { "zh-Hans" => "绿线", "zh-Hant" => "綠線", "en" => "Green", "ja" => "緑", "ko" => "녹" },
                         ) {
-                            Stack(variant: swatch_green, width: 18, height: 18) {}
+                            Stack(variant: swatch_green, width: 16, height: 16) {}
                         } => app.select_cel_color_line(2)
                     }
                     Tooltip(
@@ -607,7 +612,7 @@ pub fn color_wheel_section(
                             id: sw_violet,
                             label: tr! { "zh-Hans" => "阴影紫", "zh-Hant" => "陰影紫", "en" => "Violet", "ja" => "紫", "ko" => "보라" },
                         ) {
-                            Stack(variant: swatch_violet, width: 18, height: 18) {}
+                            Stack(variant: swatch_violet, width: 16, height: 16) {}
                         } => app.set_primary_color_argb(4286343912)
                     }
                     Tooltip(
@@ -617,7 +622,7 @@ pub fn color_wheel_section(
                             id: sw_charcoal,
                             label: tr! { "zh-Hans" => "炭灰", "zh-Hant" => "炭灰", "en" => "Charcoal", "ja" => "灰", "ko" => "회색" },
                         ) {
-                            Stack(variant: swatch_charcoal, width: 18, height: 18) {}
+                            Stack(variant: swatch_charcoal, width: 16, height: 16) {}
                         } => app.set_primary_color_argb(4281348152)
                     }
                     Tooltip(
@@ -627,7 +632,7 @@ pub fn color_wheel_section(
                             id: sw_white,
                             label: tr! { "zh-Hans" => "纯白", "zh-Hant" => "純白", "en" => "White", "ja" => "白", "ko" => "흰색" },
                         ) {
-                            Stack(variant: swatch_white, width: 18, height: 18) {}
+                            Stack(variant: swatch_white, width: 16, height: 16) {}
                         } => app.set_primary_color_argb(4294243574)
                     }
                 }
@@ -825,7 +830,7 @@ pub fn color_wheel_section(
             // Active palette selector strip + real clickable dynamic swatch grid
             Column(gap: 4, padding_y: 2) {
                 if app.color.active_palette_id != "" {
-                    ScrollView(axis: horizontal, indicators: hidden) {
+                    ScrollView(axis: horizontal, indicators: hidden, wheel: cross, drag_scroll: true) {
                         Row(gap: 2, align: center) {
                             ForEach(items: app.color.palette_cards, key: id) |card| {
                                 if card.id == app.color.active_palette_id {
@@ -1307,172 +1312,169 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                         lines: 1,
                     )
                     Spacer
-                    ForEach(items: app.layers, key: id) |active_layer| {
-                        if active_layer.id == app.selected_layer_id {
-                            Text(
-                                content: tr! {
-                                    "zh-Hans" => "{mode}",
-                                    "zh-Hant" => "{mode}",
-                                    "en" => "{mode}",
-                                    "ja" => "{mode}",
-                                    "ko" => "{mode}";
-                                    mode: active_layer.blend_mode
-                                },
-                                style: caption2,
-                                emphasis: secondary,
-                                lines: 1,
-                            )
-                        }
+                    if app.has_active_layer {
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "{mode}",
+                                "zh-Hant" => "{mode}",
+                                "en" => "{mode}",
+                                "ja" => "{mode}",
+                                "ko" => "{mode}";
+                                mode: app.active_layer_blend_mode
+                            },
+                            style: caption2,
+                            emphasis: secondary,
+                            lines: 1,
+                        )
                     }
                 }
 
                 // Active layer 3-row controls: (1) blend mode, (2) zero-snapback precision opacity scrub track, (3) protect/clip/lock/rename
-                ForEach(items: app.layers, key: id) |active_layer| {
-                    if active_layer.id == app.selected_layer_id {
-                        Stack {
-                            if !draft.scrub_layer_opacity_active {
-                                sync_layer_opacity_watch(opacity_pct: active_layer.opacity_pct)
+                if app.has_active_layer {
+                    Stack {
+                        if !draft.scrub_layer_opacity_active {
+                            sync_layer_opacity_watch(opacity_pct: app.active_layer_opacity_pct)
+                        }
+                        Column(gap: 6, padding_x: 10, padding_y: 6) {
+                            Row(gap: 6, align: center) {
+                                Tooltip(
+                                    content: tr! {
+                                        "zh-Hans" => "图层混合模式",
+                                        "zh-Hant" => "圖層混合模式",
+                                        "en" => "Layer Blend Mode",
+                                        "ja" => "レイヤー合成モード",
+                                        "ko" => "레이어 블렌드 모드"
+                                    },
+                                    detail: tr! {
+                                        "zh-Hans" => "决定当前图层与下方图层的颜色合成方式，如正片叠底、滤色或叠加。",
+                                        "zh-Hant" => "決定目前圖層與下方圖層的顏色合成方式，如色彩增值、濾色或覆蓋。",
+                                        "en" => "Controls how this layer's colors composite with layers below (e.g. Multiply, Screen, Overlay).",
+                                        "ja" => "乗算・スクリーン・オーバーレイなど、下位レイヤーとの色の合成方法を選びます。",
+                                        "ko" => "곱하기, 스크린, 오버레이 등 아래 레이어와 색상이 합성되는 방식을 결정합니다."
+                                    },
+                                ) {
+                                    Picker(
+                                        id: active_layer_blend,
+                                        label: tr! { "zh-Hans" => "混合模式", "zh-Hant" => "混合模式", "en" => "Blend Mode", "ja" => "合成モード", "ko" => "블렌드 모드" },
+                                        selected: app.active_layer_blend_mode,
+                                        style: menu,
+                                        label_hidden: true,
+                                    ) => app.set_layer_blend_mode(app.active_layer_id, app.active_layer_blend_mode)
+                                }
+                                Spacer
                             }
-                            Column(gap: 6, padding_x: 10, padding_y: 6) {
-                                Row(gap: 6, align: center) {
+                            Row(gap: 6, align: center) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "不透明度", "zh-Hant" => "不透明度", "en" => "Opacity", "ja" => "不透明度", "ko" => "불투명도" },
+                                    style: caption2,
+                                    emphasis: secondary,
+                                    lines: 1,
+                                )
+                                Spacer
+                                Stack(width: 106, height: 28) {
+                                    if draft.scrub_layer_opacity_active {
+                                        Stack(variant: scrub_box_active, width: 106, height: 28) {}
+                                    } else {
+                                        Stack(variant: scrub_box, width: 106, height: 28) {}
+                                    }
                                     Tooltip(
                                         content: tr! {
-                                            "zh-Hans" => "图层混合模式",
-                                            "zh-Hant" => "圖層混合模式",
-                                            "en" => "Layer Blend Mode",
-                                            "ja" => "レイヤー合成モード",
-                                            "ko" => "레이어 블렌드 모드"
+                                            "zh-Hans" => "图层不透明度",
+                                            "zh-Hant" => "圖層不透明度",
+                                            "en" => "Layer Opacity",
+                                            "ja" => "レイヤー不透明度",
+                                            "ko" => "레이어 불투명도"
                                         },
                                         detail: tr! {
-                                            "zh-Hans" => "决定当前图层与下方图层的颜色合成方式，如正片叠底、滤色或叠加。",
-                                            "zh-Hant" => "決定目前圖層與下方圖層的顏色合成方式，如色彩增值、濾色或覆蓋。",
-                                            "en" => "Controls how this layer's colors composite with layers below (e.g. Multiply, Screen, Overlay).",
-                                            "ja" => "乗算・スクリーン・オーバーレイなど、下位レイヤーとの色の合成方法を選びます。",
-                                            "ko" => "곱하기, 스크린, 오버레이 등 아래 레이어와 색상이 합성되는 방식을 결정합니다."
+                                            "zh-Hans" => "左右拖拽或滚动滚轮微调当前图层的整体透叠程度（0% 透明至 100% 不透明）。",
+                                            "zh-Hant" => "左右拖曳或滾動滾輪微調目前圖層的整體透疊程度（0% 透明至 100% 不透明）。",
+                                            "en" => "Drag horizontally or scroll to adjust active layer transparency from 0% invisible to 100% solid.",
+                                            "ja" => "左右ドラッグまたはホイール操作で現在レイヤーの不透明度（0%〜100%）を調整します。",
+                                            "ko" => "좌우 드래그 또는 마우스 휠로 현재 레이어의 불투명도(0%~100%)를 조절합니다."
                                         },
                                     ) {
-                                        Picker(
-                                            id: active_layer_blend,
-                                            label: tr! { "zh-Hans" => "混合模式", "zh-Hant" => "混合模式", "en" => "Blend Mode", "ja" => "合成モード", "ko" => "블렌드 모드" },
-                                            selected: active_layer.blend_mode,
-                                            style: menu,
-                                            label_hidden: true,
-                                        ) => app.set_layer_blend_mode(active_layer.id, active_layer.blend_mode)
-                                    }
-                                    Spacer
-                                }
-                                Row(gap: 6, align: center) {
-                                    Text(
-                                        content: tr! { "zh-Hans" => "不透明度", "zh-Hant" => "不透明度", "en" => "Opacity", "ja" => "不透明度", "ko" => "불투명도" },
-                                        style: caption2,
-                                        emphasis: secondary,
-                                        lines: 1,
-                                    )
-                                    Spacer
-                                    Stack(width: 106, height: 28) {
-                                        if draft.scrub_layer_opacity_active {
-                                            Stack(variant: scrub_box_active, width: 106, height: 28) {}
-                                        } else {
-                                            Stack(variant: scrub_box, width: 106, height: 28) {}
-                                        }
-                                        Tooltip(
-                                            content: tr! {
-                                                "zh-Hans" => "图层不透明度",
-                                                "zh-Hant" => "圖層不透明度",
-                                                "en" => "Layer Opacity",
-                                                "ja" => "レイヤー不透明度",
-                                                "ko" => "레이어 불투명도"
-                                            },
-                                            detail: tr! {
-                                                "zh-Hans" => "左右拖拽或滚动滚轮微调当前图层的整体透叠程度（0% 透明至 100% 不透明）。",
-                                                "zh-Hant" => "左右拖曳或滾動滾輪微調目前圖層的整體透疊程度（0% 透明至 100% 不透明）。",
-                                                "en" => "Drag horizontally or scroll to adjust active layer transparency from 0% invisible to 100% solid.",
-                                                "ja" => "左右ドラッグまたはホイール操作で現在レイヤーの不透明度（0%〜100%）を調整します。",
-                                                "ko" => "좌우 드래그 또는 마우스 휠로 현재 레이어의 불투명도(0%~100%)를 조절합니다."
-                                            },
+                                        Swipe(
+                                            id: active_layer_opacity,
+                                            label: tr! { "zh-Hans" => "不透明度", "zh-Hant" => "不透明度", "en" => "Opacity", "ja" => "不透明度", "ko" => "불투명도" },
+                                            value: draft.scrub_layer_opacity,
+                                            min: 0,
+                                            max: 100,
+                                            axis: horizontal,
+                                            track: true,
+                                            continuous: true,
+                                            active: draft.scrub_layer_opacity_active,
                                         ) {
-                                            Swipe(
-                                                id: active_layer_opacity,
-                                                label: tr! { "zh-Hans" => "不透明度", "zh-Hant" => "不透明度", "en" => "Opacity", "ja" => "不透明度", "ko" => "불투명도" },
-                                                value: draft.scrub_layer_opacity,
-                                                min: 0,
-                                                max: 100,
-                                                axis: horizontal,
-                                                track: true,
-                                                continuous: true,
-                                                active: draft.scrub_layer_opacity_active,
-                                            ) {
-                                                OnCommit => app.commit_layer_opacity_pct(active_layer.id, draft.scrub_layer_opacity)
-                                                Stack(width: 106, height: 28) {
-                                                    WheelUp => app.set_layer_opacity_pct(
-                                                        active_layer.id,
-                                                        if active_layer.opacity_pct < 5 { 5.0 }
-                                                        else if active_layer.opacity_pct < 10 { 10.0 }
-                                                        else if active_layer.opacity_pct < 15 { 15.0 }
-                                                        else if active_layer.opacity_pct < 20 { 20.0 }
-                                                        else if active_layer.opacity_pct < 25 { 25.0 }
-                                                        else if active_layer.opacity_pct < 30 { 30.0 }
-                                                        else if active_layer.opacity_pct < 35 { 35.0 }
-                                                        else if active_layer.opacity_pct < 40 { 40.0 }
-                                                        else if active_layer.opacity_pct < 45 { 45.0 }
-                                                        else if active_layer.opacity_pct < 50 { 50.0 }
-                                                        else if active_layer.opacity_pct < 55 { 55.0 }
-                                                        else if active_layer.opacity_pct < 60 { 60.0 }
-                                                        else if active_layer.opacity_pct < 65 { 65.0 }
-                                                        else if active_layer.opacity_pct < 70 { 70.0 }
-                                                        else if active_layer.opacity_pct < 75 { 75.0 }
-                                                        else if active_layer.opacity_pct < 80 { 80.0 }
-                                                        else if active_layer.opacity_pct < 85 { 85.0 }
-                                                        else if active_layer.opacity_pct < 90 { 90.0 }
-                                                        else if active_layer.opacity_pct < 95 { 95.0 }
-                                                        else { 100.0 }
-                                                    )
-                                                    WheelDown => app.set_layer_opacity_pct(
-                                                        active_layer.id,
-                                                        if active_layer.opacity_pct > 95 { 95.0 }
-                                                        else if active_layer.opacity_pct > 90 { 90.0 }
-                                                        else if active_layer.opacity_pct > 85 { 85.0 }
-                                                        else if active_layer.opacity_pct > 80 { 80.0 }
-                                                        else if active_layer.opacity_pct > 75 { 75.0 }
-                                                        else if active_layer.opacity_pct > 70 { 70.0 }
-                                                        else if active_layer.opacity_pct > 65 { 65.0 }
-                                                        else if active_layer.opacity_pct > 60 { 60.0 }
-                                                        else if active_layer.opacity_pct > 55 { 55.0 }
-                                                        else if active_layer.opacity_pct > 50 { 50.0 }
-                                                        else if active_layer.opacity_pct > 45 { 45.0 }
-                                                        else if active_layer.opacity_pct > 40 { 40.0 }
-                                                        else if active_layer.opacity_pct > 35 { 35.0 }
-                                                        else if active_layer.opacity_pct > 30 { 30.0 }
-                                                        else if active_layer.opacity_pct > 25 { 25.0 }
-                                                        else if active_layer.opacity_pct > 20 { 20.0 }
-                                                        else if active_layer.opacity_pct > 15 { 15.0 }
-                                                        else if active_layer.opacity_pct > 10 { 10.0 }
-                                                        else if active_layer.opacity_pct > 5 { 5.0 }
-                                                        else { 0.0 }
-                                                    )
-                                                    Column(gap: 0, width: 106, height: 26, align: center) {
-                                                        Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
-                                                            Spacer
-                                                            Text(
-                                                                content: tr! {
-                                                                    "zh-Hans" => "{op}%",
-                                                                    "zh-Hant" => "{op}%",
-                                                                    "en" => "{op}%",
-                                                                    "ja" => "{op}%",
-                                                                    "ko" => "{op}%";
-                                                                    op: active_layer.opacity_pct
-                                                                },
-                                                                style: code,
-                                                                lines: 1,
-                                                            )
-                                                        }
-                                                        scrub_tick_track(pos: draft.scrub_layer_opacity)
+                                            OnCommit => app.commit_layer_opacity_pct(app.active_layer_id, draft.scrub_layer_opacity)
+                                            Stack(width: 106, height: 28) {
+                                                WheelUp => app.set_layer_opacity_pct(
+                                                    app.active_layer_id,
+                                                    if app.active_layer_opacity_pct < 5 { 5.0 }
+                                                    else if app.active_layer_opacity_pct < 10 { 10.0 }
+                                                    else if app.active_layer_opacity_pct < 15 { 15.0 }
+                                                    else if app.active_layer_opacity_pct < 20 { 20.0 }
+                                                    else if app.active_layer_opacity_pct < 25 { 25.0 }
+                                                    else if app.active_layer_opacity_pct < 30 { 30.0 }
+                                                    else if app.active_layer_opacity_pct < 35 { 35.0 }
+                                                    else if app.active_layer_opacity_pct < 40 { 40.0 }
+                                                    else if app.active_layer_opacity_pct < 45 { 45.0 }
+                                                    else if app.active_layer_opacity_pct < 50 { 50.0 }
+                                                    else if app.active_layer_opacity_pct < 55 { 55.0 }
+                                                    else if app.active_layer_opacity_pct < 60 { 60.0 }
+                                                    else if app.active_layer_opacity_pct < 65 { 65.0 }
+                                                    else if app.active_layer_opacity_pct < 70 { 70.0 }
+                                                    else if app.active_layer_opacity_pct < 75 { 75.0 }
+                                                    else if app.active_layer_opacity_pct < 80 { 80.0 }
+                                                    else if app.active_layer_opacity_pct < 85 { 85.0 }
+                                                    else if app.active_layer_opacity_pct < 90 { 90.0 }
+                                                    else if app.active_layer_opacity_pct < 95 { 95.0 }
+                                                    else { 100.0 }
+                                                )
+                                                WheelDown => app.set_layer_opacity_pct(
+                                                    app.active_layer_id,
+                                                    if app.active_layer_opacity_pct > 95 { 95.0 }
+                                                    else if app.active_layer_opacity_pct > 90 { 90.0 }
+                                                    else if app.active_layer_opacity_pct > 85 { 85.0 }
+                                                    else if app.active_layer_opacity_pct > 80 { 80.0 }
+                                                    else if app.active_layer_opacity_pct > 75 { 75.0 }
+                                                    else if app.active_layer_opacity_pct > 70 { 70.0 }
+                                                    else if app.active_layer_opacity_pct > 65 { 65.0 }
+                                                    else if app.active_layer_opacity_pct > 60 { 60.0 }
+                                                    else if app.active_layer_opacity_pct > 55 { 55.0 }
+                                                    else if app.active_layer_opacity_pct > 50 { 50.0 }
+                                                    else if app.active_layer_opacity_pct > 45 { 45.0 }
+                                                    else if app.active_layer_opacity_pct > 40 { 40.0 }
+                                                    else if app.active_layer_opacity_pct > 35 { 35.0 }
+                                                    else if app.active_layer_opacity_pct > 30 { 30.0 }
+                                                    else if app.active_layer_opacity_pct > 25 { 25.0 }
+                                                    else if app.active_layer_opacity_pct > 20 { 20.0 }
+                                                    else if app.active_layer_opacity_pct > 15 { 15.0 }
+                                                    else if app.active_layer_opacity_pct > 10 { 10.0 }
+                                                    else if app.active_layer_opacity_pct > 5 { 5.0 }
+                                                    else { 0.0 }
+                                                )
+                                                Column(gap: 0, width: 106, height: 26, align: center) {
+                                                    Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
+                                                        Spacer
+                                                        Text(
+                                                            content: tr! {
+                                                                "zh-Hans" => "{op}%",
+                                                                "zh-Hant" => "{op}%",
+                                                                "en" => "{op}%",
+                                                                "ja" => "{op}%",
+                                                                "ko" => "{op}%";
+                                                                op: app.active_layer_opacity_pct
+                                                            },
+                                                            style: code,
+                                                            lines: 1,
+                                                        )
                                                     }
+                                                    scrub_tick_track(pos: draft.scrub_layer_opacity)
                                                 }
-                                            } => app.preview_layer_opacity_pct(active_layer.id, draft.scrub_layer_opacity)
-                                        }
+                                            }
+                                        } => app.preview_layer_opacity_pct(app.active_layer_id, draft.scrub_layer_opacity)
                                     }
                                 }
+                            }
                             Row(gap: 4, align: center) {
                                 Text(
                                     content: tr! { "zh-Hans" => "保护", "zh-Hant" => "保護", "en" => "Protect", "ja" => "保護", "ko" => "보호" },
@@ -1480,7 +1482,7 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                     emphasis: secondary,
                                     lines: 1,
                                 )
-                                if active_layer.clipping_mask {
+                                if app.active_layer_clipping_mask {
                                     Tooltip(
                                         content: tr! {
                                             "zh-Hans" => "取消剪贴蒙版",
@@ -1504,7 +1506,7 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                             height: 26,
                                             variant: sharp_tool_active,
                                             label: tr! { "zh-Hans" => "剪贴蒙版", "zh-Hant" => "剪裁遮色片", "en" => "Clip", "ja" => "クリップ", "ko" => "클립" },
-                                        ) => app.set_layer_clipping_mask(active_layer.id, false)
+                                        ) => app.set_layer_clipping_mask(app.active_layer_id, false)
                                     }
                                 } else {
                                     Tooltip(
@@ -1531,10 +1533,10 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                             prominence: plain,
                                             variant: sharp_tool,
                                             label: tr! { "zh-Hans" => "剪贴蒙版", "zh-Hant" => "剪裁遮色片", "en" => "Clip", "ja" => "クリップ", "ko" => "클립" },
-                                        ) => app.set_layer_clipping_mask(active_layer.id, true)
+                                        ) => app.set_layer_clipping_mask(app.active_layer_id, true)
                                     }
                                 }
-                                if active_layer.locked {
+                                if app.active_layer_locked {
                                     Tooltip(
                                         content: tr! {
                                             "zh-Hans" => "解锁图层",
@@ -1558,7 +1560,7 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                             height: 26,
                                             variant: sharp_tool_active,
                                             label: tr! { "zh-Hans" => "锁定", "zh-Hant" => "鎖定", "en" => "Lock", "ja" => "ロック", "ko" => "잠금" },
-                                        ) => app.set_layer_locked(active_layer.id, false)
+                                        ) => app.set_layer_locked(app.active_layer_id, false)
                                     }
                                 } else {
                                     Tooltip(
@@ -1585,7 +1587,7 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                             prominence: plain,
                                             variant: sharp_tool,
                                             label: tr! { "zh-Hans" => "锁定", "zh-Hant" => "鎖定", "en" => "Lock", "ja" => "ロック", "ko" => "잠금" },
-                                        ) => app.set_layer_locked(active_layer.id, true)
+                                        ) => app.set_layer_locked(app.active_layer_id, true)
                                     }
                                 }
                                 Tooltip(
@@ -1637,10 +1639,9 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                         id: active_layer_rename,
                                         label: tr! { "zh-Hans" => "重命名图层", "zh-Hant" => "重新命名圖層", "en" => "Rename Layer", "ja" => "レイヤー名", "ko" => "레이어 이름" },
                                         label_hidden: true,
-                                        current: active_layer.name,
-                                    ) => app.rename_layer(active_layer.id, active_layer.name)
+                                        current: app.active_layer_name,
+                                    ) => app.rename_layer(app.active_layer_id, app.active_layer_name)
                                 }
-                            }
                             }
                         }
                     }
@@ -1658,14 +1659,11 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                         move_from: draft.layer_move_from,
                         move_to: draft.layer_move_to,
                     ) |layer| {
-                        if layer.id == app.selected_layer_id {
-                            Stack(variant: layer_row_active) {
-                                layer_row_content(app: app, layer: layer, active: true)
+                        Stack(variant: layer_row) {
+                            Canvas(opacity: if layer.id == app.selected_layer_id { 1.0 } else { 0.0 }) {
+                                Shape(kind: rounded, corner: 2, fill: fill.strong)
                             }
-                        } else {
-                            Stack(variant: layer_row) {
-                                layer_row_content(app: app, layer: layer, active: false)
-                            }
+                            layer_row_content(app: app, layer: layer)
                         }
                     } => app.reorder_layer(draft.layer_move_from, draft.layer_move_to)
                 }
@@ -1876,10 +1874,11 @@ pub fn layers_panel(app: misarin::Client) -> impl View {
     }
 }
 
-/// Single layer row interior: bare visibility icon button, 34×26 thumbnail, frameless plain name trigger,
-/// blend mode / clip / lock / text badges, and full context menu.
+/// Single layer row interior: bare visibility icon button, full-body ContentButton wrapping
+/// the 34×26 thumbnail, name, blend mode / clip / lock / text badges and trailing spacer,
+/// plus a full-row context menu.
 #[component]
-pub fn layer_row_content(app: misarin::Client, layer: LayerSummary, active: bool) -> impl View {
+pub fn layer_row_content(app: misarin::Client, layer: LayerSummary) -> impl View {
     ui! {
         Row(gap: 6, padding_x: 6, padding_y: 4, align: center) {
             if layer.visible {
@@ -1939,6 +1938,15 @@ pub fn layer_row_content(app: misarin::Client, layer: LayerSummary, active: bool
             }
 
             Stack(width: 34, height: 26) {
+                Button(
+                    id: layer_row_thumb_sel,
+                    label: layer.name,
+                    width: fill,
+                    height: 26,
+                    variant: layer_thumb_hit,
+                ) {
+                    Spacer
+                } => app.select_layer(layer.id)
                 pixel_image_view(
                     source: layer.thumbnail_url,
                     checker: true,
@@ -1946,58 +1954,59 @@ pub fn layer_row_content(app: misarin::Client, layer: LayerSummary, active: bool
                 )
             }
 
+            Tooltip(
+                content: tr! {
+                    "zh-Hans" => "{name}",
+                    "zh-Hant" => "{name}",
+                    "en" => "{name}",
+                    "ja" => "{name}",
+                    "ko" => "{name}";
+                    name: layer.name
+                },
+                detail: tr! {
+                    "zh-Hans" => "点击切换为当前编辑图层；可上下拖动调整顺序或右键打开图层菜单。",
+                    "zh-Hant" => "點擊切換為目前編輯圖層；可上下拖曳調整順序或右鍵開啟圖層選單。",
+                    "en" => "Click to select as the active layer; drag to reorder or right-click for layer options.",
+                    "ja" => "クリックして編集対象に切り替え、ドラッグで並び替えや右クリックメニューを利用できます。",
+                    "ko" => "클릭하여 편집할 레이어로 선택하고, 드래그로 순서 변경이나 우클릭 메뉴를 사용할 수 있습니다."
+                },
+            ) {
+                Button(
+                    id: layer_row_sel,
+                    label: layer.name,
+                    width: fill,
+                    variant: layer_row_body,
+                ) {
+                    layer_row_body(layer: layer)
+                } => app.select_layer(layer.id)
+            }
+
+            ContextMenu {
+                MenuItem(id: cm_dup, label: tr! { "zh-Hans" => "复制图层", "zh-Hant" => "複製圖層", "en" => "Duplicate", "ja" => "複製", "ko" => "복제" }) => app.duplicate_layer(layer.id)
+                MenuItem(id: cm_merge, label: tr! { "zh-Hans" => "向下合并", "zh-Hant" => "向下合併", "en" => "Merge Down", "ja" => "下に結合", "ko" => "아래로 병합" }) => app.merge_layer_down(layer.id)
+                MenuItem(id: cm_edit_txt, label: tr! { "zh-Hans" => "编辑文本", "zh-Hant" => "編輯文字", "en" => "Edit Text", "ja" => "テキスト編集", "ko" => "텍스트 편집" }, enabled: layer.is_text) => app.edit_text_layer(layer.id)
+                MenuItem(id: cm_rast, label: tr! { "zh-Hans" => "栅格化文本", "zh-Hant" => "柵格化文字", "en" => "Rasterize Text", "ja" => "ラスタライズ", "ko" => "래스터화" }, enabled: layer.is_text) => app.rasterize_text_layer(layer.id)
+                Divider
+                MenuItem(id: cm_fill, label: tr! { "zh-Hans" => "填充前景色", "zh-Hant" => "填滿前景色", "en" => "Fill Primary", "ja" => "描画色で塗る", "ko" => "전경색 채우기" }) => app.fill_layer(layer.id)
+                MenuItem(id: cm_clear, label: tr! { "zh-Hans" => "清空图层", "zh-Hant" => "清空圖層", "en" => "Clear Layer", "ja" => "消去", "ko" => "지우기" }) => app.clear_layer(layer.id)
+                Divider
+                MenuItem(id: cm_del, label: tr! { "zh-Hans" => "删除图层", "zh-Hant" => "刪除圖層", "en" => "Delete Layer", "ja" => "削除", "ko" => "삭제" }, role: destructive) => app.delete_layer(layer.id)
+            }
+        }
+    }
+}
+
+/// Clickable layer metadata body shown inside the full-width selection `ContentButton`.
+#[component]
+pub fn layer_row_body(layer: LayerSummary) -> impl View {
+    ui! {
+        Row(gap: 0, align: center) {
             Column(gap: 1) {
-                if active {
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "{name}（当前图层）",
-                            "zh-Hant" => "{name}（目前圖層）",
-                            "en" => "{name} (Active Layer)",
-                            "ja" => "{name}（編集中のレイヤー）",
-                            "ko" => "{name} (현재 레이어)";
-                            name: layer.name
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "当前正在编辑的活动图层；可上下拖动调整层级或右键打开更多操作。",
-                            "zh-Hant" => "目前正在編輯的活動圖層；可上下拖曳調整層級或右鍵開啟更多操作。",
-                            "en" => "Currently active editing layer; drag to reorder or right-click for layer actions.",
-                            "ja" => "現在編集対象のレイヤーです。ドラッグで順序変更、右クリックでメニューを開けます。",
-                            "ko" => "현재 편집 중인 레이어입니다. 드래그로 순서를 바꾸거나 우클릭해 추가 메뉴를 엽니다."
-                        },
-                    ) {
-                        Button(
-                            id: layer_row_sel_on,
-                            label: layer.name,
-                            prominence: plain,
-                            variant: layer_name_active,
-                        ) => app.select_layer(layer.id)
-                    }
-                } else {
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "{name}",
-                            "zh-Hant" => "{name}",
-                            "en" => "{name}",
-                            "ja" => "{name}",
-                            "ko" => "{name}";
-                            name: layer.name
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "点击切换为当前编辑图层；可上下拖动调整顺序或右键打开图层菜单。",
-                            "zh-Hant" => "點擊切換為目前編輯圖層；可上下拖曳調整順序或右鍵開啟圖層選單。",
-                            "en" => "Click to select as the active layer; drag to reorder or right-click for layer options.",
-                            "ja" => "クリックして編集対象に切り替え、ドラッグで並び替えや右クリックメニューを利用できます。",
-                            "ko" => "클릭하여 편집할 레이어로 선택하고, 드래그로 순서 변경이나 우클릭 메뉴를 사용할 수 있습니다."
-                        },
-                    ) {
-                        Button(
-                            id: layer_row_sel_off,
-                            label: layer.name,
-                            prominence: plain,
-                            variant: layer_name_idle,
-                        ) => app.select_layer(layer.id)
-                    }
-                }
+                Text(
+                    content: layer.name,
+                    style: body,
+                    lines: 1,
+                )
                 Row(gap: 4, align: center) {
                     Text(
                         content: tr! { "zh-Hans" => "{mode}", "zh-Hant" => "{mode}", "en" => "{mode}", "ja" => "{mode}", "ko" => "{mode}"; mode: layer.blend_mode },
@@ -2018,18 +2027,6 @@ pub fn layer_row_content(app: misarin::Client, layer: LayerSummary, active: bool
             }
 
             Spacer
-
-            ContextMenu {
-                MenuItem(id: cm_dup, label: tr! { "zh-Hans" => "复制图层", "zh-Hant" => "複製圖層", "en" => "Duplicate", "ja" => "複製", "ko" => "복제" }) => app.duplicate_layer(layer.id)
-                MenuItem(id: cm_merge, label: tr! { "zh-Hans" => "向下合并", "zh-Hant" => "向下合併", "en" => "Merge Down", "ja" => "下に結合", "ko" => "아래로 병합" }) => app.merge_layer_down(layer.id)
-                MenuItem(id: cm_edit_txt, label: tr! { "zh-Hans" => "编辑文本", "zh-Hant" => "編輯文字", "en" => "Edit Text", "ja" => "テキスト編集", "ko" => "텍스트 편집" }, enabled: layer.is_text) => app.edit_text_layer(layer.id)
-                MenuItem(id: cm_rast, label: tr! { "zh-Hans" => "栅格化文本", "zh-Hant" => "柵格化文字", "en" => "Rasterize Text", "ja" => "ラスタライズ", "ko" => "래스터화" }, enabled: layer.is_text) => app.rasterize_text_layer(layer.id)
-                Divider
-                MenuItem(id: cm_fill, label: tr! { "zh-Hans" => "填充前景色", "zh-Hant" => "填滿前景色", "en" => "Fill Primary", "ja" => "描画色で塗る", "ko" => "전경색 채우기" }) => app.fill_layer(layer.id)
-                MenuItem(id: cm_clear, label: tr! { "zh-Hans" => "清空图层", "zh-Hant" => "清空圖層", "en" => "Clear Layer", "ja" => "消去", "ko" => "지우기" }) => app.clear_layer(layer.id)
-                Divider
-                MenuItem(id: cm_del, label: tr! { "zh-Hans" => "删除图层", "zh-Hant" => "刪除圖層", "en" => "Delete Layer", "ja" => "削除", "ko" => "삭제" }, role: destructive) => app.delete_layer(layer.id)
-            }
         }
     }
 }

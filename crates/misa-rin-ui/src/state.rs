@@ -155,8 +155,12 @@ pub struct StudioDraft {
     pub main_split_ratio: f64,
     #[initial(0.76)]
     pub ipad_split_ratio: f64,
-    #[initial(0.45)]
+    #[initial(0.48)]
     pub right_split_ratio: f64,
+    #[initial(0.82)]
+    pub sai2_right_split_ratio: f64,
+    #[initial(0.20)]
+    pub sai2_left_split_ratio: f64,
     pub palette_dialog_open: bool,
     pub tablet_diag_open: bool,
     pub layer_rename_open: bool,

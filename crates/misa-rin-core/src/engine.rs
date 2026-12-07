@@ -154,7 +154,7 @@ struct OverlayFingerprint {
     hover_active: bool,
     hover_x_bits: u64,
     hover_y_bits: u64,
-    cursor_diam_if_hover_bits: u64,
+    cursor_diam_bits: u64,
     selection_mask_ptr: usize,
     selection_preview_some: bool,
     polygon_pts_len: usize,
@@ -191,19 +191,15 @@ impl OverlayFingerprint {
             | (u8::from(doc.black_white_preview) << 1)
             | (u8::from(doc.mirror_preview) << 2)
             | (u8::from(doc.tile_preview) << 3);
-        let cursor_diam_if_hover_bits = if core.hover_active {
-            let diam = match core.active_tool {
-                CanvasTool::Eraser => core.prefs.eraser_stroke_width,
-                CanvasTool::Spray => core.prefs.spray_stroke_width,
-                CanvasTool::Smudge => core.prefs.smudge_stroke_width,
-                CanvasTool::Liquify => core.prefs.liquify_stroke_width,
-                CanvasTool::SelectionPen => core.selection_pen_size,
-                _ => core.prefs.pen_stroke_width,
-            };
-            diam.to_bits()
-        } else {
-            0
-        };
+        let cursor_diam_bits = match core.active_tool {
+            CanvasTool::Eraser => core.prefs.eraser_stroke_width,
+            CanvasTool::Spray => core.prefs.spray_stroke_width,
+            CanvasTool::Smudge => core.prefs.smudge_stroke_width,
+            CanvasTool::Liquify => core.prefs.liquify_stroke_width,
+            CanvasTool::SelectionPen => core.selection_pen_size,
+            _ => core.prefs.pen_stroke_width,
+        }
+        .to_bits();
         let persp_mode = match doc.perspective.mode {
             misa_rin_creative::PerspectiveGuideMode::Off => 0,
             misa_rin_creative::PerspectiveGuideMode::OnePoint => 1,
@@ -240,7 +236,7 @@ impl OverlayFingerprint {
             hover_active: core.hover_active,
             hover_x_bits: core.hover_x.to_bits(),
             hover_y_bits: core.hover_y.to_bits(),
-            cursor_diam_if_hover_bits,
+            cursor_diam_bits,
             selection_mask_ptr: doc
                 .selection_mask
                 .as_ref()

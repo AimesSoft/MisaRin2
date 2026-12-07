@@ -1,6 +1,10 @@
 <div align="center">
 
-<img src="assets/app_icon.png" width="108" alt="MisaRin2 Logo" />
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/app_icon_dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/app_icon.png" />
+  <img src="assets/app_icon.png" width="108" alt="MisaRin2 Logo" />
+</picture>
 
 # MisaRin2
 

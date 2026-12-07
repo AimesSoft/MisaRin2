@@ -11142,6 +11142,20 @@ impl CoreState {
             .find(|c| c.id == self.active_palette_id)
             .or_else(|| self.palette_cards.first());
 
+        let layers = doc.layer_summaries();
+        let active_layer = layers.iter().find(|l| l.id == doc.selected_layer_id);
+        let has_active_layer = active_layer.is_some();
+        let active_layer_id = active_layer.map(|l| l.id.clone()).unwrap_or_default();
+        let active_layer_name = active_layer.map(|l| l.name.clone()).unwrap_or_default();
+        let active_layer_blend_mode = active_layer
+            .map(|l| l.blend_mode.clone())
+            .unwrap_or(misa_rin_protocol::misarin::BlendMode::Normal);
+        let active_layer_opacity = active_layer.map(|l| l.opacity).unwrap_or(1.0);
+        let active_layer_opacity_pct = active_layer.map(|l| l.opacity_pct).unwrap_or(100);
+        let active_layer_clipping_mask = active_layer.map(|l| l.clipping_mask).unwrap_or(false);
+        let active_layer_locked = active_layer.map(|l| l.locked).unwrap_or(false);
+        let active_layer_is_text = active_layer.map(|l| l.is_text).unwrap_or(false);
+
         State {
             document_title: doc.title.clone(),
             canvas_width: doc.width as i64,
@@ -11260,8 +11274,17 @@ impl CoreState {
             selected_brush_id: self.brush_library.selected_id().to_string(),
             brush_editor_draft: self.brush_editor_draft.clone(),
             brush_shapes,
-            layers: doc.layer_summaries(),
+            layers,
             selected_layer_id: doc.selected_layer_id.clone(),
+            has_active_layer,
+            active_layer_id,
+            active_layer_name,
+            active_layer_blend_mode,
+            active_layer_opacity,
+            active_layer_opacity_pct,
+            active_layer_clipping_mask,
+            active_layer_locked,
+            active_layer_is_text,
             selection: doc.selection_state(),
             free_transform: doc.free_transform_view(),
             filter_session,

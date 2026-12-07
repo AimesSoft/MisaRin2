@@ -13,7 +13,7 @@ use crate::plugin_ui::*;
 use crate::state::{NewCanvasBg, StudioDraft};
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
-    self, BitmapExportFormat, CanvasAnchor, DialogKind, ExportModeKind, FilterKind,
+    self, AppThemeMode, BitmapExportFormat, CanvasAnchor, DialogKind, ExportModeKind, FilterKind,
     PaletteExportFormat, PreferencesTab, WorkspaceLayout,
 };
 
@@ -66,13 +66,35 @@ pub fn about_modal(app: misarin::Client) -> impl View {
                 Row(align: center) {
                     Spacer
                     Column(gap: 8, align: center) {
-                        Image(
-                            source: "assets/app_icon.png",
-                            width: 64,
-                            height: 64,
-                            fit: contain,
-                            label: tr! { "zh-Hans" => "MisaRin2 图标", "zh-Hant" => "MisaRin2 圖示", "en" => "MisaRin2 Icon", "ja" => "MisaRin2 アイコン", "ko" => "MisaRin2 아이콘" },
-                        )
+                        match app.preferences.theme {
+                            AppThemeMode::Light => {
+                                Image(
+                                    source: "assets/app_icon.png",
+                                    width: 64,
+                                    height: 64,
+                                    fit: contain,
+                                    label: tr! { "zh-Hans" => "MisaRin2 图标", "zh-Hant" => "MisaRin2 圖示", "en" => "MisaRin2 Icon", "ja" => "MisaRin2 アイコン", "ko" => "MisaRin2 아이콘" },
+                                )
+                            }
+                            AppThemeMode::Dark => {
+                                Image(
+                                    source: "assets/app_icon_dark.png",
+                                    width: 64,
+                                    height: 64,
+                                    fit: contain,
+                                    label: tr! { "zh-Hans" => "MisaRin2 图标", "zh-Hant" => "MisaRin2 圖示", "en" => "MisaRin2 Icon", "ja" => "MisaRin2 アイコン", "ko" => "MisaRin2 아이콘" },
+                                )
+                            }
+                            AppThemeMode::System => {
+                                Image(
+                                    source: "assets/app_icon_dark.png",
+                                    width: 64,
+                                    height: 64,
+                                    fit: contain,
+                                    label: tr! { "zh-Hans" => "MisaRin2 图标", "zh-Hant" => "MisaRin2 圖示", "en" => "MisaRin2 Icon", "ja" => "MisaRin2 アイコン", "ko" => "MisaRin2 아이콘" },
+                                )
+                            }
+                        }
                         Text(
                             content: tr! { "zh-Hans" => "MisaRin2", "zh-Hant" => "MisaRin2", "en" => "MisaRin2", "ja" => "MisaRin2", "ko" => "MisaRin2" },
                             style: title2,

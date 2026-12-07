@@ -256,7 +256,7 @@ impl ReferenceViewerState {
         cr.set_source_rgb(bg, bg, bg);
         let _ = cr.paint();
 
-        if let (Some(dr), Some(ref surf)) = (self.compute_draw_rect(vw, vh), &self.surface) {
+        if let (Some(dr), Some(surf)) = (self.compute_draw_rect(vw, vh), &self.surface) {
             let _ = cr.save();
             cr.rectangle(dr.x, dr.y, dr.w, dr.h);
             cr.clip();

@@ -45,7 +45,7 @@ fn test_startup_loads_all_builtin_assets_and_protocol_descriptor() {
     let state = engine.state();
 
     assert!(state.engine_ready);
-    assert_eq!(state.brushes.len(), 10, "应加载全部 10 个内置 .mrb 笔刷");
+    assert_eq!(state.brushes.len(), 11, "应加载全部 11 个内置 .mrb 笔刷");
     let builtin_shapes = state.brush_shapes.iter().filter(|s| s.is_builtin).count();
     assert_eq!(builtin_shapes, 4, "应加载全部 4 个内置 SVG 笔尖");
     assert!(

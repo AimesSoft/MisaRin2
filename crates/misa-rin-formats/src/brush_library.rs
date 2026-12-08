@@ -24,7 +24,7 @@ pub const DEFAULT_LOCALIZATION_FILE_NAME: &str = "brush_lang.txt";
 /// 笔刷包 JSON 中多语言文件名键。
 pub const LOCALIZATION_FILE_KEY: &str = "langFile";
 
-/// 默认内置 10 个笔刷文件名（顺序与原 Dart `_defaultBrushAssets` 一致）。
+/// 默认内置 11 个笔刷文件名（前 10 个顺序与原 Dart `_defaultBrushAssets` 一致）。
 pub const DEFAULT_BUILTIN_BRUSH_FILES: &[&str] = &[
     "pencil.mrb",
     "cel.mrb",
@@ -36,6 +36,7 @@ pub const DEFAULT_BUILTIN_BRUSH_FILES: &[&str] = &[
     "triangle.mrb",
     "square.mrb",
     "star.mrb",
+    "foam.mrb",
 ];
 
 /// 内置基础笔尖形状枚举（索引 0..=3 与 `.mrb` / `app_preferences.rinconfig` 一致）。
@@ -1499,7 +1500,7 @@ impl BrushLibrary {
         let mut sources = HashMap::new();
         let mut localizations = HashMap::new();
 
-        // 1. 按固定顺序加载 10 个内置笔刷
+        // 1. 按固定顺序加载内置笔刷
         #[cfg(not(target_family = "wasm"))]
         for file_name in DEFAULT_BUILTIN_BRUSH_FILES {
             let path = builtin_brushes_dir.join(file_name);
@@ -1531,6 +1532,7 @@ impl BrushLibrary {
                 ("triangle.mrb", include_bytes!("../../../assets/brushes/triangle.mrb")),
                 ("square.mrb", include_bytes!("../../../assets/brushes/square.mrb")),
                 ("star.mrb", include_bytes!("../../../assets/brushes/star.mrb")),
+                ("foam.mrb", include_bytes!("../../../assets/brushes/foam.mrb")),
             ];
             for &(file_name, bytes) in EMBEDDED_BRUSHES {
                 if let Ok(pkg) = BrushPackageCodec::decode(bytes) {

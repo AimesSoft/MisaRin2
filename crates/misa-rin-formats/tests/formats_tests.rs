@@ -599,7 +599,7 @@ fn brush_library_loads_all_10_builtin_mrb_and_4_svg_shapes() {
     let mut lib =
         BrushLibrary::load(&brushes_dir, &shapes_dir, None).expect("load builtin brush library");
     assert_eq!(lib.presets().len(), DEFAULT_BUILTIN_BRUSH_FILES.len());
-    assert_eq!(lib.presets().len(), 10);
+    assert_eq!(lib.presets().len(), 11);
 
     // 验证中文/英文本地化名称解析
     let pencil = lib.presets().iter().find(|p| p.id == "pencil").unwrap();
@@ -1301,11 +1301,11 @@ fn brush_library_user_import_export_and_remove() {
     let imported = lib.import_mrb_bytes(&exported).unwrap();
     assert!(!lib.is_built_in(&imported.id));
     assert!(lib.source_path(&imported.id).unwrap().exists());
-    assert_eq!(lib.presets().len(), 11);
+    assert_eq!(lib.presets().len(), 12);
 
     assert!(!lib.remove_preset("pencil").unwrap());
     assert!(lib.remove_preset(&imported.id).unwrap());
-    assert_eq!(lib.presets().len(), 10);
+    assert_eq!(lib.presets().len(), 11);
 
     let _ = fs::remove_dir_all(&user_root);
 }

@@ -21,7 +21,7 @@ log.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
-bern-script = { git = "https://github.com/AimesSoft/Bern.git", rev = "5a82863d932714275adcbaec3cb9e4b57f0ecb22", features = ["boa"] }
+bern-script = { git = "https://github.com/AimesSoft/Bern.git", rev = "d4f9468b39ba4c579dbf10e04e99baea29fe05de", features = ["boa"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 rayon = "1.10"

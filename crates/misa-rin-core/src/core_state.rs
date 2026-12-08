@@ -13,12 +13,12 @@ use bern::resources::Resources;
 use bern::CommandError;
 
 use misa_rin_creative::{
-    apply_stylus_pressure_curve, next_char_offset, next_word_offset, prev_char_offset,
-    prev_word_offset, utf16_offset_to_utf8, utf8_offset_to_utf16, word_bounds_at, CanvasBounds,
-    CurvePenPath, KritaSprayEngine, PerspectiveGuide, PerspectiveGuideMode as CreativePerspectiveMode,
-    Point2, Rect2D, RenderedTextBitmap, ShapeGenerator, ShapeToolVariant, SimulatedTailInstruction,
-    StrokeDynamics, StrokePressureSimulator, StrokeStabilizer, TextEngine, TextHandleKind,
-    TextLayoutGeometry,
+    apply_stylus_pressure_curve, apply_taper_ends_exit_envelope, next_char_offset,
+    next_word_offset, prev_char_offset, prev_word_offset, utf16_offset_to_utf8,
+    utf8_offset_to_utf16, word_bounds_at, CanvasBounds, CurvePenPath, KritaSprayEngine,
+    PerspectiveGuide, PerspectiveGuideMode as CreativePerspectiveMode, Point2, Rect2D,
+    RenderedTextBitmap, ShapeGenerator, ShapeToolVariant, SimulatedTailInstruction, StrokeDynamics,
+    StrokePressureSimulator, StrokeStabilizer, TextEngine, TextHandleKind, TextLayoutGeometry,
 };
 #[cfg(not(target_family = "wasm"))]
 use misa_rin_creative::{gpu_pathtracer::gpu_safe_batch_spp, GpuPathTracerContext};
@@ -26,7 +26,7 @@ use misa_rin_creative::{gpu_pathtracer::gpu_safe_batch_spp, GpuPathTracerContext
 use misa_rin_creative::GpuPathTraceScenePacket;
 use misa_rin_engine::{
     api::cpu_brush::cpu_brush_apply_streamline_samples,
-    cpu_brush::cpu_brush_sample_segment_points_with_residual,
+    cpu_brush::{cpu_brush_sample_segment_points_with_residual, StampPoint},
 };
 use misa_rin_formats::{
     blend::{argb_to_rgba, rgba_to_argb},
@@ -2619,6 +2619,11 @@ pub struct CoreState {
     pub pending_svg_path: Option<String>,
 
     pub brush_editor_draft: BrushPresetInfo,
+    pub last_ui_language: String,
+    pub brush_preview_cache: HashMap<u64, bern::media::MediaSource>,
+    pub brush_preview_urls: HashMap<String, bern::media::MediaSource>,
+    pub brush_active_preview_urls: HashMap<String, bern::media::MediaSource>,
+    pub brush_tip_preview_urls: HashMap<String, bern::media::MediaSource>,
     pub text_tool: TextToolState,
     pub text_editor: TextEditorState,
     /// Cached `NamedOption` list for system fonts, rebuilt only on init or `refresh_system_fonts`.
@@ -2783,7 +2788,8 @@ impl CoreState {
                 ProjectStore::new(fallback).expect("temp project store")
             });
 
-        let brush_library = BrushLibrary::load(
+        #[allow(unused_mut)]
+        let mut brush_library = BrushLibrary::load(
             &assets_dir.join("brushes"),
             &assets_dir.join("brush_shapes"),
             Some(&user_data_dir),
@@ -2792,6 +2798,12 @@ impl CoreState {
             BrushLibrary::load(&assets_dir.join("brushes"), &assets_dir.join("brush_shapes"), None)
                 .expect("builtin brush library")
         });
+        #[cfg(target_family = "wasm")]
+        {
+            if let Ok(Some(bytes)) = bern::storage::Store::host().read(WASM_BRUSH_LIBRARY_STORAGE_KEY) {
+                let _ = brush_library.apply_state_json(&bytes);
+            }
+        }
 
         let mut text_engine = TextEngine::new_with_system_fonts();
         let (available_text_fonts, system_font_paths) = discover_system_fonts(&mut text_engine);
@@ -2812,9 +2824,12 @@ impl CoreState {
         let default_h = u32::from(prefs.new_canvas_height).clamp(1, 16000);
         let doc = LiveDocument::new("未命名画布 1", default_w, default_h, prefs.new_canvas_background_color);
 
+        let sel_id = brush_library.selected_id().to_string();
         let brush_editor_draft = brush_library
             .presets()
-            .first()
+            .iter()
+            .find(|p| p.id == sel_id)
+            .or_else(|| brush_library.presets().first())
             .map(|p| brush_preset_to_info(p, brush_library.is_built_in(&p.id)))
             .unwrap_or_else(|| brush_preset_to_info(&BrushPreset::default(), true));
 
@@ -3013,6 +3028,11 @@ impl CoreState {
             svg_raster_size_px: 1024,
             pending_svg_path: None,
             brush_editor_draft,
+            last_ui_language: bern::platform::ui_language(),
+            brush_preview_cache: HashMap::new(),
+            brush_preview_urls: HashMap::new(),
+            brush_active_preview_urls: HashMap::new(),
+            brush_tip_preview_urls: HashMap::new(),
             text_tool,
             text_editor: TextEditorState::default(),
             cached_font_items,
@@ -3076,10 +3096,277 @@ impl CoreState {
             cube3d_viewport_h: 360,
             bedrock_synced_doc: (String::new(), 0),
         };
+        core.refresh_brush_previews();
+        let active_id = core.brush_library.selected_id().to_string();
+        core.sync_brush_editor_draft_from_id(&active_id);
         core.refresh_project_lists();
         let _ = core.refresh_bedrock_preview();
         let _ = core.refresh_cube3d_preview();
         core
+    }
+
+    pub fn effective_locale_tag(&self) -> &'static str {
+        if let Some(ov) = self.prefs.locale_override {
+            return match ov {
+                LocaleOverride::ZhCn => "zh-Hans",
+                LocaleOverride::ZhTw => "zh-Hant",
+                LocaleOverride::En => "en",
+                LocaleOverride::Ja => "ja",
+                LocaleOverride::Ko => "ko",
+            };
+        }
+        let ui_lang = bern::platform::ui_language();
+        if !ui_lang.trim().is_empty() {
+            let norm = ui_lang.replace('-', "_").trim().to_ascii_lowercase();
+            if norm.starts_with("zh_hant")
+                || norm.starts_with("zh_tw")
+                || norm.starts_with("zh_hk")
+                || norm.starts_with("zh_mo")
+            {
+                return "zh-Hant";
+            }
+            if norm.starts_with("zh") {
+                return "zh-Hans";
+            }
+            if norm.starts_with("ja") {
+                return "ja";
+            }
+            if norm.starts_with("ko") {
+                return "ko";
+            }
+            if norm.starts_with("en") {
+                return "en";
+            }
+        }
+        "zh-Hans"
+    }
+
+    pub fn brush_preview_color_argb(&self) -> u32 {
+        match self.prefs.theme_mode {
+            PrefThemeMode::Light => 0xFF1C_1C20,
+            PrefThemeMode::Dark | PrefThemeMode::System => 0xFFEA_EAEA,
+        }
+    }
+
+    pub fn brush_preview_active_color_argb(&self) -> u32 {
+        match self.prefs.theme_mode {
+            PrefThemeMode::Light => 0xFFEA_EAEA,
+            PrefThemeMode::Dark | PrefThemeMode::System => 0xFF1C_1C20,
+        }
+    }
+
+    pub fn save_brush_library_state_wasm_if_needed(&self) {
+        #[cfg(target_family = "wasm")]
+        if let Ok(bytes) = self.brush_library.export_state_json() {
+            let _ = bern::storage::Store::host().write(WASM_BRUSH_LIBRARY_STORAGE_KEY, &bytes);
+        }
+    }
+
+    pub fn refresh_brush_previews(&mut self) {
+        const LIST_W: u32 = 240;
+        const LIST_H: u32 = 48;
+        const DRAFT_W: u32 = 520;
+        const DRAFT_H: u32 = 160;
+        const TIP_SIZE: u32 = 64;
+
+        let color = self.brush_preview_color_argb();
+        let active_color = self.brush_preview_active_color_argb();
+        let presets: Vec<BrushPreset> = self.brush_library.presets().to_vec();
+        let mut next_urls = HashMap::with_capacity(presets.len());
+        let mut next_active_urls = HashMap::with_capacity(presets.len());
+        for preset in &presets {
+            let h = crate::brush_preview::brush_preview_hash(preset, LIST_W, LIST_H, color);
+            let url = if let Some(cached) = self
+                .brush_preview_cache
+                .get(&h)
+                .filter(|m| mem_images::has_url(&m.url))
+            {
+                cached.clone()
+            } else {
+                let rgba = crate::brush_preview::render_brush_stroke_preview_rgba(
+                    preset,
+                    self.brush_library.shape_library_mut(),
+                    LIST_W,
+                    LIST_H,
+                    color,
+                );
+                let slot = format!("brush_preview/{}", preset.id);
+                let media = mem_images::put_rgba(&slot, &rgba, LIST_W, LIST_H);
+                self.brush_preview_cache.insert(h, media.clone());
+                media
+            };
+            next_urls.insert(preset.id.clone(), url);
+
+            let active_h =
+                crate::brush_preview::brush_preview_hash(preset, LIST_W, LIST_H, active_color);
+            let active_url = if let Some(cached) = self
+                .brush_preview_cache
+                .get(&active_h)
+                .filter(|m| mem_images::has_url(&m.url))
+            {
+                cached.clone()
+            } else {
+                let rgba = crate::brush_preview::render_brush_stroke_preview_rgba(
+                    preset,
+                    self.brush_library.shape_library_mut(),
+                    LIST_W,
+                    LIST_H,
+                    active_color,
+                );
+                let slot = format!("brush_preview_active/{}", preset.id);
+                let media = mem_images::put_rgba(&slot, &rgba, LIST_W, LIST_H);
+                self.brush_preview_cache.insert(active_h, media.clone());
+                media
+            };
+            next_active_urls.insert(preset.id.clone(), active_url);
+        }
+        self.brush_preview_urls = next_urls;
+        self.brush_active_preview_urls = next_active_urls;
+
+        let shape_ids: Vec<String> = self
+            .brush_library
+            .shape_library()
+            .shapes()
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        let mut next_tips = HashMap::with_capacity(shape_ids.len());
+        for sid in &shape_ids {
+            let mut key_hash: u64 = 0x71E9_2341_ABCD_5511;
+            for b in sid.as_bytes() {
+                key_hash ^= *b as u64;
+                key_hash = key_hash.wrapping_mul(0x0000_0100_0000_01B3);
+            }
+            for b in color.to_le_bytes() {
+                key_hash ^= b as u64;
+                key_hash = key_hash.wrapping_mul(0x0000_0100_0000_01B3);
+            }
+            let url = if let Some(cached) = self
+                .brush_preview_cache
+                .get(&key_hash)
+                .filter(|m| mem_images::has_url(&m.url))
+            {
+                cached.clone()
+            } else {
+                let rgba = crate::brush_preview::render_brush_tip_preview_rgba(
+                    self.brush_library.shape_library_mut(),
+                    sid,
+                    TIP_SIZE,
+                    color,
+                );
+                let slot = format!("brush_tip/{sid}");
+                let media = mem_images::put_rgba(&slot, &rgba, TIP_SIZE, TIP_SIZE);
+                self.brush_preview_cache.insert(key_hash, media.clone());
+                media
+            };
+            next_tips.insert(sid.clone(), url);
+        }
+        self.brush_tip_preview_urls = next_tips;
+
+        // Refresh live large preview & is_modified flag on brush_editor_draft
+        let draft_preset = brush_preset_from_info(&self.brush_editor_draft);
+        let dh = crate::brush_preview::brush_preview_hash(&draft_preset, DRAFT_W, DRAFT_H, color);
+        let draft_url = if let Some(cached) = self
+            .brush_preview_cache
+            .get(&dh)
+            .filter(|m| mem_images::has_url(&m.url))
+        {
+            cached.clone()
+        } else {
+            let rgba = crate::brush_preview::render_brush_stroke_preview_rgba(
+                &draft_preset,
+                self.brush_library.shape_library_mut(),
+                DRAFT_W,
+                DRAFT_H,
+                color,
+            );
+            let media = mem_images::put_rgba("brush_draft_preview", &rgba, DRAFT_W, DRAFT_H);
+            self.brush_preview_cache.insert(dh, media.clone());
+            media
+        };
+        self.brush_editor_draft.preview_url = draft_url;
+        self.brush_editor_draft.is_modified =
+            self.compute_draft_is_modified(&self.brush_editor_draft);
+    }
+
+    pub fn compute_draft_is_modified(&self, draft: &BrushPresetInfo) -> bool {
+        let Some(saved) = self
+            .brush_library
+            .presets()
+            .iter()
+            .find(|p| p.id == draft.id)
+        else {
+            return true;
+        };
+        let locale = self.effective_locale_tag();
+        let mut draft_preset = brush_preset_from_info(draft);
+        if self.brush_library.is_name_localized(saved, locale)
+            && draft.name == self.brush_library.display_name_for(saved, locale)
+        {
+            draft_preset.name = saved.name.clone();
+        }
+        let base_or_saved = self
+            .brush_library
+            .base_preset(&draft.id)
+            .unwrap_or(saved);
+        !draft_preset.is_same_as(base_or_saved) || !draft_preset.is_same_as(saved)
+    }
+
+    pub fn brush_preset_to_info_localized(&self, p: &BrushPreset) -> BrushPresetInfo {
+        let locale = self.effective_locale_tag();
+        let is_builtin = self.brush_library.is_built_in(&p.id);
+        let mut info = brush_preset_to_info(p, is_builtin);
+        info.name = self.brush_library.display_name_for(p, locale);
+        info.is_modified = self.brush_library.is_preset_modified(&p.id);
+        if let Some(url) = self.brush_preview_urls.get(&p.id) {
+            info.preview_url = url.clone();
+        }
+        if let Some(active_url) = self.brush_active_preview_urls.get(&p.id) {
+            info.active_preview_url = active_url.clone();
+        }
+        info
+    }
+
+    pub fn sync_brush_editor_draft_from_id(&mut self, brush_id: &str) {
+        if let Some(preset) = self
+            .brush_library
+            .presets()
+            .iter()
+            .find(|p| p.id == brush_id)
+            .cloned()
+        {
+            let mut info = self.brush_preset_to_info_localized(&preset);
+            info.is_modified = self.brush_library.is_preset_modified(&preset.id);
+            self.brush_editor_draft = info;
+            self.refresh_brush_previews();
+        }
+    }
+
+    pub fn localized_palette_cards(&self) -> Vec<PaletteCardInfo> {
+        let locale = self.effective_locale_tag();
+        self.palette_cards
+            .iter()
+            .map(|card| {
+                if !card.is_builtin || locale == "zh-Hans" {
+                    return card.clone();
+                }
+                let mut cloned = card.clone();
+                cloned.name = localized_builtin_palette_name(&card.id, &card.name, locale);
+                if card.id == "builtin_cel_rgb" {
+                    for sw in &mut cloned.swatches {
+                        let s_name = match sw.argb as u32 {
+                            0xFFFF_0000 => localized_cel_swatch_name(0, locale),
+                            0xFF00_FF00 => localized_cel_swatch_name(1, locale),
+                            0xFF00_00FF => localized_cel_swatch_name(2, locale),
+                            _ => continue,
+                        };
+                        sw.name = s_name.to_string();
+                        sw.tooltip = format!("{s_name} · {}", sw.hex);
+                    }
+                }
+                cloned
+            })
+            .collect()
     }
 
     pub fn active_doc(&self) -> &LiveDocument {
@@ -7136,8 +7423,11 @@ impl CoreState {
             sharp_peak_enabled,
             streamline_recording: false,
             streamline_samples: Vec::new(),
+            taper_ends_recording: false,
+            taper_path_samples: Vec::new(),
             pre_stroke_pixels,
             scratch_stamp_points: Vec::new(),
+            hollow_stamp_points: Vec::new(),
             stabilizer,
             spray_engine,
             spray_active: false,
@@ -7161,17 +7451,14 @@ impl CoreState {
         }
     }
 
-    fn rerasterize_streamline_stroke(
+    fn rerasterize_stroke_samples(
         &mut self,
         session: &mut ActiveStrokeSession,
+        original_samples: &[f32],
+        samples: &[f32],
         params: BrushDrawParams,
     ) -> bool {
-        let strength = self.prefs.streamline_strength.clamp(0.0, 1.0) as f32;
-        if strength <= 0.0001 || session.streamline_samples.len() < 9 {
-            return false;
-        }
-        let res = cpu_brush_apply_streamline_samples(session.streamline_samples.clone(), strength);
-        if !res.ok || res.samples.len() < 6 || res.samples.len() % 3 != 0 {
+        if samples.len() < 6 || samples.len() % 3 != 0 {
             return false;
         }
         // Compute union dirty rect covering original & smoothed points before restoring.
@@ -7179,10 +7466,9 @@ impl CoreState {
         let mut min_y = f32::INFINITY;
         let mut max_x = f32::NEG_INFINITY;
         let mut max_y = f32::NEG_INFINITY;
-        for chunk in session
-            .streamline_samples
+        for chunk in original_samples
             .chunks_exact(3)
-            .chain(res.samples.chunks_exact(3))
+            .chain(samples.chunks_exact(3))
         {
             let pad = chunk[2].max(0.5) * 2.0 + 6.0;
             min_x = min_x.min(chunk[0] - pad);
@@ -7206,32 +7492,21 @@ impl CoreState {
         } else {
             return false;
         }
-        let count = res.samples.len() / 3;
-        let x0 = res.samples[0];
-        let y0 = res.samples[1];
-        let r0 = res.samples[2].max(0.35);
-        self.active_doc_mut().draw_brush_stamp_params(
-            &session.layer_id,
-            x0,
-            y0,
-            r0,
-            session.stroke_color_argb,
-            params,
-            session.is_erase,
-            session.custom_mask.as_ref(),
-            1,
-        );
+        let count = samples.len() / 3;
+        let x0 = samples[0];
+        let y0 = samples[1];
+        let r0 = samples[2].max(0.35);
         let mut seed = 1u32;
         let mut residual = 0.0f32;
         session.scratch_stamp_points.clear();
         let cm_dims = session.custom_mask.as_ref().map(|(w, h, _)| (*w, *h));
         for i in 1..count {
-            let ax = res.samples[(i - 1) * 3];
-            let ay = res.samples[(i - 1) * 3 + 1];
-            let ar = res.samples[(i - 1) * 3 + 2].max(0.35);
-            let bx = res.samples[i * 3];
-            let by = res.samples[i * 3 + 1];
-            let br = res.samples[i * 3 + 2].max(0.35);
+            let ax = samples[(i - 1) * 3];
+            let ay = samples[(i - 1) * 3 + 1];
+            let ar = samples[(i - 1) * 3 + 2].max(0.35);
+            let bx = samples[i * 3];
+            let by = samples[i * 3 + 1];
+            let br = samples[i * 3 + 2].max(0.35);
             seed = seed.wrapping_add(1);
             cpu_brush_sample_segment_points_with_residual(
                 &mut session.scratch_stamp_points,
@@ -7254,33 +7529,78 @@ impl CoreState {
                 &mut residual,
             );
         }
-        if !session.scratch_stamp_points.is_empty() {
-            self.active_doc_mut().draw_brush_points(
+        let end_x = samples[(count - 1) * 3];
+        let end_y = samples[(count - 1) * 3 + 1];
+        let end_r = samples[(count - 1) * 3 + 2].max(0.35);
+        let end_step = (end_r.abs().max(0.5) * 2.0 * params.spacing.clamp(0.02, 2.5)).max(0.35);
+        let need_end_stamp = residual >= (end_step * 0.25).min(0.5);
+        if params.is_hollow_active(session.is_erase) {
+            session.hollow_stamp_points.clear();
+            session.hollow_stamp_points.push(StampPoint {
+                x: x0,
+                y: y0,
+                radius: r0,
+                alpha: 1.0,
+                rot_sin: 0.0,
+                rot_cos: 1.0,
+            });
+            session
+                .hollow_stamp_points
+                .extend_from_slice(&session.scratch_stamp_points);
+            if need_end_stamp {
+                session.hollow_stamp_points.push(StampPoint {
+                    x: end_x,
+                    y: end_y,
+                    radius: end_r,
+                    alpha: 1.0,
+                    rot_sin: 0.0,
+                    rot_cos: 1.0,
+                });
+            }
+            self.active_doc_mut().render_hollow_stroke_points(
                 &session.layer_id,
-                &session.scratch_stamp_points,
+                &session.hollow_stamp_points,
                 session.stroke_color_argb,
                 params,
-                session.is_erase,
                 session.custom_mask.as_ref(),
+                false,
             );
-        }
-        let end_x = res.samples[(count - 1) * 3];
-        let end_y = res.samples[(count - 1) * 3 + 1];
-        let end_r = res.samples[(count - 1) * 3 + 2].max(0.35);
-        let end_step = (end_r.abs().max(0.5) * 2.0 * params.spacing.clamp(0.02, 2.5)).max(0.35);
-        if residual >= (end_step * 0.25).min(0.5) {
-            seed = seed.wrapping_add(1);
+        } else {
             self.active_doc_mut().draw_brush_stamp_params(
                 &session.layer_id,
-                end_x,
-                end_y,
-                end_r,
+                x0,
+                y0,
+                r0,
                 session.stroke_color_argb,
                 params,
                 session.is_erase,
                 session.custom_mask.as_ref(),
-                seed,
+                1,
             );
+            if !session.scratch_stamp_points.is_empty() {
+                self.active_doc_mut().draw_brush_points(
+                    &session.layer_id,
+                    &session.scratch_stamp_points,
+                    session.stroke_color_argb,
+                    params,
+                    session.is_erase,
+                    session.custom_mask.as_ref(),
+                );
+            }
+            if need_end_stamp {
+                seed = seed.wrapping_add(1);
+                self.active_doc_mut().draw_brush_stamp_params(
+                    &session.layer_id,
+                    end_x,
+                    end_y,
+                    end_r,
+                    session.stroke_color_argb,
+                    params,
+                    session.is_erase,
+                    session.custom_mask.as_ref(),
+                    seed,
+                );
+            }
         }
         if min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite() {
             self.active_doc_mut().mark_changed_rect(
@@ -7292,6 +7612,28 @@ impl CoreState {
             );
         }
         true
+    }
+
+    fn rerasterize_streamline_stroke(
+        &mut self,
+        session: &mut ActiveStrokeSession,
+        params: BrushDrawParams,
+    ) -> bool {
+        let strength = self.prefs.streamline_strength.clamp(0.0, 1.0) as f32;
+        if strength <= 0.0001 || session.streamline_samples.len() < 9 {
+            return false;
+        }
+        let mut res = cpu_brush_apply_streamline_samples(session.streamline_samples.clone(), strength);
+        if !res.ok || res.samples.len() < 6 || res.samples.len() % 3 != 0 {
+            return false;
+        }
+        if session.taper_ends_recording {
+            let _ = apply_taper_ends_exit_envelope(&mut res.samples, session.base_radius as f32);
+        }
+        let original = std::mem::take(&mut session.streamline_samples);
+        let ok = self.rerasterize_stroke_samples(session, &original, &res.samples, params);
+        session.streamline_samples = original;
+        ok
     }
 
     /// Continuous spray particle emission tick for `SprayMode::Splatter` while holding pointer still.
@@ -7683,30 +8025,51 @@ impl CoreState {
                                     &mut residual,
                                 );
                             }
-                            doc.draw_brush_points(
-                                &layer_id,
-                                &batch,
-                                primary_color,
-                                params,
-                                is_erase,
-                                custom_mask.as_ref(),
-                            );
                             let end_step = (base_r.abs().max(0.5)
                                 * 2.0
                                 * params.spacing.clamp(0.02, 2.5))
                             .max(0.35);
-                            if residual >= (end_step * 0.25).min(0.5) {
-                                doc.draw_brush_stamp_params(
+                            if params.is_hollow_active(is_erase) {
+                                if residual >= (end_step * 0.25).min(0.5) {
+                                    batch.push(StampPoint {
+                                        x: snapped.x as f32,
+                                        y: snapped.y as f32,
+                                        radius: base_r,
+                                        alpha: 1.0,
+                                        rot_sin: 0.0,
+                                        rot_cos: 1.0,
+                                    });
+                                }
+                                doc.draw_brush_points_with_hollow(
                                     &layer_id,
-                                    snapped.x as f32,
-                                    snapped.y as f32,
-                                    base_r,
+                                    &batch,
                                     primary_color,
                                     params,
                                     is_erase,
                                     custom_mask.as_ref(),
-                                    (pts.len() as u32).wrapping_add(1),
                                 );
+                            } else {
+                                doc.draw_brush_points(
+                                    &layer_id,
+                                    &batch,
+                                    primary_color,
+                                    params,
+                                    is_erase,
+                                    custom_mask.as_ref(),
+                                );
+                                if residual >= (end_step * 0.25).min(0.5) {
+                                    doc.draw_brush_stamp_params(
+                                        &layer_id,
+                                        snapped.x as f32,
+                                        snapped.y as f32,
+                                        base_r,
+                                        primary_color,
+                                        params,
+                                        is_erase,
+                                        custom_mask.as_ref(),
+                                        (pts.len() as u32).wrapping_add(1),
+                                    );
+                                }
                             }
                         }
                         doc.commit_tile_undo(history_limit);
@@ -8476,30 +8839,51 @@ impl CoreState {
                                     &mut residual,
                                 );
                             }
-                            doc.draw_brush_points(
-                                &layer_id,
-                                &batch,
-                                primary_color,
-                                params,
-                                is_erase,
-                                custom_mask.as_ref(),
-                            );
                             let end_step = (r.abs().max(0.5)
                                 * 2.0
                                 * params.spacing.clamp(0.02, 2.5))
                             .max(0.35);
-                            if residual >= (end_step * 0.25).min(0.5) {
-                                doc.draw_brush_stamp_params(
+                            if params.is_hollow_active(is_erase) {
+                                if residual >= (end_step * 0.25).min(0.5) {
+                                    batch.push(StampPoint {
+                                        x: pos.x as f32,
+                                        y: pos.y as f32,
+                                        radius: r,
+                                        alpha: 1.0,
+                                        rot_sin: 0.0,
+                                        rot_cos: 1.0,
+                                    });
+                                }
+                                doc.draw_brush_points_with_hollow(
                                     &layer_id,
-                                    pos.x as f32,
-                                    pos.y as f32,
-                                    r,
+                                    &batch,
                                     primary_color,
                                     params,
                                     is_erase,
                                     custom_mask.as_ref(),
-                                    (pts.len() as u32).wrapping_add(1),
                                 );
+                            } else {
+                                doc.draw_brush_points(
+                                    &layer_id,
+                                    &batch,
+                                    primary_color,
+                                    params,
+                                    is_erase,
+                                    custom_mask.as_ref(),
+                                );
+                                if residual >= (end_step * 0.25).min(0.5) {
+                                    doc.draw_brush_stamp_params(
+                                        &layer_id,
+                                        pos.x as f32,
+                                        pos.y as f32,
+                                        r,
+                                        primary_color,
+                                        params,
+                                        is_erase,
+                                        custom_mask.as_ref(),
+                                        (pts.len() as u32).wrapping_add(1),
+                                    );
+                                }
                             }
                         }
                         doc.commit_tile_undo(history_limit);
@@ -8517,7 +8901,15 @@ impl CoreState {
                     _ => self.prefs.pen_stroke_width,
                 };
                 let base_radius = (base_diam * 0.5).max(0.5);
-                let sharp_enabled = matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
+                let taper_ends_recording = matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
+                    && !uses_device_pressure
+                    && self.prefs.simulate_pen_pressure
+                    && self.prefs.pen_pressure_profile == PrefPressureProfile::TaperEnds;
+                // 「两头尖 (TaperEnds)」自身负责起笔渐粗与收笔弧长出锋包络；
+                // 若同时启用画笔自带 sharp_peak 切线延长，会在抬笔后继续外延 45px 直刺，
+                // 把收笔渐细推到真实笔迹之外并造成画得越快尾部越不尖的错觉。
+                let sharp_enabled = !taper_ends_recording
+                    && matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
                     && (self.prefs.auto_sharp_peak_enabled || params.auto_sharp_taper);
                 let mut pressure_sim = StrokePressureSimulator::new();
                 pressure_sim.set_profile(pressure_profile_to_creative(
@@ -8575,6 +8967,7 @@ impl CoreState {
                 );
                 session.tile_undo_active = tile_undo_started;
                 session.streamline_recording = streamline_recording;
+                session.taper_ends_recording = taper_ends_recording;
 
                 match tool {
                     CanvasTool::Pen | CanvasTool::Eraser => {
@@ -8590,17 +8983,41 @@ impl CoreState {
                                 .streamline_samples
                                 .extend_from_slice(&[pos.x as f32, pos.y as f32, start_r]);
                         }
-                        self.active_doc_mut().draw_brush_stamp_params(
-                            &layer_id,
-                            pos.x as f32,
-                            pos.y as f32,
-                            start_r,
-                            primary_color,
-                            params,
-                            is_erase,
-                            session.custom_mask.as_ref(),
-                            session.seed,
-                        );
+                        if session.taper_ends_recording {
+                            session
+                                .taper_path_samples
+                                .extend_from_slice(&[pos.x as f32, pos.y as f32, start_r]);
+                        }
+                        if params.is_hollow_active(is_erase) {
+                            session.hollow_stamp_points.push(StampPoint {
+                                x: pos.x as f32,
+                                y: pos.y as f32,
+                                radius: start_r,
+                                alpha: 1.0,
+                                rot_sin: 0.0,
+                                rot_cos: 1.0,
+                            });
+                            self.active_doc_mut().render_hollow_stroke_points(
+                                &layer_id,
+                                &session.hollow_stamp_points,
+                                primary_color,
+                                params,
+                                session.custom_mask.as_ref(),
+                                false,
+                            );
+                        } else {
+                            self.active_doc_mut().draw_brush_stamp_params(
+                                &layer_id,
+                                pos.x as f32,
+                                pos.y as f32,
+                                start_r,
+                                primary_color,
+                                params,
+                                is_erase,
+                                session.custom_mask.as_ref(),
+                                session.seed,
+                            );
+                        }
                     }
                     CanvasTool::Spray => {
                         session.spray_active = true;
@@ -8902,6 +9319,12 @@ impl CoreState {
                             );
                             if session.streamline_recording {
                                 session.streamline_samples.splice(
+                                    0..0,
+                                    [head_pt.x as f32, head_pt.y as f32, tip_r],
+                                );
+                            }
+                            if session.taper_ends_recording {
+                                session.taper_path_samples.splice(
                                     0..0,
                                     [head_pt.x as f32, head_pt.y as f32, tip_r],
                                 );
@@ -9719,10 +10142,22 @@ impl CoreState {
                     }
                 }
 
-                // Post-stroke Streamline smoothing re-rasterization.
+                // Post-stroke Streamline smoothing and TaperEnds exit envelope re-rasterization.
                 if self.prefs.streamline_strength > 0.0001 && session.streamline_samples.len() >= 9
                 {
                     let _ = self.rerasterize_streamline_stroke(&mut session, params);
+                } else if session.taper_ends_recording && session.taper_path_samples.len() >= 9 {
+                    let original = std::mem::take(&mut session.taper_path_samples);
+                    let mut tapered = original.clone();
+                    if apply_taper_ends_exit_envelope(&mut tapered, session.base_radius as f32) {
+                        let _ = self.rerasterize_stroke_samples(
+                            &mut session,
+                            &original,
+                            &tapered,
+                            params,
+                        );
+                    }
+                    session.taper_path_samples = original;
                 }
 
                 self.stroke_smoother.reset();
@@ -9803,31 +10238,54 @@ impl CoreState {
                             &mut residual,
                         );
                     }
-                    doc.draw_brush_points(
-                        &layer_id,
-                        &batch,
-                        primary_color,
-                        params,
-                        is_erase,
-                        custom_mask.as_ref(),
-                    );
                     let end_step = (last_r.abs().max(0.5)
                         * 2.0
                         * params.spacing.clamp(0.02, 2.5))
                     .max(0.35);
-                    if residual >= (end_step * 0.25).min(0.5) {
-                        if let Some(last_pt) = sampled.last() {
-                            doc.draw_brush_stamp_params(
-                                &layer_id,
-                                last_pt.position.x as f32,
-                                last_pt.position.y as f32,
-                                last_r,
-                                primary_color,
-                                params,
-                                is_erase,
-                                custom_mask.as_ref(),
-                                (sampled.len() as u32).wrapping_add(1),
-                            );
+                    if params.is_hollow_active(is_erase) {
+                        if residual >= (end_step * 0.25).min(0.5) {
+                            if let Some(last_pt) = sampled.last() {
+                                batch.push(StampPoint {
+                                    x: last_pt.position.x as f32,
+                                    y: last_pt.position.y as f32,
+                                    radius: last_r,
+                                    alpha: 1.0,
+                                    rot_sin: 0.0,
+                                    rot_cos: 1.0,
+                                });
+                            }
+                        }
+                        doc.draw_brush_points_with_hollow(
+                            &layer_id,
+                            &batch,
+                            primary_color,
+                            params,
+                            is_erase,
+                            custom_mask.as_ref(),
+                        );
+                    } else {
+                        doc.draw_brush_points(
+                            &layer_id,
+                            &batch,
+                            primary_color,
+                            params,
+                            is_erase,
+                            custom_mask.as_ref(),
+                        );
+                        if residual >= (end_step * 0.25).min(0.5) {
+                            if let Some(last_pt) = sampled.last() {
+                                doc.draw_brush_stamp_params(
+                                    &layer_id,
+                                    last_pt.position.x as f32,
+                                    last_pt.position.y as f32,
+                                    last_r,
+                                    primary_color,
+                                    params,
+                                    is_erase,
+                                    custom_mask.as_ref(),
+                                    (sampled.len() as u32).wrapping_add(1),
+                                );
+                            }
                         }
                     }
                 }
@@ -10131,19 +10589,48 @@ impl CoreState {
             );
             cur_pt = next_pt;
             cur_r = next_r;
+            if session.taper_ends_recording {
+                session.taper_path_samples.extend_from_slice(&[
+                    next_pt.x as f32,
+                    next_pt.y as f32,
+                    next_r,
+                ]);
+            }
         }
         session.stroke_residual = residual as f64;
         if session.scratch_stamp_points.is_empty() {
             return false;
         }
-        self.active_doc_mut().draw_brush_points(
-            &session.layer_id,
-            &session.scratch_stamp_points,
-            session.stroke_color_argb,
-            params,
-            session.is_erase,
-            session.custom_mask.as_ref(),
-        )
+        self.commit_or_append_stroke_stamps(session, params)
+    }
+
+    fn commit_or_append_stroke_stamps(
+        &mut self,
+        session: &mut ActiveStrokeSession,
+        params: BrushDrawParams,
+    ) -> bool {
+        if params.is_hollow_active(session.is_erase) {
+            session
+                .hollow_stamp_points
+                .extend_from_slice(&session.scratch_stamp_points);
+            self.active_doc_mut().render_hollow_stroke_points(
+                &session.layer_id,
+                &session.hollow_stamp_points,
+                session.stroke_color_argb,
+                params,
+                session.custom_mask.as_ref(),
+                true,
+            )
+        } else {
+            self.active_doc_mut().draw_brush_points(
+                &session.layer_id,
+                &session.scratch_stamp_points,
+                session.stroke_color_argb,
+                params,
+                session.is_erase,
+                session.custom_mask.as_ref(),
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -10200,19 +10687,19 @@ impl CoreState {
             );
             cur_pt = next_pt;
             cur_r = next_r;
+            if session.taper_ends_recording {
+                session.taper_path_samples.extend_from_slice(&[
+                    next_pt.x as f32,
+                    next_pt.y as f32,
+                    next_r,
+                ]);
+            }
         }
         session.stroke_residual = residual as f64;
         if session.scratch_stamp_points.is_empty() {
             return false;
         }
-        self.active_doc_mut().draw_brush_points(
-            &session.layer_id,
-            &session.scratch_stamp_points,
-            session.stroke_color_argb,
-            params,
-            session.is_erase,
-            session.custom_mask.as_ref(),
-        )
+        self.commit_or_append_stroke_stamps(session, params)
     }
 
     fn feed_cubic_sample(
@@ -10320,17 +10807,36 @@ impl CoreState {
         let close_thresh = (step * 0.25).min(0.5);
         if session.stroke_residual >= close_thresh {
             session.seed = session.seed.wrapping_add(1);
-            self.active_doc_mut().draw_brush_stamp_params(
-                &session.layer_id,
-                session.last_point.x as f32,
-                session.last_point.y as f32,
-                session.last_radius.max(0.35),
-                session.stroke_color_argb,
-                params,
-                session.is_erase,
-                session.custom_mask.as_ref(),
-                session.seed,
-            );
+            if params.is_hollow_active(session.is_erase) {
+                session.hollow_stamp_points.push(StampPoint {
+                    x: session.last_point.x as f32,
+                    y: session.last_point.y as f32,
+                    radius: session.last_radius.max(0.35),
+                    alpha: 1.0,
+                    rot_sin: 0.0,
+                    rot_cos: 1.0,
+                });
+                self.active_doc_mut().render_hollow_stroke_points(
+                    &session.layer_id,
+                    &session.hollow_stamp_points,
+                    session.stroke_color_argb,
+                    params,
+                    session.custom_mask.as_ref(),
+                    true,
+                );
+            } else {
+                self.active_doc_mut().draw_brush_stamp_params(
+                    &session.layer_id,
+                    session.last_point.x as f32,
+                    session.last_point.y as f32,
+                    session.last_radius.max(0.35),
+                    session.stroke_color_argb,
+                    params,
+                    session.is_erase,
+                    session.custom_mask.as_ref(),
+                    session.seed,
+                );
+            }
             session.stroke_residual = 0.0;
         }
     }
@@ -10861,12 +11367,24 @@ impl CoreState {
             })
             .collect();
 
+        let locale = self.effective_locale_tag();
         let brushes: Vec<BrushPresetInfo> = self
             .brush_library
             .presets()
             .iter()
-            .map(|p| brush_preset_to_info(p, self.brush_library.is_built_in(&p.id)))
+            .map(|p| self.brush_preset_to_info_localized(p))
             .collect();
+        let sel_id = self.brush_library.selected_id();
+        let active_brush_info = brushes
+            .iter()
+            .find(|b| b.id == sel_id)
+            .or_else(|| brushes.first());
+        let selected_brush_name = active_brush_info
+            .map(|b| b.name.clone())
+            .unwrap_or_default();
+        let selected_brush_preview_url = active_brush_info
+            .map(|b| b.preview_url.clone())
+            .unwrap_or_else(mem_images::blank_placeholder);
 
         let brush_shapes: Vec<BrushShapeInfo> = self
             .brush_library
@@ -10875,12 +11393,20 @@ impl CoreState {
             .iter()
             .map(|s| BrushShapeInfo {
                 id: s.id.clone(),
-                name: s.name.clone(),
+                name: self
+                    .brush_library
+                    .shape_library()
+                    .display_name_for(&s.id, locale),
                 is_builtin: matches!(
                     s.source,
                     misa_rin_formats::brush_library::BrushShapeSource::BuiltIn
                 ),
                 file_type: s.file_type.as_str().to_string(),
+                tip_preview_url: self
+                    .brush_tip_preview_urls
+                    .get(&s.id)
+                    .cloned()
+                    .unwrap_or_else(mem_images::blank_placeholder),
             })
             .collect();
 
@@ -11136,11 +11662,11 @@ impl CoreState {
             )
         };
 
-        let active_palette = self
-            .palette_cards
+        let localized_cards = self.localized_palette_cards();
+        let active_palette = localized_cards
             .iter()
             .find(|c| c.id == self.active_palette_id)
-            .or_else(|| self.palette_cards.first());
+            .or_else(|| localized_cards.first());
 
         let layers = doc.layer_summaries();
         let active_layer = layers.iter().find(|l| l.id == doc.selected_layer_id);
@@ -11272,6 +11798,8 @@ impl CoreState {
             },
             brushes,
             selected_brush_id: self.brush_library.selected_id().to_string(),
+            selected_brush_name,
+            selected_brush_preview_url,
             brush_editor_draft: self.brush_editor_draft.clone(),
             brush_shapes,
             layers,
@@ -11334,13 +11862,14 @@ impl CoreState {
                     .enumerate()
                     .map(|(idx, &c)| build_palette_swatch("recent", idx, c, String::new()))
                     .collect(),
-                palette_cards: self.palette_cards.clone(),
+                palette_cards: localized_cards.clone(),
                 active_palette_id: active_palette
                     .map(|c| c.id.clone())
                     .unwrap_or_default(),
                 active_palette_name: active_palette
                     .map(|c| c.name.clone())
                     .unwrap_or_default(),
+                active_palette_is_builtin: active_palette.map(|c| c.is_builtin).unwrap_or(false),
                 active_palette_color_count: active_palette
                     .map(|c| c.color_count)
                     .unwrap_or(0),
@@ -11691,6 +12220,67 @@ pub fn brush_preset_to_info(p: &BrushPreset, is_builtin: bool) -> BrushPresetInf
         screentone_rotation: p.screentone_rotation,
         screentone_softness: p.screentone_softness,
         screentone_shape: brush_shape_to_proto(p.screentone_shape),
+        preview_url: mem_images::blank_placeholder(),
+        active_preview_url: mem_images::blank_placeholder(),
+        is_modified: false,
+    }
+}
+
+fn localized_builtin_palette_name(id: &str, fallback: &str, locale: &str) -> String {
+    match id {
+        "builtin_cel_rgb" => match locale {
+            "zh-Hant" => "賽璐璐色線",
+            "en" => "Cel Color Lines",
+            "ja" => "アニメ色トレス",
+            "ko" => "셀 색상 선",
+            _ => "赛璐璐色线",
+        }
+        .to_string(),
+        "builtin_basic" => match locale {
+            "zh-Hant" => "基礎常用色",
+            "en" => "Basic Colors",
+            "ja" => "基本カラー",
+            "ko" => "기본 색상",
+            _ => "基础常用色",
+        }
+        .to_string(),
+        "builtin_skin" => match locale {
+            "zh-Hant" => "人物膚色",
+            "en" => "Skin Tones",
+            "ja" => "肌色",
+            "ko" => "피부톤",
+            _ => "人物肤色",
+        }
+        .to_string(),
+        "builtin_grayscale" => match locale {
+            "zh-Hant" => "灰階",
+            "en" => "Grayscale",
+            "ja" => "グレースケール",
+            "ko" => "그레이스케일",
+            _ => "灰度阶",
+        }
+        .to_string(),
+        _ => fallback.to_string(),
+    }
+}
+
+fn localized_cel_swatch_name(idx: usize, locale: &str) -> &'static str {
+    match (idx, locale) {
+        (0, "zh-Hant") => "紅線",
+        (0, "en") => "Red Line",
+        (0, "ja") => "赤トレース線",
+        (0, "ko") => "적색 선",
+        (0, _) => "红线",
+        (1, "zh-Hant") => "綠線",
+        (1, "en") => "Green Line",
+        (1, "ja") => "緑トレース線",
+        (1, "ko") => "녹색 선",
+        (1, _) => "绿线",
+        (2, "zh-Hant") => "藍線",
+        (2, "en") => "Blue Line",
+        (2, "ja") => "青トレース線",
+        (2, "ko") => "청색 선",
+        _ => "蓝线",
     }
 }
 
@@ -12519,6 +13109,8 @@ pub fn make_layer_from_rgba(name: impl Into<String>, rgba: &[u8], img_w: u32, im
 
 #[cfg(target_family = "wasm")]
 const WASM_PALETTE_LIBRARY_STORAGE_KEY: &str = "palettes_library.json";
+#[cfg(target_family = "wasm")]
+const WASM_BRUSH_LIBRARY_STORAGE_KEY: &str = "brush_library.json";
 
 /// Build a single `PaletteSwatchInfo` with a deterministic permanently cached swatch PNG URL.
 pub fn build_palette_swatch(

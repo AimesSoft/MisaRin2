@@ -520,9 +520,24 @@ impl BrushLocalizationTable {
         let mut candidates = Vec::new();
         if !normalized.is_empty() {
             candidates.push(normalized.clone());
-            if let Some(split) = normalized.find('_') {
-                if split > 0 {
-                    candidates.push(normalized[..split].to_string());
+            match normalized.as_str() {
+                "zh_hans" | "zh_cn" | "zh_sg" => {
+                    candidates.push("zh_hans".to_string());
+                    candidates.push("zh_cn".to_string());
+                    candidates.push("zh".to_string());
+                }
+                "zh_hant" | "zh_tw" | "zh_hk" | "zh_mo" => {
+                    candidates.push("zh_hant".to_string());
+                    candidates.push("zh_tw".to_string());
+                    candidates.push("zh_hk".to_string());
+                    candidates.push("zh".to_string());
+                }
+                _ => {
+                    if let Some(split) = normalized.find('_') {
+                        if split > 0 {
+                            candidates.push(normalized[..split].to_string());
+                        }
+                    }
                 }
             }
         }
@@ -584,6 +599,148 @@ impl BrushLocalizationTable {
 
 fn normalize_locale(raw: &str) -> String {
     raw.replace('-', "_").trim().to_ascii_lowercase()
+}
+
+fn canonical_ui_locale(locale_tag: &str) -> &'static str {
+    let norm = normalize_locale(locale_tag);
+    if norm.starts_with("zh_hant")
+        || norm.starts_with("zh_tw")
+        || norm.starts_with("zh_hk")
+        || norm.starts_with("zh_mo")
+    {
+        "zh-Hant"
+    } else if norm.starts_with("zh") {
+        "zh-Hans"
+    } else if norm.starts_with("ja") {
+        "ja"
+    } else if norm.starts_with("ko") {
+        "ko"
+    } else if norm.starts_with("en") {
+        "en"
+    } else {
+        "zh-Hans"
+    }
+}
+
+/// 内置默认笔刷的 5 语言本地化名称兜底映射（与原版 MisaRin `.mrb` + ARB 一致）。
+pub fn builtin_brush_display_name(preset_id: &str, locale_tag: &str) -> Option<&'static str> {
+    let loc = canonical_ui_locale(locale_tag);
+    match preset_id {
+        "pencil" => Some(match loc {
+            "zh-Hant" => "鉛筆",
+            "en" => "Pencil",
+            "ja" => "鉛筆",
+            "ko" => "연필",
+            _ => "铅笔",
+        }),
+        "cel" => Some(match loc {
+            "zh-Hant" => "賽璐璐畫筆",
+            "en" => "Cel Brush",
+            "ja" => "セル画ブラシ",
+            "ko" => "셀화 브러시",
+            _ => "赛璐璐画笔",
+        }),
+        "pen" => Some(match loc {
+            "zh-Hant" => "鋼筆",
+            "en" => "Pen",
+            "ja" => "ペン",
+            "ko" => "펜",
+            _ => "钢笔",
+        }),
+        "sumi_e" => Some(match loc {
+            "zh-Hant" => "毛筆",
+            "en" => "Sumi-e",
+            "ja" => "墨絵",
+            "ko" => "수묵화",
+            _ => "毛笔",
+        }),
+        "chalk" => Some(match loc {
+            "zh-Hant" => "粉筆",
+            "en" => "Chalk",
+            "ja" => "チョーク",
+            "ko" => "분필",
+            _ => "粉笔",
+        }),
+        "screentone" => Some(match loc {
+            "zh-Hant" => "網點筆",
+            "en" => "Screentone",
+            "ja" => "スクリーントーン",
+            "ko" => "스크린톤",
+            _ => "网点笔",
+        }),
+        "pixel" => Some(match loc {
+            "zh-Hant" => "像素筆",
+            "en" => "Pixel",
+            "ja" => "ピクセル",
+            "ko" => "픽셀",
+            _ => "像素笔",
+        }),
+        "triangle" => Some(match loc {
+            "zh-Hant" => "枯墨",
+            "en" => "Dry Ink",
+            "ja" => "枯墨",
+            "ko" => "드라이 잉크",
+            _ => "枯墨",
+        }),
+        "square" => Some(match loc {
+            "zh-Hant" => "炭筆",
+            "en" => "Charcoal",
+            "ja" => "木炭",
+            "ko" => "차콜",
+            _ => "炭笔",
+        }),
+        "star" => Some(match loc {
+            "zh-Hant" => "星星筆",
+            "en" => "Star Brush",
+            "ja" => "星形ブラシ",
+            "ko" => "별 브러시",
+            _ => "星星笔",
+        }),
+        "foam" => Some(match loc {
+            "zh-Hant" => "泡沫筆",
+            "en" => "Foam",
+            "ja" => "泡ブラシ",
+            "ko" => "거품 브러시",
+            _ => "泡沫笔",
+        }),
+        _ => None,
+    }
+}
+
+/// 内置 4 种基础笔尖形状的 5 语言本地化名称映射。
+pub fn builtin_shape_display_name(shape_id: &str, locale_tag: &str) -> Option<&'static str> {
+    let loc = canonical_ui_locale(locale_tag);
+    match shape_id {
+        "circle" => Some(match loc {
+            "zh-Hant" => "圓形",
+            "en" => "Circle",
+            "ja" => "円",
+            "ko" => "원",
+            _ => "圆形",
+        }),
+        "triangle" => Some(match loc {
+            "zh-Hant" => "三角形",
+            "en" => "Triangle",
+            "ja" => "三角形",
+            "ko" => "삼각형",
+            _ => "三角形",
+        }),
+        "square" => Some(match loc {
+            "zh-Hant" => "正方形",
+            "en" => "Square",
+            "ja" => "正方形",
+            "ko" => "정사각형",
+            _ => "正方形",
+        }),
+        "star" => Some(match loc {
+            "zh-Hant" => "五角星",
+            "en" => "Star",
+            "ja" => "五芒星",
+            "ko" => "오각별",
+            _ => "五角星",
+        }),
+        _ => None,
+    }
 }
 
 /// 解码后的 `.mrb` 笔刷包数据。
@@ -1329,6 +1486,15 @@ impl BrushShapeLibrary {
         self.shapes.iter().find(|s| s.id == id)
     }
 
+    pub fn display_name_for(&self, shape_id: &str, locale_tag: &str) -> String {
+        if let Some(builtin_name) = builtin_shape_display_name(shape_id, locale_tag) {
+            return builtin_name.to_string();
+        }
+        self.resolve(shape_id)
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| title_case_id(shape_id))
+    }
+
     /// 注册内存中的笔尖字节（例如从 `.mrb` 笔刷包内嵌提取的笔尖）。
     pub fn register_embedded_shape(
         &mut self,
@@ -1469,10 +1635,12 @@ pub struct BrushLibrary {
     shape_library: BrushShapeLibrary,
     presets: Vec<BrushPreset>,
     base_presets: HashMap<String, BrushPreset>,
+    overrides: BTreeMap<String, BrushPreset>,
     sources: HashMap<String, BrushSource>,
     localizations: HashMap<String, BrushLocalizationTable>,
     selected_id: String,
     user_brushes_dir: Option<PathBuf>,
+    library_meta_path: Option<PathBuf>,
 }
 
 impl BrushLibrary {
@@ -1483,14 +1651,19 @@ impl BrushLibrary {
         user_root_dir: Option<&Path>,
     ) -> Result<Self> {
         #[cfg(not(target_family = "wasm"))]
-        let (user_shapes_dir, user_brushes_dir) = (
+        let (user_shapes_dir, user_brushes_dir, library_meta_path) = (
             user_root_dir.map(|r| r.join("brush_shapes")),
             user_root_dir.map(|r| r.join("brushes")),
+            user_root_dir.map(|r| r.join("brush_library.json")),
         );
         #[cfg(target_family = "wasm")]
-        let (user_shapes_dir, user_brushes_dir): (Option<PathBuf>, Option<PathBuf>) = {
+        let (user_shapes_dir, user_brushes_dir, library_meta_path): (
+            Option<PathBuf>,
+            Option<PathBuf>,
+            Option<PathBuf>,
+        ) = {
             let _ = user_root_dir;
-            (None, None)
+            (None, None, None)
         };
 
         let mut shape_library =
@@ -1598,15 +1771,82 @@ impl BrushLibrary {
 
         let selected_id = presets[0].id.clone();
 
-        Ok(Self {
+        let mut lib = Self {
             shape_library,
             presets,
             base_presets,
+            overrides: BTreeMap::new(),
             sources,
             localizations,
             selected_id,
             user_brushes_dir,
-        })
+            library_meta_path,
+        };
+
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(ref meta_path) = lib.library_meta_path {
+            if let Ok(bytes) = fs::read(meta_path) {
+                let _ = lib.apply_state_json(&bytes);
+            }
+        }
+
+        Ok(lib)
+    }
+
+    pub fn export_state_json(&self) -> Result<Vec<u8>> {
+        let mut overrides_map = serde_json::Map::new();
+        for (id, preset) in &self.overrides {
+            overrides_map.insert(id.clone(), Value::Object(preset.to_json_map()));
+        }
+        let mut root = serde_json::Map::new();
+        root.insert("version".into(), Value::from(1));
+        root.insert("selectedId".into(), Value::String(self.selected_id.clone()));
+        root.insert("overrides".into(), Value::Object(overrides_map));
+        Ok(serde_json::to_vec_pretty(&Value::Object(root))?)
+    }
+
+    pub fn apply_state_json(&mut self, bytes: &[u8]) -> Result<()> {
+        let root: Value = serde_json::from_slice(bytes)?;
+        let Some(obj) = root.as_object() else {
+            return Err(FormatError::InvalidData("brush_library.json 根节点必须为对象".into()));
+        };
+        if let Some(overrides_obj) = obj.get("overrides").and_then(Value::as_object) {
+            for (id, val) in overrides_obj {
+                let Some(map) = val.as_object() else {
+                    continue;
+                };
+                let mut preset = BrushPreset::from_json_value(map);
+                preset.id = id.clone();
+                if let Some(idx) = self.presets.iter().position(|p| p.id == *id) {
+                    self.presets[idx] = preset.clone();
+                    if self.base_presets.get(id).is_some_and(|b| b.is_same_as(&preset)) {
+                        self.overrides.remove(id);
+                    } else {
+                        self.overrides.insert(id.clone(), preset);
+                    }
+                }
+            }
+        }
+        if let Some(sel) = obj.get("selectedId").and_then(Value::as_str) {
+            if self.presets.iter().any(|p| p.id == sel) {
+                self.selected_id = sel.to_string();
+            }
+        }
+        Ok(())
+    }
+
+    fn save_state_best_effort(&self) {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(ref meta_path) = self.library_meta_path {
+            if let Ok(bytes) = self.export_state_json() {
+                if let Some(parent) = meta_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                }
+                let _ = fs::write(meta_path, bytes);
+            }
+        }
     }
 
     pub fn presets(&self) -> &[BrushPreset] {
@@ -1628,6 +1868,7 @@ impl BrushLibrary {
     pub fn select_preset(&mut self, id: &str) -> bool {
         if self.presets.iter().any(|p| p.id == id) {
             self.selected_id = id.to_string();
+            self.save_state_best_effort();
             true
         } else {
             false
@@ -1659,6 +1900,7 @@ impl BrushLibrary {
         };
         self.presets.retain(|p| p.id != id);
         self.base_presets.remove(id);
+        self.overrides.remove(id);
         self.sources.remove(id);
         self.localizations.remove(id);
         if self.selected_id == id {
@@ -1671,16 +1913,49 @@ impl BrushLibrary {
                 fs::remove_file(file_path)?;
             }
         }
+        self.save_state_best_effort();
         Ok(true)
     }
 
+    pub fn is_name_localized(&self, preset: &BrushPreset, locale_tag: &str) -> bool {
+        if self.is_built_in(&preset.id)
+            && preset.name == preset.id
+            && builtin_brush_display_name(&preset.id, locale_tag).is_some()
+        {
+            return true;
+        }
+        if let Some(table) = self.localizations.get(&preset.id) {
+            return table.resolve(&preset.name, locale_tag).is_some();
+        }
+        false
+    }
+
     pub fn display_name_for(&self, preset: &BrushPreset, locale_tag: &str) -> String {
+        if self.is_built_in(&preset.id) && preset.name == preset.id {
+            if let Some(name) = builtin_brush_display_name(&preset.id, locale_tag) {
+                return name.to_string();
+            }
+        }
         if let Some(table) = self.localizations.get(&preset.id) {
             if let Some(resolved) = table.resolve(&preset.name, locale_tag) {
                 return resolved.to_string();
             }
         }
         preset.name.clone()
+    }
+
+    pub fn is_preset_modified(&self, id: &str) -> bool {
+        let Some(cur) = self.presets.iter().find(|p| p.id == id) else {
+            return false;
+        };
+        let Some(base) = self.base_presets.get(id) else {
+            return false;
+        };
+        !cur.is_same_as(base)
+    }
+
+    pub fn base_preset(&self, id: &str) -> Option<&BrushPreset> {
+        self.base_presets.get(id)
     }
 
     /// 导入 `.mrb` 字节并加入笔刷库。
@@ -1741,27 +2016,43 @@ impl BrushLibrary {
         Ok(imported)
     }
 
-    /// 保存笔刷编辑器草稿：若为已有自定义笔刷则原地更新并覆盖 `.mrb` 文件；
-    /// 若为内置笔刷或新笔刷则新建自定义副本并落盘，完整保留 23 项属性与自定义笔尖。
+    /// 保存笔刷编辑器草稿：
+    /// - 若为已有内置笔刷：原地更新并记录到 `brush_library.json` 的 `overrides`（与原版 MisaRin 一致，可用 `reset_preset` 还原）；
+    /// - 若为已有自定义笔刷：原地更新并覆盖 `.mrb` 文件；
+    /// - 若为全新笔刷：新建自定义笔刷并落盘。
     pub fn save_preset(&mut self, preset: BrushPreset) -> Result<BrushPreset> {
         let sanitized = preset.sanitized();
-        if !self.is_built_in(&sanitized.id) {
-            if let Some(idx) = self.presets.iter().position(|p| p.id == sanitized.id) {
+        if let Some(idx) = self.presets.iter().position(|p| p.id == sanitized.id) {
+            if self.is_built_in(&sanitized.id) {
                 self.presets[idx] = sanitized.clone();
-                self.base_presets
-                    .insert(sanitized.id.clone(), sanitized.clone());
-                if let Some(BrushSource::UserFile(path)) = self.sources.get(&sanitized.id).cloned()
+                if self
+                    .base_presets
+                    .get(&sanitized.id)
+                    .is_some_and(|base| base.is_same_as(&sanitized))
                 {
-                    let encoded = self.export_mrb_bytes(&sanitized.id, true)?;
-                    if let Some(parent) = path.parent() {
-                        if !parent.as_os_str().is_empty() {
-                            fs::create_dir_all(parent)?;
-                        }
-                    }
-                    fs::write(&path, encoded)?;
+                    self.overrides.remove(&sanitized.id);
+                } else {
+                    self.overrides.insert(sanitized.id.clone(), sanitized.clone());
                 }
+                self.save_state_best_effort();
                 return Ok(sanitized);
             }
+
+            self.presets[idx] = sanitized.clone();
+            self.base_presets
+                .insert(sanitized.id.clone(), sanitized.clone());
+            self.overrides.remove(&sanitized.id);
+            if let Some(BrushSource::UserFile(path)) = self.sources.get(&sanitized.id).cloned() {
+                let encoded = self.export_mrb_bytes(&sanitized.id, true)?;
+                if let Some(parent) = path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        fs::create_dir_all(parent)?;
+                    }
+                }
+                fs::write(&path, encoded)?;
+            }
+            self.save_state_best_effort();
+            return Ok(sanitized);
         }
 
         let shape_id = sanitized.resolved_shape_id();
@@ -1788,7 +2079,64 @@ impl BrushLibrary {
             None,
             true,
         )?;
-        self.import_mrb_bytes(&encoded)
+        let saved = self.import_mrb_bytes(&encoded)?;
+        self.save_state_best_effort();
+        Ok(saved)
+    }
+
+    /// 基于默认圆笔新建自定义笔刷并选中。
+    pub fn create_new_preset(&mut self, base_name: &str) -> Result<BrushPreset> {
+        let used_ids: HashSet<String> = self.base_presets.keys().cloned().collect();
+        let used_names: HashSet<String> = self.presets.iter().map(|p| p.name.clone()).collect();
+        let clean_name = if base_name.trim().is_empty() {
+            "New Brush"
+        } else {
+            base_name.trim()
+        };
+        let preset = BrushPreset {
+            id: unique_id("custom_brush", &used_ids),
+            name: unique_name(clean_name, &used_names),
+            shape: BrushShape::Circle,
+            shape_id: Some("circle".to_string()),
+            author: Some("MisaRin2".to_string()),
+            version: Some("1.0.0".to_string()),
+            spacing: 0.12,
+            hardness: 1.0,
+            flow: 1.0,
+            scatter: 0.0,
+            random_rotation: false,
+            smooth_rotation: false,
+            rotation_jitter: 1.0,
+            antialias_level: 1,
+            hollow_enabled: false,
+            hollow_ratio: 0.0,
+            hollow_erase_occluded_parts: false,
+            auto_sharp_taper: false,
+            snap_to_pixel: false,
+            screentone_enabled: false,
+            screentone_spacing: 10.0,
+            screentone_dot_size: 0.6,
+            screentone_rotation: 45.0,
+            screentone_softness: 0.0,
+            screentone_shape: BrushShape::Circle,
+        };
+        let created = self.save_preset(preset)?;
+        self.select_preset(&created.id);
+        Ok(created)
+    }
+
+    /// 将指定笔刷重置为其初始预设参数，并清除覆盖记录。
+    pub fn reset_preset(&mut self, id: &str) -> Result<Option<BrushPreset>> {
+        let Some(base) = self.base_presets.get(id).cloned() else {
+            return Ok(None);
+        };
+        if let Some(idx) = self.presets.iter().position(|p| p.id == id) {
+            self.presets[idx] = base.clone();
+            self.overrides.remove(id);
+            self.save_state_best_effort();
+            return Ok(Some(base));
+        }
+        Ok(None)
     }
 
     /// 导出指定 ID 的笔刷为 `.mrb` 字节流。

@@ -300,7 +300,7 @@ pub fn command_palette_modal(
                                     Button(id: cp_f_cr, label: tr! { "zh-Hans" => "色彩范围减色", "zh-Hant" => "色彩範圍減色", "en" => "Color Range", "ja" => "減色", "ko" => "색상 범위 축소" }, variant: sharp_btn) => app.begin_filter(FilterKind::ColorRange)
                                     Button(id: cp_f_bw, label: tr! { "zh-Hans" => "黑白调整", "zh-Hant" => "黑白調整", "en" => "Black & White", "ja" => "白黒調整", "ko" => "흑백 조정" }, variant: sharp_btn) => app.begin_filter(FilterKind::BlackWhite)
                                     Button(id: cp_f_bin, label: tr! { "zh-Hans" => "二值化", "zh-Hant" => "二值化", "en" => "Binarize", "ja" => "二値化", "ko" => "이진화" }, variant: sharp_btn) => app.begin_filter(FilterKind::Binarize)
-                                    Button(id: cp_f_scan, label: tr! { "zh-Hans" => "扫描纸绘去背", "zh-Hant" => "掃描紙繪去背", "en" => "Scan Paper Drawing", "ja" => "紙線画の透過", "ko" => "스캔 선화 배경 제거" }, variant: sharp_btn) => app.begin_filter(FilterKind::ScanPaperDrawing)
+                                    Button(id: cp_f_scan, label: tr! { "zh-Hans" => "提取线稿（扫描纸绘）", "zh-Hant" => "擷取線稿（掃描紙繪）", "en" => "Extract Line Art (Scan Paper)", "ja" => "線画抽出（紙スキャン）", "ko" => "선화 추출 (스캔 종이)" }, variant: sharp_btn) => app.begin_filter(FilterKind::ScanPaperDrawing)
                                     Button(id: cp_f_inv, label: tr! { "zh-Hans" => "颜色反相", "zh-Hant" => "顏色反相", "en" => "Invert Colors", "ja" => "階調の反転", "ko" => "색상 반전" }, variant: sharp_btn) => app.apply_invert_immediately()
                                 }
                             }

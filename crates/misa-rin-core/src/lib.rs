@@ -4,6 +4,7 @@
 
 pub mod actions;
 pub mod bedrock_host;
+pub mod brush_preview;
 pub mod clock;
 pub mod core_state;
 pub mod cube3d_host;

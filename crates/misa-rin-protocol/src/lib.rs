@@ -238,7 +238,7 @@ pub mod misarin {
         BlackWhite,
         #[label(tr! { "zh-Hans" => "二值化", "zh-Hant" => "二值化", "en" => "Binarize", "ja" => "二値化", "ko" => "이진화" })]
         Binarize,
-        #[label(tr! { "zh-Hans" => "扫描纸绘去背", "zh-Hant" => "掃描紙繪去背", "en" => "Scan Paper Drawing", "ja" => "紙線画の透過", "ko" => "스캔 선화 배경 제거" })]
+        #[label(tr! { "zh-Hans" => "提取线稿（扫描纸绘）", "zh-Hant" => "擷取線稿（掃描紙繪）", "en" => "Extract Line Art (Scan Paper)", "ja" => "線画抽出（紙スキャン）", "ko" => "선화 추출 (스캔 종이)" })]
         ScanPaperDrawing,
         #[label(tr! { "zh-Hans" => "颜色反相", "zh-Hant" => "顏色反相", "en" => "Invert Colors", "ja" => "階調の反転", "ko" => "색상 반전" })]
         Invert,
@@ -874,6 +874,9 @@ pub mod misarin {
         pub screentone_rotation: f64,
         pub screentone_softness: f64,
         pub screentone_shape: BrushShapeKind,
+        pub preview_url: MediaSource,
+        pub active_preview_url: MediaSource,
+        pub is_modified: bool,
     }
 
     /// Built-in or custom brush tip shape descriptor.
@@ -886,6 +889,7 @@ pub mod misarin {
         pub is_builtin: bool,
         #[content]
         pub file_type: String,
+        pub tip_preview_url: MediaSource,
     }
 
     /// Layer stack item shown in the layers panel.
@@ -1045,6 +1049,7 @@ pub mod misarin {
         pub active_palette_id: String,
         #[content]
         pub active_palette_name: String,
+        pub active_palette_is_builtin: bool,
         pub active_palette_color_count: i64,
         pub active_palette_swatches: Vec<PaletteSwatchInfo>,
         pub palette_extract_count: i64,
@@ -1659,6 +1664,9 @@ pub mod misarin {
         pub brushes: Vec<BrushPresetInfo>,
         #[content]
         pub selected_brush_id: String,
+        #[content]
+        pub selected_brush_name: String,
+        pub selected_brush_preview_url: MediaSource,
         /// Brush editor live draft (23+ attributes).
         pub brush_editor_draft: BrushPresetInfo,
         /// Built-in (4) + custom brush tip shapes.
@@ -1961,6 +1969,16 @@ pub mod misarin {
         fn select_brush(&mut self, brush_id: String) -> Result<(), CommandError>;
         /// Load a brush preset into the editor draft and open BrushEditor.
         fn begin_edit_brush(&mut self, brush_id: String) -> Result<(), CommandError>;
+        /// Switch the brush preset currently loaded in the Brush Studio editor without closing it.
+        #[idempotent]
+        fn select_brush_for_editing(&mut self, brush_id: String) -> Result<(), CommandError>;
+        /// Create a new blank custom brush preset and load it in the editor.
+        fn create_new_brush(&mut self) -> Result<(), CommandError>;
+        /// Reset a brush preset (built-in or saved custom) back to its base defaults.
+        fn reset_brush_preset(&mut self, brush_id: String) -> Result<(), CommandError>;
+        /// Select a tip shape asset in the brush editor draft and sync base geometry.
+        #[idempotent]
+        fn select_brush_draft_shape(&mut self, shape_id: String) -> Result<(), CommandError>;
         /// Update the 23+ attributes in the brush editor draft.
         #[idempotent]
         fn update_brush_draft(&mut self, draft: BrushPresetInfo) -> Result<(), CommandError>;

@@ -151,7 +151,7 @@ pub struct StudioDraft {
     pub command_palette_open: bool,
     pub command_query: String,
     pub command_category: CommandCategory,
-    #[initial(0.68)]
+    #[initial(0.76)]
     pub main_split_ratio: f64,
     #[initial(0.76)]
     pub ipad_split_ratio: f64,

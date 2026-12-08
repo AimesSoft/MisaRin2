@@ -880,11 +880,13 @@ fn char_idx_to_utf16(s: &str, char_idx: i32) -> u32 {
 struct CanvasState {
     dirty_buf: Vec<u8>,
     surface: Option<cairo::ImageSurface>,
+    checker_surface: Option<cairo::ImageSurface>,
     surface_w: u32,
     surface_h: u32,
     last_bridge_rev: u64,
     last_pixel_rev: u64,
     last_overlay_rev: u64,
+    last_viewport_rev: u64,
     last_prop_rev: i64,
     last_prop_zoom: f64,
     last_prop_rot: f64,
@@ -913,6 +915,8 @@ struct CanvasState {
     space_pressed: bool,
     modifiers: u32,
     stylus_active: bool,
+    stylus_button: u32,
+    drag_gesture_active: bool,
     active_drawing: bool,
     view_panning: bool,
     view_rotating: bool,
@@ -943,11 +947,13 @@ impl CanvasState {
         Self {
             dirty_buf: Vec::new(),
             surface: None,
+            checker_surface: None,
             surface_w: 0,
             surface_h: 0,
             last_bridge_rev: 0,
             last_pixel_rev: 0,
             last_overlay_rev: 0,
+            last_viewport_rev: 0,
             last_prop_rev: -1,
             last_prop_zoom: -1.0,
             last_prop_rot: -9999.0,
@@ -974,6 +980,8 @@ impl CanvasState {
             space_pressed: false,
             modifiers: 0,
             stylus_active: false,
+            stylus_button: 0,
+            drag_gesture_active: false,
             active_drawing: false,
             view_panning: false,
             view_rotating: false,
@@ -1493,12 +1501,13 @@ impl CanvasState {
         let _ = cr.show_text("px"); // bern-ignore-l10n
     }
 
-    /// Pull localized dirty BGRA8 Premul pixels and `overlay_json` strictly gated by
-    /// `pixel_revision` and `overlay_revision`.
+    /// Pull localized dirty BGRA8 Premul pixels, `overlay_json`, and zero-copy
+    /// `read_viewport()` matrix strictly gated by revision counters.
     fn sync_from_bridge(&mut self, force: bool) -> bool {
         let rev = native_bridge::current_revision();
         let pix_rev = native_bridge::current_pixel_revision();
         let ov_rev = native_bridge::current_overlay_revision();
+        let vp_rev = native_bridge::current_viewport_revision();
         let cur_canvas_rgb = native_bridge::dark_canvas_bg_rgb();
         let cur_ruler_rgb = native_bridge::dark_ruler_bg_rgb();
         let palette_changed = cur_canvas_rgb != self.last_dark_canvas_rgb
@@ -1518,6 +1527,7 @@ impl CanvasState {
             && rev == self.last_bridge_rev
             && pix_rev == self.last_pixel_rev
             && ov_rev == self.last_overlay_rev
+            && vp_rev == self.last_viewport_rev
             && self.surface.is_some()
         {
             return has_ants;
@@ -1525,9 +1535,53 @@ impl CanvasState {
 
         let pixels_updated = self.sync_canvas_pixels_if_dirty();
         let overlay_updated = self.sync_overlay_if_dirty(force);
+        let viewport_updated = self.sync_viewport_if_dirty(force);
         self.last_bridge_rev = rev;
 
-        force || palette_changed || pixels_updated || overlay_updated || has_ants
+        force || palette_changed || pixels_updated || overlay_updated || viewport_updated || has_ants
+    }
+
+    /// Synchronize authoritative zero-copy viewport transform (`zoom`, `pan_x`, `pan_y`,
+    /// `rotation_deg`, and display flags) gated by `viewport_revision`.
+    fn sync_viewport_if_dirty(&mut self, force: bool) -> bool {
+        let vp_rev = native_bridge::current_viewport_revision();
+        if !force && vp_rev == self.last_viewport_rev {
+            return false;
+        }
+        let Some(vp) = native_bridge::read_viewport() else {
+            return false;
+        };
+        self.zoom = vp.zoom.max(0.05);
+        self.pan_x = vp.pan_x;
+        self.pan_y = vp.pan_y;
+        self.rotation_deg = vp.rotation_deg;
+        if vp.canvas_w > 0 && vp.canvas_h > 0 {
+            self.canvas_width = vp.canvas_w;
+            self.canvas_height = vp.canvas_h;
+        }
+        self.show_pixel_grid = (vp.flags & native_bridge::VIEWPORT_FLAG_SHOW_PIXEL_GRID) != 0;
+        self.mirror_preview = (vp.flags & native_bridge::VIEWPORT_FLAG_MIRROR_PREVIEW) != 0;
+        self.monochrome_preview =
+            (vp.flags & native_bridge::VIEWPORT_FLAG_BLACK_WHITE_PREVIEW) != 0;
+        self.last_viewport_rev = vp.viewport_rev;
+        true
+    }
+
+    fn ensure_checker_surface(&mut self) -> Option<&cairo::ImageSurface> {
+        if self.checker_surface.is_none() {
+            if let Ok(surf) = cairo::ImageSurface::create(cairo::Format::Rgb24, 24, 24) {
+                if let Ok(cr) = cairo::Context::new(&surf) {
+                    cr.set_source_rgb(0.95, 0.95, 0.96);
+                    let _ = cr.paint();
+                    cr.set_source_rgb(0.82, 0.82, 0.85);
+                    cr.rectangle(12.0, 0.0, 12.0, 12.0);
+                    cr.rectangle(0.0, 12.0, 12.0, 12.0);
+                    let _ = cr.fill();
+                }
+                self.checker_surface = Some(surf);
+            }
+        }
+        self.checker_surface.as_ref()
     }
 
     /// Synchronize overlay JSON only when `overlay_revision` advances (or forced).
@@ -1791,25 +1845,20 @@ impl CanvasState {
         cr.scale(z, z);
         cr.translate(-cw * 0.5, -ch * 0.5);
 
-        // Clip & checkerboard
+        // Clip & checkerboard (repeating cached 24x24 pattern scaled to 12px screen tiles)
         cr.rectangle(0.0, 0.0, cw, ch);
         cr.clip();
-        cr.set_source_rgb(0.95, 0.95, 0.96);
-        let _ = cr.paint();
-        let tile = (12.0 / z).ceil().max(4.0);
-        cr.set_source_rgb(0.82, 0.82, 0.85);
-        let mut y = 0.0;
-        let mut row = 0usize;
-        while y < ch {
-            let mut x = if row % 2 == 0 { 0.0 } else { tile };
-            while x < cw {
-                cr.rectangle(x, y, tile, tile);
-                x += tile * 2.0;
-            }
-            y += tile;
-            row += 1;
+        if let Some(checker) = self.ensure_checker_surface() {
+            let pattern = cairo::SurfacePattern::create(checker);
+            pattern.set_extend(cairo::Extend::Repeat);
+            pattern.set_filter(cairo::Filter::Nearest);
+            pattern.set_matrix(cairo::Matrix::new(z, 0.0, 0.0, z, 0.0, 0.0));
+            let _ = cr.set_source(&pattern);
+            let _ = cr.paint();
+        } else {
+            cr.set_source_rgb(0.95, 0.95, 0.96);
+            let _ = cr.paint();
         }
-        let _ = cr.fill();
 
         // Composited RGBA canvas image (strict nearest-neighbor at all zoom levels)
         if let Some(ref surface) = self.surface {
@@ -2624,6 +2673,22 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
         });
     }
 
+    // Helper: exact GTK4 `GtkGestureStylus` (`stylus_only = true`) predicate.
+    // GTK4 stores widget controllers via `g_list_prepend` (LIFO), so `GestureDrag`
+    // added after `GestureStylus` runs BEFORE `GestureStylus::down` on the same
+    // `GDK_BUTTON_PRESS`. Filtering by `ev.device_tool().is_some()` keeps stylus
+    // and mouse/touch controllers strictly mutually exclusive regardless of order.
+    fn controller_event_is_stylus(ctrl: &impl IsA<gtk::EventController>) -> bool {
+        ctrl.current_event()
+            .is_some_and(|ev| ev.device_tool().is_some())
+    }
+    fn controller_event_button(ctrl: &impl IsA<gtk::EventController>) -> u32 {
+        ctrl.current_event()
+            .and_then(|ev| ev.downcast::<gdk::ButtonEvent>().ok())
+            .map(|b| b.button())
+            .unwrap_or(1)
+    }
+
     // 1. Stylus controller (Wacom / Huion / XP-Pen pressure + tilt + eraser end)
     let stylus = gtk::GestureStylus::new();
     {
@@ -2635,23 +2700,30 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             if x < RULER_SIZE || y < RULER_SIZE {
                 return;
             }
+            g.set_state(gtk::EventSequenceState::Claimed);
             let mut st = state.borrow_mut();
+            if st.stylus_active {
+                return;
+            }
+            let btn = controller_event_button(g);
             st.stylus_active = true;
+            st.stylus_button = btn;
             st.hover_view_pos = Some((x, y));
+            st.last_drag_x = x;
+            st.last_drag_y = y;
             let is_eraser = g
                 .device_tool()
                 .is_some_and(|t| t.tool_type() == gdk::DeviceToolType::Eraser);
-            let mods = st.current_modifiers();
-            let alt_held = (mods & MOD_ALT) != 0;
+            let mods_base = st.current_modifiers();
+            let alt_held = btn == 3 || (mods_base & MOD_ALT) != 0;
 
-            if !is_eraser
-                && !alt_held
-                && ((st.space_pressed && !native_bridge::text_is_editing())
-                    || st.active_tool_is("hand"))
+            if btn == 2
+                || (!is_eraser
+                    && !alt_held
+                    && ((st.space_pressed && !native_bridge::text_is_editing())
+                        || st.active_tool_is("hand")))
             {
                 st.view_panning = true;
-                st.last_drag_x = x;
-                st.last_drag_y = y;
                 st.sync_widget_cursor(&area_c);
                 return;
             }
@@ -2666,6 +2738,10 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                 return;
             }
 
+            let mut mods = mods_base;
+            if btn == 3 {
+                mods |= MOD_ALT;
+            }
             let (cx, cy) = st.view_to_canvas(x, y, area_c.width() as f64, area_c.height() as f64);
             st.hover_canvas_pos = Some((cx, cy));
             let pressure = if st.stylus_pressure_enabled {
@@ -2705,6 +2781,9 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
         let area_c = area.clone();
         stylus.connect_motion(move |g, x, y| {
             let mut st = state.borrow_mut();
+            if !st.stylus_active {
+                return;
+            }
             st.hover_view_pos = Some((x, y));
             if st.view_panning {
                 let dx = x - st.last_drag_x;
@@ -2770,7 +2849,10 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             } else {
                 DEVICE_STYLUS
             };
-            let mods = st.current_modifiers();
+            let mut mods = st.current_modifiers();
+            if st.stylus_button == 3 {
+                mods |= MOD_ALT;
+            }
             let ts = st.now_ms();
             if native_bridge::dispatch_pointer_event(
                 POINTER_MOVE,
@@ -2794,7 +2876,12 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
         let im_c = im.clone();
         stylus.connect_up(move |g, x, y| {
             let mut st = state.borrow_mut();
+            if !st.stylus_active {
+                return;
+            }
+            let btn = st.stylus_button;
             st.stylus_active = false;
+            st.stylus_button = 0;
             st.active_drawing = false;
             if st.view_panning || st.view_rotating {
                 st.view_panning = false;
@@ -2823,7 +2910,10 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             } else {
                 DEVICE_STYLUS
             };
-            let mods = st.current_modifiers();
+            let mut mods = st.current_modifiers();
+            if btn == 3 {
+                mods |= MOD_ALT;
+            }
             let ts = st.now_ms();
             if native_bridge::dispatch_pointer_event(
                 POINTER_UP,
@@ -2861,6 +2951,7 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             }
             if !native_bridge::text_is_editing()
                 || st.stylus_active
+                || controller_event_is_stylus(g)
                 || x < RULER_SIZE
                 || y < RULER_SIZE
                 || st.active_tool_is("hand")
@@ -2909,6 +3000,9 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
         let area_c = area.clone();
         let im_c = im.clone();
         drag.connect_drag_begin(move |g, start_x, start_y| {
+            if controller_event_is_stylus(g) {
+                return;
+            }
             area_c.grab_focus();
             if start_x < RULER_SIZE || start_y < RULER_SIZE {
                 return;
@@ -2931,11 +3025,13 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                     && ((st.space_pressed && !native_bridge::text_is_editing())
                         || st.active_tool_is("hand")))
             {
+                st.drag_gesture_active = true;
                 st.view_panning = true;
                 st.sync_widget_cursor(&area_c);
                 return;
             }
             if !alt_held && st.active_tool_is("rotate") {
+                st.drag_gesture_active = true;
                 st.view_rotating = true;
                 let (cx, cy) = CanvasState::viewport_paint_center(
                     area_c.width() as f64,
@@ -2965,6 +3061,7 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             );
             st.hover_canvas_pos = Some((cx, cy));
             let ts = st.now_ms();
+            st.drag_gesture_active = true;
             st.active_drawing = true;
             if native_bridge::dispatch_pointer_event(
                 POINTER_DOWN,
@@ -2988,8 +3085,11 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
         let state = state.clone();
         let area_c = area.clone();
         drag.connect_drag_update(move |g, off_x, off_y| {
+            if controller_event_is_stylus(g) {
+                return;
+            }
             let mut st = state.borrow_mut();
-            if st.stylus_active || st.text_multiclick_active {
+            if st.stylus_active || st.text_multiclick_active || !st.drag_gesture_active {
                 return;
             }
             let x = st.drag_start_x + off_x;
@@ -3077,15 +3177,23 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
         let area_c = area.clone();
         let im_c = im.clone();
         drag.connect_drag_end(move |g, off_x, off_y| {
+            if controller_event_is_stylus(g) {
+                return;
+            }
             let mut st = state.borrow_mut();
             if st.stylus_active {
                 return;
             }
             if st.text_multiclick_active {
                 st.text_multiclick_active = false;
+                st.drag_gesture_active = false;
                 st.active_drawing = false;
                 return;
             }
+            if !st.drag_gesture_active {
+                return;
+            }
+            st.drag_gesture_active = false;
             st.active_drawing = false;
             if st.view_panning || st.view_rotating {
                 st.view_panning = false;
@@ -3170,18 +3278,25 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
             let mut st = state.borrow_mut();
             st.hover_view_pos = None;
             st.hover_canvas_pos = None;
-            let ts = st.now_ms();
-            let _ = native_bridge::dispatch_pointer_event(
-                POINTER_CANCEL,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                DEVICE_MOUSE,
-                0,
-                ts,
-            );
+            if !st.active_drawing
+                && !st.stylus_active
+                && !st.drag_gesture_active
+                && !st.view_panning
+                && !st.view_rotating
+            {
+                let ts = st.now_ms();
+                let _ = native_bridge::dispatch_pointer_event(
+                    POINTER_CANCEL,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    DEVICE_MOUSE,
+                    0,
+                    ts,
+                );
+            }
             st.sync_overlay_if_dirty(false);
             st.sync_widget_cursor(&area_c);
             area_c.queue_draw();
@@ -3190,10 +3305,12 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
     area.add_controller(motion);
 
     // 4. Focal scroll wheel zoom controller (anchored at pointer relative to viewport center)
+    let scroll_settle: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
     let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
     {
         let state = state.clone();
         let area_c = area.clone();
+        let scroll_settle = Rc::clone(&scroll_settle);
         scroll.connect_scroll(move |_, _dx, dy| {
             if dy.abs() < 1e-4 {
                 return glib::Propagation::Proceed;
@@ -3219,8 +3336,27 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                 focal_dx,
                 focal_dy,
             ) {
-                state.borrow_mut().sync_from_bridge(false);
+                state.borrow_mut().sync_viewport_if_dirty(true);
                 area_c.queue_draw();
+                if let Some(prev) = scroll_settle.borrow_mut().take() {
+                    prev.remove();
+                }
+                let settle_slot = Rc::clone(&scroll_settle);
+                *scroll_settle.borrow_mut() = Some(glib::timeout_add_local_once(
+                    Duration::from_millis(120),
+                    move || {
+                        let _ = settle_slot.borrow_mut().take();
+                        let _ = native_bridge::dispatch_gesture_at(
+                            GESTURE_PINCH_PAN_ROTATE,
+                            1.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                            0.0,
+                        );
+                    },
+                ));
             }
             glib::Propagation::Stop
         });
@@ -3779,7 +3915,11 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
 
         let state_unmap = state.clone();
         let im_unmap = im.clone();
+        let scroll_settle_unmap = Rc::clone(&scroll_settle);
         area.connect_unmap(move |_| {
+            if let Some(prev) = scroll_settle_unmap.borrow_mut().take() {
+                prev.remove();
+            }
             {
                 let mut s = state_unmap.borrow_mut();
                 s.space_pressed = false;

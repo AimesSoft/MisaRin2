@@ -93,7 +93,7 @@ impl PaletteFormat {
 pub const SUPPORTED_PALETTE_EXTENSIONS: &[&str] = &["gpl", "ase", "aseprite", "json"];
 
 /// 持久化调色盘库版本号。
-pub const PALETTE_LIBRARY_VERSION: u32 = 1;
+pub const PALETTE_LIBRARY_VERSION: u32 = 3;
 
 /// 持久化调色盘单色块。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,8 +148,26 @@ const fn default_palette_library_version() -> u32 {
     PALETTE_LIBRARY_VERSION
 }
 
-/// 生成 3 套精炼内置色板：`基础常用色` (16 色)、`人物肤色` (12 色)、`灰度阶` (10 色)。
+/// 赛璐璐色线红绿蓝三色内置色板。
+pub fn builtin_cel_rgb_card() -> StoredPaletteCard {
+    StoredPaletteCard {
+        id: "builtin_cel_rgb".to_string(),
+        name: "赛璐璐色线".to_string(),
+        is_builtin: true,
+        swatches: vec![
+            StoredPaletteSwatch::from_rgb(0xFF, 0x00, 0x00, "红线"),
+            StoredPaletteSwatch::from_rgb(0x00, 0xFF, 0x00, "绿线"),
+            StoredPaletteSwatch::from_rgb(0x00, 0x00, 0xFF, "蓝线"),
+        ],
+        pos_x: 16.0,
+        pos_y: 64.0,
+    }
+}
+
+/// 生成 4 套精炼内置色板：`基础常用色` (16 色)、`人物肤色` (12 色)、`赛璐璐色线` (RGB 3 色)、`灰度阶` (10 色)。
 pub fn default_builtin_palette_library() -> PaletteLibrary {
+    let cel_rgb = builtin_cel_rgb_card();
+
     let basic = StoredPaletteCard {
         id: "builtin_basic".to_string(),
         name: "基础常用色".to_string(),
@@ -221,16 +239,50 @@ pub fn default_builtin_palette_library() -> PaletteLibrary {
     PaletteLibrary {
         version: PALETTE_LIBRARY_VERSION,
         active_palette_id: basic.id.clone(),
-        cards: vec![basic, skin, grayscale],
+        cards: vec![basic, skin, cel_rgb, grayscale],
     }
 }
 
-/// 从 JSON 字节流反序列化调色盘库。
+/// 返回旧版本调色盘迁移时“赛璐璐色线”应插入的位置（`builtin_skin` 之后，否则 `builtin_basic` 之后或末尾）。
+fn cel_rgb_insert_index(cards: &[StoredPaletteCard]) -> usize {
+    if let Some(skin_idx) = cards.iter().position(|c| c.id == "builtin_skin") {
+        skin_idx + 1
+    } else if let Some(basic_idx) = cards.iter().position(|c| c.id == "builtin_basic") {
+        basic_idx + 1
+    } else {
+        cards.len()
+    }
+}
+
+/// 返回给定调色盘 ID 是否为软件内置默认色板。
+pub fn is_builtin_palette_id(id: &str) -> bool {
+    matches!(
+        id,
+        "builtin_basic" | "builtin_skin" | "builtin_cel_rgb" | "builtin_grayscale"
+    )
+}
+
+/// 从 JSON 字节流反序列化调色盘库（旧版自动补入并将赛璐璐红绿蓝三色调色板置于人物肤色之后）。
 pub fn parse_palette_library_json(data: &[u8]) -> Result<PaletteLibrary> {
     let mut lib: PaletteLibrary = serde_json::from_slice(data)
         .map_err(|e| FormatError::InvalidData(format!("调色盘库 JSON 无效: {e}")))?;
-    if lib.version == 0 {
+    if lib.version < PALETTE_LIBRARY_VERSION {
+        if let Some(pos) = lib.cards.iter().position(|c| c.id == "builtin_cel_rgb") {
+            if lib.version == 2 && pos == 0 {
+                let card = lib.cards.remove(pos);
+                let idx = cel_rgb_insert_index(&lib.cards);
+                lib.cards.insert(idx, card);
+            }
+        } else {
+            let idx = cel_rgb_insert_index(&lib.cards);
+            lib.cards.insert(idx, builtin_cel_rgb_card());
+        }
         lib.version = PALETTE_LIBRARY_VERSION;
+    }
+    for card in &mut lib.cards {
+        if is_builtin_palette_id(&card.id) {
+            card.is_builtin = true;
+        }
     }
     Ok(lib)
 }

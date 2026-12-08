@@ -75,6 +75,21 @@ pub fn read_raw_rgba(url: &str) -> Option<(u32, u32, Arc<Vec<u8>>)> {
     }
 }
 
+/// Return whether `url` is still resident in the in-memory image registry.
+pub fn has_url(url: &str) -> bool {
+    #[cfg(target_family = "wasm")]
+    {
+        !url.is_empty()
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let guard = registry()
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.by_url.contains_key(url)
+    }
+}
+
 #[cfg(target_family = "wasm")]
 fn encode_base64(input: &[u8]) -> String {
     const TABLE: &[u8; 64] =

@@ -34,7 +34,7 @@ fn test_builtin_palettes_and_deterministic_swatch_cache() {
     let engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
     let state = engine.state();
 
-    assert_eq!(state.color.palette_cards.len(), 3);
+    assert_eq!(state.color.palette_cards.len(), 4);
     assert_eq!(state.color.palette_cards[0].id, "builtin_basic");
     assert_eq!(state.color.palette_cards[0].name, "基础常用色");
     assert!(state.color.palette_cards[0].is_builtin);
@@ -46,12 +46,20 @@ fn test_builtin_palettes_and_deterministic_swatch_cache() {
     assert!(state.color.palette_cards[1].is_builtin);
     assert_eq!(state.color.palette_cards[1].swatches.len(), 12);
 
-    assert_eq!(state.color.palette_cards[2].id, "builtin_grayscale");
-    assert_eq!(state.color.palette_cards[2].name, "灰度阶");
+    assert_eq!(state.color.palette_cards[2].id, "builtin_cel_rgb");
+    assert_eq!(state.color.palette_cards[2].name, "赛璐璐色线");
     assert!(state.color.palette_cards[2].is_builtin);
-    assert_eq!(state.color.palette_cards[2].swatches.len(), 10);
+    assert_eq!(state.color.palette_cards[2].swatches.len(), 3);
+    assert_eq!(state.color.palette_cards[2].swatches[0].hex, "#FF0000");
+    assert_eq!(state.color.palette_cards[2].swatches[1].hex, "#00FF00");
+    assert_eq!(state.color.palette_cards[2].swatches[2].hex, "#0000FF");
 
-    // First built-in preset is active by default
+    assert_eq!(state.color.palette_cards[3].id, "builtin_grayscale");
+    assert_eq!(state.color.palette_cards[3].name, "灰度阶");
+    assert!(state.color.palette_cards[3].is_builtin);
+    assert_eq!(state.color.palette_cards[3].swatches.len(), 10);
+
+    // `builtin_basic` remains active by default
     assert_eq!(state.color.active_palette_id, "builtin_basic");
     assert_eq!(state.color.active_palette_name, "基础常用色");
     assert_eq!(state.color.active_palette_color_count, 16);
@@ -94,12 +102,15 @@ fn test_palette_crud_swatch_edits_recent_colors_and_persistence() {
     {
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
 
+        assert!(engine.state().color.active_palette_is_builtin);
+
         // Create new palette -> activates & bumps palette_open_revision
         engine
             .create_palette_card("角色主色".into())
             .expect("create palette card");
         let s1 = engine.state();
-        assert_eq!(s1.color.palette_cards.len(), 4);
+        assert_eq!(s1.color.palette_cards.len(), 5);
+        assert!(!s1.color.active_palette_is_builtin);
         created_id = s1.color.active_palette_id.clone();
         assert_eq!(s1.color.active_palette_name, "角色主色");
         assert_eq!(s1.color.active_palette_color_count, 0);
@@ -200,7 +211,7 @@ fn test_palette_crud_swatch_edits_recent_colors_and_persistence() {
     {
         let mut reloaded = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
         let s = reloaded.state();
-        assert_eq!(s.color.palette_cards.len(), 4);
+        assert_eq!(s.color.palette_cards.len(), 5);
         assert_eq!(s.color.active_palette_id, created_id);
         assert_eq!(s.color.active_palette_name, "女主配色");
         assert_eq!(s.color.active_palette_swatches.len(), 2);
@@ -211,29 +222,37 @@ fn test_palette_crud_swatch_edits_recent_colors_and_persistence() {
         reloaded
             .remove_palette_card(created_id)
             .expect("remove active card");
-        assert_eq!(reloaded.state().color.palette_cards.len(), 3);
+        assert_eq!(reloaded.state().color.palette_cards.len(), 4);
         assert_eq!(reloaded.state().color.active_palette_id, "builtin_basic");
+        assert!(reloaded.state().color.active_palette_is_builtin);
 
-        // Deleting all cards leaves clean empty state; adding primary color auto-creates one
-        let remaining_ids: Vec<String> = reloaded
+        // Built-in palette cards cannot be deleted
+        let builtin_ids: Vec<String> = reloaded
             .state()
             .color
             .palette_cards
             .iter()
             .map(|c| c.id.clone())
             .collect();
-        for id in remaining_ids {
-            reloaded.remove_palette_card(id).expect("remove card");
+        for id in builtin_ids {
+            assert!(
+                reloaded.remove_palette_card(id.clone()).is_err(),
+                "built-in palette '{id}' must not be removable"
+            );
         }
-        assert!(reloaded.state().color.palette_cards.is_empty());
-        assert!(reloaded.state().color.active_palette_id.is_empty());
-        assert!(reloaded.state().color.active_palette_swatches.is_empty());
+        assert_eq!(reloaded.state().color.palette_cards.len(), 4);
 
+        // Adding primary color with empty card id appends to currently active palette card
+        let swatches_before = reloaded.state().color.active_palette_swatches.len();
         reloaded
             .add_primary_color_to_palette(String::new())
-            .expect("auto-create palette on add primary");
-        assert_eq!(reloaded.state().color.palette_cards.len(), 1);
-        assert_eq!(reloaded.state().color.active_palette_swatches.len(), 1);
+            .expect("add primary color to active palette");
+        assert_eq!(reloaded.state().color.palette_cards.len(), 4);
+        assert!(reloaded.state().color.active_palette_is_builtin);
+        assert_eq!(
+            reloaded.state().color.active_palette_swatches.len(),
+            swatches_before + 1
+        );
     }
 
     let _ = fs::remove_dir_all(&dir);

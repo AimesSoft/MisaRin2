@@ -213,7 +213,7 @@ pub fn desktop_workspace(
 }
 
 /// Shared desktop workspace body:
-/// - Floating / CSP: outer `main_dock_split` (`ratio: 0.68`, `min_first: 480`, `min_second: 388`)
+/// - Floating / CSP: outer `main_dock_split` (`ratio: 0.76`, `min_first: 480`, `min_second: 388`)
 ///   + nested `right_dock_split` (`ratio: 0.48`, `min_first: 184`, `min_second: 196`).
 /// - SAI2: outer `sai2_right_split` (`ratio: 0.82`, `min_first: 560`, `min_second: 196`)
 ///   + inner `sai2_left_split` (`ratio: 0.20`, `min_first: 184`, `min_second: 340`).

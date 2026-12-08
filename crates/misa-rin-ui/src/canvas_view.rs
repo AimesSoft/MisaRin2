@@ -331,7 +331,7 @@ pub fn filter_floating_panel(app: misarin::Client, #[session] draft: StudioDraft
                                 label: tr! { "zh-Hans" => "折叠参数", "zh-Hant" => "摺疊參數", "en" => "Collapse", "ja" => "折りたたむ", "ko" => "접기" },
                             ) => draft.filter_panel_collapsed.set(true)
                         }
-                        if app.filter_session.kind != FilterKind::ScanPaperDrawing && app.filter_session.kind != FilterKind::Invert {
+                        if app.filter_session.kind != FilterKind::Invert {
                             Tooltip(
                                 content: tr! {
                                     "zh-Hans" => "复位参数",
@@ -1059,9 +1059,20 @@ pub fn quick_brush_wheel(app: misarin::Client) -> impl View {
                                     Button(
                                         id: wheel_brush_active,
                                         label: brush.name,
-                                        prominence: prominent,
                                         variant: sharp_primary,
-                                    ) => app.select_brush(brush.id)
+                                    ) {
+                                        Column(gap: 2, padding_x: 4, padding_y: 2, align: center) {
+                                            Text(content: brush.name, style: caption2, bold: true, lines: 1)
+                                            Image(
+                                                source: brush.active_preview_url,
+                                                width: 84,
+                                                height: 18,
+                                                fit: contain,
+                                                rendering: template,
+                                                label: brush.name,
+                                            )
+                                        }
+                                    } => app.select_brush(brush.id)
                                 }
                             } else {
                                 Tooltip(
@@ -1085,7 +1096,19 @@ pub fn quick_brush_wheel(app: misarin::Client) -> impl View {
                                         id: wheel_brush_item,
                                         label: brush.name,
                                         variant: sharp_btn,
-                                    ) => app.select_brush(brush.id)
+                                    ) {
+                                        Column(gap: 2, padding_x: 4, padding_y: 2, align: center) {
+                                            Text(content: brush.name, style: caption2, lines: 1)
+                                            Image(
+                                                source: brush.preview_url,
+                                                width: 84,
+                                                height: 18,
+                                                fit: contain,
+                                                rendering: template,
+                                                label: brush.name,
+                                            )
+                                        }
+                                    } => app.select_brush(brush.id)
                                 }
                             }
                         }

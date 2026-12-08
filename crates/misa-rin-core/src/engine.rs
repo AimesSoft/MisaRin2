@@ -13,14 +13,14 @@ use misa_rin_creative::{PerspectiveGuideMode as CreativePerspectiveMode, Point2}
 use misa_rin_formats::{
     actions::LayerTargetRef,
     blend::{argb_to_rgba, blend_argb, rgba_to_argb},
-    brush_library::{convert_abr_bytes_to_mrb, BrushShapeFileType},
+    brush_library::{convert_abr_bytes_to_mrb, BrushShape, BrushShapeFileType},
     export::{
         decode_bitmap_or_svg, encode_png_rgba, export_document, import_image_as_document,
         BitmapFormat, ExportMode, ExportOptions, ResampleFilter,
     },
     palette::{
         build_gradient_palette_from_primary, export_palette, extract_palette_from_rgba,
-        import_palette, PaletteColor, PaletteFormat,
+        import_palette, is_builtin_palette_id, PaletteColor, PaletteFormat,
     },
     preferences::{
         round_ratio, round_stroke_width, round_stroke_width_clamped, round_stylus_curve,
@@ -47,7 +47,7 @@ use serde_json::{json, Value};
 use crate::{
     actions::{self, WaitingDialogTarget},
     core_state::{
-        argb_to_hex, brush_preset_from_info, brush_preset_to_info, build_bedrock_card_actions,
+        argb_to_hex, brush_preset_from_info, brush_shape_to_proto, build_bedrock_card_actions,
         build_palette_swatch, create_palette_card, create_reference_card, dark_tone_to_pref,
         layout_to_pref, linear_pos_to_int, locale_to_pref, log_pos_to_size, log_pos_to_zoom,
         make_layer_from_rgba, normalize_opaque_color_argb, parse_floating_card_actions_json,
@@ -468,6 +468,9 @@ impl MisaRinEngine {
                     .import_mrb_bytes(&bytes)
                     .map_err(|e| CommandError::new("brush_import_failed", e.to_string()))?;
                 core.brush_library.select_preset(&preset.id);
+                core.prefs.pen_antialias_level = preset.antialias_level.clamp(0, 9) as u8;
+                core.sync_brush_editor_draft_from_id(&preset.id);
+                core.save_brush_library_state_wasm_if_needed();
                 core.status_notice = format!("已导入笔刷: {}", preset.name);
                 Ok(())
             }
@@ -499,6 +502,11 @@ impl MisaRinEngine {
                         count += 1;
                     }
                 }
+                let sel_id = core.brush_library.selected_id().to_string();
+                let preset = core.active_brush_preset();
+                core.prefs.pen_antialias_level = preset.antialias_level.clamp(0, 9) as u8;
+                core.sync_brush_editor_draft_from_id(&sel_id);
+                core.save_brush_library_state_wasm_if_needed();
                 core.status_notice = format!("已从 ABR 导入 {count} 个笔刷");
                 Ok(())
             }
@@ -576,6 +584,16 @@ impl misarin::Engine for MisaRinEngine {
                 .unwrap_or_else(|poison| poison.into_inner());
             let mut changed = guard.bridge_mutated || perf_updated;
             guard.bridge_mutated = false;
+
+            let cur_ui_lang = bern::platform::ui_language();
+            if cur_ui_lang != guard.last_ui_language {
+                guard.last_ui_language = cur_ui_lang;
+                let active_id = guard.brush_library.selected_id().to_string();
+                if !guard.brush_editor_draft.is_modified {
+                    guard.sync_brush_editor_draft_from_id(&active_id);
+                }
+                changed = true;
+            }
 
             for url in opened {
                 if Self::open_file_into_core(&mut guard, &url).is_ok() {
@@ -906,6 +924,10 @@ impl misarin::Commands for MisaRinEngine {
                 let (dw, dh) = (core.active_doc().width as f64, core.active_doc().height as f64);
                 core.export_options.width = (dw * scale).round().clamp(1.0, 16000.0) as i64;
                 core.export_options.height = (dh * scale).round().clamp(1.0, 16000.0) as i64;
+            }
+            if matches!(dialog, DialogKind::BrushLibrary | DialogKind::BrushEditor) {
+                let sel_id = core.brush_library.selected_id().to_string();
+                core.sync_brush_editor_draft_from_id(&sel_id);
             }
             core.active_dialog = dialog.clone();
 
@@ -1793,9 +1815,11 @@ impl misarin::Commands for MisaRinEngine {
                 return Err(CommandError::new("not_found", "未找到指定笔刷预设"));
             }
             let preset = core.active_brush_preset();
-            let is_builtin = core.brush_library.is_built_in(&preset.id);
-            let preset_name = preset.name.clone();
-            core.brush_editor_draft = brush_preset_to_info(&preset, is_builtin);
+            core.prefs.pen_antialias_level = preset.antialias_level.clamp(0, 9) as u8;
+            let locale = core.effective_locale_tag();
+            let preset_name = core.brush_library.display_name_for(&preset, locale);
+            core.sync_brush_editor_draft_from_id(&brush_id);
+            core.save_brush_library_state_wasm_if_needed();
             core.actions.record_command(
                 "misarin.select_brush",
                 json!({ "brush_id": brush_id }),
@@ -1811,16 +1835,87 @@ impl misarin::Commands for MisaRinEngine {
 
     fn begin_edit_brush(&mut self, brush_id: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let preset = core
-                .brush_library
-                .presets()
-                .iter()
-                .find(|p| p.id == brush_id)
-                .cloned()
-                .ok_or_else(|| CommandError::new("not_found", "未找到指定笔刷预设"))?;
-            let is_builtin = core.brush_library.is_built_in(&preset.id);
-            core.brush_editor_draft = brush_preset_to_info(&preset, is_builtin);
+            if !core.brush_library.presets().iter().any(|p| p.id == brush_id) {
+                return Err(CommandError::new("not_found", "未找到指定笔刷预设"));
+            }
+            core.brush_library.select_preset(&brush_id);
+            let preset = core.active_brush_preset();
+            core.prefs.pen_antialias_level = preset.antialias_level.clamp(0, 9) as u8;
+            core.sync_brush_editor_draft_from_id(&brush_id);
+            core.save_brush_library_state_wasm_if_needed();
             core.active_dialog = DialogKind::BrushEditor;
+            Ok(())
+        })
+    }
+
+    fn select_brush_for_editing(&mut self, brush_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if !core.brush_library.select_preset(&brush_id) {
+                return Err(CommandError::new("not_found", "未找到指定笔刷预设"));
+            }
+            let preset = core.active_brush_preset();
+            core.prefs.pen_antialias_level = preset.antialias_level.clamp(0, 9) as u8;
+            core.sync_brush_editor_draft_from_id(&brush_id);
+            core.save_brush_library_state_wasm_if_needed();
+            Ok(())
+        })
+    }
+
+    fn create_new_brush(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let base_name = match core.effective_locale_tag() {
+                "zh-Hant" => "新建筆刷",
+                "en" => "New Brush",
+                "ja" => "新規ブラシ",
+                "ko" => "새 브러시",
+                _ => "新建笔刷",
+            };
+            let created = core
+                .brush_library
+                .create_new_preset(base_name)
+                .map_err(|e| CommandError::new("brush_create_failed", e.to_string()))?;
+            core.prefs.pen_antialias_level = created.antialias_level.clamp(0, 9) as u8;
+            core.sync_brush_editor_draft_from_id(&created.id);
+            core.save_brush_library_state_wasm_if_needed();
+            core.status_notice = format!("已新建笔刷: {}", created.name);
+            Ok(())
+        })
+    }
+
+    fn reset_brush_preset(&mut self, brush_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let target_id = if brush_id.trim().is_empty() {
+                core.brush_editor_draft.id.clone()
+            } else {
+                brush_id
+            };
+            let restored = core
+                .brush_library
+                .reset_preset(&target_id)
+                .map_err(|e| CommandError::new("brush_reset_failed", e.to_string()))?
+                .ok_or_else(|| CommandError::new("not_found", "未找到指定笔刷预设"))?;
+            core.prefs.pen_antialias_level = restored.antialias_level.clamp(0, 9) as u8;
+            core.sync_brush_editor_draft_from_id(&restored.id);
+            core.save_brush_library_state_wasm_if_needed();
+            let locale = core.effective_locale_tag();
+            let display = core.brush_library.display_name_for(&restored, locale);
+            core.status_notice = format!("已重置笔刷: {display}");
+            Ok(())
+        })
+    }
+
+    fn select_brush_draft_shape(&mut self, shape_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let trimmed = shape_id.trim();
+            if trimmed.is_empty() {
+                return Ok(());
+            }
+            let d = &mut core.brush_editor_draft;
+            d.shape_id = trimmed.to_string();
+            if let Some(builtin) = BrushShape::from_id(trimmed) {
+                d.shape = brush_shape_to_proto(builtin);
+            }
+            core.refresh_brush_previews();
             Ok(())
         })
     }
@@ -1828,6 +1923,7 @@ impl misarin::Commands for MisaRinEngine {
     fn update_brush_draft(&mut self, draft: BrushPresetInfo) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.brush_editor_draft = draft;
+            core.refresh_brush_previews();
             Ok(())
         })
     }
@@ -1851,18 +1947,9 @@ impl misarin::Commands for MisaRinEngine {
             if !name.trim().is_empty() {
                 d.name = name;
             }
-            let shape_changed = d.shape != shape;
-            d.shape = shape.clone();
-            if !shape_id.trim().is_empty() && !shape_changed {
+            d.shape = shape;
+            if !shape_id.trim().is_empty() {
                 d.shape_id = shape_id;
-            } else {
-                d.shape_id = match shape {
-                    BrushShapeKind::Circle => "circle",
-                    BrushShapeKind::Triangle => "triangle",
-                    BrushShapeKind::Square => "square",
-                    BrushShapeKind::Star => "star",
-                }
-                .to_string();
             }
             d.author = author;
             d.version = version;
@@ -1871,6 +1958,7 @@ impl misarin::Commands for MisaRinEngine {
             d.flow = flow.clamp(0.01, 1.0);
             d.scatter = scatter.clamp(0.0, 1.0);
             d.antialias_level = antialias_level.clamp(0, 9);
+            core.refresh_brush_previews();
             Ok(())
         })
     }
@@ -1890,6 +1978,7 @@ impl misarin::Commands for MisaRinEngine {
             d.rotation_jitter = rotation_jitter.clamp(0.0, 1.0);
             d.auto_sharp_taper = auto_sharp_taper;
             d.snap_to_pixel = snap_to_pixel;
+            core.refresh_brush_previews();
             Ok(())
         })
     }
@@ -1905,6 +1994,7 @@ impl misarin::Commands for MisaRinEngine {
             d.hollow_enabled = hollow_enabled;
             d.hollow_ratio = hollow_ratio.clamp(0.0, 1.0);
             d.hollow_erase_occluded_parts = hollow_erase_occluded_parts;
+            core.refresh_brush_previews();
             Ok(())
         })
     }
@@ -1926,22 +2016,37 @@ impl misarin::Commands for MisaRinEngine {
             d.screentone_dot_size = screentone_dot_size.clamp(0.05, 1.0);
             d.screentone_rotation = screentone_rotation.clamp(-180.0, 180.0);
             d.screentone_softness = screentone_softness.clamp(0.0, 1.0);
+            core.refresh_brush_previews();
             Ok(())
         })
     }
 
     fn save_brush_draft(&mut self) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let preset = brush_preset_from_info(&core.brush_editor_draft);
+            let locale = core.effective_locale_tag();
+            let mut preset = brush_preset_from_info(&core.brush_editor_draft);
+            if let Some(orig) = core
+                .brush_library
+                .presets()
+                .iter()
+                .find(|p| p.id == preset.id)
+            {
+                if core.brush_library.is_name_localized(orig, locale)
+                    && preset.name == core.brush_library.display_name_for(orig, locale)
+                {
+                    preset.name = orig.name.clone();
+                }
+            }
             let saved = core
                 .brush_library
                 .save_preset(preset)
                 .map_err(|e| CommandError::new("brush_save_failed", e.to_string()))?;
             core.brush_library.select_preset(&saved.id);
-            let is_builtin = core.brush_library.is_built_in(&saved.id);
-            core.brush_editor_draft = brush_preset_to_info(&saved, is_builtin);
-            core.active_dialog = DialogKind::None;
-            core.status_notice = format!("已保存笔刷: {}", saved.name);
+            core.prefs.pen_antialias_level = saved.antialias_level.clamp(0, 9) as u8;
+            core.sync_brush_editor_draft_from_id(&saved.id);
+            core.save_brush_library_state_wasm_if_needed();
+            let display = core.brush_library.display_name_for(&saved, locale);
+            core.status_notice = format!("已保存笔刷: {display}");
             Ok(())
         })
     }
@@ -1952,11 +2057,53 @@ impl misarin::Commands for MisaRinEngine {
                 .brush_library
                 .export_mrb_bytes(&brush_id, true)
                 .map_err(|e| CommandError::new("brush_duplicate_failed", e.to_string()))?;
-            let cloned = core
+            let mut cloned = core
                 .brush_library
                 .import_mrb_bytes(&bytes)
                 .map_err(|e| CommandError::new("brush_duplicate_failed", e.to_string()))?;
+            let locale = core.effective_locale_tag();
+            if let Some(orig) = core
+                .brush_library
+                .presets()
+                .iter()
+                .find(|p| p.id == brush_id)
+                .cloned()
+            {
+                if core.brush_library.is_name_localized(&orig, locale) {
+                    let localized = core.brush_library.display_name_for(&orig, locale);
+                    let suffix = match locale {
+                        "zh-Hant" => "副本",
+                        "en" => "Copy",
+                        "ja" => "コピー",
+                        "ko" => "복사본",
+                        _ => "副本",
+                    };
+                    let mut cand = format!("{localized} {suffix}");
+                    let used: std::collections::HashSet<String> = core
+                        .brush_library
+                        .presets()
+                        .iter()
+                        .filter(|p| p.id != cloned.id)
+                        .map(|p| p.name.clone())
+                        .collect();
+                    if used.contains(&cand) {
+                        let mut n = 2usize;
+                        while used.contains(&format!("{localized} {suffix} {n}")) {
+                            n += 1;
+                        }
+                        cand = format!("{localized} {suffix} {n}");
+                    }
+                    cloned.name = cand;
+                    cloned = core
+                        .brush_library
+                        .save_preset(cloned)
+                        .map_err(|e| CommandError::new("brush_duplicate_failed", e.to_string()))?;
+                }
+            }
             core.brush_library.select_preset(&cloned.id);
+            core.prefs.pen_antialias_level = cloned.antialias_level.clamp(0, 9) as u8;
+            core.sync_brush_editor_draft_from_id(&cloned.id);
+            core.save_brush_library_state_wasm_if_needed();
             core.status_notice = format!("已复制笔刷: {}", cloned.name);
             Ok(())
         })
@@ -1974,6 +2121,11 @@ impl misarin::Commands for MisaRinEngine {
                     "无法删除内置笔刷或最后一个笔刷",
                 ));
             }
+            let sel_id = core.brush_library.selected_id().to_string();
+            let preset = core.active_brush_preset();
+            core.prefs.pen_antialias_level = preset.antialias_level.clamp(0, 9) as u8;
+            core.sync_brush_editor_draft_from_id(&sel_id);
+            core.save_brush_library_state_wasm_if_needed();
             core.status_notice = "已删除自定义笔刷".to_string();
             Ok(())
         })
@@ -2012,6 +2164,8 @@ impl misarin::Commands for MisaRinEngine {
                 .shape_library_mut()
                 .import_shape_bytes(stem, &bytes, file_type)
                 .map_err(|e| CommandError::new("shape_import_failed", e.to_string()))?;
+            core.brush_editor_draft.shape_id = id.clone();
+            core.refresh_brush_previews();
             core.status_notice = format!("已导入笔尖: {id}");
             Ok(())
         })
@@ -3414,15 +3568,28 @@ impl misarin::Commands for MisaRinEngine {
                 FilterKind::ColorRange => {
                     session.color_range_target_colors = int_param.clamp(1, 256);
                 }
-                FilterKind::BlackWhite => {
-                    session.bw_black = p1.clamp(0.0, 100.0);
-                    session.bw_white = p2.clamp(0.0, 100.0);
+                FilterKind::BlackWhite | FilterKind::ScanPaperDrawing => {
+                    let prev_black = session.bw_black;
+                    let prev_white = session.bw_white;
+                    let mut black = p1.clamp(0.0, 100.0);
+                    let mut white = p2.clamp(0.0, 100.0);
+                    if white < black + 1.0 {
+                        if (black - prev_black).abs() >= (white - prev_white).abs() {
+                            black = black.min(99.0);
+                            white = (black + 1.0).min(100.0);
+                        } else {
+                            white = white.max(1.0);
+                            black = (white - 1.0).max(0.0);
+                        }
+                    }
+                    session.bw_black = black;
+                    session.bw_white = white;
                     session.bw_midtone = p3.clamp(-100.0, 100.0);
                 }
                 FilterKind::Binarize => {
                     session.binarize_threshold = int_param.clamp(0, 255);
                 }
-                FilterKind::ScanPaperDrawing | FilterKind::Invert => {}
+                FilterKind::Invert => {}
             }
             core.schedule_filter_preview(session)
                 .map_err(|e| CommandError::new("filter_failed", e))?;
@@ -4171,6 +4338,14 @@ impl misarin::Commands for MisaRinEngine {
 
     fn remove_palette_card(&mut self, card_id: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            if let Some(card) = core.palette_cards.iter().find(|c| c.id == card_id) {
+                if card.is_builtin || is_builtin_palette_id(&card.id) {
+                    return Err(CommandError::new(
+                        "cannot_delete_builtin_palette",
+                        "无法删除内置调色盘",
+                    ));
+                }
+            }
             let prev_len = core.palette_cards.len();
             core.palette_cards.retain(|c| c.id != card_id);
             if core.palette_cards.len() != prev_len {
@@ -5953,6 +6128,12 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(false, |core| {
             core.prefs.locale_override = locale_to_pref(locale);
             core.save_preferences_best_effort();
+            let draft_id = core.brush_editor_draft.id.clone();
+            if !core.brush_editor_draft.is_modified {
+                core.sync_brush_editor_draft_from_id(&draft_id);
+            } else {
+                core.refresh_brush_previews();
+            }
             Ok(())
         })
     }
@@ -5961,6 +6142,7 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(false, |core| {
             core.prefs.theme_mode = theme_to_pref(theme);
             core.save_preferences_best_effort();
+            core.refresh_brush_previews();
             native_bridge::bump_overlay_revision();
             native_bridge::bump_revision();
             Ok(())
@@ -5972,6 +6154,7 @@ impl misarin::Commands for MisaRinEngine {
             core.appearance_tuning = AppearanceTuning::from_tone(dark_tone_to_pref(tone));
             core.refresh_runtime_palette_cache();
             core.save_preferences_best_effort();
+            core.refresh_brush_previews();
             native_bridge::sync_dark_palette_colors(core.appearance_tuning.dark_brightness);
             native_bridge::bump_overlay_revision();
             native_bridge::bump_revision();

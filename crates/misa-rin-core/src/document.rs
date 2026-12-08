@@ -44,7 +44,8 @@ use misa_rin_engine::{
     },
     cpu_brush::{
         cpu_brush_draw_points, cpu_brush_draw_spray, cpu_brush_draw_stamp,
-        cpu_brush_draw_stamp_segment, cpu_brush_fill_polygon, StampPoint,
+        cpu_brush_draw_stamp_segment, cpu_brush_fill_polygon,
+        cpu_brush_sample_segment_points_with_residual, StampPoint,
     },
 };
 use misa_rin_formats::{
@@ -283,6 +284,9 @@ pub struct BrushDrawParams {
     pub smooth_rotation: bool,
     pub rotation_jitter: f32,
     pub antialias_level: u32,
+    pub hollow_enabled: bool,
+    pub hollow_ratio: f32,
+    pub hollow_erase_occluded_parts: bool,
     pub auto_sharp_taper: bool,
     pub snap_to_pixel: bool,
     pub screentone_enabled: bool,
@@ -311,6 +315,9 @@ impl BrushDrawParams {
             smooth_rotation: preset.smooth_rotation,
             rotation_jitter: preset.rotation_jitter as f32,
             antialias_level: antialias_level.min(9),
+            hollow_enabled: preset.hollow_enabled,
+            hollow_ratio: preset.hollow_ratio.clamp(0.0, 1.0) as f32,
+            hollow_erase_occluded_parts: preset.hollow_erase_occluded_parts,
             auto_sharp_taper: preset.auto_sharp_taper,
             snap_to_pixel: preset.snap_to_pixel,
             screentone_enabled: preset.screentone_enabled,
@@ -325,6 +332,11 @@ impl BrushDrawParams {
     #[inline]
     pub fn softness(&self) -> f32 {
         (1.0 - self.hardness).clamp(0.0, 1.0)
+    }
+
+    #[inline]
+    pub fn is_hollow_active(&self, erase: bool) -> bool {
+        !erase && self.hollow_enabled && self.hollow_ratio > 0.0001
     }
 }
 
@@ -699,8 +711,11 @@ pub struct ActiveStrokeSession {
     pub sharp_peak_enabled: bool,
     pub streamline_recording: bool,
     pub streamline_samples: Vec<f32>,
+    pub taper_ends_recording: bool,
+    pub taper_path_samples: Vec<f32>,
     pub pre_stroke_pixels: Option<Arc<Vec<u32>>>,
     pub scratch_stamp_points: Vec<StampPoint>,
+    pub hollow_stamp_points: Vec<StampPoint>,
     pub stabilizer: StrokeStabilizer,
     pub spray_engine: KritaSprayEngine,
     pub spray_active: bool,
@@ -3395,6 +3410,248 @@ impl LiveDocument {
         ok
     }
 
+    /// Render a hollow stroke (`hollow_enabled == true`) using a two-pass outer-stroke +
+    /// inner-erase pipeline over `points`.
+    ///
+    /// When `restore_tile_undo` is true (incremental interactive strokes), previously dirtied tiles
+    /// are restored from `tile_undo_recorder` before expanding to new tiles and re-rendering the
+    /// stroke so overlapping interior areas remain cleanly hollowed without leaving artifacts.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_hollow_stroke_points(
+        &mut self,
+        layer_id: &str,
+        points: &[StampPoint],
+        color_argb: u32,
+        params: BrushDrawParams,
+        custom_mask: Option<&(u32, u32, Vec<u8>)>,
+        restore_tile_undo: bool,
+    ) -> bool {
+        if points.is_empty() {
+            return false;
+        }
+        let Some(idx) = self.layer_index(layer_id) else {
+            return false;
+        };
+        if self.layers[idx].locked {
+            return false;
+        }
+        let w = self.width;
+        let h = self.height;
+        if w == 0 || h == 0 {
+            return false;
+        }
+        let softness = params.softness();
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for p in points {
+            if !p.x.is_finite() || !p.y.is_finite() || !p.radius.is_finite() || p.radius <= 0.0 {
+                continue;
+            }
+            let r = p.radius.max(0.5);
+            let edge = 3.5f32.max(r * softness);
+            let pad = r + edge + 2.0;
+            min_x = min_x.min(p.x - pad);
+            min_y = min_y.min(p.y - pad);
+            max_x = max_x.max(p.x + pad);
+            max_y = max_y.max(p.y + pad);
+        }
+        if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
+            return false;
+        }
+        let rx0 = (min_x.floor() as i32).clamp(0, w as i32);
+        let ry0 = (min_y.floor() as i32).clamp(0, h as i32);
+        let rx1 = (max_x.ceil() as i32 + 1).clamp(0, w as i32);
+        let ry1 = (max_y.ceil() as i32 + 1).clamp(0, h as i32);
+        if rx0 >= rx1 || ry0 >= ry1 {
+            return false;
+        }
+
+        if restore_tile_undo {
+            let _ = self.restore_tile_undo_in_place();
+        }
+        self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
+
+        let effective_color = apply_flow_to_argb(color_argb, params.flow);
+        let ratio = params.hollow_ratio.clamp(0.0, 0.98);
+        let inner_points: Vec<StampPoint> = points
+            .iter()
+            .map(|p| StampPoint {
+                radius: (p.radius * ratio).max(0.35),
+                ..*p
+            })
+            .collect();
+        let cm = custom_mask.map(|(cw, ch, d)| (*cw, *ch, d.as_slice()));
+
+        let ok = if params.hollow_erase_occluded_parts {
+            let sel = self.selection_mask.as_deref().map(|m| m.as_slice());
+            let pixels = self.layers[idx].pixels_mut_raw();
+            let pass1 = cpu_brush_draw_points(
+                pixels,
+                w,
+                h,
+                points,
+                effective_color,
+                params.shape,
+                params.antialias_level,
+                softness,
+                false,
+                true,
+                cm,
+                sel,
+                params.screentone_enabled,
+                params.screentone_spacing,
+                params.screentone_dot_size,
+                params.screentone_rotation,
+                params.screentone_softness,
+                params.screentone_shape,
+            );
+            let pass2 = cpu_brush_draw_points(
+                pixels,
+                w,
+                h,
+                &inner_points,
+                0xFFFF_FFFF,
+                params.shape,
+                params.antialias_level,
+                softness,
+                true,
+                true,
+                cm,
+                sel,
+                false,
+                10.0,
+                0.6,
+                45.0,
+                0.0,
+                0,
+            );
+            pass1 || pass2
+        } else {
+            let bw = (rx1 - rx0) as u32;
+            let bh = (ry1 - ry0) as u32;
+            let off_x = rx0 as f32;
+            let off_y = ry0 as f32;
+            let local_outer: Vec<StampPoint> = points
+                .iter()
+                .map(|p| StampPoint {
+                    x: p.x - off_x,
+                    y: p.y - off_y,
+                    ..*p
+                })
+                .collect();
+            let local_inner: Vec<StampPoint> = inner_points
+                .iter()
+                .map(|p| StampPoint {
+                    x: p.x - off_x,
+                    y: p.y - off_y,
+                    ..*p
+                })
+                .collect();
+            let sel_sub: Option<Vec<u8>> = self.selection_mask.as_deref().map(|mask| {
+                let mut sub = vec![0u8; (bw as usize) * (bh as usize)];
+                let cw = w as usize;
+                let bw_u = bw as usize;
+                for ly in 0..(bh as usize) {
+                    let gy = ry0 as usize + ly;
+                    let src_start = gy * cw + (rx0 as usize);
+                    let dst_start = ly * bw_u;
+                    sub[dst_start..dst_start + bw_u]
+                        .copy_from_slice(&mask[src_start..src_start + bw_u]);
+                }
+                sub
+            });
+            let sel_ref = sel_sub.as_deref();
+            let mut scratch = vec![0u32; (bw as usize) * (bh as usize)];
+            let pass1 = cpu_brush_draw_points(
+                &mut scratch,
+                bw,
+                bh,
+                &local_outer,
+                effective_color,
+                params.shape,
+                params.antialias_level,
+                softness,
+                false,
+                true,
+                cm,
+                sel_ref,
+                params.screentone_enabled,
+                params.screentone_spacing,
+                params.screentone_dot_size,
+                params.screentone_rotation,
+                params.screentone_softness,
+                params.screentone_shape,
+            );
+            let _ = cpu_brush_draw_points(
+                &mut scratch,
+                bw,
+                bh,
+                &local_inner,
+                0xFFFF_FFFF,
+                params.shape,
+                params.antialias_level,
+                softness,
+                true,
+                true,
+                cm,
+                sel_ref,
+                false,
+                10.0,
+                0.6,
+                45.0,
+                0.0,
+                0,
+            );
+            if pass1 {
+                let pixels = self.layers[idx].pixels_mut_raw();
+                let cw = w as usize;
+                let bw_u = bw as usize;
+                for ly in 0..(bh as usize) {
+                    let gy = ry0 as usize + ly;
+                    let row_dst = gy * cw + (rx0 as usize);
+                    let row_src = ly * bw_u;
+                    for lx in 0..bw_u {
+                        let s = scratch[row_src + lx];
+                        if (s >> 24) != 0 {
+                            pixels[row_dst + lx] = blend_argb_over(pixels[row_dst + lx], s);
+                        }
+                    }
+                }
+            }
+            pass1
+        };
+
+        self.layers[idx].overflow = None;
+        self.layers[idx].thumb_dirty = true;
+        if params.hollow_erase_occluded_parts {
+            self.layers[idx].content_bbox_dirty = true;
+        } else if (effective_color >> 24) != 0 {
+            self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
+        }
+        self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);
+        ok
+    }
+
+    /// Convenience helper for single-shot tools (`CurvePen`, `Shape`, `PerspectivePen`, `Shift+Click`):
+    /// dispatches to hollow two-pass rendering when hollow stroke is active, otherwise regular `draw_brush_points`.
+    pub fn draw_brush_points_with_hollow(
+        &mut self,
+        layer_id: &str,
+        points: &[StampPoint],
+        color_argb: u32,
+        params: BrushDrawParams,
+        erase: bool,
+        custom_mask: Option<&(u32, u32, Vec<u8>)>,
+    ) -> bool {
+        if params.is_hollow_active(erase) {
+            self.render_hollow_stroke_points(layer_id, points, color_argb, params, custom_mask, false)
+        } else {
+            self.draw_brush_points(layer_id, points, color_argb, params, erase, custom_mask)
+        }
+    }
+
     pub fn draw_spray_particles(
         &mut self,
         layer_id: &str,
@@ -3875,23 +4132,32 @@ impl LiveDocument {
         let max_seg = (stroke_width * 0.5).clamp(2.0, 6.0);
         let pts = ShapeGenerator::densify_polyline(&check_pts, max_seg);
         let radius = (stroke_width * 0.5).max(0.5) as f32;
+        let params = BrushDrawParams::from_preset(preset);
+        let mut batch = Vec::new();
+        let mut residual = 0.0f32;
         for (i, seg) in pts.windows(2).enumerate() {
-            self.draw_brush_segment(
-                &layer_id,
+            cpu_brush_sample_segment_points_with_residual(
+                &mut batch,
                 seg[0].x as f32,
                 seg[0].y as f32,
                 seg[1].x as f32,
                 seg[1].y as f32,
                 radius,
                 radius,
-                color_argb,
-                preset,
-                erase,
+                params.shape,
                 i == 0,
-                None,
+                params.random_rotation,
+                params.smooth_rotation,
                 (i as u32).wrapping_add(1),
+                params.rotation_jitter,
+                params.spacing,
+                params.scatter,
+                params.snap_to_pixel,
+                None,
+                &mut residual,
             );
         }
+        self.draw_brush_points_with_hollow(&layer_id, &batch, color_argb, params, erase, None);
         true
     }
 
@@ -3919,25 +4185,34 @@ impl LiveDocument {
         }
         self.push_undo(history_limit);
         let base_r = (stroke_width * 0.5).max(0.5);
+        let params = BrushDrawParams::from_preset(preset);
+        let mut batch = Vec::new();
+        let mut residual = 0.0f32;
         for (i, pair) in sampled.windows(2).enumerate() {
             let r0 = (base_r * pair[0].pressure.clamp(0.1, 1.0)) as f32;
             let r1 = (base_r * pair[1].pressure.clamp(0.1, 1.0)) as f32;
-            self.draw_brush_segment(
-                &layer_id,
+            cpu_brush_sample_segment_points_with_residual(
+                &mut batch,
                 pair[0].position.x as f32,
                 pair[0].position.y as f32,
                 pair[1].position.x as f32,
                 pair[1].position.y as f32,
                 r0,
                 r1,
-                color_argb,
-                preset,
-                erase,
+                params.shape,
                 i == 0,
-                None,
+                params.random_rotation,
+                params.smooth_rotation,
                 (i as u32).wrapping_add(1),
+                params.rotation_jitter,
+                params.spacing,
+                params.scatter,
+                params.snap_to_pixel,
+                None,
+                &mut residual,
             );
         }
+        self.draw_brush_points_with_hollow(&layer_id, &batch, color_argb, params, erase, None);
         self.curve_pen.clear();
         true
     }
@@ -6908,6 +7183,37 @@ fn apply_flow_to_argb(argb: u32, flow: f64) -> u32 {
     let a = ((argb >> 24) & 0xff) as f64;
     let na = (a * flow.clamp(0.0, 1.0)).round().clamp(0.0, 255.0) as u32;
     (na << 24) | (argb & 0x00FF_FFFF)
+}
+
+#[inline]
+fn blend_argb_over(dst: u32, src: u32) -> u32 {
+    let sa = (src >> 24) & 0xff;
+    if sa == 0 {
+        return dst;
+    }
+    if sa == 255 {
+        return src;
+    }
+    let da = (dst >> 24) & 0xff;
+    if da == 0 {
+        return src;
+    }
+    let sa_f = sa as f32 / 255.0;
+    let da_f = da as f32 / 255.0;
+    let inv_sa = 1.0 - sa_f;
+    let out_a = sa_f + da_f * inv_sa;
+    if out_a <= 1e-6 {
+        return 0;
+    }
+    let blend_c = |sc: u32, dc: u32| -> u32 {
+        let num = (sc as f32) * sa_f + (dc as f32) * da_f * inv_sa;
+        (num / out_a).round().clamp(0.0, 255.0) as u32
+    };
+    let oa = (out_a * 255.0).round().clamp(0.0, 255.0) as u32;
+    let or = blend_c((src >> 16) & 0xff, (dst >> 16) & 0xff);
+    let og = blend_c((src >> 8) & 0xff, (dst >> 8) & 0xff);
+    let ob = blend_c(src & 0xff, dst & 0xff);
+    (oa << 24) | (or << 16) | (og << 8) | ob
 }
 
 fn lerp_argb(a: u32, b: u32, t: f64) -> u32 {

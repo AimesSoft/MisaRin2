@@ -16,8 +16,9 @@ use misa_rin_formats::export::{
     resize_rgba, BitmapFormat, ExportMode, ExportOptions, ResampleFilter,
 };
 use misa_rin_formats::palette::{
-    build_gradient_palette_from_primary, export_palette, extract_palette_from_rgba, import_palette,
-    PaletteColor, PaletteFormat,
+    build_gradient_palette_from_primary, default_builtin_palette_library, export_palette,
+    extract_palette_from_rgba, import_palette, parse_palette_library_json,
+    serialize_palette_library_json, PaletteColor, PaletteFormat,
 };
 use misa_rin_formats::preferences::{
     AppPreferences, BucketSwallowColorLineMode, LocaleOverride, PenStrokeSliderRange, SprayMode,
@@ -1308,5 +1309,146 @@ fn brush_library_user_import_export_and_remove() {
     assert_eq!(lib.presets().len(), 11);
 
     let _ = fs::remove_dir_all(&user_root);
+}
+
+#[test]
+fn brush_localization_builtin_overrides_reset_and_new() {
+    let assets = workspace_assets_dir();
+    let user_root = temp_test_dir("brush_studio");
+    let mut lib = BrushLibrary::load(
+        &assets.join("brushes"),
+        &assets.join("brush_shapes"),
+        Some(&user_root),
+    )
+    .unwrap();
+
+    let locales = ["zh-Hans", "zh-Hant", "en", "ja", "ko"];
+    assert_eq!(lib.presets().len(), 11);
+    for preset in lib.presets() {
+        for loc in locales {
+            let localized = lib.display_name_for(preset, loc);
+            assert!(
+                !localized.trim().is_empty(),
+                "brush '{}' empty localization in {}",
+                preset.id,
+                loc
+            );
+        }
+        assert_ne!(
+            lib.display_name_for(preset, "zh-Hans"),
+            lib.display_name_for(preset, "en"),
+            "builtin brush '{}' zh-Hans should differ from en",
+            preset.id
+        );
+    }
+
+    let shape_lib = lib.shape_library();
+    assert!(shape_lib.shapes().len() >= 4);
+    for shape in shape_lib.shapes() {
+        for loc in locales {
+            let localized = shape_lib.display_name_for(&shape.id, loc);
+            assert!(
+                !localized.trim().is_empty(),
+                "shape '{}' empty localization in {}",
+                shape.id,
+                loc
+            );
+        }
+    }
+    for builtin_id in ["circle", "triangle", "square", "star"] {
+        assert_ne!(
+            shape_lib.display_name_for(builtin_id, "zh-Hans"),
+            shape_lib.display_name_for(builtin_id, "en"),
+            "builtin shape '{}' zh-Hans should differ from en",
+            builtin_id
+        );
+    }
+
+    // Modifying a built-in preset updates in-place, persists via state JSON, and resets cleanly
+    let mut pencil = lib
+        .presets()
+        .iter()
+        .find(|p| p.id == "pencil")
+        .unwrap()
+        .clone();
+    assert!(!lib.is_preset_modified("pencil"));
+    pencil.spacing = 0.42;
+    pencil.hollow_enabled = true;
+    pencil.hollow_ratio = 0.55;
+    let saved = lib.save_preset(pencil).unwrap();
+    assert_eq!(saved.id, "pencil");
+    assert_eq!(lib.presets().len(), 11);
+    assert!(lib.is_preset_modified("pencil"));
+
+    let state_json = lib.export_state_json().unwrap();
+    let mut reloaded = BrushLibrary::load(
+        &assets.join("brushes"),
+        &assets.join("brush_shapes"),
+        Some(&user_root),
+    )
+    .unwrap();
+    reloaded.apply_state_json(&state_json).unwrap();
+    assert!(reloaded.is_preset_modified("pencil"));
+    let reloaded_pencil = reloaded
+        .presets()
+        .iter()
+        .find(|p| p.id == "pencil")
+        .unwrap();
+    assert!((reloaded_pencil.spacing - 0.42).abs() < 1e-4);
+    assert!(reloaded_pencil.hollow_enabled);
+
+    let reset = reloaded.reset_preset("pencil").unwrap().unwrap();
+    assert!(!reloaded.is_preset_modified("pencil"));
+    assert!(!reset.hollow_enabled);
+
+    // Create a brand-new custom brush
+    let created = reloaded.create_new_preset("MyBrush").unwrap();
+    assert!(!reloaded.is_built_in(&created.id));
+    assert_eq!(reloaded.presets().len(), 12);
+
+    let _ = fs::remove_dir_all(&user_root);
+}
+
+#[test]
+fn cel_rgb_builtin_palette_and_v1_migration() {
+    let lib = default_builtin_palette_library();
+    assert_eq!(lib.cards.len(), 4);
+    assert_eq!(lib.cards[0].id, "builtin_basic");
+    assert_eq!(lib.cards[1].id, "builtin_skin");
+    assert_eq!(lib.cards[2].id, "builtin_cel_rgb");
+    assert!(lib.cards[2].is_builtin);
+    let argbs: Vec<u32> = lib.cards[2].swatches.iter().map(|s| s.argb).collect();
+    assert_eq!(argbs, vec![0xFFFF_0000, 0xFF00_FF00, 0xFF00_00FF]);
+    assert_eq!(lib.cards[3].id, "builtin_grayscale");
+
+    // Simulate v1 JSON missing `builtin_cel_rgb` and verify auto-migration inserts it after `builtin_skin`
+    let mut v1 = default_builtin_palette_library();
+    v1.version = 1;
+    v1.cards.retain(|p| p.id != "builtin_cel_rgb");
+    let raw_v1 = serialize_palette_library_json(&v1).unwrap();
+    let migrated_v1 = parse_palette_library_json(&raw_v1).unwrap();
+    assert_eq!(migrated_v1.version, 3);
+    assert_eq!(migrated_v1.cards.len(), 4);
+    assert_eq!(migrated_v1.cards[2].id, "builtin_cel_rgb");
+    assert_eq!(migrated_v1.cards[2].swatches.len(), 3);
+
+    // Simulate v2 JSON with `builtin_cel_rgb` at index 0 and verify migration moves it after `builtin_skin`
+    let mut v2 = default_builtin_palette_library();
+    v2.version = 2;
+    let cel = v2.cards.remove(2);
+    v2.cards.insert(0, cel);
+    let raw_v2 = serialize_palette_library_json(&v2).unwrap();
+    let migrated_v2 = parse_palette_library_json(&raw_v2).unwrap();
+    assert_eq!(migrated_v2.version, 3);
+    let ids: Vec<&str> = migrated_v2.cards.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "builtin_basic",
+            "builtin_skin",
+            "builtin_cel_rgb",
+            "builtin_grayscale"
+        ]
+    );
 }
 

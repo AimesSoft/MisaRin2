@@ -522,37 +522,50 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                     || app.tools.active_tool == CanvasTool::PerspectivePen
                     || app.tools.active_tool == CanvasTool::CurvePen
                 {
-                    ForEach(items: app.brushes, key: id) |brush| {
-                        if brush.id == app.selected_brush_id {
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "笔刷预设",
-                                    "zh-Hant" => "筆刷預設",
-                                    "en" => "Brush Preset",
-                                    "ja" => "ブラシプリセット",
-                                    "ko" => "브러시 프리셋",
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "点击快速切换当前笔刷，或打开笔刷库调整间距、流量与形状。",
-                                    "zh-Hant" => "點擊快速切換目前筆刷，或開啟筆刷庫調整間距、流量與形狀。",
-                                    "en" => "Click to switch active brush presets or open the brush library to edit parameters.",
-                                    "ja" => "クリックして現在のブラシを切り替え、ブラシライブラリで設定を編集します。",
-                                    "ko" => "클릭하여 현재 브러시를 전환하거나 브러시 라이브러리에서 세부 속성을 편집합니다.",
-                                },
-                            ) {
-                                Stack(variant: topbar_ctrl_box, height: 28) {
-                                    Row(gap: 0, padding_x: 6, padding_y: 0, height: 26, align: center) {
-                                        PopoverButton(
-                                            id: top_brush_picker,
-                                            label: brush.name,
-                                            height: 26,
-                                            prominence: plain,
-                                            placement: below,
-                                            presented: draft.brush_pop_open,
-                                        ) {
-                                            brush_picker_popover(app: app)
-                                        }
+                    Tooltip(
+                        content: tr! {
+                            "zh-Hans" => "笔刷预设",
+                            "zh-Hant" => "筆刷預設",
+                            "en" => "Brush Preset",
+                            "ja" => "ブラシプリセット",
+                            "ko" => "브러시 프리셋",
+                        },
+                        detail: tr! {
+                            "zh-Hans" => "点击快速切换当前笔刷，或打开笔刷库调整间距、流量与形状。",
+                            "zh-Hant" => "點擊快速切換目前筆刷，或開啟筆刷庫調整間距、流量與形狀。",
+                            "en" => "Click to switch active brush presets or open the brush library to edit parameters.",
+                            "ja" => "クリックして現在のブラシを切り替え、ブラシライブラリで設定を編集します。",
+                            "ko" => "클릭하여 현재 브러시를 전환하거나 브러시 라이브러리에서 세부 속성을 편집합니다.",
+                        },
+                    ) {
+                        Stack(variant: topbar_ctrl_box, height: 28) {
+                            Row(gap: 0, padding_x: 2, padding_y: 0, height: 26, align: center) {
+                                Button(
+                                    id: top_brush_preview_btn,
+                                    label: app.selected_brush_name,
+                                    height: 24,
+                                    variant: swatch_btn,
+                                ) {
+                                    Row(gap: 0, padding_x: 4, padding_y: 0, height: 24, align: center) {
+                                        Image(
+                                            source: app.selected_brush_preview_url,
+                                            width: 68,
+                                            height: 18,
+                                            fit: contain,
+                                            rendering: template,
+                                            label: app.selected_brush_name,
+                                        )
                                     }
+                                } => draft.brush_pop_open.toggle()
+                                PopoverButton(
+                                    id: top_brush_picker,
+                                    label: app.selected_brush_name,
+                                    height: 26,
+                                    prominence: plain,
+                                    placement: below,
+                                    presented: draft.brush_pop_open,
+                                ) {
+                                    brush_picker_popover(app: app)
                                 }
                             }
                         }
@@ -1013,27 +1026,52 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
 #[component]
 pub fn brush_picker_popover(app: misarin::Client) -> impl View {
     ui! {
-        Column(gap: 4, padding: 8, width: 220) {
+        Column(gap: 4, padding: 8, width: 260) {
             ScrollView(indicators: hidden) {
-                Column(gap: 2) {
+                Column(gap: 3) {
                     ForEach(items: app.brushes, key: id) |item| {
                         if item.id == app.selected_brush_id {
                             Button(
                                 id: pop_brush_active,
                                 label: item.name,
                                 width: fill,
-                                height: 26,
+                                height: 30,
                                 variant: popover_item_active,
-                            ) => app.select_brush(item.id)
+                            ) {
+                                Row(gap: 6, padding_x: 6, padding_y: 0, align: center) {
+                                    Text(content: item.name, style: caption, bold: true, lines: 1)
+                                    Spacer
+                                    Image(
+                                        source: item.active_preview_url,
+                                        width: 100,
+                                        height: 22,
+                                        fit: contain,
+                                        rendering: template,
+                                        label: item.name,
+                                    )
+                                }
+                            } => app.select_brush(item.id)
                         } else {
                             Button(
                                 id: pop_brush_idle,
                                 label: item.name,
                                 width: fill,
-                                height: 26,
-                                prominence: plain,
+                                height: 30,
                                 variant: popover_item_idle,
-                            ) => app.select_brush(item.id)
+                            ) {
+                                Row(gap: 6, padding_x: 6, padding_y: 0, align: center) {
+                                    Text(content: item.name, style: caption, lines: 1)
+                                    Spacer
+                                    Image(
+                                        source: item.preview_url,
+                                        width: 100,
+                                        height: 22,
+                                        fit: contain,
+                                        rendering: template,
+                                        label: item.name,
+                                    )
+                                }
+                            } => app.select_brush(item.id)
                         }
                     }
                 }

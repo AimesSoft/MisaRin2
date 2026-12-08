@@ -553,18 +553,8 @@ pub fn color_wheel_section(
                     }
                 }
 
-                // Compact 8-cell cel/studio quick swatches row (fits cleanly in 184px min width)
-                Flow(gap: 3) {
-                    Tooltip(
-                        content: tr! { "zh-Hans" => "赛璐璐红线", "zh-Hant" => "賽璐璐紅線", "en" => "Cel Red Line", "ja" => "赤色トレース線", "ko" => "셀 적색선" },
-                    ) {
-                        Button(
-                            id: sw_cel_red,
-                            label: tr! { "zh-Hans" => "红线", "zh-Hant" => "紅線", "en" => "Red", "ja" => "赤", "ko" => "적" },
-                        ) {
-                            Stack(variant: swatch_rose, width: 16, height: 16) {}
-                        } => app.select_cel_color_line(0)
-                    }
+                // Compact studio quick swatches row (fits cleanly in 184px min width)
+                Flow(gap: 4) {
                     Tooltip(
                         content: tr! { "zh-Hans" => "墨黑线稿", "zh-Hant" => "墨黑線稿", "en" => "Line Ink", "ja" => "線画黒", "ko" => "선화 흑색" },
                     ) {
@@ -584,26 +574,6 @@ pub fn color_wheel_section(
                         ) {
                             Stack(variant: swatch_skin, width: 16, height: 16) {}
                         } => app.set_primary_color_argb(4294169528)
-                    }
-                    Tooltip(
-                        content: tr! { "zh-Hans" => "赛璐璐蓝线", "zh-Hant" => "賽璐璐藍線", "en" => "Cel Blue Line", "ja" => "青色トレース線", "ko" => "셀 청색선" },
-                    ) {
-                        Button(
-                            id: sw_cel_blue,
-                            label: tr! { "zh-Hans" => "蓝线", "zh-Hant" => "藍線", "en" => "Blue", "ja" => "青", "ko" => "청" },
-                        ) {
-                            Stack(variant: swatch_sky, width: 16, height: 16) {}
-                        } => app.select_cel_color_line(1)
-                    }
-                    Tooltip(
-                        content: tr! { "zh-Hans" => "赛璐璐绿线", "zh-Hant" => "賽璐璐綠線", "en" => "Cel Green Line", "ja" => "緑色トレース線", "ko" => "셀 녹색선" },
-                    ) {
-                        Button(
-                            id: sw_cel_green,
-                            label: tr! { "zh-Hans" => "绿线", "zh-Hant" => "綠線", "en" => "Green", "ja" => "緑", "ko" => "녹" },
-                        ) {
-                            Stack(variant: swatch_green, width: 16, height: 16) {}
-                        } => app.select_cel_color_line(2)
                     }
                     Tooltip(
                         content: tr! { "zh-Hans" => "阴影紫", "zh-Hant" => "陰影紫", "en" => "Shadow Violet", "ja" => "影紫", "ko" => "그림자 보라" },
@@ -1099,12 +1069,12 @@ pub fn brush_quick_panel(app: misarin::Client) -> impl View {
                 }
             }
 
-            Column(gap: 0) {
+            Column(gap: 2) {
                 ForEach(items: app.brushes, key: id) |brush| {
                     if brush.id == app.selected_brush_id {
                         Stack(variant: layer_row_active) {
-                            Row(gap: 6, padding_x: 0, padding_y: 0, height: 28, align: center) {
-                                Stack(variant: active_accent_line, width: 2, height: 28) {}
+                            Row(gap: 6, padding_x: 0, padding_y: 0, height: 34, align: center) {
+                                Stack(variant: active_accent_line, width: 2, height: 34) {}
                                 Tooltip(
                                     content: tr! {
                                         "zh-Hans" => "{name}（当前笔刷）",
@@ -1126,16 +1096,28 @@ pub fn brush_quick_panel(app: misarin::Client) -> impl View {
                                         id: brush_sel_on,
                                         label: brush.name,
                                         width: fill,
-                                        height: 26,
-                                        prominence: plain,
+                                        height: 32,
                                         variant: layer_name_active,
-                                    ) => app.select_brush(brush.id)
+                                    ) {
+                                        Row(gap: 6, padding_x: 4, padding_y: 0, align: center) {
+                                            Text(content: brush.name, style: caption, bold: true, lines: 1)
+                                            Spacer
+                                            Image(
+                                                source: brush.preview_url,
+                                                width: 88,
+                                                height: 22,
+                                                fit: contain,
+                                                rendering: template,
+                                                label: brush.name,
+                                            )
+                                        }
+                                    } => app.select_brush(brush.id)
                                 }
                             }
                         }
                     } else {
                         Stack(variant: layer_row) {
-                            Row(gap: 6, padding_x: 8, padding_y: 0, height: 26, align: center) {
+                            Row(gap: 6, padding_x: 6, padding_y: 0, height: 32, align: center) {
                                 Tooltip(
                                     content: tr! {
                                         "zh-Hans" => "{name}",
@@ -1157,10 +1139,22 @@ pub fn brush_quick_panel(app: misarin::Client) -> impl View {
                                         id: brush_sel_off,
                                         label: brush.name,
                                         width: fill,
-                                        height: 24,
-                                        prominence: plain,
+                                        height: 30,
                                         variant: layer_name_idle,
-                                    ) => app.select_brush(brush.id)
+                                    ) {
+                                        Row(gap: 6, padding_x: 2, padding_y: 0, align: center) {
+                                            Text(content: brush.name, style: caption, emphasis: secondary, lines: 1)
+                                            Spacer
+                                            Image(
+                                                source: brush.preview_url,
+                                                width: 88,
+                                                height: 22,
+                                                fit: contain,
+                                                rendering: template,
+                                                label: brush.name,
+                                            )
+                                        }
+                                    } => app.select_brush(brush.id)
                                 }
                             }
                         }

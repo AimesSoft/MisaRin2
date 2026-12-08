@@ -144,10 +144,10 @@ pub fn apply_stylus_pressure_curve(
 /// 模拟压感曲线类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum StrokePressureProfile {
-    /// 两端渐细（速度快变细、速度慢变粗）。
+    /// 两端渐细 / 两头尖（起笔与收笔沿弧长收尖，中段保持慢画饱满、快划变细）。
     #[default]
     TaperEnds,
-    /// 中段渐细（速度慢变细、速度快变粗）。
+    /// 中段渐细 / 中间细（慢画与起收笔停顿变粗，快画中段变细）。
     TaperCenter,
     /// 自动模式：结合停顿时间、行程进度、速度与骤加速甩笔动态估算笔压。
     Auto,
@@ -559,18 +559,25 @@ impl StrokeDynamics {
         self.latest_intensity = biased.clamp(0.0, 1.0);
 
         let eased_speed = self.latest_intensity.powf(0.6);
-        let factor = match self.profile {
-            StrokePressureProfile::TaperEnds => {
-                lerp(self.max_radius_factor, self.min_radius_factor, eased_speed)
-            }
-            StrokePressureProfile::TaperCenter => {
-                lerp(self.min_radius_factor, self.max_radius_factor, eased_speed)
-            }
-            StrokePressureProfile::Auto => {
-                let stylus_dominates = intensity_override.is_some() && blend >= 0.999;
-                if stylus_dominates {
+        let stylus_dominates = intensity_override.is_some() && blend >= 0.999;
+        let factor = if stylus_dominates {
+            lerp(self.max_radius_factor, self.min_radius_factor, eased_speed)
+        } else {
+            match self.profile {
+                StrokePressureProfile::TaperEnds => {
+                    let body_factor = lerp(1.25, 0.45, eased_speed);
+                    let entry_len = (self.base_radius * 3.2).clamp(14.0, 72.0);
+                    let entry_t = match metrics {
+                        Some(m) => (m.total_distance.max(0.0) / entry_len).clamp(0.0, 1.0),
+                        None => ((self.sample_count + 1) as f64 / 4.0).clamp(0.0, 1.0),
+                    };
+                    let entry_ease = entry_t * entry_t * (3.0 - 2.0 * entry_t);
+                    lerp(self.min_radius_factor, body_factor, entry_ease)
+                }
+                StrokePressureProfile::TaperCenter => {
                     lerp(self.max_radius_factor, self.min_radius_factor, eased_speed)
-                } else {
+                }
+                StrokePressureProfile::Auto => {
                     let normalized_speed = metrics
                         .map(|m| m.normalized_speed)
                         .unwrap_or(base_speed);
@@ -769,7 +776,14 @@ impl StrokePressureSimulator {
         }
 
         self.stroke_dynamics.start(base_radius, Some(self.profile));
-        let initial_radius = if self.sharp_tips_enabled {
+        let initial_radius = if self.sharp_tips_enabled
+            || (simulate_pressure
+                && !use_device_pressure
+                && matches!(
+                    self.profile,
+                    StrokePressureProfile::TaperEnds | StrokePressureProfile::Auto
+                ))
+        {
             self.stroke_dynamics.initial_radius()
         } else {
             base_radius
@@ -817,7 +831,10 @@ impl StrokePressureSimulator {
         } else {
             0.0
         };
-        let metrics = if self.profile == StrokePressureProfile::Auto {
+        let metrics = if matches!(
+            self.profile,
+            StrokePressureProfile::Auto | StrokePressureProfile::TaperEnds
+        ) {
             Some(StrokeSampleMetrics {
                 sample_index: self.stroke_samples.len().saturating_sub(1),
                 normalized_speed,
@@ -944,6 +961,41 @@ impl StrokePressureSimulator {
         }
         Some((1.0 - p.clamp(0.0, 1.0)).clamp(0.0, 1.0))
     }
+}
+
+/// 为「两头尖 (`TaperEnds`)」笔画施加收笔出锋弧长衰减包络（原地修改扁平 `[x, y, r]` 序列）。
+pub fn apply_taper_ends_exit_envelope(samples: &mut [f32], base_radius: f32) -> bool {
+    let n = samples.len() / 3;
+    if n < 3 || samples.len() % 3 != 0 {
+        return false;
+    }
+    let mut cum = vec![0.0_f64; n];
+    for i in 1..n {
+        let dx = (samples[i * 3] - samples[(i - 1) * 3]) as f64;
+        let dy = (samples[i * 3 + 1] - samples[(i - 1) * 3 + 1]) as f64;
+        let seg = dx.hypot(dy);
+        cum[i] = cum[i - 1] + if seg.is_finite() { seg } else { 0.0 };
+    }
+    let total_len = cum[n - 1];
+    if !total_len.is_finite() || total_len < 2.0 {
+        return false;
+    }
+
+    let base = (base_radius as f64).max(0.1);
+    let tip_r = ((base * 0.09 * 0.75).max(0.35)) as f32;
+    let max_exit_len = (base * 5.0).clamp(20.0, 110.0);
+    let exit_len = (total_len * 0.35).min(max_exit_len).max(1.0);
+
+    for i in 0..n {
+        let dist_from_end = (total_len - cum[i]).max(0.0);
+        let exit_t = (dist_from_end / exit_len).clamp(0.0, 1.0);
+        let exit_ease = (exit_t * exit_t * (3.0 - 2.0 * exit_t)) as f32;
+        let r_in = samples[i * 3 + 2].max(0.35);
+        samples[i * 3 + 2] = (tip_r + (r_in - tip_r) * exit_ease).max(0.35);
+    }
+    samples[2] = samples[2].min(tip_r * 1.25).max(0.35);
+    samples[(n - 1) * 3 + 2] = tip_r;
+    true
 }
 
 /// SAI2 风格手抖修正强度映射曲线（对应 `stroke_stabilizer_curve.dart`）。
@@ -1442,23 +1494,196 @@ mod tests {
 
     #[test]
     fn test_stroke_dynamics_three_profiles() {
-        // TaperEnds: slow is thicker, fast is thinner
+        let mid_metrics = |speed: f64| StrokeSampleMetrics {
+            sample_index: 10,
+            normalized_speed: speed,
+            stationary_duration: 0.0,
+            total_distance: 100.0,
+            total_time: 200.0,
+        };
+        let entry_metrics = StrokeSampleMetrics {
+            sample_index: 0,
+            normalized_speed: 0.05,
+            stationary_duration: 0.0,
+            total_distance: 2.0,
+            total_time: 20.0,
+        };
+
+        // TaperEnds (两头尖): entry is tapered, and post-entry body is thicker when slow, thinner when fast
         let mut taper_ends = StrokeDynamics::new(StrokePressureProfile::TaperEnds);
         taper_ends.start(10.0, None);
-        let r_slow = taper_ends.sample(0.5, Some(16.0), None, None, Some(0.05), 1.0);
+        let r_entry = taper_ends.sample(2.0, Some(20.0), Some(entry_metrics), None, Some(0.05), 1.0);
+        let r_slow = taper_ends.sample(0.5, Some(16.0), Some(mid_metrics(0.05)), None, Some(0.05), 1.0);
         let mut taper_ends_fast = StrokeDynamics::new(StrokePressureProfile::TaperEnds);
         taper_ends_fast.start(10.0, None);
-        let r_fast = taper_ends_fast.sample(40.0, Some(16.0), None, None, Some(0.95), 1.0);
-        assert!(r_slow > r_fast, "TaperEnds should be thicker when slow");
+        let r_fast = taper_ends_fast.sample(40.0, Some(16.0), Some(mid_metrics(0.95)), None, Some(0.95), 1.0);
+        assert!(r_entry < r_slow, "TaperEnds entry ({r_entry}) should taper below body ({r_slow})");
+        assert!(r_slow > r_fast, "TaperEnds body should be thicker when slow ({r_slow}) and thinner when fast ({r_fast})");
 
-        // TaperCenter: slow is thinner, fast is thicker
+        // TaperCenter (中间细): slow is thicker, fast is thinner
         let mut taper_center_slow = StrokeDynamics::new(StrokePressureProfile::TaperCenter);
         taper_center_slow.start(10.0, None);
         let c_slow = taper_center_slow.sample(0.5, Some(16.0), None, None, Some(0.05), 1.0);
         let mut taper_center_fast = StrokeDynamics::new(StrokePressureProfile::TaperCenter);
         taper_center_fast.start(10.0, None);
         let c_fast = taper_center_fast.sample(40.0, Some(16.0), None, None, Some(0.95), 1.0);
-        assert!(c_fast > c_slow, "TaperCenter should be thicker when fast");
+        assert!(c_slow > c_fast, "TaperCenter should be thicker when slow and thinner when fast");
+
+        // Hardware stylus pressure must remain heavy->thick, light->thin across all profiles
+        for profile in [
+            StrokePressureProfile::TaperEnds,
+            StrokePressureProfile::TaperCenter,
+            StrokePressureProfile::Auto,
+        ] {
+            let mut dyn_light = StrokeDynamics::new(profile);
+            dyn_light.start(10.0, None);
+            let light_r = dyn_light.sample(4.0, Some(16.0), None, Some(1.0 - 0.15), Some(0.5), 1.0);
+
+            let mut dyn_heavy = StrokeDynamics::new(profile);
+            dyn_heavy.start(10.0, None);
+            let heavy_r = dyn_heavy.sample(4.0, Some(16.0), None, Some(1.0 - 0.90), Some(0.5), 1.0);
+            assert!(
+                heavy_r > light_r,
+                "stylus pressure should scale monotonically for {profile:?}: heavy={heavy_r}, light={light_r}"
+            );
+        }
+
+        // TaperEnds full strokes (slow, fast, bell) with exit envelope:
+        // all three must taper at both ends, and slow body must be thicker than fast body.
+        let run_taper_ends_with_envelope = |steps: &[(f64, f64)]| -> Vec<f32> {
+            let mut sim = StrokePressureSimulator::new();
+            sim.set_profile(StrokePressureProfile::TaperEnds);
+            sim.set_sharp_tips_enabled(false);
+            let mut samples = Vec::new();
+            let mut last = Point2::new(0.0, 0.0);
+            let mut ts = 0.0;
+            let init_r = sim
+                .begin_stroke(last, ts, 10.0, true, false, 1.0, false)
+                .unwrap() as f32;
+            samples.extend_from_slice(&[last.x as f32, last.y as f32, init_r]);
+            for &(dx, dt) in steps {
+                ts += dt;
+                let next = Point2::new(last.x + dx, 0.0);
+                let r = sim
+                    .sample_next_radius(last, next, Some(ts), Some(dt), None)
+                    .unwrap() as f32;
+                samples.extend_from_slice(&[next.x as f32, next.y as f32, r]);
+                last = next;
+            }
+            assert!(apply_taper_ends_exit_envelope(&mut samples, 10.0));
+            samples.chunks_exact(3).map(|c| c[2]).collect()
+        };
+
+        let slow_steps = vec![(2.0, 20.0); 80];
+        let fast_steps = vec![(28.0, 10.0); 10];
+        let mut bell_steps = Vec::new();
+        bell_steps.extend(std::iter::repeat((2.0, 20.0)).take(12));
+        bell_steps.extend(std::iter::repeat((28.0, 10.0)).take(6));
+        bell_steps.extend(std::iter::repeat((2.0, 25.0)).take(16));
+
+        let ends_slow_r = run_taper_ends_with_envelope(&slow_steps);
+        let ends_fast_r = run_taper_ends_with_envelope(&fast_steps);
+        let ends_bell_r = run_taper_ends_with_envelope(&bell_steps);
+        let slow_mid = ends_slow_r[ends_slow_r.len() / 2];
+        let fast_mid = ends_fast_r[ends_fast_r.len() / 2];
+        let bell_mid = ends_bell_r[ends_bell_r.len() / 2];
+
+        assert!(
+            ends_slow_r[0] < slow_mid && *ends_slow_r.last().unwrap() < slow_mid,
+            "TaperEnds slow stroke must taper at both ends: {ends_slow_r:?}"
+        );
+        assert!(
+            ends_fast_r[0] < fast_mid && *ends_fast_r.last().unwrap() < fast_mid,
+            "TaperEnds fast stroke must taper at both ends: {ends_fast_r:?}"
+        );
+        assert!(
+            ends_bell_r[0] < bell_mid && *ends_bell_r.last().unwrap() < bell_mid,
+            "TaperEnds bell stroke must taper at both ends: {ends_bell_r:?}"
+        );
+        assert!(
+            slow_mid > fast_mid,
+            "TaperEnds slow middle ({slow_mid}) must be thicker than fast middle ({fast_mid})"
+        );
+
+        // Bell-shaped speed curve (slow start -> fast middle -> slow end) for TaperCenter
+        let run_bell_stroke = |profile: StrokePressureProfile| -> Vec<f64> {
+            let mut sim = StrokePressureSimulator::new();
+            sim.set_profile(profile);
+            sim.set_sharp_tips_enabled(false);
+            let mut radii = Vec::new();
+            let mut last = Point2::new(0.0, 0.0);
+            let mut ts = 0.0;
+            radii.push(
+                sim.begin_stroke(last, ts, 10.0, true, false, 1.0, false)
+                    .unwrap(),
+            );
+            // Slow entry (4 steps of 2px)
+            for _ in 0..4 {
+                ts += 20.0;
+                let next = Point2::new(last.x + 2.0, 0.0);
+                radii.push(
+                    sim.sample_next_radius(last, next, Some(ts), Some(20.0), None)
+                        .unwrap(),
+                );
+                last = next;
+            }
+            // Fast middle (6 steps of 28px)
+            for _ in 0..6 {
+                ts += 10.0;
+                let next = Point2::new(last.x + 28.0, 0.0);
+                radii.push(
+                    sim.sample_next_radius(last, next, Some(ts), Some(10.0), None)
+                        .unwrap(),
+                );
+                last = next;
+            }
+            // Slow exit (6 steps of 2px)
+            for _ in 0..6 {
+                ts += 25.0;
+                let next = Point2::new(last.x + 2.0, 0.0);
+                radii.push(
+                    sim.sample_next_radius(last, next, Some(ts), Some(25.0), None)
+                        .unwrap(),
+                );
+                last = next;
+            }
+            radii
+        };
+
+        let center_radii = run_bell_stroke(StrokePressureProfile::TaperCenter);
+        let center_mid_min = center_radii[5..11]
+            .iter()
+            .copied()
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            center_radii[0] > center_mid_min && *center_radii.last().unwrap() > center_mid_min,
+            "TaperCenter bell stroke must be thinner in center than ends: {center_radii:?}"
+        );
+
+        let run_constant_speed = |step_dx: f64, dt: f64| -> f64 {
+            let mut sim = StrokePressureSimulator::new();
+            sim.set_profile(StrokePressureProfile::TaperCenter);
+            sim.set_sharp_tips_enabled(false);
+            let mut last = Point2::new(0.0, 0.0);
+            let mut ts = 0.0;
+            let _ = sim.begin_stroke(last, ts, 10.0, true, false, 1.0, false);
+            let mut sum = 0.0;
+            for _ in 0..10 {
+                ts += dt;
+                let next = Point2::new(last.x + step_dx, 0.0);
+                sum += sim
+                    .sample_next_radius(last, next, Some(ts), Some(dt), None)
+                    .unwrap();
+                last = next;
+            }
+            sum / 10.0
+        };
+        let avg_slow = run_constant_speed(2.0, 20.0);
+        let avg_fast = run_constant_speed(28.0, 10.0);
+        assert!(
+            avg_slow > avg_fast,
+            "TaperCenter slow stroke ({avg_slow}) must be thicker than fast stroke ({avg_fast})"
+        );
 
         // Auto profile with simulator & tail
         let mut sim = StrokePressureSimulator::new();

@@ -140,7 +140,7 @@ pub fn filter_kind_display_name(kind: &FilterKind) -> &'static str {
         FilterKind::ColorRange => "色彩范围减色",
         FilterKind::BlackWhite => "黑白调整",
         FilterKind::Binarize => "二值化",
-        FilterKind::ScanPaperDrawing => "扫描纸绘去背",
+        FilterKind::ScanPaperDrawing => "提取线稿（扫描纸绘）",
         FilterKind::Invert => "颜色反相",
     }
 }
@@ -387,15 +387,17 @@ pub fn apply_scalar_filter_params(
         FilterKind::ColorRange => {
             session.color_range_target_colors = int_param.clamp(1, 256);
         }
-        FilterKind::BlackWhite => {
-            session.bw_black = p1.clamp(0.0, 100.0);
-            session.bw_white = p2.clamp(0.0, 100.0);
+        FilterKind::BlackWhite | FilterKind::ScanPaperDrawing => {
+            let black = p1.clamp(0.0, 99.0);
+            let white = p2.clamp(black + 1.0, 100.0);
+            session.bw_black = black;
+            session.bw_white = white;
             session.bw_midtone = p3.clamp(-100.0, 100.0);
         }
         FilterKind::Binarize => {
             session.binarize_threshold = int_param.clamp(0, 255);
         }
-        FilterKind::ScanPaperDrawing | FilterKind::Invert => {}
+        FilterKind::Invert => {}
     }
 }
 
@@ -410,9 +412,11 @@ pub fn extract_scalar_filter_params(session: &FilterSessionState) -> (f64, f64, 
         FilterKind::HueSaturation => (session.hue, session.saturation, session.lightness, 0),
         FilterKind::BrightnessContrast => (session.brightness, session.contrast, 0.0, 0),
         FilterKind::ColorRange => (0.0, 0.0, 0.0, session.color_range_target_colors),
-        FilterKind::BlackWhite => (session.bw_black, session.bw_white, session.bw_midtone, 0),
+        FilterKind::BlackWhite | FilterKind::ScanPaperDrawing => {
+            (session.bw_black, session.bw_white, session.bw_midtone, 0)
+        }
         FilterKind::Binarize => (0.0, 0.0, 0.0, session.binarize_threshold),
-        FilterKind::ScanPaperDrawing | FilterKind::Invert => (0.0, 0.0, 0.0, 0),
+        FilterKind::Invert => (0.0, 0.0, 0.0, 0),
     }
 }
 
@@ -467,7 +471,10 @@ pub fn describe_filter_step(
             details.push(format!("阈值: {int_param}"));
             format!("阈值 {int_param}")
         }
-        FilterKind::ScanPaperDrawing => "纸绘线稿去背".to_string(),
+        FilterKind::ScanPaperDrawing => {
+            details.push(format!("黑点: {p1:.0}%, 白点: {p2:.0}%, 中间调: {p3:.0}"));
+            format!("提取线稿 ({p1:.0}% / {p2:.0}%)")
+        }
         FilterKind::Invert => "反转 RGB 通道".to_string(),
     };
     (title, summary, details)

@@ -48,12 +48,12 @@ pub use geometry::{
     ShapeGenerator, ShapeToolVariant,
 };
 pub use stroke_dynamics::{
-    apply_stylus_pressure_curve, clamp_stylus_pressure_curve, map_stroke_stabilizer_strength,
-    CanvasBounds, KritaRadialDistributionType, KritaSprayEngine, KritaSprayEngineSettings,
-    KritaSprayParticle, Point2, SimulatedTailInstruction, SprayBrushShape, StrokeDynamics,
-    StrokePressureProfile, StrokePressureSimulator, StrokeSample, StrokeSampleMetrics,
-    StrokeSampleSeries, StrokeStabilizer, VelocitySmoother, DEFAULT_STYLUS_PRESSURE_CURVE,
-    STYLUS_PRESSURE_CURVE_MAX, STYLUS_PRESSURE_CURVE_MIN,
+    apply_stylus_pressure_curve, apply_taper_ends_exit_envelope, clamp_stylus_pressure_curve,
+    map_stroke_stabilizer_strength, CanvasBounds, KritaRadialDistributionType, KritaSprayEngine,
+    KritaSprayEngineSettings, KritaSprayParticle, Point2, SimulatedTailInstruction,
+    SprayBrushShape, StrokeDynamics, StrokePressureProfile, StrokePressureSimulator, StrokeSample,
+    StrokeSampleMetrics, StrokeSampleSeries, StrokeStabilizer, VelocitySmoother,
+    DEFAULT_STYLUS_PRESSURE_CURVE, STYLUS_PRESSURE_CURVE_MAX, STYLUS_PRESSURE_CURVE_MIN,
 };
 pub use text_engine::{
     list_system_outline_fonts, next_char_offset, next_word_offset, prev_char_offset,

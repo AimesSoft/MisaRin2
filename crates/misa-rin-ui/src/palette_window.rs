@@ -208,30 +208,32 @@ pub fn palette_window_body(
                                 },
                             ) => app.add_primary_color_to_palette(app.color.active_palette_id)
                         }
-                        Tooltip(
-                            content: tr! {
-                                "zh-Hans" => "删除当前色板",
-                                "zh-Hant" => "刪除目前色板",
-                                "en" => "Delete Palette",
-                                "ja" => "パレットを削除",
-                                "ko" => "팔레트 삭제"
-                            },
-                        ) {
-                            IconButton(
-                                id: pal_win_del_card,
-                                icon: "assets/icons/trash.svg",
-                                font_size: 11,
-                                height: 22,
-                                prominence: plain,
-                                variant: sharp_tool,
-                                label: tr! {
-                                    "zh-Hans" => "删除",
-                                    "zh-Hant" => "刪除",
-                                    "en" => "Delete",
-                                    "ja" => "削除",
-                                    "ko" => "삭제"
+                        if !app.color.active_palette_is_builtin {
+                            Tooltip(
+                                content: tr! {
+                                    "zh-Hans" => "删除当前色板",
+                                    "zh-Hant" => "刪除目前色板",
+                                    "en" => "Delete Palette",
+                                    "ja" => "パレットを削除",
+                                    "ko" => "팔레트 삭제"
                                 },
-                            ) => app.remove_palette_card(app.color.active_palette_id)
+                            ) {
+                                IconButton(
+                                    id: pal_win_del_card,
+                                    icon: "assets/icons/trash.svg",
+                                    font_size: 11,
+                                    height: 22,
+                                    prominence: plain,
+                                    variant: sharp_tool,
+                                    label: tr! {
+                                        "zh-Hans" => "删除",
+                                        "zh-Hant" => "刪除",
+                                        "en" => "Delete",
+                                        "ja" => "削除",
+                                        "ko" => "삭제"
+                                    },
+                                ) => app.remove_palette_card(app.color.active_palette_id)
+                            }
                         }
                     }
 

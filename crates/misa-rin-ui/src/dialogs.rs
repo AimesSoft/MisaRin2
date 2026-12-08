@@ -29,8 +29,8 @@ pub fn dialog_host(app: misarin::Client) -> impl View {
             DialogKind::ImageSize => { image_size_modal(app: app) }
             DialogKind::Export => { export_modal(app: app) }
             DialogKind::Preferences => { preferences_modal(app: app) }
-            DialogKind::BrushLibrary => { brush_library_modal(app: app) }
-            DialogKind::BrushEditor => { brush_editor_modal(app: app) }
+            DialogKind::BrushLibrary => { brush_studio_modal(app: app) }
+            DialogKind::BrushEditor => { brush_studio_modal(app: app) }
             DialogKind::FontPicker => { font_picker_modal(app: app) }
             DialogKind::Cube3dText => { cube3d_text_modal(app: app) }
             DialogKind::AutosaveManager => { autosave_manager_modal(app: app) }
@@ -1978,1030 +1978,812 @@ pub fn preferences_modal(app: misarin::Client, #[session] draft: StudioDraft) ->
     }
 }
 
-/// 7a. Brush Library modal: 10 built-in + custom presets, duplicate, delete, `.mrb`/`.abr` import & `.mrb` export.
+/// 7. Unified Brush Studio modal: left brush library with live stroke previews + right studio editor.
 #[component]
-pub fn brush_library_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 620, height: 540, cover: compact) {
+        Modal(width: 860, height: 620, cover: compact) {
             Stack(variant: modal_surface) {
-            Column(gap: 10, padding: 18) {
-                Row(gap: 8, align: center) {
-                    Text(
-                        content: tr! { "zh-Hans" => "笔刷库管理", "zh-Hant" => "筆刷庫管理", "en" => "Brush Library", "ja" => "ブラシライブラリ", "ko" => "브러시 라이브러리" },
-                        style: headline,
-                    )
-                    Spacer
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "导入笔刷包",
-                            "zh-Hant" => "匯入筆刷包",
-                            "en" => "Import Brush Pack",
-                            "ja" => "ブラシパック読込",
-                            "ko" => "브러시 팩 가져오기"
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "从本地导入 .mrb 或 Photoshop .abr 笔刷预设到笔刷库。",
-                            "zh-Hant" => "從本機匯入 .mrb 或 Photoshop .abr 筆刷預設到筆刷庫。",
-                            "en" => "Import MisaRin .mrb or Photoshop .abr brush presets from disk into your library.",
-                            "ja" => "ローカルの MisaRin .mrb または Photoshop .abr ブラシをライブラリに追加します。",
-                            "ko" => "로컬의 MisaRin .mrb 또는 Photoshop .abr 브러시 프리셋을 라이브러리에 추가합니다."
-                        },
-                    ) {
-                        Button(
-                            id: bl_import,
-                            label: tr! { "zh-Hans" => "导入 .mrb/.abr…", "zh-Hant" => "匯入 .mrb/.abr…", "en" => "Import .mrb/.abr…", "ja" => ".mrb/.abr 読込…", "ko" => ".mrb/.abr 가져오기…" },
-                            pick: draft.brush_import_file,
-                            files: ".mrb .abr",
-                            variant: sharp_btn,
-                        ) => draft.brush_import_pick_trigger.add(1)
+                Column(gap: 10, padding: 16) {
+                    Row(gap: 8, align: center) {
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "笔刷工作室",
+                                "zh-Hant" => "筆刷工作室",
+                                "en" => "Brush Studio",
+                                "ja" => "ブラシスタジオ",
+                                "ko" => "브러시 스튜디오"
+                            },
+                            style: headline,
+                        )
+                        Spacer
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "新建自定义笔刷",
+                                "zh-Hant" => "建立自訂筆刷",
+                                "en" => "New Custom Brush",
+                                "ja" => "新規カスタムブラシ",
+                                "ko" => "새 사용자 브러시"
+                            },
+                        ) {
+                            Button(
+                                id: bs_new,
+                                label: tr! { "zh-Hans" => "新建", "zh-Hant" => "新建", "en" => "New", "ja" => "新規", "ko" => "새로 만들기" },
+                                variant: sharp_btn,
+                            ) => app.create_new_brush()
+                        }
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "导入 .mrb / .abr 笔刷包",
+                                "zh-Hant" => "匯入 .mrb / .abr 筆刷包",
+                                "en" => "Import .mrb / .abr Brush Pack",
+                                "ja" => ".mrb / .abr ブラシを読み込み",
+                                "ko" => ".mrb / .abr 브러시 가져오기"
+                            },
+                        ) {
+                            Button(
+                                id: bs_import,
+                                label: tr! { "zh-Hans" => "导入 .mrb/.abr…", "zh-Hant" => "匯入 .mrb/.abr…", "en" => "Import .mrb/.abr…", "ja" => ".mrb/.abr 読込…", "ko" => ".mrb/.abr 가져오기…" },
+                                pick: draft.brush_import_file,
+                                files: ".mrb .abr",
+                                variant: sharp_btn,
+                            ) => draft.brush_import_pick_trigger.add(1)
+                        }
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "导出当前笔刷为 .mrb",
+                                "zh-Hant" => "匯出目前筆刷為 .mrb",
+                                "en" => "Export Brush as .mrb",
+                                "ja" => "選択ブラシを .mrb 書出",
+                                "ko" => "브러시를 .mrb로 내보내기"
+                            },
+                        ) {
+                            Button(
+                                id: bs_export,
+                                label: tr! { "zh-Hans" => "导出 .mrb…", "zh-Hant" => "匯出 .mrb…", "en" => "Export .mrb…", "ja" => ".mrb 書出…", "ko" => ".mrb 내보내기…" },
+                                save: draft.export_brush_path,
+                                suggested_name: tr! { "zh-Hans" => "brush.mrb", "zh-Hant" => "brush.mrb", "en" => "brush.mrb", "ja" => "brush.mrb", "ko" => "brush.mrb" },
+                                variant: sharp_btn,
+                            ) => app.export_brush_file(app.brush_editor_draft.id, draft.export_brush_path)
+                        }
                     }
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "导出当前笔刷",
-                            "zh-Hant" => "匯出目前筆刷",
-                            "en" => "Export Selected Brush",
-                            "ja" => "選択ブラシを書出",
-                            "ko" => "선택한 브러시 내보내기"
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "将当前选中的笔刷参数与自定义笔尖打包导出为 .mrb 文件分享。",
-                            "zh-Hant" => "將目前選中的筆刷參數與自訂筆尖打包匯出為 .mrb 檔案分享。",
-                            "en" => "Package the selected brush settings and custom tip into a shareable .mrb file.",
-                            "ja" => "現在選択中のブラシ設定とカスタム先端を .mrb ファイルとして書き出します。",
-                            "ko" => "현재 선택한 브러시 설정과 커스텀 팁을 공유 가능한 .mrb 파일로 저장합니다."
-                        },
-                    ) {
-                        Button(
-                            id: bl_export,
-                            label: tr! { "zh-Hans" => "导出 .mrb…", "zh-Hant" => "匯出 .mrb…", "en" => "Export .mrb…", "ja" => ".mrb 書出…", "ko" => ".mrb 내보내기…" },
-                            save: draft.export_brush_path,
-                            suggested_name: tr! { "zh-Hans" => "brush.mrb", "zh-Hant" => "brush.mrb", "en" => "brush.mrb", "ja" => "brush.mrb", "ko" => "brush.mrb" },
-                            variant: sharp_btn,
-                        ) => app.export_brush_file(app.selected_brush_id, draft.export_brush_path)
-                    }
-                }
-                Divider
+                    Divider
 
-                ScrollView {
-                    Column(gap: 6) {
-                        ForEach(items: app.brushes, key: id) |brush| {
-                            Stack(variant: layer_row) {
-                            Row(gap: 8, padding_x: 8, padding_y: 6, align: center) {
-                                Button(
-                                    id: bl_pick,
-                                    label: brush.name,
-                                    prominence: plain,
-                                    variant: sharp_btn,
-                                ) => app.select_brush(brush.id)
-                                if brush.is_builtin {
-                                    Badge(content: tr! { "zh-Hans" => "内置", "zh-Hant" => "內建", "en" => "Built-in", "ja" => "内蔵", "ko" => "기본" }, tone: neutral)
-                                }
-                                Spacer
-                                Tooltip(
-                                    content: tr! {
-                                        "zh-Hans" => "编辑笔刷参数",
-                                        "zh-Hant" => "編輯筆刷參數",
-                                        "en" => "Edit Brush Preset",
-                                        "ja" => "ブラシ設定を編集",
-                                        "ko" => "브러시 프리셋 편집"
-                                    },
-                                    detail: tr! {
-                                        "zh-Hans" => "打开笔刷编辑器，调整该预设的笔尖形状、间距、中空描边与网点等属性。",
-                                        "zh-Hant" => "開啟筆刷編輯器，調整該預設的筆尖形狀、間距、中空描邊與網點等屬性。",
-                                        "en" => "Open the Brush Editor to tune tip shape, spacing, hollow stroke, and screentone.",
-                                        "ja" => "ブラシエディターを開き、先端・間隔・中抜き・トーンなどの詳細を調整します。",
-                                        "ko" => "브러시 편집기를 열어 팁 모양, 간격, 속빈 선, 스크린톤 등 세부 속성을 조정합니다."
-                                    },
-                                ) {
-                                    Button(
-                                        id: bl_edit,
-                                        label: tr! { "zh-Hans" => "编辑", "zh-Hant" => "編輯", "en" => "Edit", "ja" => "編集", "ko" => "편집" },
-                                        variant: sharp_btn,
-                                    ) => app.begin_edit_brush(brush.id)
-                                }
-                                Tooltip(
-                                    content: tr! {
-                                        "zh-Hans" => "复制笔刷预设",
-                                        "zh-Hant" => "複製筆刷預設",
-                                        "en" => "Duplicate Brush Preset",
-                                        "ja" => "ブラシを複製",
-                                        "ko" => "브러시 프리셋 복제"
-                                    },
-                                    detail: tr! {
-                                        "zh-Hans" => "基于当前笔刷创建可自由修改的独立副本，避免改动内置预设。",
-                                        "zh-Hant" => "基於目前筆刷建立可自由修改的獨立副本，避免改動內建預設。",
-                                        "en" => "Create an editable copy of this brush so you can customize it without altering the original.",
-                                        "ja" => "このブラシから独立した複製を作成し、内蔵プリセットを保ったまま調整します。",
-                                        "ko" => "원본을 유지한 채 자유롭게 수정할 수 있는 독립 브러시 사본을 만듭니다."
-                                    },
-                                ) {
-                                    Button(
-                                        id: bl_dup,
-                                        label: tr! { "zh-Hans" => "复制", "zh-Hant" => "複製", "en" => "Duplicate", "ja" => "複製", "ko" => "복제" },
-                                        variant: sharp_btn,
-                                    ) => app.duplicate_brush(brush.id)
-                                }
-                                if !brush.is_builtin {
-                                    Tooltip(
-                                        content: tr! {
-                                            "zh-Hans" => "删除自定义笔刷",
-                                            "zh-Hant" => "刪除自訂筆刷",
-                                            "en" => "Delete Custom Brush",
-                                            "ja" => "カスタムブラシを削除",
-                                            "ko" => "사용자 브러시 삭제"
-                                        },
-                                        detail: tr! {
-                                            "zh-Hans" => "从笔刷库中永久移除该自定义预设（内置笔刷不可删除）。",
-                                            "zh-Hant" => "從筆刷庫中永久移除該自訂預設（內建筆刷不可刪除）。",
-                                            "en" => "Permanently remove this custom preset from the library (built-in brushes are protected).",
-                                            "ja" => "このカスタムプリセットをライブラリから完全に削除します。",
-                                            "ko" => "이 사용자 지정 프리셋을 라이브러리에서 영구 삭제합니다(기본 브러시는 보호됨)."
-                                        },
-                                    ) {
-                                        IconButton(
-                                            id: bl_del,
-                                            icon: "assets/icons/trash.svg",
-                                            font_size: 12,
-                                            prominence: plain,
-                                            label: tr! { "zh-Hans" => "删除", "zh-Hant" => "刪除", "en" => "Delete", "ja" => "削除", "ko" => "삭제" },
-                                        ) => app.delete_brush(brush.id)
+                    Row(gap: 12, align: top) {
+                        // Left pane: preset list with live stroke previews
+                        Column(width: 268, gap: 6) {
+                            ScrollView {
+                                Column(gap: 4) {
+                                    ForEach(items: app.brushes, key: id) |brush| {
+                                        if brush.id == app.brush_editor_draft.id {
+                                            Stack(variant: layer_row_active) {
+                                                Row(gap: 2, padding_x: 2, padding_y: 0, align: center) {
+                                                    Button(
+                                                        id: bs_card_active,
+                                                        label: brush.name,
+                                                        width: fill,
+                                                        variant: layer_row_body,
+                                                    ) {
+                                                        Column(gap: 4, padding_x: 6, padding_y: 6) {
+                                                            Row(gap: 4, align: center) {
+                                                                Text(content: brush.name, style: caption, bold: true, lines: 1)
+                                                                if brush.is_builtin {
+                                                                    Badge(
+                                                                        content: tr! { "zh-Hans" => "内置", "zh-Hant" => "內建", "en" => "Built-in", "ja" => "内蔵", "ko" => "기본" },
+                                                                        tone: neutral,
+                                                                    )
+                                                                }
+                                                                if brush.is_modified {
+                                                                    Badge(
+                                                                        content: tr! { "zh-Hans" => "已改", "zh-Hant" => "已改", "en" => "Mod", "ja" => "変更", "ko" => "수정" },
+                                                                        tone: accent,
+                                                                    )
+                                                                }
+                                                                Spacer
+                                                            }
+                                                            Image(
+                                                                source: brush.preview_url,
+                                                                width: 204,
+                                                                height: 24,
+                                                                fit: contain,
+                                                                rendering: template,
+                                                                label: brush.name,
+                                                            )
+                                                        }
+                                                    } => app.select_brush_for_editing(brush.id)
+                                                    Column(gap: 2, align: center) {
+                                                        Tooltip(
+                                                            content: tr! { "zh-Hans" => "复制笔刷", "zh-Hant" => "複製筆刷", "en" => "Duplicate Brush", "ja" => "複製", "ko" => "복제" },
+                                                        ) {
+                                                            IconButton(
+                                                                id: bs_dup_active,
+                                                                icon: "assets/icons/layer_duplicate.svg",
+                                                                font_size: 11,
+                                                                height: 22,
+                                                                prominence: plain,
+                                                                label: tr! { "zh-Hans" => "复制", "zh-Hant" => "複製", "en" => "Duplicate", "ja" => "複製", "ko" => "복제" },
+                                                            ) => app.duplicate_brush(brush.id)
+                                                        }
+                                                        if !brush.is_builtin {
+                                                            Tooltip(
+                                                                content: tr! { "zh-Hans" => "删除自定义笔刷", "zh-Hant" => "刪除自訂筆刷", "en" => "Delete Custom Brush", "ja" => "削除", "ko" => "삭제" },
+                                                            ) {
+                                                                IconButton(
+                                                                    id: bs_del_active,
+                                                                    icon: "assets/icons/trash.svg",
+                                                                    font_size: 11,
+                                                                    height: 22,
+                                                                    prominence: plain,
+                                                                    label: tr! { "zh-Hans" => "删除", "zh-Hant" => "刪除", "en" => "Delete", "ja" => "削除", "ko" => "삭제" },
+                                                                ) => app.delete_brush(brush.id)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            Stack(variant: layer_row) {
+                                                Row(gap: 2, padding_x: 2, padding_y: 0, align: center) {
+                                                    Button(
+                                                        id: bs_card_idle,
+                                                        label: brush.name,
+                                                        width: fill,
+                                                        variant: layer_row_body,
+                                                    ) {
+                                                        Column(gap: 4, padding_x: 6, padding_y: 6) {
+                                                            Row(gap: 4, align: center) {
+                                                                Text(content: brush.name, style: caption, emphasis: secondary, lines: 1)
+                                                                if brush.is_builtin {
+                                                                    Badge(
+                                                                        content: tr! { "zh-Hans" => "内置", "zh-Hant" => "內建", "en" => "Built-in", "ja" => "内蔵", "ko" => "기본" },
+                                                                        tone: neutral,
+                                                                    )
+                                                                }
+                                                                if brush.is_modified {
+                                                                    Badge(
+                                                                        content: tr! { "zh-Hans" => "已改", "zh-Hant" => "已改", "en" => "Mod", "ja" => "変更", "ko" => "수정" },
+                                                                        tone: accent,
+                                                                    )
+                                                                }
+                                                                Spacer
+                                                            }
+                                                            Image(
+                                                                source: brush.preview_url,
+                                                                width: 204,
+                                                                height: 24,
+                                                                fit: contain,
+                                                                rendering: template,
+                                                                label: brush.name,
+                                                            )
+                                                        }
+                                                    } => app.select_brush_for_editing(brush.id)
+                                                    Column(gap: 2, align: center) {
+                                                        Tooltip(
+                                                            content: tr! { "zh-Hans" => "复制笔刷", "zh-Hant" => "複製筆刷", "en" => "Duplicate Brush", "ja" => "複製", "ko" => "복제" },
+                                                        ) {
+                                                            IconButton(
+                                                                id: bs_dup_idle,
+                                                                icon: "assets/icons/layer_duplicate.svg",
+                                                                font_size: 11,
+                                                                height: 22,
+                                                                prominence: plain,
+                                                                label: tr! { "zh-Hans" => "复制", "zh-Hant" => "複製", "en" => "Duplicate", "ja" => "複製", "ko" => "복제" },
+                                                            ) => app.duplicate_brush(brush.id)
+                                                        }
+                                                        if !brush.is_builtin {
+                                                            Tooltip(
+                                                                content: tr! { "zh-Hans" => "删除自定义笔刷", "zh-Hant" => "刪除自訂筆刷", "en" => "Delete Custom Brush", "ja" => "削除", "ko" => "삭제" },
+                                                            ) {
+                                                                IconButton(
+                                                                    id: bs_del_idle,
+                                                                    icon: "assets/icons/trash.svg",
+                                                                    font_size: 11,
+                                                                    height: 22,
+                                                                    prominence: plain,
+                                                                    label: tr! { "zh-Hans" => "删除", "zh-Hant" => "刪除", "en" => "Delete", "ja" => "削除", "ko" => "삭제" },
+                                                                ) => app.delete_brush(brush.id)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
+                        }
+
+                        // Right pane: live stroke preview stage + full 23-attr editor
+                        Column(gap: 8) {
+                            Stack(height: 108, variant: brush_preview_stage) {
+                                if app.brush_editor_draft.snap_to_pixel {
+                                    pixel_image_view(
+                                        source: app.brush_editor_draft.preview_url,
+                                        checker: false,
+                                        checker_cell: 4,
+                                    )
+                                } else {
+                                    Image(
+                                        source: app.brush_editor_draft.preview_url,
+                                        height: 104,
+                                        fit: contain,
+                                        rendering: template,
+                                        label: app.brush_editor_draft.name,
+                                    )
+                                }
+                            }
+
+                            Row(gap: 6, align: center) {
+                                Text(content: app.brush_editor_draft.name, style: headline, lines: 1)
+                                if app.brush_editor_draft.is_modified {
+                                    Badge(
+                                        content: tr! { "zh-Hans" => "已修改", "zh-Hant" => "已修改", "en" => "Modified", "ja" => "変更済み", "ko" => "수정됨" },
+                                        tone: accent,
+                                    )
+                                }
+                                Spacer
+                                if app.brush_editor_draft.is_builtin {
+                                    Badge(
+                                        content: tr! { "zh-Hans" => "内置", "zh-Hant" => "內建", "en" => "Built-in", "ja" => "内蔵", "ko" => "기본" },
+                                        tone: neutral,
+                                    )
+                                }
+                            }
+
+                            ScrollView {
+                                Form {
+                                    Section(title: tr! { "zh-Hans" => "基本信息", "zh-Hant" => "基本資訊", "en" => "Identity", "ja" => "基本情報", "ko" => "기본 정보" }) {
+                                        TextInput(
+                                            id: be_name,
+                                            label: tr! { "zh-Hans" => "名称", "zh-Hant" => "名稱", "en" => "Name", "ja" => "名前", "ko" => "이름" },
+                                            current: app.brush_editor_draft.name,
+                                        ) => app.set_brush_draft_basic(
+                                            app.brush_editor_draft.name,
+                                            app.brush_editor_draft.shape,
+                                            app.brush_editor_draft.shape_id,
+                                            app.brush_editor_draft.author,
+                                            app.brush_editor_draft.version,
+                                            app.brush_editor_draft.spacing,
+                                            app.brush_editor_draft.hardness,
+                                            app.brush_editor_draft.flow,
+                                            app.brush_editor_draft.scatter,
+                                            app.brush_editor_draft.antialias_level,
+                                        )
+                                        TextInput(
+                                            id: be_author,
+                                            label: tr! { "zh-Hans" => "作者", "zh-Hant" => "作者", "en" => "Author", "ja" => "作者", "ko" => "작성자" },
+                                            current: app.brush_editor_draft.author,
+                                        ) => app.set_brush_draft_basic(
+                                            app.brush_editor_draft.name,
+                                            app.brush_editor_draft.shape,
+                                            app.brush_editor_draft.shape_id,
+                                            app.brush_editor_draft.author,
+                                            app.brush_editor_draft.version,
+                                            app.brush_editor_draft.spacing,
+                                            app.brush_editor_draft.hardness,
+                                            app.brush_editor_draft.flow,
+                                            app.brush_editor_draft.scatter,
+                                            app.brush_editor_draft.antialias_level,
+                                        )
+                                        TextInput(
+                                            id: be_version,
+                                            label: tr! { "zh-Hans" => "版本", "zh-Hant" => "版本", "en" => "Version", "ja" => "バージョン", "ko" => "버전" },
+                                            current: app.brush_editor_draft.version,
+                                        ) => app.set_brush_draft_basic(
+                                            app.brush_editor_draft.name,
+                                            app.brush_editor_draft.shape,
+                                            app.brush_editor_draft.shape_id,
+                                            app.brush_editor_draft.author,
+                                            app.brush_editor_draft.version,
+                                            app.brush_editor_draft.spacing,
+                                            app.brush_editor_draft.hardness,
+                                            app.brush_editor_draft.flow,
+                                            app.brush_editor_draft.scatter,
+                                            app.brush_editor_draft.antialias_level,
+                                        )
+                                    }
+
+                                    Section(title: tr! { "zh-Hans" => "笔尖与图案", "zh-Hant" => "筆尖與圖案", "en" => "Tip & Pattern", "ja" => "先端とパターン", "ko" => "팁 및 패턴" }) {
+                                        Row(gap: 6, align: center) {
+                                            if app.brush_editor_draft.shape_id == "circle" {
+                                                Button(id: be_geo_circle_on, label: tr! { "zh-Hans" => "圆形", "zh-Hant" => "圓形", "en" => "Circle", "ja" => "円形", "ko" => "원형" }, height: 24, variant: sharp_toggle_on) => app.select_brush_draft_shape("circle")
+                                            } else {
+                                                Button(id: be_geo_circle_off, label: tr! { "zh-Hans" => "圆形", "zh-Hant" => "圓形", "en" => "Circle", "ja" => "円形", "ko" => "원형" }, height: 24, variant: sharp_toggle_off) => app.select_brush_draft_shape("circle")
+                                            }
+                                            if app.brush_editor_draft.shape_id == "triangle" {
+                                                Button(id: be_geo_tri_on, label: tr! { "zh-Hans" => "三角形", "zh-Hant" => "三角形", "en" => "Triangle", "ja" => "三角形", "ko" => "삼각형" }, height: 24, variant: sharp_toggle_on) => app.select_brush_draft_shape("triangle")
+                                            } else {
+                                                Button(id: be_geo_tri_off, label: tr! { "zh-Hans" => "三角形", "zh-Hant" => "三角形", "en" => "Triangle", "ja" => "三角形", "ko" => "삼각형" }, height: 24, variant: sharp_toggle_off) => app.select_brush_draft_shape("triangle")
+                                            }
+                                            if app.brush_editor_draft.shape_id == "square" {
+                                                Button(id: be_geo_sq_on, label: tr! { "zh-Hans" => "方形", "zh-Hant" => "方形", "en" => "Square", "ja" => "四角形", "ko" => "사각형" }, height: 24, variant: sharp_toggle_on) => app.select_brush_draft_shape("square")
+                                            } else {
+                                                Button(id: be_geo_sq_off, label: tr! { "zh-Hans" => "方形", "zh-Hant" => "方形", "en" => "Square", "ja" => "四角形", "ko" => "사각형" }, height: 24, variant: sharp_toggle_off) => app.select_brush_draft_shape("square")
+                                            }
+                                            if app.brush_editor_draft.shape_id == "star" {
+                                                Button(id: be_geo_star_on, label: tr! { "zh-Hans" => "星形", "zh-Hant" => "星形", "en" => "Star", "ja" => "星形", "ko" => "별형" }, height: 24, variant: sharp_toggle_on) => app.select_brush_draft_shape("star")
+                                            } else {
+                                                Button(id: be_geo_star_off, label: tr! { "zh-Hans" => "星形", "zh-Hant" => "星形", "en" => "Star", "ja" => "星形", "ko" => "별형" }, height: 24, variant: sharp_toggle_off) => app.select_brush_draft_shape("star")
+                                            }
+                                            Spacer
+                                            Button(
+                                                id: be_import_shape,
+                                                label: tr! { "zh-Hans" => "导入笔尖…", "zh-Hant" => "匯入筆尖…", "en" => "Import Tip…", "ja" => "先端読込…", "ko" => "팁 가져오기…" },
+                                                pick: draft.brush_shape_file,
+                                                files: "picture .svg",
+                                                height: 24,
+                                                variant: sharp_btn,
+                                            ) => draft.brush_shape_pick_trigger.add(1)
+                                        }
+                                        Picker(
+                                            id: be_shape_id,
+                                            label: tr! { "zh-Hans" => "笔尖素材", "zh-Hant" => "筆尖素材", "en" => "Tip Asset", "ja" => "先端アセット", "ko" => "팁 에셋" },
+                                            selected: app.brush_editor_draft.shape_id,
+                                            items: app.brush_shapes,
+                                            key: id,
+                                            item_label: name,
+                                            style: menu,
+                                        ) => app.select_brush_draft_shape(app.brush_editor_draft.shape_id)
+                                        Flow(gap: 4) {
+                                            ForEach(items: app.brush_shapes, key: id) |sh| {
+                                                if app.brush_editor_draft.shape_id == sh.id {
+                                                    Stack(variant: layer_row_active, width: 32, height: 32) {
+                                                        Tooltip(
+                                                            content: tr! { "zh-Hans" => "{t}", "zh-Hant" => "{t}", "en" => "{t}", "ja" => "{t}", "ko" => "{t}"; t: sh.name },
+                                                        ) {
+                                                            Button(
+                                                                id: be_tip_thumb_on,
+                                                                label: sh.name,
+                                                                variant: swatch_btn,
+                                                            ) {
+                                                                Image(
+                                                                    source: sh.tip_preview_url,
+                                                                    width: 28,
+                                                                    height: 28,
+                                                                    fit: contain,
+                                                                    rendering: template,
+                                                                    label: sh.name,
+                                                                )
+                                                            } => app.select_brush_draft_shape(sh.id)
+                                                        }
+                                                    }
+                                                } else {
+                                                    Stack(variant: layer_row, width: 32, height: 32) {
+                                                        Tooltip(
+                                                            content: tr! { "zh-Hans" => "{t}", "zh-Hant" => "{t}", "en" => "{t}", "ja" => "{t}", "ko" => "{t}"; t: sh.name },
+                                                        ) {
+                                                            Button(
+                                                                id: be_tip_thumb_off,
+                                                                label: sh.name,
+                                                                variant: swatch_btn,
+                                                            ) {
+                                                                Image(
+                                                                    source: sh.tip_preview_url,
+                                                                    width: 28,
+                                                                    height: 28,
+                                                                    fit: contain,
+                                                                    rendering: template,
+                                                                    label: sh.name,
+                                                                )
+                                                            } => app.select_brush_draft_shape(sh.id)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Section(title: tr! { "zh-Hans" => "笔触与手感", "zh-Hant" => "筆觸與手感", "en" => "Stroke & Feel", "ja" => "ストローク", "ko" => "획 및 감도" }) {
+                                        Tooltip(
+                                            content: tr! { "zh-Hans" => "笔尖间距", "zh-Hant" => "筆尖間距", "en" => "Stamp Spacing", "ja" => "ブラシ間隔", "ko" => "스탬프 간격" },
+                                            detail: tr! {
+                                                "zh-Hans" => "调节笔尖印章沿路径的步进比例（0.02–2.5）。",
+                                                "zh-Hant" => "調節筆尖印章沿路徑的步進比例（0.02–2.5）。",
+                                                "en" => "Step ratio between tip stamps along the stroke (0.02–2.5).",
+                                                "ja" => "ストローク上のスタンプ間隔比率（0.02〜2.5）を調整します。",
+                                                "ko" => "획을 따라 찍히는 팁 스탬프 간격 비율(0.02~2.5)입니다."
+                                            },
+                                        ) {
+                                            Slider(
+                                                id: be_spacing,
+                                                label: tr! { "zh-Hans" => "间距", "zh-Hant" => "間距", "en" => "Spacing", "ja" => "間隔", "ko" => "간격" },
+                                                current: app.brush_editor_draft.spacing,
+                                                continuous: true,
+                                                min: 0.02,
+                                                max: 2.5,
+                                                step: 0.01,
+                                            ) => app.set_brush_draft_basic(
+                                                app.brush_editor_draft.name,
+                                                app.brush_editor_draft.shape,
+                                                app.brush_editor_draft.shape_id,
+                                                app.brush_editor_draft.author,
+                                                app.brush_editor_draft.version,
+                                                app.brush_editor_draft.spacing,
+                                                app.brush_editor_draft.hardness,
+                                                app.brush_editor_draft.flow,
+                                                app.brush_editor_draft.scatter,
+                                                app.brush_editor_draft.antialias_level,
+                                            )
+                                        }
+                                        Tooltip(
+                                            content: tr! { "zh-Hans" => "笔尖硬度", "zh-Hant" => "筆尖硬度", "en" => "Tip Hardness", "ja" => "先端の硬さ", "ko" => "팁 경도" },
+                                            detail: tr! {
+                                                "zh-Hans" => "控制笔触边缘锐利度（0–1）。",
+                                                "zh-Hant" => "控制筆觸邊緣銳利度（0–1）。",
+                                                "en" => "Control edge falloff sharpness (0–1).",
+                                                "ja" => "筆跡エッジの鮮明さ（0〜1）を調整します。",
+                                                "ko" => "브러시 가장자리 선명도(0~1)를 조절합니다."
+                                            },
+                                        ) {
+                                            Slider(
+                                                id: be_hardness,
+                                                label: tr! { "zh-Hans" => "硬度", "zh-Hant" => "硬度", "en" => "Hardness", "ja" => "硬さ", "ko" => "경도" },
+                                                current: app.brush_editor_draft.hardness,
+                                                continuous: true,
+                                                min: 0,
+                                                max: 1,
+                                                step: 0.01,
+                                            ) => app.set_brush_draft_basic(
+                                                app.brush_editor_draft.name,
+                                                app.brush_editor_draft.shape,
+                                                app.brush_editor_draft.shape_id,
+                                                app.brush_editor_draft.author,
+                                                app.brush_editor_draft.version,
+                                                app.brush_editor_draft.spacing,
+                                                app.brush_editor_draft.hardness,
+                                                app.brush_editor_draft.flow,
+                                                app.brush_editor_draft.scatter,
+                                                app.brush_editor_draft.antialias_level,
+                                            )
+                                        }
+                                        Tooltip(
+                                            content: tr! { "zh-Hans" => "颜料流量", "zh-Hant" => "顏料流量", "en" => "Ink Flow", "ja" => "インク流量", "ko" => "잉크 흐름" },
+                                            detail: tr! {
+                                                "zh-Hans" => "控制单次印章叠加的颜料浓度（0.01–1）。",
+                                                "zh-Hant" => "控制單次印章疊加的顏料濃度（0.01–1）。",
+                                                "en" => "Amount of pigment deposited per stamp (0.01–1).",
+                                                "ja" => "1 スタンプごとの着色量（0.01〜1）を調整します。",
+                                                "ko" => "스탬프당 채색 농도(0.01~1)를 조절합니다."
+                                            },
+                                        ) {
+                                            Slider(
+                                                id: be_flow,
+                                                label: tr! { "zh-Hans" => "流量", "zh-Hant" => "流量", "en" => "Flow", "ja" => "流量", "ko" => "흐름" },
+                                                current: app.brush_editor_draft.flow,
+                                                continuous: true,
+                                                min: 0.01,
+                                                max: 1,
+                                                step: 0.01,
+                                            ) => app.set_brush_draft_basic(
+                                                app.brush_editor_draft.name,
+                                                app.brush_editor_draft.shape,
+                                                app.brush_editor_draft.shape_id,
+                                                app.brush_editor_draft.author,
+                                                app.brush_editor_draft.version,
+                                                app.brush_editor_draft.spacing,
+                                                app.brush_editor_draft.hardness,
+                                                app.brush_editor_draft.flow,
+                                                app.brush_editor_draft.scatter,
+                                                app.brush_editor_draft.antialias_level,
+                                            )
+                                        }
+                                        Tooltip(
+                                            content: tr! { "zh-Hans" => "笔触散布", "zh-Hant" => "筆觸散布", "en" => "Stroke Scatter", "ja" => "散布", "ko" => "브러시 분산" },
+                                            detail: tr! {
+                                                "zh-Hans" => "控制印章沿笔迹法线方向的随机偏移幅度。",
+                                                "zh-Hant" => "控制印章沿筆跡法線方向的隨機偏移幅度。",
+                                                "en" => "Randomly offset stamps perpendicular to the stroke path.",
+                                                "ja" => "ストロークの垂直方向へスタンプをランダム拡散させます。",
+                                                "ko" => "획의 수직 방향으로 스탬프를 무작위 분산시킵니다."
+                                            },
+                                        ) {
+                                            Slider(
+                                                id: be_scatter,
+                                                label: tr! { "zh-Hans" => "散布", "zh-Hant" => "散布", "en" => "Scatter", "ja" => "散布", "ko" => "분산" },
+                                                current: app.brush_editor_draft.scatter,
+                                                continuous: true,
+                                                min: 0,
+                                                max: 1,
+                                                step: 0.02,
+                                            ) => app.set_brush_draft_basic(
+                                                app.brush_editor_draft.name,
+                                                app.brush_editor_draft.shape,
+                                                app.brush_editor_draft.shape_id,
+                                                app.brush_editor_draft.author,
+                                                app.brush_editor_draft.version,
+                                                app.brush_editor_draft.spacing,
+                                                app.brush_editor_draft.hardness,
+                                                app.brush_editor_draft.flow,
+                                                app.brush_editor_draft.scatter,
+                                                app.brush_editor_draft.antialias_level,
+                                            )
+                                        }
+                                        Tooltip(
+                                            content: tr! { "zh-Hans" => "抗锯齿等级", "zh-Hant" => "抗鋸齒等級", "en" => "Antialias Level", "ja" => "アンチエイリアス強度", "ko" => "안티앨리어싱 강도" },
+                                            detail: tr! {
+                                                "zh-Hans" => "0 级保留像素硬边，1–9 级逐步平滑边缘。",
+                                                "zh-Hant" => "0 級保留像素硬邊，1–9 級逐步平滑邊緣。",
+                                                "en" => "0 keeps crisp pixels; 1–9 progressively smooth edges.",
+                                                "ja" => "0 でドット絵風の硬い線、1〜9 で滑らかになります。",
+                                                "ko" => "0은 픽셀 경계 유지, 1~9는 가장자리를 부드럽게 보정합니다."
+                                            },
+                                        ) {
+                                            Slider(
+                                                id: be_aa,
+                                                label: tr! { "zh-Hans" => "抗锯齿 (0–9)", "zh-Hant" => "抗鋸齒 (0–9)", "en" => "Antialias (0–9)", "ja" => "アンチエイリアス (0–9)", "ko" => "안티앨리어싱 (0–9)" },
+                                                current: app.brush_editor_draft.antialias_level,
+                                                continuous: true,
+                                                min: 0,
+                                                max: 9,
+                                                step: 1,
+                                            ) => app.set_brush_draft_basic(
+                                                app.brush_editor_draft.name,
+                                                app.brush_editor_draft.shape,
+                                                app.brush_editor_draft.shape_id,
+                                                app.brush_editor_draft.author,
+                                                app.brush_editor_draft.version,
+                                                app.brush_editor_draft.spacing,
+                                                app.brush_editor_draft.hardness,
+                                                app.brush_editor_draft.flow,
+                                                app.brush_editor_draft.scatter,
+                                                app.brush_editor_draft.antialias_level,
+                                            )
+                                        }
+                                    }
+
+                                    Section(title: tr! { "zh-Hans" => "旋转与笔锋", "zh-Hant" => "旋轉與筆鋒", "en" => "Rotation & Taper", "ja" => "回転と入り抜き", "ko" => "회전 및 테이퍼" }) {
+                                        Switch(
+                                            id: be_rand_rot,
+                                            label: tr! { "zh-Hans" => "随机旋转", "zh-Hant" => "隨機旋轉", "en" => "Random Rotation", "ja" => "ランダム回転", "ko" => "랜덤 회전" },
+                                            checked: app.brush_editor_draft.random_rotation,
+                                        ) => app.set_brush_draft_rotation(
+                                            app.brush_editor_draft.random_rotation,
+                                            app.brush_editor_draft.smooth_rotation,
+                                            app.brush_editor_draft.rotation_jitter,
+                                            app.brush_editor_draft.auto_sharp_taper,
+                                            app.brush_editor_draft.snap_to_pixel,
+                                        )
+                                        Switch(
+                                            id: be_smooth_rot,
+                                            label: tr! { "zh-Hans" => "平滑跟随方向", "zh-Hant" => "平滑跟隨方向", "en" => "Smooth Rotation", "ja" => "方向追従", "ko" => "부드러운 회전" },
+                                            checked: app.brush_editor_draft.smooth_rotation,
+                                        ) => app.set_brush_draft_rotation(
+                                            app.brush_editor_draft.random_rotation,
+                                            app.brush_editor_draft.smooth_rotation,
+                                            app.brush_editor_draft.rotation_jitter,
+                                            app.brush_editor_draft.auto_sharp_taper,
+                                            app.brush_editor_draft.snap_to_pixel,
+                                        )
+                                        Slider(
+                                            id: be_rot_jit,
+                                            label: tr! { "zh-Hans" => "旋转抖动", "zh-Hant" => "旋轉抖動", "en" => "Rotation Jitter", "ja" => "回転ジッター", "ko" => "회전 지터" },
+                                            current: app.brush_editor_draft.rotation_jitter,
+                                            continuous: true,
+                                            min: 0,
+                                            max: 1,
+                                            step: 0.01,
+                                        ) => app.set_brush_draft_rotation(
+                                            app.brush_editor_draft.random_rotation,
+                                            app.brush_editor_draft.smooth_rotation,
+                                            app.brush_editor_draft.rotation_jitter,
+                                            app.brush_editor_draft.auto_sharp_taper,
+                                            app.brush_editor_draft.snap_to_pixel,
+                                        )
+                                        Switch(
+                                            id: be_taper,
+                                            label: tr! { "zh-Hans" => "自动锐尖收笔", "zh-Hant" => "自動銳尖收筆", "en" => "Auto Sharp Taper", "ja" => "自動シャープ抜き", "ko" => "자동 뾰족한 끝" },
+                                            checked: app.brush_editor_draft.auto_sharp_taper,
+                                        ) => app.set_brush_draft_rotation(
+                                            app.brush_editor_draft.random_rotation,
+                                            app.brush_editor_draft.smooth_rotation,
+                                            app.brush_editor_draft.rotation_jitter,
+                                            app.brush_editor_draft.auto_sharp_taper,
+                                            app.brush_editor_draft.snap_to_pixel,
+                                        )
+                                        Switch(
+                                            id: be_snap,
+                                            label: tr! { "zh-Hans" => "对齐像素网格", "zh-Hant" => "對齊像素網格", "en" => "Snap to Pixel", "ja" => "ピクセルスナップ", "ko" => "픽셀 스냅" },
+                                            checked: app.brush_editor_draft.snap_to_pixel,
+                                        ) => app.set_brush_draft_rotation(
+                                            app.brush_editor_draft.random_rotation,
+                                            app.brush_editor_draft.smooth_rotation,
+                                            app.brush_editor_draft.rotation_jitter,
+                                            app.brush_editor_draft.auto_sharp_taper,
+                                            app.brush_editor_draft.snap_to_pixel,
+                                        )
+                                    }
+
+                                    Section(title: tr! { "zh-Hans" => "中空描边", "zh-Hant" => "中空描邊", "en" => "Hollow Stroke", "ja" => "中抜き線", "ko" => "속빈 선" }) {
+                                        Switch(
+                                            id: be_hollow,
+                                            label: tr! { "zh-Hans" => "启用中空", "zh-Hant" => "啟用中空", "en" => "Hollow Enabled", "ja" => "中抜き有効", "ko" => "속빈 선 사용" },
+                                            checked: app.brush_editor_draft.hollow_enabled,
+                                        ) => app.set_brush_draft_hollow(
+                                            app.brush_editor_draft.hollow_enabled,
+                                            app.brush_editor_draft.hollow_ratio,
+                                            app.brush_editor_draft.hollow_erase_occluded_parts,
+                                        )
+                                        if app.brush_editor_draft.hollow_enabled {
+                                            Slider(
+                                                id: be_hollow_r,
+                                                label: tr! { "zh-Hans" => "中空比例", "zh-Hant" => "中空比例", "en" => "Hollow Ratio", "ja" => "中抜き比率", "ko" => "속빈 비율" },
+                                                current: app.brush_editor_draft.hollow_ratio,
+                                                continuous: true,
+                                                min: 0.05,
+                                                max: 0.95,
+                                                step: 0.01,
+                                            ) => app.set_brush_draft_hollow(
+                                                app.brush_editor_draft.hollow_enabled,
+                                                app.brush_editor_draft.hollow_ratio,
+                                                app.brush_editor_draft.hollow_erase_occluded_parts,
+                                            )
+                                            Tooltip(
+                                                content: tr! { "zh-Hans" => "擦除重叠内部", "zh-Hant" => "擦除重疊內部", "en" => "Erase Occluded Parts", "ja" => "重なり内部を消去", "ko" => "겹친 내부 지우기" },
+                                                detail: tr! {
+                                                    "zh-Hans" => "开启后同图层后画的中空线条会吃掉与下方线条重合的内部，保持清晰遮挡。",
+                                                    "zh-Hant" => "開啟後同圖層後畫的中空線條會吃掉與下方線條重合的內部，保持清晰遮擋。",
+                                                    "en" => "Let newer hollow strokes punch through overlapping lines on the same layer.",
+                                                    "ja" => "同一レイヤーで後から描いた中抜き線が下層の重なりを隠します。",
+                                                    "ko" => "같은 레이어에서 나중에 그린 속빈 선이 아래 선의 겹친 내부를 지웁니다."
+                                                },
+                                            ) {
+                                                Switch(
+                                                    id: be_hollow_er,
+                                                    label: tr! { "zh-Hans" => "擦除重叠内部", "zh-Hant" => "擦除重疊內部", "en" => "Erase Occluded Parts", "ja" => "重なり内部を消去", "ko" => "겹친 내부 지우기" },
+                                                    checked: app.brush_editor_draft.hollow_erase_occluded_parts,
+                                                ) => app.set_brush_draft_hollow(
+                                                    app.brush_editor_draft.hollow_enabled,
+                                                    app.brush_editor_draft.hollow_ratio,
+                                                    app.brush_editor_draft.hollow_erase_occluded_parts,
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Section(title: tr! { "zh-Hans" => "网点纸 (Screentone)", "zh-Hant" => "網點紙 (Screentone)", "en" => "Screentone", "ja" => "スクリーントーン", "ko" => "스크린톤" }) {
+                                        Switch(
+                                            id: be_tone_on,
+                                            label: tr! { "zh-Hans" => "启用网点", "zh-Hant" => "啟用網點", "en" => "Screentone Enabled", "ja" => "トーン有効", "ko" => "스크린톤 사용" },
+                                            checked: app.brush_editor_draft.screentone_enabled,
+                                        ) => app.set_brush_draft_screentone(
+                                            app.brush_editor_draft.screentone_enabled,
+                                            app.brush_editor_draft.screentone_shape,
+                                            app.brush_editor_draft.screentone_spacing,
+                                            app.brush_editor_draft.screentone_dot_size,
+                                            app.brush_editor_draft.screentone_rotation,
+                                            app.brush_editor_draft.screentone_softness,
+                                        )
+                                        if app.brush_editor_draft.screentone_enabled {
+                                            Picker(
+                                                id: be_tone_shape,
+                                                label: tr! { "zh-Hans" => "网点形状", "zh-Hant" => "網點形狀", "en" => "Dot Shape", "ja" => "網点形状", "ko" => "도트 모양" },
+                                                selected: app.brush_editor_draft.screentone_shape,
+                                                style: segmented,
+                                            ) => app.set_brush_draft_screentone(
+                                                app.brush_editor_draft.screentone_enabled,
+                                                app.brush_editor_draft.screentone_shape,
+                                                app.brush_editor_draft.screentone_spacing,
+                                                app.brush_editor_draft.screentone_dot_size,
+                                                app.brush_editor_draft.screentone_rotation,
+                                                app.brush_editor_draft.screentone_softness,
+                                            )
+                                            Tooltip(
+                                                content: tr! { "zh-Hans" => "网点间距", "zh-Hant" => "網點間距", "en" => "Screentone Spacing", "ja" => "網点間隔", "ko" => "망점 간격" },
+                                                detail: tr! {
+                                                    "zh-Hans" => "控制相邻网点中心的像素距离（2–200 px），数值越小网屏越细腻。",
+                                                    "zh-Hant" => "控制相鄰網點中心的像素距離（2–200 px），數值越小網屏越細膩。",
+                                                    "en" => "Distance in pixels between halftone cells (2–200 px).",
+                                                    "ja" => "隣接する網点中心の距離（2〜200 px）です。",
+                                                    "ko" => "인접한 도트 중심 간 픽셀 거리(2~200 px)입니다."
+                                                },
+                                            ) {
+                                                Slider(
+                                                    id: be_tone_sp,
+                                                    label: tr! { "zh-Hans" => "网点间距", "zh-Hant" => "網點間距", "en" => "Tone Spacing", "ja" => "線数間隔", "ko" => "톤 간격" },
+                                                    current: app.brush_editor_draft.screentone_spacing,
+                                                    continuous: true,
+                                                    min: 2,
+                                                    max: 200,
+                                                    step: 1,
+                                                ) => app.set_brush_draft_screentone(
+                                                    app.brush_editor_draft.screentone_enabled,
+                                                    app.brush_editor_draft.screentone_shape,
+                                                    app.brush_editor_draft.screentone_spacing,
+                                                    app.brush_editor_draft.screentone_dot_size,
+                                                    app.brush_editor_draft.screentone_rotation,
+                                                    app.brush_editor_draft.screentone_softness,
+                                                )
+                                            }
+                                            Slider(
+                                                id: be_tone_dot,
+                                                label: tr! { "zh-Hans" => "网点大小", "zh-Hant" => "網點大小", "en" => "Dot Size", "ja" => "網点サイズ", "ko" => "도트 크기" },
+                                                current: app.brush_editor_draft.screentone_dot_size,
+                                                continuous: true,
+                                                min: 0.05,
+                                                max: 1,
+                                                step: 0.01,
+                                            ) => app.set_brush_draft_screentone(
+                                                app.brush_editor_draft.screentone_enabled,
+                                                app.brush_editor_draft.screentone_shape,
+                                                app.brush_editor_draft.screentone_spacing,
+                                                app.brush_editor_draft.screentone_dot_size,
+                                                app.brush_editor_draft.screentone_rotation,
+                                                app.brush_editor_draft.screentone_softness,
+                                            )
+                                            Tooltip(
+                                                content: tr! { "zh-Hans" => "网点角度", "zh-Hant" => "網點角度", "en" => "Screentone Angle", "ja" => "網点角度", "ko" => "스크린톤 각도" },
+                                                detail: tr! {
+                                                    "zh-Hans" => "旋转网点排列倾角（-90°–90°），常用 45° 可减少摩尔纹。",
+                                                    "zh-Hant" => "旋轉網點排列傾角（-90°–90°），常用 45° 可減少摩爾紋。",
+                                                    "en" => "Rotate the halftone screen grid (-90°–90°); 45° minimizes moiré.",
+                                                    "ja" => "トーン格子の回転角（-90°〜90°）です。45° が定番です。",
+                                                    "ko" => "망점 격자의 회전 각도(-90°~90°)입니다."
+                                                },
+                                            ) {
+                                                Slider(
+                                                    id: be_tone_rot,
+                                                    label: tr! { "zh-Hans" => "网点角度", "zh-Hant" => "網點角度", "en" => "Angle", "ja" => "角度", "ko" => "각도" },
+                                                    current: app.brush_editor_draft.screentone_rotation,
+                                                    continuous: true,
+                                                    min: -90,
+                                                    max: 90,
+                                                    step: 1,
+                                                ) => app.set_brush_draft_screentone(
+                                                    app.brush_editor_draft.screentone_enabled,
+                                                    app.brush_editor_draft.screentone_shape,
+                                                    app.brush_editor_draft.screentone_spacing,
+                                                    app.brush_editor_draft.screentone_dot_size,
+                                                    app.brush_editor_draft.screentone_rotation,
+                                                    app.brush_editor_draft.screentone_softness,
+                                                )
+                                            }
+                                            Slider(
+                                                id: be_tone_soft,
+                                                label: tr! { "zh-Hans" => "网点柔边", "zh-Hant" => "網點柔邊", "en" => "Softness", "ja" => "ぼかし", "ko" => "부드러움" },
+                                                current: app.brush_editor_draft.screentone_softness,
+                                                continuous: true,
+                                                min: 0,
+                                                max: 1,
+                                                step: 0.01,
+                                            ) => app.set_brush_draft_screentone(
+                                                app.brush_editor_draft.screentone_enabled,
+                                                app.brush_editor_draft.screentone_shape,
+                                                app.brush_editor_draft.screentone_spacing,
+                                                app.brush_editor_draft.screentone_dot_size,
+                                                app.brush_editor_draft.screentone_rotation,
+                                                app.brush_editor_draft.screentone_softness,
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
-                }
 
-                Divider
-                Row(gap: 8, align: center) {
-                    Spacer
-                    Button(
-                        id: bl_close,
-                        label: tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Close", "ja" => "閉じる", "ko" => "닫기" },
-                        role: cancel,
-                        variant: sharp_btn,
-                    ) => app.close_dialog()
-                }
-            }
-            }
-        } => app.close_dialog()
-    }
-}
-
-/// 7b. Brush Editor modal: all 23 brush preset attributes + tip shapes list.
-#[component]
-pub fn brush_editor_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
-    ui! {
-        Modal(width: 600, height: 580, cover: compact) {
-            Stack(variant: modal_surface) {
-            Column(gap: 10, padding: 18) {
-                Text(
-                    content: tr! {
-                        "zh-Hans" => "笔刷编辑器 · {name}",
-                        "zh-Hant" => "筆刷編輯器 · {name}",
-                        "en" => "Brush Editor · {name}",
-                        "ja" => "ブラシエディター · {name}",
-                        "ko" => "브러시 편집기 · {name}";
-                        name: app.brush_editor_draft.name
-                    },
-                    style: headline,
-                )
-                Divider
-
-                ScrollView {
-                    Form {
-                        Section(title: tr! { "zh-Hans" => "笔尖与基础属性", "zh-Hant" => "筆尖與基礎屬性", "en" => "Tip & Stroke", "ja" => "先端と基本設定", "ko" => "팁 및 기본 속성" }) {
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "笔刷预设名称",
-                                    "zh-Hant" => "筆刷預設名稱",
-                                    "en" => "Brush Preset Name",
-                                    "ja" => "ブラシプリセット名",
-                                    "ko" => "브러시 프리셋 이름"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "自定义该笔刷在笔刷库与快捷栏中显示的识别名称。",
-                                    "zh-Hant" => "自訂該筆刷在筆刷庫與快捷列中顯示的識別名稱。",
-                                    "en" => "Set the display name shown in the Brush Library and quick-access palette.",
-                                    "ja" => "ブラシライブラリやパレットに表示される識別名を設定します。",
-                                    "ko" => "브러시 라이브러리와 빠른 팔레트에 표시되는 브러시 이름을 설정합니다."
-                                },
-                            ) {
-                                TextInput(
-                                    id: be_name,
-                                    label: tr! { "zh-Hans" => "名称", "zh-Hant" => "名稱", "en" => "Name", "ja" => "名前", "ko" => "이름" },
-                                    current: app.brush_editor_draft.name,
-                                ) => app.set_brush_draft_basic(
-                                    app.brush_editor_draft.name,
-                                    app.brush_editor_draft.shape,
-                                    app.brush_editor_draft.shape_id,
-                                    app.brush_editor_draft.author,
-                                    app.brush_editor_draft.version,
-                                    app.brush_editor_draft.spacing,
-                                    app.brush_editor_draft.hardness,
-                                    app.brush_editor_draft.flow,
-                                    app.brush_editor_draft.scatter,
-                                    app.brush_editor_draft.antialias_level,
-                                )
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "笔刷作者",
-                                    "zh-Hant" => "筆刷作者",
-                                    "en" => "Brush Author",
-                                    "ja" => "ブラシ作者",
-                                    "ko" => "브러시 작성자"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "记录制作者署名信息，导出 .mrb 笔刷文件时一并保留。",
-                                    "zh-Hant" => "記錄製作者署名資訊，匯出 .mrb 筆刷檔案時一併保留。",
-                                    "en" => "Store creator credit metadata that travels with exported .mrb brush files.",
-                                    "ja" => "制作者の署名メタデータを記録し、.mrb 書出時に保持します。",
-                                    "ko" => "제작자 정보를 기록하며 .mrb 브러시 내보내기 시 함께 저장됩니다."
-                                },
-                            ) {
-                                TextInput(
-                                    id: be_author,
-                                    label: tr! { "zh-Hans" => "作者", "zh-Hant" => "作者", "en" => "Author", "ja" => "作者", "ko" => "작성자" },
-                                    current: app.brush_editor_draft.author,
-                                ) => app.set_brush_draft_basic(
-                                    app.brush_editor_draft.name,
-                                    app.brush_editor_draft.shape,
-                                    app.brush_editor_draft.shape_id,
-                                    app.brush_editor_draft.author,
-                                    app.brush_editor_draft.version,
-                                    app.brush_editor_draft.spacing,
-                                    app.brush_editor_draft.hardness,
-                                    app.brush_editor_draft.flow,
-                                    app.brush_editor_draft.scatter,
-                                    app.brush_editor_draft.antialias_level,
-                                )
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "笔刷版本",
-                                    "zh-Hant" => "筆刷版本",
-                                    "en" => "Brush Version",
-                                    "ja" => "ブラシバージョン",
-                                    "ko" => "브러시 버전"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "标记笔刷预设的版本号，便于更新迭代与团队资产管理。",
-                                    "zh-Hant" => "標記筆刷預設的版本號，便於更新迭代與團隊資產管理。",
-                                    "en" => "Tag a version number on the preset to track updates when sharing brushes.",
-                                    "ja" => "プリセットの版数を記録し、更新管理や共有時に識別しやすくします。",
-                                    "ko" => "프리셋 버전 번호를 기록해 업데이트 및 공유 시 버전을 구분합니다."
-                                },
-                            ) {
-                                TextInput(
-                                    id: be_version,
-                                    label: tr! { "zh-Hans" => "版本", "zh-Hant" => "版本", "en" => "Version", "ja" => "バージョン", "ko" => "버전" },
-                                    current: app.brush_editor_draft.version,
-                                ) => app.set_brush_draft_basic(
-                                    app.brush_editor_draft.name,
-                                    app.brush_editor_draft.shape,
-                                    app.brush_editor_draft.shape_id,
-                                    app.brush_editor_draft.author,
-                                    app.brush_editor_draft.version,
-                                    app.brush_editor_draft.spacing,
-                                    app.brush_editor_draft.hardness,
-                                    app.brush_editor_draft.flow,
-                                    app.brush_editor_draft.scatter,
-                                    app.brush_editor_draft.antialias_level,
-                                )
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "基础笔尖形状",
-                                    "zh-Hant" => "基礎筆尖形狀",
-                                    "en" => "Base Tip Shape",
-                                    "ja" => "基本先端形状",
-                                    "ko" => "기본 팁 모양"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "切换圆形、方形、三角形、五角星等内置几何笔尖，决定基础笔触轮廓。",
-                                    "zh-Hant" => "切換圓形、方形、三角形、五角星等內建幾何筆尖，決定基礎筆觸輪廓。",
-                                    "en" => "Choose built-in geometric tips (Circle, Square, Triangle, Star) that define stroke silhouette.",
-                                    "ja" => "円形・正方形・三角形・星形などの内蔵ジオメトリ先端を切り替えます。",
-                                    "ko" => "원형, 사각형, 삼각형, 별 등 기본 기하학 팁 모양을 선택해 필선 윤곽을 결정합니다."
-                                },
-                            ) {
-                                Picker(
-                                    id: be_shape,
-                                    label: tr! { "zh-Hans" => "基础笔尖", "zh-Hant" => "基礎筆尖", "en" => "Tip Shape", "ja" => "先端形状", "ko" => "팁 모양" },
-                                    selected: app.brush_editor_draft.shape,
-                                    style: segmented,
-                                ) => app.set_brush_draft_basic(
-                                    app.brush_editor_draft.name,
-                                    app.brush_editor_draft.shape,
-                                    app.brush_editor_draft.shape_id,
-                                    app.brush_editor_draft.author,
-                                    app.brush_editor_draft.version,
-                                    app.brush_editor_draft.spacing,
-                                    app.brush_editor_draft.hardness,
-                                    app.brush_editor_draft.flow,
-                                    app.brush_editor_draft.scatter,
-                                    app.brush_editor_draft.antialias_level,
-                                )
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "自定义笔尖素材",
-                                    "zh-Hant" => "自訂筆尖素材",
-                                    "en" => "Custom Tip Asset",
-                                    "ja" => "カスタム先端アセット",
-                                    "ko" => "커스텀 팁 에셋"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "选用已导入的 .svg/.png 纹理笔尖，塑造铅笔、炭笔或装饰笔触质感。",
-                                    "zh-Hant" => "選用已匯入的 .svg/.png 紋理筆尖，塑造鉛筆、炭筆或裝飾筆觸質感。",
-                                    "en" => "Bind an imported .svg or .png texture stamp for pencil, charcoal, or decorative brushes.",
-                                    "ja" => "取り込んだ .svg/.png テクスチャ先端を割り当て、鉛筆や木炭などの質感を作ります。",
-                                    "ko" => "가져온 .svg/.png 텍스처 팁을 적용해 연필, 목탄 또는 장식 질감을 표현합니다."
-                                },
-                            ) {
-                                Picker(
-                                    id: be_shape_id,
-                                    label: tr! { "zh-Hans" => "笔尖素材", "zh-Hant" => "筆尖素材", "en" => "Tip Asset", "ja" => "先端アセット", "ko" => "팁 에셋" },
-                                    selected: app.brush_editor_draft.shape_id,
-                                    items: app.brush_shapes,
-                                    key: id,
-                                    item_label: name,
-                                    style: menu,
-                                ) => app.set_brush_draft_basic(
-                                    app.brush_editor_draft.name,
-                                    app.brush_editor_draft.shape,
-                                    app.brush_editor_draft.shape_id,
-                                    app.brush_editor_draft.author,
-                                    app.brush_editor_draft.version,
-                                    app.brush_editor_draft.spacing,
-                                    app.brush_editor_draft.hardness,
-                                    app.brush_editor_draft.flow,
-                                    app.brush_editor_draft.scatter,
-                                    app.brush_editor_draft.antialias_level,
-                                )
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "笔尖间距",
-                                    "zh-Hant" => "筆尖間距",
-                                    "en" => "Stamp Spacing",
-                                    "ja" => "ブラシ間隔",
-                                    "ko" => "브러시 간격"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "控制连续笔尖印章的间隔比例；数值越低线条越连贯，越高呈点状排列。",
-                                    "zh-Hant" => "控制連續筆尖印章的間隔比例；數值越低線條越連貫，越高呈點狀排列。",
-                                    "en" => "Distance ratio between consecutive tip stamps; lower makes smooth lines, higher separates dots.",
-                                    "ja" => "スタンプ同士の間隔比率です。低いほど滑らかな線、高いほど点線状になります。",
-                                    "ko" => "연속 스탬프 사이의 간격 비율입니다. 낮을수록 매끄럽고 높을수록 점선처럼 찍힙니다."
-                                },
-                            ) {
-                                Slider(
-                                    id: be_spacing,
-                                    label: tr! { "zh-Hans" => "间距", "zh-Hant" => "間距", "en" => "Spacing", "ja" => "間隔", "ko" => "간격" },
-                                    current: app.brush_editor_draft.spacing,
-                                    continuous: true,
-                                    min: 0.02,
-                                    max: 2.5,
-                                    step: 0.01,
-                                ) => app.set_brush_draft_basic(
-                                    app.brush_editor_draft.name,
-                                    app.brush_editor_draft.shape,
-                                    app.brush_editor_draft.shape_id,
-                                    app.brush_editor_draft.author,
-                                    app.brush_editor_draft.version,
-                                    app.brush_editor_draft.spacing,
-                                    app.brush_editor_draft.hardness,
-                                    app.brush_editor_draft.flow,
-                                    app.brush_editor_draft.scatter,
-                                    app.brush_editor_draft.antialias_level,
-                                )
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "笔尖硬度",
-                                    "zh-Hant" => "筆尖硬度",
-                                    "en" => "Tip Hardness",
-                                    "ja" => "先端の硬さ",
-                                    "ko" => "팁 경도"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "控制笔触边缘的锐利度（0–1）；数值越高越硬朗，越低边缘羽化越柔和。",
-                                    "zh-Hant" => "控制筆觸邊緣的銳利度（0–1）；數值越高越硬朗，越低邊緣羽化越柔和。",
-                                    "en" => "Control edge falloff sharpness (0–1); higher gives crisp hard strokes, lower creates soft airbrushing.",
-                                    "ja" => "筆跡エッジの鮮明さ（0〜1）を調整します。高いほど硬く、低いほど柔らかくぼけます。",
-                                    "ko" => "브러시 가장자리의 선명도(0~1)를 조절합니다. 높을수록 또렷하고 낮을수록 부드럽게 번집니다."
-                                },
-                            ) {
-                                Slider(
-                                    id: be_hardness,
-                                    label: tr! { "zh-Hans" => "硬度", "zh-Hant" => "硬度", "en" => "Hardness", "ja" => "硬さ", "ko" => "경도" },
-                                    current: app.brush_editor_draft.hardness,
-                                    continuous: true,
-                                    min: 0,
-                                    max: 1,
-                                    step: 0.01,
-                                ) => app.set_brush_draft_basic(
-                                    app.brush_editor_draft.name,
-                                    app.brush_editor_draft.shape,
-                                    app.brush_editor_draft.shape_id,
-                                    app.brush_editor_draft.author,
-                                    app.brush_editor_draft.version,
-                                    app.brush_editor_draft.spacing,
-                                    app.brush_editor_draft.hardness,
-                                    app.brush_editor_draft.flow,
-                                    app.brush_editor_draft.scatter,
-                                    app.brush_editor_draft.antialias_level,
-                                )
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "颜料流量",
-                                    "zh-Hant" => "顏料流量",
-                                    "en" => "Ink Flow",
-                                    "ja" => "インク流量",
-                                    "ko" => "잉크 흐름"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "控制单次印章叠加的颜料浓度；数值越低越适合轻柔叠色与水彩过渡。",
-                                    "zh-Hant" => "控制單次印章疊加的顏料濃度；數值越低越適合輕柔疊色與水彩過渡。",
-                                    "en" => "Amount of pigment deposited per stamp; lower values allow gradual glazing and smooth shading.",
-                                    "ja" => "1 スタンプごとの着色量を調整します。低いほど重ね塗りや滑らかなグラデーションに適します。",
-                                    "ko" => "스탬프당 채색 농도를 조절합니다. 낮을수록 부드러운 덧칠과 수채화 같은 명암 표현에 좋습니다."
-                                },
-                            ) {
-                                Slider(
-                                    id: be_flow,
-                                    label: tr! { "zh-Hans" => "流量", "zh-Hant" => "流量", "en" => "Flow", "ja" => "流量", "ko" => "흐름" },
-                                    current: app.brush_editor_draft.flow,
-                                    continuous: true,
-                                    min: 0.01,
-                                    max: 1,
-                                    step: 0.01,
-                                ) => app.set_brush_draft_basic(
-                                    app.brush_editor_draft.name,
-                                    app.brush_editor_draft.shape,
-                                    app.brush_editor_draft.shape_id,
-                                    app.brush_editor_draft.author,
-                                    app.brush_editor_draft.version,
-                                    app.brush_editor_draft.spacing,
-                                    app.brush_editor_draft.hardness,
-                                    app.brush_editor_draft.flow,
-                                    app.brush_editor_draft.scatter,
-                                    app.brush_editor_draft.antialias_level,
-                                )
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "笔触散布",
-                                    "zh-Hant" => "筆觸散布",
-                                    "en" => "Stroke Scatter",
-                                    "ja" => "散布",
-                                    "ko" => "브러시 분산"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "控制印章沿笔迹法线方向的随机偏移幅度，数值越高颗粒散布越开阔。",
-                                    "zh-Hant" => "控制印章沿筆跡法線方向的隨機偏移幅度，數值越高顆粒散布越開闊。",
-                                    "en" => "Randomly offset stamps perpendicular to the stroke path; higher values disperse particles wider.",
-                                    "ja" => "ストロークに対して垂直方向へスタンプをランダム拡散させます。高いほど広く散ります。",
-                                    "ko" => "획 경로 수직 방향으로 스탬프를 무작위 분산시킵니다. 높을수록 입자가 넓게 퍼집니다."
-                                },
-                            ) {
-                                Slider(
-                                    id: be_scatter,
-                                    label: tr! { "zh-Hans" => "散布", "zh-Hant" => "散布", "en" => "Scatter", "ja" => "散布", "ko" => "분산" },
-                                    current: app.brush_editor_draft.scatter,
-                                    continuous: true,
-                                    min: 0,
-                                    max: 1,
-                                    step: 0.02,
-                                ) => app.set_brush_draft_basic(
-                                    app.brush_editor_draft.name,
-                                    app.brush_editor_draft.shape,
-                                    app.brush_editor_draft.shape_id,
-                                    app.brush_editor_draft.author,
-                                    app.brush_editor_draft.version,
-                                    app.brush_editor_draft.spacing,
-                                    app.brush_editor_draft.hardness,
-                                    app.brush_editor_draft.flow,
-                                    app.brush_editor_draft.scatter,
-                                    app.brush_editor_draft.antialias_level,
-                                )
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "抗锯齿等级",
-                                    "zh-Hant" => "抗鋸齒等級",
-                                    "en" => "Antialias Level",
-                                    "ja" => "アンチエイリアス強度",
-                                    "ko" => "안티앨리어싱 강도"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "为笔触边缘增加多重采样平滑（0–9）；0 级保留像素硬边，越高越平滑。",
-                                    "zh-Hant" => "為筆觸邊緣增加多重取樣平滑（0–9）；0 級保留像素硬邊，越高越平滑。",
-                                    "en" => "Apply edge multisampling (0–9); 0 keeps crisp binary pixels while higher levels smooth edges.",
-                                    "ja" => "筆跡の縁を滑らかにします（0〜9）。0 はドット絵風の硬い線、高いほど滑らかになります。",
-                                    "ko" => "브러시 경계를 부드럽게 보정합니다(0~9). 0은 픽셀 경계를 유지하며 높을수록 매끄러워집니다."
-                                },
-                            ) {
-                                Slider(
-                                    id: be_aa,
-                                    label: tr! { "zh-Hans" => "抗锯齿 (0–9)", "zh-Hant" => "抗鋸齒 (0–9)", "en" => "Antialias (0–9)", "ja" => "アンチエイリアス (0–9)", "ko" => "안티앨리어싱 (0–9)" },
-                                    current: app.brush_editor_draft.antialias_level,
-                                    continuous: true,
-                                    min: 0,
-                                    max: 9,
-                                    step: 1,
-                                ) => app.set_brush_draft_basic(
-                                    app.brush_editor_draft.name,
-                                    app.brush_editor_draft.shape,
-                                    app.brush_editor_draft.shape_id,
-                                    app.brush_editor_draft.author,
-                                    app.brush_editor_draft.version,
-                                    app.brush_editor_draft.spacing,
-                                    app.brush_editor_draft.hardness,
-                                    app.brush_editor_draft.flow,
-                                    app.brush_editor_draft.scatter,
-                                    app.brush_editor_draft.antialias_level,
-                                )
-                            }
+                    Divider
+                    Row(gap: 8, align: center) {
+                        if app.brush_editor_draft.is_builtin {
+                            Button(
+                                id: bs_reset,
+                                label: tr! { "zh-Hans" => "恢复默认", "zh-Hant" => "恢復預設", "en" => "Reset Default", "ja" => "初期設定に戻す", "ko" => "기본값 복원" },
+                                variant: sharp_btn,
+                            ) => app.reset_brush_preset(app.brush_editor_draft.id)
                         }
-                        Section(title: tr! { "zh-Hans" => "旋转与笔锋", "zh-Hant" => "旋轉與筆鋒", "en" => "Rotation & Taper", "ja" => "回転と入り抜き", "ko" => "회전 및 테이퍼" }) {
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "随机旋转",
-                                    "zh-Hant" => "隨機旋轉",
-                                    "en" => "Random Rotation",
-                                    "ja" => "ランダム回転",
-                                    "ko" => "랜덤 회전"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "开启后每个笔尖印章均随机旋转角度，适合方形、星形与肌理笔刷。",
-                                    "zh-Hant" => "開啟後每個筆尖印章均隨機旋轉角度，適合方形、星形與肌理筆刷。",
-                                    "en" => "Randomly rotate each tip stamp along the stroke for organic texture, square, or star tips.",
-                                    "ja" => "スタンプごとに先端角度をランダム回転させ、四角・星形や質感ブラシを自然に演出します。",
-                                    "ko" => "획의 각 스탬프를 무작위 각도로 회전해 사각형, 별, 질감 브러시를 자연스럽게 표현합니다."
-                                },
-                            ) {
-                                Switch(
-                                    id: be_rand_rot,
-                                    label: tr! { "zh-Hans" => "随机旋转", "zh-Hant" => "隨機旋轉", "en" => "Random Rotation", "ja" => "ランダム回転", "ko" => "랜덤 회전" },
-                                    checked: app.brush_editor_draft.random_rotation,
-                                ) => app.set_brush_draft_rotation(
-                                    app.brush_editor_draft.random_rotation,
-                                    app.brush_editor_draft.smooth_rotation,
-                                    app.brush_editor_draft.rotation_jitter,
-                                    app.brush_editor_draft.auto_sharp_taper,
-                                    app.brush_editor_draft.snap_to_pixel,
-                                )
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "平滑跟随方向",
-                                    "zh-Hant" => "平滑跟隨方向",
-                                    "en" => "Smooth Follow Direction",
-                                    "ja" => "進行方向への追従",
-                                    "ko" => "진행 방향 부드러운 추적"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "让非圆形笔尖随运笔切线方向平滑转向，模拟扁头马克笔或书法笔锋。",
-                                    "zh-Hant" => "讓非圓形筆尖隨運筆切線方向平滑轉向，模擬扁頭馬克筆或書法筆鋒。",
-                                    "en" => "Align non-circular tips smoothly along the stroke tangent like a chisel marker or flat brush.",
-                                    "ja" => "非円形ブラシ先端を運筆方向へ滑らかに追従させ、平筆やカリグラフィ表現にします。",
-                                    "ko" => "비원형 팁이 획의 진행 방향을 부드럽게 따라가 납작 붓이나 마커 느낌을 냅니다."
-                                },
-                            ) {
-                                Switch(
-                                    id: be_smooth_rot,
-                                    label: tr! { "zh-Hans" => "平滑跟随方向", "zh-Hant" => "平滑跟隨方向", "en" => "Smooth Rotation", "ja" => "方向追従", "ko" => "부드러운 회전" },
-                                    checked: app.brush_editor_draft.smooth_rotation,
-                                ) => app.set_brush_draft_rotation(
-                                    app.brush_editor_draft.random_rotation,
-                                    app.brush_editor_draft.smooth_rotation,
-                                    app.brush_editor_draft.rotation_jitter,
-                                    app.brush_editor_draft.auto_sharp_taper,
-                                    app.brush_editor_draft.snap_to_pixel,
-                                )
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "旋转抖动",
-                                    "zh-Hant" => "旋轉抖動",
-                                    "en" => "Rotation Jitter",
-                                    "ja" => "回転ジッター",
-                                    "ko" => "회전 지터"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "控制笔尖角度的随机偏转幅度（0–1），数值越高笔触纹理越自然多变。",
-                                    "zh-Hant" => "控制筆尖角度的隨機偏轉幅度（0–1），數值越高筆觸紋理越自然多變。",
-                                    "en" => "Set random angle variance per stamp (0–1); higher values create livelier textured strokes.",
-                                    "ja" => "先端角度のランダムな揺らぎ幅（0〜1）です。高いほど自然な質感変化が出ます。",
-                                    "ko" => "스탬프마다 적용되는 무작위 각도 변동폭(0~1)입니다. 높을수록 질감이 다채로워집니다."
-                                },
-                            ) {
-                                Slider(
-                                    id: be_rot_jit,
-                                    label: tr! { "zh-Hans" => "旋转抖动", "zh-Hant" => "旋轉抖動", "en" => "Rotation Jitter", "ja" => "回転ジッター", "ko" => "회전 지터" },
-                                    current: app.brush_editor_draft.rotation_jitter,
-                                    continuous: true,
-                                    min: 0,
-                                    max: 1,
-                                    step: 0.01,
-                                ) => app.set_brush_draft_rotation(
-                                    app.brush_editor_draft.random_rotation,
-                                    app.brush_editor_draft.smooth_rotation,
-                                    app.brush_editor_draft.rotation_jitter,
-                                    app.brush_editor_draft.auto_sharp_taper,
-                                    app.brush_editor_draft.snap_to_pixel,
-                                )
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "自动锐尖收笔",
-                                    "zh-Hant" => "自動銳尖收筆",
-                                    "en" => "Auto Sharp Taper",
-                                    "ja" => "自動シャープ入り抜き",
-                                    "ko" => "자동 뾰족한 시작/끝"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "自动收窄笔划起笔与收笔末端，无需重压即可画出赛璐璐利落尖峰。",
-                                    "zh-Hant" => "自動收窄筆劃起筆與收筆末端，無需重壓即可畫出賽璐璐俐落尖峰。",
-                                    "en" => "Automatically taper stroke entry and exit into crisp cel-style pointed ends.",
-                                    "ja" => "ストロークの入りと抜きを自動で細く尖らせ、アニメ線画らしいキレを出します。",
-                                    "ko" => "획의 시작과 끝을 자동으로 날카롭게 가늘어지게 해 깔끔한 셀 선화를 그립니다."
-                                },
-                            ) {
-                                Switch(
-                                    id: be_taper,
-                                    label: tr! { "zh-Hans" => "自动锐尖收笔", "zh-Hant" => "自動銳尖收筆", "en" => "Auto Sharp Taper", "ja" => "自動シャープ抜き", "ko" => "자동 뾰족한 끝" },
-                                    checked: app.brush_editor_draft.auto_sharp_taper,
-                                ) => app.set_brush_draft_rotation(
-                                    app.brush_editor_draft.random_rotation,
-                                    app.brush_editor_draft.smooth_rotation,
-                                    app.brush_editor_draft.rotation_jitter,
-                                    app.brush_editor_draft.auto_sharp_taper,
-                                    app.brush_editor_draft.snap_to_pixel,
-                                )
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "对齐像素网格",
-                                    "zh-Hant" => "對齊像素網格",
-                                    "en" => "Snap to Pixel Grid",
-                                    "ja" => "ピクセルグリッド吸着",
-                                    "ko" => "픽셀 격자 스냅"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "将落笔坐标吸附至整数像素格，配合 0 级抗锯齿用于精准像素画绘制。",
-                                    "zh-Hant" => "將落筆座標吸附至整數像素格，配合 0 級抗鋸齒用於精準像素畫繪製。",
-                                    "en" => "Lock stamp coordinates to integer pixels; pair with level-0 antialiasing for crisp pixel art.",
-                                    "ja" => "描画座標を整数ピクセルへ揃え、アンチエイリアス 0 と合わせて精密なドット絵を描きます。",
-                                    "ko" => "좌표를 정수 픽셀에 맞춰 안티앨리어싱 0과 함께 정밀한 픽셀 아트를 그립니다."
-                                },
-                            ) {
-                                Switch(
-                                    id: be_snap,
-                                    label: tr! { "zh-Hans" => "对齐像素网格", "zh-Hant" => "對齊像素網格", "en" => "Snap to Pixel", "ja" => "ピクセルスナップ", "ko" => "픽셀 스냅" },
-                                    checked: app.brush_editor_draft.snap_to_pixel,
-                                ) => app.set_brush_draft_rotation(
-                                    app.brush_editor_draft.random_rotation,
-                                    app.brush_editor_draft.smooth_rotation,
-                                    app.brush_editor_draft.rotation_jitter,
-                                    app.brush_editor_draft.auto_sharp_taper,
-                                    app.brush_editor_draft.snap_to_pixel,
-                                )
-                            }
-                        }
-                        Section(title: tr! { "zh-Hans" => "中空描边", "zh-Hant" => "中空描邊", "en" => "Hollow Stroke", "ja" => "中抜き線", "ko" => "속빈 선" }) {
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "启用中空描边",
-                                    "zh-Hant" => "啟用中空描邊",
-                                    "en" => "Hollow Stroke",
-                                    "ja" => "中抜き描線を有効化",
-                                    "ko" => "속빈 선 사용"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "将笔划中心挖空仅保留外圈轮廓，适合空心字、发丝轮廓或双线装饰。",
-                                    "zh-Hant" => "將筆劃中心挖空僅保留外圈輪廓，適合空心字、髮絲輪廓或雙線裝飾。",
-                                    "en" => "Carve out the stroke interior to draw outlined hollow ribbons, hair strands, or double lines.",
-                                    "ja" => "ストロークの内側を抜き、外周の輪郭線のみを描画します。飾り線や髪束に便利です。",
-                                    "ko" => "획의 내부를 비우고 외곽 윤곽만 그려 속빈 글씨, 머리카락 다발, 이중선 표현에 유용합니다."
-                                },
-                            ) {
-                                Switch(
-                                    id: be_hollow,
-                                    label: tr! { "zh-Hans" => "启用中空", "zh-Hant" => "啟用中空", "en" => "Hollow Enabled", "ja" => "中抜き有効", "ko" => "속빈 선 사용" },
-                                    checked: app.brush_editor_draft.hollow_enabled,
-                                ) => app.set_brush_draft_hollow(
-                                    app.brush_editor_draft.hollow_enabled,
-                                    app.brush_editor_draft.hollow_ratio,
-                                    app.brush_editor_draft.hollow_erase_occluded_parts,
-                                )
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "中空描边比率",
-                                    "zh-Hant" => "中空描邊比率",
-                                    "en" => "Hollow Stroke Ratio",
-                                    "ja" => "中抜き比率",
-                                    "ko" => "속빈 선 비율"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "调整空心内径占比（0.05–0.95），数值越高内部空心越大、外描边越细。",
-                                    "zh-Hant" => "調整空心內徑佔比（0.05–0.95），數值越高內部空心越大、外描邊越細。",
-                                    "en" => "Control inner cutout ratio (0.05–0.95); higher values widen the hollow core and thin the outline.",
-                                    "ja" => "内側の抜き幅割合（0.05〜0.95）です。高いほど中空が広く外枠が細くなります。",
-                                    "ko" => "내부 빈 영역의 비율(0.05~0.95)입니다. 값이 높을수록 속이 넓어지고 외곽선이 얇아집니다."
-                                },
-                            ) {
-                                Slider(
-                                    id: be_hollow_r,
-                                    label: tr! { "zh-Hans" => "中空比例", "zh-Hant" => "中空比例", "en" => "Hollow Ratio", "ja" => "中抜き比率", "ko" => "속빈 비율" },
-                                    current: app.brush_editor_draft.hollow_ratio,
-                                    continuous: true,
-                                    min: 0.05,
-                                    max: 0.95,
-                                    step: 0.01,
-                                ) => app.set_brush_draft_hollow(
-                                    app.brush_editor_draft.hollow_enabled,
-                                    app.brush_editor_draft.hollow_ratio,
-                                    app.brush_editor_draft.hollow_erase_occluded_parts,
-                                )
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "擦除重叠内部（吃掉重合）",
-                                    "zh-Hant" => "擦除重疊內部（吃掉重合）",
-                                    "en" => "Erase Occluded Parts",
-                                    "ja" => "重なり内部を消去",
-                                    "ko" => "겹친 내부 지우기"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "开启后同图层后画的中空线条会吃掉与下方线条重合的内部，保持清晰遮挡。",
-                                    "zh-Hant" => "開啟後同圖層後畫的中空線條會吃掉與下方線條重合的內部，保持清晰遮擋。",
-                                    "en" => "Let newer hollow strokes punch through overlapping lines on the same layer for clean overlaps.",
-                                    "ja" => "同一レイヤーで後から描いた中抜き線が、下にある線の重なり部分を綺麗に隠します。",
-                                    "ko" => "같은 레이어에서 나중에 그린 속빈 선이 아래 선의 겹치는 내부를 깔끔하게 가립니다."
-                                },
-                            ) {
-                                Switch(
-                                    id: be_hollow_er,
-                                    label: tr! { "zh-Hans" => "擦除重叠内部", "zh-Hant" => "擦除重疊內部", "en" => "Erase Occluded Parts", "ja" => "重なり内部を消去", "ko" => "겹친 내부 지우기" },
-                                    checked: app.brush_editor_draft.hollow_erase_occluded_parts,
-                                ) => app.set_brush_draft_hollow(
-                                    app.brush_editor_draft.hollow_enabled,
-                                    app.brush_editor_draft.hollow_ratio,
-                                    app.brush_editor_draft.hollow_erase_occluded_parts,
-                                )
-                            }
-                        }
-                        Section(title: tr! { "zh-Hans" => "网点纸 (Screentone)", "zh-Hant" => "網點紙 (Screentone)", "en" => "Screentone", "ja" => "スクリーントーン", "ko" => "스크린톤" }) {
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "启用网点纸",
-                                    "zh-Hant" => "啟用網點紙",
-                                    "en" => "Enable Screentone",
-                                    "ja" => "スクリーントーン有効",
-                                    "ko" => "스크린톤 사용"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "在笔触覆盖区域按固定网屏铺设漫画网点，快速绘制日系黑白网点阴影。",
-                                    "zh-Hant" => "在筆觸覆蓋區域按固定網屏鋪設漫畫網點，快速繪製日系黑白網點陰影。",
-                                    "en" => "Fill strokes with a screen-aligned halftone pattern for manga shading and retro print textures.",
-                                    "ja" => "描いた範囲に固定グリッドの漫画網点パターンを貼り込み、陰影を素早く表現します。",
-                                    "ko" => "브러시 영역에 고정 망점 패턴을 채워 만화 톤 명암을 빠르게 표현합니다."
-                                },
-                            ) {
-                                Switch(
-                                    id: be_tone_on,
-                                    label: tr! { "zh-Hans" => "启用网点", "zh-Hant" => "啟用網點", "en" => "Screentone Enabled", "ja" => "トーン有効", "ko" => "스크린톤 사용" },
-                                    checked: app.brush_editor_draft.screentone_enabled,
-                                ) => app.set_brush_draft_screentone(
-                                    app.brush_editor_draft.screentone_enabled,
-                                    app.brush_editor_draft.screentone_shape,
-                                    app.brush_editor_draft.screentone_spacing,
-                                    app.brush_editor_draft.screentone_dot_size,
-                                    app.brush_editor_draft.screentone_rotation,
-                                    app.brush_editor_draft.screentone_softness,
-                                )
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "网点形状",
-                                    "zh-Hant" => "網點形狀",
-                                    "en" => "Screentone Dot Shape",
-                                    "ja" => "網点形状",
-                                    "ko" => "망점 모양"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "切换圆形、方形或线条等半调网点几何样式，匹配不同漫画氛围。",
-                                    "zh-Hant" => "切換圓形、方形或線條等半調網點幾何樣式，匹配不同漫畫氛圍。",
-                                    "en" => "Choose the halftone cell geometry (dot, square, line) to suit your manga style.",
-                                    "ja" => "丸・四角・線などのトーン形状を切り替え、作品トーンに合わせます。",
-                                    "ko" => "원형, 사각형, 선 등 하프톤 도트 형태를 전환해 만화 분위기에 맞춥니다."
-                                },
-                            ) {
-                                Picker(
-                                    id: be_tone_shape,
-                                    label: tr! { "zh-Hans" => "网点形状", "zh-Hant" => "網點形狀", "en" => "Dot Shape", "ja" => "網点形状", "ko" => "도트 모양" },
-                                    selected: app.brush_editor_draft.screentone_shape,
-                                    style: segmented,
-                                ) => app.set_brush_draft_screentone(
-                                    app.brush_editor_draft.screentone_enabled,
-                                    app.brush_editor_draft.screentone_shape,
-                                    app.brush_editor_draft.screentone_spacing,
-                                    app.brush_editor_draft.screentone_dot_size,
-                                    app.brush_editor_draft.screentone_rotation,
-                                    app.brush_editor_draft.screentone_softness,
-                                )
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "网点间距",
-                                    "zh-Hant" => "網點間距",
-                                    "en" => "Screentone Spacing",
-                                    "ja" => "網点間隔",
-                                    "ko" => "망점 간격"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "控制相邻网点中心的像素距离（2–64 px），数值越小网屏线数越细腻。",
-                                    "zh-Hant" => "控制相鄰網點中心的像素距離（2–64 px），數值越小網屏線數越細膩。",
-                                    "en" => "Distance in pixels between halftone cells (2–64 px); smaller values produce finer screen rulings.",
-                                    "ja" => "隣接する網点中心の距離（2〜64 px）です。小さいほど線数が高く繊細になります。",
-                                    "ko" => "인접한 도트 중심 간 픽셀 거리(2~64 px)입니다. 작을수록 촘촘한 고선수가 됩니다."
-                                },
-                            ) {
-                                Slider(
-                                    id: be_tone_sp,
-                                    label: tr! { "zh-Hans" => "网点间距", "zh-Hant" => "網點間距", "en" => "Tone Spacing", "ja" => "線数間隔", "ko" => "톤 간격" },
-                                    current: app.brush_editor_draft.screentone_spacing,
-                                    continuous: true,
-                                    min: 2,
-                                    max: 64,
-                                    step: 1,
-                                ) => app.set_brush_draft_screentone(
-                                    app.brush_editor_draft.screentone_enabled,
-                                    app.brush_editor_draft.screentone_shape,
-                                    app.brush_editor_draft.screentone_spacing,
-                                    app.brush_editor_draft.screentone_dot_size,
-                                    app.brush_editor_draft.screentone_rotation,
-                                    app.brush_editor_draft.screentone_softness,
-                                )
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "网点大小",
-                                    "zh-Hant" => "網點大小",
-                                    "en" => "Screentone Dot Size",
-                                    "ja" => "網点サイズ",
-                                    "ko" => "도트 크기"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "控制单个网点占网格的面积比例（0.05–1），数值越高网点灰度越深。",
-                                    "zh-Hant" => "控制單個網點佔網格的面積比例（0.05–1），數值越高網點灰度越深。",
-                                    "en" => "Control dot coverage within each cell (0.05–1); higher values create darker tonal density.",
-                                    "ja" => "1 マスに対する網点の占有率（0.05〜1）です。高いほど濃度が暗くなります。",
-                                    "ko" => "셀 안에서 망점이 차지하는 비율(0.05~1)입니다. 값이 높을수록 톤 농도가 짙어집니다."
-                                },
-                            ) {
-                                Slider(
-                                    id: be_tone_dot,
-                                    label: tr! { "zh-Hans" => "网点大小", "zh-Hant" => "網點大小", "en" => "Dot Size", "ja" => "網点サイズ", "ko" => "도트 크기" },
-                                    current: app.brush_editor_draft.screentone_dot_size,
-                                    continuous: true,
-                                    min: 0.05,
-                                    max: 1,
-                                    step: 0.01,
-                                ) => app.set_brush_draft_screentone(
-                                    app.brush_editor_draft.screentone_enabled,
-                                    app.brush_editor_draft.screentone_shape,
-                                    app.brush_editor_draft.screentone_spacing,
-                                    app.brush_editor_draft.screentone_dot_size,
-                                    app.brush_editor_draft.screentone_rotation,
-                                    app.brush_editor_draft.screentone_softness,
-                                )
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "网点角度",
-                                    "zh-Hant" => "網點角度",
-                                    "en" => "Screentone Angle",
-                                    "ja" => "網点角度",
-                                    "ko" => "스크린톤 각도"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "旋转网点排列倾角（0°–180°），常用 45° 可减少视觉网格感与摩尔纹。",
-                                    "zh-Hant" => "旋轉網點排列傾角（0°–180°），常用 45° 可減少視覺網格感與摩爾紋。",
-                                    "en" => "Rotate the halftone screen grid (0°–180°); 45° is standard to avoid harsh grid moiré.",
-                                    "ja" => "トーン格子の回転角（0°〜180°）を設定します。45° が定番でモアレを抑えます。",
-                                    "ko" => "망점 격자의 회전 각도(0°~180°)를 조절합니다. 45°가 격자감과 모아레를 줄이는 표준입니다."
-                                },
-                            ) {
-                                Slider(
-                                    id: be_tone_rot,
-                                    label: tr! { "zh-Hans" => "网点角度", "zh-Hant" => "網點角度", "en" => "Angle", "ja" => "角度", "ko" => "각도" },
-                                    current: app.brush_editor_draft.screentone_rotation,
-                                    continuous: true,
-                                    min: 0,
-                                    max: 180,
-                                    step: 1,
-                                ) => app.set_brush_draft_screentone(
-                                    app.brush_editor_draft.screentone_enabled,
-                                    app.brush_editor_draft.screentone_shape,
-                                    app.brush_editor_draft.screentone_spacing,
-                                    app.brush_editor_draft.screentone_dot_size,
-                                    app.brush_editor_draft.screentone_rotation,
-                                    app.brush_editor_draft.screentone_softness,
-                                )
-                            }
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "网点柔边",
-                                    "zh-Hant" => "網點柔邊",
-                                    "en" => "Screentone Softness",
-                                    "ja" => "網点のぼかし",
-                                    "ko" => "망점 부드러움"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "控制网点边缘的羽化程度（0–1）；设为 0 保留印刷级二值锐利网点。",
-                                    "zh-Hant" => "控制網點邊緣的羽化程度（0–1）；設為 0 保留印刷級二值銳利網點。",
-                                    "en" => "Feather halftone dot edges (0–1); set to 0 for crisp print-ready binary dots.",
-                                    "ja" => "網点輪郭の柔らかさ（0〜1）です。0 にすると印刷向けのクッキリした二値網点になります。",
-                                    "ko" => "도트 가장자리의 번짐 정도(0~1)입니다. 0이면 인쇄용 선명한 이진 망점을 유지합니다."
-                                },
-                            ) {
-                                Slider(
-                                    id: be_tone_soft,
-                                    label: tr! { "zh-Hans" => "网点柔边", "zh-Hant" => "網點柔邊", "en" => "Softness", "ja" => "ぼかし", "ko" => "부드러움" },
-                                    current: app.brush_editor_draft.screentone_softness,
-                                    continuous: true,
-                                    min: 0,
-                                    max: 1,
-                                    step: 0.01,
-                                ) => app.set_brush_draft_screentone(
-                                    app.brush_editor_draft.screentone_enabled,
-                                    app.brush_editor_draft.screentone_shape,
-                                    app.brush_editor_draft.screentone_spacing,
-                                    app.brush_editor_draft.screentone_dot_size,
-                                    app.brush_editor_draft.screentone_rotation,
-                                    app.brush_editor_draft.screentone_softness,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Divider
-                Row(gap: 8, align: center) {
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "导入笔尖素材",
-                            "zh-Hant" => "匯入筆尖素材",
-                            "en" => "Import Tip Asset",
-                            "ja" => "先端素材を読み込み",
-                            "ko" => "팁 에셋 가져오기"
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "从本地导入 .svg 或 .png 图案并立即加入当前笔尖素材列表。",
-                            "zh-Hant" => "從本機匯入 .svg 或 .png 圖案並立即加入目前筆尖素材清單。",
-                            "en" => "Load a local .svg or .png shape and add it to the brush tip picker immediately.",
-                            "ja" => "ローカルの .svg/.png 画像を取り込み、先端アセット一覧へ追加します。",
-                            "ko" => "로컬 .svg/.png 모양을 불러와 즉시 팁 에셋 목록에 추가합니다."
-                        },
-                    ) {
+                        Spacer
                         Button(
-                            id: be_import_shape,
-                            label: tr! { "zh-Hans" => "导入笔尖…", "zh-Hant" => "匯入筆尖…", "en" => "Import Tip…", "ja" => "先端読込…", "ko" => "팁 가져오기…" },
-                            pick: draft.brush_shape_file,
-                            files: "picture .svg",
+                            id: bs_close,
+                            label: tr! { "zh-Hans" => "取消", "zh-Hant" => "取消", "en" => "Cancel", "ja" => "キャンセル", "ko" => "취소" },
+                            role: cancel,
                             variant: sharp_btn,
-                        ) => draft.brush_shape_pick_trigger.add(1)
-                    }
-                    Spacer
-                    Button(id: be_cancel, label: tr! { "zh-Hans" => "取消", "zh-Hant" => "取消", "en" => "Cancel", "ja" => "キャンセル", "ko" => "취소" }, role: cancel, variant: sharp_btn) => app.close_dialog()
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "保存笔刷修改",
-                            "zh-Hant" => "儲存筆刷修改",
-                            "en" => "Save Brush Changes",
-                            "ja" => "ブラシ変更を保存",
-                            "ko" => "브러시 변경 사항 저장"
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "将当前编辑的所有笔尖、旋转、中空与网点参数写回该笔刷预设。",
-                            "zh-Hant" => "將目前編輯的所有筆尖、旋轉、中空與網點參數寫回該筆刷預設。",
-                            "en" => "Commit all edited tip, rotation, hollow stroke, and screentone attributes to this preset.",
-                            "ja" => "編集中の先端・回転・中抜き・トーン設定をこのプリセットへ保存します。",
-                            "ko" => "편집한 팁, 회전, 속빈 선 및 스크린톤 속성을 이 브러시 프리셋에 저장합니다."
-                        },
-                    ) {
-                        Button(id: be_save, label: tr! { "zh-Hans" => "保存笔刷", "zh-Hant" => "儲存筆刷", "en" => "Save Brush", "ja" => "保存", "ko" => "저장" }, prominence: prominent, variant: sharp_primary) => app.save_brush_draft()
+                        ) => app.close_dialog()
+                        Button(
+                            id: bs_save,
+                            label: tr! { "zh-Hans" => "保存笔刷", "zh-Hant" => "儲存筆刷", "en" => "Save Brush", "ja" => "保存", "ko" => "저장" },
+                            prominence: prominent,
+                            variant: sharp_primary,
+                        ) => app.save_brush_draft()
                     }
                 }
-            }
             }
         } => app.close_dialog()
     }
@@ -3564,17 +3346,84 @@ pub fn filter_params_controls(app: misarin::Client) -> impl View {
                     }
                 }
                 FilterKind::ScanPaperDrawing => {
-                    Text(
+                    Tooltip(
                         content: tr! {
-                            "zh-Hans" => "白纸去背（保留黑/红/蓝/绿线稿）",
-                            "zh-Hant" => "白紙去背（保留黑/紅/藍/綠線稿）",
-                            "en" => "Paper to alpha (preserves line art)",
-                            "ja" => "白紙透過（線画を保持）",
-                            "ko" => "흰 종이 투명화 (선화 유지)"
+                            "zh-Hans" => "黑场阈值",
+                            "zh-Hant" => "黑場門檻",
+                            "en" => "Black Point",
+                            "ja" => "黒レベル",
+                            "ko" => "블랙 레벨"
                         },
-                        style: caption,
-                        emphasis: secondary,
-                    )
+                        detail: tr! {
+                            "zh-Hans" => "设定转为纯黑的暗部起点（0–100），收紧较浅铅笔灰线。",
+                            "zh-Hant" => "設定轉為純黑的暗部起點（0–100），收緊較淺鉛筆灰線。",
+                            "en" => "Set the shadow cutoff clipped to opaque line art (0–100).",
+                            "ja" => "線画として不透明に固定する暗部レベル（0〜100）を設定します。",
+                            "ko" => "선화로 불투명하게 고정할 암부 기준(0~100)을 설정합니다."
+                        },
+                    ) {
+                        Slider(
+                            id: flt_scan_bwb,
+                            label: tr! { "zh-Hans" => "黑场", "zh-Hant" => "黑場", "en" => "Black", "ja" => "黒レベル", "ko" => "블랙" },
+                            current: app.filter_session.bw_black,
+                            continuous: true,
+                            min: 0,
+                            max: 100,
+                            step: 1,
+                        ) => app.set_filter_params(app.filter_session.bw_black, app.filter_session.bw_white, app.filter_session.bw_midtone, 0)
+                    }
+                    Tooltip(
+                        content: tr! {
+                            "zh-Hans" => "白场阈值",
+                            "zh-Hant" => "白場門檻",
+                            "en" => "White Point",
+                            "ja" => "白レベル",
+                            "ko" => "화이트 레벨"
+                        },
+                        detail: tr! {
+                            "zh-Hans" => "设定透为全透明白纸的亮部终点（0–100），清除纸张底噪同时保留彩色线稿。",
+                            "zh-Hant" => "設定透為全透明白紙的亮部終點（0–100），清除紙張底噪同時保留彩色線稿。",
+                            "en" => "Set the paper highlight cutoff keyed to transparent (0–100) while preserving colored ink.",
+                            "ja" => "白紙背景として透過させる明部しきい値（0〜100）です。色線画は保持されます。",
+                            "ko" => "종이 배경을 투명하게 제거할 명부 기준(0~100)이며 컬러 선화는 유지됩니다."
+                        },
+                    ) {
+                        Slider(
+                            id: flt_scan_bww,
+                            label: tr! { "zh-Hans" => "白场", "zh-Hant" => "白場", "en" => "White", "ja" => "白レベル", "ko" => "화이트" },
+                            current: app.filter_session.bw_white,
+                            continuous: true,
+                            min: 0,
+                            max: 100,
+                            step: 1,
+                        ) => app.set_filter_params(app.filter_session.bw_black, app.filter_session.bw_white, app.filter_session.bw_midtone, 0)
+                    }
+                    Tooltip(
+                        content: tr! {
+                            "zh-Hans" => "中间调",
+                            "zh-Hant" => "中間調",
+                            "en" => "Midtone",
+                            "ja" => "中間調",
+                            "ko" => "중간톤"
+                        },
+                        detail: tr! {
+                            "zh-Hans" => "调节灰阶过渡重心（-100 至 100），控制细线抗锯齿浓淡。",
+                            "zh-Hant" => "調節灰階過渡重心（-100 至 100），控制細線抗鋸齒濃淡。",
+                            "en" => "Shift grayscale midtone gamma (-100 to 100) to tune fine line density.",
+                            "ja" => "中間階調（-100〜100）を調整し、細線の濃淡を整えます。",
+                            "ko" => "중간 명암 비중(-100~100)을 조절해 가는 선의 농도를 맞춥니다."
+                        },
+                    ) {
+                        Slider(
+                            id: flt_scan_bwm,
+                            label: tr! { "zh-Hans" => "中间调", "zh-Hant" => "中間調", "en" => "Midtone", "ja" => "中間調", "ko" => "중간톤" },
+                            current: app.filter_session.bw_midtone,
+                            continuous: true,
+                            min: -100,
+                            max: 100,
+                            step: 1,
+                        ) => app.set_filter_params(app.filter_session.bw_black, app.filter_session.bw_white, app.filter_session.bw_midtone, 0)
+                    }
                 }
                 FilterKind::Invert => {
                     Text(
@@ -3835,15 +3684,17 @@ pub fn palette_manager_modal(
                                                         ) => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
                                                     }
                                                 }
-                                                IconButton(
-                                                    id: pm_del_active,
-                                                    icon: "assets/icons/trash.svg",
-                                                    font_size: 11,
-                                                    height: 22,
-                                                    prominence: plain,
-                                                    variant: sharp_tool,
-                                                    label: tr! { "zh-Hans" => "删除", "zh-Hant" => "刪除", "en" => "Delete", "ja" => "削除", "ko" => "삭제" },
-                                                ) => app.remove_palette_card(card.id)
+                                                if !card.is_builtin {
+                                                    IconButton(
+                                                        id: pm_del_active,
+                                                        icon: "assets/icons/trash.svg",
+                                                        font_size: 11,
+                                                        height: 22,
+                                                        prominence: plain,
+                                                        variant: sharp_tool,
+                                                        label: tr! { "zh-Hans" => "删除", "zh-Hant" => "刪除", "en" => "Delete", "ja" => "削除", "ko" => "삭제" },
+                                                    ) => app.remove_palette_card(card.id)
+                                                }
                                             }
 
                                             if draft.palette_rename_card_id == card.id {
@@ -3999,15 +3850,17 @@ pub fn palette_manager_modal(
                                                         ) => app.export_palette_file(card.id, draft.palette_export_format, draft.export_palette_path)
                                                     }
                                                 }
-                                                IconButton(
-                                                    id: pm_del_idle,
-                                                    icon: "assets/icons/trash.svg",
-                                                    font_size: 11,
-                                                    height: 22,
-                                                    prominence: plain,
-                                                    variant: sharp_tool,
-                                                    label: tr! { "zh-Hans" => "删除", "zh-Hant" => "刪除", "en" => "Delete", "ja" => "削除", "ko" => "삭제" },
-                                                ) => app.remove_palette_card(card.id)
+                                                if !card.is_builtin {
+                                                    IconButton(
+                                                        id: pm_del_idle,
+                                                        icon: "assets/icons/trash.svg",
+                                                        font_size: 11,
+                                                        height: 22,
+                                                        prominence: plain,
+                                                        variant: sharp_tool,
+                                                        label: tr! { "zh-Hans" => "删除", "zh-Hant" => "刪除", "en" => "Delete", "ja" => "削除", "ko" => "삭제" },
+                                                    ) => app.remove_palette_card(card.id)
+                                                }
                                             }
 
                                             if draft.palette_rename_card_id == card.id {

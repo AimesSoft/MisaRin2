@@ -2546,7 +2546,7 @@ impl CanvasState {
     }
 }
 
-pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widget> {
+pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Widget> {
     let area = gtk::DrawingArea::new();
     area.set_hexpand(true);
     area.set_vexpand(true);
@@ -3498,15 +3498,12 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
     area.add_controller(pinch_rot);
 
     // 5. Keyboard modifiers, direct canvas text editing (IME + navigation + clipboard + styles),
-    //    and non-text canvas shortcuts (Space pan, Shift/Alt/Ctrl, Ctrl+Z/Shift+Z/0)
+    //    and non-text canvas Space pan (Ctrl+Z/Shift+Z/0 are owned by the global MenuBar).
     let key_ctrl = gtk::EventControllerKey::new();
     {
         let state = state.clone();
         let area_c = area.clone();
         let im_c = im.clone();
-        let on_undo = actions.undo.clone();
-        let on_redo = actions.redo.clone();
-        let on_reset = actions.reset_view.clone();
         key_ctrl.connect_key_pressed(move |ctrl, key, _, mod_state| {
             let mut m = 0u32;
             if mod_state.contains(gdk::ModifierType::SHIFT_MASK) { m |= MOD_SHIFT; }
@@ -3769,22 +3766,6 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                 st.space_pressed = true;
                 st.sync_widget_cursor(&area_c);
                 return glib::Propagation::Stop;
-            }
-            if mod_state.contains(gdk::ModifierType::CONTROL_MASK) {
-                if key == gdk::Key::z || key == gdk::Key::Z {
-                    drop(st);
-                    if mod_state.contains(gdk::ModifierType::SHIFT_MASK) {
-                        on_redo();
-                    } else {
-                        on_undo();
-                    }
-                    return glib::Propagation::Stop;
-                }
-                if key == gdk::Key::_0 {
-                    drop(st);
-                    on_reset();
-                    return glib::Propagation::Stop;
-                }
             }
             glib::Propagation::Proceed
         });

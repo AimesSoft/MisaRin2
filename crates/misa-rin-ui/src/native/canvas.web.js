@@ -3054,6 +3054,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   }
 
   const onWindowKeyDown = (e) => {
+    if (e.defaultPrevented) return;
     const bridge = getBridge();
     if (isEditableElement(document.activeElement, imeProxy)) return;
 
@@ -3071,21 +3072,6 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       }
       e.preventDefault();
       return;
-    }
-
-    if (
-      (e.ctrlKey || e.metaKey) &&
-      (document.activeElement === container || document.activeElement === document.body)
-    ) {
-      const k = e.key.toLowerCase();
-      if (k === "z") {
-        e.preventDefault();
-        if (e.shiftKey) actions.redo?.();
-        else actions.undo?.();
-      } else if (e.key === "0") {
-        e.preventDefault();
-        actions.resetView?.();
-      }
     }
   };
 

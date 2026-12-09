@@ -163,6 +163,7 @@ struct LoadedPlugin {
     manifest: PluginManifest,
     source: PluginSource,
     root_dir: Option<PathBuf>,
+    assets_vfs: Option<Arc<HashMap<String, Vec<u8>>>>,
     entry_source: String,
     icon_url: MediaSource,
     enabled: bool,
@@ -405,6 +406,8 @@ pub struct PluginManager {
     state_file_path: PathBuf,
     persisted: PersistedPluginsState,
     plugins: Vec<LoadedPlugin>,
+    #[cfg(target_family = "wasm")]
+    wasm_packages: BTreeMap<String, Vec<u8>>,
     pending_evals: Vec<PendingPluginEval>,
     pub store: PluginStoreClient,
     pub last_notice: String,
@@ -425,11 +428,14 @@ impl PluginManager {
             state_file_path,
             persisted,
             plugins: Vec::new(),
+            #[cfg(target_family = "wasm")]
+            wasm_packages: BTreeMap::new(),
             pending_evals: Vec::new(),
             store: PluginStoreClient::new(),
             last_notice: String::new(),
         };
         mgr.refresh();
+        mgr.store.start_restore_persisted();
         mgr
     }
 
@@ -464,6 +470,13 @@ impl PluginManager {
             .find(|p| p.manifest.id == plugin_id)
             .and_then(|p| p.root_dir.as_ref().map(|d| d.join("assets")))
             .filter(|d| d.is_dir())
+    }
+
+    pub fn plugin_assets_vfs(&self, plugin_id: &str) -> Option<Arc<HashMap<String, Vec<u8>>>> {
+        self.plugins
+            .iter()
+            .find(|p| p.manifest.id == plugin_id)
+            .and_then(|p| p.assets_vfs.clone())
     }
 
     pub fn is_enabled(&self, plugin_id: &str) -> bool {
@@ -508,6 +521,16 @@ impl PluginManager {
                 for plugin in
                     scan_plugin_dir(&self.user_plugins_dir, PluginSource::User, &self.persisted)
                 {
+                    discovered.insert(plugin.manifest.id.clone(), plugin);
+                }
+            }
+        }
+
+        // 3. On Web (`wasm32`), reconstruct installed user plugins from in-memory `.msr` packages.
+        #[cfg(target_family = "wasm")]
+        {
+            for bytes in self.wasm_packages.values() {
+                if let Ok(plugin) = load_plugin_from_zip_bytes(bytes, None, &self.persisted) {
                     discovered.insert(plugin.manifest.id.clone(), plugin);
                 }
             }
@@ -565,12 +588,17 @@ impl PluginManager {
         Ok(was_enabled && !enabled)
     }
 
-    /// Install an external plugin from a local directory (containing `plugin.json`) or `.zip`/`.mrplugin` archive.
+    /// Install an external plugin from a local directory (containing `plugin.json`) or `.msr`/`.zip`/`.mrplugin` archive.
     pub fn install_from_path(&mut self, raw_path: &str) -> Result<String, String> {
         #[cfg(target_family = "wasm")]
         {
-            let _ = raw_path;
-            return Err("Web 端暂不支持本地文件系统插件安装".to_string());
+            let trimmed = raw_path.trim();
+            if trimmed.is_empty() {
+                return Err("插件路径为空".to_string());
+            }
+            let bytes = file_io::read_bytes(trimmed)
+                .map_err(|e| format!("读取本地插件包失败: {e}"))?;
+            return self.install_from_zip_bytes(&bytes, None);
         }
         #[cfg(not(target_family = "wasm"))]
         {
@@ -632,175 +660,161 @@ impl PluginManager {
         }
     }
 
-    #[cfg(not(target_family = "wasm"))]
     pub fn install_from_zip_bytes(
         &mut self,
         bytes: &[u8],
         expected_store: Option<&StoreListing>,
     ) -> Result<String, String> {
-        use std::io::{Cursor, Read};
-
-        const MAX_FILES: usize = 2048;
-        const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
-
-        let cursor = Cursor::new(bytes);
-        let mut archive = zip::ZipArchive::new(cursor)
-            .map_err(|e| format!("不是有效的 .msr / .zip / .mrplugin 插件包: {e}"))?;
-        if archive.len() > MAX_FILES {
-            return Err(format!("插件压缩包文件数过多（超过 {MAX_FILES}）"));
+        #[cfg(target_family = "wasm")]
+        {
+            let plugin = load_plugin_from_zip_bytes(bytes, expected_store, &self.persisted)?;
+            let id = plugin.manifest.id.clone();
+            let title = plugin.manifest.title.clone();
+            let default_enabled = plugin.manifest.default_enabled;
+            self.wasm_packages.insert(id.clone(), bytes.to_vec());
+            crate::web_plugin_bridge::idb_put_plugin(&id, bytes);
+            self.persisted.enabled.insert(id.clone(), default_enabled);
+            save_persisted_state(&self.state_file_path, &self.persisted);
+            self.refresh();
+            self.last_notice = format!("已安装插件: {title}");
+            return Ok(id);
         }
 
-        // First pass: validate all entry paths against traversal and locate `pack.json` or `plugin.json`.
-        let mut entry_paths: Vec<(usize, PathBuf, bool)> = Vec::with_capacity(archive.len());
-        let mut manifest_idx_and_prefix: Option<(usize, Option<PathBuf>, bool)> = None;
-        let mut total_uncompressed: u64 = 0;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            use std::io::{Cursor, Read};
 
-        for i in 0..archive.len() {
-            let file = archive
-                .by_index(i)
-                .map_err(|e| format!("读取压缩包条目失败: {e}"))?;
-            let rel = sanitize_archive_rel_path(file.name())?;
-            if rel.as_os_str().is_empty() {
-                continue;
+            const MAX_FILES: usize = 2048;
+            const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+
+            let cursor = Cursor::new(bytes);
+            let mut archive = zip::ZipArchive::new(cursor)
+                .map_err(|e| format!("不是有效的 .msr / .zip / .mrplugin 插件包: {e}"))?;
+            if archive.len() > MAX_FILES {
+                return Err(format!("插件压缩包文件数过多（超过 {MAX_FILES}）"));
             }
-            if !file.is_dir() {
-                total_uncompressed = total_uncompressed.saturating_add(file.size());
-                if total_uncompressed > MAX_TOTAL_BYTES {
-                    return Err("插件压缩包解压体积超过 64MB 上限".to_string());
+
+            // First pass: validate all entry paths against traversal and locate `pack.json` or `plugin.json`.
+            let mut entry_paths: Vec<(usize, PathBuf, bool)> = Vec::with_capacity(archive.len());
+            let mut manifest_idx_and_prefix: Option<(usize, Option<PathBuf>, bool)> = None;
+            let mut total_uncompressed: u64 = 0;
+
+            for i in 0..archive.len() {
+                let file = archive
+                    .by_index(i)
+                    .map_err(|e| format!("读取压缩包条目失败: {e}"))?;
+                let rel = sanitize_archive_rel_path(file.name())?;
+                if rel.as_os_str().is_empty() {
+                    continue;
                 }
-                let fname = rel.file_name().and_then(|s| s.to_str());
-                let is_pack_json = fname == Some("pack.json");
-                let is_plugin_json = fname == Some("plugin.json");
-                if is_pack_json || is_plugin_json {
-                    let comps: Vec<_> = rel.components().collect();
-                    let candidate = if comps.len() == 1 {
-                        Some((i, None, is_pack_json))
-                    } else if comps.len() == 2 {
-                        let prefix = PathBuf::from(comps[0].as_os_str());
-                        Some((i, Some(prefix), is_pack_json))
-                    } else {
-                        None
-                    };
-                    if let Some(cand) = candidate {
-                        let replace = match &manifest_idx_and_prefix {
-                            None => true,
-                            Some((_, _, existing_is_pack)) => !existing_is_pack && cand.2,
+                if !file.is_dir() {
+                    total_uncompressed = total_uncompressed.saturating_add(file.size());
+                    if total_uncompressed > MAX_TOTAL_BYTES {
+                        return Err("插件压缩包解压体积超过 64MB 上限".to_string());
+                    }
+                    let fname = rel.file_name().and_then(|s| s.to_str());
+                    let is_pack_json = fname == Some("pack.json");
+                    let is_plugin_json = fname == Some("plugin.json");
+                    if is_pack_json || is_plugin_json {
+                        let comps: Vec<_> = rel.components().collect();
+                        let candidate = if comps.len() == 1 {
+                            Some((i, None, is_pack_json))
+                        } else if comps.len() == 2 {
+                            let prefix = PathBuf::from(comps[0].as_os_str());
+                            Some((i, Some(prefix), is_pack_json))
+                        } else {
+                            None
                         };
-                        if replace {
-                            manifest_idx_and_prefix = Some(cand);
+                        if let Some(cand) = candidate {
+                            let replace = match &manifest_idx_and_prefix {
+                                None => true,
+                                Some((_, _, existing_is_pack)) => !existing_is_pack && cand.2,
+                            };
+                            if replace {
+                                manifest_idx_and_prefix = Some(cand);
+                            }
                         }
                     }
                 }
+                entry_paths.push((i, rel, file.is_dir()));
             }
-            entry_paths.push((i, rel, file.is_dir()));
-        }
 
-        let Some((manifest_idx, strip_prefix, _)) = manifest_idx_and_prefix else {
-            return Err("插件压缩包内未找到 pack.json 或 plugin.json".to_string());
-        };
-
-        let mut manifest: PluginManifest = {
-            let mut mf = archive
-                .by_index(manifest_idx)
-                .map_err(|e| format!("读取压缩包内插件清单失败: {e}"))?;
-            let mut txt = String::new();
-            mf.read_to_string(&mut txt)
-                .map_err(|e| format!("解码插件清单 UTF-8 失败: {e}"))?;
-            serde_json::from_str(&txt).map_err(|e| format!("解析插件清单失败: {e}"))?
-        };
-        manifest.normalize();
-        if !is_valid_plugin_id(&manifest.id) {
-            return Err(format!("插件 id 非法: {}", manifest.id));
-        }
-        if let Some(ref min_ver) = manifest.min_host_version {
-            if !host_meets_min_version(env!("CARGO_PKG_VERSION"), min_ver) {
-                return Err(format!(
-                    "插件 {} 需要 MisaRin2 v{} 及以上版本",
-                    manifest.title, min_ver
-                ));
-            }
-        }
-        if let Some(expected) = expected_store {
-            if manifest.id != expected.id {
-                return Err(format!(
-                    "插件包 id ({}) 与商店索引 ({}) 不一致",
-                    manifest.id, expected.id
-                ));
-            }
-            if manifest.version != expected.version {
-                return Err(format!(
-                    "插件包版本 ({}) 与商店索引 ({}) 不一致",
-                    manifest.version, expected.version
-                ));
-            }
-            let expected_perms: BTreeSet<&str> =
-                expected.permissions.iter().map(String::as_str).collect();
-            let actual_perms: BTreeSet<&str> =
-                manifest.permissions.iter().map(String::as_str).collect();
-            if expected_perms != actual_perms {
-                return Err("插件包权限声明与商店索引不一致，已中止安装".to_string());
-            }
-        }
-
-        std::fs::create_dir_all(&self.user_plugins_dir)
-            .map_err(|e| format!("创建用户插件目录失败: {e}"))?;
-        let dest_dir = self.user_plugins_dir.join(&manifest.id);
-        let staging_dir = self
-            .user_plugins_dir
-            .join(format!(".staging_{}_{}", manifest.id, std::process::id()));
-        let _ = std::fs::remove_dir_all(&staging_dir);
-        std::fs::create_dir_all(&staging_dir)
-            .map_err(|e| format!("创建插件解压临时目录失败: {e}"))?;
-
-        for (i, rel, is_dir) in entry_paths {
-            let stripped = if let Some(ref prefix) = strip_prefix {
-                match rel.strip_prefix(prefix) {
-                    Ok(p) => p.to_path_buf(),
-                    Err(_) => continue,
-                }
-            } else {
-                rel
+            let Some((manifest_idx, strip_prefix, _)) = manifest_idx_and_prefix else {
+                return Err("插件压缩包内未找到 pack.json 或 plugin.json".to_string());
             };
-            if stripped.as_os_str().is_empty() {
-                continue;
-            }
-            let out_path = staging_dir.join(&stripped);
-            if is_dir {
-                std::fs::create_dir_all(&out_path)
-                    .map_err(|e| format!("创建插件子目录失败: {e}"))?;
-            } else {
-                if let Some(parent) = out_path.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| format!("创建插件父目录失败: {e}"))?;
+
+            let mut manifest: PluginManifest = {
+                let mut mf = archive
+                    .by_index(manifest_idx)
+                    .map_err(|e| format!("读取压缩包内插件清单失败: {e}"))?;
+                let mut txt = String::new();
+                mf.read_to_string(&mut txt)
+                    .map_err(|e| format!("解码插件清单 UTF-8 失败: {e}"))?;
+                serde_json::from_str(&txt).map_err(|e| format!("解析插件清单失败: {e}"))?
+            };
+            manifest.normalize();
+            validate_plugin_manifest(&manifest, expected_store)?;
+
+            std::fs::create_dir_all(&self.user_plugins_dir)
+                .map_err(|e| format!("创建用户插件目录失败: {e}"))?;
+            let dest_dir = self.user_plugins_dir.join(&manifest.id);
+            let staging_dir = self
+                .user_plugins_dir
+                .join(format!(".staging_{}_{}", manifest.id, std::process::id()));
+            let _ = std::fs::remove_dir_all(&staging_dir);
+            std::fs::create_dir_all(&staging_dir)
+                .map_err(|e| format!("创建插件解压临时目录失败: {e}"))?;
+
+            for (i, rel, is_dir) in entry_paths {
+                let stripped = if let Some(ref prefix) = strip_prefix {
+                    match rel.strip_prefix(prefix) {
+                        Ok(p) => p.to_path_buf(),
+                        Err(_) => continue,
+                    }
+                } else {
+                    rel
+                };
+                if stripped.as_os_str().is_empty() {
+                    continue;
                 }
-                let mut entry = archive
-                    .by_index(i)
-                    .map_err(|e| format!("解压插件文件失败: {e}"))?;
-                let mut buf = Vec::with_capacity(entry.size().min(1024 * 1024) as usize);
-                entry
-                    .read_to_end(&mut buf)
-                    .map_err(|e| format!("读取插件文件失败: {e}"))?;
-                std::fs::write(&out_path, buf)
-                    .map_err(|e| format!("写入插件文件失败: {e}"))?;
+                let out_path = staging_dir.join(&stripped);
+                if is_dir {
+                    std::fs::create_dir_all(&out_path)
+                        .map_err(|e| format!("创建插件子目录失败: {e}"))?;
+                } else {
+                    if let Some(parent) = out_path.parent() {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|e| format!("创建插件父目录失败: {e}"))?;
+                    }
+                    let mut entry = archive
+                        .by_index(i)
+                        .map_err(|e| format!("解压插件文件失败: {e}"))?;
+                    let mut buf = Vec::with_capacity(entry.size().min(1024 * 1024) as usize);
+                    entry
+                        .read_to_end(&mut buf)
+                        .map_err(|e| format!("读取插件文件失败: {e}"))?;
+                    std::fs::write(&out_path, buf)
+                        .map_err(|e| format!("写入插件文件失败: {e}"))?;
+                }
             }
-        }
 
-        if dest_dir.exists() {
-            std::fs::remove_dir_all(&dest_dir)
-                .map_err(|e| format!("替换旧插件目录失败: {e}"))?;
-        }
-        std::fs::rename(&staging_dir, &dest_dir)
-            .map_err(|e| format!("安装插件目录失败: {e}"))?;
+            if dest_dir.exists() {
+                std::fs::remove_dir_all(&dest_dir)
+                    .map_err(|e| format!("替换旧插件目录失败: {e}"))?;
+            }
+            std::fs::rename(&staging_dir, &dest_dir)
+                .map_err(|e| format!("安装插件目录失败: {e}"))?;
 
-        self.persisted
-            .enabled
-            .insert(manifest.id.clone(), manifest.default_enabled);
-        save_persisted_state(&self.state_file_path, &self.persisted);
-        let title = manifest.title.clone();
-        let id = manifest.id.clone();
-        self.refresh();
-        self.last_notice = format!("已安装插件: {title}");
-        Ok(id)
+            self.persisted
+                .enabled
+                .insert(manifest.id.clone(), manifest.default_enabled);
+            save_persisted_state(&self.state_file_path, &self.persisted);
+            let title = manifest.title.clone();
+            let id = manifest.id.clone();
+            self.refresh();
+            self.last_notice = format!("已安装插件: {title}");
+            Ok(id)
+        }
     }
 
     /// Uninstall a `PluginSource::User` plugin by id.
@@ -827,7 +841,11 @@ impl PluginManager {
             }
         }
         #[cfg(target_family = "wasm")]
-        let _ = root_dir;
+        {
+            let _ = root_dir;
+            self.wasm_packages.remove(plugin_id);
+            crate::web_plugin_bridge::idb_delete_plugin(plugin_id);
+        }
 
         mem_images::remove_slot(&format!("plugin/icon/{plugin_id}"));
         self.refresh();
@@ -960,21 +978,32 @@ impl PluginManager {
                 }
                 StoreJobEvent::PackageDownloaded { listing, bytes } => {
                     self.store.installing_id = None;
-                    #[cfg(not(target_family = "wasm"))]
-                    {
-                        match self.install_from_zip_bytes(&bytes, Some(&listing)) {
-                            Ok(_) => {
-                                self.store.item_errors.remove(&listing.id);
-                                installed_plugins_changed = true;
-                            }
-                            Err(err) => {
-                                self.store.item_errors.insert(listing.id.clone(), err.clone());
-                                self.last_notice = format!("安装插件失败: {err}");
-                            }
+                    match self.install_from_zip_bytes(&bytes, Some(&listing)) {
+                        Ok(_) => {
+                            self.store.item_errors.remove(&listing.id);
+                            installed_plugins_changed = true;
+                        }
+                        Err(err) => {
+                            self.store.item_errors.insert(listing.id.clone(), err.clone());
+                            self.last_notice = format!("安装插件失败: {err}");
                         }
                     }
-                    #[cfg(target_family = "wasm")]
-                    let _ = (listing, bytes);
+                }
+                #[cfg(target_family = "wasm")]
+                StoreJobEvent::RestoredPackages { packages } => {
+                    let mut restored_any = false;
+                    for (id, bytes) in packages {
+                        if !self.wasm_packages.contains_key(&id)
+                            && load_plugin_from_zip_bytes(&bytes, None, &self.persisted).is_ok()
+                        {
+                            self.wasm_packages.insert(id, bytes);
+                            restored_any = true;
+                        }
+                    }
+                    if restored_any {
+                        self.refresh();
+                        installed_plugins_changed = true;
+                    }
                 }
                 StoreJobEvent::PackageFailed { plugin_id, error } => {
                     self.store.installing_id = None;
@@ -1305,6 +1334,7 @@ fn scan_plugin_dir(
             manifest,
             source: source.clone(),
             root_dir: Some(dir),
+            assets_vfs: None,
             entry_source,
             icon_url,
             enabled,
@@ -1325,7 +1355,219 @@ fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
     Some(root.join(clean))
 }
 
-#[cfg(not(target_family = "wasm"))]
+fn validate_plugin_manifest(
+    manifest: &PluginManifest,
+    expected_store: Option<&StoreListing>,
+) -> Result<(), String> {
+    if !is_valid_plugin_id(&manifest.id) {
+        return Err(format!("插件 id 非法: {}", manifest.id));
+    }
+    if let Some(ref min_ver) = manifest.min_host_version {
+        if !host_meets_min_version(env!("CARGO_PKG_VERSION"), min_ver) {
+            return Err(format!(
+                "插件 {} 需要 MisaRin2 v{} 及以上版本",
+                manifest.title, min_ver
+            ));
+        }
+    }
+    if let Some(expected) = expected_store {
+        if manifest.id != expected.id {
+            return Err(format!(
+                "插件包 id ({}) 与商店索引 ({}) 不一致",
+                manifest.id, expected.id
+            ));
+        }
+        if manifest.version != expected.version {
+            return Err(format!(
+                "插件包版本 ({}) 与商店索引 ({}) 不一致",
+                manifest.version, expected.version
+            ));
+        }
+        let expected_perms: BTreeSet<&str> =
+            expected.permissions.iter().map(String::as_str).collect();
+        let actual_perms: BTreeSet<&str> =
+            manifest.permissions.iter().map(String::as_str).collect();
+        if expected_perms != actual_perms {
+            return Err("插件包权限声明与商店索引不一致，已中止安装".to_string());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(target_family = "wasm", test))]
+fn load_plugin_from_zip_bytes(
+    bytes: &[u8],
+    expected_store: Option<&StoreListing>,
+    persisted: &PersistedPluginsState,
+) -> Result<LoadedPlugin, String> {
+    use std::io::{Cursor, Read};
+
+    const MAX_FILES: usize = 2048;
+    const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+
+    let cursor = Cursor::new(bytes);
+    let mut archive = zip::ZipArchive::new(cursor)
+        .map_err(|e| format!("不是有效的 .msr / .zip / .mrplugin 插件包: {e}"))?;
+    if archive.len() > MAX_FILES {
+        return Err(format!("插件压缩包文件数过多（超过 {MAX_FILES}）"));
+    }
+
+    let mut entry_paths: Vec<(usize, PathBuf, bool)> = Vec::with_capacity(archive.len());
+    let mut manifest_idx_and_prefix: Option<(usize, Option<PathBuf>, bool)> = None;
+    let mut total_uncompressed: u64 = 0;
+
+    for i in 0..archive.len() {
+        let file = archive
+            .by_index(i)
+            .map_err(|e| format!("读取压缩包条目失败: {e}"))?;
+        let rel = sanitize_archive_rel_path(file.name())?;
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        if !file.is_dir() {
+            total_uncompressed = total_uncompressed.saturating_add(file.size());
+            if total_uncompressed > MAX_TOTAL_BYTES {
+                return Err("插件压缩包解压体积超过 64MB 上限".to_string());
+            }
+            let fname = rel.file_name().and_then(|s| s.to_str());
+            let is_pack_json = fname == Some("pack.json");
+            let is_plugin_json = fname == Some("plugin.json");
+            if is_pack_json || is_plugin_json {
+                let comps: Vec<_> = rel.components().collect();
+                let candidate = if comps.len() == 1 {
+                    Some((i, None, is_pack_json))
+                } else if comps.len() == 2 {
+                    let prefix = PathBuf::from(comps[0].as_os_str());
+                    Some((i, Some(prefix), is_pack_json))
+                } else {
+                    None
+                };
+                if let Some(cand) = candidate {
+                    let replace = match &manifest_idx_and_prefix {
+                        None => true,
+                        Some((_, _, existing_is_pack)) => !existing_is_pack && cand.2,
+                    };
+                    if replace {
+                        manifest_idx_and_prefix = Some(cand);
+                    }
+                }
+            }
+        }
+        entry_paths.push((i, rel, file.is_dir()));
+    }
+
+    let Some((manifest_idx, strip_prefix, _)) = manifest_idx_and_prefix else {
+        return Err("插件压缩包内未找到 pack.json 或 plugin.json".to_string());
+    };
+
+    let mut manifest: PluginManifest = {
+        let mut mf = archive
+            .by_index(manifest_idx)
+            .map_err(|e| format!("读取压缩包内插件清单失败: {e}"))?;
+        let mut txt = String::new();
+        mf.read_to_string(&mut txt)
+            .map_err(|e| format!("解码插件清单 UTF-8 失败: {e}"))?;
+        serde_json::from_str(&txt).map_err(|e| format!("解析插件清单失败: {e}"))?
+    };
+    manifest.normalize();
+    validate_plugin_manifest(&manifest, expected_store)?;
+
+    let mut files: HashMap<String, Vec<u8>> = HashMap::new();
+    for (i, rel, is_dir) in entry_paths {
+        if is_dir {
+            continue;
+        }
+        let stripped = if let Some(ref prefix) = strip_prefix {
+            match rel.strip_prefix(prefix) {
+                Ok(p) => p.to_path_buf(),
+                Err(_) => continue,
+            }
+        } else {
+            rel
+        };
+        let key = stripped
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .to_string();
+        if key.is_empty() {
+            continue;
+        }
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("解压插件文件失败: {e}"))?;
+        let mut buf = Vec::with_capacity(entry.size().min(1024 * 1024) as usize);
+        entry
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("读取插件文件失败: {e}"))?;
+        files.insert(key, buf);
+    }
+
+    let enabled = persisted
+        .enabled
+        .get(&manifest.id)
+        .copied()
+        .unwrap_or(manifest.default_enabled);
+
+    let icon_url = manifest
+        .icon
+        .as_deref()
+        .and_then(|rel| {
+            let norm = sanitize_archive_rel_path(rel)
+                .ok()?
+                .to_string_lossy()
+                .replace('\\', "/");
+            let bytes = files.get(&norm)?;
+            Some(load_icon_bytes_to_media_source(&manifest.id, rel, bytes))
+        })
+        .unwrap_or_else(mem_images::blank_placeholder);
+
+    let entry_key = sanitize_archive_rel_path(&manifest.entry)
+        .ok()
+        .map(|p| p.to_string_lossy().replace('\\', "/"));
+    let (entry_source, has_error, error_message) = match entry_key
+        .as_deref()
+        .and_then(|k| files.get(k))
+    {
+        Some(raw) => match String::from_utf8(raw.clone()) {
+            Ok(src) => (src, false, String::new()),
+            Err(e) => (String::new(), true, format!("解码插件脚本 UTF-8 失败: {e}")),
+        },
+        None => (
+            String::new(),
+            true,
+            format!("插件入口文件不存在: {}", manifest.entry),
+        ),
+    };
+
+    let mut assets_map: HashMap<String, Vec<u8>> = HashMap::new();
+    for (k, v) in files {
+        if let Some(rest) = k.strip_prefix("assets/") {
+            if !rest.is_empty() {
+                assets_map.insert(rest.to_string(), v);
+            }
+        }
+    }
+    let assets_vfs = if assets_map.is_empty() {
+        None
+    } else {
+        Some(Arc::new(assets_map))
+    };
+
+    Ok(LoadedPlugin {
+        manifest,
+        source: PluginSource::User,
+        root_dir: None,
+        assets_vfs,
+        entry_source,
+        icon_url,
+        enabled,
+        has_error,
+        error_message,
+        runtime: Mutex::new(None),
+    })
+}
+
 fn sanitize_archive_rel_path(raw: &str) -> Result<PathBuf, String> {
     let normalized = raw.replace('\\', "/");
     if normalized.starts_with('/') || normalized.contains(':') {
@@ -1359,4 +1601,59 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod vfs_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn in_memory_msr_zip_loads_manifest_icon_and_vfs_assets() {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("pack.json", opts).unwrap();
+            zw.write_all(
+                br#"{
+                  "id": "demo-vfs-plugin",
+                  "title": "Demo VFS",
+                  "version": "1.0.0",
+                  "entry": "main.js",
+                  "icon": "icon.svg",
+                  "permissions": ["host3d"],
+                  "menus": [{"id": "open", "label": "Open", "menu": "reference"}]
+                }"#,
+            )
+            .unwrap();
+            zw.start_file("main.js", opts).unwrap();
+            zw.write_all(b"globalThis.onMenuAction = async () => {};")
+                .unwrap();
+            zw.start_file("icon.svg", opts).unwrap();
+            zw.write_all(b"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'></svg>")
+                .unwrap();
+            zw.start_file("assets/materials/index.json", opts).unwrap();
+            zw.write_all(br#"["default"]"#).unwrap();
+            zw.start_file("assets/font/Demo_Font.json", opts).unwrap();
+            zw.write_all(br#"{"glyphs":{}}"#).unwrap();
+            zw.finish().unwrap();
+        }
+        let zip_bytes = cursor.into_inner();
+        let persisted = PersistedPluginsState::default();
+        let loaded = load_plugin_from_zip_bytes(&zip_bytes, None, &persisted).unwrap();
+        assert_eq!(loaded.manifest.id, "demo-vfs-plugin");
+        assert!(!loaded.has_error);
+        let vfs = loaded.assets_vfs.expect("assets_vfs populated");
+        assert!(vfs.contains_key("materials/index.json"));
+        assert!(vfs.contains_key("font/Demo_Font.json"));
+
+        let cube_host = crate::cube3d_host::Cube3dHost::load_with_plugin_assets(
+            Path::new("/nonexistent"),
+            None,
+            Some(vfs),
+            false,
+        );
+        assert!(cube_host.available_fonts().iter().any(|f| f == "Demo_Font"));
+    }
 }

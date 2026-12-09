@@ -64,7 +64,9 @@ struct CachedFontAsset {
 #[derive(Clone)]
 pub struct Cube3dHost {
     asset_roots: Vec<PathBuf>,
+    plugin_assets_vfs: Option<Arc<HashMap<String, Vec<u8>>>>,
     font_paths: HashMap<String, PathBuf>,
+    font_vfs: HashMap<String, Vec<u8>>,
     system_fonts: HashMap<String, SystemFontEntry>,
     system_family_aliases: HashMap<String, String>,
     font_cache: Arc<RwLock<HashMap<String, CachedFontAsset>>>,
@@ -229,13 +231,51 @@ impl Cube3dHost {
         plugin_assets_dir: Option<&Path>,
         include_system_fonts: bool,
     ) -> Self {
+        Self::load_with_plugin_assets(assets_dir, plugin_assets_dir, None, include_system_fonts)
+    }
+
+    pub fn load_with_plugin_assets(
+        assets_dir: &Path,
+        plugin_assets_dir: Option<&Path>,
+        plugin_assets_vfs: Option<Arc<HashMap<String, Vec<u8>>>>,
+        include_system_fonts: bool,
+    ) -> Self {
         let resources = Resources::host();
         let asset_roots = discover_cube3d_asset_roots(assets_dir, plugin_assets_dir, &resources);
 
         let mut font_paths: HashMap<String, PathBuf> = HashMap::new();
+        let mut font_vfs: HashMap<String, Vec<u8>> = HashMap::new();
         let mut font_order: Vec<String> = Vec::new();
         #[cfg_attr(not(target_family = "wasm"), allow(unused_mut))]
         let mut initial_font_cache: HashMap<String, CachedFontAsset> = HashMap::new();
+
+        if let Some(ref vfs) = plugin_assets_vfs {
+            let mut vfs_font_keys: Vec<(&String, String)> = vfs
+                .keys()
+                .filter_map(|k| {
+                    let rest = k.strip_prefix("font/").or_else(|| k.strip_prefix("fonts/"))?;
+                    if rest.contains('/') {
+                        return None;
+                    }
+                    let stem = rest
+                        .strip_suffix(".json")
+                        .or_else(|| rest.strip_suffix(".JSON"))?;
+                    if stem.is_empty() {
+                        return None;
+                    }
+                    Some((k, stem.to_string()))
+                })
+                .collect();
+            vfs_font_keys.sort_by(|a, b| a.1.cmp(&b.1));
+            for (key, id) in vfs_font_keys {
+                if !font_vfs.contains_key(&id) {
+                    if let Some(bytes) = vfs.get(key) {
+                        font_vfs.insert(id.clone(), bytes.clone());
+                        font_order.push(id);
+                    }
+                }
+            }
+        }
 
         #[cfg(not(target_family = "wasm"))]
         {
@@ -346,11 +386,37 @@ impl Cube3dHost {
 
         let mut index_names: Vec<String> = read_cube3d_text_asset(
             &asset_roots,
+            plugin_assets_vfs.as_deref(),
             &resources,
             "materials/index.json",
         )
         .and_then(|txt| serde_json::from_str(&txt).ok())
         .unwrap_or_default();
+
+        if let Some(ref vfs) = plugin_assets_vfs {
+            let mut extra: Vec<String> = vfs
+                .keys()
+                .filter_map(|k| {
+                    let rest = k.strip_prefix("materials/")?;
+                    if rest.contains('/') {
+                        return None;
+                    }
+                    let stem = rest
+                        .strip_suffix(".json")
+                        .or_else(|| rest.strip_suffix(".JSON"))?;
+                    if stem.is_empty() || stem.eq_ignore_ascii_case("index") {
+                        return None;
+                    }
+                    Some(stem.to_string())
+                })
+                .collect();
+            extra.sort();
+            for stem in extra {
+                if !index_names.iter().any(|n| n == &stem) {
+                    index_names.push(stem);
+                }
+            }
+        }
 
         // Also discover any extra plugin-provided material JSONs beyond index.json.
         #[cfg(not(target_family = "wasm"))]
@@ -384,7 +450,8 @@ impl Cube3dHost {
                 continue;
             }
             let rel = format!("materials/{name}.json");
-            let raw_text = read_cube3d_text_asset(&asset_roots, &resources, &rel);
+            let raw_text =
+                read_cube3d_text_asset(&asset_roots, plugin_assets_vfs.as_deref(), &resources, &rel);
             let bundle = raw_text
                 .as_deref()
                 .and_then(|txt| parse_material_json_text(txt).ok())
@@ -396,7 +463,9 @@ impl Cube3dHost {
 
         Self {
             asset_roots,
+            plugin_assets_vfs,
             font_paths,
+            font_vfs,
             system_fonts,
             system_family_aliases,
             font_cache: Arc::new(RwLock::new(initial_font_cache)),
@@ -555,6 +624,21 @@ impl Cube3dHost {
                     }
                 }
             }
+        }
+
+        if let Some(bytes) = self.font_vfs.get(&canonical) {
+            let text = std::str::from_utf8(bytes).ok()?.to_string();
+            self.font_cache
+                .write()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .insert(
+                    canonical,
+                    CachedFontAsset {
+                        json: text.clone(),
+                        covered_chars: None,
+                    },
+                );
+            return Some(text);
         }
 
         if let Some(path) = self.font_paths.get(&canonical).cloned() {
@@ -825,7 +909,12 @@ impl Cube3dHost {
         {
             return cached.clone();
         }
-        let decoded = decode_texture_source(key, &self.asset_roots).map(Arc::new);
+        let decoded = decode_texture_source(
+            key,
+            &self.asset_roots,
+            self.plugin_assets_vfs.as_deref(),
+        )
+        .map(Arc::new);
         self.texture_cache
             .write()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -1656,9 +1745,18 @@ fn discover_cube3d_asset_roots(
 
 fn read_cube3d_text_asset(
     asset_roots: &[PathBuf],
+    plugin_vfs: Option<&HashMap<String, Vec<u8>>>,
     resources: &Resources,
     rel: &str,
 ) -> Option<String> {
+    if let Some(vfs) = plugin_vfs {
+        let key = rel.replace('\\', "/");
+        if let Some(bytes) = vfs.get(&key) {
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                return Some(text.to_string());
+            }
+        }
+    }
     #[cfg(not(target_family = "wasm"))]
     {
         for root in asset_roots {
@@ -1986,7 +2084,11 @@ pub fn parse_color_rgb(raw: &str) -> Option<[u8; 3]> {
     }
 }
 
-fn decode_texture_source(source: &str, asset_roots: &[PathBuf]) -> Option<DecodedTexture> {
+fn decode_texture_source(
+    source: &str,
+    asset_roots: &[PathBuf],
+    plugin_vfs: Option<&HashMap<String, Vec<u8>>>,
+) -> Option<DecodedTexture> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
         return None;
@@ -1998,6 +2100,14 @@ fn decode_texture_source(source: &str, asset_roots: &[PathBuf]) -> Option<Decode
         } else {
             return None;
         }
+    } else if let Some(vfs_bytes) = plugin_vfs.and_then(|vfs| {
+        let norm = trimmed.replace('\\', "/");
+        let clean = norm.trim_start_matches("./");
+        vfs.get(clean)
+            .or_else(|| clean.strip_prefix("assets/").and_then(|k| vfs.get(k)))
+            .cloned()
+    }) {
+        vfs_bytes
     } else {
         #[cfg(not(target_family = "wasm"))]
         {
@@ -2033,7 +2143,7 @@ fn decode_texture_source(source: &str, asset_roots: &[PathBuf]) -> Option<Decode
         #[cfg(target_family = "wasm")]
         {
             let _ = asset_roots;
-            return None;
+            crate::file_io::read_bytes(trimmed).ok()?
         }
     };
 

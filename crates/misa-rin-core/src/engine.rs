@@ -94,6 +94,7 @@ impl Drop for MisaRinEngine {
 impl MisaRinEngine {
     /// Construct an engine using an optional isolated user data directory (ideal for tests).
     pub fn with_user_data_dir(user_data_dir: Option<PathBuf>) -> Self {
+        native_bridge::set_waker(bern::wake::waker());
         let core = CoreState::initialize(user_data_dir);
         let mut synced_fonts_revision = 0;
         let state = core.build_protocol_state_reusing(None, &mut synced_fonts_revision);

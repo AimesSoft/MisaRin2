@@ -198,12 +198,21 @@ impl BedrockHost {
     }
 
     pub fn load_with_plugin_dir(assets_dir: &Path, plugin_assets_dir: Option<&Path>) -> Self {
+        Self::load_with_plugin_assets(assets_dir, plugin_assets_dir, None)
+    }
+
+    pub fn load_with_plugin_assets(
+        assets_dir: &Path,
+        plugin_assets_dir: Option<&Path>,
+        plugin_assets_vfs: Option<&HashMap<String, Vec<u8>>>,
+    ) -> Self {
         let plugin_dirs = discover_plugin_asset_dirs(assets_dir, plugin_assets_dir);
         let resources = Resources::host();
 
         let load_model = |file: &str| -> Option<Arc<BedrockModelMesh>> {
             let json_text = read_bedrock_text_asset(
                 &plugin_dirs,
+                plugin_assets_vfs,
                 &resources,
                 assets_dir,
                 &[
@@ -228,6 +237,7 @@ impl BedrockHost {
 
         let anim_text = read_bedrock_text_asset(
             &plugin_dirs,
+            plugin_assets_vfs,
             &resources,
             assets_dir,
             &[
@@ -249,6 +259,7 @@ impl BedrockHost {
 
         let cloud_bytes = read_bedrock_binary_asset(
             &plugin_dirs,
+            plugin_assets_vfs,
             &resources,
             assets_dir,
             &["clouds.png".to_string()],
@@ -987,12 +998,23 @@ fn discover_plugin_asset_dirs(assets_dir: &Path, explicit: Option<&Path>) -> Vec
 
 fn read_bedrock_text_asset(
     plugin_dirs: &[PathBuf],
+    plugin_vfs: Option<&HashMap<String, Vec<u8>>>,
     resources: &Resources,
     assets_dir: &Path,
     plugin_rel_paths: &[String],
     resource_names: &[String],
     legacy_assets_rel: &str,
 ) -> Option<String> {
+    if let Some(vfs) = plugin_vfs {
+        for rel in plugin_rel_paths {
+            let key = rel.replace('\\', "/");
+            if let Some(bytes) = vfs.get(&key) {
+                if let Ok(text) = std::str::from_utf8(bytes) {
+                    return Some(text.to_string());
+                }
+            }
+        }
+    }
     #[cfg(not(target_family = "wasm"))]
     {
         for dir in plugin_dirs {
@@ -1043,12 +1065,21 @@ fn read_bedrock_text_asset(
 
 fn read_bedrock_binary_asset(
     plugin_dirs: &[PathBuf],
+    plugin_vfs: Option<&HashMap<String, Vec<u8>>>,
     resources: &Resources,
     assets_dir: &Path,
     plugin_rel_paths: &[String],
     resource_names: &[String],
     legacy_assets_rel: &str,
 ) -> Option<Vec<u8>> {
+    if let Some(vfs) = plugin_vfs {
+        for rel in plugin_rel_paths {
+            let key = rel.replace('\\', "/");
+            if let Some(bytes) = vfs.get(&key) {
+                return Some(bytes.clone());
+            }
+        }
+    }
     #[cfg(not(target_family = "wasm"))]
     {
         for dir in plugin_dirs {

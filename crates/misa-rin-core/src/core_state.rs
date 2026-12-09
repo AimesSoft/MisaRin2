@@ -2810,13 +2810,16 @@ impl CoreState {
         let default_text_font = pick_default_text_font(&available_text_fonts);
 
         let plugins = PluginManager::initialize(&user_data_dir);
-        let bedrock_host = BedrockHost::load_with_plugin_dir(
+        let bedrock_vfs = plugins.plugin_assets_vfs("minecraft-bedrock-3d");
+        let bedrock_host = BedrockHost::load_with_plugin_assets(
             &assets_dir,
             plugins.plugin_assets_dir("minecraft-bedrock-3d").as_deref(),
+            bedrock_vfs.as_deref(),
         );
-        let cube3d_host = Cube3dHost::load_with_plugin_dir(
+        let cube3d_host = Cube3dHost::load_with_plugin_assets(
             &assets_dir,
             plugins.plugin_assets_dir("cube-3d-text").as_deref(),
+            plugins.plugin_assets_vfs("cube-3d-text"),
             true,
         );
 
@@ -5481,11 +5484,13 @@ impl CoreState {
     /// Hot-reload 3D plugin hosts (`minecraft-bedrock-3d` & `cube-3d-text`) whenever
     /// plugins are installed, updated, refreshed, or uninstalled at runtime.
     pub fn reload_3d_plugin_hosts(&mut self) {
-        self.bedrock_host = BedrockHost::load_with_plugin_dir(
+        let bedrock_vfs = self.plugins.plugin_assets_vfs("minecraft-bedrock-3d");
+        self.bedrock_host = BedrockHost::load_with_plugin_assets(
             &self.assets_dir,
             self.plugins
                 .plugin_assets_dir("minecraft-bedrock-3d")
                 .as_deref(),
+            bedrock_vfs.as_deref(),
         );
         self.bedrock_state.animations = self.bedrock_host.animation_infos().to_vec();
         self.bedrock_state.model_name = self
@@ -5503,9 +5508,10 @@ impl CoreState {
         self.bedrock_actions_state.filtered_animations = self.bedrock_state.animations.clone();
 
         let had_presets = !self.cube3d_state.material_presets.is_empty();
-        self.cube3d_host = Cube3dHost::load_with_plugin_dir(
+        self.cube3d_host = Cube3dHost::load_with_plugin_assets(
             &self.assets_dir,
             self.plugins.plugin_assets_dir("cube-3d-text").as_deref(),
+            self.plugins.plugin_assets_vfs("cube-3d-text"),
             true,
         );
         self.sync_cube3d_fonts();

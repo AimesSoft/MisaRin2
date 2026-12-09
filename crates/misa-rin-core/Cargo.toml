@@ -16,6 +16,8 @@ misa-rin-protocol.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
+sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
@@ -25,8 +27,6 @@ bern-script = { git = "https://github.com/AimesSoft/Bern.git", rev = "307a16cc5f
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 rayon = "1.10"
-sha2 = "0.10"
-zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "windows", target_os = "linux"))'.dependencies]
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "gzip", "win-system-proxy"] }

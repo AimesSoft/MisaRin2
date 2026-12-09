@@ -116,6 +116,10 @@ pub enum StoreJobEvent {
         plugin_id: String,
         error: String,
     },
+    #[cfg(target_family = "wasm")]
+    RestoredPackages {
+        packages: Vec<(String, Vec<u8>)>,
+    },
 }
 
 pub struct PluginStoreClient {
@@ -158,14 +162,155 @@ impl PluginStoreClient {
         self.loading || self.installing_id.is_some()
     }
 
+    pub fn start_restore_persisted(&mut self) {
+        #[cfg(target_family = "wasm")]
+        {
+            let tx = self.tx.clone();
+            let wake = bern::wake::waker();
+            crate::web_plugin_bridge::idb_load_all(move |packages| {
+                if packages.is_empty() {
+                    return;
+                }
+                let _ = tx.send(StoreJobEvent::RestoredPackages { packages });
+                if let Some(w) = wake {
+                    w.wake();
+                }
+                native_bridge::wake_ui();
+            });
+        }
+    }
+
     pub fn start_refresh(&mut self) {
         if self.loading {
             return;
         }
         #[cfg(target_family = "wasm")]
         {
-            self.error = "Web 端暂不支持在线插件商店下载".to_string();
-            return;
+            self.loading = true;
+            self.error.clear();
+            let mut candidates = Vec::new();
+            if let Some(same_origin) = crate::web_plugin_bridge::same_origin_store_base() {
+                candidates.push(format!("{same_origin}plugins.json"));
+            }
+            for url in mirror_candidates(DEFAULT_STORE_INDEX_URL) {
+                if !candidates.contains(&url) {
+                    candidates.push(url);
+                }
+            }
+            let tx = self.tx.clone();
+            let wake = bern::wake::waker();
+            crate::web_plugin_bridge::fetch_first_ok(
+                &candidates,
+                MAX_INDEX_BYTES,
+                10_000,
+                move |res| match res {
+                    Err(error) => {
+                        let _ = tx.send(StoreJobEvent::IndexFailed { error });
+                        if let Some(w) = wake {
+                            w.wake();
+                        }
+                        native_bridge::wake_ui();
+                    }
+                    Ok((raw, matched_url)) => {
+                        let parsed_val: Result<serde_json::Value, _> = serde_json::from_slice(&raw);
+                        let is_valid = matches!(
+                            parsed_val,
+                            Ok(ref v) if v.get("plugins").is_some_and(|p| p.is_array())
+                        );
+                        if !is_valid {
+                            let _ = tx.send(StoreJobEvent::IndexFailed {
+                                error: "插件商店索引格式无效".to_string(),
+                            });
+                            if let Some(w) = wake {
+                                w.wake();
+                            }
+                            native_bridge::wake_ui();
+                            return;
+                        }
+                        let index: StoreIndex = match serde_json::from_slice(&raw) {
+                            Ok(idx) => idx,
+                            Err(e) => {
+                                let _ = tx.send(StoreJobEvent::IndexFailed {
+                                    error: format!("解析插件商店索引失败: {e}"),
+                                });
+                                if let Some(w) = wake {
+                                    w.wake();
+                                }
+                                native_bridge::wake_ui();
+                                return;
+                            }
+                        };
+                        let base_url = base_url_from_index(&matched_url);
+                        let official_base = base_url_from_index(DEFAULT_STORE_INDEX_URL);
+                        let mut icon_jobs: Vec<(String, String, Vec<String>)> = Vec::new();
+                        for item in &index.plugins {
+                            let Some(ref icon_rel) = item.icon else {
+                                continue;
+                            };
+                            let rel = if item.path.is_empty() {
+                                icon_rel.clone()
+                            } else {
+                                format!("{}/{}", item.path.trim_end_matches('/'), icon_rel)
+                            };
+                            let mut urls = Vec::new();
+                            if let Some(primary) = resolve_relative_url(&base_url, &rel) {
+                                for u in mirror_candidates(&primary) {
+                                    if !urls.contains(&u) {
+                                        urls.push(u);
+                                    }
+                                }
+                            }
+                            if let Some(official) = resolve_relative_url(&official_base, &rel) {
+                                for u in mirror_candidates(&official) {
+                                    if !urls.contains(&u) {
+                                        urls.push(u);
+                                    }
+                                }
+                            }
+                            if !urls.is_empty() {
+                                icon_jobs.push((item.id.clone(), icon_rel.clone(), urls));
+                            }
+                        }
+                        let listings = index.plugins;
+                        if icon_jobs.is_empty() {
+                            let _ = tx.send(StoreJobEvent::IndexLoaded {
+                                listings,
+                                base_url,
+                                icons: Vec::new(),
+                            });
+                            if let Some(w) = wake {
+                                w.wake();
+                            }
+                            native_bridge::wake_ui();
+                        } else {
+                            crate::web_plugin_bridge::fetch_icons(
+                                &icon_jobs,
+                                MAX_ICON_BYTES,
+                                8_000,
+                                move |fetched| {
+                                    let icons = fetched
+                                        .into_iter()
+                                        .map(|(plugin_id, rel_name, bytes)| StoreIconPayload {
+                                            plugin_id,
+                                            rel_name,
+                                            bytes,
+                                        })
+                                        .collect();
+                                    let _ = tx.send(StoreJobEvent::IndexLoaded {
+                                        listings,
+                                        base_url,
+                                        icons,
+                                    });
+                                    if let Some(w) = wake {
+                                        w.wake();
+                                    }
+                                    native_bridge::wake_ui();
+                                },
+                            );
+                        }
+                    }
+                },
+            );
         }
         #[cfg(not(target_family = "wasm"))]
         {
@@ -199,8 +344,87 @@ impl PluginStoreClient {
     pub fn start_install(&mut self, plugin_id: &str) -> Result<(), String> {
         #[cfg(target_family = "wasm")]
         {
-            let _ = plugin_id;
-            return Err("Web 端暂不支持在线插件安装".to_string());
+            if let Some(ref active) = self.installing_id {
+                return Err(format!("正在安装插件 {active}，请稍候"));
+            }
+            let listing = self
+                .listings
+                .iter()
+                .find(|item| item.id == plugin_id)
+                .cloned()
+                .ok_or_else(|| format!("插件商店中未找到: {plugin_id}"))?;
+            if let Some(ref min_ver) = listing.min_host_version {
+                if !host_meets_min_version(env!("CARGO_PKG_VERSION"), min_ver) {
+                    return Err(format!(
+                        "插件 {} 需要 MisaRin2 v{} 及以上版本",
+                        listing.display_title(),
+                        min_ver
+                    ));
+                }
+            }
+            let package_url = resolve_relative_url(&self.base_url, &listing.package)
+                .ok_or_else(|| format!("插件包地址无效: {}", listing.package))?;
+            let mut candidates = Vec::new();
+            for u in mirror_candidates(&package_url) {
+                if !candidates.contains(&u) {
+                    candidates.push(u);
+                }
+            }
+            let official_base = base_url_from_index(DEFAULT_STORE_INDEX_URL);
+            if let Some(official_pkg) = resolve_relative_url(&official_base, &listing.package) {
+                for u in mirror_candidates(&official_pkg) {
+                    if !candidates.contains(&u) {
+                        candidates.push(u);
+                    }
+                }
+            }
+
+            self.installing_id = Some(listing.id.clone());
+            self.item_errors.remove(&listing.id);
+            let tx = self.tx.clone();
+            let wake = bern::wake::waker();
+            crate::web_plugin_bridge::fetch_first_ok(
+                &candidates,
+                MAX_PACKAGE_BYTES,
+                45_000,
+                move |res| {
+                    let event = match res {
+                        Err(error) => StoreJobEvent::PackageFailed {
+                            plugin_id: listing.id,
+                            error,
+                        },
+                        Ok((bytes, _matched_url)) => {
+                            let expected_sha = listing.sha256.trim().to_ascii_lowercase();
+                            if bytes.len() < 4 || &bytes[..2] != b"PK" {
+                                StoreJobEvent::PackageFailed {
+                                    plugin_id: listing.id,
+                                    error: "不是有效的 .msr 插件包".to_string(),
+                                }
+                            } else if !expected_sha.is_empty() {
+                                let actual = sha256_hex(&bytes);
+                                if actual != expected_sha {
+                                    StoreJobEvent::PackageFailed {
+                                        plugin_id: listing.id,
+                                        error: format!(
+                                            "SHA-256 校验失败 (期望 {expected_sha}，实际 {actual})"
+                                        ),
+                                    }
+                                } else {
+                                    StoreJobEvent::PackageDownloaded { listing, bytes }
+                                }
+                            } else {
+                                StoreJobEvent::PackageDownloaded { listing, bytes }
+                            }
+                        }
+                    };
+                    let _ = tx.send(event);
+                    if let Some(w) = wake {
+                        w.wake();
+                    }
+                    native_bridge::wake_ui();
+                },
+            );
+            Ok(())
         }
         #[cfg(not(target_family = "wasm"))]
         {
@@ -379,7 +603,6 @@ pub fn is_newer_version(remote: &str, installed: &str) -> bool {
     }
 }
 
-#[cfg(not(target_family = "wasm"))]
 pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(bytes);

@@ -16,6 +16,8 @@ pub mod native_bridge;
 pub mod plugin_manager;
 pub mod plugin_store;
 pub mod text_editor;
+#[cfg(target_family = "wasm")]
+pub(crate) mod web_plugin_bridge;
 
 pub use core_state::build_runtime_palette_json;
 pub use engine::MisaRinEngine;

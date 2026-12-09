@@ -233,12 +233,18 @@ pub fn dark_ruler_bg_rgb() -> u32 {
     DARK_RULER_BG_RGB.load(Ordering::Acquire)
 }
 
+static WAKE_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Store the current Bern engine `Waker` so pointer/gesture FFI calls wake the UI loop.
 pub fn set_waker(waker: Option<Waker>) {
     if let Some(w) = waker {
+        let should_wake = WAKE_PENDING.swap(false, Ordering::AcqRel);
         *waker_slot()
             .write()
-            .unwrap_or_else(|poison| poison.into_inner()) = Some(w);
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(w.clone());
+        if should_wake {
+            w.wake();
+        }
     }
 }
 
@@ -403,6 +409,8 @@ fn wake_engine() {
         .clone();
     if let Some(waker) = waker {
         waker.wake();
+    } else {
+        WAKE_PENDING.store(true, Ordering::Release);
     }
 }
 

@@ -7166,12 +7166,12 @@ impl CoreState {
             && self.prefs.stylus_pressure_enabled;
         let mapped_pressure = if uses_device_pressure {
             apply_stylus_pressure_curve(
-                raw_p.max(0.05),
+                raw_p,
                 0.0,
                 1.0,
                 self.prefs.stylus_pressure_curve,
             )
-            .unwrap_or(raw_p.max(0.05))
+            .unwrap_or(raw_p)
         } else if self.prefs.simulate_pressure_flag() {
             raw_p.clamp(0.15, 1.0)
         } else {
@@ -7278,6 +7278,7 @@ impl CoreState {
                 effective_tool,
                 Point2::new(x, y),
                 mapped_pressure,
+                raw_p,
                 uses_device_pressure,
                 device_type,
                 modifiers,
@@ -7291,6 +7292,7 @@ impl CoreState {
                 effective_tool,
                 Point2::new(x, y),
                 mapped_pressure,
+                raw_p,
                 modifiers,
                 timestamp_ms,
                 brush_params,
@@ -7299,6 +7301,7 @@ impl CoreState {
             POINTER_UP | POINTER_CANCEL => self.pointer_up_impl(
                 effective_tool,
                 Point2::new(x, y),
+                mapped_pressure,
                 modifiers,
                 brush_params,
                 primary_color,
@@ -7491,6 +7494,8 @@ impl CoreState {
             dynamics,
             pressure_simulator,
             waiting_for_first_move: sharp_peak_enabled,
+            pending_start_stamp: false,
+            start_raw_pressure: 1.0,
             sharp_peak_enabled,
             streamline_recording: false,
             streamline_samples: Vec::new(),
@@ -7773,6 +7778,7 @@ impl CoreState {
         tool: CanvasTool,
         pos: Point2,
         pressure: f64,
+        raw_pressure: f64,
         uses_device_pressure: bool,
         device_type: u32,
         modifiers: u32,
@@ -8997,7 +9003,7 @@ impl CoreState {
                     false,
                 );
                 let start_r = if uses_device_pressure {
-                    (base_radius * pressure.clamp(0.05, 1.0)).max(0.5) as f32
+                    (base_radius * pressure.clamp(0.0, 1.0)).max(0.25) as f32
                 } else if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
                     && (self.prefs.simulate_pen_pressure || sharp_enabled)
                 {
@@ -9059,35 +9065,14 @@ impl CoreState {
                                 .taper_path_samples
                                 .extend_from_slice(&[pos.x as f32, pos.y as f32, start_r]);
                         }
-                        if params.is_hollow_active(is_erase) {
-                            session.hollow_stamp_points.push(StampPoint {
-                                x: pos.x as f32,
-                                y: pos.y as f32,
-                                radius: start_r,
-                                alpha: 1.0,
-                                rot_sin: 0.0,
-                                rot_cos: 1.0,
-                            });
-                            self.active_doc_mut().render_hollow_stroke_points(
-                                &layer_id,
-                                &session.hollow_stamp_points,
-                                primary_color,
-                                params,
-                                session.custom_mask.as_ref(),
-                                false,
-                            );
+                        if uses_device_pressure {
+                            // Defer the initial stylus dab until the first real move (or tap-up)
+                            // so bogus 0.0 / W3C 0.5 pointerdown pressure never bakes a giant
+                            // round blob onto the canvas before real pressure arrives.
+                            session.pending_start_stamp = true;
+                            session.start_raw_pressure = raw_pressure;
                         } else {
-                            self.active_doc_mut().draw_brush_stamp_params(
-                                &layer_id,
-                                pos.x as f32,
-                                pos.y as f32,
-                                start_r,
-                                primary_color,
-                                params,
-                                is_erase,
-                                session.custom_mask.as_ref(),
-                                session.seed,
-                            );
+                            self.commit_start_stamp_for_session(&mut session, start_r, params);
                         }
                     }
                     CanvasTool::Spray => {
@@ -9149,6 +9134,7 @@ impl CoreState {
         tool: CanvasTool,
         pos: Point2,
         pressure: f64,
+        raw_pressure: f64,
         modifiers: u32,
         timestamp_ms: f64,
         params: BrushDrawParams,
@@ -9343,7 +9329,7 @@ impl CoreState {
                         Some(dt),
                         Some(pressure),
                     );
-                    (session.base_radius * pressure.clamp(0.05, 1.0)).max(0.5) as f32
+                    (session.base_radius * pressure.clamp(0.0, 1.0)).max(0.25) as f32
                 } else if self.prefs.simulate_pen_pressure || session.sharp_peak_enabled {
                     session
                         .pressure_simulator
@@ -9360,45 +9346,93 @@ impl CoreState {
                     session.base_radius.max(0.5) as f32
                 };
 
+                // Resolve deferred stylus start dab once real movement / pressure arrives.
+                if session.pending_start_stamp {
+                    let dist_from_start = session.anchor_point.distance(target);
+                    let is_w3c_placeholder_half = (session.start_raw_pressure - 0.5).abs() < 0.015
+                        && raw_pressure > 0.001
+                        && raw_pressure < 0.35;
+                    if dist_from_start < 0.05 {
+                        if raw_pressure > 0.001
+                            && (session.start_raw_pressure <= 0.001 || is_w3c_placeholder_half)
+                        {
+                            session.start_raw_pressure = raw_pressure;
+                            session.last_radius = target_r;
+                            session.prev_control_radius = target_r;
+                            if let Some(prev) = self.stroke_smoother.smooth_previous.as_mut() {
+                                prev.radius = target_r;
+                            }
+                            if session.streamline_recording && session.streamline_samples.len() >= 3
+                            {
+                                session.streamline_samples[2] = target_r;
+                            }
+                        }
+                        self.active_doc_mut().active_stroke = Some(session);
+                        return false;
+                    }
+
+                    let resolved_start_r = if session.start_raw_pressure <= 0.001 {
+                        0.25f32
+                    } else if is_w3c_placeholder_half {
+                        (target_r * 0.5).max(0.25)
+                    } else {
+                        session.last_radius.max(0.25)
+                    };
+                    session.last_radius = resolved_start_r;
+                    session.prev_control_radius = resolved_start_r;
+                    if let Some(prev) = self.stroke_smoother.smooth_previous.as_mut() {
+                        prev.radius = resolved_start_r;
+                    }
+                    if session.streamline_recording && session.streamline_samples.len() >= 3 {
+                        session.streamline_samples[2] = resolved_start_r;
+                    }
+                    session.pending_start_stamp = false;
+                    self.commit_start_stamp_for_session(&mut session, resolved_start_r, params);
+                }
+
                 // Auto sharp peak lead-in along initial stroke tangent.
                 if session.waiting_for_first_move {
                     let dist_start = session.anchor_point.distance(target);
                     if dist_start > 0.5 {
                         session.waiting_for_first_move = false;
                         if session.sharp_peak_enabled {
-                            let dir = session.anchor_point.sub(target).scale(1.0 / dist_start);
-                            let lead_len = (session.base_radius * 2.5)
-                                .min(dist_start * 1.5 + 1.5)
-                                .max(1.0);
-                            let head_pt = session.anchor_point.add(dir.scale(lead_len));
-                            let tip_r = (session.base_radius * 0.09).max(0.35) as f32;
-                            session.seed = session.seed.wrapping_add(1);
-                            let _ = self.active_doc_mut().draw_brush_segment_params(
-                                &session.layer_id,
-                                head_pt.x as f32,
-                                head_pt.y as f32,
-                                session.anchor_point.x as f32,
-                                session.anchor_point.y as f32,
-                                tip_r,
-                                session.last_radius,
-                                session.stroke_color_argb,
-                                params,
-                                session.is_erase,
-                                true,
-                                session.custom_mask.as_ref(),
-                                session.seed,
-                            );
-                            if session.streamline_recording {
-                                session.streamline_samples.splice(
-                                    0..0,
-                                    [head_pt.x as f32, head_pt.y as f32, tip_r],
+                            let tip_r = (session.base_radius * 0.09)
+                                .min(session.last_radius as f64 * 0.5)
+                                .max(0.25) as f32;
+                            if session.last_radius > tip_r * 1.25 {
+                                let dir = session.anchor_point.sub(target).scale(1.0 / dist_start);
+                                let lead_len = (session.base_radius * 2.5)
+                                    .min(dist_start * 1.5 + 1.5)
+                                    .max(1.0);
+                                let head_pt = session.anchor_point.add(dir.scale(lead_len));
+                                session.seed = session.seed.wrapping_add(1);
+                                let _ = self.active_doc_mut().draw_brush_segment_params(
+                                    &session.layer_id,
+                                    head_pt.x as f32,
+                                    head_pt.y as f32,
+                                    session.anchor_point.x as f32,
+                                    session.anchor_point.y as f32,
+                                    tip_r,
+                                    session.last_radius,
+                                    session.stroke_color_argb,
+                                    params,
+                                    session.is_erase,
+                                    true,
+                                    session.custom_mask.as_ref(),
+                                    session.seed,
                                 );
-                            }
-                            if session.taper_ends_recording {
-                                session.taper_path_samples.splice(
-                                    0..0,
-                                    [head_pt.x as f32, head_pt.y as f32, tip_r],
-                                );
+                                if session.streamline_recording {
+                                    session.streamline_samples.splice(
+                                        0..0,
+                                        [head_pt.x as f32, head_pt.y as f32, tip_r],
+                                    );
+                                }
+                                if session.taper_ends_recording {
+                                    session.taper_path_samples.splice(
+                                        0..0,
+                                        [head_pt.x as f32, head_pt.y as f32, tip_r],
+                                    );
+                                }
                             }
                         }
                     }
@@ -9964,6 +9998,7 @@ impl CoreState {
         &mut self,
         tool: CanvasTool,
         pos: Point2,
+        pressure: f64,
         modifiers: u32,
         params: BrushDrawParams,
         primary_color: u32,
@@ -10076,27 +10111,76 @@ impl CoreState {
                     .perspective
                     .snap_stroke_point(pos, Some(session.anchor_point));
 
-                if !self.stroke_smoother.cubic_enabled {
+                let mut stationary_tap_done = false;
+                if session.pending_start_stamp {
+                    if end_pt.distance(session.anchor_point) < 0.05 {
+                        // Stationary stylus tap: commit a single visible dot at anchor_point.
+                        let tap_r = if session.start_raw_pressure > 0.001 {
+                            session.last_radius.max(0.5)
+                        } else {
+                            (session.base_radius * 0.25).max(0.5) as f32
+                        };
+                        session.last_radius = tap_r;
+                        session.prev_control_radius = tap_r;
+                        session.pending_start_stamp = false;
+                        self.commit_start_stamp_for_session(&mut session, tap_r, params);
+                        stationary_tap_done = true;
+                    } else {
+                        // Ultra-fast flick (pointerdown -> pointerup without intermediate move):
+                        // stamp the resolved start tip before drawing the single stroke segment.
+                        let resolved_start_r = if session.start_raw_pressure <= 0.001 {
+                            0.25f32
+                        } else {
+                            session.last_radius.max(0.25)
+                        };
+                        session.last_radius = resolved_start_r;
+                        session.prev_control_radius = resolved_start_r;
+                        if let Some(prev) = self.stroke_smoother.smooth_previous.as_mut() {
+                            prev.radius = resolved_start_r;
+                        }
+                        if session.streamline_recording && session.streamline_samples.len() >= 3 {
+                            session.streamline_samples[2] = resolved_start_r;
+                        }
+                        session.pending_start_stamp = false;
+                        self.commit_start_stamp_for_session(&mut session, resolved_start_r, params);
+                    }
+                }
+
+                let end_r = if session.uses_device_pressure {
+                    (session.base_radius * pressure.clamp(0.0, 1.0)).max(0.25) as f32
+                } else {
+                    session.prev_control_radius.max(0.5)
+                };
+
+                if stationary_tap_done {
+                    // Single tap dot already stamped; no segment or exit tail to flush.
+                } else if !self.stroke_smoother.cubic_enabled {
                     // Pixel-art (`snap_to_pixel`) brush: finish straight segment and close tail.
                     if end_pt.distance(session.last_point) > 0.05 {
                         let start_pt = session.last_point;
                         let start_r = session.last_radius;
+                        let seg_end_r = if session.uses_device_pressure {
+                            end_r
+                        } else {
+                            start_r
+                        };
                         let _ = self.draw_segment_with_residual(
                             &mut session,
                             start_pt,
                             end_pt,
                             start_r,
-                            start_r,
+                            seg_end_r,
                             params,
                         );
                         if session.streamline_recording {
                             session.streamline_samples.extend_from_slice(&[
                                 end_pt.x as f32,
                                 end_pt.y as f32,
-                                start_r,
+                                seg_end_r,
                             ]);
                         }
                         session.last_point = end_pt;
+                        session.last_radius = seg_end_r;
                     }
                     self.flush_stroke_end_stamp(&mut session, params);
                 } else {
@@ -10105,7 +10189,6 @@ impl CoreState {
                     } else {
                         16.0
                     };
-                    let end_r = session.prev_control_radius.max(0.5);
 
                     // Flush any deferred mouse point suppressed by the stair-step gate so
                     // intermediate direction and tail endpoints are never dropped on pen-up.
@@ -10167,7 +10250,9 @@ impl CoreState {
 
                     // Auto sharp peak exit taper along final stroke tangent.
                     let mut drew_tail = false;
-                    if session.sharp_peak_enabled {
+                    if session.sharp_peak_enabled
+                        && !(session.uses_device_pressure && session.last_radius <= 0.6)
+                    {
                         let tail_prev = self
                             .stroke_smoother
                             .smooth_older
@@ -10187,8 +10272,8 @@ impl CoreState {
                             end_radius,
                         }) = tail
                         {
-                            let r0 = (start_radius as f32).max(0.35);
-                            let r1 = (end_radius as f32).max(0.35);
+                            let r0 = (start_radius as f32).max(0.25);
+                            let r1 = (end_radius as f32).max(0.25);
                             let _ = self.draw_segment_with_residual(
                                 &mut session,
                                 start,
@@ -10609,6 +10694,45 @@ impl CoreState {
         }
     }
 
+    fn commit_start_stamp_for_session(
+        &mut self,
+        session: &mut ActiveStrokeSession,
+        radius: f32,
+        params: BrushDrawParams,
+    ) {
+        let r = radius.max(0.25);
+        if params.is_hollow_active(session.is_erase) {
+            session.hollow_stamp_points.push(StampPoint {
+                x: session.anchor_point.x as f32,
+                y: session.anchor_point.y as f32,
+                radius: r,
+                alpha: 1.0,
+                rot_sin: 0.0,
+                rot_cos: 1.0,
+            });
+            self.active_doc_mut().render_hollow_stroke_points(
+                &session.layer_id,
+                &session.hollow_stamp_points,
+                session.stroke_color_argb,
+                params,
+                session.custom_mask.as_ref(),
+                false,
+            );
+        } else {
+            self.active_doc_mut().draw_brush_stamp_params(
+                &session.layer_id,
+                session.anchor_point.x as f32,
+                session.anchor_point.y as f32,
+                r,
+                session.stroke_color_argb,
+                params,
+                session.is_erase,
+                session.custom_mask.as_ref(),
+                session.seed,
+            );
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn draw_segment_with_residual(
         &mut self,
@@ -10636,7 +10760,7 @@ impl CoreState {
         for step_idx in 1..=subdivs {
             let t = step_idx as f64 / subdivs as f64;
             let next_pt = p0.lerp(p1, t);
-            let next_r = (r0 + (r1 - r0) * t as f32).max(0.35);
+            let next_r = (r0 + (r1 - r0) * t as f32).max(0.25);
             session.seed = session.seed.wrapping_add(1);
             cpu_brush_sample_segment_points_with_residual(
                 &mut session.scratch_stamp_points,
@@ -10730,11 +10854,11 @@ impl CoreState {
         let cm_dims = session.custom_mask.as_ref().map(|(w, h, _)| (*w, *h));
         let mut residual = session.stroke_residual as f32;
         let mut cur_pt = p0.pos;
-        let mut cur_r = p0.radius.max(0.35);
+        let mut cur_r = p0.radius.max(0.25);
         for i in 1..=subdivs {
             let t = i as f64 / subdivs as f64;
             let next_pt = cubic_bezier_point(p0.pos, c1, c2, p1.pos, t);
-            let next_r = (p0.radius + (p1.radius - p0.radius) * t as f32).max(0.35);
+            let next_r = (p0.radius + (p1.radius - p0.radius) * t as f32).max(0.25);
             session.seed = session.seed.wrapping_add(1);
             cpu_brush_sample_segment_points_with_residual(
                 &mut session.scratch_stamp_points,
@@ -10882,7 +11006,7 @@ impl CoreState {
                 session.hollow_stamp_points.push(StampPoint {
                     x: session.last_point.x as f32,
                     y: session.last_point.y as f32,
-                    radius: session.last_radius.max(0.35),
+                    radius: session.last_radius.max(0.25),
                     alpha: 1.0,
                     rot_sin: 0.0,
                     rot_cos: 1.0,
@@ -10900,7 +11024,7 @@ impl CoreState {
                     &session.layer_id,
                     session.last_point.x as f32,
                     session.last_point.y as f32,
-                    session.last_radius.max(0.35),
+                    session.last_radius.max(0.25),
                     session.stroke_color_argb,
                     params,
                     session.is_erase,

@@ -3,7 +3,7 @@
 [app]
 id = "misarin2"
 bundle_id = "com.misarin.studio"
-version = "0.6.0"
+version = "0.6.1"
 photos = true
 name = { "zh-Hans" = "MisaRin2", "zh-Hant" = "MisaRin2", "en" = "MisaRin2", "ja" = "MisaRin2", "ko" = "MisaRin2" }
 

@@ -2096,67 +2096,72 @@ pub fn cpu_brush_sample_segment_points_with_residual(
     } else {
         0.0
     };
-    let max_radius = start_radius.abs().max(end_radius.abs()).max(0.01);
-    let (base_sin, base_cos) = (base_angle.sin(), base_angle.cos());
-    let step = if let Some((mw, mh)) = custom_mask_dims {
-        stroke_stamp_spacing_custom_mask(
-            max_radius,
-            spacing,
-            mw,
-            mh,
-            dx,
-            dy,
-            base_sin,
-            base_cos,
-            needs_rotation,
-        )
+    let r0 = if start_radius.is_finite() {
+        start_radius
+    } else if end_radius.is_finite() {
+        end_radius
     } else {
-        stroke_stamp_spacing(max_radius, spacing)
-    }
-    .max(MIN_STAMP_SPACING_PX);
+        0.01
+    };
+    let r1 = if end_radius.is_finite() {
+        end_radius
+    } else {
+        r0
+    };
+    let (base_sin, base_cos) = (base_angle.sin(), base_angle.cos());
+    let step_for_radius = |r: f32| -> f32 {
+        let rr = r.abs().max(0.01);
+        if let Some((mw, mh)) = custom_mask_dims {
+            stroke_stamp_spacing_custom_mask(
+                rr,
+                spacing,
+                mw,
+                mh,
+                dx,
+                dy,
+                base_sin,
+                base_cos,
+                needs_rotation,
+            )
+        } else {
+            stroke_stamp_spacing(rr, spacing)
+        }
+        .max(MIN_STAMP_SPACING_PX)
+    };
+
+    let varying_radius = (r1 - r0).abs() > 0.1;
+    let init_step = step_for_radius(r0);
 
     let scatter_factor = if scatter.is_finite() {
         scatter.clamp(0.0, 1.0)
     } else {
         0.0
     };
-    let scatter_radius = max_radius * scatter_factor * 2.0;
 
     let mut sample_idx = 0u32;
     if include_start {
-        let r0 = if start_radius.is_finite() {
-            start_radius
-        } else if end_radius.is_finite() {
-            end_radius
-        } else {
-            0.01
-        };
-        push_stamp(out, start_x, start_y, r0, base_angle, scatter_radius, 0);
+        let scatter_r0 = r0.abs().max(0.01) * scatter_factor * 2.0;
+        push_stamp(out, start_x, start_y, r0, base_angle, scatter_r0, 0);
         res = 0.0;
         sample_idx = 1;
     }
 
-    let mut cursor = (step - res).max(0.0);
+    let mut cursor = (init_step - res).max(0.0);
     if distance < cursor {
         *residual = res + distance;
         return;
     }
 
-    let est = (((distance - cursor) / step).floor() as usize).saturating_add(1);
+    let min_step_est = step_for_radius(r0.abs().min(r1.abs()));
+    let est = (((distance - cursor) / min_step_est).floor() as usize)
+        .saturating_add(1)
+        .min(4096);
     out.reserve(est);
 
     let mut last_emitted_dist = 0.0f32;
     while cursor <= distance {
         let t = (cursor / distance).clamp(0.0, 1.0);
-        let radius = if start_radius.is_finite() && end_radius.is_finite() {
-            start_radius + (end_radius - start_radius) * t
-        } else if end_radius.is_finite() {
-            end_radius
-        } else if start_radius.is_finite() {
-            start_radius
-        } else {
-            0.01
-        };
+        let radius = r0 + (r1 - r0) * t;
         let sample_x = if start_x.is_finite() && end_x.is_finite() {
             start_x + dx * t
         } else {
@@ -2167,6 +2172,7 @@ pub fn cpu_brush_sample_segment_points_with_residual(
         } else {
             end_y
         };
+        let scatter_radius = radius.abs().max(0.01) * scatter_factor * 2.0;
         push_stamp(
             out,
             sample_x,
@@ -2178,7 +2184,15 @@ pub fn cpu_brush_sample_segment_points_with_residual(
         );
         last_emitted_dist = cursor;
         sample_idx = sample_idx.wrapping_add(1);
-        cursor += step;
+        let next_step = if varying_radius {
+            let s_cur = step_for_radius(radius);
+            let t_mid = ((cursor + s_cur * 0.5) / distance).clamp(0.0, 1.0);
+            let r_mid = r0 + (r1 - r0) * t_mid;
+            step_for_radius(r_mid)
+        } else {
+            init_step
+        };
+        cursor += next_step;
     }
 
     *residual = (distance - last_emitted_dist).max(0.0);

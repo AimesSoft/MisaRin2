@@ -2461,7 +2461,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       const dev = isEraser ? DEVICE_STYLUS_ERASER : DEVICE_STYLUS;
       const rawP = Number.isFinite(e.pressure) ? e.pressure : 1.0;
       const pressure = state.stylusPressureEnabled
-        ? clamp(rawP > 0 ? rawP : 0.5, 0, 1)
+        ? clamp(rawP, 0, 1)
         : 1.0;
       const tiltX = clamp((Number(e.tiltX) || 0) / 90, -1, 1);
       const tiltY = clamp((Number(e.tiltY) || 0) / 90, -1, 1);

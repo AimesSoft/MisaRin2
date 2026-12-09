@@ -708,6 +708,8 @@ pub struct ActiveStrokeSession {
     pub dynamics: StrokeDynamics,
     pub pressure_simulator: StrokePressureSimulator,
     pub waiting_for_first_move: bool,
+    pub pending_start_stamp: bool,
+    pub start_raw_pressure: f64,
     pub sharp_peak_enabled: bool,
     pub streamline_recording: bool,
     pub streamline_samples: Vec<f32>,
@@ -3132,10 +3134,11 @@ impl LiveDocument {
         }
         let w = self.width;
         let h = self.height;
-        let r = radius.max(0.5);
+        let r = radius.max(0.25);
+        let pad_r = r.max(0.5);
         let softness = params.softness();
-        let edge = 3.5f32.max(r * softness);
-        let pad = (r + edge + 2.0).ceil() as i32;
+        let edge = 3.5f32.max(pad_r * softness);
+        let pad = (pad_r + edge + 2.0).ceil() as i32;
         let rx0 = x.floor() as i32 - pad;
         let ry0 = y.floor() as i32 - pad;
         let rx1 = x.ceil() as i32 + pad + 1;
@@ -3286,8 +3289,8 @@ impl LiveDocument {
                 ay,
                 bx,
                 by,
-                start_radius.max(0.5),
-                end_radius.max(0.5),
+                start_radius.max(0.25),
+                end_radius.max(0.25),
                 effective_color,
                 params.shape,
                 params.antialias_level,

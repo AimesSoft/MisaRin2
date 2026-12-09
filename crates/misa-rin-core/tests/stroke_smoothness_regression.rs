@@ -760,3 +760,266 @@ fn test_simulated_pressure_taper_ends_and_taper_center_directions() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_variable_radius_residual_sampling_no_gap_at_fine_tip() {
+    // 1. Growing taper: 0.35px -> 20.0px over 30px at spacing=0.12.
+    //    Previously `max(r0, r1)` forced a 4.8px gap right after the 0.35px tip!
+    let mut grow_pts: Vec<StampPoint> = Vec::new();
+    let mut residual = 0.0f32;
+    cpu_brush_sample_segment_points_with_residual(
+        &mut grow_pts,
+        0.0,
+        0.0,
+        30.0,
+        0.0,
+        0.35,
+        20.0,
+        0,
+        true,
+        false,
+        false,
+        1,
+        0.0,
+        0.12,
+        0.0,
+        false,
+        None,
+        &mut residual,
+    );
+    assert!(grow_pts.len() >= 10, "变径渐粗段应产生足够密集的过渡点: {}", grow_pts.len());
+    let first_gap = grow_pts[1].x - grow_pts[0].x;
+    assert!(
+        first_gap <= 0.6,
+        "细尖起笔后的第一个间距必须紧贴局部细半径，不得按大端跳空: first_gap={first_gap}"
+    );
+
+    // 2. Shrinking taper: 20.0px -> 0.35px over 30px at spacing=0.12.
+    //    Spacing must tighten smoothly as radius narrows all the way to the needle tip.
+    let mut shrink_pts: Vec<StampPoint> = Vec::new();
+    let mut shrink_res = 0.0f32;
+    cpu_brush_sample_segment_points_with_residual(
+        &mut shrink_pts,
+        0.0,
+        0.0,
+        30.0,
+        0.0,
+        20.0,
+        0.35,
+        0,
+        true,
+        false,
+        false,
+        2,
+        0.0,
+        0.12,
+        0.0,
+        false,
+        None,
+        &mut shrink_res,
+    );
+    assert!(shrink_pts.len() >= 10, "变径渐细段应平滑收尖: {}", shrink_pts.len());
+    let last_x = shrink_pts.last().unwrap().x;
+    assert!(
+        last_x >= 29.0,
+        "收笔细尖不得因 max_radius 步长过大而提前截断: last_x={last_x}"
+    );
+    let tail_gap = shrink_pts[shrink_pts.len() - 1].x - shrink_pts[shrink_pts.len() - 2].x;
+    assert!(
+        tail_gap <= 1.0,
+        "收笔末端步长应随半径收紧: tail_gap={tail_gap}"
+    );
+}
+
+#[test]
+fn test_stylus_deferred_start_eliminates_entry_blob_and_tapers_exit() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("stylus_deferred_start");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+    let measure_col_height = |pixels: &[u32], w: usize, h: usize, x: usize| -> i32 {
+        let mut min_y = usize::MAX;
+        let mut max_y = 0usize;
+        for y in 0..h {
+            if ((pixels[y * w + x] >> 24) & 0xff) >= 32 {
+                min_y = min_y.min(y);
+                max_y = max_y.max(y);
+            }
+        }
+        if max_y >= min_y {
+            (max_y - min_y + 1) as i32
+        } else {
+            0
+        }
+    };
+
+    let setup_canvas = |engine: &mut MisaRinEngine, brush_id: &str| {
+        engine
+            .new_canvas_with_options("数位板起收笔测试".into(), 360, 200, 0xFFFF_FFFFu32 as i64)
+            .unwrap();
+        engine.select_brush(brush_id.into()).unwrap();
+        engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+        engine.set_pen_size(66.0).unwrap();
+        engine.set_pen_antialias_level(1).unwrap();
+        engine.set_streamline_strength(0.0).unwrap();
+        engine.select_tool(CanvasTool::Pen).unwrap();
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        g.prefs.stroke_stabilizer_strength = 0.0;
+        g.prefs.stylus_pressure_enabled = true;
+    };
+
+    // Case A: pointerdown reports pressure=0.0 (typical Web/tablet onset) on both `cel` and `pen`.
+    for brush_id in ["cel", "pen"] {
+        setup_canvas(&mut engine, brush_id);
+        {
+            let core = engine.shared_core();
+            let mut g = core.lock().unwrap();
+            let samples = [
+                (40.0, 0.00),
+                (52.0, 0.03),
+                (70.0, 0.08),
+                (100.0, 0.25),
+                (145.0, 0.60),
+                (190.0, 0.85),
+                (235.0, 0.50),
+                (268.0, 0.16),
+                (288.0, 0.04),
+            ];
+            let _ = g.handle_pointer_event(
+                POINTER_DOWN,
+                samples[0].0,
+                100.0,
+                samples[0].1,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                1000.0,
+            );
+            for (i, &(x, p)) in samples.iter().enumerate().skip(1) {
+                let _ = g.handle_pointer_event(
+                    POINTER_MOVE,
+                    x,
+                    100.0,
+                    p,
+                    0.0,
+                    0.0,
+                    DEVICE_STYLUS,
+                    0,
+                    1000.0 + i as f64 * 8.0,
+                );
+            }
+            let _ = g.handle_pointer_event(
+                POINTER_UP,
+                302.0,
+                100.0,
+                0.0,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                1080.0,
+            );
+
+            let doc = g.active_doc();
+            let layer = doc.selected_layer().unwrap();
+            let w = doc.width as usize;
+            let h = doc.height as usize;
+
+            let entry_h = measure_col_height(&layer.pixels, w, h, 41);
+            let mid_h = measure_col_height(&layer.pixels, w, h, 185);
+            let exit_h = measure_col_height(&layer.pixels, w, h, 300);
+
+            assert!(
+                entry_h > 0 && entry_h <= 8,
+                "[{brush_id}] 0压感起笔不得出现大圆圈: entry_h={entry_h}"
+            );
+            assert!(
+                mid_h >= 36,
+                "[{brush_id}] 中段应达到正常饱满粗细: mid_h={mid_h}"
+            );
+            assert!(
+                exit_h > 0 && exit_h <= 10,
+                "[{brush_id}] 抬笔段应自然收锋而非粗圆头: exit_h={exit_h}"
+            );
+            for x in 42..=298 {
+                let ch = measure_col_height(&layer.pixels, w, h, x);
+                assert!(ch > 0, "[{brush_id}] 起笔到收笔沿线不得跳空断裂: x={x}");
+            }
+        }
+    }
+
+    // Case B: Browser/driver sends W3C default 0.5 placeholder on pointerdown before real light move.
+    setup_canvas(&mut engine, "cel");
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 100.0, 0.5, 0.0, 0.0, DEVICE_STYLUS, 0, 2000.0);
+        let _ = g.handle_pointer_event(POINTER_MOVE, 50.0, 100.0, 0.04, 0.0, 0.0, DEVICE_STYLUS, 0, 2008.0);
+        let _ = g.handle_pointer_event(POINTER_MOVE, 90.0, 100.0, 0.20, 0.0, 0.0, DEVICE_STYLUS, 0, 2016.0);
+        let _ = g.handle_pointer_event(POINTER_MOVE, 160.0, 100.0, 0.75, 0.0, 0.0, DEVICE_STYLUS, 0, 2024.0);
+        let _ = g.handle_pointer_event(POINTER_UP, 175.0, 100.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 2032.0);
+
+        let doc = g.active_doc();
+        let layer = doc.selected_layer().unwrap();
+        let w = doc.width as usize;
+        let h = doc.height as usize;
+
+        let entry_h = measure_col_height(&layer.pixels, w, h, 40);
+        let mid_h = measure_col_height(&layer.pixels, w, h, 155);
+        assert!(
+            entry_h > 0 && entry_h <= 10,
+            "W3C 0.5 占位首帧后接轻压移动不得留下大圆圈: entry_h={entry_h}"
+        );
+        assert!(mid_h >= 34, "中段真实高压应正常加粗: mid_h={mid_h}");
+    }
+
+    // Case C: Stationary pressure-only move before dragging (0px delta) also clears 0.5 placeholder.
+    setup_canvas(&mut engine, "cel");
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 100.0, 0.5, 0.0, 0.0, DEVICE_STYLUS, 0, 2500.0);
+        let _ = g.handle_pointer_event(POINTER_MOVE, 40.0, 100.0, 0.03, 0.0, 0.0, DEVICE_STYLUS, 0, 2502.0);
+        let _ = g.handle_pointer_event(POINTER_MOVE, 55.0, 100.0, 0.08, 0.0, 0.0, DEVICE_STYLUS, 0, 2510.0);
+        let _ = g.handle_pointer_event(POINTER_MOVE, 130.0, 100.0, 0.70, 0.0, 0.0, DEVICE_STYLUS, 0, 2518.0);
+        let _ = g.handle_pointer_event(POINTER_UP, 145.0, 100.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 2526.0);
+
+        let doc = g.active_doc();
+        let layer = doc.selected_layer().unwrap();
+        let w = doc.width as usize;
+        let h = doc.height as usize;
+        let entry_h = measure_col_height(&layer.pixels, w, h, 40);
+        assert!(
+            entry_h > 0 && entry_h <= 10,
+            "原地压感更新后再移动不得留下 0.5 大圆圈: entry_h={entry_h}"
+        );
+    }
+
+    // Case D: Stationary stylus taps (with p=0.0 and with p=0.7) still stamp visible dots.
+    setup_canvas(&mut engine, "cel");
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        let _ = g.handle_pointer_event(POINTER_DOWN, 80.0, 100.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 3000.0);
+        let _ = g.handle_pointer_event(POINTER_UP, 80.0, 100.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 3020.0);
+
+        let _ = g.handle_pointer_event(POINTER_DOWN, 180.0, 100.0, 0.7, 0.0, 0.0, DEVICE_STYLUS, 0, 3100.0);
+        let _ = g.handle_pointer_event(POINTER_UP, 180.0, 100.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 3120.0);
+
+        let doc = g.active_doc();
+        let layer = doc.selected_layer().unwrap();
+        let w = doc.width as usize;
+        let h = doc.height as usize;
+        let light_dot_h = measure_col_height(&layer.pixels, w, h, 80);
+        let heavy_dot_h = measure_col_height(&layer.pixels, w, h, 180);
+        assert!(light_dot_h >= 4, "0压感原地轻点抬笔时仍应落点可见: light_dot_h={light_dot_h}");
+        assert!(
+            heavy_dot_h > light_dot_h + 15,
+            "重压原地轻点应比轻点更大: light={light_dot_h}, heavy={heavy_dot_h}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

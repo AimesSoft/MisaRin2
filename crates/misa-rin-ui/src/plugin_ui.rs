@@ -470,20 +470,6 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                         ) => app.close_dialog()
                     }
 
-                    if app.plugins.last_notice != "" {
-                        Stack(variant: plugin_notice_bar) {
-                            Row(gap: 6, padding_x: 10, padding_y: 6, align: center) {
-                                Text(
-                                    content: app.plugins.last_notice,
-                                    style: caption,
-                                    emphasis: secondary,
-                                    lines: 2,
-                                )
-                                Spacer
-                            }
-                        }
-                    }
-
                     Divider
 
                     if draft.plugin_manager_tab == PluginManagerTab::Installed {
@@ -819,6 +805,20 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    if app.plugins.last_notice != "" {
+                        Stack(variant: plugin_notice_bar) {
+                            Row(gap: 6, padding_x: 10, padding_y: 6, align: center) {
+                                Text(
+                                    content: app.plugins.last_notice,
+                                    style: caption,
+                                    emphasis: secondary,
+                                    lines: 2,
+                                )
+                                Spacer
                             }
                         }
                     }

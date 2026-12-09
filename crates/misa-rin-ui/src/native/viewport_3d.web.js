@@ -129,7 +129,7 @@ struct AccumRad {
 struct AccumGbuf {
   albedo_acnt: vec4<f32>,
   norm_depth: vec4<f32>,
-  meta: vec4<u32>,
+  gbuf_meta: vec4<u32>,
 };
 
 struct DenoisePixel {
@@ -762,8 +762,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     alb_cnt = accum_gbuf[idx].albedo_acnt.w;
     norm_sum = accum_gbuf[idx].norm_depth.xyz;
     depth_sum = accum_gbuf[idx].norm_depth.w;
-    cnt = accum_gbuf[idx].meta.x;
-    cur_tag = accum_gbuf[idx].meta.y;
+    cnt = accum_gbuf[idx].gbuf_meta.x;
+    cur_tag = accum_gbuf[idx].gbuf_meta.y;
   }
 
   let ray_eps = clamp(U.extent * 1e-4, 1e-4, 0.02);
@@ -941,7 +941,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   accum_rad[idx].spec_shadow = vec4<f32>(spec_sum, sc_sum);
   accum_gbuf[idx].albedo_acnt = vec4<f32>(alb_sum, alb_cnt);
   accum_gbuf[idx].norm_depth = vec4<f32>(norm_sum, depth_sum);
-  accum_gbuf[idx].meta = vec4<u32>(cnt, cur_tag, 0u, 0u);
+  accum_gbuf[idx].gbuf_meta = vec4<u32>(cnt, cur_tag, 0u, 0u);
 
   var inv: f32 = 0.0;
   if (cnt > 0u) { inv = 1.0 / f32(cnt); }
@@ -969,8 +969,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let h = i32(U.u0.y);
   if (px >= w || py >= h) { return; }
   let idx = py * w + px;
-  let cnt_p = accum_gbuf[idx].meta.x;
-  let tag_p = accum_gbuf[idx].meta.y;
+  let cnt_p = accum_gbuf[idx].gbuf_meta.x;
+  let tag_p = accum_gbuf[idx].gbuf_meta.y;
   let cur = denoise_in[idx];
   if (cnt_p == 0u || tag_p == SURFACE_TAG_SKY) {
     denoise_out[idx] = cur;
@@ -1009,8 +1009,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       let nx = px + kx * step;
       if (nx < 0 || nx >= w) { continue; }
       let q = nrow + nx;
-      let cnt_q = accum_gbuf[q].meta.x;
-      if (cnt_q == 0u || accum_gbuf[q].meta.y != tag_p) { continue; }
+      let cnt_q = accum_gbuf[q].gbuf_meta.x;
+      if (cnt_q == 0u || accum_gbuf[q].gbuf_meta.y != tag_p) { continue; }
       let inv_q = 1.0 / f32(cnt_q);
       let zq = accum_gbuf[q].norm_depth.w * inv_q;
       let wk = wy * K5[kx + 2];
@@ -1061,10 +1061,10 @@ fn load_hdr_pixel(x: i32, y: i32, w: i32, h: i32) -> vec3<f32> {
   let cx = clamp(x, 0, w - 1);
   let cy = clamp(y, 0, h - 1);
   let idx = cy * w + cx;
-  if (accum_gbuf[idx].meta.x == 0u) { return vec3<f32>(0.0); }
+  if (accum_gbuf[idx].gbuf_meta.x == 0u) { return vec3<f32>(0.0); }
   let d = denoise_final[idx].diff_shadow.xyz;
   let s = denoise_final[idx].spec_alpha.xyz;
-  if (accum_gbuf[idx].meta.y == SURFACE_TAG_MODEL) {
+  if (accum_gbuf[idx].gbuf_meta.y == SURFACE_TAG_MODEL) {
     let ac = accum_gbuf[idx].albedo_acnt.w;
     var alb = vec3<f32>(1.0);
     if (ac > 0.5) { alb = accum_gbuf[idx].albedo_acnt.xyz / ac; }
@@ -1147,12 +1147,12 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let h = i32(U.u0.y);
   if (px >= w || py >= h) { return; }
   let idx = py * w + px;
-  let cnt = accum_gbuf[idx].meta.x;
+  let cnt = accum_gbuf[idx].gbuf_meta.x;
   if (cnt == 0u) {
     textureStore(out_tex, vec2<i32>(px, py), vec4<f32>(0.0));
     return;
   }
-  let tag = accum_gbuf[idx].meta.y;
+  let tag = accum_gbuf[idx].gbuf_meta.y;
   let dp = denoise_final[idx];
   if (U.transparent_bg != 0u && tag == SURFACE_TAG_GROUND
       && U.ground_material == GPU_GROUND_TRANSPARENT_SHADOW_CATCHER) {
@@ -1306,10 +1306,142 @@ function parseMrptPacket(bytes) {
 }
 
 // ============================================================================
+// Shared WebGPU Device + Compiled Pipeline Cache (compiled once per page)
+// ============================================================================
+
+let sharedGpuPromise = null;
+let sharedGpuState = null;
+
+function resetSharedGpu(expectedDevice) {
+  if (expectedDevice && sharedGpuState && sharedGpuState.device !== expectedDevice) {
+    return;
+  }
+  sharedGpuState = null;
+  sharedGpuPromise = null;
+}
+
+async function getSharedWebGpu() {
+  if (sharedGpuState) return sharedGpuState;
+  if (sharedGpuPromise) return sharedGpuPromise;
+
+  sharedGpuPromise = (async () => {
+    if (typeof navigator === "undefined" || !navigator.gpu) {
+      throw new Error("navigator.gpu unavailable");
+    }
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
+    if (!adapter) {
+      throw new Error("No WebGPU adapter available");
+    }
+    const device = await adapter.requestDevice();
+    if (!device) {
+      throw new Error("requestDevice returned null");
+    }
+
+    const format = navigator.gpu.getPreferredCanvasFormat();
+    device.lost.then(() => {
+      resetSharedGpu(device);
+    });
+
+    // Validate all WGSL shader modules explicitly via getCompilationInfo().
+    device.pushErrorScope("validation");
+    const shaderSpecs = [
+      ["WGSL_PATHTRACE", WGSL_PATHTRACE],
+      ["WGSL_ATROUS", WGSL_ATROUS],
+      ["WGSL_BLOOM_H", WGSL_BLOOM_H],
+      ["WGSL_TONEMAP", WGSL_TONEMAP],
+      ["WGSL_BLIT", WGSL_BLIT],
+    ];
+    const modules = {};
+    for (const [name, code] of shaderSpecs) {
+      modules[name] = device.createShaderModule({ label: name, code });
+    }
+    const compileInfos = await Promise.all(
+      shaderSpecs.map(async ([name]) => {
+        const info =
+          typeof modules[name].getCompilationInfo === "function"
+            ? await modules[name].getCompilationInfo()
+            : { messages: [] };
+        return [name, info?.messages || []];
+      }),
+    );
+    const shaderScopeErr = await device.popErrorScope();
+    for (const [name, msgs] of compileInfos) {
+      const errs = msgs.filter((m) => m.type === "error");
+      if (errs.length > 0) {
+        const detail = errs
+          .map((m) => `${name}:${m.lineNum}:${m.linePos} ${m.message}`)
+          .join("; ");
+        device.destroy?.();
+        throw new Error(`WGSL compilation failed: ${detail}`);
+      }
+    }
+    if (shaderScopeErr) {
+      device.destroy?.();
+      throw new Error(`Shader module validation failed: ${shaderScopeErr.message}`);
+    }
+
+    // Validate all compute & render pipelines inside an explicit validation error scope.
+    device.pushErrorScope("validation");
+    const ptPipeline = device.createComputePipeline({
+      layout: "auto",
+      compute: { module: modules.WGSL_PATHTRACE, entryPoint: "main" },
+    });
+    const atrousPipeline = device.createComputePipeline({
+      layout: "auto",
+      compute: { module: modules.WGSL_ATROUS, entryPoint: "main" },
+    });
+    const bloomHPipeline = device.createComputePipeline({
+      layout: "auto",
+      compute: { module: modules.WGSL_BLOOM_H, entryPoint: "main" },
+    });
+    const tonemapPipeline = device.createComputePipeline({
+      layout: "auto",
+      compute: { module: modules.WGSL_TONEMAP, entryPoint: "main" },
+    });
+    const blitPipeline = device.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: modules.WGSL_BLIT, entryPoint: "vs_main" },
+      fragment: {
+        module: modules.WGSL_BLIT,
+        entryPoint: "fs_main",
+        targets: [{ format }],
+      },
+      primitive: { topology: "triangle-list" },
+    });
+    const blitSampler = device.createSampler({
+      magFilter: "linear",
+      minFilter: "linear",
+    });
+    const pipeErr = await device.popErrorScope();
+    if (pipeErr) {
+      device.destroy?.();
+      throw new Error(`Pipeline validation failed: ${pipeErr.message}`);
+    }
+
+    sharedGpuState = {
+      device,
+      format,
+      ptPipeline,
+      atrousPipeline,
+      bloomHPipeline,
+      tonemapPipeline,
+      blitPipeline,
+      blitSampler,
+    };
+    return sharedGpuState;
+  })().catch((err) => {
+    resetSharedGpu(null);
+    throw err;
+  });
+
+  return sharedGpuPromise;
+}
+
+// ============================================================================
 // WebGPU Progressive Path Tracer Controller
 // ============================================================================
 
-function createWebGpuController(gpuCanvas, onFallback) {
+function createWebGpuController(gpuCanvas, { onReady, onFallback, onProgress }) {
   const g = {
     supported: typeof navigator !== "undefined" && Boolean(navigator.gpu),
     initStarted: false,
@@ -1317,6 +1449,7 @@ function createWebGpuController(gpuCanvas, onFallback) {
     failed: false,
     disposed: false,
     active: false,
+    hasFrame: false,
 
     device: null,
     ctx: null,
@@ -1369,6 +1502,7 @@ function createWebGpuController(gpuCanvas, onFallback) {
     height: 0,
     totalSamples: 64,
     accumSamples: 0,
+    lastReportedSamples: 0,
     needsReset: true,
     transparentBg: false,
     bloomStrength: 0,
@@ -1377,13 +1511,17 @@ function createWebGpuController(gpuCanvas, onFallback) {
   };
   g.uniformDv = new DataView(g.uniformBytes.buffer);
 
-  function markFailed() {
+  function markFailed(reason) {
     if (g.failed) return;
+    if (reason) {
+      console.error("[viewport_3d/webgpu] Falling back to Canvas 2D:", reason);
+    }
     g.failed = true;
     g.ready = false;
     g.active = false;
+    g.hasFrame = false;
     gpuCanvas.style.display = "none";
-    onFallback();
+    onFallback?.();
   }
 
   function createStorageBuf(data, minBytes) {
@@ -1471,6 +1609,7 @@ function createWebGpuController(gpuCanvas, onFallback) {
     const dev = g.device;
     const finalDenoiseBuf = g.denoiseEnabled ? g.denoiseBBuf : g.denoiseABuf;
 
+    dev.pushErrorScope("validation");
     g.bgPt = dev.createBindGroup({
       layout: g.ptPipeline.getBindGroupLayout(0),
       entries: [
@@ -1535,80 +1674,67 @@ function createWebGpuController(gpuCanvas, onFallback) {
       ],
     });
 
+    dev
+      .popErrorScope()
+      .then((err) => {
+        if (err && !g.disposed) {
+          markFailed(`BindGroup validation failed: ${err.message}`);
+        }
+      })
+      .catch(() => {});
+
     g.bindGroupsDirty = false;
     return true;
   }
+
+  let uncapturedHandler = null;
 
   async function initAsync() {
     if (!g.supported || g.disposed || g.initStarted) return;
     g.initStarted = true;
     try {
-      const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
-      if (!adapter || g.disposed) {
-        markFailed();
-        return;
-      }
-      const device = await adapter.requestDevice();
-      if (!device || g.disposed) {
-        device?.destroy?.();
-        markFailed();
-        return;
-      }
+      const shared = await getSharedWebGpu();
+      if (!shared || g.disposed) return;
+
+      const {
+        device,
+        format,
+        ptPipeline,
+        atrousPipeline,
+        bloomHPipeline,
+        tonemapPipeline,
+        blitPipeline,
+        blitSampler,
+      } = shared;
+
       const ctx = gpuCanvas.getContext("webgpu");
       if (!ctx) {
-        device.destroy?.();
-        markFailed();
+        markFailed("webgpu canvas context unavailable");
         return;
       }
 
-      const format = navigator.gpu.getPreferredCanvasFormat();
       ctx.configure({
         device,
         format,
         alphaMode: "premultiplied",
       });
 
-      device.lost.then(() => {
-        if (!g.disposed) markFailed();
+      device.lost.then((info) => {
+        if (!g.disposed) markFailed(`GPU device lost: ${info?.message || info?.reason || ""}`);
       });
+      uncapturedHandler = (ev) => {
+        if (!g.disposed) {
+          markFailed(`Uncaptured WebGPU error: ${ev?.error?.message || ev?.error || "unknown"}`);
+        }
+      };
+      device.addEventListener?.("uncapturederror", uncapturedHandler);
 
-      const ptModule = device.createShaderModule({ code: WGSL_PATHTRACE });
-      const atrousModule = device.createShaderModule({ code: WGSL_ATROUS });
-      const bloomHModule = device.createShaderModule({ code: WGSL_BLOOM_H });
-      const tonemapModule = device.createShaderModule({ code: WGSL_TONEMAP });
-      const blitModule = device.createShaderModule({ code: WGSL_BLIT });
-
-      g.ptPipeline = device.createComputePipeline({
-        layout: "auto",
-        compute: { module: ptModule, entryPoint: "main" },
-      });
-      g.atrousPipeline = device.createComputePipeline({
-        layout: "auto",
-        compute: { module: atrousModule, entryPoint: "main" },
-      });
-      g.bloomHPipeline = device.createComputePipeline({
-        layout: "auto",
-        compute: { module: bloomHModule, entryPoint: "main" },
-      });
-      g.tonemapPipeline = device.createComputePipeline({
-        layout: "auto",
-        compute: { module: tonemapModule, entryPoint: "main" },
-      });
-      g.blitPipeline = device.createRenderPipeline({
-        layout: "auto",
-        vertex: { module: blitModule, entryPoint: "vs_main" },
-        fragment: {
-          module: blitModule,
-          entryPoint: "fs_main",
-          targets: [{ format }],
-        },
-        primitive: { topology: "triangle-list" },
-      });
-
-      g.blitSampler = device.createSampler({
-        magFilter: "linear",
-        minFilter: "linear",
-      });
+      g.ptPipeline = ptPipeline;
+      g.atrousPipeline = atrousPipeline;
+      g.bloomHPipeline = bloomHPipeline;
+      g.tonemapPipeline = tonemapPipeline;
+      g.blitPipeline = blitPipeline;
+      g.blitSampler = blitSampler;
 
       g.uniformBuf = device.createBuffer({
         size: MRPT_UNIFORMS_BYTES,
@@ -1633,8 +1759,9 @@ function createWebGpuController(gpuCanvas, onFallback) {
       g.ctx = ctx;
       g.format = format;
       g.ready = true;
-    } catch {
-      markFailed();
+      onReady?.();
+    } catch (err) {
+      markFailed(err?.message || String(err));
     }
   }
 
@@ -1678,18 +1805,20 @@ function createWebGpuController(gpuCanvas, onFallback) {
       g.denoiseEnabled = packet.denoiseEnabled;
       g.isMultiView = false;
       g.accumSamples = 0;
+      g.lastReportedSamples = 0;
       g.needsReset = true;
       if (denoiseChanged) g.bindGroupsDirty = true;
 
       if (gpuCanvas.width !== g.width || gpuCanvas.height !== g.height) {
         gpuCanvas.width = g.width;
         gpuCanvas.height = g.height;
+        g.hasFrame = false;
       }
 
       g.active = true;
       return true;
-    } catch {
-      markFailed();
+    } catch (err) {
+      markFailed(err?.message || String(err));
       return false;
     }
   }
@@ -1699,6 +1828,11 @@ function createWebGpuController(gpuCanvas, onFallback) {
     if (g.accumSamples >= g.totalSamples && !g.needsReset) return false;
     try {
       if (g.bindGroupsDirty && !rebuildBindGroups()) return false;
+
+      const checkScope = g.needsReset;
+      if (checkScope) {
+        g.device.pushErrorScope("validation");
+      }
 
       const remaining = Math.max(1, g.totalSamples - g.accumSamples);
       const batch =
@@ -1771,11 +1905,40 @@ function createWebGpuController(gpuCanvas, onFallback) {
       }
 
       g.device.queue.submit([encoder.finish()]);
+
       g.accumSamples += batch;
       g.needsReset = false;
+      g.hasFrame = true;
+      const curSamples = g.accumSamples;
+      const totalSamples = g.totalSamples;
+      const done = curSamples >= totalSamples;
+      const shouldReport =
+        g.lastReportedSamples === 0 ||
+        done ||
+        curSamples - g.lastReportedSamples >= 8;
+      if (shouldReport) {
+        g.lastReportedSamples = curSamples;
+      }
+
+      if (checkScope) {
+        const reportRev = g.fetchedPacketRev;
+        g.device
+          .popErrorScope()
+          .then((err) => {
+            if (g.disposed) return;
+            if (err) {
+              markFailed(`Render pass validation failed: ${err.message}`);
+            } else if (shouldReport && g.fetchedPacketRev === reportRev && g.accumSamples <= curSamples) {
+              onProgress?.(curSamples, totalSamples, done);
+            }
+          })
+          .catch(() => {});
+      } else if (shouldReport) {
+        onProgress?.(curSamples, totalSamples, done);
+      }
       return true;
-    } catch {
-      markFailed();
+    } catch (err) {
+      markFailed(err?.message || String(err));
       return false;
     }
   }
@@ -1795,6 +1958,16 @@ function createWebGpuController(gpuCanvas, onFallback) {
   function dispose() {
     g.disposed = true;
     g.active = false;
+    g.hasFrame = false;
+    if (g.device && uncapturedHandler) {
+      g.device.removeEventListener?.("uncapturederror", uncapturedHandler);
+      uncapturedHandler = null;
+    }
+    try {
+      g.ctx?.unconfigure?.();
+    } catch {
+      // Ignore
+    }
     destroyFrameBuffers();
     g.bvhBuf?.destroy();
     g.trisBuf?.destroy();
@@ -1804,8 +1977,9 @@ function createWebGpuController(gpuCanvas, onFallback) {
     g.bloomParamsBuf?.destroy();
     for (const b of g.stepBufs) b?.destroy();
     g.stepBufs = [];
-    g.device?.destroy?.();
+    // Keep the shared GPUDevice & compiled pipelines alive across modal reopens.
     g.device = null;
+    g.ctx = null;
   }
 
   return {
@@ -1846,8 +2020,9 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   const srcCtx = srcCanvas.getContext("2d");
 
   const state = {
-    viewW: 320,
-    viewH: 240,
+    viewW: 0,
+    viewH: 0,
+    hasMeasured: false,
     dpr: Math.min(Math.max(window.devicePixelRatio || 1, 1), 3),
     viewportId: "",
     fetchedRev: 0,
@@ -1869,6 +2044,16 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
   function isWebGpuTargetViewport() {
     return state.viewportId === "bedrock:bake" && !state.sixView;
+  }
+
+  function isWebGpuPendingInit() {
+    return Boolean(
+      webgpu &&
+        isWebGpuTargetViewport() &&
+        webgpu.state.supported &&
+        !webgpu.state.ready &&
+        !webgpu.state.failed,
+    );
   }
 
   function isWebGpuActive() {
@@ -1893,7 +2078,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   }
 
   function reportResizeIfNeeded(force) {
-    if (!state.viewportId || state.viewW <= 0 || state.viewH <= 0) return;
+    if (!state.hasMeasured || !state.viewportId || state.viewW < 2 || state.viewH < 2) return;
     const bridge = globalThis.__misarinBridge;
     if (!bridge || typeof bridge.viewport3dResize !== "function") return;
     const rw = clamp(Math.round(state.viewW * state.dpr), 64, 1600);
@@ -1904,6 +2089,14 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     state.reportedW = rw;
     state.reportedH = rh;
     bridge.viewport3dResize(state.viewportId, rw, rh);
+  }
+
+  function stepCpuBakeIfNeeded(maxSamples) {
+    if (state.viewportId !== "bedrock:bake") return false;
+    if (isWebGpuActive() || isWebGpuPendingInit()) return false;
+    const bridge = globalThis.__misarinBridge;
+    if (!bridge || typeof bridge.viewport3dStepCpuBake !== "function") return false;
+    return Number(bridge.viewport3dStepCpuBake(state.viewportId, maxSamples)) > 0;
   }
 
   function refreshGpuPacketIfNeeded(force) {
@@ -1937,7 +2130,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       }
       return false;
     }
-    if (!force && pktRev === webgpu.state.fetchedPacketRev && webgpu.state.active) {
+    if (!force && pktRev === webgpu.state.fetchedPacketRev) {
       return false;
     }
     const raw = bridge.viewport3dGpuPacket(state.viewportId);
@@ -2016,6 +2209,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
     const targetW = useGpu ? webgpu.state.width : state.frameW;
     const targetH = useGpu ? webgpu.state.height : state.frameH;
+    const showGpuOverlay = Boolean(useGpu && webgpu.state.hasFrame);
 
     if (targetW > 0 && targetH > 0) {
       const scale = Math.min(w / targetW, h / targetH);
@@ -2049,12 +2243,14 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
         }
       }
 
-      if (useGpu) {
+      if (showGpuOverlay) {
         webgpu.layoutOverlay(dx, dy, dw, dh);
       } else {
         webgpu?.hideOverlay();
-        ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(srcCanvas, dx, dy, dw, dh);
+        if (state.frameW > 0 && state.frameH > 0) {
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(srcCanvas, dx, dy, dw, dh);
+        }
       }
       ctx.restore();
     } else {
@@ -2092,9 +2288,28 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     ctx.restore();
   }
 
-  webgpu = createWebGpuController(gpuCanvas, () => {
-    refreshFrameIfNeeded(true);
-    draw();
+  webgpu = createWebGpuController(gpuCanvas, {
+    onReady: () => {
+      if (state.disposed) return;
+      refreshGpuPacketIfNeeded(true);
+      if (isWebGpuActive()) {
+        webgpu.stepRender(state.dragging);
+      }
+      draw();
+    },
+    onFallback: () => {
+      if (state.disposed) return;
+      stepCpuBakeIfNeeded(1);
+      refreshFrameIfNeeded(true);
+      draw();
+    },
+    onProgress: (cur, total, done) => {
+      if (state.disposed || !state.viewportId) return;
+      const bridge = globalThis.__misarinBridge;
+      if (bridge && typeof bridge.viewport3dReportGpuProgress === "function") {
+        bridge.viewport3dReportGpuProgress(state.viewportId, cur, total, done ? 1 : 0);
+      }
+    },
   });
 
   const onPointerDown = (e) => {
@@ -2128,10 +2343,14 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       );
       const gpuUpdated = refreshGpuPacketIfNeeded(false);
       if (isWebGpuActive()) {
-        if (gpuUpdated) draw();
-        webgpu.stepRender(true);
-      } else if (refreshFrameIfNeeded(false)) {
-        draw();
+        const hadFrame = webgpu.state.hasFrame;
+        const stepped = webgpu.stepRender(true);
+        if (gpuUpdated || (stepped && !hadFrame)) draw();
+      } else {
+        stepCpuBakeIfNeeded(1);
+        if (refreshFrameIfNeeded(false)) {
+          draw();
+        }
       }
     }
   };
@@ -2163,10 +2382,14 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       bridge.viewport3dZoom(state.viewportId, factor);
       const gpuUpdated = refreshGpuPacketIfNeeded(false);
       if (isWebGpuActive()) {
-        if (gpuUpdated) draw();
-        webgpu.stepRender(true);
-      } else if (refreshFrameIfNeeded(false)) {
-        draw();
+        const hadFrame = webgpu.state.hasFrame;
+        const stepped = webgpu.stepRender(true);
+        if (gpuUpdated || (stepped && !hadFrame)) draw();
+      } else {
+        stepCpuBakeIfNeeded(1);
+        if (refreshFrameIfNeeded(false)) {
+          draw();
+        }
       }
     }
   };
@@ -2180,36 +2403,53 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     actions.resetCamera?.();
     const gpuUpdated = refreshGpuPacketIfNeeded(false);
     if (isWebGpuActive()) {
-      if (gpuUpdated) draw();
-      webgpu.stepRender(false);
-    } else if (refreshFrameIfNeeded(false)) {
-      draw();
+      const hadFrame = webgpu.state.hasFrame;
+      const stepped = webgpu.stepRender(false);
+      if (gpuUpdated || (stepped && !hadFrame)) draw();
+    } else {
+      stepCpuBakeIfNeeded(1);
+      if (refreshFrameIfNeeded(false)) {
+        draw();
+      }
     }
   };
 
   function syncSize() {
     const rect = host.getBoundingClientRect();
-    const w = Math.max(1, rect.width || 320);
-    const h = Math.max(1, rect.height || 240);
+    if (!rect || rect.width < 2 || rect.height < 2) {
+      return;
+    }
+    const w = Math.max(1, rect.width);
+    const h = Math.max(1, rect.height);
     const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 3);
     const pxW = Math.max(1, Math.round(w * dpr));
     const pxH = Math.max(1, Math.round(h * dpr));
     if (
+      !state.hasMeasured ||
       Math.abs(w - state.viewW) > 0.25 ||
       Math.abs(h - state.viewH) > 0.25 ||
       dpr !== state.dpr ||
       canvas.width !== pxW ||
       canvas.height !== pxH
     ) {
+      state.isDark = Boolean(theme.dark());
+      state.hasMeasured = true;
       state.viewW = w;
       state.viewH = h;
       state.dpr = dpr;
       canvas.width = pxW;
       canvas.height = pxH;
       reportResizeIfNeeded(false);
+      refreshGpuPacketIfNeeded(false);
+      if (isWebGpuActive()) {
+        webgpu.stepRender(state.dragging);
+      }
       draw();
     }
   }
+
+  host.appendChild(canvas);
+  host.appendChild(gpuCanvas);
 
   const ro = new ResizeObserver(() => syncSize());
   ro.observe(host);
@@ -2233,39 +2473,42 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     state.lastPropRev = nextPropRev;
     state.sixView = nextSixView;
 
+    syncSize();
     if (vpChanged) {
       reportResizeIfNeeded(true);
     }
     refreshGpuPacketIfNeeded(vpChanged || propRevChanged);
-    if (!isWebGpuActive()) {
+    if (isWebGpuActive()) {
+      webgpu.stepRender(state.dragging);
+    } else {
       refreshFrameIfNeeded(vpChanged || propRevChanged);
     }
     updateCursor();
     draw();
   });
 
-  host.appendChild(canvas);
-  host.appendChild(gpuCanvas);
   syncSize();
   updateCursor();
   draw();
 
   // Lightweight requestAnimationFrame loop: drives progressive WebGPU path-trace accumulation
-  // and falls back to polling async 2D RGBA frame revisions.
+  // and falls back to progressive CPU stepping / polling 2D RGBA frame revisions.
   let rafId = 0;
   function pollFrame() {
     if (state.disposed) return;
     if (!document.hidden && state.viewportId) {
       const gpuPacketChanged = refreshGpuPacketIfNeeded(false);
       if (isWebGpuActive()) {
-        if (gpuPacketChanged) {
+        const hadFrame = webgpu.state.hasFrame;
+        const stepped = webgpu.stepRender(state.dragging);
+        if (gpuPacketChanged || (stepped && !hadFrame)) {
           draw();
         }
-        webgpu.stepRender(state.dragging);
       } else {
         if (gpuPacketChanged) {
           draw();
         }
+        stepCpuBakeIfNeeded(1);
         const bridge = globalThis.__misarinBridge;
         if (bridge && typeof bridge.viewport3dRevision === "function") {
           const curRev = Number(bridge.viewport3dRevision(state.viewportId)) || 0;

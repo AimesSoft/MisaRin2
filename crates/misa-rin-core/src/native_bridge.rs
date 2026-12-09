@@ -3495,6 +3495,45 @@ pub fn dispatch_flush_thumbnails() -> bool {
 }
 
 #[cfg(target_family = "wasm")]
+pub fn dispatch_viewport3d_step_cpu_bake(viewport_id: &str, max_samples: u32) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let updated = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.step_wasm_bedrock_bake_cpu(viewport_id, max_samples)
+    };
+    if updated {
+        wake_engine();
+    }
+    updated
+}
+
+#[cfg(target_family = "wasm")]
+pub fn dispatch_viewport3d_report_gpu_progress(
+    viewport_id: &str,
+    current: u32,
+    total: u32,
+    done: bool,
+) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let updated = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.report_wasm_bedrock_gpu_progress(viewport_id, current, total, done)
+    };
+    if updated {
+        wake_engine();
+    }
+    updated
+}
+
+#[cfg(target_family = "wasm")]
 static VIEWPORT3D_GPU_PACKETS: OnceLock<RwLock<HashMap<String, (u64, Arc<Vec<u8>>)>>> =
     OnceLock::new();
 
@@ -3970,6 +4009,30 @@ pub mod wasm_bridge {
                 return js_sys::Uint8Array::new_with_length(0);
             };
             js_sys::Uint8Array::from(blob.as_slice())
+        }
+
+        #[wasm_bindgen(js_name = "viewport3dStepCpuBake")]
+        pub fn viewport3d_step_cpu_bake(&self, viewport_id: &str, max_samples: u32) -> i32 {
+            i32::from(super::dispatch_viewport3d_step_cpu_bake(
+                viewport_id,
+                max_samples,
+            ))
+        }
+
+        #[wasm_bindgen(js_name = "viewport3dReportGpuProgress")]
+        pub fn viewport3d_report_gpu_progress(
+            &self,
+            viewport_id: &str,
+            current: u32,
+            total: u32,
+            done: i32,
+        ) -> i32 {
+            i32::from(super::dispatch_viewport3d_report_gpu_progress(
+                viewport_id,
+                current,
+                total,
+                done != 0,
+            ))
         }
 
         #[wasm_bindgen(js_name = "viewport3dOrbit")]

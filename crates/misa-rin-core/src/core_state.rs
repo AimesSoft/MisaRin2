@@ -23,7 +23,7 @@ use misa_rin_creative::{
 #[cfg(not(target_family = "wasm"))]
 use misa_rin_creative::{gpu_pathtracer::gpu_safe_batch_spp, GpuPathTracerContext};
 #[cfg(target_family = "wasm")]
-use misa_rin_creative::GpuPathTraceScenePacket;
+use misa_rin_creative::{GpuPathTraceScenePacket, ProgressiveBakeSession};
 use misa_rin_engine::{
     api::cpu_brush::cpu_brush_apply_streamline_samples,
     cpu_brush::{cpu_brush_sample_segment_points_with_residual, StampPoint},
@@ -2024,6 +2024,12 @@ impl BedrockBakeAsyncWorker {
 }
 
 #[cfg(target_family = "wasm")]
+pub(crate) struct WasmProgressiveBakeSession {
+    pub target_samples: u32,
+    pub session: ProgressiveBakeSession,
+}
+
+#[cfg(target_family = "wasm")]
 pub(crate) struct BedrockBakeAsyncWorker;
 
 #[cfg(target_family = "wasm")]
@@ -2671,6 +2677,8 @@ pub struct CoreState {
     pub(crate) thumb_debouncer: Arc<ThumbDebouncer>,
     pub(crate) bedrock_worker: Arc<BedrockAsyncWorker>,
     pub(crate) bedrock_bake_worker: Arc<BedrockBakeAsyncWorker>,
+    #[cfg(target_family = "wasm")]
+    pub(crate) wasm_bake_session: Option<WasmProgressiveBakeSession>,
     pub(crate) cube3d_worker: Arc<Cube3dAsyncWorker>,
     pub(crate) filter_generation: Arc<AtomicU64>,
     pub(crate) filter_worker: Arc<FilterAsyncWorker>,
@@ -3070,6 +3078,8 @@ impl CoreState {
             thumb_debouncer: ThumbDebouncer::new(),
             bedrock_worker: BedrockAsyncWorker::new(),
             bedrock_bake_worker: BedrockBakeAsyncWorker::new(),
+            #[cfg(target_family = "wasm")]
+            wasm_bake_session: None,
             cube3d_worker: Cube3dAsyncWorker::new(),
             filter_generation,
             filter_worker,
@@ -5830,9 +5840,22 @@ impl CoreState {
         #[cfg(target_family = "wasm")]
         {
             if self.bedrock_state.bake.preset == BakePreset::Cycles {
+                let is_multi_view = self.bedrock_state.bake.view_mode != BedrockViewMode::Single;
+                // 多视图在 WASM 下始终回退单线程 CPU 渐进渲染，将预览分辨率与采样数控制在流畅交互区间；
+                // 单视图走 WebGPU，保持完整预览分辨率与目标采样数。
+                let effective_max_side = if is_multi_view {
+                    max_side.min(512)
+                } else {
+                    max_side
+                };
+                let total_spp = if is_multi_view {
+                    target_spp.clamp(1, 16)
+                } else {
+                    target_spp.max(1)
+                };
                 let (target_w, target_h) =
-                    resolve_bake_dimensions(&self.bedrock_state.bake, Some(max_side));
-                if let Ok(mut session) = self.bedrock_host.create_progressive_bake_session(
+                    resolve_bake_dimensions(&self.bedrock_state.bake, Some(effective_max_side));
+                if let Ok(session) = self.bedrock_host.create_progressive_bake_session(
                     self.bedrock_state.model_kind.clone(),
                     self.bedrock_bake_custom_mesh.as_deref(),
                     &self.bedrock_state.active_animation,
@@ -5849,35 +5872,28 @@ impl CoreState {
                     target_h,
                     true,
                 ) {
-                    // 优先向 viewport_3d.web.js 推送 "MRPT" v1 二进制场景包驱动 WebGPU 渐进路径追踪
+                    // 清除旧的 2D RGBA 残留帧（例如上次四视图/六视图的缓冲），避免切回单视图或二次打开弹窗时闪烁旧图。
+                    crate::native_bridge::remove_viewport3d("bedrock:bake");
+                    // 优先向 viewport_3d.web.js 推送 "MRPT" v1 二进制场景包驱动 WebGPU 渐进路径追踪；
+                    // 绝不在主线程同步阻塞执行多 spp CPU 路径追踪。
                     let mut packet = GpuPathTraceScenePacket::from_session(&session);
-                    packet.uniforms.total_samples = target_spp.max(1);
+                    packet.uniforms.total_samples = total_spp;
                     let blob = packet.to_binary_blob();
                     crate::native_bridge::publish_viewport3d_gpu_packet("bedrock:bake", blob);
 
-                    // 保留完整 Canvas 2D fallback 帧（无 WebGPU 浏览器及多视图自动无缝回退显示）
-                    let fallback_spp = 8u32.min(target_spp.max(1));
-                    session.render_samples(fallback_spp, None);
-                    let (bw, bh, out_rgba) = session.resolve_rgba();
-                    let png = encode_png_rgba(&out_rgba, bw, bh).ok();
-                    let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
-                        "bedrock:bake",
-                        bw,
-                        bh,
-                        out_rgba,
-                    );
-                    self.bedrock_state.bake.viewport_revision = vp_rev as i64;
-                    self.bedrock_state.bake.current_samples = fallback_spp as i64;
-                    self.bedrock_state.bake.target_samples = target_spp as i64;
-                    self.bedrock_state.bake.progressive_done = fallback_spp >= target_spp;
-                    if let Some(png) = png {
-                        self.bedrock_state.bake.last_baked_url =
-                            mem_images::put_png("bedrock/bake_preview", png);
-                    }
+                    // 将渐进会话暂存，仅在无 WebGPU / 回退 / 多视图时由 rAF 分帧调用 `step_wasm_bedrock_bake_cpu` 推进。
+                    self.wasm_bake_session = Some(WasmProgressiveBakeSession {
+                        target_samples: total_spp,
+                        session,
+                    });
+                    self.bedrock_state.bake.current_samples = 0;
+                    self.bedrock_state.bake.target_samples = total_spp as i64;
+                    self.bedrock_state.bake.progressive_done = false;
                     self.bridge_mutated = true;
                 }
             } else {
-                // 非 Cycles 模式清除 WebGPU overlay 活跃态，回交 Canvas 2D 渲染
+                // 非 Cycles 模式清除 WebGPU overlay 活跃态与渐进会话，回交 Canvas 2D 渲染
+                self.wasm_bake_session = None;
                 crate::native_bridge::publish_viewport3d_gpu_packet("bedrock:bake", vec![0u8; 4]);
                 if let Ok((bw, bh, out_rgba)) = self.bedrock_host.render_bake_rgba_with_mesh(
                     self.bedrock_state.model_kind.clone(),
@@ -5934,6 +5950,132 @@ impl CoreState {
             };
             self.bedrock_bake_worker.enqueue_preview(job);
         }
+    }
+
+    /// Step WASM progressive CPU fallback bake by a small batch of samples (called from rAF when WebGPU is inactive).
+    #[cfg(target_family = "wasm")]
+    pub fn step_wasm_bedrock_bake_cpu(&mut self, viewport_id: &str, max_samples: u32) -> bool {
+        if viewport_id.trim() != "bedrock:bake" {
+            return false;
+        }
+        if self.active_dialog != DialogKind::BedrockBake {
+            self.wasm_bake_session = None;
+            return false;
+        }
+        let Some(mut pending) = self.wasm_bake_session.take() else {
+            return false;
+        };
+        // 若浏览器不支持 WebGPU（或 WebGPU 回退），避免单线程 CPU 在 1280px 高分辨率下卡死主线程：
+        // 在首帧按需降采样到 <= 512px 与 <= 16 spp 的流畅 CPU 预览会话。
+        if pending.session.accumulated_samples() == 0
+            && pending.session.width().max(pending.session.height()) > 560
+        {
+            let (_doc_id, _doc_rev, skin_w, skin_h, skin_rgba) = self.cached_bedrock_skin_texture();
+            let (cw, ch) = resolve_bake_dimensions(&self.bedrock_state.bake, Some(512));
+            if let Ok(cpu_session) = self.bedrock_host.create_progressive_bake_session(
+                self.bedrock_state.model_kind.clone(),
+                self.bedrock_bake_custom_mesh.as_deref(),
+                &self.bedrock_state.active_animation,
+                self.bedrock_state.anim_time_sec,
+                self.bedrock_state.yaw_deg,
+                self.bedrock_state.pitch_deg,
+                self.bedrock_state.zoom,
+                self.bedrock_state.bake.view_mode.clone(),
+                &self.bedrock_state.bake,
+                &skin_rgba,
+                skin_w,
+                skin_h,
+                cw,
+                ch,
+                true,
+            ) {
+                pending.session = cpu_session;
+                pending.target_samples = pending.target_samples.clamp(1, 16);
+            }
+        }
+        let target_spp = pending.target_samples.max(1);
+        let before = pending.session.accumulated_samples();
+        if before >= target_spp {
+            return false;
+        }
+        let batch = max_samples.clamp(1, 4).min(target_spp - before);
+        pending.session.render_samples(batch, None);
+        let cur = pending.session.accumulated_samples();
+        let done = cur >= target_spp;
+        let (bw, bh, out_rgba) = pending.session.resolve_rgba();
+        let png = if before == 0 || done {
+            encode_png_rgba(&out_rgba, bw, bh).ok()
+        } else {
+            None
+        };
+        let vp_rev =
+            crate::native_bridge::publish_viewport3d_rgba("bedrock:bake", bw, bh, out_rgba);
+        self.bedrock_state.bake.viewport_revision = vp_rev as i64;
+        self.bedrock_state.bake.current_samples = cur as i64;
+        self.bedrock_state.bake.target_samples = target_spp as i64;
+        self.bedrock_state.bake.progressive_done = done;
+        if let Some(png) = png {
+            self.bedrock_state.bake.last_baked_url =
+                mem_images::put_png("bedrock/bake_preview", png);
+        }
+        if done {
+            if self.status_notice == "正在后台刷新 Bedrock 烘焙预览…" {
+                self.status_notice.clear();
+            }
+        } else {
+            self.wasm_bake_session = Some(pending);
+        }
+        self.bridge_mutated = true;
+        true
+    }
+
+    /// Sync progressive sample progress reported by the browser WebGPU path tracer.
+    #[cfg(target_family = "wasm")]
+    pub fn report_wasm_bedrock_gpu_progress(
+        &mut self,
+        viewport_id: &str,
+        current: u32,
+        total: u32,
+        done: bool,
+    ) -> bool {
+        if viewport_id.trim() != "bedrock:bake" {
+            return false;
+        }
+        if self.active_dialog != DialogKind::BedrockBake {
+            self.wasm_bake_session = None;
+            return false;
+        }
+        // WebGPU has taken over single-view rendering; drop any unused CPU fallback buffers.
+        self.wasm_bake_session = None;
+        let tgt = total.max(1) as i64;
+        let incoming_cur = (current.min(total.max(1))) as i64;
+        let cur = if self.bedrock_state.bake.target_samples == tgt {
+            self.bedrock_state.bake.current_samples.max(incoming_cur)
+        } else {
+            incoming_cur
+        };
+        let effective_done = done || cur >= tgt;
+        let mut changed = false;
+        if self.bedrock_state.bake.current_samples != cur {
+            self.bedrock_state.bake.current_samples = cur;
+            changed = true;
+        }
+        if self.bedrock_state.bake.target_samples != tgt {
+            self.bedrock_state.bake.target_samples = tgt;
+            changed = true;
+        }
+        if self.bedrock_state.bake.progressive_done != effective_done {
+            self.bedrock_state.bake.progressive_done = effective_done;
+            changed = true;
+        }
+        if (effective_done || cur > 0) && self.status_notice == "正在后台刷新 Bedrock 烘焙预览…" {
+            self.status_notice.clear();
+            changed = true;
+        }
+        if changed {
+            self.bridge_mutated = true;
+        }
+        changed
     }
 
     /// Enqueue a full-resolution async Bedrock offline bake PNG export (never holds `CoreState` lock).

@@ -8453,4 +8453,41 @@ mod platform_service_tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn system_fonts_filter_hidden_private_families_and_pick_readable_default() {
+        use crate::core_state::{
+            discover_system_fonts, is_hidden_system_font_family, pick_default_text_font,
+        };
+        use misa_rin_creative::TextEngine;
+
+        assert!(is_hidden_system_font_family(".ADT Slab Numeric"));
+        assert!(is_hidden_system_font_family(".SF NS"));
+        assert!(is_hidden_system_font_family("LastResort"));
+        assert!(is_hidden_system_font_family("   "));
+        assert!(!is_hidden_system_font_family("PingFang SC"));
+        assert!(!is_hidden_system_font_family("Arial"));
+
+        let sample = vec![
+            "Academy Engraved LET".to_string(),
+            "Arial".to_string(),
+            "PingFang SC".to_string(),
+        ];
+        #[cfg(target_os = "macos")]
+        assert_eq!(pick_default_text_font(&sample), "PingFang SC");
+
+        let mut text_engine = TextEngine::new_with_system_fonts();
+        let (families, _) = discover_system_fonts(&mut text_engine);
+        assert!(
+            families
+                .iter()
+                .all(|f| !is_hidden_system_font_family(f)),
+            "discovered font list must not contain dot-prefixed or LastResort hidden fonts"
+        );
+        let picked = pick_default_text_font(&families);
+        assert!(
+            !picked.starts_with('.'),
+            "default text font must not be a hidden system font, got {picked:?}"
+        );
+    }
 }

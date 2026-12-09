@@ -2807,7 +2807,7 @@ impl CoreState {
 
         let mut text_engine = TextEngine::new_with_system_fonts();
         let (available_text_fonts, system_font_paths) = discover_system_fonts(&mut text_engine);
-        let default_text_font = available_text_fonts.first().cloned().unwrap_or_default();
+        let default_text_font = pick_default_text_font(&available_text_fonts);
 
         let plugins = PluginManager::initialize(&user_data_dir);
         let bedrock_host = BedrockHost::load_with_plugin_dir(
@@ -5455,9 +5455,12 @@ impl CoreState {
         self.text_tool.available_fonts = families;
         self.text_tool.font_items.clear();
         self.fonts_revision = self.fonts_revision.wrapping_add(1);
-        if self.text_tool.font_family.is_empty() {
-            if let Some(first) = self.text_tool.available_fonts.first() {
-                self.text_tool.font_family = first.clone();
+        if self.text_tool.font_family.is_empty()
+            || is_hidden_system_font_family(&self.text_tool.font_family)
+        {
+            let fallback = pick_default_text_font(&self.text_tool.available_fonts);
+            if !fallback.is_empty() {
+                self.text_tool.font_family = fallback;
             }
         }
     }
@@ -12008,6 +12011,63 @@ impl PrefPressureExt for AppPreferences {
 // Asset Discovery & Conversion Helpers
 // =============================================================================
 
+/// Returns `true` for internal/hidden system font families that should not be
+/// exposed in user font pickers or selected as the default text font (for example
+/// macOS dot-prefixed private system fonts like `.ADT Slab Numeric` / `.SF NS`,
+/// or `LastResort`).
+pub fn is_hidden_system_font_family(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.starts_with('.') {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    matches!(lower.as_str(), "lastresort" | "last resort")
+}
+
+/// Picks a sensible default UI/CJK-capable text font from the discovered list
+/// instead of blindly taking the lexicographically first system family.
+pub fn pick_default_text_font(available: &[String]) -> String {
+    #[cfg(target_os = "macos")]
+    const PREFERRED: &[&str] = &[
+        "PingFang SC",
+        "Hiragino Sans GB",
+        "STHeiti",
+        "Songti SC",
+        "Helvetica Neue",
+        "Helvetica",
+        "Arial",
+    ];
+    #[cfg(target_os = "windows")]
+    const PREFERRED: &[&str] = &[
+        "Microsoft YaHei",
+        "Microsoft YaHei UI",
+        "SimHei",
+        "Segoe UI",
+        "Arial",
+    ];
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    const PREFERRED: &[&str] = &[
+        "Noto Sans CJK SC",
+        "Source Han Sans SC",
+        "WenQuanYi Micro Hei",
+        "PingFang SC",
+        "Noto Sans",
+        "DejaVu Sans",
+        "Liberation Sans",
+        "Arial",
+    ];
+
+    for pref in PREFERRED {
+        if let Some(found) = available
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(pref))
+        {
+            return found.clone();
+        }
+    }
+    available.first().cloned().unwrap_or_default()
+}
+
 pub fn discover_system_fonts(text_engine: &mut TextEngine) -> (Vec<String>, HashMap<String, PathBuf>) {
     let mut by_key: BTreeMap<String, String> = BTreeMap::new();
     let mut font_paths: HashMap<String, PathBuf> = HashMap::new();
@@ -12015,7 +12075,7 @@ pub fn discover_system_fonts(text_engine: &mut TextEngine) -> (Vec<String>, Hash
 
     for family in text_engine.available_families() {
         let trimmed = family.trim();
-        if trimmed.is_empty() {
+        if is_hidden_system_font_family(trimmed) {
             continue;
         }
         let key = trimmed.to_lowercase();
@@ -12027,7 +12087,7 @@ pub fn discover_system_fonts(text_engine: &mut TextEngine) -> (Vec<String>, Hash
         let mut loaded_extra = 0usize;
         for sf in platform_fonts {
             let trimmed = sf.family.trim();
-            if trimmed.is_empty() {
+            if is_hidden_system_font_family(trimmed) {
                 continue;
             }
             let key = trimmed.to_lowercase();

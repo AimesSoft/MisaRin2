@@ -32,69 +32,7 @@ const SMALL_NON_CJK_TTF_LIMIT_BYTES: usize = 512 * 1024;
 const CUBE3D_MAX_SIDE_PX: u32 = 4096;
 const CUBE3D_MAX_PIXELS: u64 = 16_000_000;
 const PLUGIN_CUBE3D_ASSETS_REL: &str = "plugins/cube-3d-text/assets";
-
-const EMBEDDED_ASCII_FONT_ID: &str = "Unifont_ASCII_Regular";
-const EMBEDDED_ASCII_FONT_JSON: &str =
-    include_str!("../../../assets/cube_3d_text/font/Unifont_ASCII_Regular.json");
-const EMBEDDED_MATERIALS_INDEX_JSON: &str =
-    include_str!("../../../assets/cube_3d_text/materials/index.json");
-
-fn embedded_material_json(name: &str) -> Option<&'static str> {
-    match name {
-        "atmosphere" => Some(include_str!(
-            "../../../assets/cube_3d_text/materials/atmosphere.json"
-        )),
-        "bedrock_preview" => Some(include_str!(
-            "../../../assets/cube_3d_text/materials/bedrock_preview.json"
-        )),
-        "cherry" => Some(include_str!(
-            "../../../assets/cube_3d_text/materials/cherry.json"
-        )),
-        "cracked" => Some(include_str!(
-            "../../../assets/cube_3d_text/materials/cracked.json"
-        )),
-        "crystal" => Some(include_str!(
-            "../../../assets/cube_3d_text/materials/crystal.json"
-        )),
-        "deepdark" => Some(include_str!(
-            "../../../assets/cube_3d_text/materials/deepdark.json"
-        )),
-        "education" => Some(include_str!(
-            "../../../assets/cube_3d_text/materials/education.json"
-        )),
-        "gradient_blue" => Some(include_str!(
-            "../../../assets/cube_3d_text/materials/gradient_blue.json"
-        )),
-        "gradient_cyan" => Some(include_str!(
-            "../../../assets/cube_3d_text/materials/gradient_cyan.json"
-        )),
-        "gradient_green" => Some(include_str!(
-            "../../../assets/cube_3d_text/materials/gradient_green.json"
-        )),
-        "gradient_orange" => Some(include_str!(
-            "../../../assets/cube_3d_text/materials/gradient_orange.json"
-        )),
-        "gradient_pink" => Some(include_str!(
-            "../../../assets/cube_3d_text/materials/gradient_pink.json"
-        )),
-        "gradient_purple" => Some(include_str!(
-            "../../../assets/cube_3d_text/materials/gradient_purple.json"
-        )),
-        "gradient_red" => Some(include_str!(
-            "../../../assets/cube_3d_text/materials/gradient_red.json"
-        )),
-        "grass" => Some(include_str!(
-            "../../../assets/cube_3d_text/materials/grass.json"
-        )),
-        "snow" => Some(include_str!(
-            "../../../assets/cube_3d_text/materials/snow.json"
-        )),
-        "winter" => Some(include_str!(
-            "../../../assets/cube_3d_text/materials/winter.json"
-        )),
-        _ => None,
-    }
-}
+const PREFERRED_ASCII_FONT_ID: &str = "Unifont_ASCII_Regular";
 
 #[derive(Clone)]
 struct DecodedTexture {
@@ -330,34 +268,21 @@ impl Cube3dHost {
                 }
             }
             for res_name in [
-                format!("{PLUGIN_CUBE3D_ASSETS_REL}/font/{EMBEDDED_ASCII_FONT_ID}.json"),
-                format!("assets/cube_3d_text/font/{EMBEDDED_ASCII_FONT_ID}.json"),
+                format!("{PLUGIN_CUBE3D_ASSETS_REL}/font/{PREFERRED_ASCII_FONT_ID}.json"),
+                format!("assets/cube_3d_text/font/{PREFERRED_ASCII_FONT_ID}.json"),
             ] {
-                if !font_paths.contains_key(EMBEDDED_ASCII_FONT_ID) {
+                if !font_paths.contains_key(PREFERRED_ASCII_FONT_ID) {
                     if let Ok(path) = resources.path(&res_name) {
-                        font_paths.insert(EMBEDDED_ASCII_FONT_ID.to_string(), path);
-                        font_order.push(EMBEDDED_ASCII_FONT_ID.to_string());
+                        font_paths.insert(PREFERRED_ASCII_FONT_ID.to_string(), path);
+                        font_order.push(PREFERRED_ASCII_FONT_ID.to_string());
                     }
                 }
-            }
-            // Keep startup cache completely lazy (cached_font_count == 0); if disk assets are
-            // unavailable, register EMBEDDED_ASCII_FONT_ID and materialize lazily on first render.
-            if !font_order.iter().any(|f| f == EMBEDDED_ASCII_FONT_ID) {
-                font_order.push(EMBEDDED_ASCII_FONT_ID.to_string());
             }
         }
 
         #[cfg(target_family = "wasm")]
         {
             let _ = (&assets_dir, &plugin_assets_dir);
-            initial_font_cache.insert(
-                EMBEDDED_ASCII_FONT_ID.to_string(),
-                CachedFontAsset {
-                    json: EMBEDDED_ASCII_FONT_JSON.to_string(),
-                    covered_chars: None,
-                },
-            );
-            font_order.push(EMBEDDED_ASCII_FONT_ID.to_string());
         }
         // Prefer fast ASCII font first for quick initial preview if present.
         if let Some(pos) = font_order
@@ -425,7 +350,6 @@ impl Cube3dHost {
             "materials/index.json",
         )
         .and_then(|txt| serde_json::from_str(&txt).ok())
-        .or_else(|| serde_json::from_str(EMBEDDED_MATERIALS_INDEX_JSON).ok())
         .unwrap_or_default();
 
         // Also discover any extra plugin-provided material JSONs beyond index.json.
@@ -460,8 +384,7 @@ impl Cube3dHost {
                 continue;
             }
             let rel = format!("materials/{name}.json");
-            let raw_text = read_cube3d_text_asset(&asset_roots, &resources, &rel)
-                .or_else(|| embedded_material_json(&name).map(str::to_string));
+            let raw_text = read_cube3d_text_asset(&asset_roots, &resources, &rel);
             let bundle = raw_text
                 .as_deref()
                 .and_then(|txt| parse_material_json_text(txt).ok())
@@ -636,21 +559,6 @@ impl Cube3dHost {
 
         if let Some(path) = self.font_paths.get(&canonical).cloned() {
             let text = fs::read_to_string(&path).ok()?;
-            self.font_cache
-                .write()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .insert(
-                    canonical,
-                    CachedFontAsset {
-                        json: text.clone(),
-                        covered_chars: None,
-                    },
-                );
-            return Some(text);
-        }
-
-        if canonical == EMBEDDED_ASCII_FONT_ID {
-            let text = EMBEDDED_ASCII_FONT_JSON.to_string();
             self.font_cache
                 .write()
                 .unwrap_or_else(|poison| poison.into_inner())
@@ -2248,10 +2156,16 @@ mod tests {
         );
     }
 
+    fn test_cube3d_plugin_assets_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/plugins/cube-3d-text/assets")
+    }
+
     #[test]
     fn cube3d_system_font_lazy_conversion_and_cjk_rendering() {
         let assets_dir = crate::core_state::discover_assets_dir();
-        let mut host = Cube3dHost::load(&assets_dir);
+        let plugin_assets = test_cube3d_plugin_assets_dir();
+        let mut host = Cube3dHost::load_with_plugin_dir(&assets_dir, Some(&plugin_assets), true);
 
         // Startup must NOT eagerly convert any font into cache.
         assert_eq!(
@@ -2360,7 +2274,11 @@ mod tests {
     #[test]
     fn cube3d_headless_fallback_to_bundled_ascii_font() {
         let assets_dir = crate::core_state::discover_assets_dir();
-        let mut host = Cube3dHost::load_with_system_fonts(&assets_dir, false);
+        let empty_host = Cube3dHost::load_with_plugin_dir(&assets_dir, None, false);
+        assert!(empty_host.available_fonts().is_empty());
+
+        let plugin_assets = test_cube3d_plugin_assets_dir();
+        let mut host = Cube3dHost::load_with_plugin_dir(&assets_dir, Some(&plugin_assets), false);
 
         assert_eq!(host.system_font_count(), 0);
         assert!(host.preferred_cjk_font_id().is_none());
@@ -2420,7 +2338,8 @@ mod tests {
 
         // 2) 遍历全部 18 套内置材质预设，验证非灰块渲染与 mode: "image" 纹理采样
         let assets_dir = crate::core_state::discover_assets_dir();
-        let mut host = Cube3dHost::load_with_system_fonts(&assets_dir, false);
+        let plugin_assets = test_cube3d_plugin_assets_dir();
+        let mut host = Cube3dHost::load_with_plugin_dir(&assets_dir, Some(&plugin_assets), false);
         let presets = host.material_preset_names();
         assert_eq!(
             presets.len(),
@@ -2525,7 +2444,8 @@ mod tests {
     #[test]
     fn cube3d_multi_object_independent_overlays_and_sized_export() {
         let assets_dir = crate::core_state::discover_assets_dir();
-        let mut host = Cube3dHost::load_with_system_fonts(&assets_dir, false);
+        let plugin_assets = test_cube3d_plugin_assets_dir();
+        let mut host = Cube3dHost::load_with_plugin_dir(&assets_dir, Some(&plugin_assets), false);
 
         let mut left_obj = default_cube_object("obj_left", "A", "Unifont_ASCII_Regular");
         left_obj.x = -1.2;

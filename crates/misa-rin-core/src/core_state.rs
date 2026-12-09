@@ -5475,6 +5475,74 @@ impl CoreState {
         self.fonts_revision = self.fonts_revision.wrapping_add(1);
     }
 
+    /// Hot-reload 3D plugin hosts (`minecraft-bedrock-3d` & `cube-3d-text`) whenever
+    /// plugins are installed, updated, refreshed, or uninstalled at runtime.
+    pub fn reload_3d_plugin_hosts(&mut self) {
+        self.bedrock_host = BedrockHost::load_with_plugin_dir(
+            &self.assets_dir,
+            self.plugins
+                .plugin_assets_dir("minecraft-bedrock-3d")
+                .as_deref(),
+        );
+        self.bedrock_state.animations = self.bedrock_host.animation_infos().to_vec();
+        self.bedrock_state.model_name = self
+            .bedrock_host
+            .model_display_name(self.bedrock_state.model_kind.clone());
+        if self.bedrock_state.active_animation.is_empty()
+            || !self
+                .bedrock_state
+                .animations
+                .iter()
+                .any(|a| a.name == self.bedrock_state.active_animation)
+        {
+            self.bedrock_state.active_animation = self.bedrock_host.default_animation_name();
+        }
+        self.bedrock_actions_state.filtered_animations = self.bedrock_state.animations.clone();
+
+        let had_presets = !self.cube3d_state.material_presets.is_empty();
+        self.cube3d_host = Cube3dHost::load_with_plugin_dir(
+            &self.assets_dir,
+            self.plugins.plugin_assets_dir("cube-3d-text").as_deref(),
+            true,
+        );
+        self.sync_cube3d_fonts();
+        self.cube3d_state.material_presets = self.cube3d_host.material_preset_names();
+        if !had_presets {
+            if let Some(preset) = self
+                .cube3d_host
+                .get_material_preset(&self.cube3d_state.selected_material_preset)
+            {
+                if let Some(first_obj) = self.cube3d_state.objects.first_mut() {
+                    preset.apply_to_object(first_obj);
+                    if self.cube3d_state.selected_object_id == first_obj.id {
+                        self.cube3d_state.active_object = first_obj.clone();
+                        self.cube3d_state.active_face_slot =
+                            get_face_slot(first_obj, &self.cube3d_state.active_face);
+                    }
+                }
+            }
+        }
+        for obj in &mut self.cube3d_state.objects {
+            let resolved = self
+                .cube3d_host
+                .resolve_font_for_text(&obj.font_id, &obj.content);
+            if !resolved.is_empty() && obj.font_id != resolved {
+                obj.font_id = resolved;
+            }
+        }
+        if let Some(active) = self
+            .cube3d_state
+            .objects
+            .iter()
+            .find(|o| o.id == self.cube3d_state.selected_object_id)
+        {
+            self.cube3d_state.active_object = active.clone();
+            if self.cube3d_state.global_font_id.is_empty() {
+                self.cube3d_state.global_font_id = active.font_id.clone();
+            }
+        }
+    }
+
     /// Resolve a font argument (either a direct local `.ttf`/`.otf` path or a system
     /// font family name returned by `bern::platform::system_fonts()`) into a file path.
     pub fn resolve_system_font_path(&mut self, family_or_path: &str) -> Option<PathBuf> {

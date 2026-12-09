@@ -1499,6 +1499,8 @@ pub mod misarin {
         pub label: String,
         #[content]
         pub submenu: String,
+        #[content]
+        pub target_menu: String,
     }
 
     /// Discovered external plugin package metadata & runtime status.
@@ -1605,15 +1607,64 @@ pub mod misarin {
         pub primary_action_label: String,
     }
 
-    /// External plugins registry, dynamic menus, floating cards & active generic modal.
+    /// Single plugin entry listed in the online plugin store.
+    #[value]
+    pub struct PluginStoreItemState {
+        #[content]
+        pub id: String,
+        #[content]
+        pub title: String,
+        #[content]
+        pub description: String,
+        #[content]
+        pub version: String,
+        #[content]
+        pub author: String,
+        #[content]
+        pub category: String,
+        pub size_bytes: i64,
+        #[content]
+        pub size_label: String,
+        pub icon_url: MediaSource,
+        pub installed: bool,
+        #[content]
+        pub installed_version: String,
+        pub update_available: bool,
+        pub installing: bool,
+        #[content]
+        pub error_message: String,
+    }
+
+    /// External plugins registry, online store catalog, dynamic menus, floating cards & active generic modal.
     #[value]
     pub struct PluginsState {
         pub items: Vec<PluginInfoState>,
         pub enabled_menus: Vec<PluginMenuEntryState>,
+        pub has_installed_plugins: bool,
+        pub has_store_items: bool,
+        pub has_menu_file: bool,
+        pub has_menu_edit: bool,
+        pub has_menu_image: bool,
+        pub has_menu_layer: bool,
+        pub has_menu_select: bool,
+        pub has_menu_filter: bool,
+        pub has_menu_tools: bool,
+        pub has_menu_text: bool,
+        pub has_menu_palette: bool,
+        pub has_menu_reference: bool,
+        pub has_menu_view: bool,
+        pub has_menu_workspace: bool,
+        pub has_menu_window: bool,
+        pub has_menu_plugins: bool,
         pub floating_cards: Vec<FloatingCardState>,
         pub active_modal: PluginModalState,
         #[content]
         pub last_notice: String,
+        pub store_items: Vec<PluginStoreItemState>,
+        pub store_loading: bool,
+        pub store_loaded: bool,
+        #[content]
+        pub store_error: String,
     }
 
     // =========================================================================
@@ -2930,13 +2981,17 @@ pub mod misarin {
         fn cancel_batch_action(&mut self) -> Result<(), CommandError>;
 
         // --- External Plugins Runtime & Declarative Plugin UI ---
-        /// Rescan bundled and user plugin directories and refresh plugin metadata & icons.
+        /// Rescan installed plugin directories and refresh plugin metadata & icons.
         fn refresh_plugins(&mut self) -> Result<(), CommandError>;
+        /// Fetch the online plugin store catalog (with official China mirror fallback).
+        fn refresh_plugin_store(&mut self) -> Result<(), CommandError>;
+        /// Download and install (or update) a `.msr` plugin from the online plugin store.
+        fn install_store_plugin(&mut self, plugin_id: String) -> Result<(), CommandError>;
         /// Enable or disable an external plugin by id (persists to `plugins_state.json`).
         #[idempotent]
         fn set_plugin_enabled(&mut self, plugin_id: String, enabled: bool)
             -> Result<(), CommandError>;
-        /// Install a third-party external plugin from a `.zip`/`.mrplugin` archive or a directory containing `plugin.json`.
+        /// Install a third-party external plugin from a `.msr`/`.zip`/`.mrplugin` archive or a directory containing `pack.json`/`plugin.json`.
         fn install_plugin_from_path(&mut self, path: String) -> Result<(), CommandError>;
         /// Uninstall a user-installed external plugin by id (bundled plugins cannot be uninstalled).
         fn uninstall_plugin(&mut self, plugin_id: String) -> Result<(), CommandError>;

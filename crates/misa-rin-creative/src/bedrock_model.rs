@@ -1509,7 +1509,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn assets_bedrock_dir() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/bedrock_models")
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bedrock_models")
     }
 
     #[test]

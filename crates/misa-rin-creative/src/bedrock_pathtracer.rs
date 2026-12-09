@@ -3698,10 +3698,7 @@ mod tests {
     use std::time::Instant;
 
     fn assets_dir() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("assets")
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
     }
 
     fn load_steve_mesh() -> BedrockModelMesh {

@@ -4035,6 +4035,20 @@ pub fn text_options_inline(app: misarin::Client, #[session] draft: StudioDraft) 
                         }
                     }
                 }
+
+                if app.plugins.has_menu_text {
+                    ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                        if item.target_menu == "text" {
+                            Button(
+                                id: txt_plg_action,
+                                label: item.label,
+                                icon: "assets/icons/sparkles.svg",
+                                height: 26,
+                                variant: sharp_btn,
+                            ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                        }
+                    }
+                }
             }
         }
     }

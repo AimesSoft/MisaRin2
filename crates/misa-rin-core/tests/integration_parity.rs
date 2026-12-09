@@ -41,26 +41,44 @@ fn temp_test_dir(tag: &str) -> PathBuf {
 fn test_startup_loads_all_builtin_assets_and_protocol_descriptor() {
     let _guard = BRIDGE_LOCK.lock().unwrap();
     let dir = temp_test_dir("startup");
-    let engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
-    let state = engine.state();
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    {
+        let state = engine.state();
+        assert!(state.engine_ready);
+        assert_eq!(state.brushes.len(), 11, "应加载全部 11 个内置 .mrb 笔刷");
+        let builtin_shapes = state.brush_shapes.iter().filter(|s| s.is_builtin).count();
+        assert_eq!(builtin_shapes, 4, "应加载全部 4 个内置 SVG 笔尖");
+        assert!(
+            state.brush_shapes.len() >= 4,
+            "笔尖列表应包含 4 个内置笔尖及内置笔刷附带的自定义笔尖"
+        );
+        assert!(!state.plugins.has_installed_plugins, "本体启动默认不含预装 3D 插件");
+        assert_eq!(state.bedrock.animations.len(), 0);
+    }
 
-    assert!(state.engine_ready);
-    assert_eq!(state.brushes.len(), 11, "应加载全部 11 个内置 .mrb 笔刷");
-    let builtin_shapes = state.brush_shapes.iter().filter(|s| s.is_builtin).count();
-    assert_eq!(builtin_shapes, 4, "应加载全部 4 个内置 SVG 笔尖");
-    assert!(
-        state.brush_shapes.len() >= 4,
-        "笔尖列表应包含 4 个内置笔尖及内置笔刷附带的自定义笔尖"
-    );
-    assert_eq!(state.bedrock.animations.len(), 42, "应加载全部 42 组 Bedrock 姿势与动画");
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins");
+    engine
+        .install_plugin_from_path(
+            fixtures
+                .join("minecraft-bedrock-3d")
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .unwrap();
+    engine
+        .install_plugin_from_path(fixtures.join("cube-3d-text").to_string_lossy().into_owned())
+        .unwrap();
+
+    let state = engine.state();
+    assert_eq!(state.bedrock.animations.len(), 42, "安装插件后应热重载全部 42 组 Bedrock 姿势与动画");
     assert_eq!(
         state.cube3d.material_presets.len(),
         18,
-        "应加载全部 18 套 Cube 3D 艺术字材质预设 (default + 17)"
+        "安装插件后应热重载全部 18 套 Cube 3D 艺术字材质预设 (default + 17)"
     );
     assert!(
         !state.cube3d.available_fonts.is_empty(),
-        "应加载内置 Cube 3D 字体"
+        "安装插件后应热重载 Cube 3D 字体"
     );
     {
         let core = engine.shared_core();
@@ -68,7 +86,7 @@ fn test_startup_loads_all_builtin_assets_and_protocol_descriptor() {
         assert_eq!(
             guard.bedrock_host.loaded_builtin_model_count(),
             3,
-            "应加载 Steve / Alex / Cube 3 个内置 Bedrock 模型"
+            "安装插件后应热重载 Steve / Alex / Cube 3 个 Bedrock 模型"
         );
     }
 
@@ -508,6 +526,18 @@ fn test_bedrock_3d_realtime_cycles_bake_and_cube3d_art_text() {
     let _guard = BRIDGE_LOCK.lock().unwrap();
     let dir = temp_test_dir("creative_3d");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins");
+    engine
+        .install_plugin_from_path(
+            fixtures
+                .join("minecraft-bedrock-3d")
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .unwrap();
+    engine
+        .install_plugin_from_path(fixtures.join("cube-3d-text").to_string_lossy().into_owned())
+        .unwrap();
     engine
         .new_canvas_with_options("3D皮肤".into(), 64, 64, 0xFF33_66AAu32 as i64)
         .unwrap();

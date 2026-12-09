@@ -9,7 +9,7 @@
 //! - Isolated per-plugin `bern::script::Context` with permission-mapped `CliPolicy` allowlists
 //!   and non-blocking `EngineWakeAdapter` async hook execution (`onMenuAction`, `onCardAction`, `onModalAction`)
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
@@ -21,29 +21,19 @@ use bern::resources::Resources;
 use misa_rin_formats::export::{decode_bitmap_image, encode_png_rgba, rasterize_svg};
 use misa_rin_protocol::misarin::{
     FloatingCardState, PluginInfoState, PluginMenuEntryState, PluginModalState, PluginSource,
-    PluginsState,
+    PluginStoreItemState, PluginsState,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::plugin_store::{
+    format_size_label, host_meets_min_version, is_newer_version, PluginStoreClient, StoreJobEvent,
+    StoreListing,
+};
 use crate::{file_io, mem_images, native_bridge};
 
 #[cfg(target_family = "wasm")]
 const WASM_PLUGINS_STATE_KEY: &str = "plugins_state.json";
-
-const EMBEDDED_BEDROCK_MANIFEST: &str =
-    include_str!("../../../plugins/minecraft-bedrock-3d/plugin.json");
-const EMBEDDED_BEDROCK_ICON_SVG: &[u8] =
-    include_bytes!("../../../plugins/minecraft-bedrock-3d/icon.svg");
-const EMBEDDED_BEDROCK_MAIN_JS: &str =
-    include_str!("../../../plugins/minecraft-bedrock-3d/main.js");
-
-const EMBEDDED_CUBE3D_MANIFEST: &str =
-    include_str!("../../../plugins/cube-3d-text/plugin.json");
-const EMBEDDED_CUBE3D_ICON_SVG: &[u8] =
-    include_bytes!("../../../plugins/cube-3d-text/icon.svg");
-const EMBEDDED_CUBE3D_MAIN_JS: &str =
-    include_str!("../../../plugins/cube-3d-text/main.js");
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct PluginMenuManifest {
@@ -51,6 +41,27 @@ pub struct PluginMenuManifest {
     pub label: String,
     #[serde(default)]
     pub submenu: Option<String>,
+    #[serde(default, alias = "target_menu", alias = "slot")]
+    pub menu: Option<String>,
+}
+
+pub fn normalize_target_menu(raw: Option<&str>) -> &'static str {
+    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("file") => "file",
+        Some("edit") => "edit",
+        Some("image") => "image",
+        Some("layer") => "layer",
+        Some("select") | Some("selection") => "select",
+        Some("filter") | Some("filters") => "filter",
+        Some("tools") | Some("tool") => "tools",
+        Some("text") => "text",
+        Some("palette") => "palette",
+        Some("reference") | Some("references") | Some("ref") => "reference",
+        Some("view") => "view",
+        Some("workspace") => "workspace",
+        Some("window") => "window",
+        _ => "plugins",
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -58,7 +69,10 @@ pub struct PluginManifest {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
     pub id: String,
+    #[serde(default)]
     pub title: String,
+    #[serde(default)]
+    pub name: String,
     #[serde(default)]
     pub description: String,
     #[serde(default = "default_version")]
@@ -66,15 +80,45 @@ pub struct PluginManifest {
     #[serde(default)]
     pub author: String,
     #[serde(default)]
+    pub category: String,
+    #[serde(default, alias = "minHostVersion")]
+    pub min_host_version: Option<String>,
+    #[serde(default)]
+    pub platforms: Vec<String>,
+    #[serde(default)]
     pub icon: Option<String>,
-    #[serde(default = "default_entry")]
+    #[serde(default)]
     pub entry: String,
+    #[serde(default)]
+    pub main: String,
     #[serde(default = "default_true")]
     pub default_enabled: bool,
     #[serde(default)]
     pub permissions: Vec<String>,
     #[serde(default)]
     pub menus: Vec<PluginMenuManifest>,
+}
+
+impl PluginManifest {
+    fn normalize(&mut self) {
+        if self.title.trim().is_empty() {
+            if !self.name.trim().is_empty() {
+                self.title = self.name.trim().to_string();
+            } else {
+                self.title = self.id.clone();
+            }
+        }
+        if self.name.trim().is_empty() {
+            self.name = self.title.clone();
+        }
+        if self.entry.trim().is_empty() {
+            if !self.main.trim().is_empty() {
+                self.entry = self.main.trim().to_string();
+            } else {
+                self.entry = default_entry();
+            }
+        }
+    }
 }
 
 fn default_schema_version() -> u32 {
@@ -350,6 +394,11 @@ pub fn default_plugin_modal_state() -> PluginModalState {
     }
 }
 
+pub struct PluginPollResult {
+    pub state_changed: bool,
+    pub installed_plugins_changed: bool,
+}
+
 pub struct PluginManager {
     bundled_dir: PathBuf,
     user_plugins_dir: PathBuf,
@@ -357,6 +406,7 @@ pub struct PluginManager {
     persisted: PersistedPluginsState,
     plugins: Vec<LoadedPlugin>,
     pending_evals: Vec<PendingPluginEval>,
+    pub store: PluginStoreClient,
     pub last_notice: String,
 }
 
@@ -376,10 +426,28 @@ impl PluginManager {
             persisted,
             plugins: Vec::new(),
             pending_evals: Vec::new(),
+            store: PluginStoreClient::new(),
             last_notice: String::new(),
         };
         mgr.refresh();
         mgr
+    }
+
+    pub fn refresh_store(&mut self) {
+        self.store.start_refresh();
+    }
+
+    pub fn install_store_plugin(&mut self, plugin_id: &str) -> Result<(), String> {
+        self.store.start_install(plugin_id)?;
+        let title = self
+            .store
+            .listings
+            .iter()
+            .find(|item| item.id == plugin_id)
+            .map(|item| item.display_title().to_string())
+            .unwrap_or_else(|| plugin_id.to_string());
+        self.last_notice = format!("正在下载插件: {title}…");
+        Ok(())
     }
 
     pub fn bundled_plugins_dir(&self) -> &Path {
@@ -422,21 +490,14 @@ impl PluginManager {
 
         let mut discovered: BTreeMap<String, LoadedPlugin> = BTreeMap::new();
 
-        // 1. Scan bundled plugins directory (Native) or embedded fallbacks (WASM / headless).
-        let mut found_bundled = 0usize;
+        // 1. Scan optional local bundled plugins directory (e.g. dev overrides or custom builds).
         #[cfg(not(target_family = "wasm"))]
         {
             if self.bundled_dir.is_dir() {
                 for plugin in scan_plugin_dir(&self.bundled_dir, PluginSource::Bundled, &self.persisted)
                 {
-                    found_bundled += 1;
                     discovered.insert(plugin.manifest.id.clone(), plugin);
                 }
-            }
-        }
-        if found_bundled == 0 {
-            for plugin in load_embedded_bundled_plugins(&self.persisted) {
-                discovered.insert(plugin.manifest.id.clone(), plugin);
             }
         }
 
@@ -525,13 +586,23 @@ impl PluginManager {
             };
 
             if resolved.is_dir() {
-                let manifest_path = resolved.join("plugin.json");
+                let manifest_path = find_manifest_in_dir(&resolved)
+                    .ok_or_else(|| "目录中未找到 pack.json 或 plugin.json".to_string())?;
                 let manifest_text = std::fs::read_to_string(&manifest_path)
-                    .map_err(|e| format!("读取 plugin.json 失败: {e}"))?;
-                let manifest: PluginManifest = serde_json::from_str(&manifest_text)
-                    .map_err(|e| format!("解析 plugin.json 失败: {e}"))?;
+                    .map_err(|e| format!("读取插件清单失败: {e}"))?;
+                let mut manifest: PluginManifest = serde_json::from_str(&manifest_text)
+                    .map_err(|e| format!("解析插件清单失败: {e}"))?;
+                manifest.normalize();
                 if !is_valid_plugin_id(&manifest.id) {
                     return Err(format!("插件 id 非法: {}", manifest.id));
+                }
+                if let Some(ref min_ver) = manifest.min_host_version {
+                    if !host_meets_min_version(env!("CARGO_PKG_VERSION"), min_ver) {
+                        return Err(format!(
+                            "插件 {} 需要 MisaRin2 v{} 及以上版本",
+                            manifest.title, min_ver
+                        ));
+                    }
                 }
                 let dest_dir = self.user_plugins_dir.join(&manifest.id);
                 if dest_dir.exists() {
@@ -553,7 +624,7 @@ impl PluginManager {
             if resolved.is_file() {
                 let bytes = std::fs::read(&resolved)
                     .map_err(|e| format!("读取插件压缩包失败: {e}"))?;
-                let id = self.install_from_zip_bytes(&bytes)?;
+                let id = self.install_from_zip_bytes(&bytes, None)?;
                 return Ok(id);
             }
 
@@ -562,7 +633,11 @@ impl PluginManager {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn install_from_zip_bytes(&mut self, bytes: &[u8]) -> Result<String, String> {
+    pub fn install_from_zip_bytes(
+        &mut self,
+        bytes: &[u8],
+        expected_store: Option<&StoreListing>,
+    ) -> Result<String, String> {
         use std::io::{Cursor, Read};
 
         const MAX_FILES: usize = 2048;
@@ -570,14 +645,14 @@ impl PluginManager {
 
         let cursor = Cursor::new(bytes);
         let mut archive = zip::ZipArchive::new(cursor)
-            .map_err(|e| format!("不是有效的 .zip / .mrplugin 插件包: {e}"))?;
+            .map_err(|e| format!("不是有效的 .msr / .zip / .mrplugin 插件包: {e}"))?;
         if archive.len() > MAX_FILES {
             return Err(format!("插件压缩包文件数过多（超过 {MAX_FILES}）"));
         }
 
-        // First pass: validate all entry paths against traversal and locate `plugin.json`.
+        // First pass: validate all entry paths against traversal and locate `pack.json` or `plugin.json`.
         let mut entry_paths: Vec<(usize, PathBuf, bool)> = Vec::with_capacity(archive.len());
-        let mut manifest_idx_and_prefix: Option<(usize, Option<PathBuf>)> = None;
+        let mut manifest_idx_and_prefix: Option<(usize, Option<PathBuf>, bool)> = None;
         let mut total_uncompressed: u64 = 0;
 
         for i in 0..archive.len() {
@@ -593,36 +668,78 @@ impl PluginManager {
                 if total_uncompressed > MAX_TOTAL_BYTES {
                     return Err("插件压缩包解压体积超过 64MB 上限".to_string());
                 }
-                let comps: Vec<_> = rel.components().collect();
-                if comps.len() == 1 && rel.file_name().and_then(|s| s.to_str()) == Some("plugin.json")
-                {
-                    manifest_idx_and_prefix = Some((i, None));
-                } else if comps.len() == 2
-                    && rel.file_name().and_then(|s| s.to_str()) == Some("plugin.json")
-                    && manifest_idx_and_prefix.is_none()
-                {
-                    let prefix = PathBuf::from(comps[0].as_os_str());
-                    manifest_idx_and_prefix = Some((i, Some(prefix)));
+                let fname = rel.file_name().and_then(|s| s.to_str());
+                let is_pack_json = fname == Some("pack.json");
+                let is_plugin_json = fname == Some("plugin.json");
+                if is_pack_json || is_plugin_json {
+                    let comps: Vec<_> = rel.components().collect();
+                    let candidate = if comps.len() == 1 {
+                        Some((i, None, is_pack_json))
+                    } else if comps.len() == 2 {
+                        let prefix = PathBuf::from(comps[0].as_os_str());
+                        Some((i, Some(prefix), is_pack_json))
+                    } else {
+                        None
+                    };
+                    if let Some(cand) = candidate {
+                        let replace = match &manifest_idx_and_prefix {
+                            None => true,
+                            Some((_, _, existing_is_pack)) => !existing_is_pack && cand.2,
+                        };
+                        if replace {
+                            manifest_idx_and_prefix = Some(cand);
+                        }
+                    }
                 }
             }
             entry_paths.push((i, rel, file.is_dir()));
         }
 
-        let Some((manifest_idx, strip_prefix)) = manifest_idx_and_prefix else {
-            return Err("插件压缩包内未找到 plugin.json".to_string());
+        let Some((manifest_idx, strip_prefix, _)) = manifest_idx_and_prefix else {
+            return Err("插件压缩包内未找到 pack.json 或 plugin.json".to_string());
         };
 
-        let manifest: PluginManifest = {
+        let mut manifest: PluginManifest = {
             let mut mf = archive
                 .by_index(manifest_idx)
-                .map_err(|e| format!("读取压缩包内 plugin.json 失败: {e}"))?;
+                .map_err(|e| format!("读取压缩包内插件清单失败: {e}"))?;
             let mut txt = String::new();
             mf.read_to_string(&mut txt)
-                .map_err(|e| format!("解码 plugin.json UTF-8 失败: {e}"))?;
-            serde_json::from_str(&txt).map_err(|e| format!("解析 plugin.json 失败: {e}"))?
+                .map_err(|e| format!("解码插件清单 UTF-8 失败: {e}"))?;
+            serde_json::from_str(&txt).map_err(|e| format!("解析插件清单失败: {e}"))?
         };
+        manifest.normalize();
         if !is_valid_plugin_id(&manifest.id) {
             return Err(format!("插件 id 非法: {}", manifest.id));
+        }
+        if let Some(ref min_ver) = manifest.min_host_version {
+            if !host_meets_min_version(env!("CARGO_PKG_VERSION"), min_ver) {
+                return Err(format!(
+                    "插件 {} 需要 MisaRin2 v{} 及以上版本",
+                    manifest.title, min_ver
+                ));
+            }
+        }
+        if let Some(expected) = expected_store {
+            if manifest.id != expected.id {
+                return Err(format!(
+                    "插件包 id ({}) 与商店索引 ({}) 不一致",
+                    manifest.id, expected.id
+                ));
+            }
+            if manifest.version != expected.version {
+                return Err(format!(
+                    "插件包版本 ({}) 与商店索引 ({}) 不一致",
+                    manifest.version, expected.version
+                ));
+            }
+            let expected_perms: BTreeSet<&str> =
+                expected.permissions.iter().map(String::as_str).collect();
+            let actual_perms: BTreeSet<&str> =
+                manifest.permissions.iter().map(String::as_str).collect();
+            if expected_perms != actual_perms {
+                return Err("插件包权限声明与商店索引不一致，已中止安装".to_string());
+            }
         }
 
         std::fs::create_dir_all(&self.user_plugins_dir)
@@ -809,6 +926,70 @@ impl PluginManager {
         }
     }
 
+    /// Drain completed background plugin JS hook evaluations and store download jobs.
+    pub fn poll_background_work(&mut self) -> PluginPollResult {
+        let mut state_changed = self.poll_pending_evals();
+        let mut installed_plugins_changed = false;
+
+        for event in self.store.drain_events() {
+            state_changed = true;
+            match event {
+                StoreJobEvent::IndexLoaded {
+                    listings,
+                    base_url,
+                    icons,
+                } => {
+                    self.store.listings = listings;
+                    self.store.base_url = base_url;
+                    self.store.loading = false;
+                    self.store.loaded = true;
+                    self.store.error.clear();
+                    for icon in icons {
+                        let url = load_icon_bytes_to_slot(
+                            &format!("plugin/store-icon/{}", icon.plugin_id),
+                            &icon.rel_name,
+                            &icon.bytes,
+                        );
+                        self.store.icon_urls.insert(icon.plugin_id, url);
+                    }
+                }
+                StoreJobEvent::IndexFailed { error } => {
+                    self.store.loading = false;
+                    self.store.error = error.clone();
+                    self.last_notice = format!("获取插件商店列表失败: {error}");
+                }
+                StoreJobEvent::PackageDownloaded { listing, bytes } => {
+                    self.store.installing_id = None;
+                    #[cfg(not(target_family = "wasm"))]
+                    {
+                        match self.install_from_zip_bytes(&bytes, Some(&listing)) {
+                            Ok(_) => {
+                                self.store.item_errors.remove(&listing.id);
+                                installed_plugins_changed = true;
+                            }
+                            Err(err) => {
+                                self.store.item_errors.insert(listing.id.clone(), err.clone());
+                                self.last_notice = format!("安装插件失败: {err}");
+                            }
+                        }
+                    }
+                    #[cfg(target_family = "wasm")]
+                    let _ = (listing, bytes);
+                }
+                StoreJobEvent::PackageFailed { plugin_id, error } => {
+                    self.store.installing_id = None;
+                    self.store.item_errors.insert(plugin_id, error.clone());
+                    self.last_notice = format!("下载插件失败: {error}");
+                }
+            }
+        }
+
+        PluginPollResult {
+            state_changed,
+            installed_plugins_changed,
+        }
+    }
+
     /// Drain completed background plugin JS hook evaluations (called from `MisaRinEngine::wake()`).
     pub fn poll_pending_evals(&mut self) -> bool {
         if self.pending_evals.is_empty() {
@@ -849,7 +1030,7 @@ impl PluginManager {
     }
 
     pub fn has_pending_evals(&self) -> bool {
-        !self.pending_evals.is_empty()
+        !self.pending_evals.is_empty() || self.store.has_active_jobs()
     }
 
     /// Build the protocol `PluginsState` snapshot for UI consumption.
@@ -872,6 +1053,7 @@ impl PluginManager {
                     action_id: m.id.clone(),
                     label: m.label.clone(),
                     submenu: m.submenu.clone().unwrap_or_default(),
+                    target_menu: normalize_target_menu(m.menu.as_deref()).to_string(),
                 })
                 .collect();
             if p.enabled {
@@ -896,12 +1078,87 @@ impl PluginManager {
         let mut cards = floating_cards.to_vec();
         cards.sort_by_key(|c| c.z_order);
 
+        let installed_versions: HashMap<&str, &str> = self
+            .plugins
+            .iter()
+            .map(|p| (p.manifest.id.as_str(), p.manifest.version.as_str()))
+            .collect();
+
+        let store_items: Vec<PluginStoreItemState> = self
+            .store
+            .listings
+            .iter()
+            .map(|listing| {
+                let installed_ver = installed_versions
+                    .get(listing.id.as_str())
+                    .copied()
+                    .unwrap_or("");
+                let installed = !installed_ver.is_empty();
+                let update_available =
+                    installed && is_newer_version(&listing.version, installed_ver);
+                let installing = self.store.installing_id.as_deref() == Some(listing.id.as_str());
+                let error_message = self
+                    .store
+                    .item_errors
+                    .get(&listing.id)
+                    .cloned()
+                    .unwrap_or_default();
+                let icon_url = self
+                    .plugins
+                    .iter()
+                    .find(|p| p.manifest.id == listing.id)
+                    .map(|p| p.icon_url.clone())
+                    .unwrap_or_else(|| self.store.icon_url_for(&listing.id));
+
+                PluginStoreItemState {
+                    id: listing.id.clone(),
+                    title: listing.display_title().to_string(),
+                    description: listing.description.clone(),
+                    version: listing.version.clone(),
+                    author: listing.author.clone(),
+                    category: listing.category.clone(),
+                    size_bytes: listing.size as i64,
+                    size_label: format_size_label(listing.size),
+                    icon_url,
+                    installed,
+                    installed_version: installed_ver.to_string(),
+                    update_available,
+                    installing,
+                    error_message,
+                }
+            })
+            .collect();
+
+        let has_slot = |slot: &str| enabled_menus.iter().any(|m| m.target_menu == slot);
+        let has_installed_plugins = !items.is_empty();
+        let has_store_items = !store_items.is_empty();
+
         PluginsState {
             items,
+            has_menu_file: has_slot("file"),
+            has_menu_edit: has_slot("edit"),
+            has_menu_image: has_slot("image"),
+            has_menu_layer: has_slot("layer"),
+            has_menu_select: has_slot("select"),
+            has_menu_filter: has_slot("filter"),
+            has_menu_tools: has_slot("tools"),
+            has_menu_text: has_slot("text"),
+            has_menu_palette: has_slot("palette"),
+            has_menu_reference: has_slot("reference"),
+            has_menu_view: has_slot("view"),
+            has_menu_workspace: has_slot("workspace"),
+            has_menu_window: has_slot("window"),
+            has_menu_plugins: has_slot("plugins"),
             enabled_menus,
+            has_installed_plugins,
+            has_store_items,
             floating_cards: cards,
             active_modal: active_modal.clone(),
             last_notice: self.last_notice.clone(),
+            store_items,
+            store_loading: self.store.loading,
+            store_loaded: self.store.loaded,
+            store_error: self.store.error.clone(),
         }
     }
 }
@@ -945,68 +1202,39 @@ fn save_persisted_state(path: &Path, state: &PersistedPluginsState) {
 }
 
 fn load_icon_bytes_to_media_source(plugin_id: &str, rel_name: &str, bytes: &[u8]) -> MediaSource {
-    let slot = format!("plugin/icon/{plugin_id}");
+    load_icon_bytes_to_slot(&format!("plugin/icon/{plugin_id}"), rel_name, bytes)
+}
+
+fn load_icon_bytes_to_slot(slot: &str, rel_name: &str, bytes: &[u8]) -> MediaSource {
     let lower = rel_name.to_ascii_lowercase();
     if lower.ends_with(".svg") {
         if let Ok(decoded) = rasterize_svg(bytes, Some(64)) {
             if let Ok(png) = encode_png_rgba(&decoded.rgba, decoded.width, decoded.height) {
-                return mem_images::put_png(&slot, png);
+                return mem_images::put_png(slot, png);
             }
         }
         return mem_images::blank_placeholder();
     }
     if lower.ends_with(".png") && bytes.starts_with(b"\x89PNG") {
-        return mem_images::put_png(&slot, bytes.to_vec());
+        return mem_images::put_png(slot, bytes.to_vec());
     }
     if let Ok(decoded) = decode_bitmap_image(bytes) {
         if let Ok(png) = encode_png_rgba(&decoded.rgba, decoded.width, decoded.height) {
-            return mem_images::put_png(&slot, png);
+            return mem_images::put_png(slot, png);
         }
     }
     mem_images::blank_placeholder()
 }
 
-fn load_embedded_bundled_plugins(persisted: &PersistedPluginsState) -> Vec<LoadedPlugin> {
-    let specs = [
-        (
-            EMBEDDED_BEDROCK_MANIFEST,
-            EMBEDDED_BEDROCK_ICON_SVG,
-            EMBEDDED_BEDROCK_MAIN_JS,
-        ),
-        (
-            EMBEDDED_CUBE3D_MANIFEST,
-            EMBEDDED_CUBE3D_ICON_SVG,
-            EMBEDDED_CUBE3D_MAIN_JS,
-        ),
-    ];
-    let mut out = Vec::new();
-    for (manifest_str, icon_bytes, main_js) in specs {
-        let Ok(manifest) = serde_json::from_str::<PluginManifest>(manifest_str) else {
-            continue;
-        };
-        if !is_valid_plugin_id(&manifest.id) {
-            continue;
+#[cfg(not(target_family = "wasm"))]
+fn find_manifest_in_dir(dir: &Path) -> Option<PathBuf> {
+    for name in ["pack.json", "plugin.json"] {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
         }
-        let enabled = persisted
-            .enabled
-            .get(&manifest.id)
-            .copied()
-            .unwrap_or(manifest.default_enabled);
-        let icon_name = manifest.icon.as_deref().unwrap_or("icon.svg");
-        let icon_url = load_icon_bytes_to_media_source(&manifest.id, icon_name, icon_bytes);
-        out.push(LoadedPlugin {
-            manifest,
-            source: PluginSource::Bundled,
-            root_dir: None,
-            entry_source: main_js.to_string(),
-            icon_url,
-            enabled,
-            has_error: false,
-            error_message: String::new(),
-            runtime: Mutex::new(None),
-        });
     }
-    out
+    None
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -1027,16 +1255,16 @@ fn scan_plugin_dir(
 
     let mut out = Vec::new();
     for dir in dirs {
-        let manifest_path = dir.join("plugin.json");
-        if !manifest_path.is_file() {
+        let Some(manifest_path) = find_manifest_in_dir(&dir) else {
             continue;
-        }
+        };
         let Ok(manifest_text) = std::fs::read_to_string(&manifest_path) else {
             continue;
         };
-        let Ok(manifest) = serde_json::from_str::<PluginManifest>(&manifest_text) else {
+        let Ok(mut manifest) = serde_json::from_str::<PluginManifest>(&manifest_text) else {
             continue;
         };
+        manifest.normalize();
         if !is_valid_plugin_id(&manifest.id) {
             continue;
         }

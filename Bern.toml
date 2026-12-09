@@ -3,7 +3,7 @@
 [app]
 id = "misarin2"
 bundle_id = "com.misarin.studio"
-version = "0.5.0"
+version = "0.6.0"
 photos = true
 name = { "zh-Hans" = "MisaRin2", "zh-Hant" = "MisaRin2", "en" = "MisaRin2", "ja" = "MisaRin2", "ko" = "MisaRin2" }
 
@@ -26,7 +26,7 @@ files = [".rin", ".psd", ".sai2", "picture", ".svg", ".atn", ".mra", ".gpl", ".a
 menu = { "zh-Hans" = "在 MisaRin2 中打开", "zh-Hant" = "在 MisaRin2 中開啟", "en" = "Open in MisaRin2", "ja" = "MisaRin2 で開く", "ko" = "MisaRin2에서 열기" }
 
 [resources]
-paths = ["assets", "plugins"]
+paths = ["assets"]
 
 [languages]
 supported = ["zh-Hans", "zh-Hant", "en", "ja", "ko"]

@@ -1,10 +1,9 @@
 //! Minecraft Bedrock 3D reference model host & offline bake controller.
 //!
-//! Loads the bundled Steve / Alex / Cube models, 42-entry `dfsteve_armor.animation.json`
-//! (28 static poses + 14 loop animations), and `clouds.png` noise texture from external
-//! plugin assets (`plugins/minecraft-bedrock-3d/assets`), `bern::resources::Resources::host()`,
-//! legacy `assets/`, or compile-time embedded fallbacks, and renders zero-copy Straight RGBA8
-//! frames plus offline Normal / Cinematic / Cycles baked PNGs.
+//! Loads the Steve / Alex / Cube models, 42-entry `dfsteve_armor.animation.json`
+//! (28 static poses + 14 loop animations), and `clouds.png` noise texture from the
+//! installed `minecraft-bedrock-3d` plugin assets directory, and renders zero-copy
+//! Straight RGBA8 frames plus offline Normal / Cinematic / Cycles baked PNGs.
 
 use std::collections::HashMap;
 use std::fs;
@@ -25,13 +24,6 @@ use misa_rin_protocol::misarin::{
     BedrockAnimationInfo, BedrockBakeState, BedrockModelKind, BedrockViewMode,
 };
 use serde_json::Value;
-
-const EMBEDDED_STEVE_JSON: &str = include_str!("../../../assets/bedrock_models/armor_steve.json");
-const EMBEDDED_ALEX_JSON: &str = include_str!("../../../assets/bedrock_models/armor_alex.json");
-const EMBEDDED_CUBE_JSON: &str = include_str!("../../../assets/bedrock_models/cube.json");
-const EMBEDDED_ANIMATIONS_JSON: &str =
-    include_str!("../../../assets/bedrock_models/dfsteve_armor.animation.json");
-const EMBEDDED_CLOUDS_PNG: &[u8] = include_bytes!("../../../assets/clouds.png");
 
 const PLUGIN_BEDROCK_ASSETS_REL: &str = "plugins/minecraft-bedrock-3d/assets";
 
@@ -209,7 +201,7 @@ impl BedrockHost {
         let plugin_dirs = discover_plugin_asset_dirs(assets_dir, plugin_assets_dir);
         let resources = Resources::host();
 
-        let load_model = |file: &str, embedded: &str| -> Option<Arc<BedrockModelMesh>> {
+        let load_model = |file: &str| -> Option<Arc<BedrockModelMesh>> {
             let json_text = read_bedrock_text_asset(
                 &plugin_dirs,
                 &resources,
@@ -226,14 +218,13 @@ impl BedrockHost {
             );
             let parsed = json_text
                 .as_deref()
-                .and_then(|txt| BedrockGeometryModel::from_json_str(txt, None).ok())
-                .or_else(|| BedrockGeometryModel::from_json_str(embedded, None).ok())?;
+                .and_then(|txt| BedrockGeometryModel::from_json_str(txt, None).ok())?;
             Some(Arc::new(build_bedrock_model_mesh(parsed)))
         };
 
-        let steve = load_model("armor_steve.json", EMBEDDED_STEVE_JSON);
-        let alex = load_model("armor_alex.json", EMBEDDED_ALEX_JSON);
-        let cube = load_model("cube.json", EMBEDDED_CUBE_JSON);
+        let steve = load_model("armor_steve.json");
+        let alex = load_model("armor_alex.json");
+        let cube = load_model("cube.json");
 
         let anim_text = read_bedrock_text_asset(
             &plugin_dirs,
@@ -252,7 +243,6 @@ impl BedrockHost {
         let animations = anim_text
             .as_deref()
             .and_then(|txt| BedrockAnimationLibrary::from_json_str(txt).ok())
-            .or_else(|| BedrockAnimationLibrary::from_json_str(EMBEDDED_ANIMATIONS_JSON).ok())
             .unwrap_or_else(|| BedrockAnimationLibrary {
                 animations: HashMap::new(),
             });
@@ -271,7 +261,6 @@ impl BedrockHost {
         let cloud_noise = cloud_bytes
             .as_deref()
             .and_then(decode_cloud_noise_bytes)
-            .or_else(|| decode_cloud_noise_bytes(EMBEDDED_CLOUDS_PNG))
             .map(Arc::new);
 
         let mut entries: Vec<(bool, u32, BedrockAnimationInfo)> =
@@ -1251,11 +1240,22 @@ mod tests {
         dir
     }
 
+    fn test_bedrock_plugin_assets_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/plugins/minecraft-bedrock-3d/assets")
+    }
+
     #[test]
     fn bedrock_host_defaults_to_no_animation_and_loads_builtin_fallback() {
-        // 即使传入不存在的目录，也应通过外部插件目录或编译期回退完整加载 3 个模型和 42 组动作
+        // 无外部插件时优雅降级：0 模型、0 动画，不 panic
         let empty = Path::new("/nonexistent_misarin2_assets_dir_test");
-        let host = BedrockHost::load(empty);
+        let empty_host = BedrockHost::load_with_plugin_dir(empty, None);
+        assert_eq!(empty_host.loaded_builtin_model_count(), 0);
+        assert!(empty_host.animation_infos().is_empty());
+
+        // 传入外部插件目录时完整加载 3 个模型和 42 组动作
+        let plugin_assets = test_bedrock_plugin_assets_dir();
+        let host = BedrockHost::load_with_plugin_dir(empty, Some(&plugin_assets));
         assert_eq!(host.loaded_builtin_model_count(), 3);
         assert_eq!(
             host.default_animation_name(),
@@ -1430,7 +1430,8 @@ mod tests {
 
     #[test]
     fn test_builtin_42_chinese_action_display_names_and_custom_fallback() {
-        let host = BedrockHost::load(Path::new("/nonexistent"));
+        let plugin_assets = test_bedrock_plugin_assets_dir();
+        let host = BedrockHost::load_with_plugin_dir(Path::new("/nonexistent"), Some(&plugin_assets));
         let infos = host.animation_infos();
         assert_eq!(infos.len(), 42, "builtin animation library should have 42 entries");
         for info in infos {

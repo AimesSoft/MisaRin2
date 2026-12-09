@@ -42,25 +42,76 @@ fn wait_until(engine: &mut MisaRinEngine, timeout: Duration, mut pred: impl FnMu
     pred(engine)
 }
 
+fn plugin_fixture_dir(id: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/plugins")
+        .join(id)
+}
+
+fn pack_dir_to_msr(src_dir: &std::path::Path, out_msr: &std::path::Path) {
+    let file = fs::File::create(out_msr).unwrap();
+    let mut zw = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default();
+    fn add_rec(
+        root: &std::path::Path,
+        dir: &std::path::Path,
+        zw: &mut zip::ZipWriter<fs::File>,
+        opts: zip::write::SimpleFileOptions,
+    ) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if path.is_dir() {
+                add_rec(root, &path, zw, opts);
+            } else if path.is_file() {
+                let rel = path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+                zw.start_file(rel, opts).unwrap();
+                zw.write_all(&fs::read(&path).unwrap()).unwrap();
+            }
+        }
+    }
+    add_rec(src_dir, src_dir, &mut zw, opts);
+    zw.finish().unwrap();
+}
+
 #[test]
 fn plugin_discovery_icons_persistence_and_install_uninstall() {
     let _guard = PLUGIN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("discovery");
 
-    // 1. Bundled official plugins discovered & SVG icons rasterized into mem_images PNGs.
+    // 1. Clean startup has 0 bundled plugins; installing official `.msr` packages populates
+    //    icons, seamless target_menu slots, and hot-reloads 3D hosts without restart.
     {
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
-        let plugins = &engine.state().plugins;
         assert!(
-            plugins.items.len() >= 2,
-            "应发现至少 2 个官方预装外部插件"
+            !engine.state().plugins.has_installed_plugins,
+            "新安装本体默认不含预装插件"
         );
+        assert!(!engine.state().plugins.has_menu_reference);
+        assert!(!engine.state().plugins.has_menu_text);
+
+        let bedrock_msr = dir.join("minecraft-bedrock-3d-1.0.0.msr");
+        let cube_msr = dir.join("cube-3d-text-1.0.0.msr");
+        pack_dir_to_msr(&plugin_fixture_dir("minecraft-bedrock-3d"), &bedrock_msr);
+        pack_dir_to_msr(&plugin_fixture_dir("cube-3d-text"), &cube_msr);
+
+        engine
+            .install_plugin_from_path(bedrock_msr.to_string_lossy().into_owned())
+            .unwrap();
+        engine
+            .install_plugin_from_path(cube_msr.to_string_lossy().into_owned())
+            .unwrap();
+
+        let plugins = &engine.state().plugins;
+        assert!(plugins.has_installed_plugins);
+        assert_eq!(plugins.items.len(), 2);
+
         let bedrock = plugins
             .items
             .iter()
             .find(|p| p.id == "minecraft-bedrock-3d")
             .expect("minecraft-bedrock-3d 应存在");
-        assert_eq!(bedrock.source, PluginSource::Bundled);
+        assert_eq!(bedrock.source, PluginSource::User);
         assert!(bedrock.enabled);
         assert!(!mem_images::is_blank_placeholder(&bedrock.icon_url));
         let icon_png = bern::files::read_served(&bedrock.icon_url.url)
@@ -72,33 +123,35 @@ fn plugin_discovery_icons_persistence_and_install_uninstall() {
             .iter()
             .find(|p| p.id == "cube-3d-text")
             .expect("cube-3d-text 应存在");
-        assert_eq!(cube.source, PluginSource::Bundled);
+        assert_eq!(cube.source, PluginSource::User);
         assert!(cube.enabled);
         let cube_icon = bern::files::read_served(&cube.icon_url.url)
             .expect("cube-3d-text SVG 图标应光栅化为 PNG 并注册到 mem_images");
         assert!(cube_icon.starts_with(b"\x89PNG"));
 
+        // Verify seamless menu slot integration (reference + text, NOT dumped in plugins)
+        assert!(plugins.has_menu_reference, "MC 3D 插件应集成到参考图像菜单与面板");
+        assert!(plugins.has_menu_text, "3D 艺术字插件应集成到文本工具栏与工具菜单");
+        assert!(!plugins.has_menu_plugins, "官方插件不应塞入「插件」菜单");
         assert!(
             plugins
                 .enabled_menus
                 .iter()
-                .any(|m| m.plugin_id == "minecraft-bedrock-3d" && m.action_id == "open_steve")
+                .any(|m| m.plugin_id == "minecraft-bedrock-3d" && m.action_id == "open_steve" && m.target_menu == "reference")
         );
         assert!(
             plugins
                 .enabled_menus
                 .iter()
-                .any(|m| m.plugin_id == "cube-3d-text" && m.action_id == "open_cube3d")
+                .any(|m| m.plugin_id == "cube-3d-text" && m.action_id == "open_cube3d" && m.target_menu == "text")
         );
-
-        // Bundled plugin cannot be uninstalled.
-        assert!(engine.uninstall_plugin("minecraft-bedrock-3d".into()).is_err());
 
         // 2. Disable plugin -> immediately removed from enabled_menus & persisted to plugins_state.json
         //    without modifying .rinconfig.
         engine
             .set_plugin_enabled("cube-3d-text".into(), false)
             .unwrap();
+        assert!(!engine.state().plugins.has_menu_text);
         assert!(
             !engine
                 .state()
@@ -183,6 +236,7 @@ globalThis.__misarinPlugins["sample-ext"] = {
         assert_eq!(installed.source, PluginSource::User);
         assert!(installed.enabled);
         assert!(!mem_images::is_blank_placeholder(&installed.icon_url));
+        assert!(engine.state().plugins.has_menu_plugins, "未指定 target_menu 的插件应默认回退至插件菜单");
 
         // Uninstall user plugin cleanly.
         engine.uninstall_plugin("sample-ext".into()).unwrap();
@@ -225,6 +279,20 @@ fn external_js_plugins_drive_host3d_cards_live_texture_sync_zero_copy_ffi_and_as
     let _guard = PLUGIN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("js_host3d");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine
+        .install_plugin_from_path(
+            plugin_fixture_dir("minecraft-bedrock-3d")
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .unwrap();
+    engine
+        .install_plugin_from_path(
+            plugin_fixture_dir("cube-3d-text")
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .unwrap();
     engine.bind_native_bridge();
     let _cli_reg = engine.install_in_process_cli_host();
 
@@ -588,6 +656,13 @@ fn host3d_viewport_resize_allows_hidpi_bounds_and_has_no_4px_deadzone() {
     let _guard = PLUGIN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("host3d_hidpi_resize");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine
+        .install_plugin_from_path(
+            plugin_fixture_dir("minecraft-bedrock-3d")
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .unwrap();
 
     engine
         .host3d_open_bedrock_card(BedrockModelKind::Steve, String::new())
@@ -607,7 +682,11 @@ fn host3d_viewport_resize_allows_hidpi_bounds_and_has_no_4px_deadzone() {
         "identical viewport dimensions should be skipped"
     );
     assert!(wait_until(&mut engine, Duration::from_secs(6), |_| {
-        misarin_bridge_viewport3d_revision(vp_id.as_ptr(), vp_id.len()) > rev_before_1200
+        let rev = misarin_bridge_viewport3d_revision(vp_id.as_ptr(), vp_id.len());
+        let (w, h) = match native_bridge::copy_viewport3d_rgba(&vp_id, &mut []) {
+            Ok((w, h, _, _)) | Err((w, h, _, _)) => (w, h),
+        };
+        rev > rev_before_1200 && (w, h) == (1200, 900)
     }));
     let (rw, rh) = match native_bridge::copy_viewport3d_rgba(&vp_id, &mut []) {
         Ok((w, h, _, _)) | Err((w, h, _, _)) => (w, h),
@@ -621,7 +700,11 @@ fn host3d_viewport_resize_allows_hidpi_bounds_and_has_no_4px_deadzone() {
         "1px width delta must not be swallowed by a 4px resize deadzone"
     );
     assert!(wait_until(&mut engine, Duration::from_secs(6), |_| {
-        misarin_bridge_viewport3d_revision(vp_id.as_ptr(), vp_id.len()) > rev_before_1px
+        let rev = misarin_bridge_viewport3d_revision(vp_id.as_ptr(), vp_id.len());
+        let (w, h) = match native_bridge::copy_viewport3d_rgba(&vp_id, &mut []) {
+            Ok((w, h, _, _)) | Err((w, h, _, _)) => (w, h),
+        };
+        rev > rev_before_1px && (w, h) == (1201, 900)
     }));
     let (rw2, rh2) = match native_bridge::copy_viewport3d_rgba(&vp_id, &mut []) {
         Ok((w, h, _, _)) | Err((w, h, _, _)) => (w, h),
@@ -676,6 +759,64 @@ fn host3d_viewport_resize_allows_hidpi_bounds_and_has_no_4px_deadzone() {
     assert_eq!(
         misarin_bridge_viewport3d_resize(act_vp.as_ptr(), act_vp.len(), 1101, 1000),
         0
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "requires live network access to AimesSoft/misarin2_plugin"]
+fn live_plugin_store_fetch_install_and_hot_reload() {
+    let _guard = PLUGIN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("live_store");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+    engine.refresh_plugin_store().unwrap();
+    assert!(
+        wait_until(&mut engine, Duration::from_secs(30), |e| {
+            !e.state().plugins.store_loading && e.state().plugins.store_loaded
+        }),
+        "商店索引应在 30s 内拉取完成，错误: {}",
+        engine.state().plugins.store_error
+    );
+    assert!(
+        engine.state().plugins.store_items.len() >= 2,
+        "官方商店应返回至少 2 个插件"
+    );
+
+    // Install minecraft-bedrock-3d and cube-3d-text from live store (.msr + SHA-256)
+    for id in ["minecraft-bedrock-3d", "cube-3d-text"] {
+        engine.install_store_plugin(id.to_string()).unwrap();
+        assert!(
+            wait_until(&mut engine, Duration::from_secs(60), |e| {
+                e.state().plugins.items.iter().any(|p| p.id == id)
+            }),
+            "在线安装 {id} 应成功，notice={}, store_err={}",
+            engine.state().plugins.last_notice,
+            engine.state().plugins.store_error
+        );
+    }
+
+    let plugins = &engine.state().plugins;
+    assert!(plugins.has_menu_reference);
+    assert!(plugins.has_menu_text);
+    assert!(!plugins.has_menu_plugins);
+    assert!(
+        engine.state().bedrock.animations.len() == 42,
+        "安装 MC 3D 插件后应立即热重载 42 组内置动作"
+    );
+    assert!(
+        engine.state().cube3d.material_presets.len() >= 18,
+        "安装 3D 艺术字插件后应立即热重载 18 套材质预设"
+    );
+    assert!(
+        engine
+            .state()
+            .cube3d
+            .available_fonts
+            .iter()
+            .any(|f| f == "HYLiLiangHeiJ_Regular"),
+        "安装 3D 艺术字插件后应立即热重载中文字体 JSON"
     );
 
     let _ = fs::remove_dir_all(&dir);

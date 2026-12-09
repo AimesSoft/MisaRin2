@@ -6,7 +6,7 @@
 //! - `plugin_generic_modal`: declarative modal UI driven by third-party external JS plugins
 //! - `bedrock_actions_modal`: 1:1 MisaRin1 split pose & animation browser with live 3D preview
 
-use crate::state::StudioDraft;
+use crate::state::{PluginManagerTab, StudioDraft};
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, PluginModalFieldKind, PluginSource};
 
@@ -385,11 +385,11 @@ pub fn plugin_floating_cards_overlay(app: misarin::Client) -> impl View {
     }
 }
 
-/// Plugin Manager modal (`DialogKind::PluginManager`).
+/// Plugin Manager & Store modal (`DialogKind::PluginManager`).
 #[component]
 pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Modal(width: 680, height: 440, cover: compact) {
+        Modal(width: 700, height: 480, cover: compact) {
             Stack(variant: modal_surface) {
                 Column(gap: 10, padding: 16) {
                     Row(gap: 8, align: center) {
@@ -397,37 +397,65 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                             content: tr! {
                                 "zh-Hans" => "插件管理",
                                 "zh-Hant" => "外掛管理",
-                                "en" => "Plugin Manager",
-                                "ja" => "プラグイン管理",
-                                "ko" => "플러그인 관리"
+                                "en" => "Plugins",
+                                "ja" => "プラグイン",
+                                "ko" => "플러그인"
                             },
                             style: headline,
+                        )
+                        Picker(
+                            id: pm_tab,
+                            label: tr! {
+                                "zh-Hans" => "视图",
+                                "zh-Hant" => "檢視",
+                                "en" => "Tab",
+                                "ja" => "タブ",
+                                "ko" => "탭"
+                            },
+                            value: draft.plugin_manager_tab,
+                            style: segmented,
+                            label_hidden: true,
                         )
                         Spacer
                         Button(
                             id: pm_install_btn,
                             label: tr! {
-                                "zh-Hans" => "安装插件…",
-                                "zh-Hant" => "安裝外掛…",
-                                "en" => "Install Plugin…",
-                                "ja" => "プラグインをインストール…",
-                                "ko" => "플러그인 설치…"
+                                "zh-Hans" => "本地安装…",
+                                "zh-Hant" => "本機安裝…",
+                                "en" => "Install File…",
+                                "ja" => "ファイルから追加…",
+                                "ko" => "파일에서 설치…"
                             },
                             pick: draft.plugin_install_file,
-                            files: ".zip .mrplugin .json",
-                            variant: sharp_primary,
-                        ) => draft.plugin_install_pick_trigger.add(1)
-                        Button(
-                            id: pm_refresh_btn,
-                            label: tr! {
-                                "zh-Hans" => "刷新",
-                                "zh-Hant" => "重新整理",
-                                "en" => "Refresh",
-                                "ja" => "更新",
-                                "ko" => "새로고침"
-                            },
+                            files: ".msr .zip .mrplugin .json",
                             variant: sharp_btn,
-                        ) => app.refresh_plugins()
+                        ) => draft.plugin_install_pick_trigger.add(1)
+                        if draft.plugin_manager_tab == PluginManagerTab::Store {
+                            Button(
+                                id: pm_store_refresh_btn,
+                                label: tr! {
+                                    "zh-Hans" => "刷新",
+                                    "zh-Hant" => "重新整理",
+                                    "en" => "Refresh",
+                                    "ja" => "更新",
+                                    "ko" => "새로고침"
+                                },
+                                enabled: !app.plugins.store_loading,
+                                variant: sharp_btn,
+                            ) => app.refresh_plugin_store()
+                        } else {
+                            Button(
+                                id: pm_refresh_btn,
+                                label: tr! {
+                                    "zh-Hans" => "刷新",
+                                    "zh-Hant" => "重新整理",
+                                    "en" => "Refresh",
+                                    "ja" => "更新",
+                                    "ko" => "새로고침"
+                                },
+                                variant: sharp_btn,
+                            ) => app.refresh_plugins()
+                        }
                         Button(
                             id: pm_close_btn,
                             label: tr! {
@@ -458,123 +486,317 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
 
                     Divider
 
-                    ScrollView {
-                        Column(gap: 8) {
-                            ForEach(items: app.plugins.items, key: id) |p| {
-                                Stack(variant: plugin_card_row) {
-                                    Column(gap: 8, padding: 12) {
-                                        Row(gap: 12, align: top) {
-                                            Image(
-                                                source: p.icon_url,
-                                                width: 44,
-                                                height: 44,
-                                                fit: contain,
-                                                label: p.title,
-                                            )
-                                            Column(gap: 4) {
-                                                Row(gap: 6, align: center) {
-                                                    Text(
-                                                        content: p.title,
-                                                        style: subheadline,
-                                                        bold: true,
-                                                        lines: 1,
+                    if draft.plugin_manager_tab == PluginManagerTab::Installed {
+                        if !app.plugins.has_installed_plugins {
+                            Column(gap: 10, padding: 32, align: center) {
+                                Text(
+                                    content: tr! {
+                                        "zh-Hans" => "尚未安装插件",
+                                        "zh-Hant" => "尚未安裝外掛",
+                                        "en" => "No plugins installed",
+                                        "ja" => "プラグインは未インストールです",
+                                        "ko" => "설치된 플러그인이 없습니다"
+                                    },
+                                    style: subheadline,
+                                    emphasis: secondary,
+                                )
+                                Button(
+                                    id: pm_open_store_empty,
+                                    label: tr! {
+                                        "zh-Hans" => "前往插件商店",
+                                        "zh-Hant" => "前往外掛商店",
+                                        "en" => "Browse Store",
+                                        "ja" => "ストアを見る",
+                                        "ko" => "스토어 보기"
+                                    },
+                                    variant: sharp_primary,
+                                ) => draft.plugin_manager_tab.set(PluginManagerTab::Store)
+                            }
+                        } else {
+                            ScrollView {
+                                Column(gap: 8) {
+                                    ForEach(items: app.plugins.items, key: id) |p| {
+                                        Stack(variant: plugin_card_row) {
+                                            Column(gap: 8, padding: 12) {
+                                                Row(gap: 12, align: top) {
+                                                    Image(
+                                                        source: p.icon_url,
+                                                        width: 44,
+                                                        height: 44,
+                                                        fit: contain,
+                                                        label: p.title,
                                                     )
-                                                    Text(
-                                                        content: tr! {
-                                                            "zh-Hans" => "v{ver} · {author}",
-                                                            "zh-Hant" => "v{ver} · {author}",
-                                                            "en" => "v{ver} · {author}",
-                                                            "ja" => "v{ver} · {author}",
-                                                            "ko" => "v{ver} · {author}";
-                                                            ver: p.version,
-                                                            author: p.author
-                                                        },
-                                                        style: code,
-                                                        emphasis: secondary,
-                                                        lines: 1,
-                                                    )
-                                                    if p.source == PluginSource::Bundled {
-                                                        Badge(
-                                                            content: tr! {
-                                                                "zh-Hans" => "预装",
-                                                                "zh-Hant" => "預裝",
-                                                                "en" => "Bundled",
-                                                                "ja" => "標準",
-                                                                "ko" => "기본"
-                                                            },
-                                                        )
-                                                    } else {
-                                                        Badge(
-                                                            content: tr! {
-                                                                "zh-Hans" => "外部",
-                                                                "zh-Hant" => "外部",
-                                                                "en" => "External",
-                                                                "ja" => "外部",
-                                                                "ko" => "외부"
-                                                            },
-                                                            tone: accent,
-                                                        )
+                                                    Column(gap: 4) {
+                                                        Row(gap: 6, align: center) {
+                                                            Text(
+                                                                content: p.title,
+                                                                style: subheadline,
+                                                                bold: true,
+                                                                lines: 1,
+                                                            )
+                                                            Text(
+                                                                content: tr! {
+                                                                    "zh-Hans" => "v{ver} · {author}",
+                                                                    "zh-Hant" => "v{ver} · {author}",
+                                                                    "en" => "v{ver} · {author}",
+                                                                    "ja" => "v{ver} · {author}",
+                                                                    "ko" => "v{ver} · {author}";
+                                                                    ver: p.version,
+                                                                    author: p.author
+                                                                },
+                                                                style: code,
+                                                                emphasis: secondary,
+                                                                lines: 1,
+                                                            )
+                                                            if p.source == PluginSource::Bundled {
+                                                                Badge(
+                                                                    content: tr! {
+                                                                        "zh-Hans" => "预装",
+                                                                        "zh-Hant" => "預裝",
+                                                                        "en" => "Bundled",
+                                                                        "ja" => "標準",
+                                                                        "ko" => "기본"
+                                                                    },
+                                                                )
+                                                            }
+                                                        }
+                                                        if p.description != "" {
+                                                            Text(
+                                                                content: p.description,
+                                                                style: caption,
+                                                                emphasis: secondary,
+                                                                lines: 2,
+                                                            )
+                                                        }
+                                                        if p.has_error {
+                                                            Label(
+                                                                title: p.error_message,
+                                                                icon: "exclamationmark.triangle",
+                                                                style: caption2,
+                                                                color: status.error,
+                                                            )
+                                                        }
+                                                    }
+                                                    Spacer
+                                                    Row(gap: 8, align: center) {
+                                                        Switch(
+                                                            id: pm_toggle,
+                                                            label: p.title,
+                                                            label_hidden: true,
+                                                            checked: p.enabled,
+                                                        ) => app.set_plugin_enabled(p.id, p.enabled)
+                                                        if p.source == PluginSource::User {
+                                                            Button(
+                                                                id: pm_uninstall,
+                                                                label: tr! {
+                                                                    "zh-Hans" => "卸载",
+                                                                    "zh-Hant" => "解除安裝",
+                                                                    "en" => "Uninstall",
+                                                                    "ja" => "削除",
+                                                                    "ko" => "제거"
+                                                                },
+                                                                role: destructive,
+                                                                variant: sharp_btn,
+                                                            ) => app.uninstall_plugin(p.id)
+                                                        }
                                                     }
                                                 }
-                                                if p.description != "" {
-                                                    Text(
-                                                        content: p.description,
-                                                        style: caption,
-                                                        emphasis: secondary,
-                                                        lines: 2,
-                                                    )
-                                                }
-                                                if p.has_error {
-                                                    Label(
-                                                        title: p.error_message,
-                                                        icon: "exclamationmark.triangle",
-                                                        style: caption2,
-                                                        color: status.error,
-                                                    )
-                                                }
-                                            }
-                                            Spacer
-                                            Row(gap: 8, align: center) {
-                                                Switch(
-                                                    id: pm_toggle,
-                                                    label: p.title,
-                                                    label_hidden: true,
-                                                    checked: p.enabled,
-                                                ) => app.set_plugin_enabled(p.id, p.enabled)
-                                                if p.source == PluginSource::User {
-                                                    Button(
-                                                        id: pm_uninstall,
-                                                        label: tr! {
-                                                            "zh-Hans" => "卸载",
-                                                            "zh-Hant" => "解除安裝",
-                                                            "en" => "Uninstall",
-                                                            "ja" => "削除",
-                                                            "ko" => "제거"
-                                                        },
-                                                        role: destructive,
-                                                        variant: sharp_btn,
-                                                    ) => app.uninstall_plugin(p.id)
+
+                                                if p.enabled {
+                                                    Flow(gap: 6) {
+                                                        ForEach(items: p.menus, key: id) |m| {
+                                                            if m.plugin_id == "minecraft-bedrock-3d" && m.action_id == "import_model" {
+                                                                Button(
+                                                                    id: pm_menu_import_bedrock,
+                                                                    label: m.label,
+                                                                    pick: draft.plugin_bedrock_import_file,
+                                                                    files: ".json",
+                                                                    variant: sharp_micro,
+                                                                ) => draft.plugin_bedrock_import_trigger.add(1)
+                                                            } else {
+                                                                Button(
+                                                                    id: pm_menu_launch,
+                                                                    label: m.label,
+                                                                    variant: sharp_micro,
+                                                                ) => app.invoke_plugin_menu(m.plugin_id, m.action_id, "{}")
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        if app.plugins.store_error != "" {
+                            Stack(variant: plugin_notice_bar) {
+                                Row(gap: 8, padding_x: 10, padding_y: 6, align: center) {
+                                    Label(
+                                        title: app.plugins.store_error,
+                                        icon: "exclamationmark.triangle",
+                                        style: caption,
+                                        color: status.error,
+                                    )
+                                    Spacer
+                                    Button(
+                                        id: pm_store_retry,
+                                        label: tr! {
+                                            "zh-Hans" => "重试",
+                                            "zh-Hant" => "重試",
+                                            "en" => "Retry",
+                                            "ja" => "再試行",
+                                            "ko" => "다시 시도"
+                                        },
+                                        variant: sharp_micro,
+                                    ) => app.refresh_plugin_store()
+                                }
+                            }
+                        }
 
-                                        if p.enabled {
-                                            Flow(gap: 6) {
-                                                ForEach(items: p.menus, key: id) |m| {
-                                                    if m.plugin_id == "minecraft-bedrock-3d" && m.action_id == "import_model" {
+                        if app.plugins.store_loading && !app.plugins.has_store_items {
+                            Column(gap: 8, padding: 32, align: center) {
+                                Text(
+                                    content: tr! {
+                                        "zh-Hans" => "正在加载插件目录…",
+                                        "zh-Hant" => "正在載入外掛目錄…",
+                                        "en" => "Loading plugins…",
+                                        "ja" => "読み込み中…",
+                                        "ko" => "불러오는 중…"
+                                    },
+                                    style: subheadline,
+                                    emphasis: secondary,
+                                )
+                            }
+                        } else if !app.plugins.has_store_items {
+                            Column(gap: 10, padding: 32, align: center) {
+                                Text(
+                                    content: tr! {
+                                        "zh-Hans" => "暂无可用插件",
+                                        "zh-Hant" => "尚無可用外掛",
+                                        "en" => "No plugins available",
+                                        "ja" => "利用可能なプラグインはありません",
+                                        "ko" => "사용 가능한 플러그인이 없습니다"
+                                    },
+                                    style: subheadline,
+                                    emphasis: secondary,
+                                )
+                                Button(
+                                    id: pm_store_load_btn,
+                                    label: tr! {
+                                        "zh-Hans" => "刷新商店",
+                                        "zh-Hant" => "重新整理商店",
+                                        "en" => "Refresh Store",
+                                        "ja" => "ストアを更新",
+                                        "ko" => "스토어 새로고침"
+                                    },
+                                    variant: sharp_primary,
+                                ) => app.refresh_plugin_store()
+                            }
+                        } else {
+                            ScrollView {
+                                Column(gap: 8) {
+                                    ForEach(items: app.plugins.store_items, key: id) |item| {
+                                        Stack(variant: plugin_card_row) {
+                                            Column(gap: 6, padding: 12) {
+                                                Row(gap: 12, align: top) {
+                                                    Image(
+                                                        source: item.icon_url,
+                                                        width: 44,
+                                                        height: 44,
+                                                        fit: contain,
+                                                        label: item.title,
+                                                    )
+                                                    Column(gap: 4) {
+                                                        Row(gap: 6, align: center) {
+                                                            Text(
+                                                                content: item.title,
+                                                                style: subheadline,
+                                                                bold: true,
+                                                                lines: 1,
+                                                            )
+                                                            Text(
+                                                                content: tr! {
+                                                                    "zh-Hans" => "v{ver} · {author} · {size}",
+                                                                    "zh-Hant" => "v{ver} · {author} · {size}",
+                                                                    "en" => "v{ver} · {author} · {size}",
+                                                                    "ja" => "v{ver} · {author} · {size}",
+                                                                    "ko" => "v{ver} · {author} · {size}";
+                                                                    ver: item.version,
+                                                                    author: item.author,
+                                                                    size: item.size_label
+                                                                },
+                                                                style: code,
+                                                                emphasis: secondary,
+                                                                lines: 1,
+                                                            )
+                                                        }
+                                                        if item.description != "" {
+                                                            Text(
+                                                                content: item.description,
+                                                                style: caption,
+                                                                emphasis: secondary,
+                                                                lines: 2,
+                                                            )
+                                                        }
+                                                        if item.error_message != "" {
+                                                            Label(
+                                                                title: item.error_message,
+                                                                icon: "exclamationmark.triangle",
+                                                                style: caption2,
+                                                                color: status.error,
+                                                            )
+                                                        }
+                                                    }
+                                                    Spacer
+                                                    if item.installing {
                                                         Button(
-                                                            id: pm_menu_import_bedrock,
-                                                            label: m.label,
-                                                            pick: draft.plugin_bedrock_import_file,
-                                                            files: ".json",
-                                                            variant: sharp_micro,
-                                                        ) => draft.plugin_bedrock_import_trigger.add(1)
+                                                            id: pm_store_installing,
+                                                            label: tr! {
+                                                                "zh-Hans" => "安装中…",
+                                                                "zh-Hant" => "安裝中…",
+                                                                "en" => "Installing…",
+                                                                "ja" => "インストール中…",
+                                                                "ko" => "설치 중…"
+                                                            },
+                                                            enabled: false,
+                                                            variant: sharp_btn,
+                                                        ) => app.refresh_plugin_store()
+                                                    } else if item.update_available {
+                                                        Button(
+                                                            id: pm_store_update,
+                                                            label: tr! {
+                                                                "zh-Hans" => "更新",
+                                                                "zh-Hant" => "更新",
+                                                                "en" => "Update",
+                                                                "ja" => "更新",
+                                                                "ko" => "업데이트"
+                                                            },
+                                                            variant: sharp_primary,
+                                                        ) => app.install_store_plugin(item.id)
+                                                    } else if item.installed {
+                                                        Badge(
+                                                            content: tr! {
+                                                                "zh-Hans" => "已安装",
+                                                                "zh-Hant" => "已安裝",
+                                                                "en" => "Installed",
+                                                                "ja" => "導入済み",
+                                                                "ko" => "설치됨"
+                                                            },
+                                                        )
                                                     } else {
                                                         Button(
-                                                            id: pm_menu_launch,
-                                                            label: m.label,
-                                                            variant: sharp_micro,
-                                                        ) => app.invoke_plugin_menu(m.plugin_id, m.action_id, "{}")
+                                                            id: pm_store_install,
+                                                            label: tr! {
+                                                                "zh-Hans" => "安装",
+                                                                "zh-Hant" => "安裝",
+                                                                "en" => "Install",
+                                                                "ja" => "インストール",
+                                                                "ko" => "설치"
+                                                            },
+                                                            variant: sharp_primary,
+                                                        ) => app.install_store_plugin(item.id)
                                                     }
                                                 }
                                             }

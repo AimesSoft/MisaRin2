@@ -3370,7 +3370,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn assets_dir() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets")
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
     }
 
     fn make_checker_skin_64x64() -> Vec<u8> {

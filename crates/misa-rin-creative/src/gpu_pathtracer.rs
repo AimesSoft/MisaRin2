@@ -1201,9 +1201,7 @@ mod tests {
 
     fn load_steve_mesh() -> crate::bedrock_model::BedrockModelMesh {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("assets/bedrock_models/armor_steve.json");
+            .join("tests/fixtures/bedrock_models/armor_steve.json");
         let model = BedrockGeometryModel::from_file(path, None).unwrap();
         build_bedrock_model_mesh(model)
     }

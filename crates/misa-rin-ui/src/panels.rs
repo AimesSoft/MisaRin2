@@ -2168,6 +2168,42 @@ pub fn reference_and_3d_panel(
                 }
             }
 
+            if app.plugins.has_menu_reference {
+                Divider
+                Row(gap: 4, align: center) {
+                    Text(
+                        content: tr! { "zh-Hans" => "3D 参考", "zh-Hant" => "3D 參考", "en" => "3D Reference", "ja" => "3D 資料", "ko" => "3D 레퍼런스" },
+                        style: caption,
+                        bold: true,
+                        lines: 1,
+                    )
+                    Spacer
+                }
+                Flow(gap: 4) {
+                    ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                        if item.target_menu == "reference" {
+                            if item.plugin_id == "minecraft-bedrock-3d" && item.action_id == "import_model" {
+                                Button(
+                                    id: ref_plg_import_bedrock,
+                                    label: item.label,
+                                    height: 24,
+                                    pick: draft.plugin_bedrock_import_file,
+                                    files: ".json",
+                                    variant: sharp_micro,
+                                ) => draft.plugin_bedrock_import_trigger.add(1)
+                            } else {
+                                Button(
+                                    id: ref_plg_item,
+                                    label: item.label,
+                                    height: 24,
+                                    variant: sharp_micro,
+                                ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                            }
+                        }
+                    }
+                }
+            }
+
             Divider
 
             // 2. 1/2/3-Point Perspective Ruler Controls

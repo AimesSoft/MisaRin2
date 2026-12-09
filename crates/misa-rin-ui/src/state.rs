@@ -98,6 +98,15 @@ pub enum BedrockBakeTab {
     ModelExport,
 }
 
+/// Active tab inside the Plugin Manager modal.
+#[bern::value]
+pub enum PluginManagerTab {
+    #[label(tr! { "zh-Hans" => "已安装", "zh-Hant" => "已安裝", "en" => "Installed", "ja" => "インストール済み", "ko" => "설치됨" })]
+    Installed,
+    #[label(tr! { "zh-Hans" => "插件商店", "zh-Hant" => "外掛商店", "en" => "Store", "ja" => "ストア", "ko" => "스토어" })]
+    Store,
+}
+
 /// Main window session draft shared across the menu bar, workspace, panels, and modals.
 #[bern::session]
 pub struct StudioDraft {
@@ -217,6 +226,9 @@ pub struct StudioDraft {
 
     // --- Bedrock 3D Bake modal active inspector tab ---
     pub bedrock_bake_tab: BedrockBakeTab,
+
+    // --- Plugin Manager modal active tab ---
+    pub plugin_manager_tab: PluginManagerTab,
 
     // --- Autosave project manager multi-selection ---
     pub selected_autosaves: Vec<String>,

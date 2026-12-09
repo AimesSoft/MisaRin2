@@ -446,6 +446,18 @@ fn bedrock_bake_params_and_cube3d_all_params_async_preview() {
         .unwrap_or_else(|e| e.into_inner());
     let dir = temp_test_dir("bedrock_cube3d");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins");
+    engine
+        .install_plugin_from_path(
+            fixtures
+                .join("minecraft-bedrock-3d")
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .unwrap();
+    engine
+        .install_plugin_from_path(fixtures.join("cube-3d-text").to_string_lossy().into_owned())
+        .unwrap();
     engine
         .new_canvas_with_options("3D异步预览".into(), 64, 64, 0xFF33_88DDu32 as i64)
         .unwrap();
@@ -611,6 +623,15 @@ fn bedrock_progressive_atmosphere_presets_converge_with_valid_pixels() {
         .unwrap_or_else(|e| e.into_inner());
     let dir = temp_test_dir("bedrock_atmospheres");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins");
+    engine
+        .install_plugin_from_path(
+            fixtures
+                .join("minecraft-bedrock-3d")
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .unwrap();
     engine
         .new_canvas_with_options("路径追踪预设".into(), 64, 64, 0xFFE6_8A45u32 as i64)
         .unwrap();

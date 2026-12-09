@@ -266,6 +266,17 @@ pub fn command_palette_modal(
                                     Button(id: cp_rot_180, label: tr! { "zh-Hans" => "旋转 180°", "zh-Hant" => "旋轉 180°", "en" => "Rotate 180°", "ja" => "180° 回転", "ko" => "180° 회전" }, variant: sharp_btn) => app.rotate_canvas_180()
                                     Button(id: cp_flip_h, label: tr! { "zh-Hans" => "水平翻转", "zh-Hant" => "水平翻轉", "en" => "Flip H", "ja" => "左右反転", "ko" => "가로 뒤집기" }, variant: sharp_btn) => app.flip_canvas_horizontal()
                                     Button(id: cp_flip_v, label: tr! { "zh-Hans" => "垂直翻转", "zh-Hant" => "垂直翻轉", "en" => "Flip V", "ja" => "上下反転", "ko" => "세로 뒤집기" }, variant: sharp_btn) => app.flip_canvas_vertical()
+                                    if app.plugins.has_menu_file || app.plugins.has_menu_image {
+                                        ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                                            if item.target_menu == "file" || item.target_menu == "image" {
+                                                Button(
+                                                    id: cp_plg_file_item,
+                                                    label: item.label,
+                                                    variant: sharp_btn,
+                                                ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -283,6 +294,17 @@ pub fn command_palette_modal(
                                     Button(id: cp_desel, label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "選択解除", "ko" => "선택 해제" }, variant: sharp_btn) => app.deselect()
                                     Button(id: cp_inv_sel, label: tr! { "zh-Hans" => "反选", "zh-Hant" => "反選", "en" => "Invert Selection", "ja" => "選択反転", "ko" => "선택 반전" }, variant: sharp_btn) => app.invert_selection()
                                     Button(id: cp_del_sel, label: tr! { "zh-Hans" => "删除选区像素", "zh-Hant" => "刪除選區像素", "en" => "Delete Selection", "ja" => "選択範囲を削除", "ko" => "선택 삭제" }, variant: sharp_btn) => app.delete_selection_pixels()
+                                    if app.plugins.has_menu_edit || app.plugins.has_menu_layer || app.plugins.has_menu_select || app.plugins.has_menu_text {
+                                        ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                                            if item.target_menu == "edit" || item.target_menu == "layer" || item.target_menu == "select" || item.target_menu == "text" {
+                                                Button(
+                                                    id: cp_plg_layer_item,
+                                                    label: item.label,
+                                                    variant: sharp_btn,
+                                                ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -302,6 +324,17 @@ pub fn command_palette_modal(
                                     Button(id: cp_f_bin, label: tr! { "zh-Hans" => "二值化", "zh-Hant" => "二值化", "en" => "Binarize", "ja" => "二値化", "ko" => "이진화" }, variant: sharp_btn) => app.begin_filter(FilterKind::Binarize)
                                     Button(id: cp_f_scan, label: tr! { "zh-Hans" => "提取线稿（扫描纸绘）", "zh-Hant" => "擷取線稿（掃描紙繪）", "en" => "Extract Line Art (Scan Paper)", "ja" => "線画抽出（紙スキャン）", "ko" => "선화 추출 (스캔 종이)" }, variant: sharp_btn) => app.begin_filter(FilterKind::ScanPaperDrawing)
                                     Button(id: cp_f_inv, label: tr! { "zh-Hans" => "颜色反相", "zh-Hant" => "顏色反相", "en" => "Invert Colors", "ja" => "階調の反転", "ko" => "색상 반전" }, variant: sharp_btn) => app.apply_invert_immediately()
+                                    if app.plugins.has_menu_filter {
+                                        ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                                            if item.target_menu == "filter" {
+                                                Button(
+                                                    id: cp_plg_filter_item,
+                                                    label: item.label,
+                                                    variant: sharp_btn,
+                                                ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -328,26 +361,41 @@ pub fn command_palette_modal(
                                     Button(id: cp_layout_sai, label: tr! { "zh-Hans" => "SAI2 布局", "zh-Hant" => "SAI2 版面", "en" => "SAI2 Layout", "ja" => "SAI2 レイアウト", "ko" => "SAI2 레이아웃" }, variant: sharp_btn) => app.set_workspace_layout(WorkspaceLayout::Sai2)
                                     Button(id: cp_layout_csp, label: tr! { "zh-Hans" => "CSP 布局", "zh-Hant" => "CSP 版面", "en" => "CSP Layout", "ja" => "CSP レイアウト", "ko" => "CSP 레이아웃" }, variant: sharp_btn) => app.set_workspace_layout(WorkspaceLayout::Csp)
                                     Button(id: cp_layout_flt, label: tr! { "zh-Hans" => "浮动布局", "zh-Hant" => "浮動版面", "en" => "Floating Layout", "ja" => "フローティング", "ko" => "플로팅 레이아웃" }, variant: sharp_btn) => app.set_workspace_layout(WorkspaceLayout::Floating)
+                                    if app.plugins.has_menu_reference || app.plugins.has_menu_palette || app.plugins.has_menu_tools || app.plugins.has_menu_view || app.plugins.has_menu_workspace || app.plugins.has_menu_window {
+                                        ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                                            if item.target_menu == "reference" || item.target_menu == "palette" || item.target_menu == "tools" || item.target_menu == "view" || item.target_menu == "workspace" || item.target_menu == "window" {
+                                                if item.plugin_id == "minecraft-bedrock-3d" && item.action_id == "import_model" {
+                                                    Button(
+                                                        id: cp_plugin_import_bedrock,
+                                                        label: item.label,
+                                                        pick: draft.plugin_bedrock_import_file,
+                                                        files: ".json",
+                                                        variant: sharp_btn,
+                                                    ) => draft.plugin_bedrock_import_trigger.add(1)
+                                                } else {
+                                                    Button(
+                                                        id: cp_plg_view_item,
+                                                        label: item.label,
+                                                        variant: sharp_btn,
+                                                    ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             Section(title: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Plugins", "ja" => "プラグイン", "ko" => "플러그인" }) {
                                 Flow(gap: 6) {
                                     Button(id: cp_plugin_mgr, label: tr! { "zh-Hans" => "插件管理…", "zh-Hant" => "外掛管理…", "en" => "Plugin Manager…", "ja" => "プラグイン管理…", "ko" => "플러그인 관리…" }, variant: sharp_btn) => app.open_dialog(DialogKind::PluginManager)
-                                    ForEach(items: app.plugins.enabled_menus, key: id) |item| {
-                                        if item.plugin_id == "minecraft-bedrock-3d" && item.action_id == "import_model" {
-                                            Button(
-                                                id: cp_plugin_import_bedrock,
-                                                label: item.label,
-                                                pick: draft.plugin_bedrock_import_file,
-                                                files: ".json",
-                                                variant: sharp_btn,
-                                            ) => draft.plugin_bedrock_import_trigger.add(1)
-                                        } else {
-                                            Button(
-                                                id: cp_plugin_item,
-                                                label: item.label,
-                                                variant: sharp_btn,
-                                            ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                                    if app.plugins.has_menu_plugins {
+                                        ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                                            if item.target_menu == "plugins" {
+                                                Button(
+                                                    id: cp_plugin_item,
+                                                    label: item.label,
+                                                    variant: sharp_btn,
+                                                ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                                            }
                                         }
                                     }
                                 }

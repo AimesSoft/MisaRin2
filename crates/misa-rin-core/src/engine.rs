@@ -602,7 +602,14 @@ impl misarin::Engine for MisaRinEngine {
                 }
             }
 
-            if guard.plugins.poll_pending_evals() {
+            let plugin_poll = guard.plugins.poll_background_work();
+            if plugin_poll.installed_plugins_changed {
+                guard.reload_3d_plugin_hosts();
+            }
+            if plugin_poll.state_changed {
+                if !guard.plugins.last_notice.is_empty() {
+                    guard.status_notice = guard.plugins.last_notice.clone();
+                }
                 changed = true;
             }
 
@@ -974,6 +981,12 @@ impl misarin::Commands for MisaRinEngine {
                 DialogKind::BedrockActions => {
                     let card_id = core.bedrock_actions_state.card_id.clone();
                     let _ = core.open_bedrock_actions_modal(&card_id);
+                    AsyncDialogTask::None
+                }
+                DialogKind::PluginManager => {
+                    if !core.plugins.store.loaded && !core.plugins.store.loading {
+                        core.plugins.refresh_store();
+                    }
                     AsyncDialogTask::None
                 }
                 DialogKind::AutosaveManager | DialogKind::RecentProjects => {
@@ -7122,7 +7135,26 @@ impl misarin::Commands for MisaRinEngine {
     fn refresh_plugins(&mut self) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.plugins.refresh();
+            core.reload_3d_plugin_hosts();
             core.plugins.last_notice = "已刷新插件列表".to_string();
+            core.status_notice = core.plugins.last_notice.clone();
+            Ok(())
+        })
+    }
+
+    fn refresh_plugin_store(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.plugins.refresh_store();
+            core.status_notice = core.plugins.last_notice.clone();
+            Ok(())
+        })
+    }
+
+    fn install_store_plugin(&mut self, plugin_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.plugins
+                .install_store_plugin(&plugin_id)
+                .map_err(|e| CommandError::new("plugin_store_install_failed", e))?;
             core.status_notice = core.plugins.last_notice.clone();
             Ok(())
         })
@@ -7148,6 +7180,7 @@ impl misarin::Commands for MisaRinEngine {
                 .plugins
                 .install_from_path(&path)
                 .map_err(|e| CommandError::new("plugin_install_failed", e))?;
+            core.reload_3d_plugin_hosts();
             core.status_notice = core.plugins.last_notice.clone();
             Ok(())
         })
@@ -7159,6 +7192,7 @@ impl misarin::Commands for MisaRinEngine {
             core.plugins
                 .uninstall(&plugin_id)
                 .map_err(|e| CommandError::new("plugin_uninstall_failed", e))?;
+            core.reload_3d_plugin_hosts();
             core.status_notice = core.plugins.last_notice.clone();
             Ok(())
         })
@@ -8201,8 +8235,21 @@ mod platform_service_tests {
             "misarin2-dialog-perf-{}",
             std::process::id()
         ));
+        let _ = fs::remove_dir_all(&dir);
         let _ = fs::create_dir_all(&dir);
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plugins");
+        engine
+            .install_plugin_from_path(
+                fixtures
+                    .join("minecraft-bedrock-3d")
+                    .to_string_lossy()
+                    .into_owned(),
+            )
+            .unwrap();
+        engine
+            .install_plugin_from_path(fixtures.join("cube-3d-text").to_string_lossy().into_owned())
+            .unwrap();
 
         // 1. Font lists are lazily omitted from AppState when FontPicker is closed,
         //    populated when FontPicker opens, and cleared again upon close.
@@ -8220,6 +8267,7 @@ mod platform_service_tests {
         engine.close_dialog().unwrap();
 
         // 2. Cube3dText reuses valid cached preview without regenerating
+        engine.cube3d_render_preview().unwrap();
         let cached_cube_url = engine.state().cube3d.preview_url.url.clone();
         assert!(!mem_images::is_blank_placeholder(&engine.state().cube3d.preview_url));
         engine.open_dialog(DialogKind::Cube3dText).unwrap();

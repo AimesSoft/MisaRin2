@@ -14,6 +14,7 @@ pub mod file_io;
 pub mod mem_images;
 pub mod native_bridge;
 pub mod plugin_manager;
+pub mod plugin_store;
 pub mod text_editor;
 
 pub use core_state::build_runtime_palette_json;

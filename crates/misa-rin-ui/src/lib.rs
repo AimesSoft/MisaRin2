@@ -761,6 +761,17 @@ pub fn app(
                         label: tr! { "zh-Hans" => "关闭当前标签", "zh-Hant" => "關閉目前分頁", "en" => "Close Tab", "ja" => "タブを閉じる", "ko" => "탭 닫기" },
                         shortcut: "cmd+w",
                     ) => app.close_tab(app.active_tab_id)
+                    if app.plugins.has_menu_file {
+                        Divider
+                        ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                            if item.target_menu == "file" {
+                                CommandItem(
+                                    id: mb_plg_file_item,
+                                    label: item.label,
+                                ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                            }
+                        }
+                    }
                 }
 
                 // 3. Edit menu
@@ -808,6 +819,17 @@ pub fn app(
                         shortcut: "cmd+t",
                         enabled: !app.text_tool.session_active,
                     ) => app.begin_free_transform()
+                    if app.plugins.has_menu_edit {
+                        Divider
+                        ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                            if item.target_menu == "edit" {
+                                CommandItem(
+                                    id: mb_plg_edit_item,
+                                    label: item.label,
+                                ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                            }
+                        }
+                    }
                 }
 
                 // 4. Image menu
@@ -842,6 +864,17 @@ pub fn app(
                         id: mb_flip_v,
                         label: tr! { "zh-Hans" => "垂直翻转画布", "zh-Hant" => "垂直翻轉畫布", "en" => "Flip Canvas Vertical", "ja" => "キャンバスを上下反転", "ko" => "캔버스 세로 뒤집기" },
                     ) => app.flip_canvas_vertical()
+                    if app.plugins.has_menu_image {
+                        Divider
+                        ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                            if item.target_menu == "image" {
+                                CommandItem(
+                                    id: mb_plg_image_item,
+                                    label: item.label,
+                                ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                            }
+                        }
+                    }
                 }
 
                 // 5. Layer menu
@@ -878,6 +911,17 @@ pub fn app(
                         id: mb_del_layer,
                         label: tr! { "zh-Hans" => "删除图层", "zh-Hant" => "刪除圖層", "en" => "Delete Layer", "ja" => "レイヤーを削除", "ko" => "레이어 삭제" },
                     ) => app.delete_layer(app.selected_layer_id)
+                    if app.plugins.has_menu_layer {
+                        Divider
+                        ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                            if item.target_menu == "layer" {
+                                CommandItem(
+                                    id: mb_plg_layer_item,
+                                    label: item.label,
+                                ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                            }
+                        }
+                    }
                 }
 
                 // 6. Selection menu
@@ -900,6 +944,17 @@ pub fn app(
                         shortcut: "cmd+shift+i",
                         enabled: app.selection.has_selection && !app.text_tool.session_active,
                     ) => app.invert_selection()
+                    if app.plugins.has_menu_select {
+                        Divider
+                        ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                            if item.target_menu == "select" {
+                                CommandItem(
+                                    id: mb_plg_select_item,
+                                    label: item.label,
+                                ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                            }
+                        }
+                    }
                 }
 
                 // 7. Filter menu (all 12 layer filters & cel algorithms)
@@ -917,6 +972,17 @@ pub fn app(
                     CommandItem(id: mb_f_bin, label: tr! { "zh-Hans" => "二值化…", "zh-Hant" => "二值化…", "en" => "Binarize…", "ja" => "二値化…", "ko" => "이진화…" }) => app.begin_filter(FilterKind::Binarize)
                     CommandItem(id: mb_f_scan, label: tr! { "zh-Hans" => "提取线稿（扫描纸绘）…", "zh-Hant" => "擷取線稿（掃描紙繪）…", "en" => "Extract Line Art (Scan Paper)…", "ja" => "線画抽出（紙スキャン）…", "ko" => "선화 추출 (스캔 종이)…" }, shortcut: "cmd+alt+p") => app.begin_filter(FilterKind::ScanPaperDrawing)
                     CommandItem(id: mb_f_inv, label: tr! { "zh-Hans" => "颜色反相", "zh-Hant" => "顏色反相", "en" => "Invert Colors", "ja" => "階調の反転", "ko" => "색상 반전" }) => app.apply_invert_immediately()
+                    if app.plugins.has_menu_filter {
+                        Divider
+                        ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                            if item.target_menu == "filter" {
+                                CommandItem(
+                                    id: mb_plg_filter_item,
+                                    label: item.label,
+                                ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                            }
+                        }
+                    }
                 }
 
                 // 8. Tools & 3D Studios menu
@@ -944,6 +1010,16 @@ pub fn app(
                     CommandItem(id: mb_brush_lib, label: tr! { "zh-Hans" => "笔刷库管理…", "zh-Hant" => "筆刷庫管理…", "en" => "Brush Library…", "ja" => "ブラシライブラリ…", "ko" => "브러시 라이브러리…" }) => app.open_dialog(DialogKind::BrushLibrary)
                     CommandItem(id: mb_brush_ed, label: tr! { "zh-Hans" => "笔刷编辑器…", "zh-Hant" => "筆刷編輯器…", "en" => "Brush Editor…", "ja" => "ブラシエディター…", "ko" => "브러시 편집기…" }) => app.begin_edit_brush(app.selected_brush_id)
                     CommandItem(id: mb_font_pick, label: tr! { "zh-Hans" => "系统字体选择…", "zh-Hant" => "系統字體選擇…", "en" => "Font Picker…", "ja" => "フォント選択…", "ko" => "글꼴 선택…" }) => app.open_dialog(DialogKind::FontPicker)
+                    if app.plugins.has_menu_text {
+                        ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                            if item.target_menu == "text" {
+                                CommandItem(
+                                    id: mb_plg_text_item,
+                                    label: item.label,
+                                ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                            }
+                        }
+                    }
                     CommandMenu(label: tr! { "zh-Hans" => "调色盘", "zh-Hant" => "調色盤", "en" => "Palette", "ja" => "パレット", "ko" => "팔레트" }) {
                         CommandItem(
                             id: mb_pal_win,
@@ -969,6 +1045,17 @@ pub fn app(
                             id: mb_palette_mgr,
                             label: tr! { "zh-Hans" => "调色盘管理…", "zh-Hant" => "調色盤管理…", "en" => "Palette Manager…", "ja" => "パレット管理…", "ko" => "팔레트 관리…" },
                         ) => draft.palette_dialog_open.set(true)
+                        if app.plugins.has_menu_palette {
+                            Divider
+                            ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                                if item.target_menu == "palette" {
+                                    CommandItem(
+                                        id: mb_plg_palette_item,
+                                        label: item.label,
+                                    ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                                }
+                            }
+                        }
                     }
                     CommandMenu(label: tr! { "zh-Hans" => "参考图像", "zh-Hant" => "參考圖像", "en" => "Reference Images", "ja" => "参照画像", "ko" => "레퍼런스 이미지" }) {
                         CommandItem(
@@ -988,29 +1075,55 @@ pub fn app(
                             id: mb_ref_open_win,
                             label: tr! { "zh-Hans" => "打开参考图像浮窗", "zh-Hant" => "開啟參考圖像浮動視窗", "en" => "Open Reference Window", "ja" => "参照画像ウィンドウを開く", "ko" => "레퍼런스 창 열기" },
                         ) => windows.reference_window.open()
+                        if app.plugins.has_menu_reference {
+                            Divider
+                            ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                                if item.target_menu == "reference" {
+                                    if item.plugin_id == "minecraft-bedrock-3d" && item.action_id == "import_model" {
+                                        CommandItem(
+                                            id: mb_plugin_import_bedrock,
+                                            label: item.label,
+                                            pick: draft.plugin_bedrock_import_file,
+                                            files: ".json",
+                                        ) => draft.plugin_bedrock_import_trigger.add(1)
+                                    } else {
+                                        CommandItem(
+                                            id: mb_plg_ref_item,
+                                            label: item.label,
+                                        ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if app.plugins.has_menu_tools {
+                        Divider
+                        ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                            if item.target_menu == "tools" {
+                                CommandItem(
+                                    id: mb_plg_tools_item,
+                                    label: item.label,
+                                ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                            }
+                        }
                     }
                 }
 
-                // 9. Plugins menu (dynamic external plugins & manager)
+                // 9. Plugins menu (manager & uncategorized external plugins)
                 CommandMenu(label: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Plugins", "ja" => "プラグイン", "ko" => "플러그인" }) {
                     CommandItem(
                         id: mb_plugin_manager,
                         label: tr! { "zh-Hans" => "插件管理…", "zh-Hant" => "外掛管理…", "en" => "Plugin Manager…", "ja" => "プラグイン管理…", "ko" => "플러그인 관리…" },
                     ) => app.open_dialog(DialogKind::PluginManager)
-                    Divider
-                    ForEach(items: app.plugins.enabled_menus, key: id) |item| {
-                        if item.plugin_id == "minecraft-bedrock-3d" && item.action_id == "import_model" {
-                            CommandItem(
-                                id: mb_plugin_import_bedrock,
-                                label: item.label,
-                                pick: draft.plugin_bedrock_import_file,
-                                files: ".json",
-                            ) => draft.plugin_bedrock_import_trigger.add(1)
-                        } else {
-                            CommandItem(
-                                id: mb_plugin_item,
-                                label: item.label,
-                            ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                    if app.plugins.has_menu_plugins {
+                        Divider
+                        ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                            if item.target_menu == "plugins" {
+                                CommandItem(
+                                    id: mb_plugin_item,
+                                    label: item.label,
+                                ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                            }
                         }
                     }
                 }
@@ -1056,6 +1169,17 @@ pub fn app(
                         label: tr! { "zh-Hans" => "性能与延迟浮层", "zh-Hant" => "效能與延遲浮層", "en" => "Performance HUD", "ja" => "パフォーマンス表示", "ko" => "성능 오버레이" },
                         checked: app.perf.enabled,
                     ) => app.set_perf_overlay(!app.perf.enabled)
+                    if app.plugins.has_menu_view {
+                        Divider
+                        ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                            if item.target_menu == "view" {
+                                CommandItem(
+                                    id: mb_plg_view_item,
+                                    label: item.label,
+                                ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                            }
+                        }
+                    }
                 }
 
                 // 10. Workspace menu
@@ -1097,6 +1221,17 @@ pub fn app(
                         shortcut: "cmd+k",
                         enabled: !app.text_tool.session_active,
                     ) => draft.command_palette_open.toggle()
+                    if app.plugins.has_menu_workspace {
+                        Divider
+                        ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                            if item.target_menu == "workspace" {
+                                CommandItem(
+                                    id: mb_plg_workspace_item,
+                                    label: item.label,
+                                ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                            }
+                        }
+                    }
                 }
 
                 // 11. Window menu
@@ -1114,6 +1249,17 @@ pub fn app(
                         id: mb_fullscreen,
                         label: tr! { "zh-Hans" => "切换全屏", "zh-Hant" => "切換全螢幕", "en" => "Toggle Fullscreen", "ja" => "フルスクリーン切替", "ko" => "전체 화면 전환" },
                     ) => windows.main.toggle_fullscreen()
+                    if app.plugins.has_menu_window {
+                        Divider
+                        ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                            if item.target_menu == "window" {
+                                CommandItem(
+                                    id: mb_plg_window_item,
+                                    label: item.label,
+                                ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                            }
+                        }
+                    }
                 }
 
                 CommandMenu(role: about) {

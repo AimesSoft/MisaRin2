@@ -1652,6 +1652,7 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                         key: id,
                         move_from: draft.layer_move_from,
                         move_to: draft.layer_move_to,
+                        move_buttons: false,
                     ) |layer| {
                         Stack(variant: layer_row) {
                             Canvas(opacity: if layer.id == app.selected_layer_id { 1.0 } else { 0.0 }) {

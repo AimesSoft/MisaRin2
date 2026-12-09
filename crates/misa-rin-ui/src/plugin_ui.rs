@@ -390,7 +390,7 @@ pub fn plugin_floating_cards_overlay(app: misarin::Client) -> impl View {
 pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Modal(width: 700, height: 480, cover: compact) {
-            Stack(variant: modal_surface) {
+            Stack(variant: modal_surface, align: top_leading) {
                 Column(gap: 10, padding: 16) {
                     Row(gap: 8, align: center) {
                         Text(
@@ -488,30 +488,36 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
 
                     if draft.plugin_manager_tab == PluginManagerTab::Installed {
                         if !app.plugins.has_installed_plugins {
-                            Column(gap: 10, padding: 32, align: center) {
-                                Text(
-                                    content: tr! {
-                                        "zh-Hans" => "尚未安装插件",
-                                        "zh-Hant" => "尚未安裝外掛",
-                                        "en" => "No plugins installed",
-                                        "ja" => "プラグインは未インストールです",
-                                        "ko" => "설치된 플러그인이 없습니다"
-                                    },
-                                    style: subheadline,
-                                    emphasis: secondary,
-                                )
-                                Button(
-                                    id: pm_open_store_empty,
-                                    label: tr! {
-                                        "zh-Hans" => "前往插件商店",
-                                        "zh-Hant" => "前往外掛商店",
-                                        "en" => "Browse Store",
-                                        "ja" => "ストアを見る",
-                                        "ko" => "스토어 보기"
-                                    },
-                                    variant: sharp_primary,
-                                ) => draft.plugin_manager_tab.set(PluginManagerTab::Store)
+                            Spacer
+                            Row(align: center) {
+                                Spacer
+                                Column(gap: 10, align: center) {
+                                    Text(
+                                        content: tr! {
+                                            "zh-Hans" => "尚未安装插件",
+                                            "zh-Hant" => "尚未安裝外掛",
+                                            "en" => "No plugins installed",
+                                            "ja" => "プラグインは未インストールです",
+                                            "ko" => "설치된 플러그인이 없습니다"
+                                        },
+                                        style: subheadline,
+                                        emphasis: secondary,
+                                    )
+                                    Button(
+                                        id: pm_open_store_empty,
+                                        label: tr! {
+                                            "zh-Hans" => "前往插件商店",
+                                            "zh-Hant" => "前往外掛商店",
+                                            "en" => "Browse Store",
+                                            "ja" => "ストアを見る",
+                                            "ko" => "스토어 보기"
+                                        },
+                                        variant: sharp_primary,
+                                    ) => draft.plugin_manager_tab.set(PluginManagerTab::Store)
+                                }
+                                Spacer
                             }
+                            Spacer
                         } else {
                             ScrollView {
                                 Column(gap: 8) {
@@ -656,7 +662,9 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                         }
 
                         if app.plugins.store_loading && !app.plugins.has_store_items {
-                            Column(gap: 8, padding: 32, align: center) {
+                            Spacer
+                            Row(align: center) {
+                                Spacer
                                 Text(
                                     content: tr! {
                                         "zh-Hans" => "正在加载插件目录…",
@@ -668,32 +676,40 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                                     style: subheadline,
                                     emphasis: secondary,
                                 )
+                                Spacer
                             }
+                            Spacer
                         } else if !app.plugins.has_store_items {
-                            Column(gap: 10, padding: 32, align: center) {
-                                Text(
-                                    content: tr! {
-                                        "zh-Hans" => "暂无可用插件",
-                                        "zh-Hant" => "尚無可用外掛",
-                                        "en" => "No plugins available",
-                                        "ja" => "利用可能なプラグインはありません",
-                                        "ko" => "사용 가능한 플러그인이 없습니다"
-                                    },
-                                    style: subheadline,
-                                    emphasis: secondary,
-                                )
-                                Button(
-                                    id: pm_store_load_btn,
-                                    label: tr! {
-                                        "zh-Hans" => "刷新商店",
-                                        "zh-Hant" => "重新整理商店",
-                                        "en" => "Refresh Store",
-                                        "ja" => "ストアを更新",
-                                        "ko" => "스토어 새로고침"
-                                    },
-                                    variant: sharp_primary,
-                                ) => app.refresh_plugin_store()
+                            Spacer
+                            Row(align: center) {
+                                Spacer
+                                Column(gap: 10, align: center) {
+                                    Text(
+                                        content: tr! {
+                                            "zh-Hans" => "暂无可用插件",
+                                            "zh-Hant" => "尚無可用外掛",
+                                            "en" => "No plugins available",
+                                            "ja" => "利用可能なプラグインはありません",
+                                            "ko" => "사용 가능한 플러그인이 없습니다"
+                                        },
+                                        style: subheadline,
+                                        emphasis: secondary,
+                                    )
+                                    Button(
+                                        id: pm_store_load_btn,
+                                        label: tr! {
+                                            "zh-Hans" => "刷新商店",
+                                            "zh-Hant" => "重新整理商店",
+                                            "en" => "Refresh Store",
+                                            "ja" => "ストアを更新",
+                                            "ko" => "스토어 새로고침"
+                                        },
+                                        variant: sharp_primary,
+                                    ) => app.refresh_plugin_store()
+                                }
+                                Spacer
                             }
+                            Spacer
                         } else {
                             ScrollView {
                                 Column(gap: 8) {

@@ -9630,26 +9630,29 @@ impl CoreState {
                                 && (session.start_raw_pressure <= 0.001
                                     || ((session.start_raw_pressure - 0.5).abs() < 0.015
                                         && raw_pressure > 0.001
-                                        && raw_pressure < 0.35))
+                                        && raw_pressure < 0.48))
                             {
                                 // Seed directly from first real pressure sample rather than
                                 // dragging a bogus 0.0 / 0.5 pointerdown placeholder.
                                 cur_p
                             } else {
                                 let step_dist = session.prev_control_point.distance(target).max(0.0);
-                                let dp = (cur_p - prev_p).abs();
-                                let shock = ((dp - 0.06) / 0.42).clamp(0.0, 1.0);
+                                // Engage shock unfolding only on abrupt single-frame descending cliff
+                                // drops (e.g. rapid flick / nib-switch rat-tail drops) so rising
+                                // pressure and delicate light-pressure handwriting stay crisp.
+                                let drop = (prev_p - cur_p).max(0.0);
+                                let shock = ((drop - 0.08) / 0.25).clamp(0.0, 1.0);
                                 let shock_lambda = (session.base_radius * 2.4).clamp(20.0, 76.0);
-                                let lambda = 4.0 + (shock_lambda - 4.0) * shock;
+                                let lambda = 2.5 + (shock_lambda - 2.5) * shock;
                                 let alpha_dist = if step_dist > 0.05 {
                                     1.0 - (-step_dist / lambda).exp()
                                 } else {
-                                    1.0 - (-dt / 6.0).exp()
+                                    1.0 - (-dt / 5.0).exp()
                                 };
                                 // Prevent single-frame cliff drops from slamming straight to the floor
                                 // and dragging a long thin rat-tail across subsequent sparse frames.
-                                let max_alpha = 0.96 - 0.40 * shock;
-                                let alpha = alpha_dist.clamp(0.18, max_alpha);
+                                let max_alpha = 0.98 - 0.42 * shock;
+                                let alpha = alpha_dist.clamp(0.22, max_alpha);
                                 (prev_p + (cur_p - prev_p) * alpha).clamp(0.0, 1.0)
                             }
                         } else {
@@ -9678,10 +9681,13 @@ impl CoreState {
                 // Resolve deferred stylus start dab once real movement / pressure arrives.
                 if session.pending_start_stamp {
                     let dist_from_start = session.anchor_point.distance(target);
-                    let is_w3c_placeholder_half = (session.start_raw_pressure - 0.5).abs() < 0.015
-                        && raw_pressure > 0.001
-                        && raw_pressure < 0.35;
-                    if dist_from_start < 0.05 {
+                    let start_was_half = (session.start_raw_pressure - 0.5).abs() < 0.015;
+                    let is_w3c_placeholder_half =
+                        start_was_half && raw_pressure > 0.001 && raw_pressure < 0.48;
+                    let still_placeholder_half = start_was_half
+                        && (raw_pressure - 0.5).abs() < 0.015
+                        && dist_from_start < 4.0;
+                    if dist_from_start < 0.05 || still_placeholder_half {
                         if raw_pressure > 0.001
                             && (session.start_raw_pressure <= 0.001 || is_w3c_placeholder_half)
                         {

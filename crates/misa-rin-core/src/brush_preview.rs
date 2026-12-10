@@ -199,6 +199,7 @@ pub fn render_brush_stroke_preview_rgba(
         .as_ref()
         .map(|(cw, ch, buf)| (*cw, *ch, buf.as_slice()));
 
+    let use_wash = !sanitized.snap_to_pixel && sanitized.flow >= 0.99 && aa > 0;
     let mut pixels = vec![0u32; (width as usize).saturating_mul(height as usize)];
     cpu_brush_draw_points(
         &mut pixels,
@@ -210,7 +211,7 @@ pub fn render_brush_stroke_preview_rgba(
         aa,
         softness,
         false,
-        true,
+        !use_wash,
         cm_ref,
         None,
         sanitized.screentone_enabled,

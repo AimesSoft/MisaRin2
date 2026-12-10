@@ -2452,6 +2452,523 @@ pub fn cpu_brush_sample_segment_points(
     }
 }
 
+/// Sparse tile storage for Krita-style Wash painting mode (`max` coverage per stroke
+/// composited once over the pre-stroke layer snapshot, preventing overlapping-dab AA
+/// edge crushing and subpixel hairline darkening).
+pub trait WashTileStore {
+    fn tile_size(&self) -> u32;
+    /// Return `(before_row_slice, cov_row_slice)` for the tile `(tx, ty)` at local row `ly`.
+    fn tile_row_mut(&mut self, tx: u32, ty: u32, ly: usize) -> Option<(&[u32], &mut [u8])>;
+}
+
+/// Build a single `StampPoint` using the exact same snapping and random rotation logic as
+/// `cpu_brush_draw_stamp`, for routing single-stamp strokes through the Wash-mode rasterizer.
+#[allow(clippy::too_many_arguments)]
+pub fn cpu_brush_single_stamp_point(
+    center_x: f32,
+    center_y: f32,
+    radius: f32,
+    brush_shape: u32,
+    random_rotation: bool,
+    rotation_seed: u32,
+    rotation_jitter: f32,
+    snap_to_pixel: bool,
+    has_custom_mask: bool,
+) -> StampPoint {
+    let mut cx = center_x;
+    let mut cy = center_y;
+    let mut r = radius;
+    if snap_to_pixel {
+        cx = cx.floor() + 0.5;
+        cy = cy.floor() + 0.5;
+        if r.is_finite() {
+            r = (r * 2.0).round() * 0.5;
+        }
+    }
+    if !r.is_finite() || r <= 0.0 {
+        r = 0.01;
+    }
+    let supports_rotation = brush_shape != 0 || has_custom_mask;
+    let needs_rotation = random_rotation && rotation_jitter > 0.0001 && supports_rotation;
+    let (rot_sin, rot_cos) = if needs_rotation {
+        let jitter = if rotation_jitter.is_finite() {
+            rotation_jitter.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let angle = brush_random_rotation_radians(cx, cy, rotation_seed) * jitter;
+        (angle.sin(), angle.cos())
+    } else {
+        (0.0, 1.0)
+    };
+    StampPoint {
+        x: cx,
+        y: cy,
+        radius: r,
+        alpha: 1.0,
+        rot_sin,
+        rot_cos,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_circle_stamps_wash(
+    pixels: &mut [u32],
+    width: usize,
+    selection: Option<&[u8]>,
+    stamps: &[CircleStamp],
+    union_min_x: i32,
+    union_max_x: i32,
+    union_min_y: i32,
+    union_max_y: i32,
+    color_argb: u32,
+    erase: bool,
+    wash: &mut dyn WashTileStore,
+) {
+    let base_a_u8 = ((color_argb >> 24) & 0xff) as u8;
+    if base_a_u8 == 0 {
+        return;
+    }
+    let sr = (color_argb >> 16) & 0xff;
+    let sg = (color_argb >> 8) & 0xff;
+    let sb = color_argb & 0xff;
+    let tile_size = wash.tile_size().max(1);
+    let min_y = union_min_y as usize;
+    let max_y = union_max_y as usize;
+    let mut active_overflow: Vec<usize> = Vec::new();
+
+    for y in min_y..=max_y {
+        let yi = y as i32;
+        let py = yi as f32 + 0.5;
+        let row_px = &mut pixels[y * width..(y + 1) * width];
+        let row_sel = selection.map(|s| &s[y * width..(y + 1) * width]);
+
+        let mut active_stack: [usize; 64] = [0; 64];
+        let mut active_len = 0usize;
+        active_overflow.clear();
+        let mut row_x0 = union_max_x + 1;
+        let mut row_x1 = union_min_x - 1;
+        for (i, s) in stamps.iter().enumerate() {
+            if yi >= s.min_y && yi <= s.max_y {
+                if active_len < active_stack.len() && active_overflow.is_empty() {
+                    active_stack[active_len] = i;
+                    active_len += 1;
+                } else {
+                    if active_overflow.is_empty() {
+                        active_overflow.extend_from_slice(&active_stack[..active_len]);
+                    }
+                    active_overflow.push(i);
+                }
+                row_x0 = row_x0.min(s.min_x);
+                row_x1 = row_x1.max(s.max_x);
+            }
+        }
+        let active: &[usize] = if active_overflow.is_empty() {
+            &active_stack[..active_len]
+        } else {
+            active_overflow.as_slice()
+        };
+        if active.is_empty() || row_x0 > row_x1 {
+            continue;
+        }
+        let row_x0 = row_x0.max(union_min_x);
+        let row_x1 = row_x1.min(union_max_x);
+
+        let ty = (y as u32) / tile_size;
+        let ly = ((y as u32) - ty * tile_size) as usize;
+        let tx_start = (row_x0 as u32) / tile_size;
+        let tx_end = (row_x1 as u32) / tile_size;
+
+        for tx in tx_start..=tx_end {
+            let Some((before_row, cov_row)) = wash.tile_row_mut(tx, ty, ly) else {
+                continue;
+            };
+            let tile_x0 = (tx * tile_size) as i32;
+            let span_x0 = row_x0.max(tile_x0);
+            let span_x1 = row_x1.min(tile_x0 + before_row.len() as i32 - 1);
+            for x in span_x0..=span_x1 {
+                let xi = x as usize;
+                if let Some(sel) = row_sel {
+                    if sel[xi] == 0 {
+                        continue;
+                    }
+                }
+                let lx = (x - tile_x0) as usize;
+                let old_cov = cov_row[lx];
+                if old_cov == 255 {
+                    continue;
+                }
+                let px = x as f32 + 0.5;
+                let mut best = 0.0f32;
+                for &si in active {
+                    let s = &stamps[si];
+                    let dx = px - s.x;
+                    if dx.abs() > s.outer {
+                        continue;
+                    }
+                    let dy = py - s.y;
+                    let dist_sq = dx * dx + dy * dy;
+                    let c = s.coverage_at(dx, dy, dist_sq);
+                    if c <= 0.0 {
+                        continue;
+                    }
+                    let a = c * s.alpha;
+                    if a > best {
+                        best = a;
+                        if best >= 1.0 {
+                            break;
+                        }
+                    }
+                }
+                if best <= 0.0 {
+                    continue;
+                }
+                let new_cov = (best.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                if new_cov <= old_cov {
+                    continue;
+                }
+                cov_row[lx] = new_cov;
+                let paint_a = if base_a_u8 == 255 {
+                    new_cov as u32
+                } else {
+                    div_255_round((new_cov as u32) * (base_a_u8 as u32))
+                };
+                if paint_a == 0 {
+                    continue;
+                }
+                let pre = before_row[lx];
+                row_px[xi] = if erase {
+                    blend_erase_u8(pre, paint_a)
+                } else {
+                    blend_paint_u8(pre, sr, sg, sb, paint_a)
+                };
+            }
+        }
+    }
+}
+
+/// Rasterize a batch of `StampPoint`s using Krita-style Wash painting mode (`max` coverage
+/// accumulated across the entire stroke and composited once over the pre-stroke layer tiles).
+#[allow(clippy::too_many_arguments)]
+pub fn cpu_brush_draw_points_wash(
+    pixels: &mut [u32],
+    width: u32,
+    height: u32,
+    points: &[StampPoint],
+    color_argb: u32,
+    brush_shape: u32,
+    antialias_level: u32,
+    softness: f32,
+    erase: bool,
+    custom_mask: Option<(u32, u32, &[u8])>,
+    selection: Option<&[u8]>,
+    screentone_enabled: bool,
+    screentone_spacing: f32,
+    screentone_dot_size: f32,
+    screentone_rotation: f32,
+    screentone_softness: f32,
+    screentone_shape: u32,
+    wash: &mut dyn WashTileStore,
+) -> bool {
+    if points.is_empty() || width == 0 || height == 0 {
+        return false;
+    }
+    let pixel_count = (width as usize).saturating_mul(height as usize);
+    if pixel_count == 0 || pixels.len() < pixel_count {
+        return false;
+    }
+    let base_a_u8 = ((color_argb >> 24) & 0xff) as u8;
+    if base_a_u8 == 0 {
+        return true;
+    }
+    let selection = selection.filter(|s| s.len() >= pixel_count);
+    let custom_mask_view = custom_mask.and_then(|(cw, ch, data)| {
+        custom_mask_view_from_params(cw, ch, data.as_ptr(), data.len())
+    });
+    let screentone = screentone_settings_from_params(
+        u8::from(screentone_enabled),
+        screentone_spacing,
+        screentone_dot_size,
+        screentone_rotation,
+        screentone_softness,
+        screentone_shape,
+    );
+    let aa_level = antialias_level.min(9);
+    let soft = clamp01(softness);
+    let feather = antialias_feather(aa_level);
+    let use_screentone = screentone.enabled;
+
+    // Unified high-precision circular brush path (without custom texture or screentone).
+    if brush_shape == 0 && custom_mask_view.is_none() && !use_screentone {
+        let mut stamps = Vec::with_capacity(points.len());
+        let mut union_min_x = width as i32;
+        let mut union_min_y = height as i32;
+        let mut union_max_x = 0i32;
+        let mut union_max_y = 0i32;
+        for p in points {
+            if let Some(s) = CircleStamp::from_point(p, soft, feather, aa_level, width, height) {
+                if stamps.is_empty() {
+                    union_min_x = s.min_x;
+                    union_max_x = s.max_x;
+                    union_min_y = s.min_y;
+                    union_max_y = s.max_y;
+                } else {
+                    union_min_x = union_min_x.min(s.min_x);
+                    union_max_x = union_max_x.max(s.max_x);
+                    union_min_y = union_min_y.min(s.min_y);
+                    union_max_y = union_max_y.max(s.max_y);
+                }
+                stamps.push(s);
+            }
+        }
+        if stamps.is_empty() {
+            return true;
+        }
+        draw_circle_stamps_wash(
+            &mut pixels[..pixel_count],
+            width as usize,
+            selection,
+            &stamps,
+            union_min_x,
+            union_max_x,
+            union_min_y,
+            union_max_y,
+            color_argb,
+            erase,
+            wash,
+        );
+        return true;
+    }
+
+    // General Wash path (non-circle shapes, custom texture masks, screentone).
+    let sr = (color_argb >> 16) & 0xff;
+    let sg = (color_argb >> 8) & 0xff;
+    let sb = color_argb & 0xff;
+    let custom_mask_ref = custom_mask_view.as_ref();
+
+    #[derive(Clone, Copy)]
+    struct BoundedPoint {
+        p: BrushPoint,
+        alpha: f32,
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+    }
+
+    let mut bounded: Vec<BoundedPoint> = Vec::with_capacity(points.len());
+    let mut union_min_x = width as i32;
+    let mut union_min_y = height as i32;
+    let mut union_max_x = 0i32;
+    let mut union_max_y = 0i32;
+
+    for p in points {
+        if !p.x.is_finite() || !p.y.is_finite() || !p.radius.is_finite() || p.radius <= 0.0 {
+            continue;
+        }
+        let alpha = if p.alpha.is_finite() {
+            p.alpha.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if alpha <= 0.0 {
+            continue;
+        }
+        let edge = feather.max(p.radius * soft);
+        let outer = p.radius + edge + 1.5;
+        let min_x = (p.x - outer).floor().max(0.0) as i32;
+        let max_x = (p.x + outer).ceil().min((width as f32) - 1.0) as i32;
+        let min_y = (p.y - outer).floor().max(0.0) as i32;
+        let max_y = (p.y + outer).ceil().min((height as f32) - 1.0) as i32;
+        if min_x > max_x || min_y > max_y {
+            continue;
+        }
+        if bounded.is_empty() {
+            union_min_x = min_x;
+            union_max_x = max_x;
+            union_min_y = min_y;
+            union_max_y = max_y;
+        } else {
+            union_min_x = union_min_x.min(min_x);
+            union_max_x = union_max_x.max(max_x);
+            union_min_y = union_min_y.min(min_y);
+            union_max_y = union_max_y.max(max_y);
+        }
+        bounded.push(BoundedPoint {
+            p: *p,
+            alpha,
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+        });
+    }
+
+    if bounded.is_empty() {
+        return true;
+    }
+
+    let samples = if custom_mask_ref.is_some() && !use_screentone {
+        1u32
+    } else {
+        antialias_samples_per_axis(aa_level).min(MAX_GENERAL_SUPERSAMPLE_AXIS)
+    };
+    let inv_samples = 1.0 / (samples as f32);
+    let total_samples = (samples * samples) as f32;
+    let tile_size = wash.tile_size().max(1);
+    let w_usize = width as usize;
+    let min_y_u = union_min_y as usize;
+    let max_y_u = union_max_y as usize;
+    let mut row_pts_overflow: Vec<usize> = Vec::new();
+
+    for y in min_y_u..=max_y_u {
+        let yi = y as i32;
+        let row_px = &mut pixels[y * w_usize..(y + 1) * w_usize];
+        let row_sel = selection.map(|s| &s[y * w_usize..(y + 1) * w_usize]);
+
+        let mut row_pts_stack: [usize; 64] = [0; 64];
+        let mut row_pts_len = 0usize;
+        row_pts_overflow.clear();
+        let mut rx0 = union_max_x + 1;
+        let mut rx1 = union_min_x - 1;
+        for (i, bp) in bounded.iter().enumerate() {
+            if yi >= bp.min_y && yi <= bp.max_y {
+                if row_pts_len < row_pts_stack.len() && row_pts_overflow.is_empty() {
+                    row_pts_stack[row_pts_len] = i;
+                    row_pts_len += 1;
+                } else {
+                    if row_pts_overflow.is_empty() {
+                        row_pts_overflow.extend_from_slice(&row_pts_stack[..row_pts_len]);
+                    }
+                    row_pts_overflow.push(i);
+                }
+                rx0 = rx0.min(bp.min_x);
+                rx1 = rx1.max(bp.max_x);
+            }
+        }
+        let row_pts: &[usize] = if row_pts_overflow.is_empty() {
+            &row_pts_stack[..row_pts_len]
+        } else {
+            row_pts_overflow.as_slice()
+        };
+        if row_pts.is_empty() || rx0 > rx1 {
+            continue;
+        }
+        let rx0 = rx0.max(union_min_x);
+        let rx1 = rx1.min(union_max_x);
+        let center_y = yi as f32 + 0.5;
+
+        let eval_sample = |x: i32, sample_x: f32, sample_y: f32| -> f32 {
+            let mut best = 0.0f32;
+            for &bi in row_pts {
+                let bp = &bounded[bi];
+                if x < bp.min_x || x > bp.max_x {
+                    continue;
+                }
+                let p = &bp.p;
+                let a = if let Some(mask) = custom_mask_ref {
+                    let rel_x = sample_x - p.x;
+                    let rel_y = sample_y - p.y;
+                    let (rx, ry) = rotate_to_brush_space(rel_x, rel_y, p.rot_sin, p.rot_cos);
+                    custom_mask_alpha(rx, ry, p.radius, soft, mask) * bp.alpha
+                } else {
+                    let dist = shape_distance_to_point(
+                        sample_x,
+                        sample_y,
+                        p.x,
+                        p.y,
+                        p.radius,
+                        p.rot_sin,
+                        p.rot_cos,
+                        brush_shape,
+                    );
+                    brush_alpha(dist, p.radius, soft, aa_level) * bp.alpha
+                };
+                if a > best {
+                    best = a;
+                    if best >= 1.0 {
+                        break;
+                    }
+                }
+            }
+            if use_screentone {
+                let mask = screentone_mask_at(sample_x, sample_y, screentone, aa_level);
+                if mask <= 0.0 {
+                    return 0.0;
+                }
+                best *= mask;
+            }
+            best
+        };
+
+        let ty = (y as u32) / tile_size;
+        let ly = ((y as u32) - ty * tile_size) as usize;
+        let tx_start = (rx0 as u32) / tile_size;
+        let tx_end = (rx1 as u32) / tile_size;
+
+        for tx in tx_start..=tx_end {
+            let Some((before_row, cov_row)) = wash.tile_row_mut(tx, ty, ly) else {
+                continue;
+            };
+            let tile_x0 = (tx * tile_size) as i32;
+            let span_x0 = rx0.max(tile_x0);
+            let span_x1 = rx1.min(tile_x0 + before_row.len() as i32 - 1);
+            for x in span_x0..=span_x1 {
+                let xi = x as usize;
+                if let Some(sel) = row_sel {
+                    if sel[xi] == 0 {
+                        continue;
+                    }
+                }
+                let lx = (x - tile_x0) as usize;
+                let old_cov = cov_row[lx];
+                if old_cov == 255 {
+                    continue;
+                }
+                let coverage = if samples == 1 {
+                    clamp01(eval_sample(x, x as f32 + 0.5, center_y))
+                } else {
+                    let mut accum = 0.0f32;
+                    for sy in 0..samples {
+                        let oy = (sy as f32 + 0.5) * inv_samples - 0.5;
+                        let sample_y = center_y + oy;
+                        for sx in 0..samples {
+                            let ox = (sx as f32 + 0.5) * inv_samples - 0.5;
+                            let sample_x = x as f32 + 0.5 + ox;
+                            accum += eval_sample(x, sample_x, sample_y);
+                        }
+                    }
+                    clamp01(accum / total_samples.max(1.0))
+                };
+                if coverage <= 0.0 {
+                    continue;
+                }
+                let new_cov = (coverage * 255.0 + 0.5) as u8;
+                if new_cov <= old_cov {
+                    continue;
+                }
+                cov_row[lx] = new_cov;
+                let paint_a = if base_a_u8 == 255 {
+                    new_cov as u32
+                } else {
+                    div_255_round((new_cov as u32) * (base_a_u8 as u32))
+                };
+                if paint_a == 0 {
+                    continue;
+                }
+                let pre = before_row[lx];
+                row_px[xi] = if erase {
+                    blend_erase_u8(pre, paint_a)
+                } else {
+                    blend_paint_u8(pre, sr, sg, sb, paint_a)
+                };
+            }
+        }
+    }
+
+    true
+}
+
 /// Rasterize a pre-sampled batch of `StampPoint`s in a single pass.
 #[allow(clippy::too_many_arguments)]
 pub fn cpu_brush_draw_points(

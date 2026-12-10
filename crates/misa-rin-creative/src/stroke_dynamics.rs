@@ -18,7 +18,7 @@ pub const STYLUS_PRESSURE_CURVE_MIN: f64 = 0.25;
 /// 手写笔压感曲线上限。
 pub const STYLUS_PRESSURE_CURVE_MAX: f64 = 3.2;
 /// 手写笔压感曲线默认值。
-pub const DEFAULT_STYLUS_PRESSURE_CURVE: f64 = 1.0;
+pub const DEFAULT_STYLUS_PRESSURE_CURVE: f64 = 1.85;
 
 /// 2D 浮点坐标点（画布逻辑像素空间）。
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]

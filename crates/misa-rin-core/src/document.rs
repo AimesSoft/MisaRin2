@@ -43,9 +43,10 @@ use misa_rin_engine::{
         selection_path::selection_path_vertices_from_mask,
     },
     cpu_brush::{
-        cpu_brush_draw_points, cpu_brush_draw_spray, cpu_brush_draw_stamp,
-        cpu_brush_draw_stamp_segment, cpu_brush_fill_polygon,
-        cpu_brush_sample_segment_points_with_residual, StampPoint,
+        cpu_brush_draw_points, cpu_brush_draw_points_wash, cpu_brush_draw_spray,
+        cpu_brush_draw_stamp, cpu_brush_draw_stamp_segment, cpu_brush_fill_polygon,
+        cpu_brush_sample_segment_points_with_residual, cpu_brush_single_stamp_point, StampPoint,
+        WashTileStore,
     },
 };
 use misa_rin_formats::{
@@ -338,6 +339,11 @@ impl BrushDrawParams {
     pub fn is_hollow_active(&self, erase: bool) -> bool {
         !erase && self.hollow_enabled && self.hollow_ratio > 0.0001
     }
+
+    #[inline]
+    pub fn use_wash_mode(&self) -> bool {
+        !self.snap_to_pixel && self.flow >= 0.99 && self.antialias_level > 0
+    }
 }
 
 /// Tile edge length (in pixels) for incremental pixel-stroke undo deltas (64×64 = 16 KB/tile).
@@ -442,6 +448,10 @@ pub struct StrokeTileRecorder {
     pub tiles_x: u32,
     pub tiles: Vec<SavedTile>,
     recorded_bits: Vec<u64>,
+    /// Flat lookup `[ty * tiles_x + tx] -> index in `tiles` / `wash_coverage``, or `u32::MAX`.
+    tile_indices: Vec<u32>,
+    /// Lazily populated per-tile max coverage (`0..=255`) for Krita-style Wash painting mode.
+    wash_coverage: Vec<Vec<u8>>,
     pub before_content_bbox: Option<(u32, u32, u32, u32)>,
     pub before_content_bbox_dirty: bool,
     pub before_overflow: Option<LayerOverflowBuffer>,
@@ -467,6 +477,8 @@ impl StrokeTileRecorder {
             tiles_x,
             tiles: Vec::with_capacity(16),
             recorded_bits: vec![0u64; words],
+            tile_indices: vec![u32::MAX; total_tiles],
+            wash_coverage: Vec::new(),
             before_content_bbox,
             before_content_bbox_dirty,
             before_overflow,
@@ -488,6 +500,62 @@ impl StrokeTileRecorder {
         }
         self.recorded_bits[word] |= bit;
         true
+    }
+
+    #[inline]
+    fn set_tile_slot(&mut self, tx: u32, ty: u32, slot: u32) {
+        let idx = (ty as usize)
+            .saturating_mul(self.tiles_x as usize)
+            .saturating_add(tx as usize);
+        if let Some(entry) = self.tile_indices.get_mut(idx) {
+            *entry = slot;
+        }
+    }
+
+    fn ensure_wash_tiles(&mut self) {
+        if self.wash_coverage.len() < self.tiles.len() {
+            self.wash_coverage
+                .reserve(self.tiles.len() - self.wash_coverage.len());
+            for tile in &self.tiles[self.wash_coverage.len()..] {
+                self.wash_coverage.push(vec![0u8; tile.pixels.len()]);
+            }
+        }
+    }
+
+    fn clear_wash_tiles(&mut self) {
+        for cov in &mut self.wash_coverage {
+            cov.fill(0);
+        }
+    }
+}
+
+impl WashTileStore for StrokeTileRecorder {
+    #[inline]
+    fn tile_size(&self) -> u32 {
+        UNDO_TILE_SIZE
+    }
+
+    #[inline]
+    fn tile_row_mut(&mut self, tx: u32, ty: u32, ly: usize) -> Option<(&[u32], &mut [u8])> {
+        let grid_idx = (ty as usize)
+            .saturating_mul(self.tiles_x as usize)
+            .saturating_add(tx as usize);
+        let slot = *self.tile_indices.get(grid_idx)?;
+        if slot == u32::MAX {
+            return None;
+        }
+        let slot_u = slot as usize;
+        let tile = self.tiles.get(slot_u)?;
+        let cov = self.wash_coverage.get_mut(slot_u)?;
+        let tw = tile.w as usize;
+        let row_off = ly.saturating_mul(tw);
+        if row_off + tw > tile.pixels.len() || row_off + tw > cov.len() {
+            return None;
+        }
+        Some((
+            &tile.pixels[row_off..row_off + tw],
+            &mut cov[row_off..row_off + tw],
+        ))
     }
 }
 
@@ -1516,6 +1584,8 @@ impl LiveDocument {
                     tile_px[dst_start..dst_start + tw_u]
                         .copy_from_slice(&layer_pixels[src_start..src_start + tw_u]);
                 }
+                let slot = rec.tiles.len() as u32;
+                rec.set_tile_slot(tx, ty, slot);
                 rec.tiles.push(SavedTile {
                     tx,
                     ty,
@@ -1575,6 +1645,9 @@ impl LiveDocument {
         self.layers[idx].content_bbox_dirty = rec.before_content_bbox_dirty;
         self.layers[idx].overflow = rec.before_overflow.clone();
         self.layers[idx].thumb_dirty = true;
+        if let Some(rec_mut) = self.tile_undo_recorder.as_mut() {
+            rec_mut.clear_wash_tiles();
+        }
         if ux0 < ux1 && uy0 < uy1 {
             Some((ux0 as i32, uy0 as i32, ux1 as i32, uy1 as i32))
         } else {
@@ -3151,7 +3224,7 @@ impl LiveDocument {
         }
         let w = self.width;
         let h = self.height;
-        let r = radius.max(0.25);
+        let r = radius.max(0.02);
         let pad_r = r.max(0.5);
         let softness = params.softness();
         let edge = 3.5f32.max(pad_r * softness);
@@ -3162,17 +3235,60 @@ impl LiveDocument {
         let ry1 = y.ceil() as i32 + pad + 1;
         self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
 
-        let (sel_ptr, sel_len) = match self.selection_mask.as_deref() {
-            Some(mask) => (mask.as_ptr(), mask.len()),
-            None => (std::ptr::null(), 0),
-        };
-        let (cm_w, cm_h, cm_ptr, cm_len) = match custom_mask {
-            Some((cw, ch, d)) => (*cw, *ch, d.as_ptr(), d.len()),
-            None => (0, 0, std::ptr::null(), 0),
-        };
         let effective_color = apply_flow_to_argb(color_argb, params.flow);
+        let use_wash = params.use_wash_mode();
 
-        let ok = {
+        let ok = if use_wash
+            && self
+                .tile_undo_recorder
+                .as_ref()
+                .is_some_and(|rec| rec.layer_id == layer_id && rec.width == w && rec.height == h)
+        {
+            let cm = custom_mask.map(|(cw, ch, d)| (*cw, *ch, d.as_slice()));
+            let sel = self.selection_mask.as_deref().map(|m| m.as_slice());
+            let pt = cpu_brush_single_stamp_point(
+                x,
+                y,
+                r,
+                params.shape,
+                params.random_rotation,
+                seed,
+                params.rotation_jitter,
+                params.snap_to_pixel,
+                cm.is_some(),
+            );
+            let rec = self.tile_undo_recorder.as_mut().unwrap();
+            rec.ensure_wash_tiles();
+            let pixels = self.layers[idx].pixels_mut_raw();
+            cpu_brush_draw_points_wash(
+                pixels,
+                w,
+                h,
+                &[pt],
+                effective_color,
+                params.shape,
+                params.antialias_level,
+                softness,
+                erase,
+                cm,
+                sel,
+                params.screentone_enabled,
+                params.screentone_spacing,
+                params.screentone_dot_size,
+                params.screentone_rotation,
+                params.screentone_softness,
+                params.screentone_shape,
+                rec,
+            )
+        } else {
+            let (sel_ptr, sel_len) = match self.selection_mask.as_deref() {
+                Some(mask) => (mask.as_ptr(), mask.len()),
+                None => (std::ptr::null(), 0),
+            };
+            let (cm_w, cm_h, cm_ptr, cm_len) = match custom_mask {
+                Some((cw, ch, d)) => (*cw, *ch, d.as_ptr(), d.len()),
+                None => (0, 0, std::ptr::null(), 0),
+            };
             let pixels = self.layers[idx].pixels_mut_raw();
             cpu_brush_draw_stamp(
                 pixels.as_mut_ptr(),
@@ -3285,17 +3401,76 @@ impl LiveDocument {
         let ry1 = ay.max(by).ceil() as i32 + pad + 1;
         self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
 
-        let (sel_ptr, sel_len) = match self.selection_mask.as_deref() {
-            Some(mask) => (mask.as_ptr(), mask.len()),
-            None => (std::ptr::null(), 0),
-        };
-        let (cm_w, cm_h, cm_ptr, cm_len) = match custom_mask {
-            Some((cw, ch, d)) => (*cw, *ch, d.as_ptr(), d.len()),
-            None => (0, 0, std::ptr::null(), 0),
-        };
         let effective_color = apply_flow_to_argb(color_argb, params.flow);
+        let use_wash = params.use_wash_mode();
 
-        let ok = {
+        let ok = if use_wash
+            && self
+                .tile_undo_recorder
+                .as_ref()
+                .is_some_and(|rec| rec.layer_id == layer_id && rec.width == w && rec.height == h)
+        {
+            let cm = custom_mask.map(|(cw, ch, d)| (*cw, *ch, d.as_slice()));
+            let cm_dims = custom_mask.map(|(cw, ch, _)| (*cw, *ch));
+            let sel = self.selection_mask.as_deref().map(|m| m.as_slice());
+            let mut batch = Vec::new();
+            let mut residual = 0.0f32;
+            cpu_brush_sample_segment_points_with_residual(
+                &mut batch,
+                ax,
+                ay,
+                bx,
+                by,
+                start_radius.max(0.02),
+                end_radius.max(0.02),
+                params.shape,
+                include_start,
+                params.random_rotation,
+                params.smooth_rotation,
+                seed,
+                params.rotation_jitter,
+                params.spacing,
+                params.scatter,
+                params.snap_to_pixel,
+                cm_dims,
+                &mut residual,
+            );
+            if batch.is_empty() {
+                true
+            } else {
+                let rec = self.tile_undo_recorder.as_mut().unwrap();
+                rec.ensure_wash_tiles();
+                let pixels = self.layers[idx].pixels_mut_raw();
+                cpu_brush_draw_points_wash(
+                    pixels,
+                    w,
+                    h,
+                    &batch,
+                    effective_color,
+                    params.shape,
+                    params.antialias_level,
+                    softness,
+                    erase,
+                    cm,
+                    sel,
+                    params.screentone_enabled,
+                    params.screentone_spacing,
+                    params.screentone_dot_size,
+                    params.screentone_rotation,
+                    params.screentone_softness,
+                    params.screentone_shape,
+                    rec,
+                )
+            }
+        } else {
+            let (sel_ptr, sel_len) = match self.selection_mask.as_deref() {
+                Some(mask) => (mask.as_ptr(), mask.len()),
+                None => (std::ptr::null(), 0),
+            };
+            let (cm_w, cm_h, cm_ptr, cm_len) = match custom_mask {
+                Some((cw, ch, d)) => (*cw, *ch, d.as_ptr(), d.len()),
+                None => (0, 0, std::ptr::null(), 0),
+            };
             let pixels = self.layers[idx].pixels_mut_raw();
             cpu_brush_draw_stamp_segment(
                 pixels.as_mut_ptr(),
@@ -3327,7 +3502,7 @@ impl LiveDocument {
                 params.scatter,
                 softness,
                 u8::from(params.snap_to_pixel),
-                1,
+                u8::from(!use_wash),
                 cm_w,
                 cm_h,
                 cm_ptr,
@@ -3397,8 +3572,38 @@ impl LiveDocument {
         let effective_color = apply_flow_to_argb(color_argb, params.flow);
         let cm = custom_mask.map(|(cw, ch, d)| (*cw, *ch, d.as_slice()));
         let sel = self.selection_mask.as_deref().map(|m| m.as_slice());
+        let use_wash = params.use_wash_mode();
 
-        let ok = {
+        let ok = if use_wash
+            && self
+                .tile_undo_recorder
+                .as_ref()
+                .is_some_and(|rec| rec.layer_id == layer_id && rec.width == w && rec.height == h)
+        {
+            let rec = self.tile_undo_recorder.as_mut().unwrap();
+            rec.ensure_wash_tiles();
+            let pixels = self.layers[idx].pixels_mut_raw();
+            cpu_brush_draw_points_wash(
+                pixels,
+                w,
+                h,
+                points,
+                effective_color,
+                params.shape,
+                params.antialias_level,
+                softness,
+                erase,
+                cm,
+                sel,
+                params.screentone_enabled,
+                params.screentone_spacing,
+                params.screentone_dot_size,
+                params.screentone_rotation,
+                params.screentone_softness,
+                params.screentone_shape,
+                rec,
+            )
+        } else {
             let pixels = self.layers[idx].pixels_mut_raw();
             cpu_brush_draw_points(
                 pixels,
@@ -3410,7 +3615,7 @@ impl LiveDocument {
                 params.antialias_level,
                 softness,
                 erase,
-                true,
+                !use_wash,
                 cm,
                 sel,
                 params.screentone_enabled,

@@ -614,6 +614,8 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     activePointerId: null,
     activePointerButton: 0,
     activePointerType: "mouse",
+    activeStylusDev: DEVICE_MOUSE,
+    lastPenPressure: null,
     activeDrawing: false,
     viewPanning: false,
     viewRotating: false,
@@ -2455,8 +2457,12 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     return { cx, cy, dist, angle };
   }
 
-  function pointerDeviceInfo(e) {
-    if (e.pointerType === "pen") {
+  function pointerDeviceInfo(e, fallbackType = null) {
+    const pType = e.pointerType || fallbackType || "mouse";
+    const treatAsPen =
+      pType === "pen" ||
+      (fallbackType === "pen" && (pType === "mouse" || pType === ""));
+    if (treatAsPen) {
       const isEraser = (e.buttons & 32) !== 0 || e.button === 5;
       const dev = isEraser ? DEVICE_STYLUS_ERASER : DEVICE_STYLUS;
       const rawP = Number.isFinite(e.pressure) ? e.pressure : 1.0;
@@ -2467,7 +2473,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       const tiltY = clamp((Number(e.tiltY) || 0) / 90, -1, 1);
       return { dev, isEraser, pressure, tiltX, tiltY };
     }
-    if (e.pointerType === "touch") {
+    if (pType === "touch") {
       return { dev: DEVICE_TOUCH, isEraser: false, pressure: 1.0, tiltX: 0, tiltY: 0 };
     }
     return { dev: DEVICE_MOUSE, isEraser: false, pressure: 1.0, tiltX: 0, tiltY: 0 };
@@ -2573,6 +2579,13 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     state.textMultiClickActive = false;
 
     const { dev, isEraser, pressure, tiltX, tiltY } = pointerDeviceInfo(e);
+    state.activeStylusDev = dev;
+    state.lastPenPressure =
+      (dev === DEVICE_STYLUS || dev === DEVICE_STYLUS_ERASER) &&
+      Math.abs(pressure - 0.5) > 0.002 &&
+      pressure > 0.0005
+        ? pressure
+        : null;
     let mods = eventModifiers(e, bridge);
     const isRightClick = e.button === 2;
     const isMiddleClick = e.button === 1;
@@ -2721,13 +2734,53 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
         typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : null;
       const list = events && events.length > 0 ? events : [e];
       const baseTs = nowMs();
+      const parentInfo = pointerDeviceInfo(e, state.activePointerType);
+      const parentIsPen =
+        parentInfo.dev === DEVICE_STYLUS || parentInfo.dev === DEVICE_STYLUS_ERASER;
+      if (parentIsPen) {
+        state.activePointerType = "pen";
+        state.activeStylusDev = parentInfo.dev;
+      }
+      // Firefox on Linux can report fallback W3C 0.5 (or 0.0) pressure on coalesced
+      // events while the outer pointermove event holds the real pen pressure.
+      const parentHasRealNonHalf =
+        parentIsPen &&
+        state.stylusPressureEnabled &&
+        Math.abs(parentInfo.pressure - 0.5) > 0.005;
+      let coalescedPressurePoisoned = false;
+      if (parentHasRealNonHalf && list.length > 1) {
+        for (let i = 0; i < list.length; i++) {
+          const cp = Number.isFinite(list[i].pressure) ? list[i].pressure : 0.5;
+          if (
+            Math.abs(cp - 0.5) < 0.002 ||
+            (parentInfo.pressure > 0.005 && cp <= 0.0001)
+          ) {
+            coalescedPressurePoisoned = true;
+            break;
+          }
+        }
+      }
+      const batchStartPressure =
+        state.lastPenPressure !== null ? state.lastPenPressure : parentInfo.pressure;
       for (let i = 0; i < list.length; i++) {
         const ev = list[i];
         const [ex, ey] = localPoint(ev);
         state.hoverViewPos = [ex, ey];
         const [cx, cy] = viewToCanvas(ex, ey);
         state.hoverCanvasPos = [cx, cy];
-        const { dev, pressure, tiltX, tiltY } = pointerDeviceInfo(ev);
+        const info = pointerDeviceInfo(ev, state.activePointerType);
+        const dev = parentIsPen ? parentInfo.dev : info.dev;
+        let pressure = info.pressure;
+        if (coalescedPressurePoisoned) {
+          const t = (i + 1) / list.length;
+          pressure = clamp(
+            batchStartPressure + (parentInfo.pressure - batchStartPressure) * t,
+            0,
+            1
+          );
+        }
+        const tiltX = Number.isFinite(ev.tiltX) && ev.tiltX !== 0 ? info.tiltX : parentInfo.tiltX;
+        const tiltY = Number.isFinite(ev.tiltY) && ev.tiltY !== 0 ? info.tiltY : parentInfo.tiltY;
         let mods = eventModifiers(ev, bridge);
         if (state.activePointerButton === 2) mods |= MOD_ALT;
         const ts =
@@ -2735,6 +2788,11 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
             ? baseTs - (list.length - 1 - i) * 0.5
             : baseTs;
         bridge.pointerEvent(POINTER_MOVE, cx, cy, pressure, tiltX, tiltY, dev, mods, ts);
+      }
+      if (parentIsPen && state.stylusPressureEnabled) {
+        if (Math.abs(parentInfo.pressure - 0.5) > 0.002 || state.lastPenPressure !== null) {
+          state.lastPenPressure = parentInfo.pressure;
+        }
       }
       updateCompositorCursorAndHairlines();
       state.needsSync = true;
@@ -2829,9 +2887,15 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
     if (state.activeDrawing) {
       state.activeDrawing = false;
+      const savedStylusDev = state.activeStylusDev;
+      state.lastPenPressure = null;
       if (bridge) {
         const [cx, cy] = viewToCanvas(vx, vy);
-        const { dev } = pointerDeviceInfo(e);
+        const info = pointerDeviceInfo(e, state.activePointerType);
+        const dev =
+          savedStylusDev === DEVICE_STYLUS || savedStylusDev === DEVICE_STYLUS_ERASER
+            ? savedStylusDev
+            : info.dev;
         const mods = eventModifiers(e, bridge);
         bridge.pointerEvent(
           isCancel ? POINTER_CANCEL : POINTER_UP,

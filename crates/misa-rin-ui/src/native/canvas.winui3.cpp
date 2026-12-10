@@ -346,6 +346,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         bool propShowPixelGrid = false;
         bool propMonochromePreview = false;
         bool propMirrorPreview = false;
+        int64_t propCanvasFilterMode = 0;
         uint32_t propCanvasWidth = 1024;
         uint32_t propCanvasHeight = 1024;
         double propZoom = 1.0;
@@ -563,6 +564,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     bool overlayPixelGrid = false;
     bool monochromePreview = false;
     bool mirrorPreview = false;
+    int64_t canvasFilterMode = 0;
     bool bridgeIsSpraying = false;
     bool perfOverlayEnabled = false;
     bool renderIsDark = true;
@@ -684,6 +686,34 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
 
     static uint64_t PackDpiScaleBits(float sx, float sy) {
         return (static_cast<uint64_t>(FloatBits(sx)) << 32) | static_cast<uint64_t>(FloatBits(sy));
+    }
+
+    static int ResolveCanvasFilterTier(
+        int64_t mode,
+        double effectiveScale,
+        uint32_t cw,
+        uint32_t ch,
+        double rotationDeg
+    ) {
+        if (mode == 2) {
+            return 0;
+        }
+        double rotRem = std::fmod(std::fmod(rotationDeg, 90.0) + 90.0, 90.0);
+        bool isOrthogonal = (rotRem < 0.05 || rotRem > 89.95);
+        bool isExactOneToOne = isOrthogonal && (std::fabs(effectiveScale - 1.0) < 0.01);
+        if (mode == 0 && (std::max)(cw, ch) <= 512u) {
+            return 0;
+        }
+        if (effectiveScale >= 2.0) {
+            return 0;
+        }
+        if (isExactOneToOne) {
+            return 0;
+        }
+        if (effectiveScale < 1.0) {
+            return 2;
+        }
+        return 1;
     }
 
     // -------------------------------------------------------------------------
@@ -3940,12 +3970,26 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         }
 
         if (canvasBitmap) {
-            // Strict nearest-neighbor sampling across all zoom levels (pixel-crisp at every scale).
+            // Smart / Smooth / Nearest canvas viewport scaling filter.
+            double effectiveScale = (std::max)(0.05, zoom) * (std::max)(1.0, static_cast<double>(lastScaleX));
+            int filterTier = ResolveCanvasFilterTier(
+                canvasFilterMode,
+                effectiveScale,
+                (std::max)(1u, canvasWidth),
+                (std::max)(1u, canvasHeight),
+                rotationDeg
+            );
+            D2D1_INTERPOLATION_MODE interpolationMode = D2D1_INTERPOLATION_MODE_LINEAR;
+            if (filterTier == 0) {
+                interpolationMode = D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
+            } else if (filterTier == 2) {
+                interpolationMode = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
+            }
             d2dContext->DrawBitmap(
                 canvasBitmap.get(),
                 &canvasRect,
                 1.0f,
-                D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                interpolationMode,
                 nullptr,
                 nullptr
             );
@@ -4186,6 +4230,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
 
                 renderIsDark = shared.isDark;
                 showPixelGrid = shared.propShowPixelGrid;
+                canvasFilterMode = shared.propCanvasFilterMode;
                 if (!hasViewportData) {
                     monochromePreview = shared.propMonochromePreview;
                     mirrorPreview = shared.propMirrorPreview;
@@ -5310,6 +5355,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         bool pg = props.show_pixel_grid();
         bool mono = props.monochrome_preview();
         bool mir = props.mirror_preview();
+        int64_t filterMode = props.canvas_filter_mode();
         state->uiTouchDrawingEnabled = props.touch_drawing_enabled();
         state->uiStylusPressureEnabled = props.stylus_pressure_enabled();
         double db = props.dark_brightness();
@@ -5357,6 +5403,10 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             }
             if (mir != state->shared.propMirrorPreview) {
                 state->shared.propMirrorPreview = mir;
+                visualChanged = true;
+            }
+            if (filterMode != state->shared.propCanvasFilterMode) {
+                state->shared.propCanvasFilterMode = filterMode;
                 visualChanged = true;
             }
             if (visualChanged) {

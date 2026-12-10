@@ -49,7 +49,8 @@ use misa_rin_formats::{
     pattern_library::BrushPatternLibrary,
     preferences::{
         round_ratio, round_stroke_width, round_stroke_width_clamped, AppPreferences,
-        AppearanceTuning, BucketSwallowColorLineMode, DarkThemeTone as PrefDarkThemeTone,
+        AppearanceTuning, BucketSwallowColorLineMode, CanvasFilterMode as PrefCanvasFilterMode,
+        DarkThemeTone as PrefDarkThemeTone,
         LocaleOverride, PenStrokeSliderRange, SprayMode as PrefSprayMode,
         StrokePressureProfile as PrefPressureProfile, ThemeMode as PrefThemeMode,
         WorkspaceLayoutPreference,
@@ -64,14 +65,15 @@ use misa_rin_protocol::misarin::{
     AppLocale, AppThemeMode, BakeAtmosphere, BakeGroundMaterial, BakePreset, BakeQuality,
     BakeResolution, BedrockActionsModalState, BedrockBakeState, BedrockModelKind, BedrockState,
     BedrockViewMode, BitmapExportFormat, BrushPatternInfo, BrushPresetInfo, BrushShapeInfo,
-    BrushShapeKind, CanvasTool, ColorPickerMode, ColorState, Cube3dTextState, CubeExportFormat,
-    CubeMaterialFace, DarkThemeTone, DialogKind, ExportDialogState, ExportModeKind, FilterKind,
-    FilterSessionState, FloatingCardActionState, FloatingCardState, NamedOption, PaletteCardInfo,
-    PaletteSwatchInfo, PerfMetrics, PluginModalFieldKind, PluginModalFieldState, PluginModalState,
-    PreferencesState, PreferencesTab, PressureProfile, ProjectRecordInfo, ReferenceCardInfo,
-    ResampleMode, SelectionShape, ShapeVariant, SprayMode, State, StrokeSliderRange,
-    SwallowColorLineMode, SymmetryMode, SymmetryState, TextAlign, TextOrientation, TextToolState,
-    ToolSettings, ViewTransformState, WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
+    BrushShapeKind, CanvasFilterMode, CanvasTool, ColorPickerMode, ColorState, Cube3dTextState,
+    CubeExportFormat, CubeMaterialFace, DarkThemeTone, DialogKind, ExportDialogState,
+    ExportModeKind, FilterKind, FilterSessionState, FloatingCardActionState, FloatingCardState,
+    NamedOption, PaletteCardInfo, PaletteSwatchInfo, PerfMetrics, PluginModalFieldKind,
+    PluginModalFieldState, PluginModalState, PreferencesState, PreferencesTab, PressureProfile,
+    ProjectRecordInfo, ReferenceCardInfo, ResampleMode, SelectionShape, ShapeVariant, SprayMode,
+    State, StrokeSliderRange, SwallowColorLineMode, SymmetryMode, SymmetryState, TextAlign,
+    TextOrientation, TextToolState, ToolSettings, ViewTransformState, WorkspaceLayout,
+    WorkspacePanelsState, WorkspaceTabSummary,
 };
 use serde_json::{json, Value};
 
@@ -275,6 +277,19 @@ pub fn flush_preferences_for_path(path: &Path) {
         item.tuning.save_companion_best_effort(path);
     }
 }
+
+/// One-time migration for browser `localStorage` preferences that persisted the
+/// temporary `1.85` default curve from an earlier build before the linear default.
+pub fn migrate_legacy_wasm_stylus_curve(curve: f64) -> f64 {
+    if (curve - 1.85).abs() <= 0.06 {
+        1.0
+    } else {
+        curve
+    }
+}
+
+#[cfg(target_family = "wasm")]
+const WASM_STYLUS_CURVE_MIGRATION_KEY: &str = "prefs_migrated_linear_curve_v1";
 
 #[cfg(target_family = "wasm")]
 const WASM_PREFERENCES_STORAGE_KEY: &str = "app_preferences.rinconfig";
@@ -2877,12 +2892,25 @@ impl CoreState {
         #[cfg(target_family = "wasm")]
         let (prefs, appearance_tuning) = {
             let store = bern::storage::Store::host();
-            let prefs = store
+            let mut prefs = store
                 .read(WASM_PREFERENCES_STORAGE_KEY)
                 .ok()
                 .flatten()
                 .map(|bytes| AppPreferences::decode(&bytes))
                 .unwrap_or_default();
+            if store
+                .read(WASM_STYLUS_CURVE_MIGRATION_KEY)
+                .ok()
+                .flatten()
+                .is_none()
+            {
+                let migrated = migrate_legacy_wasm_stylus_curve(prefs.stylus_pressure_curve);
+                if (migrated - prefs.stylus_pressure_curve).abs() > 1e-6 {
+                    prefs.stylus_pressure_curve = migrated;
+                    let _ = store.write(WASM_PREFERENCES_STORAGE_KEY, &prefs.encode());
+                }
+                let _ = store.write(WASM_STYLUS_CURVE_MIGRATION_KEY, b"1");
+            }
             let appearance_tuning = store
                 .read(WASM_APPEARANCE_TUNING_STORAGE_KEY)
                 .ok()
@@ -14794,6 +14822,10 @@ impl CoreState {
                 theme: theme_from_pref(self.prefs.theme_mode),
                 dark_tone: dark_tone_from_pref(self.appearance_tuning.dark_tone),
                 dark_brightness: (self.appearance_tuning.dark_brightness * 100.0).round() / 100.0,
+                canvas_filter_mode: canvas_filter_mode_from_pref(
+                    self.appearance_tuning.canvas_filter_mode,
+                ),
+                canvas_filter_mode_code: self.appearance_tuning.canvas_filter_mode.as_code(),
                 runtime_palette_json: if (self.cached_runtime_palette_brightness
                     - self.appearance_tuning.dark_brightness)
                     .abs()
@@ -16564,6 +16596,22 @@ pub fn dark_tone_to_pref(t: DarkThemeTone) -> PrefDarkThemeTone {
         DarkThemeTone::DeepGraphite => PrefDarkThemeTone::DeepGraphite,
         DarkThemeTone::BalancedGray => PrefDarkThemeTone::BalancedGray,
         DarkThemeTone::SoftNeutral => PrefDarkThemeTone::SoftNeutral,
+    }
+}
+
+pub fn canvas_filter_mode_from_pref(m: PrefCanvasFilterMode) -> CanvasFilterMode {
+    match m {
+        PrefCanvasFilterMode::Smart => CanvasFilterMode::Smart,
+        PrefCanvasFilterMode::Smooth => CanvasFilterMode::Smooth,
+        PrefCanvasFilterMode::Nearest => CanvasFilterMode::Nearest,
+    }
+}
+
+pub fn canvas_filter_mode_to_pref(m: CanvasFilterMode) -> PrefCanvasFilterMode {
+    match m {
+        CanvasFilterMode::Smart => PrefCanvasFilterMode::Smart,
+        CanvasFilterMode::Smooth => PrefCanvasFilterMode::Smooth,
+        CanvasFilterMode::Nearest => PrefCanvasFilterMode::Nearest,
     }
 }
 

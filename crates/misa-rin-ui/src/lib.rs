@@ -26,7 +26,7 @@ use crate::state::{DesktopInnerTab, StudioDraft};
 use crate::workspace::*;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
-    self, CanvasTool, DialogKind, FilterKind, PerspectiveMode, WorkspaceLayout,
+    self, CanvasFilterMode, CanvasTool, DialogKind, FilterKind, PerspectiveMode, WorkspaceLayout,
 };
 
 style! {
@@ -1157,6 +1157,23 @@ pub fn app(
                         label: tr! { "zh-Hans" => "无缝平铺预览", "zh-Hant" => "無縫平鋪預覽", "en" => "Tile Preview", "ja" => "タイリング表示", "ko" => "타일 미리보기" },
                         checked: app.view.tile_preview,
                     ) => app.toggle_tile_preview()
+                    CommandMenu(label: tr! { "zh-Hans" => "画布缩放过滤", "zh-Hant" => "畫布縮放過濾", "en" => "Canvas Scaling Filter", "ja" => "キャンバス補間", "ko" => "캔버스 스케일링 필터" }) {
+                        CommandItem(
+                            id: mb_filter_smart,
+                            label: tr! { "zh-Hans" => "智能（推荐）", "zh-Hant" => "智慧（推薦）", "en" => "Smart (Recommended)", "ja" => "スマート（推奨）", "ko" => "스마트 (권장)" },
+                            checked: app.preferences.canvas_filter_mode == CanvasFilterMode::Smart,
+                        ) => app.set_canvas_filter_mode(CanvasFilterMode::Smart)
+                        CommandItem(
+                            id: mb_filter_smooth,
+                            label: tr! { "zh-Hans" => "平滑", "zh-Hant" => "平滑", "en" => "Smooth", "ja" => "スムーズ", "ko" => "부드럽게" },
+                            checked: app.preferences.canvas_filter_mode == CanvasFilterMode::Smooth,
+                        ) => app.set_canvas_filter_mode(CanvasFilterMode::Smooth)
+                        CommandItem(
+                            id: mb_filter_nearest,
+                            label: tr! { "zh-Hans" => "最邻近", "zh-Hant" => "最鄰近", "en" => "Nearest", "ja" => "ニアレスト", "ko" => "최근접" },
+                            checked: app.preferences.canvas_filter_mode == CanvasFilterMode::Nearest,
+                        ) => app.set_canvas_filter_mode(CanvasFilterMode::Nearest)
+                    }
                     Divider
                     CommandMenu(label: tr! { "zh-Hans" => "透视辅助线", "zh-Hant" => "透視輔助線", "en" => "Perspective Ruler", "ja" => "パース定規", "ko" => "투시 자" }) {
                         CommandItem(id: mb_p_off, label: tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Off", "ja" => "オフ", "ko" => "끄기" }, checked: app.perspective.mode == PerspectiveMode::Off) => app.set_perspective_mode(PerspectiveMode::Off)

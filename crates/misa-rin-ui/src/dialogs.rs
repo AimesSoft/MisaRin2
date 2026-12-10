@@ -1719,6 +1719,31 @@ pub fn preferences_modal(app: misarin::Client, #[session] draft: StudioDraft) ->
                                         ) => app.set_default_new_canvas(app.preferences.default_new_width, app.preferences.default_new_height, app.preferences.default_new_bg_argb)
                                     }
                                 }
+                                Section(title: tr! { "zh-Hans" => "画布显示", "zh-Hant" => "畫布顯示", "en" => "Canvas Display", "ja" => "キャンバス表示", "ko" => "캔버스 표시" }) {
+                                    Tooltip(
+                                        content: tr! {
+                                            "zh-Hans" => "画布缩放过滤",
+                                            "zh-Hant" => "畫布縮放過濾",
+                                            "en" => "Canvas Scaling Filter",
+                                            "ja" => "キャンバス補間モード",
+                                            "ko" => "캔버스 스케일링 필터"
+                                        },
+                                        detail: tr! {
+                                            "zh-Hans" => "智能：缩小三线性、200% 及 100% 最邻近、≤512 像素画全程最邻近；平滑：200% 以下平滑；最邻近：全程锐利像素。",
+                                            "zh-Hant" => "智慧：縮小三線性、200% 與 100% 最鄰近、≤512 像素畫全程最鄰近；平滑：200% 以下平滑；最鄰近：全程銳利像素。",
+                                            "en" => "Smart: trilinear minification, nearest at 100% and ≥200% (and ≤512px pixel art); Smooth: smooth below 200%; Nearest: crisp pixels at all scales.",
+                                            "ja" => "スマート：縮小時はトライリニア、100% と 200% 以上・512px 以下はニアレスト；スムーズ：200% 未満を補間；ニアレスト：常に補間なし。",
+                                            "ko" => "스마트: 축소 시 삼선형, 100%·200% 이상 및 ≤512px 픽셀아트는 최근접; 부드럽게: 200% 미만 보간; 최근접: 항상 보간 없음."
+                                        },
+                                    ) {
+                                        Picker(
+                                            id: pref_canvas_filter_mode,
+                                            label: tr! { "zh-Hans" => "缩放过滤模式", "zh-Hant" => "縮放過濾模式", "en" => "Scaling Filter", "ja" => "表示補間", "ko" => "스케일링 필터" },
+                                            selected: app.preferences.canvas_filter_mode,
+                                            style: segmented,
+                                        ) => app.set_canvas_filter_mode(app.preferences.canvas_filter_mode)
+                                    }
+                                }
                             }
                             PreferencesTab::BrushStylus => {
                                 Section(title: tr! { "zh-Hans" => "数位板与手写笔", "zh-Hant" => "數位板與手寫筆", "en" => "Stylus & Pressure", "ja" => "ペンタブレット・筆圧", "ko" => "스타일러스 및 필압" }) {

@@ -3582,6 +3582,43 @@ impl BrushWashTileStore for FlatBrushWashStore {
     }
 }
 
+/// Per-dab supersampling axis count for non-`EllipticalTipMask` shapes (custom SVG/PNG masks,
+/// analytical polygons, and screentone). Uses subpixel thresholds (`< 1px => 6x6`,
+/// `< 10px => 3x3`) so thin/light-pressure strokes never collapse into binary dashed dots.
+#[inline]
+fn general_samples_for_dab(
+    dab: &BrushDab,
+    has_custom_mask: bool,
+    use_screentone: bool,
+    aa_level: u32,
+) -> u32 {
+    if aa_level == 0 {
+        return 1;
+    }
+    let eff_w = dab.diameter.abs();
+    let eff_h = eff_w * dab.ratio.clamp(0.01, 1.0);
+    if has_custom_mask && !use_screentone {
+        if eff_w < 1.0 || eff_h < 1.0 {
+            6
+        } else if eff_w < 10.0 || eff_h < 10.0 {
+            3
+        } else if eff_w < 32.0 || eff_h < 32.0 {
+            2
+        } else {
+            1
+        }
+    } else {
+        let base = antialias_samples_per_axis(aa_level).min(MAX_GENERAL_SUPERSAMPLE_AXIS);
+        if eff_w < 1.0 || eff_h < 1.0 {
+            base.max(6)
+        } else if eff_w < 10.0 || eff_h < 10.0 {
+            base.max(3)
+        } else {
+            base
+        }
+    }
+}
+
 /// Rasterize brush dabs in 16-bit Wash mode (smooth or hard alpha-darken cap).
 #[allow(clippy::too_many_arguments)]
 pub fn cpu_brush_draw_dabs_wash(
@@ -3705,13 +3742,6 @@ pub fn cpu_brush_draw_dabs_wash_ex(
     let w_usize = width as usize;
     let w_i32 = width as i32;
     let h_i32 = height as i32;
-    let general_samples = if has_any_custom_tip && !use_screentone {
-        1u32
-    } else {
-        antialias_samples_per_axis(aa_level).min(MAX_GENERAL_SUPERSAMPLE_AXIS)
-    };
-    let inv_gen_samples = 1.0 / (general_samples as f32);
-    let total_gen_samples = (general_samples * general_samples) as f32;
 
     for (dab_idx, dab) in dabs.iter().enumerate() {
         if !dab.x.is_finite()
@@ -3795,6 +3825,18 @@ pub fn cpu_brush_draw_dabs_wash_ex(
                 aa_level,
             )
         });
+        let general_samples = if is_elliptical_tip {
+            1u32
+        } else {
+            general_samples_for_dab(
+                dab,
+                dab_custom_mask.is_some(),
+                use_screentone,
+                aa_level,
+            )
+        };
+        let inv_gen_samples = 1.0 / (general_samples as f32);
+        let total_gen_samples = (general_samples * general_samples) as f32;
         let soft_legacy = (1.0 - dab.hfade.min(dab.vfade) * dab.softness).clamp(0.0, 1.0);
         let max_reachable_a = if creamy_alpha_darken {
             dab_op.max(avg_op)
@@ -4193,6 +4235,18 @@ pub fn cpu_brush_draw_dabs_buildup_ex(
                 aa_level,
             )
         });
+        let general_samples = if is_elliptical_tip {
+            1u32
+        } else {
+            general_samples_for_dab(
+                dab,
+                dab_custom_mask.is_some(),
+                use_screentone,
+                aa_level,
+            )
+        };
+        let inv_gen_samples = 1.0 / (general_samples as f32);
+        let total_gen_samples = (general_samples * general_samples) as f32;
         let soft_legacy = (1.0 - dab.hfade.min(dab.vfade) * dab.softness).clamp(0.0, 1.0);
         let has_rand_or_density = dab.randomness > 1e-6 || dab.density < 1.0 - 1e-6;
 
@@ -4221,7 +4275,7 @@ pub fn cpu_brush_draw_dabs_buildup_ex(
                     (tip_rgb, c)
                 } else if let Some(ref mask) = circle_mask {
                     (dab_color, mask.pixel_coverage(dx, dy, dab.rot_sin, dab.rot_cos))
-                } else {
+                } else if general_samples == 1 {
                     let c = if let Some(ref cm) = dab_custom_mask {
                         let (rx, ry) = rotate_to_brush_space(dx, dy, dab.rot_sin, dab.rot_cos);
                         let ry_scaled = if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
@@ -4245,6 +4299,44 @@ pub fn cpu_brush_draw_dabs_buildup_ex(
                         c
                     };
                     (dab_color, c)
+                } else {
+                    let mut acc = 0.0f32;
+                    for sy in 0..general_samples {
+                        let oy = (sy as f32 + 0.5) * inv_gen_samples - 0.5;
+                        let sample_y = py + oy;
+                        for sx in 0..general_samples {
+                            let ox = (sx as f32 + 0.5) * inv_gen_samples - 0.5;
+                            let sample_x = px + ox;
+                            let mut c = if let Some(ref cm) = dab_custom_mask {
+                                let (rx, ry) = rotate_to_brush_space(
+                                    sample_x - dab.x,
+                                    sample_y - dab.y,
+                                    dab.rot_sin,
+                                    dab.rot_cos,
+                                );
+                                let ry_scaled =
+                                    if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
+                                cm.sample(rx, ry_scaled, radius, soft_legacy)
+                            } else {
+                                let dist = shape_distance_to_point(
+                                    sample_x,
+                                    sample_y,
+                                    dab.x,
+                                    dab.y,
+                                    radius,
+                                    dab.rot_sin,
+                                    dab.rot_cos,
+                                    brush_shape,
+                                );
+                                brush_alpha(dist, radius, soft_legacy, aa_level)
+                            };
+                            if use_screentone {
+                                c *= screentone_mask_at(sample_x, sample_y, screentone, aa_level);
+                            }
+                            acc += c;
+                        }
+                    }
+                    (dab_color, (acc / total_gen_samples).clamp(0.0, 1.0))
                 };
                 if cov <= 0.0 {
                     continue;

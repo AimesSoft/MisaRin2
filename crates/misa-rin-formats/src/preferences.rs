@@ -64,6 +64,29 @@ impl DarkThemeTone {
     }
 }
 
+/// 画布视口缩放过滤模式（伴生 JSON `appearance_tuning.json` 持久化，不破坏 v45 75 字节二进制布局）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum CanvasFilterMode {
+    /// 智能（默认）：`max(w, h) <= 512` 像素画全程最邻近；`> 512` 时 `< 100%` 物理缩放使用 Mipmap 三线性、
+    /// `101%–199%` 或非 90° 旋转使用双线性、精确 `100%` 无旋转与 `>= 200%` 放大严格使用最邻近。
+    #[default]
+    Smart,
+    /// 平滑优先：除精确 `100%` 无旋转与 `>= 200%` 放大外，所有画布尺寸（含 `<= 512`）均启用三线性/双线性平滑。
+    Smooth,
+    /// 严格最邻近：任何倍率与旋转角度均严格使用 `NEAREST` 采样。
+    Nearest,
+}
+
+impl CanvasFilterMode {
+    pub fn as_code(self) -> i64 {
+        match self {
+            Self::Smart => 0,
+            Self::Smooth => 1,
+            Self::Nearest => 2,
+        }
+    }
+}
+
 /// 独立持久化的外观精细调优配置（伴生 JSON `appearance_tuning.json`）。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct AppearanceTuning {
@@ -71,6 +94,8 @@ pub struct AppearanceTuning {
     pub dark_tone: DarkThemeTone,
     #[serde(default = "default_dark_brightness")]
     pub dark_brightness: f64,
+    #[serde(default)]
+    pub canvas_filter_mode: CanvasFilterMode,
 }
 
 fn default_dark_brightness() -> f64 {
@@ -91,6 +116,7 @@ impl Default for AppearanceTuning {
         Self {
             dark_tone: DarkThemeTone::BalancedGray,
             dark_brightness: DarkThemeTone::BalancedGray.default_brightness(),
+            canvas_filter_mode: CanvasFilterMode::Smart,
         }
     }
 }
@@ -101,6 +127,7 @@ impl AppearanceTuning {
         Self {
             dark_tone: tone,
             dark_brightness: tone.default_brightness(),
+            canvas_filter_mode: CanvasFilterMode::Smart,
         }
     }
 
@@ -110,7 +137,20 @@ impl AppearanceTuning {
         Self {
             dark_tone: DarkThemeTone::nearest_for_brightness(dark_brightness),
             dark_brightness,
+            canvas_filter_mode: CanvasFilterMode::Smart,
         }
+    }
+
+    /// 就地更新深色主题档位（保留其他伴生配置如 `canvas_filter_mode`）。
+    pub fn set_tone(&mut self, tone: DarkThemeTone) {
+        self.dark_tone = tone;
+        self.dark_brightness = tone.default_brightness();
+    }
+
+    /// 就地更新深色主题亮度（保留其他伴生配置如 `canvas_filter_mode`）。
+    pub fn set_brightness(&mut self, brightness: f64) {
+        self.dark_brightness = normalize_dark_brightness(brightness);
+        self.dark_tone = DarkThemeTone::nearest_for_brightness(self.dark_brightness);
     }
 
     /// 返回与 `app_preferences.rinconfig` 同目录的 `appearance_tuning.json` 路径。

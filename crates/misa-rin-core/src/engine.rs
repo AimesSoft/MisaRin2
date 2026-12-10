@@ -34,7 +34,7 @@ use misa_rin_protocol::misarin::{
     self, ActionLabelColor, ActionPlaybackMode, AppLocale, AppThemeMode, BakeAtmosphere,
     BakeGroundMaterial, BakePreset, BakeQuality, BakeResolution, BatchDestinationKind,
     BatchSourceKind, BedrockBakeState, BedrockModelKind, BedrockViewMode, BitmapExportFormat,
-    BlendMode, BrushPresetInfo, BrushShapeKind, CanvasAnchor, CanvasTool, ColorPickerMode,
+    BlendMode, BrushPresetInfo, BrushShapeKind, CanvasAnchor, CanvasFilterMode, CanvasTool, ColorPickerMode,
     CubeExportFormat, CubeMaterialFace, CubeMaterialMode, CubeMaterialSlotState, CubeOverlayKind,
     CubeTextObjectState, DarkThemeTone, DialogKind, ExportDialogState, ExportModeKind, FilterKind,
     FilterSessionState, FloatingCardState, NamedOption, PaletteExportFormat, PerspectiveMode,
@@ -48,7 +48,7 @@ use crate::{
     actions::{self, WaitingDialogTarget},
     core_state::{
         argb_to_hex, brush_preset_from_info, brush_shape_to_proto, build_bedrock_card_actions,
-        build_palette_swatch, create_palette_card, create_reference_card, dark_tone_to_pref,
+        build_palette_swatch, canvas_filter_mode_to_pref, create_palette_card, create_reference_card, dark_tone_to_pref,
         layout_to_pref, linear_pos_to_int, locale_to_pref, log_pos_to_size, log_pos_to_zoom,
         make_layer_from_rgba, normalize_opaque_color_argb, parse_floating_card_actions_json,
         parse_hex_argb, parse_plugin_modal_fields_json, pct_to_ratio, pressure_profile_to_pref,
@@ -6274,7 +6274,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn set_dark_theme_tone(&mut self, tone: DarkThemeTone) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            core.appearance_tuning = AppearanceTuning::from_tone(dark_tone_to_pref(tone));
+            core.appearance_tuning.set_tone(dark_tone_to_pref(tone));
             core.refresh_runtime_palette_cache();
             core.save_preferences_best_effort();
             core.refresh_brush_previews();
@@ -6287,10 +6287,20 @@ impl misarin::Commands for MisaRinEngine {
 
     fn set_dark_brightness(&mut self, brightness: f64) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            core.appearance_tuning = AppearanceTuning::from_brightness(brightness);
+            core.appearance_tuning.set_brightness(brightness);
             core.refresh_runtime_palette_cache();
             core.save_preferences_best_effort();
             native_bridge::sync_dark_palette_colors(core.appearance_tuning.dark_brightness);
+            native_bridge::bump_overlay_revision();
+            native_bridge::bump_revision();
+            Ok(())
+        })
+    }
+
+    fn set_canvas_filter_mode(&mut self, mode: CanvasFilterMode) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.appearance_tuning.canvas_filter_mode = canvas_filter_mode_to_pref(mode);
+            core.save_preferences_best_effort();
             native_bridge::bump_overlay_revision();
             native_bridge::bump_revision();
             Ok(())

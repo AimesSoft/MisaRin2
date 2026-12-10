@@ -1545,4 +1545,36 @@ fn builtin_brushes_never_duplicate_analytical_shapes_and_heal_stale_cache() {
     let _ = fs::remove_dir_all(&user_root);
 }
 
+#[test]
+fn appearance_tuning_canvas_filter_mode_persistence_and_compat() {
+    use misa_rin_formats::preferences::{AppearanceTuning, CanvasFilterMode, DarkThemeTone};
+
+    // Legacy appearance_tuning.json without `canvas_filter_mode` must default to Smart.
+    let legacy_json = r#"{"dark_tone":"BalancedGray","dark_brightness":0.5}"#;
+    let parsed: AppearanceTuning = serde_json::from_str(legacy_json).unwrap();
+    assert_eq!(parsed.canvas_filter_mode, CanvasFilterMode::Smart);
+    assert_eq!(parsed.canvas_filter_mode.as_code(), 0);
+
+    // Updating dark tone/brightness must preserve canvas_filter_mode.
+    let mut tuning = AppearanceTuning::default();
+    tuning.canvas_filter_mode = CanvasFilterMode::Nearest;
+    tuning.set_tone(DarkThemeTone::DeepGraphite);
+    assert_eq!(tuning.canvas_filter_mode, CanvasFilterMode::Nearest);
+    tuning.set_brightness(0.75);
+    assert_eq!(tuning.canvas_filter_mode, CanvasFilterMode::Nearest);
+
+    // Round-trip all three modes cleanly.
+    for (mode, code) in [
+        (CanvasFilterMode::Smart, 0),
+        (CanvasFilterMode::Smooth, 1),
+        (CanvasFilterMode::Nearest, 2),
+    ] {
+        tuning.canvas_filter_mode = mode;
+        assert_eq!(mode.as_code(), code);
+        let raw = serde_json::to_string(&tuning).unwrap();
+        let back: AppearanceTuning = serde_json::from_str(&raw).unwrap();
+        assert_eq!(back.canvas_filter_mode, mode);
+    }
+}
+
 

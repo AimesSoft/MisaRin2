@@ -542,6 +542,12 @@ private final class PersistentPixelBuffer {
     }
 }
 
+private enum CanvasFilterTier {
+    case nearest
+    case bilinear
+    case trilinear
+}
+
 // MARK: - Metal GPU Canvas Backend (Single-Pass Canvas + 1px Border + Glyph-Atlas Rulers)
 
 private struct MetalCanvasVertex {
@@ -707,10 +713,12 @@ private final class MetalCanvasBackend {
     private let glyphPipeline: MTLRenderPipelineState
     private let nearestSampler: MTLSamplerState
     private let linearSampler: MTLSamplerState
+    private let trilinearSampler: MTLSamplerState
 
     private(set) var texture: MTLTexture?
     private(set) var textureWidth: Int = 0
     private(set) var textureHeight: Int = 0
+    private var mipmapsDirty: Bool = true
 
     // Pre-baked ruler glyph atlas (rebuilt only when scale / isDark / darkRulerRgb changes).
     private let rulerFont: CTFont = CTFontCreateUIFontForLanguage(.userFixedPitch, 8.5, nil)
@@ -792,12 +800,20 @@ private final class MetalCanvasBackend {
         linearDesc.sAddressMode = .clampToEdge
         linearDesc.tAddressMode = .clampToEdge
 
+        let trilinearDesc = MTLSamplerDescriptor()
+        trilinearDesc.minFilter = .linear
+        trilinearDesc.magFilter = .linear
+        trilinearDesc.mipFilter = .linear
+        trilinearDesc.sAddressMode = .clampToEdge
+        trilinearDesc.tAddressMode = .clampToEdge
+
         guard let canvasPipeline = try? device.makeRenderPipelineState(descriptor: canvasDesc),
               let shadowPipeline = try? device.makeRenderPipelineState(descriptor: shadowDesc),
               let solidPipeline = try? device.makeRenderPipelineState(descriptor: solidDesc),
               let glyphPipeline = try? device.makeRenderPipelineState(descriptor: glyphDesc),
               let nearestSampler = device.makeSamplerState(descriptor: nearestDesc),
-              let linearSampler = device.makeSamplerState(descriptor: linearDesc) else {
+              let linearSampler = device.makeSamplerState(descriptor: linearDesc),
+              let trilinearSampler = device.makeSamplerState(descriptor: trilinearDesc) else {
             return nil
         }
 
@@ -809,6 +825,7 @@ private final class MetalCanvasBackend {
         self.glyphPipeline = glyphPipeline
         self.nearestSampler = nearestSampler
         self.linearSampler = linearSampler
+        self.trilinearSampler = trilinearSampler
         self.uiVertices.reserveCapacity(4096)
         self.labelAsciiScratch.reserveCapacity(16)
     }
@@ -835,7 +852,7 @@ private final class MetalCanvasBackend {
                 pixelFormat: .bgra8Unorm,
                 width: width,
                 height: height,
-                mipmapped: false
+                mipmapped: true
             )
             desc.usage = [.shaderRead]
             guard let created = device.makeTexture(descriptor: desc) else {
@@ -850,6 +867,7 @@ private final class MetalCanvasBackend {
             texture = created
             textureWidth = width
             textureHeight = height
+            mipmapsDirty = true
             return true
         }
         guard let tex = texture else { return false }
@@ -860,6 +878,7 @@ private final class MetalCanvasBackend {
                 withBytes: bytes,
                 bytesPerRow: width * 4
             )
+            mipmapsDirty = true
             return true
         }
         let clampedX = min(max(0, x), width - 1)
@@ -873,6 +892,7 @@ private final class MetalCanvasBackend {
             withBytes: bytes,
             bytesPerRow: rw * 4
         )
+        mipmapsDirty = true
         return true
     }
 
@@ -1542,6 +1562,28 @@ private final class MetalCanvasBackend {
             }
         }
 
+        let canvasWInt = max(1, renderer.canvasWidth)
+        let canvasHInt = max(1, renderer.canvasHeight)
+        let effectiveScale = Double(z) * Double(safeScale)
+        let filterTier = CanvasSurfaceRenderer.resolveFilterTier(
+            mode: renderer.canvasFilterMode,
+            effectiveScale: effectiveScale,
+            canvasWidth: canvasWInt,
+            canvasHeight: canvasHInt,
+            rotationDeg: renderer.rotationDeg
+        )
+
+        if scissorW > 0, scissorH > 0,
+           filterTier == .trilinear,
+           mipmapsDirty,
+           let tex = texture,
+           tex.mipmapLevelCount > 1,
+           let blit = cmdBuf.makeBlitCommandEncoder() {
+            blit.generateMipmaps(for: tex)
+            blit.endEncoding()
+            mipmapsDirty = false
+        }
+
         let passDesc = MTLRenderPassDescriptor()
         passDesc.colorAttachments[0].texture = targetTexture
         passDesc.colorAttachments[0].loadAction = .clear
@@ -1611,7 +1653,16 @@ private final class MetalCanvasBackend {
             encoder.setRenderPipelineState(canvasPipeline)
             encoder.setVertexBytes(&canvasVerts, length: MemoryLayout<MetalCanvasVertex>.stride * 4, index: 0)
             encoder.setFragmentTexture(tex, index: 0)
-            encoder.setFragmentSamplerState(nearestSampler, index: 0)
+            let canvasSampler: MTLSamplerState
+            switch filterTier {
+            case .nearest:
+                canvasSampler = nearestSampler
+            case .bilinear:
+                canvasSampler = linearSampler
+            case .trilinear:
+                canvasSampler = trilinearSampler
+            }
+            encoder.setFragmentSamplerState(canvasSampler, index: 0)
             encoder.setFragmentBytes(&uniforms, length: MemoryLayout<MetalCanvasUniforms>.stride, index: 0)
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
 
@@ -2611,8 +2662,38 @@ private final class CanvasSurfaceRenderer {
     var stylusPressureEnabled: Bool = true
     var isDark: Bool = true
     var darkBrightness: Double = 0.50
+    var canvasFilterMode: Int = 0
     private var lastDarkCanvasRgb: UInt32 = 0x282828
     private var lastDarkRulerRgb: UInt32 = 0x323232
+
+    static func resolveFilterTier(
+        mode: Int,
+        effectiveScale: Double,
+        canvasWidth: Int,
+        canvasHeight: Int,
+        rotationDeg: Double
+    ) -> CanvasFilterTier {
+        if mode == 2 {
+            return .nearest
+        }
+        let rotRem = ((rotationDeg.truncatingRemainder(dividingBy: 90.0)) + 90.0)
+            .truncatingRemainder(dividingBy: 90.0)
+        let isOrthogonal = rotRem < 0.05 || rotRem > 89.95
+        let isExactOneToOne = isOrthogonal && abs(effectiveScale - 1.0) < 0.01
+        if mode == 0 && max(canvasWidth, canvasHeight) <= 512 {
+            return .nearest
+        }
+        if effectiveScale >= 2.0 {
+            return .nearest
+        }
+        if isExactOneToOne {
+            return .nearest
+        }
+        if effectiveScale < 1.0 {
+            return .trilinear
+        }
+        return .bilinear
+    }
 
     func currentRulerSignature(viewSize: CGSize, scale: CGFloat) -> RulerSignature {
         RulerSignature(
@@ -2754,6 +2835,11 @@ private final class CanvasSurfaceRenderer {
             darkBrightness = props.darkBrightness
             change.viewportOrAppearanceChanged = true
         }
+        let nextFilterMode = Int(props.canvasFilterMode)
+        if nextFilterMode != canvasFilterMode {
+            canvasFilterMode = nextFilterMode
+            change.viewportOrAppearanceChanged = true
+        }
         if props.revision != lastPropRevision {
             lastPropRevision = props.revision
             change.revisionChanged = true
@@ -2790,7 +2876,7 @@ private final class CanvasSurfaceRenderer {
             bitmapInfo: bitmapInfo,
             provider: provider,
             decode: nil,
-            shouldInterpolate: false,
+            shouldInterpolate: true,
             intent: .defaultIntent
         )
     }
@@ -3280,7 +3366,7 @@ private final class CanvasSurfaceRenderer {
 
     /// Software fallback renderer (used only when Metal device is unavailable): renders darkroom
     /// backdrop, checkerboard, composited BGRA8 canvas, overlays, brush cursor, and 18px rulers into `CGContext`.
-    func draw(in ctx: CGContext, viewSize: CGSize) {
+    func draw(in ctx: CGContext, viewSize: CGSize, scale: CGFloat = 1.0) {
         let bounds = CGRect(origin: .zero, size: viewSize)
         let r = Self.rulerThickness
         let paintW = max(1.0, viewSize.width - r)
@@ -3335,10 +3421,26 @@ private final class CanvasSurfaceRenderer {
         ctx.clip(to: canvasRect)
         drawCheckerboard(in: ctx, rect: canvasRect, zoom: z)
 
-        // Composited Premultiplied BGRA8 bitmap (strict nearest-neighbor at all zoom levels)
+        // Composited Premultiplied BGRA8 bitmap with Krita-style Smart / Smooth / Nearest filtering
         if let cgImage = cachedImage {
             ctx.saveGState()
-            ctx.interpolationQuality = .none
+            let safeScale = max(1.0, Double(scale))
+            let effectiveScale = Double(z) * safeScale
+            let filterTier = Self.resolveFilterTier(
+                mode: canvasFilterMode,
+                effectiveScale: effectiveScale,
+                canvasWidth: max(1, canvasWidth),
+                canvasHeight: max(1, canvasHeight),
+                rotationDeg: rotationDeg
+            )
+            switch filterTier {
+            case .nearest:
+                ctx.interpolationQuality = .none
+            case .bilinear:
+                ctx.interpolationQuality = .medium
+            case .trilinear:
+                ctx.interpolationQuality = .high
+            }
             // Flip locally so row 0 renders at top-left in a top-left-origin context.
             ctx.translateBy(x: 0, y: ch)
             ctx.scaleBy(x: 1.0, y: -1.0)
@@ -5530,7 +5632,7 @@ private final class MacCanvasSurfaceView: NSView {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         _ = renderer.maybeAutoFitViewport(viewSize: bounds.size)
         _ = renderer.pollAndSyncDetailed(force: false)
-        renderer.draw(in: ctx, viewSize: bounds.size)
+        renderer.draw(in: ctx, viewSize: bounds.size, scale: currentBackingScale)
         renderer.perfMonitor.recordPresentedFrame(
             frameStartTime: frameStart,
             presentTime: CACurrentMediaTime()
@@ -7088,7 +7190,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
         _ = renderer.maybeAutoFitViewport(viewSize: bounds.size)
         _ = renderer.pollAndSyncDetailed(force: false)
-        renderer.draw(in: ctx, viewSize: bounds.size)
+        renderer.draw(in: ctx, viewSize: bounds.size, scale: currentDisplayScale)
         renderer.perfMonitor.recordPresentedFrame(
             frameStartTime: frameStart,
             presentTime: CACurrentMediaTime()

@@ -77,6 +77,23 @@ function wrapAngleRad(rad) {
   return a;
 }
 
+const FILTER_TIER_NEAREST = 0;
+const FILTER_TIER_BILINEAR = 1;
+const FILTER_TIER_TRILINEAR_MIPMAP = 2;
+
+function resolveCanvasFilterTier(mode, effectiveScale, cw, ch, rotationDeg) {
+  if (mode === 2) return FILTER_TIER_NEAREST;
+  const rot = Number.isFinite(rotationDeg) ? rotationDeg : 0;
+  const rotRem = ((rot % 90) + 90) % 90;
+  const isOrthogonal = rotRem < 0.05 || rotRem > 89.95;
+  const isExactOneToOne = isOrthogonal && Math.abs(effectiveScale - 1.0) < 0.01;
+  if (mode === 0 && Math.max(cw, ch) <= 512) return FILTER_TIER_NEAREST;
+  if (effectiveScale >= 2.0) return FILTER_TIER_NEAREST;
+  if (isExactOneToOne) return FILTER_TIER_NEAREST;
+  if (effectiveScale < 1.0) return FILTER_TIER_TRILINEAR_MIPMAP;
+  return FILTER_TIER_BILINEAR;
+}
+
 function selectRulerStep(zoom) {
   const z = Math.max(0.05, zoom);
   for (let i = 0; i < RULER_STEPS.length; i++) {
@@ -313,7 +330,8 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     tex: null,
     texW: 0,
     texH: 0,
-    texFilterLinear: false,
+    texFilterMode: -1,
+    mipmapsDirty: true,
     maxTexSize: 8192,
     lost: false,
     u: null,
@@ -337,7 +355,8 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     glState.tex = tex;
     glState.texW = 0;
     glState.texH = 0;
-    glState.texFilterLinear = false;
+    glState.texFilterMode = -1;
+    glState.mipmapsDirty = true;
     glState.maxTexSize = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) || 8192;
     glState.u = {
       viewSizePx: gl.getUniformLocation(program, "u_viewSizePx"),
@@ -376,6 +395,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       gl.UNSIGNED_BYTE,
       new Uint8Array(4)
     );
+    glState.mipmapsDirty = true;
     gl.useProgram(program);
     gl.uniform1i(glState.u.tex, 0);
     glState.lost = false;
@@ -572,6 +592,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     showRulers: true,
     showPixelGrid: false,
     propShowPixelGrid: false,
+    canvasFilterMode: 0,
     mirrorPreview: false,
     blackWhitePreview: false,
     hasActiveOverlay: false,
@@ -785,6 +806,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       );
       glState.texW = w;
       glState.texH = h;
+      glState.mipmapsDirty = true;
       return true;
     }
     if (!offscreen || !offCtx) return false;
@@ -835,6 +857,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
           copy
         );
       }
+      glState.mipmapsDirty = true;
       return true;
     }
 
@@ -2170,9 +2193,35 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, glState.tex);
 
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    glState.texFilterLinear = false;
+    const effectiveScale = z * dpr;
+    const filterTier = resolveCanvasFilterTier(
+      state.canvasFilterMode,
+      effectiveScale,
+      cw,
+      ch,
+      state.rotationDeg
+    );
+    if (filterTier === FILTER_TIER_TRILINEAR_MIPMAP) {
+      if (glState.mipmapsDirty && glState.texW > 0 && glState.texH > 0) {
+        gl.generateMipmap(gl.TEXTURE_2D);
+        glState.mipmapsDirty = false;
+      }
+      if (glState.texFilterMode !== FILTER_TIER_TRILINEAR_MIPMAP) {
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        glState.texFilterMode = FILTER_TIER_TRILINEAR_MIPMAP;
+      }
+    } else if (filterTier === FILTER_TIER_BILINEAR) {
+      if (glState.texFilterMode !== FILTER_TIER_BILINEAR) {
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        glState.texFilterMode = FILTER_TIER_BILINEAR;
+      }
+    } else if (glState.texFilterMode !== FILTER_TIER_NEAREST) {
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      glState.texFilterMode = FILTER_TIER_NEAREST;
+    }
 
     const [bgR, bgG, bgB] = state.isDark
       ? rgbFloatsFromPacked(state.darkCanvasBgRgb, 0)
@@ -2296,7 +2345,22 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
     // Composited RGBA canvas image (mirror & B&W proof are baked in by renderCompositeRgba)
     if (state.hasPixels && offW > 0 && offH > 0 && offscreen) {
-      ctx2d.imageSmoothingEnabled = false;
+      const filterTier = resolveCanvasFilterTier(
+        state.canvasFilterMode,
+        z * dpr,
+        cw,
+        ch,
+        state.rotationDeg
+      );
+      if (filterTier === FILTER_TIER_TRILINEAR_MIPMAP) {
+        ctx2d.imageSmoothingEnabled = true;
+        ctx2d.imageSmoothingQuality = "high";
+      } else if (filterTier === FILTER_TIER_BILINEAR) {
+        ctx2d.imageSmoothingEnabled = true;
+        ctx2d.imageSmoothingQuality = "medium";
+      } else {
+        ctx2d.imageSmoothingEnabled = false;
+      }
       ctx2d.drawImage(offscreen, 0, 0, cw, ch);
     }
 
@@ -2362,6 +2426,8 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     glState.lost = true;
     glState.texW = 0;
     glState.texH = 0;
+    glState.mipmapsDirty = true;
+    glState.texFilterMode = -1;
   };
 
   const onWebGLContextRestored = () => {
@@ -3277,6 +3343,11 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     const gridChanged = nextGrid !== state.propShowPixelGrid;
     state.propShowPixelGrid = nextGrid;
 
+    const nextFilterMode =
+      typeof props.canvasFilterMode === "function" ? Number(props.canvasFilterMode()) || 0 : 0;
+    const filterModeChanged = nextFilterMode !== state.canvasFilterMode;
+    state.canvasFilterMode = nextFilterMode;
+
     const nextBw = Boolean(props.monochromePreview());
     const bwChanged = nextBw !== state.blackWhitePreview;
     state.blackWhitePreview = nextBw;
@@ -3314,6 +3385,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       dimsChanged ||
       viewPropChanged ||
       gridChanged ||
+      filterModeChanged ||
       bwChanged ||
       mirrorChanged
     ) {

@@ -551,6 +551,17 @@ pub mod misarin {
         SoftNeutral,
     }
 
+    /// Viewport canvas scaling / resampling filter mode.
+    #[value]
+    pub enum CanvasFilterMode {
+        #[label(tr! { "zh-Hans" => "智能", "zh-Hant" => "智慧", "en" => "Smart", "ja" => "スマート", "ko" => "스마트" })]
+        Smart,
+        #[label(tr! { "zh-Hans" => "平滑", "zh-Hant" => "平滑", "en" => "Smooth", "ja" => "スムーズ", "ko" => "부드럽게" })]
+        Smooth,
+        #[label(tr! { "zh-Hans" => "最邻近", "zh-Hant" => "最鄰近", "en" => "Nearest", "ja" => "ニアレスト", "ko" => "최근접" })]
+        Nearest,
+    }
+
     /// Four preference dialog tabs.
     #[value]
     pub enum PreferencesTab {
@@ -1376,6 +1387,8 @@ pub mod misarin {
         pub theme: AppThemeMode,
         pub dark_tone: DarkThemeTone,
         pub dark_brightness: f64,
+        pub canvas_filter_mode: CanvasFilterMode,
+        pub canvas_filter_mode_code: i64,
         #[content]
         pub runtime_palette_json: String,
         pub history_limit: i64,
@@ -2765,6 +2778,8 @@ pub mod misarin {
         fn set_dark_theme_tone(&mut self, tone: DarkThemeTone) -> Result<(), CommandError>;
         #[idempotent]
         fn set_dark_brightness(&mut self, brightness: f64) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_canvas_filter_mode(&mut self, mode: CanvasFilterMode) -> Result<(), CommandError>;
         #[idempotent]
         fn set_history_limit(&mut self, limit: i64) -> Result<(), CommandError>;
         #[idempotent]

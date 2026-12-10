@@ -877,6 +877,34 @@ fn char_idx_to_utf16(s: &str, char_idx: i32) -> u32 {
     utf16
 }
 
+fn resolve_canvas_filter_tier(
+    mode: i64,
+    effective_scale: f64,
+    cw: u32,
+    ch: u32,
+    rotation_deg: f64,
+) -> u8 {
+    if mode == 2 {
+        return 0;
+    }
+    let rot_rem = ((rotation_deg % 90.0) + 90.0) % 90.0;
+    let is_orthogonal = rot_rem < 0.05 || rot_rem > 89.95;
+    let is_exact_one_to_one = is_orthogonal && (effective_scale - 1.0).abs() < 0.01;
+    if mode == 0 && cw.max(ch) <= 512 {
+        return 0;
+    }
+    if effective_scale >= 2.0 {
+        return 0;
+    }
+    if is_exact_one_to_one {
+        return 0;
+    }
+    if effective_scale < 1.0 {
+        return 2;
+    }
+    1
+}
+
 struct CanvasState {
     dirty_buf: Vec<u8>,
     surface: Option<cairo::ImageSurface>,
@@ -906,6 +934,7 @@ struct CanvasState {
     show_pixel_grid: bool,
     monochrome_preview: bool,
     mirror_preview: bool,
+    canvas_filter_mode: i64,
     touch_drawing_enabled: bool,
     stylus_pressure_enabled: bool,
     is_dark: bool,
@@ -973,6 +1002,7 @@ impl CanvasState {
             show_pixel_grid: false,
             monochrome_preview: false,
             mirror_preview: false,
+            canvas_filter_mode: 0,
             touch_drawing_enabled: true,
             stylus_pressure_enabled: true,
             is_dark: true,
@@ -1808,7 +1838,7 @@ impl CanvasState {
         }
     }
 
-    fn draw(&mut self, cr: &cairo::Context, width: i32, height: i32) {
+    fn draw(&mut self, cr: &cairo::Context, width: i32, height: i32, scale_factor: f64) {
         if self.surface.is_none() {
             self.sync_from_bridge(true);
         }
@@ -1862,11 +1892,24 @@ impl CanvasState {
             let _ = cr.paint();
         }
 
-        // Composited RGBA canvas image (strict nearest-neighbor at all zoom levels)
+        // Composited RGBA canvas image (Krita-aligned Smart / Smooth / Nearest filtering)
         if let Some(ref surface) = self.surface {
+            let effective_scale = z * scale_factor.max(1.0);
+            let tier = resolve_canvas_filter_tier(
+                self.canvas_filter_mode,
+                effective_scale,
+                self.canvas_width.max(1),
+                self.canvas_height.max(1),
+                self.rotation_deg,
+            );
+            let filter = match tier {
+                0 => cairo::Filter::Nearest,
+                2 => cairo::Filter::Good,
+                _ => cairo::Filter::Bilinear,
+            };
             let _ = cr.set_source_surface(surface, 0.0, 0.0);
             let pattern = cr.source();
-            pattern.set_filter(cairo::Filter::Nearest);
+            pattern.set_filter(filter);
             let _ = cr.paint();
         }
 
@@ -2668,9 +2711,10 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
     {
         let state = state.clone();
         let im_draw = im.clone();
-        area.set_draw_func(move |_da, cr, w, h| {
+        area.set_draw_func(move |da, cr, w, h| {
             let mut st = state.borrow_mut();
-            st.draw(cr, w, h);
+            let scale_factor = da.scale_factor().max(1) as f64;
+            st.draw(cr, w, h, scale_factor);
             st.update_im_cursor_location(&im_draw, w as f64, h as f64);
         });
     }
@@ -4100,6 +4144,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             st.touch_drawing_enabled = (props.touch_drawing_enabled)();
             st.stylus_pressure_enabled = (props.stylus_pressure_enabled)();
             let _ = (props.dark_brightness)();
+            st.canvas_filter_mode = (props.canvas_filter_mode)();
             let rev = (props.revision)();
             let changed = rev != st.last_prop_rev;
             st.last_prop_rev = rev;

@@ -905,6 +905,29 @@ private class CanvasSurfaceHolder {
     }
 }
 
+private const val FILTER_TIER_NEAREST = 0
+private const val FILTER_TIER_BILINEAR = 1
+private const val FILTER_TIER_TRILINEAR_MIPMAP = 2
+
+private fun resolveCanvasFilterTier(
+    mode: Int,
+    effectiveScale: Double,
+    cw: Int,
+    ch: Int,
+    rotationDeg: Double,
+): Int {
+    if (mode == 2) return FILTER_TIER_NEAREST
+    val rot = if (rotationDeg.isFinite()) rotationDeg else 0.0
+    val rotRem = ((rot % 90.0) + 90.0) % 90.0
+    val isOrthogonal = rotRem < 0.05 || rotRem > 89.95
+    val isExactOneToOne = isOrthogonal && abs(effectiveScale - 1.0) < 0.01
+    if (mode == 0 && max(cw, ch) <= 512) return FILTER_TIER_NEAREST
+    if (effectiveScale >= 2.0) return FILTER_TIER_NEAREST
+    if (isExactOneToOne) return FILTER_TIER_NEAREST
+    if (effectiveScale < 1.0) return FILTER_TIER_TRILINEAR_MIPMAP
+    return FILTER_TIER_BILINEAR
+}
+
 private fun selectRulerStep(zoom: Double, density: Float): Double {
     val steps = doubleArrayOf(
         1.0, 2.0, 5.0, 10.0, 20.0, 25.0, 50.0, 100.0, 200.0, 400.0, 500.0, 800.0, 1000.0, 2000.0,
@@ -1054,6 +1077,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
         props.monochromePreview,
         props.darkBrightness,
         props.showPixelGrid,
+        props.canvasFilterMode,
     ) {
         if (props.canvasWidth > 0) holder.canvasWidth = props.canvasWidth.toInt()
         if (props.canvasHeight > 0) holder.canvasHeight = props.canvasHeight.toInt()
@@ -1919,13 +1943,25 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
 
                     // Composited RGBA8 canvas bitmap
                     holder.imageBitmap?.let { bmp ->
+                        val filterTier = resolveCanvasFilterTier(
+                            mode = props.canvasFilterMode.toInt(),
+                            effectiveScale = z.toDouble() * d.toDouble(),
+                            cw = holder.canvasWidth.coerceAtLeast(1),
+                            ch = holder.canvasHeight.coerceAtLeast(1),
+                            rotationDeg = ov.rotationDeg,
+                        )
+                        val filterQuality = when (filterTier) {
+                            FILTER_TIER_TRILINEAR_MIPMAP -> FilterQuality.Medium
+                            FILTER_TIER_BILINEAR -> FilterQuality.Low
+                            else -> FilterQuality.None
+                        }
                         drawImage(
                             image = bmp,
                             srcOffset = IntOffset.Zero,
                             srcSize = IntSize(bmp.width, bmp.height),
                             dstOffset = IntOffset.Zero,
                             dstSize = IntSize(cw.toInt(), ch.toInt()),
-                            filterQuality = FilterQuality.None,
+                            filterQuality = filterQuality,
                         )
                     }
 

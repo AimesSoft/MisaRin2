@@ -42,7 +42,8 @@ use misa_rin_formats::{
     },
     preferences::{
         round_ratio, round_stroke_width, round_stroke_width_clamped, AppPreferences,
-        AppearanceTuning, BucketSwallowColorLineMode, DarkThemeTone as PrefDarkThemeTone,
+        AppearanceTuning, BucketSwallowColorLineMode, CanvasFilterMode as PrefCanvasFilterMode,
+        DarkThemeTone as PrefDarkThemeTone,
         LocaleOverride, PenStrokeSliderRange, SprayMode as PrefSprayMode,
         StrokePressureProfile as PrefPressureProfile, ThemeMode as PrefThemeMode,
         WorkspaceLayoutPreference,
@@ -56,7 +57,7 @@ use misa_rin_protocol::misarin::{
     AppLocale, AppThemeMode, BakeAtmosphere, BakeGroundMaterial, BakePreset, BakeQuality,
     BakeResolution, BedrockActionsModalState, BedrockBakeState, BedrockModelKind, BedrockState,
     BedrockViewMode, BitmapExportFormat, BrushPresetInfo, BrushShapeInfo, BrushShapeKind,
-    CanvasTool, ColorPickerMode, ColorState, Cube3dTextState, CubeExportFormat, CubeMaterialFace,
+    CanvasFilterMode, CanvasTool, ColorPickerMode, ColorState, Cube3dTextState, CubeExportFormat, CubeMaterialFace,
     DarkThemeTone, DialogKind, ExportDialogState, ExportModeKind, FilterKind, FilterSessionState,
     FloatingCardActionState, FloatingCardState, NamedOption, PaletteCardInfo, PaletteSwatchInfo,
     PerfMetrics, PluginModalFieldKind, PluginModalFieldState, PluginModalState, PreferencesState,
@@ -12942,6 +12943,10 @@ impl CoreState {
                 theme: theme_from_pref(self.prefs.theme_mode),
                 dark_tone: dark_tone_from_pref(self.appearance_tuning.dark_tone),
                 dark_brightness: (self.appearance_tuning.dark_brightness * 100.0).round() / 100.0,
+                canvas_filter_mode: canvas_filter_mode_from_pref(
+                    self.appearance_tuning.canvas_filter_mode,
+                ),
+                canvas_filter_mode_code: self.appearance_tuning.canvas_filter_mode.as_code(),
                 runtime_palette_json: if (self.cached_runtime_palette_brightness
                     - self.appearance_tuning.dark_brightness)
                     .abs()
@@ -13820,6 +13825,22 @@ pub fn dark_tone_to_pref(t: DarkThemeTone) -> PrefDarkThemeTone {
         DarkThemeTone::DeepGraphite => PrefDarkThemeTone::DeepGraphite,
         DarkThemeTone::BalancedGray => PrefDarkThemeTone::BalancedGray,
         DarkThemeTone::SoftNeutral => PrefDarkThemeTone::SoftNeutral,
+    }
+}
+
+pub fn canvas_filter_mode_from_pref(m: PrefCanvasFilterMode) -> CanvasFilterMode {
+    match m {
+        PrefCanvasFilterMode::Smart => CanvasFilterMode::Smart,
+        PrefCanvasFilterMode::Smooth => CanvasFilterMode::Smooth,
+        PrefCanvasFilterMode::Nearest => CanvasFilterMode::Nearest,
+    }
+}
+
+pub fn canvas_filter_mode_to_pref(m: CanvasFilterMode) -> PrefCanvasFilterMode {
+    match m {
+        CanvasFilterMode::Smart => PrefCanvasFilterMode::Smart,
+        CanvasFilterMode::Smooth => PrefCanvasFilterMode::Smooth,
+        CanvasFilterMode::Nearest => PrefCanvasFilterMode::Nearest,
     }
 }
 

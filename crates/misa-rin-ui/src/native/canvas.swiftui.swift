@@ -4692,6 +4692,8 @@ private final class MacCanvasSurfaceView: NSView {
     private var lastDispatchUptimeMs: Double = 0.0
     private var isTabletProximityActive = false
     private var isTabletEraser = false
+    private var activeStrokeIsStylus = false
+    private var lastStylusPressure: Double = 0.0
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
@@ -5547,23 +5549,41 @@ private final class MacCanvasSurfaceView: NSView {
     }
 
     private func deviceType(for event: NSEvent) -> UInt32 {
-        if event.subtype == .tabletPoint || event.subtype == .tabletProximity || isTabletProximityActive {
-            if event.pointingDeviceType == .eraser || isTabletEraser {
+        let hasTabletSubtype = event.subtype == .tabletPoint || event.subtype == .tabletProximity
+        let pointingDev = hasTabletSubtype ? event.pointingDeviceType : .unknown
+        if hasTabletSubtype || isTabletProximityActive || activeStrokeIsStylus {
+            if pointingDev == .eraser || isTabletEraser {
                 return BridgeDeviceType.stylusEraser
             }
-            if event.pointingDeviceType == .pen || event.pointingDeviceType == .cursor || isTabletProximityActive {
+            if pointingDev == .pen || pointingDev == .cursor || isTabletProximityActive || activeStrokeIsStylus {
                 return BridgeDeviceType.stylus
             }
         }
         return BridgeDeviceType.mouse
     }
 
-    private func normalizedPressure(for event: NSEvent, device: UInt32) -> Double {
+    private func normalizedPressure(for event: NSEvent, device: UInt32, kind: UInt32) -> Double {
         if device == BridgeDeviceType.stylus || device == BridgeDeviceType.stylusEraser {
             if !renderer.stylusPressureEnabled {
                 return 1.0
             }
-            return min(max(Double(event.pressure), 0.0), 1.0)
+            let raw = min(max(Double(event.pressure), 0.0), 1.0)
+            // Guard against synthetic AppKit .mouseEvent drags interleaved during an active
+            // tablet stroke (which report pressure == 0.0 and would otherwise collapse the stroke
+            // into a hairline mid-drag).
+            if kind == BridgePointerKind.move
+                && event.subtype != .tabletPoint
+                && raw <= 0.0001
+                && lastStylusPressure > 0.0001
+            {
+                return lastStylusPressure
+            }
+            if kind == BridgePointerKind.down || kind == BridgePointerKind.move {
+                if raw > 0.0001 || event.subtype == .tabletPoint {
+                    lastStylusPressure = raw
+                }
+            }
+            return raw
         }
         return 1.0
     }
@@ -5578,7 +5598,19 @@ private final class MacCanvasSurfaceView: NSView {
         }
         let canvasPt = renderer.viewToCanvas(local, viewSize: bounds.size)
         let dev = deviceType(for: event)
-        let pressure = normalizedPressure(for: event, device: dev)
+        if kind == BridgePointerKind.down {
+            activeStrokeIsStylus = (dev == BridgeDeviceType.stylus || dev == BridgeDeviceType.stylusEraser)
+            lastStylusPressure = 0.0
+        } else if kind == BridgePointerKind.move
+            && (dev == BridgeDeviceType.stylus || dev == BridgeDeviceType.stylusEraser)
+        {
+            activeStrokeIsStylus = true
+        }
+        let pressure = normalizedPressure(for: event, device: dev, kind: kind)
+        if kind == BridgePointerKind.up || kind == BridgePointerKind.cancel {
+            activeStrokeIsStylus = false
+            lastStylusPressure = 0.0
+        }
         let tiltX = (dev == BridgeDeviceType.stylus || dev == BridgeDeviceType.stylusEraser)
             ? Double(event.tilt.x) : 0.0
         let tiltY = (dev == BridgeDeviceType.stylus || dev == BridgeDeviceType.stylusEraser)

@@ -2350,6 +2350,8 @@ pub(crate) struct ActiveStrokeSmootherState {
     smooth_older: Option<CubicSmoothSample>,
     smooth_previous: Option<CubicSmoothSample>,
     smooth_prev_tangent: Point2,
+    /// C1 monotone PCHIP radius slope (dr / ds) at `smooth_older` for kink-free width curves.
+    smooth_prev_r_slope: f32,
     smooth_have_tangent: bool,
     /// True for `Pen` / `Eraser` when `!params.snap_to_pixel`.
     cubic_enabled: bool,
@@ -2381,6 +2383,7 @@ impl ActiveStrokeSmootherState {
             timestamp_ms: self.effective_ts_ms,
         });
         self.smooth_prev_tangent = Point2::ZERO;
+        self.smooth_prev_r_slope = 0.0;
         self.smooth_have_tangent = false;
         self.cubic_enabled = cubic_enabled;
         self.is_mouse = is_mouse;
@@ -2394,10 +2397,75 @@ impl ActiveStrokeSmootherState {
         self.smooth_older = None;
         self.smooth_previous = None;
         self.smooth_prev_tangent = Point2::ZERO;
+        self.smooth_prev_r_slope = 0.0;
         self.smooth_have_tangent = false;
         self.cubic_enabled = false;
         self.is_mouse = false;
     }
+}
+
+/// Fritsch-Carlson monotone-preserving C1 interior radius slope (`dr / ds`) across three samples.
+#[inline]
+fn pchip_radius_slope(r0: f32, r1: f32, r2: f32, h0: f32, h1: f32) -> f32 {
+    if h0 <= 1.0e-4 || h1 <= 1.0e-4 {
+        return 0.0;
+    }
+    let d0 = (r1 - r0) / h0;
+    let d1 = (r2 - r1) / h1;
+    if d0 * d1 <= 0.0 {
+        return 0.0;
+    }
+    let w1 = 2.0 * h1 + h0;
+    let w2 = h1 + 2.0 * h0;
+    let denom = (w1 / d0) + (w2 / d1);
+    if !denom.is_finite() || denom.abs() <= 1.0e-9 {
+        0.0
+    } else {
+        (w1 + w2) / denom
+    }
+}
+
+/// Clamp Hermite endpoint slopes to satisfy the Fritsch-Carlson strict monotonicity guarantee
+/// (zero overshoot, zero negative dip, C1 smooth shoulder transitions).
+#[inline]
+fn clamp_monotone_hermite_slopes(r0: f32, r1: f32, h: f32, mut m0: f32, mut m1: f32) -> (f32, f32) {
+    if h <= 1.0e-4 {
+        return (0.0, 0.0);
+    }
+    let d = (r1 - r0) / h;
+    if d.abs() <= 1.0e-6 {
+        return (0.0, 0.0);
+    }
+    if m0 * d <= 0.0 {
+        m0 = 0.0;
+    }
+    if m1 * d <= 0.0 {
+        m1 = 0.0;
+    }
+    let a = m0 / d;
+    let b = m1 / d;
+    let mag_sq = a * a + b * b;
+    if mag_sq > 9.0 {
+        let tau = 3.0 / mag_sq.sqrt();
+        m0 = tau * a * d;
+        m1 = tau * b * d;
+    }
+    (m0, m1)
+}
+
+#[inline]
+fn eval_cubic_hermite_radius(r0: f32, r1: f32, m0: f32, m1: f32, h: f32, t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+    let h10 = t3 - 2.0 * t2 + t;
+    let h01 = -2.0 * t3 + 3.0 * t2;
+    let h11 = t3 - t2;
+    let r = h00 * r0 + h10 * (m0 * h) + h01 * r1 + h11 * (m1 * h);
+    let lo = r0.min(r1);
+    let hi = r0.max(r1);
+    r.clamp(lo, hi)
 }
 
 #[inline]
@@ -7441,6 +7509,7 @@ impl CoreState {
                 Point2::new(x, y),
                 mapped_pressure,
                 raw_p,
+                uses_device_pressure,
                 modifiers,
                 timestamp_ms,
                 brush_params,
@@ -7644,6 +7713,7 @@ impl CoreState {
             waiting_for_first_move: sharp_peak_enabled,
             pending_start_stamp: false,
             start_raw_pressure: 1.0,
+            smoothed_stylus_pressure: None,
             sharp_peak_enabled,
             streamline_recording: false,
             streamline_samples: Vec::new(),
@@ -7700,9 +7770,10 @@ impl CoreState {
             max_x = max_x.max(chunk[0] + pad);
             max_y = max_y.max(chunk[1] + pad);
         }
-        if session.tile_undo_active {
-            if !self.active_doc_mut().restore_tile_undo_in_place() {
-                return false;
+        let restored_tile_rect = if session.tile_undo_active {
+            match self.active_doc_mut().restore_tile_undo_in_place() {
+                Some(rect) => Some(rect),
+                None => return false,
             }
         } else if let Some(backup) = session.pre_stroke_pixels.as_ref() {
             if let Some(idx) = self.active_doc().layer_index(&session.layer_id) {
@@ -7710,16 +7781,22 @@ impl CoreState {
                 doc.layers[idx].set_pixels_arc(backup.clone());
                 doc.layers[idx].overflow = None;
                 doc.layers[idx].thumb_dirty = true;
+                Some((0, 0, doc.width as i32, doc.height as i32))
             } else {
                 return false;
             }
         } else {
             return false;
-        }
+        };
+        let min_r_floor = if session.uses_device_pressure {
+            0.02f32
+        } else {
+            0.35f32
+        };
         let count = samples.len() / 3;
         let x0 = samples[0];
         let y0 = samples[1];
-        let r0 = samples[2].max(0.35);
+        let r0 = samples[2].max(min_r_floor);
         let mut seed = 1u32;
         let mut residual = 0.0f32;
         session.scratch_stamp_points.clear();
@@ -7727,10 +7804,10 @@ impl CoreState {
         for i in 1..count {
             let ax = samples[(i - 1) * 3];
             let ay = samples[(i - 1) * 3 + 1];
-            let ar = samples[(i - 1) * 3 + 2].max(0.35);
+            let ar = samples[(i - 1) * 3 + 2].max(min_r_floor);
             let bx = samples[i * 3];
             let by = samples[i * 3 + 1];
-            let br = samples[i * 3 + 2].max(0.35);
+            let br = samples[i * 3 + 2].max(min_r_floor);
             seed = seed.wrapping_add(1);
             cpu_brush_sample_segment_points_with_residual(
                 &mut session.scratch_stamp_points,
@@ -7755,8 +7832,8 @@ impl CoreState {
         }
         let end_x = samples[(count - 1) * 3];
         let end_y = samples[(count - 1) * 3 + 1];
-        let end_r = samples[(count - 1) * 3 + 2].max(0.35);
-        let end_step = (end_r.abs().max(0.5) * 2.0 * params.spacing.clamp(0.02, 2.5)).max(0.35);
+        let end_r = samples[(count - 1) * 3 + 2].max(min_r_floor);
+        let end_step = (end_r.abs().max(0.02) * 2.0 * params.spacing.clamp(0.02, 2.5)).max(0.25);
         let need_end_stamp = residual >= (end_step * 0.25).min(0.5);
         if params.is_hollow_active(session.is_erase) {
             session.hollow_stamp_points.clear();
@@ -7826,12 +7903,25 @@ impl CoreState {
                 );
             }
         }
-        if min_x.is_finite() && min_y.is_finite() && max_x.is_finite() && max_y.is_finite() {
-            self.active_doc_mut().mark_changed_rect(
-                min_x.floor() as i32,
-                min_y.floor() as i32,
-                max_x.ceil() as i32 + 1,
-                max_y.ceil() as i32 + 1,
+        let mut dirty_x0 = if min_x.is_finite() { min_x.floor() as i32 } else { i32::MAX };
+        let mut dirty_y0 = if min_y.is_finite() { min_y.floor() as i32 } else { i32::MAX };
+        let mut dirty_x1 = if max_x.is_finite() { max_x.ceil() as i32 + 1 } else { i32::MIN };
+        let mut dirty_y1 = if max_y.is_finite() { max_y.ceil() as i32 + 1 } else { i32::MIN };
+        if let Some((tx0, ty0, tx1, ty1)) = restored_tile_rect {
+            if tx0 < tx1 && ty0 < ty1 {
+                dirty_x0 = dirty_x0.min(tx0);
+                dirty_y0 = dirty_y0.min(ty0);
+                dirty_x1 = dirty_x1.max(tx1);
+                dirty_y1 = dirty_y1.max(ty1);
+            }
+        }
+        if dirty_x0 < dirty_x1 && dirty_y0 < dirty_y1 {
+            self.active_doc_mut().mark_layer_changed_rect(
+                &session.layer_id,
+                dirty_x0,
+                dirty_y0,
+                dirty_x1,
+                dirty_y1,
                 true,
             );
         }
@@ -9131,9 +9221,10 @@ impl CoreState {
                     && self.prefs.simulate_pen_pressure
                     && self.prefs.pen_pressure_profile == PrefPressureProfile::TaperEnds;
                 // 「两头尖 (TaperEnds)」自身负责起笔渐粗与收笔弧长出锋包络；
-                // 若同时启用画笔自带 sharp_peak 切线延长，会在抬笔后继续外延 45px 直刺，
-                // 把收笔渐细推到真实笔迹之外并造成画得越快尾部越不尖的错觉。
-                let sharp_enabled = !taper_ends_recording
+                // 真实数位板压感 (`uses_device_pressure`) 应完全忠实于硬件压感与亚像素光栅化，
+                // 绝不叠加伪造的倒推引线 (`waiting_for_first_move`) 或抬笔外延直刺 (`build_tail`)。
+                let sharp_enabled = !uses_device_pressure
+                    && !taper_ends_recording
                     && matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
                     && (self.prefs.auto_sharp_peak_enabled || params.auto_sharp_taper);
                 let mut pressure_sim = StrokePressureSimulator::new();
@@ -9151,7 +9242,7 @@ impl CoreState {
                     false,
                 );
                 let start_r = if uses_device_pressure {
-                    (base_radius * pressure.clamp(0.0, 1.0)).max(0.25) as f32
+                    (base_radius * pressure.clamp(0.0, 1.0)).max(0.02) as f32
                 } else if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
                     && (self.prefs.simulate_pen_pressure || sharp_enabled)
                 {
@@ -9219,6 +9310,10 @@ impl CoreState {
                             // round blob onto the canvas before real pressure arrives.
                             session.pending_start_stamp = true;
                             session.start_raw_pressure = raw_pressure;
+                            session.smoothed_stylus_pressure = Some(pressure.clamp(0.0, 1.0));
+                            session
+                                .stabilizer
+                                .start_with_pressure(pos, pressure.clamp(0.0, 1.0));
                         } else {
                             self.commit_start_stamp_for_session(&mut session, start_r, params);
                         }
@@ -9283,6 +9378,7 @@ impl CoreState {
         pos: Point2,
         pressure: f64,
         raw_pressure: f64,
+        uses_device_pressure: bool,
         modifiers: u32,
         timestamp_ms: f64,
         params: BrushDrawParams,
@@ -9420,6 +9516,51 @@ impl CoreState {
                 true
             }
             CanvasTool::Pen | CanvasTool::Eraser => {
+                // Dynamic stylus promotion: if pointerdown fell back to `DEVICE_MOUSE` (e.g.
+                // Wayland/AppKit missed initial proximity) and pointermove now delivers real
+                // stylus pressure, upgrade the active stroke cleanly instead of staying locked
+                // at constant full-width mouse radius.
+                if !session.uses_device_pressure && uses_device_pressure {
+                    session.uses_device_pressure = true;
+                    session.sharp_peak_enabled = false;
+                    session.waiting_for_first_move = false;
+                    self.stroke_smoother.is_mouse = false;
+                    self.stroke_smoother.pending_mouse_pos = None;
+                    let init_p = pressure.clamp(0.0, 1.0);
+                    session.smoothed_stylus_pressure = Some(init_p);
+                    session
+                        .stabilizer
+                        .start_with_pressure(session.anchor_point, init_p);
+                    if !session.has_curve_control && session.tile_undo_active {
+                        if let Some((tx0, ty0, tx1, ty1)) =
+                            self.active_doc_mut().restore_tile_undo_in_place()
+                        {
+                            if tx0 < tx1 && ty0 < ty1 {
+                                self.active_doc_mut().mark_layer_changed_rect(
+                                    &session.layer_id,
+                                    tx0,
+                                    ty0,
+                                    tx1,
+                                    ty1,
+                                    true,
+                                );
+                            }
+                        }
+                        let upgraded_r = (session.base_radius * init_p).max(0.02) as f32;
+                        session.last_radius = upgraded_r;
+                        session.prev_control_radius = upgraded_r;
+                        session.start_raw_pressure = raw_pressure;
+                        session.pending_start_stamp = true;
+                        session.stroke_residual = 0.0;
+                        if let Some(prev) = self.stroke_smoother.smooth_previous.as_mut() {
+                            prev.radius = upgraded_r;
+                        }
+                        if session.streamline_recording && session.streamline_samples.len() >= 3 {
+                            session.streamline_samples[2] = upgraded_r;
+                        }
+                    }
+                }
+
                 // Spatial stair-step suppression for raw mouse input when stabilizer == 0
                 // and brush is NOT snap_to_pixel (eliminates Windows 150% DPI 0.67px 90-degree stairs).
                 let use_mouse_stair_filter = self.stroke_smoother.cubic_enabled
@@ -9439,9 +9580,13 @@ impl CoreState {
                     self.stroke_smoother.pending_mouse_pos = None;
                 }
 
-                let stabilized = session
+                let (stabilized, stab_pressure) = session
                     .stabilizer
-                    .filter_with_raw_strength(pos, self.prefs.stroke_stabilizer_strength);
+                    .filter_with_pressure_and_raw_strength(
+                        pos,
+                        pressure,
+                        self.prefs.stroke_stabilizer_strength,
+                    );
                 // Global perspective ruler snapping when perspective guide is active.
                 let target = self
                     .active_doc_mut()
@@ -9470,14 +9615,50 @@ impl CoreState {
                 let sample_ts = self.stroke_smoother.effective_ts_ms;
 
                 let target_r = if session.uses_device_pressure {
-                    let _ = session.pressure_simulator.sample_next_radius(
-                        session.prev_control_point,
-                        target,
-                        Some(timestamp_ms),
-                        Some(dt),
-                        Some(pressure),
-                    );
-                    (session.base_radius * pressure.clamp(0.0, 1.0)).max(0.25) as f32
+                    let effective_p = if self.prefs.stroke_stabilizer_strength > 0.0001 {
+                        // Stabilizer already smoothed position & pressure in lockstep.
+                        session.smoothed_stylus_pressure = Some(stab_pressure);
+                        stab_pressure
+                    } else {
+                        // Distance- & gradient-adaptive hardware pressure filter (Krita distance-domain
+                        // philosophy): stays ultra-responsive for normal continuous pressure curves while
+                        // unfolding abrupt single-frame pressure cliffs (e.g. rapid flick / nib-switch
+                        // rat-tail drops from 0.55 -> 0.02 in one 60Hz frame) into a smooth natural taper.
+                        let cur_p = pressure.clamp(0.0, 1.0);
+                        let filtered_p = if let Some(prev_p) = session.smoothed_stylus_pressure {
+                            if session.pending_start_stamp
+                                && (session.start_raw_pressure <= 0.001
+                                    || ((session.start_raw_pressure - 0.5).abs() < 0.015
+                                        && raw_pressure > 0.001
+                                        && raw_pressure < 0.35))
+                            {
+                                // Seed directly from first real pressure sample rather than
+                                // dragging a bogus 0.0 / 0.5 pointerdown placeholder.
+                                cur_p
+                            } else {
+                                let step_dist = session.prev_control_point.distance(target).max(0.0);
+                                let dp = (cur_p - prev_p).abs();
+                                let shock = ((dp - 0.06) / 0.42).clamp(0.0, 1.0);
+                                let shock_lambda = (session.base_radius * 2.4).clamp(20.0, 76.0);
+                                let lambda = 4.0 + (shock_lambda - 4.0) * shock;
+                                let alpha_dist = if step_dist > 0.05 {
+                                    1.0 - (-step_dist / lambda).exp()
+                                } else {
+                                    1.0 - (-dt / 6.0).exp()
+                                };
+                                // Prevent single-frame cliff drops from slamming straight to the floor
+                                // and dragging a long thin rat-tail across subsequent sparse frames.
+                                let max_alpha = 0.96 - 0.40 * shock;
+                                let alpha = alpha_dist.clamp(0.18, max_alpha);
+                                (prev_p + (cur_p - prev_p) * alpha).clamp(0.0, 1.0)
+                            }
+                        } else {
+                            cur_p
+                        };
+                        session.smoothed_stylus_pressure = Some(filtered_p);
+                        filtered_p
+                    };
+                    (session.base_radius * effective_p.clamp(0.0, 1.0)).max(0.02) as f32
                 } else if self.prefs.simulate_pen_pressure || session.sharp_peak_enabled {
                     session
                         .pressure_simulator
@@ -9505,6 +9686,7 @@ impl CoreState {
                             && (session.start_raw_pressure <= 0.001 || is_w3c_placeholder_half)
                         {
                             session.start_raw_pressure = raw_pressure;
+                            session.smoothed_stylus_pressure = Some(pressure.clamp(0.0, 1.0));
                             session.last_radius = target_r;
                             session.prev_control_radius = target_r;
                             if let Some(prev) = self.stroke_smoother.smooth_previous.as_mut() {
@@ -9520,11 +9702,11 @@ impl CoreState {
                     }
 
                     let resolved_start_r = if session.start_raw_pressure <= 0.001 {
-                        0.25f32
+                        0.02f32
                     } else if is_w3c_placeholder_half {
-                        (target_r * 0.5).max(0.25)
+                        (target_r * 0.5).max(0.02)
                     } else {
-                        session.last_radius.max(0.25)
+                        session.last_radius.max(0.02)
                     };
                     session.last_radius = resolved_start_r;
                     session.prev_control_radius = resolved_start_r;
@@ -9535,15 +9717,17 @@ impl CoreState {
                         session.streamline_samples[2] = resolved_start_r;
                     }
                     session.pending_start_stamp = false;
-                    self.commit_start_stamp_for_session(&mut session, resolved_start_r, params);
+                    if resolved_start_r > 0.05 {
+                        self.commit_start_stamp_for_session(&mut session, resolved_start_r, params);
+                    }
                 }
 
-                // Auto sharp peak lead-in along initial stroke tangent.
+                // Auto sharp peak lead-in along initial stroke tangent (non-stylus only).
                 if session.waiting_for_first_move {
                     let dist_start = session.anchor_point.distance(target);
                     if dist_start > 0.5 {
                         session.waiting_for_first_move = false;
-                        if session.sharp_peak_enabled {
+                        if session.sharp_peak_enabled && !session.uses_device_pressure {
                             let tip_r = (session.base_radius * 0.09)
                                 .min(session.last_radius as f64 * 0.5)
                                 .max(0.25) as f32;
@@ -10277,9 +10461,9 @@ impl CoreState {
                         // Ultra-fast flick (pointerdown -> pointerup without intermediate move):
                         // stamp the resolved start tip before drawing the single stroke segment.
                         let resolved_start_r = if session.start_raw_pressure <= 0.001 {
-                            0.25f32
+                            0.02f32
                         } else {
-                            session.last_radius.max(0.25)
+                            session.last_radius.max(0.02)
                         };
                         session.last_radius = resolved_start_r;
                         session.prev_control_radius = resolved_start_r;
@@ -10290,12 +10474,14 @@ impl CoreState {
                             session.streamline_samples[2] = resolved_start_r;
                         }
                         session.pending_start_stamp = false;
-                        self.commit_start_stamp_for_session(&mut session, resolved_start_r, params);
+                        if resolved_start_r > 0.05 {
+                            self.commit_start_stamp_for_session(&mut session, resolved_start_r, params);
+                        }
                     }
                 }
 
                 let end_r = if session.uses_device_pressure {
-                    (session.base_radius * pressure.clamp(0.0, 1.0)).max(0.25) as f32
+                    (session.base_radius * pressure.clamp(0.0, 1.0)).max(0.02) as f32
                 } else {
                     session.prev_control_radius.max(0.5)
                 };
@@ -10396,11 +10582,9 @@ impl CoreState {
                     // Krita `finish_smoothing`: emit the final cubic segment (`older -> prev`).
                     let _ = self.finish_cubic_smoothing(&mut session, params);
 
-                    // Auto sharp peak exit taper along final stroke tangent.
+                    // Auto sharp peak exit taper along final stroke tangent (non-stylus only).
                     let mut drew_tail = false;
-                    if session.sharp_peak_enabled
-                        && !(session.uses_device_pressure && session.last_radius <= 0.6)
-                    {
+                    if session.sharp_peak_enabled && !session.uses_device_pressure {
                         let tail_prev = self
                             .stroke_smoother
                             .smooth_older
@@ -10848,7 +11032,11 @@ impl CoreState {
         radius: f32,
         params: BrushDrawParams,
     ) {
-        let r = radius.max(0.25);
+        let r = if session.uses_device_pressure {
+            radius.max(0.02)
+        } else {
+            radius.max(0.25)
+        };
         if params.is_hollow_active(session.is_erase) {
             session.hollow_stamp_points.push(StampPoint {
                 x: session.anchor_point.x as f32,
@@ -10905,10 +11093,11 @@ impl CoreState {
         let mut residual = session.stroke_residual as f32;
         let mut cur_pt = p0;
         let mut cur_r = r0;
+        let min_r = if session.uses_device_pressure { 0.02 } else { 0.25 };
         for step_idx in 1..=subdivs {
             let t = step_idx as f64 / subdivs as f64;
             let next_pt = p0.lerp(p1, t);
-            let next_r = (r0 + (r1 - r0) * t as f32).max(0.25);
+            let next_r = (r0 + (r1 - r0) * t as f32).max(min_r);
             session.seed = session.seed.wrapping_add(1);
             cpu_brush_sample_segment_points_with_residual(
                 &mut session.scratch_stamp_points,
@@ -10984,6 +11173,8 @@ impl CoreState {
         p1: CubicSmoothSample,
         tangent1: Point2,
         tangent2: Point2,
+        r_slope0: f32,
+        r_slope1: f32,
         params: BrushDrawParams,
     ) -> bool {
         let (c1, c2) = bezier_controls_from_tangents(p0.pos, p1.pos, tangent1, tangent2);
@@ -10998,15 +11189,28 @@ impl CoreState {
         let chord_target = (approx_step * 0.5).clamp(0.5, 2.0) as f64;
         let subdivs = ((length / chord_target).ceil() as usize).clamp(4, 64);
 
+        let seg_len_f32 = length as f32;
+        let (m0, m1) =
+            clamp_monotone_hermite_slopes(p0.radius, p1.radius, seg_len_f32, r_slope0, r_slope1);
+        let min_r = if session.uses_device_pressure { 0.02 } else { 0.25 };
+
         session.scratch_stamp_points.clear();
         let cm_dims = session.custom_mask.as_ref().map(|(w, h, _)| (*w, *h));
         let mut residual = session.stroke_residual as f32;
         let mut cur_pt = p0.pos;
-        let mut cur_r = p0.radius.max(0.25);
+        let mut cur_r = p0.radius.max(min_r);
         for i in 1..=subdivs {
             let t = i as f64 / subdivs as f64;
             let next_pt = cubic_bezier_point(p0.pos, c1, c2, p1.pos, t);
-            let next_r = (p0.radius + (p1.radius - p0.radius) * t as f32).max(0.25);
+            let next_r = eval_cubic_hermite_radius(
+                p0.radius,
+                p1.radius,
+                m0,
+                m1,
+                seg_len_f32,
+                t as f32,
+            )
+            .max(min_r);
             session.seed = session.seed.wrapping_add(1);
             cpu_brush_sample_segment_points_with_residual(
                 &mut session.scratch_stamp_points,
@@ -11060,6 +11264,12 @@ impl CoreState {
         }
         if !self.stroke_smoother.smooth_have_tangent {
             self.stroke_smoother.smooth_prev_tangent = cubic_tangent_between(prev, current);
+            let h0 = prev.pos.distance(current.pos) as f32;
+            self.stroke_smoother.smooth_prev_r_slope = if h0 > 1.0e-4 {
+                (current.radius - prev.radius) / h0
+            } else {
+                0.0
+            };
             self.stroke_smoother.smooth_have_tangent = true;
             self.stroke_smoother.smooth_older = Some(prev);
             self.stroke_smoother.smooth_previous = Some(current);
@@ -11072,6 +11282,10 @@ impl CoreState {
         };
         let prev_tangent = self.stroke_smoother.smooth_prev_tangent;
         let new_tangent = cubic_tangent_between(older, current);
+        let h0 = older.pos.distance(prev.pos) as f32;
+        let h1 = prev.pos.distance(current.pos) as f32;
+        let prev_r_slope = self.stroke_smoother.smooth_prev_r_slope;
+        let new_r_slope = pchip_radius_slope(older.radius, prev.radius, current.radius, h0, h1);
         let ok = if cubic_tangent_is_zero(new_tangent) || cubic_tangent_is_zero(prev_tangent) {
             self.draw_segment_with_residual(
                 session,
@@ -11088,12 +11302,15 @@ impl CoreState {
                 prev,
                 prev_tangent,
                 new_tangent,
+                prev_r_slope,
+                new_r_slope,
                 params,
             )
         };
         session.last_point = prev.pos;
         session.last_radius = prev.radius;
         self.stroke_smoother.smooth_prev_tangent = new_tangent;
+        self.stroke_smoother.smooth_prev_r_slope = new_r_slope;
         self.stroke_smoother.smooth_older = Some(prev);
         self.stroke_smoother.smooth_previous = Some(current);
         ok
@@ -11115,6 +11332,13 @@ impl CoreState {
         };
         let prev_tangent = self.stroke_smoother.smooth_prev_tangent;
         let new_tangent = cubic_tangent_between(older, prev);
+        let h0 = older.pos.distance(prev.pos) as f32;
+        let prev_r_slope = self.stroke_smoother.smooth_prev_r_slope;
+        let end_r_slope = if h0 > 1.0e-4 {
+            (prev.radius - older.radius) / h0
+        } else {
+            0.0
+        };
         let ok = if cubic_tangent_is_zero(new_tangent) || cubic_tangent_is_zero(prev_tangent) {
             self.draw_segment_with_residual(
                 session,
@@ -11131,6 +11355,8 @@ impl CoreState {
                 prev,
                 prev_tangent,
                 new_tangent,
+                prev_r_slope,
+                end_r_slope,
                 params,
             )
         };
@@ -11145,8 +11371,9 @@ impl CoreState {
         session: &mut ActiveStrokeSession,
         params: BrushDrawParams,
     ) {
-        let step = (session.last_radius.abs().max(0.5) * 2.0 * params.spacing.clamp(0.02, 2.5))
-            .max(0.35) as f64;
+        let min_r = if session.uses_device_pressure { 0.02 } else { 0.5 };
+        let step = (session.last_radius.abs().max(min_r) * 2.0 * params.spacing.clamp(0.02, 2.5))
+            .max(0.25) as f64;
         let close_thresh = (step * 0.25).min(0.5);
         if session.stroke_residual >= close_thresh {
             session.seed = session.seed.wrapping_add(1);

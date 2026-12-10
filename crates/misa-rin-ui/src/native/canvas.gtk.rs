@@ -916,6 +916,7 @@ struct CanvasState {
     modifiers: u32,
     stylus_active: bool,
     stylus_button: u32,
+    last_stylus_pressure: f64,
     drag_gesture_active: bool,
     active_drawing: bool,
     view_panning: bool,
@@ -981,6 +982,7 @@ impl CanvasState {
             modifiers: 0,
             stylus_active: false,
             stylus_button: 0,
+            last_stylus_pressure: 0.0,
             drag_gesture_active: false,
             active_drawing: false,
             view_panning: false,
@@ -2744,11 +2746,15 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             }
             let (cx, cy) = st.view_to_canvas(x, y, area_c.width() as f64, area_c.height() as f64);
             st.hover_canvas_pos = Some((cx, cy));
+            // When GTK/Wayland omits the Pressure axis on initial down, pass 0.0 (not 1.0)
+            // so CoreState's deferred start stamp waits for the first real pressure sample
+            // instead of baking a full-width blob.
             let pressure = if st.stylus_pressure_enabled {
-                g.axis(gdk::AxisUse::Pressure).unwrap_or(1.0).clamp(0.0, 1.0)
+                g.axis(gdk::AxisUse::Pressure).unwrap_or(0.0).clamp(0.0, 1.0)
             } else {
                 1.0
             };
+            st.last_stylus_pressure = pressure;
             let tx = g.axis(gdk::AxisUse::Xtilt).unwrap_or(0.0).clamp(-1.0, 1.0);
             let ty = g.axis(gdk::AxisUse::Ytilt).unwrap_or(0.0).clamp(-1.0, 1.0);
             let dev = if is_eraser {
@@ -2832,15 +2838,8 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 }
                 return;
             }
-            let (cx, cy) = st.view_to_canvas(x, y, area_c.width() as f64, area_c.height() as f64);
-            st.hover_canvas_pos = Some((cx, cy));
-            let pressure = if st.stylus_pressure_enabled {
-                g.axis(gdk::AxisUse::Pressure).unwrap_or(1.0).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            let tx = g.axis(gdk::AxisUse::Xtilt).unwrap_or(0.0).clamp(-1.0, 1.0);
-            let ty = g.axis(gdk::AxisUse::Ytilt).unwrap_or(0.0).clamp(-1.0, 1.0);
+            let view_w = area_c.width() as f64;
+            let view_h = area_c.height() as f64;
             let is_eraser = g
                 .device_tool()
                 .is_some_and(|t| t.tool_type() == gdk::DeviceToolType::Eraser);
@@ -2853,7 +2852,103 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             if st.stylus_button == 3 {
                 mods |= MOD_ALT;
             }
-            let ts = st.now_ms();
+            let now_ts = st.now_ms();
+            let cur_ev_time = g.current_event_time();
+            let mut any_changed = false;
+
+            // Consume all coalesced high-frequency tablet samples from GTK4's stylus backlog
+            // (200-300Hz Wayland/X11 tablet events compressed between 60Hz frames).
+            if let Some(backlog) = g.backlog() {
+                if !backlog.is_empty() {
+                    // GDK4 `GdkTimeCoord.axes` is indexed by `GdkAxisUse` integer values:
+                    // Ignore=0, X=1, Y=2, DeltaX=3, DeltaY=4, Pressure=5, Xtilt=6, Ytilt=7.
+                    use glib::translate::IntoGlib;
+                    let x_idx = gdk::AxisUse::X.into_glib() as usize;
+                    let y_idx = gdk::AxisUse::Y.into_glib() as usize;
+                    let p_idx = gdk::AxisUse::Pressure.into_glib() as usize;
+                    let xt_idx = gdk::AxisUse::Xtilt.into_glib() as usize;
+                    let yt_idx = gdk::AxisUse::Ytilt.into_glib() as usize;
+                    let last_coord_time = backlog
+                        .last()
+                        .map(|c| c.time())
+                        .unwrap_or(cur_ev_time);
+                    let ref_time = if cur_ev_time != 0 {
+                        cur_ev_time
+                    } else {
+                        last_coord_time
+                    };
+                    for coord in backlog.iter() {
+                        let flags = coord.flags();
+                        if !flags.contains(gdk::AxisFlags::X | gdk::AxisFlags::Y) {
+                            continue;
+                        }
+                        let axes = coord.axes();
+                        let bx = axes[x_idx];
+                        let by = axes[y_idx];
+                        if !bx.is_finite() || !by.is_finite() {
+                            continue;
+                        }
+                        // Skip trailing backlog item if identical to the final motion position.
+                        if (bx - x).abs() < 1e-4 && (by - y).abs() < 1e-4 {
+                            continue;
+                        }
+                        let bp = if st.stylus_pressure_enabled {
+                            if flags.contains(gdk::AxisFlags::PRESSURE) && axes[p_idx].is_finite() {
+                                let p = axes[p_idx].clamp(0.0, 1.0);
+                                st.last_stylus_pressure = p;
+                                p
+                            } else {
+                                st.last_stylus_pressure
+                            }
+                        } else {
+                            1.0
+                        };
+                        let btx = if flags.contains(gdk::AxisFlags::XTILT) && axes[xt_idx].is_finite() {
+                            axes[xt_idx].clamp(-1.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let bty = if flags.contains(gdk::AxisFlags::YTILT) && axes[yt_idx].is_finite() {
+                            axes[yt_idx].clamp(-1.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let dt_back = ref_time.saturating_sub(coord.time()) as f64;
+                        let bts = (now_ts - dt_back.min(200.0)).max(0.0);
+                        let (bcx, bcy) = st.view_to_canvas(bx, by, view_w, view_h);
+                        if native_bridge::dispatch_pointer_event(
+                            POINTER_MOVE,
+                            bcx,
+                            bcy,
+                            bp,
+                            btx,
+                            bty,
+                            dev,
+                            mods,
+                            bts,
+                        ) {
+                            any_changed = true;
+                        }
+                    }
+                }
+            }
+
+            let (cx, cy) = st.view_to_canvas(x, y, view_w, view_h);
+            st.hover_canvas_pos = Some((cx, cy));
+            let pressure = if st.stylus_pressure_enabled {
+                match g.axis(gdk::AxisUse::Pressure) {
+                    Some(raw_p) if raw_p.is_finite() => {
+                        let p = raw_p.clamp(0.0, 1.0);
+                        st.last_stylus_pressure = p;
+                        p
+                    }
+                    _ => st.last_stylus_pressure,
+                }
+            } else {
+                1.0
+            };
+            let tx = g.axis(gdk::AxisUse::Xtilt).unwrap_or(0.0).clamp(-1.0, 1.0);
+            let ty = g.axis(gdk::AxisUse::Ytilt).unwrap_or(0.0).clamp(-1.0, 1.0);
             if native_bridge::dispatch_pointer_event(
                 POINTER_MOVE,
                 cx,
@@ -2863,8 +2958,11 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 ty,
                 dev,
                 mods,
-                ts,
+                now_ts,
             ) {
+                any_changed = true;
+            }
+            if any_changed {
                 st.sync_from_bridge(false);
                 area_c.queue_draw();
             }
@@ -2915,11 +3013,17 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 mods |= MOD_ALT;
             }
             let ts = st.now_ms();
+            let up_p = if st.stylus_pressure_enabled {
+                g.axis(gdk::AxisUse::Pressure).unwrap_or(0.0).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            st.last_stylus_pressure = 0.0;
             if native_bridge::dispatch_pointer_event(
                 POINTER_UP,
                 cx,
                 cy,
-                0.0,
+                up_p,
                 0.0,
                 0.0,
                 dev,
@@ -2929,6 +3033,51 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 st.sync_from_bridge(false);
                 st.sync_text_editing_state(&area_c, &im_c);
                 st.sync_widget_cursor(&area_c);
+                area_c.queue_draw();
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let area_c = area.clone();
+        stylus.connect_cancel(move |g, _seq| {
+            let mut st = state.borrow_mut();
+            if !st.stylus_active {
+                return;
+            }
+            st.stylus_active = false;
+            st.stylus_button = 0;
+            st.active_drawing = false;
+            st.last_stylus_pressure = 0.0;
+            if st.view_panning || st.view_rotating {
+                st.view_panning = false;
+                st.view_rotating = false;
+                st.rotate_last_angle = None;
+                st.sync_widget_cursor(&area_c);
+                return;
+            }
+            let (cx, cy) = st.hover_canvas_pos.unwrap_or((0.0, 0.0));
+            let is_eraser = g
+                .device_tool()
+                .is_some_and(|t| t.tool_type() == gdk::DeviceToolType::Eraser);
+            let dev = if is_eraser {
+                DEVICE_STYLUS_ERASER
+            } else {
+                DEVICE_STYLUS
+            };
+            let ts = st.now_ms();
+            if native_bridge::dispatch_pointer_event(
+                POINTER_CANCEL,
+                cx,
+                cy,
+                0.0,
+                0.0,
+                0.0,
+                dev,
+                st.current_modifiers(),
+                ts,
+            ) {
+                st.sync_from_bridge(false);
                 area_c.queue_draw();
             }
         });

@@ -710,6 +710,7 @@ pub struct ActiveStrokeSession {
     pub waiting_for_first_move: bool,
     pub pending_start_stamp: bool,
     pub start_raw_pressure: f64,
+    pub smoothed_stylus_pressure: Option<f64>,
     pub sharp_peak_enabled: bool,
     pub streamline_recording: bool,
     pub streamline_samples: Vec<f32>,
@@ -1527,31 +1528,43 @@ impl LiveDocument {
     }
 
     /// Restore the active stroke's backed-up tiles in-place WITHOUT closing `tile_undo_recorder`.
-    /// Used by Streamline post-stroke smoothing so re-rasterization never clones the full layer.
-    pub fn restore_tile_undo_in_place(&mut self) -> bool {
+    /// Returns the union pixel bounding box `(x0, y0, x1, y1)` covering every restored 64×64 tile
+    /// so callers can merge it into dirty-rect invalidation (preventing stale vertical tile-edge
+    /// artifacts in composite/present caches).
+    pub fn restore_tile_undo_in_place(&mut self) -> Option<(i32, i32, i32, i32)> {
         let Some(rec) = self.tile_undo_recorder.as_ref() else {
-            return false;
+            return None;
         };
         if rec.width != self.width || rec.height != self.height {
-            return false;
+            return None;
         }
         let Some(idx) = self.layers.iter().position(|l| l.id == rec.layer_id) else {
-            return false;
+            return None;
         };
         let canvas_w = self.width as usize;
         let canvas_h = self.height as usize;
+        let mut ux0 = self.width;
+        let mut uy0 = self.height;
+        let mut ux1 = 0u32;
+        let mut uy1 = 0u32;
         {
             let dst = self.layers[idx].pixels_mut_raw();
             if dst.len() < canvas_w.saturating_mul(canvas_h) {
-                return false;
+                return None;
             }
             for tile in &rec.tiles {
-                let px0 = (tile.tx * UNDO_TILE_SIZE) as usize;
-                let py0 = (tile.ty * UNDO_TILE_SIZE) as usize;
+                let px0 = tile.tx * UNDO_TILE_SIZE;
+                let py0 = tile.ty * UNDO_TILE_SIZE;
+                ux0 = ux0.min(px0);
+                uy0 = uy0.min(py0);
+                ux1 = ux1.max(px0 + tile.w);
+                uy1 = uy1.max(py0 + tile.h);
+                let px0_u = px0 as usize;
+                let py0_u = py0 as usize;
                 let tw = tile.w as usize;
                 let th = tile.h as usize;
                 for row in 0..th {
-                    let dst_start = (py0 + row) * canvas_w + px0;
+                    let dst_start = (py0_u + row) * canvas_w + px0_u;
                     let src_start = row * tw;
                     dst[dst_start..dst_start + tw]
                         .copy_from_slice(&tile.pixels[src_start..src_start + tw]);
@@ -1562,7 +1575,11 @@ impl LiveDocument {
         self.layers[idx].content_bbox_dirty = rec.before_content_bbox_dirty;
         self.layers[idx].overflow = rec.before_overflow.clone();
         self.layers[idx].thumb_dirty = true;
-        true
+        if ux0 < ux1 && uy0 < uy1 {
+            Some((ux0 as i32, uy0 as i32, ux1 as i32, uy1 as i32))
+        } else {
+            Some((0, 0, 0, 0))
+        }
     }
 
     /// Commit the active `StrokeTileRecorder` onto `undo_stack` as `HistoryEntry::PixelTiles`.
@@ -3471,9 +3488,11 @@ impl LiveDocument {
             return false;
         }
 
-        if restore_tile_undo {
-            let _ = self.restore_tile_undo_in_place();
-        }
+        let restored_rect = if restore_tile_undo {
+            self.restore_tile_undo_in_place()
+        } else {
+            None
+        };
         self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
 
         let effective_color = apply_flow_to_argb(color_argb, params.flow);
@@ -3633,7 +3652,16 @@ impl LiveDocument {
         } else if (effective_color >> 24) != 0 {
             self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
         }
-        self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);
+        let (mut dirty_x0, mut dirty_y0, mut dirty_x1, mut dirty_y1) = (rx0, ry0, rx1, ry1);
+        if let Some((tx0, ty0, tx1, ty1)) = restored_rect {
+            if tx0 < tx1 && ty0 < ty1 {
+                dirty_x0 = dirty_x0.min(tx0);
+                dirty_y0 = dirty_y0.min(ty0);
+                dirty_x1 = dirty_x1.max(tx1);
+                dirty_y1 = dirty_y1.max(ty1);
+            }
+        }
+        self.mark_layer_changed_rect(layer_id, dirty_x0, dirty_y0, dirty_x1, dirty_y1, true);
         ok
     }
 

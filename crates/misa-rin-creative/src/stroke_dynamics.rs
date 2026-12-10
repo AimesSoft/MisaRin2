@@ -18,7 +18,7 @@ pub const STYLUS_PRESSURE_CURVE_MIN: f64 = 0.25;
 /// 手写笔压感曲线上限。
 pub const STYLUS_PRESSURE_CURVE_MAX: f64 = 3.2;
 /// 手写笔压感曲线默认值。
-pub const DEFAULT_STYLUS_PRESSURE_CURVE: f64 = 0.85;
+pub const DEFAULT_STYLUS_PRESSURE_CURVE: f64 = 1.0;
 
 /// 2D 浮点坐标点（画布逻辑像素空间）。
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -1012,11 +1012,12 @@ pub fn map_stroke_stabilizer_strength(raw: f64) -> f64 {
     mixed.clamp(0.0, 1.0)
 }
 
-/// 实时笔迹防抖器（对应 `_StrokeStabilizer`）。
+/// 实时笔迹防抖器（对应 `_StrokeStabilizer`，同步平滑位置与压感并引入 Krita 减压防拖尾机制）。
 #[derive(Debug, Clone, Default)]
 pub struct StrokeStabilizer {
     filtered: Option<Point2>,
-    recent_samples: VecDeque<Point2>,
+    filtered_pressure: Option<f64>,
+    recent_samples: VecDeque<(Point2, f64)>,
 }
 
 impl StrokeStabilizer {
@@ -1028,55 +1029,119 @@ impl StrokeStabilizer {
     }
 
     pub fn start(&mut self, position: Point2) {
-        self.filtered = Some(position);
-        self.recent_samples.clear();
-        self.recent_samples.push_back(position);
+        self.start_with_pressure(position, 1.0);
     }
 
-    /// 使用原始强度（0..=1，自动经过 SAI2 曲线映射）进行过滤。
+    pub fn start_with_pressure(&mut self, position: Point2, pressure: f64) {
+        let p = if pressure.is_finite() {
+            pressure.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self.filtered = Some(position);
+        self.filtered_pressure = Some(p);
+        self.recent_samples.clear();
+        self.recent_samples.push_back((position, p));
+    }
+
+    /// 使用原始强度（0..=1，自动经过 SAI2 曲线映射）进行位置过滤。
     pub fn filter_with_raw_strength(&mut self, position: Point2, raw_strength: f64) -> Point2 {
+        let p = self.filtered_pressure.unwrap_or(1.0);
+        self.filter_with_pressure_and_raw_strength(position, p, raw_strength)
+            .0
+    }
+
+    /// 同步过滤位置与压感（对齐 Krita `Weighted` / `Stabilizer` 位置与压感同相位平滑 + 减压防拖尾）。
+    pub fn filter_with_pressure_and_raw_strength(
+        &mut self,
+        position: Point2,
+        pressure: f64,
+        raw_strength: f64,
+    ) -> (Point2, f64) {
+        let p = if pressure.is_finite() {
+            pressure.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         let mapped = map_stroke_stabilizer_strength(raw_strength);
         if mapped <= 0.0001 {
             self.filtered = Some(position);
-            return position;
+            self.filtered_pressure = Some(p);
+            return (position, p);
         }
-        self.filter(position, mapped)
+        self.filter_with_pressure(position, p, mapped)
     }
 
-    /// 使用已映射的防抖强度 `[0.0, 1.0]` 进行实时滤波。
+    /// 使用已映射的防抖强度 `[0.0, 1.0]` 进行实时位置滤波。
     pub fn filter(&mut self, position: Point2, strength: f64) -> Point2 {
+        let p = self.filtered_pressure.unwrap_or(1.0);
+        self.filter_with_pressure(position, p, strength).0
+    }
+
+    /// 使用已映射的防抖强度 `[0.0, 1.0]` 同步过滤位置与压感。
+    pub fn filter_with_pressure(
+        &mut self,
+        position: Point2,
+        pressure: f64,
+        strength: f64,
+    ) -> (Point2, f64) {
+        let p = if pressure.is_finite() {
+            pressure.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         let clamped_strength = if strength.is_finite() {
             strength.clamp(0.0, 1.0)
         } else {
             0.0
         };
         let Some(previous) = self.filtered else {
-            self.start(position);
-            return position;
+            self.start_with_pressure(position, p);
+            return (position, p);
         };
+        let prev_p = self.filtered_pressure.unwrap_or(p);
 
         let max_samples = Self::sample_window_for_strength(clamped_strength);
-        self.recent_samples.push_back(position);
+        self.recent_samples.push_back((position, p));
         while self.recent_samples.len() > max_samples {
             self.recent_samples.pop_front();
         }
 
-        let averaged = self.weighted_average(clamped_strength);
+        let (averaged_pos, averaged_p) = self.weighted_average_with_pressure(clamped_strength);
         let smoothing_bias = lerp(0.0, 0.95, clamped_strength.powf(0.9));
-        let target = position.lerp(averaged, smoothing_bias);
+        let target_pos = position.lerp(averaged_pos, smoothing_bias);
         let follow_mix = lerp(1.0, 0.18, clamped_strength.powf(0.85)).clamp(0.0, 1.0);
-        let filtered = previous.add(target.sub(previous).scale(follow_mix));
-        self.filtered = Some(filtered);
-        filtered
+        let filtered_pos = previous.add(target_pos.sub(previous).scale(follow_mix));
+
+        // Krita-style tail aggressiveness: when pressure is falling toward lift-off,
+        // release historical pressure weight faster so tails taper sharply instead of dragging thick.
+        let pressure_drop = (prev_p - p).max(0.0);
+        let tail_boost = if pressure_drop > 0.002 {
+            (pressure_drop * 3.0 * (1.0 - p)).clamp(0.0, 0.65)
+        } else {
+            0.0
+        };
+        let target_p = lerp(p, averaged_p, (smoothing_bias * (1.0 - tail_boost)).clamp(0.0, 1.0));
+        let p_follow_mix = (follow_mix + tail_boost * (1.0 - follow_mix)).clamp(0.0, 1.0);
+        let filtered_p = (prev_p + (target_p - prev_p) * p_follow_mix).clamp(0.0, 1.0);
+
+        self.filtered = Some(filtered_pos);
+        self.filtered_pressure = Some(filtered_p);
+        (filtered_pos, filtered_p)
     }
 
     pub fn reset(&mut self) {
         self.filtered = None;
+        self.filtered_pressure = None;
         self.recent_samples.clear();
     }
 
     pub fn current(&self) -> Option<Point2> {
         self.filtered
+    }
+
+    pub fn current_pressure(&self) -> Option<f64> {
+        self.filtered_pressure
     }
 
     fn sample_window_for_strength(strength: f64) -> usize {
@@ -1093,9 +1158,12 @@ impl StrokeStabilizer {
         rounded.clamp(Self::MIN_SAMPLE_WINDOW, Self::MAX_SAMPLE_WINDOW)
     }
 
-    fn weighted_average(&self, strength: f64) -> Point2 {
+    fn weighted_average_with_pressure(&self, strength: f64) -> (Point2, f64) {
         if self.recent_samples.is_empty() {
-            return self.filtered.unwrap_or(Point2::ZERO);
+            return (
+                self.filtered.unwrap_or(Point2::ZERO),
+                self.filtered_pressure.unwrap_or(1.0),
+            );
         }
         if self.recent_samples.len() == 1 {
             return self.recent_samples[0];
@@ -1104,18 +1172,32 @@ impl StrokeStabilizer {
         let exponent = lerp(0.35, 2.4, strength.powf(0.58));
         let mut acc_x = 0.0;
         let mut acc_y = 0.0;
+        let mut acc_p = 0.0;
         let mut total_weight = 0.0;
-        for (i, sample) in self.recent_samples.iter().enumerate() {
+        let newest_p = self.recent_samples.back().map(|s| s.1).unwrap_or(1.0);
+        for (i, &(sample, sp)) in self.recent_samples.iter().enumerate() {
             let progress = ((i + 1) as f64 / length as f64).clamp(0.0, 1.0);
-            let weight = progress.powf(exponent);
+            let mut weight = progress.powf(exponent);
+            // Attenuate older higher-pressure samples when releasing pressure (Krita tailAggressiveness).
+            if sp > newest_p {
+                let drop = (sp - newest_p) * (1.0 - newest_p);
+                weight *= (-drop * 4.5 * (1.0 - progress)).exp();
+            }
             acc_x += sample.x * weight;
             acc_y += sample.y * weight;
+            acc_p += sp * weight;
             total_weight += weight;
         }
         if total_weight <= 1e-5 {
-            return *self.recent_samples.back().unwrap_or(&Point2::ZERO);
+            return *self
+                .recent_samples
+                .back()
+                .unwrap_or(&(Point2::ZERO, 1.0));
         }
-        Point2::new(acc_x / total_weight, acc_y / total_weight)
+        (
+            Point2::new(acc_x / total_weight, acc_y / total_weight),
+            (acc_p / total_weight).clamp(0.0, 1.0),
+        )
     }
 }
 

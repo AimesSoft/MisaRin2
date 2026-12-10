@@ -10,9 +10,8 @@ const EPS: f32 = 1.0e-6;
 const SUBPIXEL_RADIUS_LIMIT: f32 = 0.6;
 const HALF_PIXEL: f32 = 0.5;
 const SUPERSAMPLE_DIAMETER_THRESHOLD: f32 = 10.0;
-const SMALL_AA2_SUPERSAMPLE_DIAMETER_THRESHOLD: f32 = 6.0;
 const SUPERSAMPLE_FINE_DIAMETER: f32 = 1.0;
-const MIN_STAMP_SPACING_PX: f32 = 0.35;
+const MIN_STAMP_SPACING_PX: f32 = 0.25;
 const MAX_GENERAL_SUPERSAMPLE_AXIS: u32 = 4;
 const MIN_INTEGRATION_SLICES: i32 = 6;
 const MAX_INTEGRATION_SLICES: i32 = 20;
@@ -284,6 +283,48 @@ fn projected_pixel_coverage(dx: f32, dy: f32, radius: f32) -> f32 {
     area.clamp(0.0, 1.0)
 }
 
+#[inline(always)]
+fn circle_geom_sample_alpha(dist: f32, radius: f32, soft: f32) -> f32 {
+    if dist >= radius || radius <= EPS {
+        return 0.0;
+    }
+    if soft <= EPS {
+        return 1.0;
+    }
+    let inner = (radius * (1.0 - soft)).max(0.0);
+    if dist <= inner {
+        return 1.0;
+    }
+    let span = radius - inner;
+    if span <= EPS {
+        return 0.0;
+    }
+    ((radius - dist) / span).clamp(0.0, 1.0)
+}
+
+#[inline]
+fn supersample_circle_geom_coverage(
+    dx: f32,
+    dy: f32,
+    radius: f32,
+    soft: f32,
+    samples: i32,
+) -> f32 {
+    let step = 1.0 / samples as f32;
+    let start = -0.5 + step * 0.5;
+    let mut accum = 0.0f32;
+    for sy in 0..samples {
+        let sample_dy = dy + start + sy as f32 * step;
+        let dy2 = sample_dy * sample_dy;
+        for sx in 0..samples {
+            let sample_dx = dx + start + sx as f32 * step;
+            let dist = (sample_dx * sample_dx + dy2).sqrt();
+            accum += circle_geom_sample_alpha(dist, radius, soft);
+        }
+    }
+    accum / (samples * samples) as f32
+}
+
 fn supersample_circle_coverage(
     dx: f32,
     dy: f32,
@@ -291,26 +332,22 @@ fn supersample_circle_coverage(
     feather: f32,
     antialias_level: u32,
 ) -> f32 {
+    if antialias_level > 0 && radius <= SUBPIXEL_RADIUS_LIMIT {
+        return projected_pixel_coverage(dx, dy, radius);
+    }
     let samples = supersample_factor(radius).clamp(1, 6);
     if samples <= 1 {
         let dist = (dx * dx + dy * dy).sqrt();
         return radial_coverage(dist, radius, feather, antialias_level);
     }
-    let step = 1.0 / samples as f32;
-    let start = -0.5 + step * 0.5;
-    let mut accum = 0.0;
-    for sy in 0..samples {
-        let offset_y = start + sy as f32 * step;
-        for sx in 0..samples {
-            let offset_x = start + sx as f32 * step;
-            let sample_dx = dx + offset_x;
-            let sample_dy = dy + offset_y;
-            let distance = (sample_dx * sample_dx + sample_dy * sample_dy).sqrt();
-            accum += radial_coverage(distance, radius, feather, antialias_level);
-        }
-    }
-    let inv = 1.0 / (samples * samples) as f32;
-    accum * inv
+    // Keep true geometric disk boundary (never inflate sub-10px tips by +feather)
+    // and only apply softness inside the disk radius, matching Krita KisCircleMaskGenerator.
+    let soft = if radius > EPS && feather > 0.0 {
+        ((feather - 0.7).max(0.0) / radius).clamp(0.0, 0.95)
+    } else {
+        0.0
+    };
+    supersample_circle_geom_coverage(dx, dy, radius, soft, samples)
 }
 
 fn compute_pixel_coverage(
@@ -1052,6 +1089,13 @@ type BrushPoint = StampPoint;
 struct CircleStamp {
     x: f32,
     y: f32,
+    radius: f32,
+    soft: f32,
+    /// 0 = analytic (hard-edge or diameter >= 10px),
+    /// 1 = analytic subpixel disk-pixel area integral (radius <= 0.6px),
+    /// 2 = 6x6 geometric supersampling (0.6px < radius < 1.25px),
+    /// 3 = 3x3 geometric supersampling (1.25px <= radius < 5.0px).
+    aa_mode: u8,
     inner_sq: f32,
     outer_sq: f32,
     outer: f32,
@@ -1069,6 +1113,7 @@ impl CircleStamp {
         p: &BrushPoint,
         soft: f32,
         feather: f32,
+        aa_level: u32,
         width: u32,
         height: u32,
     ) -> Option<Self> {
@@ -1083,9 +1128,35 @@ impl CircleStamp {
         if alpha <= 0.0 {
             return None;
         }
-        let edge = feather.max(p.radius * soft);
-        let inner = (p.radius - edge).max(0.0);
-        let outer = p.radius + edge;
+        let r = p.radius;
+        let (aa_mode, inner, outer) = if aa_level == 0 {
+            let edge = r * soft;
+            (0u8, (r - edge).max(0.0), r)
+        } else if r <= SUBPIXEL_RADIUS_LIMIT {
+            // Exact subpixel circle-pixel intersection area: eliminates the ~2px solid
+            // black "wire" artifact on tiny radii while tapering smoothly to zero.
+            (1u8, 0.0f32, r + HALF_PIXEL + 0.05)
+        } else if r < 1.25 {
+            // 6x6 geometric supersampling (Krita shouldSupersample6x6 equivalent).
+            let solid_r = (r * (1.0 - soft) - FRAC_1_SQRT_2).max(0.0);
+            (2u8, solid_r, r + FRAC_1_SQRT_2 + 0.05)
+        } else if r < SUPERSAMPLE_DIAMETER_THRESHOLD * 0.5 {
+            // 3x3 geometric supersampling (Krita shouldSupersample equivalent for d < 10px).
+            let solid_r = (r * (1.0 - soft) - FRAC_1_SQRT_2).max(0.0);
+            (3u8, solid_r, r + FRAC_1_SQRT_2 + 0.05)
+        } else {
+            // Large circle analytic fast path with symmetric half-pixel AA band
+            // seamlessly matching the 3x3 supersampling boundary at diameter = 10px.
+            let aa_half = if aa_level == 1 {
+                HALF_PIXEL
+            } else {
+                (feather * 0.5).max(HALF_PIXEL)
+            };
+            let edge_in = aa_half.max(r * soft);
+            let inner = (r - edge_in).max(0.0);
+            let outer = r + aa_half;
+            (0u8, inner, outer)
+        };
         let bound = outer + 1.0;
         let min_x = (p.x - bound).floor().max(0.0) as i32;
         let max_x = (p.x + bound).ceil().min((width as f32) - 1.0) as i32;
@@ -1099,6 +1170,9 @@ impl CircleStamp {
         Some(Self {
             x: p.x,
             y: p.y,
+            radius: r,
+            soft,
+            aa_mode,
             inner_sq: inner * inner,
             outer_sq: outer * outer,
             outer,
@@ -1109,6 +1183,35 @@ impl CircleStamp {
             min_y,
             max_y,
         })
+    }
+
+    #[inline(always)]
+    fn coverage_at(&self, dx: f32, dy: f32, dist_sq: f32) -> f32 {
+        if dist_sq >= self.outer_sq {
+            return 0.0;
+        }
+        if self.inner_sq > 0.0 && dist_sq <= self.inner_sq {
+            return 1.0;
+        }
+        match self.aa_mode {
+            1 => {
+                let area = projected_pixel_coverage(dx, dy, self.radius);
+                if self.soft > EPS {
+                    area * (1.0 - self.soft * 0.30).clamp(0.2, 1.0)
+                } else {
+                    area
+                }
+            }
+            2 => supersample_circle_geom_coverage(dx, dy, self.radius, self.soft, 6),
+            3 => supersample_circle_geom_coverage(dx, dy, self.radius, self.soft, 3),
+            _ => {
+                if self.inv_span <= 0.0 {
+                    if dist_sq <= self.outer_sq { 1.0 } else { 0.0 }
+                } else {
+                    ((self.outer - dist_sq.sqrt()) * self.inv_span).clamp(0.0, 1.0)
+                }
+            }
+        }
     }
 }
 
@@ -1168,13 +1271,10 @@ fn rasterize_single_circle_row(
             }
             let dx = (x as f32 + 0.5) - stamp.x;
             let dist_sq = dx * dx + dy2;
-            let cov = if dist_sq <= stamp.inner_sq {
-                1.0
-            } else if dist_sq >= stamp.outer_sq || stamp.inv_span <= 0.0 {
+            let cov = stamp.coverage_at(dx, dy, dist_sq);
+            if cov <= 0.0 {
                 continue;
-            } else {
-                ((stamp.outer - dist_sq.sqrt()) * stamp.inv_span).clamp(0.0, 1.0)
-            };
+            }
             let paint_a = ((cov * full_a_f) * 255.0 + 0.5) as u32;
             if paint_a == 0 {
                 continue;
@@ -1414,13 +1514,11 @@ fn draw_circle_stamps_multi(
                     }
                     let dy = py - s.y;
                     let dist_sq = dx * dx + dy * dy;
-                    let a = if dist_sq <= s.inner_sq {
-                        s.alpha
-                    } else if dist_sq >= s.outer_sq || s.inv_span <= 0.0 {
+                    let c = s.coverage_at(dx, dy, dist_sq);
+                    if c <= 0.0 {
                         continue;
-                    } else {
-                        ((s.outer - dist_sq.sqrt()) * s.inv_span).clamp(0.0, 1.0) * s.alpha
-                    };
+                    }
+                    let a = c * s.alpha;
                     if a > 0.0 {
                         remain *= 1.0 - a;
                         if remain <= 0.0001 {
@@ -1440,13 +1538,11 @@ fn draw_circle_stamps_multi(
                     }
                     let dy = py - s.y;
                     let dist_sq = dx * dx + dy * dy;
-                    let a = if dist_sq <= s.inner_sq {
-                        s.alpha
-                    } else if dist_sq >= s.outer_sq || s.inv_span <= 0.0 {
+                    let c = s.coverage_at(dx, dy, dist_sq);
+                    if c <= 0.0 {
                         continue;
-                    } else {
-                        ((s.outer - dist_sq.sqrt()) * s.inv_span).clamp(0.0, 1.0) * s.alpha
-                    };
+                    }
+                    let a = c * s.alpha;
                     if a > best {
                         best = a;
                         if best >= 1.0 {
@@ -1536,25 +1632,20 @@ fn draw_points_sampled<'a>(
     let use_screentone = screentone.enabled;
     let erase_flag = erase != 0;
 
-    // Fast analytic path for circular brushes without custom texture or screentone:
-    // - aa_level <= 1 (covers default 3px pencil, cel, and tapered pen across all radii)
-    //   always hits the analytic CircleStamp fast path with smooth coverage.
-    // - aa_level >= 2 hits the analytic path whenever diameter >= 6px; only very small
-    //   sub-6px high-AA circles fall through to the capped supersampling path.
+    // Unified high-precision circular brush path (without custom texture or screentone):
+    // - radius <= 0.6px: exact subpixel disk-pixel area integral
+    // - 0.6px < radius < 1.25px: 6x6 geometric supersampling
+    // - 1.25px <= radius < 5.0px: 3x3 geometric supersampling
+    // - radius >= 5.0px (or aa_level == 0): analytic scanline fast path with symmetric AA
     if brush_shape == 0 && custom_mask.is_none() && !use_screentone {
-        let all_eligible = aa_level <= 1
-            || points
-                .iter()
-                .filter(|p| p.x.is_finite() && p.y.is_finite() && p.radius.is_finite() && p.radius > 0.0)
-                .all(|p| p.radius * 2.0 >= SMALL_AA2_SUPERSAMPLE_DIAMETER_THRESHOLD);
-        if all_eligible {
+        {
             let mut stamps = Vec::with_capacity(points.len());
             let mut union_min_x = width as i32;
             let mut union_min_y = height as i32;
             let mut union_max_x = 0i32;
             let mut union_max_y = 0i32;
             for p in points {
-                if let Some(s) = CircleStamp::from_point(p, soft, feather, width, height) {
+                if let Some(s) = CircleStamp::from_point(p, soft, feather, aa_level, width, height) {
                     if stamps.is_empty() {
                         union_min_x = s.min_x;
                         union_max_x = s.max_x;
@@ -3066,7 +3157,7 @@ pub extern "C" fn cpu_brush_draw_spray(
                 rot_sin: 0.0,
                 rot_cos: 1.0,
             };
-            if let Some(stamp) = CircleStamp::from_point(&bp, soft, feather, width, height) {
+            if let Some(stamp) = CircleStamp::from_point(&bp, soft, feather, aa_level, width, height) {
                 draw_single_circle_stamp(
                     pixels,
                     w_usize,

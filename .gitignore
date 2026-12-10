@@ -1,6 +1,7 @@
 # Build artifacts & local prototypes
 /target/
 /design-demos/
+/references/
 
 # Local Cargo overrides
 /.cargo/config.toml

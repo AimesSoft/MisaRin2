@@ -4464,7 +4464,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             uint32_t n = pts.Size();
             bool reverseOrder = determineReverseOrder(pts, n, curPt);
 
-            static constexpr uint32_t kMaxBatchSamples = 16u;
+            static constexpr uint32_t kMaxBatchSamples = 32u;
             static constexpr double kMinStylusStepSqDip = 0.25 * 0.25;
             static constexpr double kMinStylusPressureDelta = 0.01;
 

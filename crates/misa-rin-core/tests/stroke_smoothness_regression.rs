@@ -1023,3 +1023,362 @@ fn test_stylus_deferred_start_eliminates_entry_blob_and_tapers_exit() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_stylus_no_fake_sharp_taper_and_subpixel_taper_no_black_wire() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("stylus_no_fake_taper_subpixel");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine
+        .new_canvas_with_options("真压感禁假出锋与亚像素尖端".into(), 480, 200, 0xFFFF_FFFFu32 as i64)
+        .unwrap();
+    engine.select_brush("pen".into()).unwrap();
+    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine.set_pen_size(40.0).unwrap();
+    engine.set_pen_antialias_level(1).unwrap();
+    engine.set_streamline_strength(0.0).unwrap();
+    engine.select_tool(CanvasTool::Pen).unwrap();
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        g.prefs.stroke_stabilizer_strength = 0.0;
+        g.prefs.stylus_pressure_enabled = true;
+        // Default hardware pressure curve should be linear 1.0 (Krita Basic-5 parity).
+        assert!((g.prefs.stylus_pressure_curve - 1.0).abs() < 1e-6);
+
+        // 1. High-pressure stroke lifting off at x=300: must NOT synthesize a 6.5x fake exit tail
+        //    or backwards lead-in spike beyond the actual pointer endpoints.
+        let _ = g.handle_pointer_event(POINTER_DOWN, 80.0, 60.0, 0.35, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0);
+        for i in 1..=22 {
+            let x = 80.0 + i as f64 * 10.0;
+            let _ = g.handle_pointer_event(
+                POINTER_MOVE,
+                x,
+                60.0,
+                0.70,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                100.0 + i as f64 * 5.0,
+            );
+        }
+        let _ = g.handle_pointer_event(POINTER_UP, 300.0, 60.0, 0.65, 0.0, 0.0, DEVICE_STYLUS, 0, 220.0);
+
+        let doc = g.active_doc();
+        let w = doc.width as usize;
+        let layer = doc.selected_layer().unwrap();
+        // Beyond end_x + base_radius (300 + 20 = 320), there must be zero fake tail ink.
+        for x in 326..420 {
+            let a = (layer.pixels[60 * w + x] >> 24) & 0xff;
+            assert_eq!(a, 0, "真实压感抬笔不得伪造外延尖尾: x={x}, alpha={a}");
+        }
+        // Before start_x - start_r (80 - 14 = 66), there must be zero backwards lead-in spike.
+        for x in 10..60 {
+            let a = (layer.pixels[60 * w + x] >> 24) & 0xff;
+            assert_eq!(a, 0, "真实压感起笔不得向后倒推尖刺: x={x}, alpha={a}");
+        }
+    }
+
+    // 2. Subpixel light-pressure sweep (p = 0.005 -> r = 0.1px): must fade softly instead of
+    //    becoming a 100% opaque ~2px black wire.
+    engine
+        .new_canvas_with_options("亚像素轻压测试".into(), 300, 120, 0xFFFF_FFFFu32 as i64)
+        .unwrap();
+    engine.select_brush("pen".into()).unwrap();
+    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine.set_pen_size(40.0).unwrap();
+    engine.set_pen_antialias_level(1).unwrap();
+    engine.select_tool(CanvasTool::Pen).unwrap();
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 60.0, 0.004, 0.0, 0.0, DEVICE_STYLUS, 0, 500.0);
+        for i in 1..=20 {
+            let _ = g.handle_pointer_event(
+                POINTER_MOVE,
+                40.0 + i as f64 * 4.0,
+                60.0,
+                0.004,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                500.0 + i as f64 * 5.0,
+            );
+        }
+        let _ = g.handle_pointer_event(POINTER_UP, 120.0, 60.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 610.0);
+
+        let doc = g.active_doc();
+        let w = doc.width as usize;
+        let layer = doc.selected_layer().unwrap();
+        let mid_alpha = (layer.pixels[60 * w + 80] >> 24) & 0xff;
+        assert!(
+            mid_alpha < 140,
+            "r=0.08px 亚像素笔尖应柔和半透明渐隐，不得画成纯黑实心铁丝: mid_alpha={mid_alpha}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_stylus_dynamic_promotion_and_stabilizer_pressure_sync() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("stylus_promo_and_stab");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine
+        .new_canvas_with_options("动态压感升级测试".into(), 320, 160, 0xFFFF_FFFFu32 as i64)
+        .unwrap();
+    engine.select_brush("pen".into()).unwrap();
+    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine.set_pen_size(40.0).unwrap();
+    engine.set_pen_antialias_level(1).unwrap();
+    engine.select_tool(CanvasTool::Pen).unwrap();
+
+    // First event erroneously classified as DEVICE_MOUSE (p=1.0), followed by real DEVICE_STYLUS moves.
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        g.prefs.stylus_pressure_enabled = true;
+        g.prefs.stroke_stabilizer_strength = 0.35;
+
+        let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 80.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 100.0);
+        for i in 1..=25 {
+            let t = i as f64 / 25.0;
+            let p = (std::f64::consts::PI * t).sin() * 0.55;
+            let _ = g.handle_pointer_event(
+                POINTER_MOVE,
+                40.0 + t * 220.0,
+                80.0,
+                p,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                100.0 + i as f64 * 6.0,
+            );
+        }
+        let _ = g.handle_pointer_event(POINTER_UP, 260.0, 80.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 260.0);
+
+        let doc = g.active_doc();
+        let w = doc.width as usize;
+        let h = doc.height as usize;
+        let layer = doc.selected_layer().unwrap();
+        let col_height = |x: usize| -> i32 {
+            let mut min_y = usize::MAX;
+            let mut max_y = 0usize;
+            for y in 0..h {
+                if ((layer.pixels[y * w + x] >> 24) & 0xff) >= 24 {
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+            }
+            if max_y >= min_y {
+                (max_y - min_y + 1) as i32
+            } else {
+                0
+            }
+        };
+        let entry_h = col_height(44);
+        let mid_h = col_height(150);
+        let exit_h = col_height(256);
+        assert!(
+            entry_h < 14,
+            "首帧误报 mouse 后应动态升级并回滚大圆头: entry_h={entry_h}"
+        );
+        assert!(
+            mid_h >= 16 && mid_h <= 28,
+            "中段应按真实压感 (~0.55) 绘制而非锁死 40px 满宽: mid_h={mid_h}"
+        );
+        assert!(
+            exit_h < 14,
+            "开启防抖时收笔减压应同步衰减不拖粗尾: exit_h={exit_h}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_streamline_rerasterize_tile_dirty_rect_zero_pixel_mismatch() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("streamline_dirty_sync");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine
+        .new_canvas_with_options("脏区Tile对齐校验".into(), 512, 384, 0xFFFF_FFFFu32 as i64)
+        .unwrap();
+    engine.select_brush("pen".into()).unwrap();
+    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine.set_pen_size(40.0).unwrap();
+    engine.set_pen_antialias_level(1).unwrap();
+    engine.set_streamline_strength(0.75).unwrap();
+    engine.select_tool(CanvasTool::Pen).unwrap();
+
+    let mut presented = vec![0u8; 512 * 384 * 4];
+    let mut scratch = Vec::new();
+    let sync_dirty = |engine: &mut MisaRinEngine,
+                      presented: &mut [u8],
+                      scratch: &mut Vec<u8>,
+                      force_full: bool| {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        let doc = g.active_doc_mut();
+        let (mut st, w, _, mut rx, mut ry, mut rw, mut rh) =
+            doc.write_dirty_bgra_premul_into(Some(scratch.as_mut_slice()), force_full);
+        if st < 0 {
+            scratch.resize((-st) as usize, 0);
+            let res = doc.write_dirty_bgra_premul_into(Some(scratch.as_mut_slice()), force_full);
+            st = res.0;
+            rx = res.3;
+            ry = res.4;
+            rw = res.5;
+            rh = res.6;
+        }
+        if st > 0 && rw > 0 && rh > 0 {
+            let src_stride = (rw as usize) * 4;
+            let dst_stride = (w as usize) * 4;
+            for row in 0..(rh as usize) {
+                let s0 = row * src_stride;
+                let d0 = (ry as usize + row) * dst_stride + (rx as usize) * 4;
+                presented[d0..d0 + src_stride].copy_from_slice(&scratch[s0..s0 + src_stride]);
+            }
+        }
+    };
+
+    sync_dirty(&mut engine, &mut presented, &mut scratch, true);
+
+    // Draw a fast high-curvature zig-zag crossing multiple 64x64 tile boundaries so
+    // Streamline post-stroke re-rasterization moves the stroke far from live samples.
+    let pts = [
+        (40.0, 200.0, 0.1),
+        (110.0, 70.0, 0.8),
+        (180.0, 310.0, 0.9),
+        (260.0, 60.0, 0.85),
+        (340.0, 320.0, 0.9),
+        (430.0, 90.0, 0.5),
+        (470.0, 190.0, 0.0),
+    ];
+    for (i, &(x, y, p)) in pts.iter().enumerate() {
+        let kind = if i == 0 {
+            POINTER_DOWN
+        } else if i + 1 == pts.len() {
+            POINTER_UP
+        } else {
+            POINTER_MOVE
+        };
+        let changed = {
+            let core = engine.shared_core();
+            let mut g = core.lock().unwrap();
+            g.handle_pointer_event(kind, x, y, p, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0 + i as f64 * 12.0)
+        };
+        if changed {
+            sync_dirty(&mut engine, &mut presented, &mut scratch, false);
+        }
+    }
+    sync_dirty(&mut engine, &mut presented, &mut scratch, false);
+
+    let mut full = vec![0u8; 512 * 384 * 4];
+    sync_dirty(&mut engine, &mut full, &mut scratch, true);
+
+    let mismatch = presented
+        .chunks_exact(4)
+        .zip(full.chunks_exact(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        mismatch, 0,
+        "Streamline 重栅格化后增量脏区呈现必须与全量画布 0 像素误差，不得留下 Tile 竖直切边残片"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_stylus_cliff_pressure_drop_smooth_taper_no_shoulder_kink() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("stylus_cliff_taper");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine
+        .new_canvas_with_options("断崖减压防折角鼠尾".into(), 640, 200, 0xFFFF_FFFFu32 as i64)
+        .unwrap();
+    engine.select_brush("pen".into()).unwrap();
+    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine.set_pen_size(40.0).unwrap();
+    engine.set_pen_antialias_level(1).unwrap();
+    engine.set_streamline_strength(0.0).unwrap();
+    engine.select_tool(CanvasTool::Pen).unwrap();
+
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        g.prefs.stroke_stabilizer_strength = 0.0;
+        g.prefs.stylus_pressure_enabled = true;
+
+        // Reproduce abrupt single-frame 60Hz pressure drop (0.65 -> 0.55 -> 0.025 -> 0.015 -> 0.0)
+        // across 48px intervals: previously slammed to 0.5px in one step and dragged a 96px rat-tail
+        // with a sharp C0 shoulder kink.
+        let pts = [
+            (60.0, 0.05, 100.0),
+            (110.0, 0.35, 116.0),
+            (165.0, 0.65, 132.0),
+            (220.0, 0.68, 148.0),
+            (275.0, 0.55, 164.0),
+            (325.0, 0.025, 180.0),
+            (375.0, 0.015, 196.0),
+            (425.0, 0.00, 212.0),
+        ];
+        for (i, &(x, p, ts)) in pts.iter().enumerate() {
+            let kind = if i == 0 {
+                POINTER_DOWN
+            } else if i + 1 == pts.len() {
+                POINTER_UP
+            } else {
+                POINTER_MOVE
+            };
+            let _ = g.handle_pointer_event(kind, x, 100.0, p, 0.0, 0.0, DEVICE_STYLUS, 0, ts);
+        }
+
+        let doc = g.active_doc();
+        let w = doc.width as usize;
+        let h = doc.height as usize;
+        let layer = doc.selected_layer().unwrap();
+        let col_height = |x: usize| -> i32 {
+            let mut min_y = usize::MAX;
+            let mut max_y = 0usize;
+            for y in 0..h {
+                if ((layer.pixels[y * w + x] >> 24) & 0xff) >= 24 {
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+            }
+            if max_y >= min_y {
+                (max_y - min_y + 1) as i32
+            } else {
+                0
+            }
+        };
+
+        // At x=325 (1 frame after 0.55->0.025 cliff), width must taper smoothly (still ~8-14px)
+        // rather than collapsing straight to a <=2px rat-tail wire with a hard shoulder kink.
+        let h_peak = col_height(220);
+        let h_drop1 = col_height(325);
+        let h_drop2 = col_height(375);
+        let h_tip = col_height(423);
+        assert!(h_peak >= 22, "中段峰宽应正常饱满: h_peak={h_peak}");
+        assert!(
+            h_drop1 >= 6 && h_drop1 < h_peak,
+            "单帧断崖减压处应平滑过渡而非瞬间砸成 <=2px 鼠尾肩部: h_drop1={h_drop1}, h_peak={h_peak}"
+        );
+        assert!(
+            h_drop2 >= 2 && h_drop2 < h_drop1,
+            "后续收笔段应继续单调平滑收细: h_drop2={h_drop2}, h_drop1={h_drop1}"
+        );
+        assert!(
+            h_tip <= 3,
+            "收笔末端应自然收尖: h_tip={h_tip}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -7,6 +7,10 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[[bin]]
+name = "misarin-stylus-sim"
+path = "src/bin/misarin_stylus_sim.rs"
+
 [dependencies]
 bern.workspace = true
 misa-rin-engine.workspace = true

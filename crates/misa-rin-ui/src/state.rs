@@ -98,6 +98,17 @@ pub enum BedrockBakeTab {
     ModelExport,
 }
 
+/// Right-hand inspector tab inside the Anime Pose & Lighting studio modal.
+#[bern::value]
+pub enum AnimePoseTab {
+    #[label(tr! { "zh-Hans" => "姿势与镜头", "zh-Hant" => "姿勢與鏡頭", "en" => "Pose & Camera", "ja" => "ポーズ・カメラ", "ko" => "포즈/카메라" })]
+    PoseCamera,
+    #[label(tr! { "zh-Hans" => "打光环境", "zh-Hant" => "打光環境", "en" => "Lighting", "ja" => "ライティング", "ko" => "조명 환경" })]
+    Lighting,
+    #[label(tr! { "zh-Hans" => "烘焙输出", "zh-Hant" => "烘焙輸出", "en" => "Bake", "ja" => "ベイク出力", "ko" => "베이크 출력" })]
+    Bake,
+}
+
 /// Active tab inside the Plugin Manager modal.
 #[bern::value]
 pub enum PluginManagerTab {
@@ -105,6 +116,8 @@ pub enum PluginManagerTab {
     Installed,
     #[label(tr! { "zh-Hans" => "插件商店", "zh-Hant" => "外掛商店", "en" => "Store", "ja" => "ストア", "ko" => "스토어" })]
     Store,
+    #[label(tr! { "zh-Hans" => "上传笔刷", "zh-Hant" => "上傳筆刷", "en" => "Upload Brush", "ja" => "ブラシ投稿", "ko" => "브러시 업로드" })]
+    Upload,
 }
 
 /// Main window session draft shared across the menu bar, workspace, panels, and modals.
@@ -121,6 +134,8 @@ pub struct StudioDraft {
     pub brush_import_pick_trigger: i64,
     pub brush_shape_file: Option<MediaSource>,
     pub brush_shape_pick_trigger: i64,
+    pub brush_pattern_file: Option<MediaSource>,
+    pub brush_pattern_pick_trigger: i64,
     pub palette_import_file: Option<MediaSource>,
     pub palette_pick_trigger: i64,
     pub bedrock_json_file: Option<MediaSource>,
@@ -227,8 +242,24 @@ pub struct StudioDraft {
     // --- Bedrock 3D Bake modal active inspector tab ---
     pub bedrock_bake_tab: BedrockBakeTab,
 
-    // --- Plugin Manager modal active tab ---
+    // --- Plugin Manager modal active tab, store filter & brush upload draft ---
     pub plugin_manager_tab: PluginManagerTab,
+    #[initial("all")]
+    pub plugin_store_filter: String,
+    #[initial("all")]
+    pub brush_list_filter: String,
+    pub brush_upload_id: String,
+    pub brush_upload_name: String,
+    pub brush_upload_author: String,
+    #[initial("1.0.0")]
+    pub brush_upload_version: String,
+    pub brush_upload_description: String,
+    #[initial(true)]
+    pub brush_upload_use_selected: bool,
+    pub brush_upload_source_file: Option<MediaSource>,
+    pub brush_upload_source_pick_trigger: i64,
+    pub brush_upload_source_path: String,
+    pub brush_upload_target_dir: String,
 
     // --- Autosave project manager multi-selection ---
     pub selected_autosaves: Vec<String>,
@@ -343,7 +374,9 @@ pub struct StudioDraft {
     pub bkt_aa_pop_open: bool,
     pub dynamics_pop_open: bool,
     pub persp_pop_open: bool,
+    pub symmetry_pop_open: bool,
     pub brush_pop_open: bool,
+    pub brush_curve_text_open: bool,
 
     // --- Actions panel & dialogs ---
     pub import_actions_file: Option<MediaSource>,
@@ -381,6 +414,8 @@ pub struct StudioDraft {
     pub batch_suffix: String,
     pub batch_stop_on_error: bool,
     pub pixel_image_refresh_tick: i64,
+    pub anime_pose_tab: AnimePoseTab,
+    pub export_anime_pose_path: String,
 }
 
 /// Dedicated per-window session state for the floating Reference Image utility window.

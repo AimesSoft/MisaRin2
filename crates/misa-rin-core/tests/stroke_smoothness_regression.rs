@@ -2,7 +2,7 @@
 //! 1. Cross-segment `stroke_residual` arc-length phase accumulation (`cpu_brush_sample_segment_points_with_residual`
 //!    + `CoreState` Pen/Eraser pipeline) eliminates 3–5× micro-segment ink stacking / beading.
 //! 2. Windows 150% DPI mouse stair-step input `(0,0)->(0.67,0)->(1.33,0)->(1.33,0.67)...` at `stabilizer == 0`
-//!    produces smooth Krita cubic-Bezier curves without 90° hard kinks or tail drop on `POINTER_UP`.
+//!    produces smooth cubic-Bezier curves without 90° hard kinks or tail drop on `POINTER_UP`.
 //! 3. Same-timestamp (`dt == 0`) batched pointer input does not decay `VelocitySmoother::avg_delta_time`
 //!    or jump back to `16.0ms`, keeping simulated pressure / auto sharp peak radius smooth.
 //! 4. Pixel-art (`snap_to_pixel == true`) brush preserves crisp binary pixels without blurring,
@@ -1055,7 +1055,7 @@ fn test_stylus_no_fake_sharp_taper_and_subpixel_taper_no_black_wire() {
         let mut g = core.lock().unwrap();
         g.prefs.stroke_stabilizer_strength = 0.0;
         g.prefs.stylus_pressure_enabled = true;
-        // Default hardware pressure curve should stay linear (1.0), matching Krita/CSP/SAI2 global default.
+        // Default hardware pressure curve should stay linear (1.0), matching standard studio defaults.
         assert!((g.prefs.stylus_pressure_curve - 1.0).abs() < 1e-6);
 
         // 1. High-pressure stroke lifting off at x=300: must NOT synthesize a 6.5x fake exit tail
@@ -1201,7 +1201,7 @@ fn test_stylus_dynamic_promotion_and_stabilizer_pressure_sync() {
         );
         assert!(
             mid_h >= 8 && mid_h <= 16,
-            "中段应按 Krita b) Basic-5 Size 精确压感曲线 (p=0.55 -> ~0.293*40 ≈ 11.7px) 绘制而非锁死 40px 满宽: mid_h={mid_h}"
+            "中段应按默认沾水笔压感曲线 (p=0.55 -> ~0.293*40 ≈ 11.7px) 绘制而非锁死 40px 满宽: mid_h={mid_h}"
         );
         assert!(
             exit_h < 14,
@@ -1465,7 +1465,7 @@ fn test_stylus_light_pressure_handwriting_thin_not_bloated() {
     }
 
     // 3. Default 3px linear pencil with comfortable Apple Pencil light pressure (p=0.22 -> d=0.66px)
-    //    drawn across a shallow diagonal MUST be continuous under Krita 6x6 supersampling (never dashed!).
+    //    drawn across a shallow diagonal MUST be continuous under 6x6 supersampling (never dashed!).
     engine
         .new_canvas_with_options("亚像素连续性校验".into(), 320, 120, 0xFFFF_FFFFu32 as i64)
         .unwrap();
@@ -1504,7 +1504,7 @@ fn test_stylus_light_pressure_handwriting_thin_not_bloated() {
         }
         assert!(
             min_col_energy >= 50 && min_col_energy * 100 >= max_col_energy * 75,
-            "3px 默认铅笔轻压 (p=0.22) 斜线在 Krita 6x6 超采样下必须连贯实线，不得出现虚线/断续感: min_col_energy={min_col_energy}, max_col_energy={max_col_energy}"
+            "3px 默认铅笔轻压 (p=0.22) 斜线在 6x6 超采样下必须连贯实线，不得出现虚线/断续感: min_col_energy={min_col_energy}, max_col_energy={max_col_energy}"
         );
     }
 
@@ -1554,7 +1554,7 @@ fn test_wash_mode_brush_antialias_preserves_smooth_edge_and_light_hairline() {
         }
         let _ = g.handle_pointer_event(POINTER_UP, 300.0, 300.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 500.0);
 
-        // 2. Very light subpixel hairline stroke on Krita `b) Basic-5 Size` (p=0.10 -> d≈0.52px on 48px brush):
+        // 2. Very light subpixel hairline stroke on default `pen` cubic taper (p=0.10 -> d≈0.52px on 48px brush):
         //    Wash mode must preserve delicate gray subpixel coverage (continuous, not crushed
         //    to solid 255 black AND not faint dashed dots).
         let _ = g.handle_pointer_event(POINTER_DOWN, 60.0, 350.0, 0.10, 0.0, 0.0, DEVICE_STYLUS, 0, 700.0);
@@ -1647,15 +1647,15 @@ fn test_wash_mode_brush_antialias_preserves_smooth_edge_and_light_hairline() {
 }
 
 #[test]
-fn test_krita_pixel_brush_exact_1to1_parity() {
+fn test_pixel_brush_dynamics_and_wash_buildup_parity() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = temp_dir("krita_1to1_parity");
+    let dir = temp_dir("pixel_brush_parity");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
 
-    // 1. Exact Krita `b) Basic-5 Size` cubic size curve (0,0;0.35,0.1;1,1;) at 40px:
+    // 1. Default `pen` cubic size curve (0,0;0.35,0.1;1,1;) at 40px:
     //    p=0.35 -> ~4px width, p=0.55 -> ~11-12px width, p=1.0 -> ~40px width.
     engine
-        .new_canvas_with_options("Krita曲线精度".into(), 320, 240, 0xFFFF_FFFFu32 as i64)
+        .new_canvas_with_options("曲线精度".into(), 320, 240, 0xFFFF_FFFFu32 as i64)
         .unwrap();
     engine.select_brush("pen".into()).unwrap();
     engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
@@ -1781,11 +1781,11 @@ fn test_krita_pixel_brush_exact_1to1_parity() {
         let buildup_a = (layer.pixels[115 * w + 120] >> 24) & 0xff;
         assert!(
             (120..=130).contains(&wash_a),
-            "Krita Wash 模式单笔往返叠画绝不可突破 opacity=0.5 上限 (~128): wash_a={wash_a}"
+            "Wash 模式单笔往返叠画绝不可突破 opacity=0.5 上限 (~128): wash_a={wash_a}"
         );
         assert!(
             buildup_a >= 245,
-            "Krita BuildUp 模式往返叠画应持续叠加至接近 255: buildup_a={buildup_a}"
+            "BuildUp 模式往返叠画应持续叠加至接近 255: buildup_a={buildup_a}"
         );
     }
 

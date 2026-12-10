@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.view.MotionEvent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -52,6 +53,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
+import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -96,6 +98,18 @@ internal object MisaRinCanvasBridge {
         modifiers: Int,
         timestampMs: Double,
     ): Int
+    external fun nativePointerEventExt(
+        kind: Int,
+        x: Double,
+        y: Double,
+        pressure: Double,
+        tiltX: Double,
+        tiltY: Double,
+        barrelRotationDeg: Double,
+        deviceType: Int,
+        modifiers: Int,
+        timestampMs: Double,
+    ): Int
     external fun nativeGesture(
         kind: Int,
         scale: Double,
@@ -134,6 +148,9 @@ internal object MisaRinCanvasBridge {
     external fun nativeTextGetImeState(): DoubleArray
 
     @Volatile
+    private var pointerEventExtLinked: Boolean = true
+
+    @Volatile
     private var gestureAtLinked: Boolean = true
 
     @Volatile
@@ -144,6 +161,54 @@ internal object MisaRinCanvasBridge {
 
     @Volatile
     private var textBridgeLinked: Boolean = true
+
+    /**
+     * Dispatch a pointer event with barrel rotation via `nativePointerEventExt` when exported
+     * by `native_bridge.rs`, or gracefully fall back to `nativePointerEvent`.
+     */
+    fun pointerEventExt(
+        kind: Int,
+        x: Double,
+        y: Double,
+        pressure: Double,
+        tiltX: Double,
+        tiltY: Double,
+        barrelRotationDeg: Double,
+        deviceType: Int,
+        modifiers: Int,
+        timestampMs: Double,
+    ): Int {
+        val safeRot = if (barrelRotationDeg.isFinite()) barrelRotationDeg else 0.0
+        if (pointerEventExtLinked) {
+            try {
+                return nativePointerEventExt(
+                    kind,
+                    x,
+                    y,
+                    pressure,
+                    tiltX,
+                    tiltY,
+                    safeRot,
+                    deviceType,
+                    modifiers,
+                    timestampMs,
+                )
+            } catch (_: UnsatisfiedLinkError) {
+                pointerEventExtLinked = false
+            }
+        }
+        return nativePointerEvent(
+            kind,
+            x,
+            y,
+            pressure,
+            tiltX,
+            tiltY,
+            deviceType,
+            modifiers,
+            timestampMs,
+        )
+    }
 
     /**
      * Dispatch a focal gesture via `nativeGestureAt` when exported by `native_bridge.rs`,
@@ -372,6 +437,87 @@ private data class PerspectiveLineData(
     val isHorizon: Boolean,
 )
 
+private data class SymmetryLineData(
+    val x0: Double,
+    val y0: Double,
+    val x1: Double,
+    val y1: Double,
+)
+
+private data class StylusAxisSample(
+    val tiltX: Double = 0.0,
+    val tiltY: Double = 0.0,
+    val barrelRotationDeg: Double = 0.0,
+)
+
+private object ComposeMotionEventAccessor {
+    private val motionEventMethod by lazy {
+        runCatching {
+            PointerEvent::class.java.declaredMethods.firstOrNull { m ->
+                m.parameterTypes.isEmpty() &&
+                    MotionEvent::class.java.isAssignableFrom(m.returnType) &&
+                    m.name.startsWith("getMotionEvent")
+            }?.apply { isAccessible = true }
+        }.getOrNull()
+    }
+
+    private val internalEventField by lazy {
+        runCatching {
+            PointerEvent::class.java.declaredFields.firstOrNull { f ->
+                f.name.contains("internalPointerEvent", ignoreCase = true)
+            }?.apply { isAccessible = true }
+        }.getOrNull()
+    }
+
+    fun extract(event: PointerEvent): MotionEvent? {
+        val direct = runCatching { motionEventMethod?.invoke(event) as? MotionEvent }.getOrNull()
+        if (direct != null) return direct
+        return runCatching {
+            val internal = internalEventField?.get(event) ?: return null
+            val getter = internal.javaClass.methods.firstOrNull { m ->
+                m.parameterTypes.isEmpty() && MotionEvent::class.java.isAssignableFrom(m.returnType)
+            } ?: internal.javaClass.declaredMethods.firstOrNull { m ->
+                m.parameterTypes.isEmpty() && MotionEvent::class.java.isAssignableFrom(m.returnType)
+            }?.apply { isAccessible = true }
+            getter?.invoke(internal) as? MotionEvent
+        }.getOrNull()
+    }
+
+    fun sampleAxes(event: PointerEvent, pointerId: Long, isStylus: Boolean): StylusAxisSample {
+        if (!isStylus) return StylusAxisSample()
+        val me = extract(event) ?: return StylusAxisSample()
+        if (me.pointerCount <= 0) return StylusAxisSample()
+        val idx = me.findPointerIndex(pointerId.toInt()).let { if (it in 0 until me.pointerCount) it else 0 }
+        val rawOrient = me.getAxisValue(MotionEvent.AXIS_ORIENTATION, idx).toDouble()
+        val rawTilt = me.getAxisValue(MotionEvent.AXIS_TILT, idx).toDouble()
+        val barrelDeg = if (rawOrient.isFinite()) Math.toDegrees(rawOrient) else 0.0
+        val sinTilt = if (rawTilt.isFinite()) sin(rawTilt) else 0.0
+        val tiltX = if (rawOrient.isFinite()) (sinTilt * sin(rawOrient)).coerceIn(-1.0, 1.0) else 0.0
+        val tiltY = if (rawOrient.isFinite()) (-sinTilt * cos(rawOrient)).coerceIn(-1.0, 1.0) else 0.0
+        return StylusAxisSample(tiltX = tiltX, tiltY = tiltY, barrelRotationDeg = barrelDeg)
+    }
+
+    fun sampleHistoricalAxes(
+        event: PointerEvent,
+        pointerId: Long,
+        histIndex: Int,
+        isStylus: Boolean,
+        fallback: StylusAxisSample,
+    ): StylusAxisSample {
+        if (!isStylus) return StylusAxisSample()
+        val me = extract(event) ?: return fallback
+        if (me.pointerCount <= 0 || histIndex !in 0 until me.historySize) return fallback
+        val idx = me.findPointerIndex(pointerId.toInt()).let { if (it in 0 until me.pointerCount) it else 0 }
+        val rawOrient = me.getHistoricalAxisValue(MotionEvent.AXIS_ORIENTATION, idx, histIndex).toDouble()
+        val rawTilt = me.getHistoricalAxisValue(MotionEvent.AXIS_TILT, idx, histIndex).toDouble()
+        val barrelDeg = if (rawOrient.isFinite()) Math.toDegrees(rawOrient) else fallback.barrelRotationDeg
+        val sinTilt = if (rawTilt.isFinite()) sin(rawTilt) else 0.0
+        val tiltX = if (rawOrient.isFinite()) (sinTilt * sin(rawOrient)).coerceIn(-1.0, 1.0) else fallback.tiltX
+        val tiltY = if (rawOrient.isFinite()) (-sinTilt * cos(rawOrient)).coerceIn(-1.0, 1.0) else fallback.tiltY
+        return StylusAxisSample(tiltX = tiltX, tiltY = tiltY, barrelRotationDeg = barrelDeg)
+    }
+}
+
 private data class SelectionPreviewData(
     val shape: String,
     val additive: Boolean,
@@ -457,6 +603,11 @@ private data class OverlayState(
     val perspectiveVisible: Boolean = false,
     val perspectiveLines: List<PerspectiveLineData> = emptyList(),
     val perspectiveHandles: List<Pair<Double, Double>> = emptyList(),
+    val symmetryVisible: Boolean = false,
+    val symmetryAxisX: Double = 0.0,
+    val symmetryAxisY: Double = 0.0,
+    val symmetryHasAxis: Boolean = false,
+    val symmetryLines: List<SymmetryLineData> = emptyList(),
     val perspectivePenPreview: PerspectivePenPreviewData? = null,
     val freeTransformCorners: List<Pair<Double, Double>> = emptyList(),
     val freeTransformHandles: List<Triple<Double, Double, Boolean>> = emptyList(),
@@ -690,6 +841,38 @@ private class CanvasSurfaceHolder {
             }
         }
 
+        val symObj = json.optJSONObject("symmetry")
+        val symVisible = symObj?.optBoolean("visible", false) ?: false
+        val symLines = mutableListOf<SymmetryLineData>()
+        var symAxisX = 0.0
+        var symAxisY = 0.0
+        var symHasAxis = false
+        if (symVisible && symObj != null) {
+            if (symObj.has("axisX") && symObj.has("axisY")) {
+                val ax = symObj.optDouble("axisX", Double.NaN)
+                val ay = symObj.optDouble("axisY", Double.NaN)
+                if (ax.isFinite() && ay.isFinite()) {
+                    symAxisX = ax
+                    symAxisY = ay
+                    symHasAxis = true
+                }
+            }
+            val sArr = symObj.optJSONArray("lines")
+            if (sArr != null) {
+                for (i in 0 until sArr.length()) {
+                    val l = sArr.optJSONObject(i) ?: continue
+                    symLines.add(
+                        SymmetryLineData(
+                            x0 = l.optDouble("x0"),
+                            y0 = l.optDouble("y0"),
+                            x1 = l.optDouble("x1"),
+                            y1 = l.optDouble("y1"),
+                        ),
+                    )
+                }
+            }
+        }
+
         val perspPenObj = json.optJSONObject("perspective_pen_preview")
         val perspectivePenPreview = perspPenObj?.let { pp ->
             val anchor = parsePt2(pp.optJSONArray("anchor"))
@@ -854,6 +1037,11 @@ private class CanvasSurfaceHolder {
             perspectiveVisible = pVisible,
             perspectiveLines = pLines,
             perspectiveHandles = pHandles,
+            symmetryVisible = symVisible,
+            symmetryAxisX = symAxisX,
+            symmetryAxisY = symAxisY,
+            symmetryHasAxis = symHasAxis,
+            symmetryLines = symLines,
             perspectivePenPreview = perspectivePenPreview,
             freeTransformCorners = ftCorners,
             freeTransformHandles = ftHandles,
@@ -1625,6 +1813,13 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                 continue
                             }
 
+                            val isStylusPointer = primary.type == PointerType.Stylus ||
+                                primary.type == PointerType.Eraser
+                            val stylusAxes = ComposeMotionEventAccessor.sampleAxes(
+                                event = event,
+                                pointerId = primary.id.value,
+                                isStylus = isStylusPointer,
+                            )
                             val pressure = if ((dev == DEV_STYLUS || dev == DEV_STYLUS_ERASER) &&
                                 latestProps.stylusPressureEnabled
                             ) {
@@ -1695,8 +1890,17 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                 sprayState.deviceType = dev
                                 sprayState.lastFallbackMs = nowMs
                                 runCatching {
-                                    MisaRinCanvasBridge.nativePointerEvent(
-                                        PTR_DOWN, cx, cy, pressure, 0.0, 0.0, dev, 0, nowMs,
+                                    MisaRinCanvasBridge.pointerEventExt(
+                                        PTR_DOWN,
+                                        cx,
+                                        cy,
+                                        pressure,
+                                        stylusAxes.tiltX,
+                                        stylusAxes.tiltY,
+                                        stylusAxes.barrelRotationDeg,
+                                        dev,
+                                        0,
+                                        nowMs,
                                     )
                                 }
                                 if (holder.syncIfNeeded(force = false)) frameCounter++
@@ -1817,11 +2021,28 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                     continue
                                 }
                                 // Drain high-rate historical coalesced stylus samples.
-                                for (hist in primary.historical) {
+                                val histList = primary.historical
+                                for (histIdx in histList.indices) {
+                                    val hist = histList[histIdx]
                                     val (hx, hy) = holder.viewToCanvas(hist.position, viewSize, rulerPx)
+                                    val hAxes = ComposeMotionEventAccessor.sampleHistoricalAxes(
+                                        event = event,
+                                        pointerId = primary.id.value,
+                                        histIndex = histIdx,
+                                        isStylus = isStylusPointer,
+                                        fallback = stylusAxes,
+                                    )
                                     runCatching {
-                                        MisaRinCanvasBridge.nativePointerEvent(
-                                            PTR_MOVE, hx, hy, pressure, 0.0, 0.0, activeStrokeDev, 0,
+                                        MisaRinCanvasBridge.pointerEventExt(
+                                            PTR_MOVE,
+                                            hx,
+                                            hy,
+                                            pressure,
+                                            hAxes.tiltX,
+                                            hAxes.tiltY,
+                                            hAxes.barrelRotationDeg,
+                                            activeStrokeDev,
+                                            0,
                                             hist.uptimeMillis.toDouble(),
                                         )
                                     }
@@ -1837,9 +2058,17 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                     sprayState.active = false
                                 }
                                 runCatching {
-                                    MisaRinCanvasBridge.nativePointerEvent(
-                                        kind, cx, cy, if (primary.pressed) pressure else 0.0,
-                                        0.0, 0.0, activeStrokeDev, 0, nowMs,
+                                    MisaRinCanvasBridge.pointerEventExt(
+                                        kind,
+                                        cx,
+                                        cy,
+                                        if (primary.pressed) pressure else 0.0,
+                                        stylusAxes.tiltX,
+                                        stylusAxes.tiltY,
+                                        stylusAxes.barrelRotationDeg,
+                                        activeStrokeDev,
+                                        0,
+                                        nowMs,
                                     )
                                 }
                                 if (holder.syncIfNeeded(force = false)) frameCounter++
@@ -1857,8 +2086,17 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                 }
                                 val (cx, cy) = holder.viewToCanvas(primary.position, viewSize, rulerPx)
                                 runCatching {
-                                    MisaRinCanvasBridge.nativePointerEvent(
-                                        PTR_HOVER, cx, cy, 0.0, 0.0, 0.0, dev, 0, nowMs,
+                                    MisaRinCanvasBridge.pointerEventExt(
+                                        PTR_HOVER,
+                                        cx,
+                                        cy,
+                                        0.0,
+                                        stylusAxes.tiltX,
+                                        stylusAxes.tiltY,
+                                        stylusAxes.barrelRotationDeg,
+                                        dev,
+                                        0,
+                                        nowMs,
                                     )
                                 }
                                 holder.syncOverlayIfNeeded(force = false)
@@ -1968,6 +2206,58 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                     val p = holder.canvasToView(hx, hy, size, rulerPx)
                     drawCircle(color = Color(0xEB24A8FF), radius = 10f, center = p)
                     drawCircle(color = Color.White, radius = 10f, center = p, style = Stroke(width = 2f))
+                }
+            }
+
+            // 1b. Symmetry axis guide lines & center reticle
+            if (ov.symmetryVisible && ov.symmetryLines.isNotEmpty()) {
+                val symDash = PathEffect.dashPathEffect(floatArrayOf(6f * d, 4f * d), 0f)
+                for (line in ov.symmetryLines) {
+                    val p0 = holder.canvasToView(line.x0, line.y0, size, rulerPx)
+                    val p1 = holder.canvasToView(line.x1, line.y1, size, rulerPx)
+                    drawLine(
+                        color = Color(0x400A0F18),
+                        start = p0,
+                        end = p1,
+                        strokeWidth = 2.4f * d,
+                        pathEffect = symDash,
+                    )
+                    drawLine(
+                        color = Color(0xC738BDF8),
+                        start = p0,
+                        end = p1,
+                        strokeWidth = 1.4f * d,
+                        pathEffect = symDash,
+                    )
+                }
+                if (ov.symmetryHasAxis) {
+                    val c = holder.canvasToView(ov.symmetryAxisX, ov.symmetryAxisY, size, rulerPx)
+                    val ringR = 5f * d
+                    drawCircle(
+                        color = Color(0x590A0F18),
+                        radius = ringR,
+                        center = c,
+                        style = Stroke(width = 2.6f * d),
+                    )
+                    drawCircle(
+                        color = Color(0xEB38BDF8),
+                        radius = ringR,
+                        center = c,
+                        style = Stroke(width = 1.5f * d),
+                    )
+                    val arm = 3f * d
+                    drawLine(
+                        color = Color(0xEB38BDF8),
+                        start = Offset(c.x - arm, c.y),
+                        end = Offset(c.x + arm, c.y),
+                        strokeWidth = 1.25f * d,
+                    )
+                    drawLine(
+                        color = Color(0xEB38BDF8),
+                        start = Offset(c.x, c.y - arm),
+                        end = Offset(c.x, c.y + arm),
+                        strokeWidth = 1.25f * d,
+                    )
                 }
             }
 

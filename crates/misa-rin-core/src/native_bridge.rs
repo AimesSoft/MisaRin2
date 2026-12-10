@@ -480,6 +480,35 @@ pub fn dispatch_pointer_event(
     modifiers: u32,
     timestamp_ms: f64,
 ) -> bool {
+    dispatch_pointer_event_ext(
+        kind,
+        x,
+        y,
+        pressure,
+        tilt_x,
+        tilt_y,
+        0.0,
+        device_type,
+        modifiers,
+        timestamp_ms,
+    )
+}
+
+/// Dispatch a pointer / stylus / touch event with stylus barrel rotation (`barrel_rotation_deg`)
+/// directly into the active engine.
+#[allow(clippy::too_many_arguments)]
+pub fn dispatch_pointer_event_ext(
+    kind: u32,
+    x: f64,
+    y: f64,
+    pressure: f64,
+    tilt_x: f64,
+    tilt_y: f64,
+    barrel_rotation_deg: f64,
+    device_type: u32,
+    modifiers: u32,
+    timestamp_ms: f64,
+) -> bool {
     let Some(core_arc) = active_core() else {
         return false;
     };
@@ -489,13 +518,14 @@ pub fn dispatch_pointer_event(
             .unwrap_or_else(|poison| poison.into_inner());
         let vp_before = capture_viewport_fingerprint(&guard);
         let pixel_before = guard.active_doc().pixel_revision;
-        let (changed, should_wake_ui, overlay_changed) = guard.handle_pointer_event_detailed(
+        let (changed, should_wake_ui, overlay_changed) = guard.handle_pointer_event_detailed_ext(
             kind,
             x,
             y,
             pressure,
             tilt_x,
             tilt_y,
+            barrel_rotation_deg,
             device_type,
             modifiers,
             timestamp_ms,
@@ -527,6 +557,33 @@ pub fn dispatch_pointer_event(
         true
     } else {
         false
+    }
+}
+
+/// Update one of the 11 dynamic curve channels (`size`, `opacity`, `flow`, `softness`,
+/// `rotation`, `ratio`, `spacing`, `scatter`, `hue`, `saturation`, `value`) on the active
+/// `brush_editor_draft`, refresh its live preview, and wake the UI engine.
+/// Returns `1` on success, `0` otherwise.
+pub fn set_brush_curve(channel: &str, curve: &str) -> i32 {
+    let Some(core_arc) = active_core() else {
+        return 0;
+    };
+    let changed = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let ok = guard.set_brush_draft_curve_channel_curve(channel, curve);
+        if ok {
+            guard.bridge_mutated = true;
+        }
+        ok
+    };
+    if changed {
+        bump_revision();
+        wake_engine();
+        1
+    } else {
+        0
     }
 }
 
@@ -1274,6 +1331,68 @@ pub extern "C" fn misarin_bridge_pointer_event(
     } else {
         0
     }
+}
+
+/// Extended C ABI pointer event dispatcher including stylus barrel rotation (`barrel_rotation_deg`).
+/// Returns `1` if the canvas or engine state changed, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_pointer_event_ext(
+    kind: u32,
+    x: f64,
+    y: f64,
+    pressure: f64,
+    tilt_x: f64,
+    tilt_y: f64,
+    barrel_rotation_deg: f64,
+    device_type: u32,
+    modifiers: u32,
+    timestamp_ms: f64,
+) -> i32 {
+    if dispatch_pointer_event_ext(
+        kind,
+        x,
+        y,
+        pressure,
+        tilt_x,
+        tilt_y,
+        barrel_rotation_deg,
+        device_type,
+        modifiers,
+        timestamp_ms,
+    ) {
+        1
+    } else {
+        0
+    }
+}
+
+/// C ABI bridge for native interactive `curve_editor` views: updates a brush dynamics curve
+/// channel on `brush_editor_draft`, refreshes live preview, and wakes the UI engine.
+/// Returns `1` on success, `0` on invalid UTF-8 / unknown channel / uninitialized core.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_set_brush_curve(
+    channel_ptr: *const u8,
+    channel_len: usize,
+    curve_ptr: *const u8,
+    curve_len: usize,
+) -> i32 {
+    if channel_ptr.is_null() || channel_len == 0 {
+        return 0;
+    }
+    let ch_bytes = unsafe { std::slice::from_raw_parts(channel_ptr, channel_len) };
+    let Ok(channel) = std::str::from_utf8(ch_bytes) else {
+        return 0;
+    };
+    let curve = if curve_ptr.is_null() || curve_len == 0 {
+        ""
+    } else {
+        let cv_bytes = unsafe { std::slice::from_raw_parts(curve_ptr, curve_len) };
+        match std::str::from_utf8(cv_bytes) {
+            Ok(s) => s,
+            Err(_) => return 0,
+        }
+    };
+    set_brush_curve(channel, curve)
 }
 
 /// Dispatch a multi-touch or Apple Pencil gesture directly into the engine.
@@ -2882,6 +3001,100 @@ mod android_jni {
         Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState
     );
 
+    macro_rules! export_jni_pointer_ext_for_class {
+        ($ptr_ext_fn:ident) => {
+            #[unsafe(no_mangle)]
+            #[allow(clippy::too_many_arguments)]
+            pub unsafe extern "system" fn $ptr_ext_fn(
+                _env: *mut JNIEnv,
+                _this: jobject,
+                kind: jint,
+                x: jdouble,
+                y: jdouble,
+                pressure: jdouble,
+                tilt_x: jdouble,
+                tilt_y: jdouble,
+                barrel_rotation_deg: jdouble,
+                device_type: jint,
+                modifiers: jint,
+                timestamp_ms: jdouble,
+            ) -> jint {
+                misarin_bridge_pointer_event_ext(
+                    kind as u32,
+                    x,
+                    y,
+                    pressure,
+                    tilt_x,
+                    tilt_y,
+                    barrel_rotation_deg,
+                    device_type as u32,
+                    modifiers as u32,
+                    timestamp_ms,
+                ) as jint
+            }
+        };
+    }
+
+    export_jni_pointer_ext_for_class!(
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativePointerEventExt
+    );
+    export_jni_pointer_ext_for_class!(
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativePointerEventExt
+    );
+    export_jni_pointer_ext_for_class!(
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativePointerEventExt
+    );
+    export_jni_pointer_ext_for_class!(
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativePointerEventExt
+    );
+    export_jni_pointer_ext_for_class!(
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativePointerEventExt
+    );
+    export_jni_pointer_ext_for_class!(
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativePointerEventExt
+    );
+    export_jni_pointer_ext_for_class!(
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativePointerEventExt
+    );
+    export_jni_pointer_ext_for_class!(
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativePointerEventExt
+    );
+
+    macro_rules! export_jni_curve_editor_for_class {
+        ($set_curve_fn:ident) => {
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $set_curve_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                channel_bytes: jbyteArray,
+                curve_bytes: jbyteArray,
+            ) -> jint {
+                let channel = unsafe { jni_read_utf8_bytes(env, channel_bytes) }.unwrap_or_default();
+                let curve = unsafe { jni_read_utf8_bytes(env, curve_bytes) }.unwrap_or_default();
+                set_brush_curve(&channel, &curve) as jint
+            }
+        };
+    }
+
+    export_jni_curve_editor_for_class!(
+        Java_com_misarin_studio_native_1curve_1editor_MisaRinCurveEditorBridge_nativeSetBrushCurve
+    );
+    export_jni_curve_editor_for_class!(
+        Java_com_misarin_studio_native_1dialogs_1curve_1editor_MisaRinCurveEditorBridge_nativeSetBrushCurve
+    );
+    export_jni_curve_editor_for_class!(
+        Java_com_misarin_studio_native_1brush_1studio_1modal_1curve_1editor_MisaRinCurveEditorBridge_nativeSetBrushCurve
+    );
+    export_jni_curve_editor_for_class!(
+        Java_com_misarin_studio_native_1brush_1editor_1curve_1editor_MisaRinCurveEditorBridge_nativeSetBrushCurve
+    );
+    export_jni_curve_editor_for_class!(
+        Java_com_misarin_studio_native_1brush_1studio_1curve_1editor_MisaRinCurveEditorBridge_nativeSetBrushCurve
+    );
+    export_jni_curve_editor_for_class!(
+        Java_com_misarin_studio_native_1brush_1dynamics_1editor_1curve_1editor_MisaRinCurveEditorBridge_nativeSetBrushCurve
+    );
+
     macro_rules! export_jni_color_wheel_for_class {
         ($set_hsv_fn:ident) => {
             #[unsafe(no_mangle)]
@@ -3799,6 +4012,44 @@ pub mod wasm_bridge {
             } else {
                 0
             }
+        }
+
+        #[wasm_bindgen(js_name = "pointerEventExt")]
+        #[allow(clippy::too_many_arguments)]
+        pub fn pointer_event_ext(
+            &self,
+            kind: u32,
+            x: f64,
+            y: f64,
+            pressure: f64,
+            tilt_x: f64,
+            tilt_y: f64,
+            barrel_rotation_deg: f64,
+            device_type: u32,
+            modifiers: u32,
+            timestamp_ms: f64,
+        ) -> i32 {
+            if super::dispatch_pointer_event_ext(
+                kind,
+                x,
+                y,
+                pressure,
+                tilt_x,
+                tilt_y,
+                barrel_rotation_deg,
+                device_type,
+                modifiers,
+                timestamp_ms,
+            ) {
+                1
+            } else {
+                0
+            }
+        }
+
+        #[wasm_bindgen(js_name = "setBrushCurve")]
+        pub fn set_brush_curve(&self, channel: &str, curve: &str) -> i32 {
+            super::set_brush_curve(channel, curve)
         }
 
         #[wasm_bindgen(js_name = "gesture")]

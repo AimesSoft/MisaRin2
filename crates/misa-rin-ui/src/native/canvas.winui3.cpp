@@ -62,6 +62,18 @@ int32_t misarin_bridge_pointer_event(
     uint32_t modifiers,
     double timestamp_ms
 );
+int32_t misarin_bridge_pointer_event_ext(
+    uint32_t kind,
+    double x,
+    double y,
+    double pressure,
+    double tilt_x,
+    double tilt_y,
+    double barrel_rotation_deg,
+    uint32_t device_type,
+    uint32_t modifiers,
+    double timestamp_ms
+);
 int32_t misarin_bridge_gesture(
     uint32_t kind,
     double scale,
@@ -249,6 +261,12 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         Pt2 target{};
         Pt2 snapped{};
         bool valid = false;
+    };
+    struct SymmetryLine {
+        double x0 = 0.0;
+        double y0 = 0.0;
+        double x1 = 0.0;
+        double y1 = 0.0;
     };
     struct CurvePenState {
         bool active = false;
@@ -494,6 +512,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     winrt::com_ptr<ID2D1StrokeStyle> textBoxDashStroke;
     winrt::com_ptr<ID2D1StrokeStyle> textPointDashStroke;
     winrt::com_ptr<ID2D1StrokeStyle> curveCtrlDashStroke;
+    winrt::com_ptr<ID2D1StrokeStyle> symmetryDashStroke;
     winrt::com_ptr<ID2D1StrokeStyle> roundSolidStroke;
     winrt::com_ptr<ID2D1PathGeometry> cachedSelectionGeometry;
     bool selectionGeometriesDirty = true;
@@ -562,6 +581,11 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     bool perspectiveVisible = false;
     std::vector<PerspLine> perspectiveLines;
     std::vector<Pt2> perspectiveHandles;
+    bool symmetryVisible = false;
+    bool symmetryHasAxis = false;
+    double symmetryAxisX = 0.0;
+    double symmetryAxisY = 0.0;
+    std::vector<SymmetryLine> symmetryLines;
     std::vector<std::vector<Pt2>> selectionPolygons;
     float selectionFillAlpha = 0.0f;
     SelectionPreview selectionPreview;
@@ -1625,6 +1649,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         textBoxDashStroke = nullptr;
         textPointDashStroke = nullptr;
         curveCtrlDashStroke = nullptr;
+        symmetryDashStroke = nullptr;
         roundSolidStroke = nullptr;
 
         if (waitableObject) {
@@ -1832,6 +1857,14 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                 D2D1_LINE_JOIN_MITER, 10.0f, D2D1_DASH_STYLE_CUSTOM, 0.0f
             ),
             ctrlDashes, 2, curveCtrlDashStroke.put()
+        );
+        float symDashes[2] = {6.0f / 1.4f, 4.0f / 1.4f};
+        d2dFactory->CreateStrokeStyle(
+            D2D1::StrokeStyleProperties(
+                D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
+                D2D1_LINE_JOIN_MITER, 10.0f, D2D1_DASH_STYLE_CUSTOM, 0.0f
+            ),
+            symDashes, 2, symmetryDashStroke.put()
         );
         d2dFactory->CreateStrokeStyle(
             D2D1::StrokeStyleProperties(
@@ -2369,6 +2402,41 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                         perspectiveHandles.push_back(Pt2{
                             h.GetNamedNumber(L"x", 0.0),
                             h.GetNamedNumber(L"y", 0.0)
+                        });
+                    }
+                }
+            }
+        }
+
+        // Symmetry guide lines & axis center
+        symmetryLines.clear();
+        symmetryVisible = false;
+        symmetryHasAxis = false;
+        symmetryAxisX = 0.0;
+        symmetryAxisY = 0.0;
+        winrt::Windows::Data::Json::JsonObject sym{nullptr};
+        if (TryGetObject(obj, L"symmetry", sym)) {
+            symmetryVisible = sym.GetNamedBoolean(L"visible", false);
+            if (symmetryVisible) {
+                if (sym.HasKey(L"axisX") && sym.HasKey(L"axisY")) {
+                    double ax = sym.GetNamedNumber(L"axisX", 0.0);
+                    double ay = sym.GetNamedNumber(L"axisY", 0.0);
+                    if (std::isfinite(ax) && std::isfinite(ay)) {
+                        symmetryAxisX = ax;
+                        symmetryAxisY = ay;
+                        symmetryHasAxis = true;
+                    }
+                }
+                winrt::Windows::Data::Json::JsonArray lines{nullptr};
+                if (TryGetArray(sym, L"lines", lines)) {
+                    symmetryLines.reserve(lines.Size());
+                    for (uint32_t i = 0; i < lines.Size(); ++i) {
+                        auto l = lines.GetObjectAt(i);
+                        symmetryLines.push_back(SymmetryLine{
+                            l.GetNamedNumber(L"x0", 0.0),
+                            l.GetNamedNumber(L"y0", 0.0),
+                            l.GetNamedNumber(L"x1", 0.0),
+                            l.GetNamedNumber(L"y1", 0.0)
                         });
                     }
                 }
@@ -3180,6 +3248,36 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                 d2dContext->FillEllipse(ell, solidBrush.get());
                 solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
                 d2dContext->DrawEllipse(ell, solidBrush.get(), 1.5f);
+            }
+        }
+
+        // 1b. Symmetry axis guide lines & center reticle
+        if (symmetryVisible && !symmetryLines.empty()) {
+            solidBrush->SetColor(D2D1::ColorF(56.0f / 255.0f, 189.0f / 255.0f, 248.0f / 255.0f, 0.78f));
+            for (auto const& l : symmetryLines) {
+                auto p0 = CanvasToView(l.x0, l.y0, vw, vh);
+                auto p1 = CanvasToView(l.x1, l.y1, vw, vh);
+                d2dContext->DrawLine(p0, p1, solidBrush.get(), 1.4f, symmetryDashStroke.get());
+            }
+            if (symmetryHasAxis) {
+                auto c = CanvasToView(symmetryAxisX, symmetryAxisY, vw, vh);
+                auto ring = D2D1::Ellipse(c, 5.0f, 5.0f);
+                solidBrush->SetColor(D2D1::ColorF(0.04f, 0.06f, 0.09f, 0.35f));
+                d2dContext->DrawEllipse(ring, solidBrush.get(), 2.6f);
+                solidBrush->SetColor(D2D1::ColorF(56.0f / 255.0f, 189.0f / 255.0f, 248.0f / 255.0f, 0.92f));
+                d2dContext->DrawEllipse(ring, solidBrush.get(), 1.5f);
+                d2dContext->DrawLine(
+                    D2D1::Point2F(c.x - 3.0f, c.y),
+                    D2D1::Point2F(c.x + 3.0f, c.y),
+                    solidBrush.get(),
+                    1.25f
+                );
+                d2dContext->DrawLine(
+                    D2D1::Point2F(c.x, c.y - 3.0f),
+                    D2D1::Point2F(c.x, c.y + 3.0f),
+                    solidBrush.get(),
+                    1.25f
+                );
             }
         }
 
@@ -4303,6 +4401,13 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
 
         double tiltX = (std::clamp)(static_cast<double>(pprops.XTilt()) / 90.0, -1.0, 1.0);
         double tiltY = (std::clamp)(static_cast<double>(pprops.YTilt()) / 90.0, -1.0, 1.0);
+        double barrelRot = 0.0;
+        if (dev == kDevStylus || dev == kDevStylusEraser) {
+            double rawTwist = static_cast<double>(pprops.Twist());
+            if (std::isfinite(rawTwist)) {
+                barrelRot = rawTwist;
+            }
+        }
         uint32_t mods = baseModifiers;
         if (pprops.IsRightButtonPressed()) {
             mods |= kModAlt;
@@ -4314,8 +4419,8 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             lastDispatchNowMs = nowMs;
         }
 
-        int32_t changed = misarin_bridge_pointer_event(
-            kind, cx, cy, pressure, tiltX, tiltY, dev, mods, tsMs
+        int32_t changed = misarin_bridge_pointer_event_ext(
+            kind, cx, cy, pressure, tiltX, tiltY, barrelRot, dev, mods, tsMs
         );
         bool wakeNeeded = (changed != 0 || (kind == kPtrHover && hoverMoved));
         {

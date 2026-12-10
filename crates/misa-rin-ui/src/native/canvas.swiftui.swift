@@ -56,6 +56,20 @@ private func misarin_bridge_pointer_event(
     _ timestampMs: Double
 ) -> Int32
 
+@_silgen_name("misarin_bridge_pointer_event_ext")
+private func misarin_bridge_pointer_event_ext(
+    _ kind: UInt32,
+    _ x: Double,
+    _ y: Double,
+    _ pressure: Double,
+    _ tiltX: Double,
+    _ tiltY: Double,
+    _ barrelRotationDeg: Double,
+    _ deviceType: UInt32,
+    _ modifiers: UInt32,
+    _ timestampMs: Double
+) -> Int32
+
 @_silgen_name("misarin_bridge_gesture")
 private func misarin_bridge_gesture(
     _ kind: UInt32,
@@ -411,6 +425,22 @@ private struct CanvasOverlayPayload: Decodable, Sendable {
         let handles: [PerspectiveHandle]
     }
 
+    struct SymmetryLine: Decodable, Sendable {
+        let x0: Double
+        let y0: Double
+        let x1: Double
+        let y1: Double
+    }
+
+    struct SymmetryInfo: Decodable, Sendable {
+        let visible: Bool
+        let mode: String?
+        let axisX: Double?
+        let axisY: Double?
+        let radialCount: Int?
+        let lines: [SymmetryLine]?
+    }
+
     struct TransformHandle: Decodable, Sendable {
         let kind: String
         let x: Double
@@ -511,6 +541,7 @@ private struct CanvasOverlayPayload: Decodable, Sendable {
     let selection_preview: SelectionPreviewInfo?
     let shape_preview: ShapePreviewInfo?
     let perspective: PerspectiveInfo
+    let symmetry: SymmetryInfo?
     let perspective_pen_preview: PerspectivePenPreviewInfo?
     let free_transform: FreeTransformInfo?
     let curve_points: [CurvePoint]
@@ -2556,6 +2587,7 @@ private final class CanvasSurfaceRenderer {
         }
         guard let ov = overlay else { return false }
         if ov.perspective.visible { return true }
+        if let sym = ov.symmetry, sym.visible, !(sym.lines?.isEmpty ?? true) { return true }
         if !ov.selection_polygons.isEmpty { return true }
         if ov.selection_preview != nil { return true }
         if ov.shape_preview != nil { return true }
@@ -3265,6 +3297,7 @@ private final class CanvasSurfaceRenderer {
         // View-space crisp vector overlays (no brush cursor, no pixel rulers)
         if let ov = overlay {
             drawPerspectiveOverlay(in: ctx, overlay: ov, viewSize: viewSize)
+            drawSymmetryOverlay(in: ctx, overlay: ov, viewSize: viewSize)
             drawSelectionAnts(in: ctx, overlay: ov, viewSize: viewSize)
             drawSelectionPreviewOverlay(in: ctx, overlay: ov, viewSize: viewSize)
             drawShapePreviewOverlay(in: ctx, overlay: ov, viewSize: viewSize)
@@ -3826,6 +3859,58 @@ private final class CanvasSurfaceRenderer {
             let dot = CGRect(x: p.x - dotR, y: p.y - dotR, width: dotR * 2, height: dotR * 2)
             ctx.setFillColor(red: 0.08, green: 0.08, blue: 0.10, alpha: 1.0)
             ctx.fillEllipse(in: dot)
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawSymmetryOverlay(
+        in ctx: CGContext,
+        overlay: CanvasOverlayPayload,
+        viewSize: CGSize
+    ) {
+        guard let sym = overlay.symmetry,
+              sym.visible,
+              let lines = sym.lines,
+              !lines.isEmpty else { return }
+        ctx.saveGState()
+        ctx.setLineDash(phase: 0, lengths: [6.0, 4.0])
+        for line in lines {
+            let p0 = canvasToView(CGPoint(x: line.x0, y: line.y0), viewSize: viewSize)
+            let p1 = canvasToView(CGPoint(x: line.x1, y: line.y1), viewSize: viewSize)
+            ctx.setStrokeColor(red: 0.04, green: 0.06, blue: 0.09, alpha: 0.28)
+            ctx.setLineWidth(2.4)
+            ctx.beginPath()
+            ctx.move(to: p0)
+            ctx.addLine(to: p1)
+            ctx.strokePath()
+
+            ctx.setStrokeColor(red: 56.0 / 255.0, green: 189.0 / 255.0, blue: 248.0 / 255.0, alpha: 0.78)
+            ctx.setLineWidth(1.4)
+            ctx.beginPath()
+            ctx.move(to: p0)
+            ctx.addLine(to: p1)
+            ctx.strokePath()
+        }
+
+        if let ax = sym.axisX, let ay = sym.axisY, ax.isFinite, ay.isFinite {
+            ctx.setLineDash(phase: 0, lengths: [])
+            let c = canvasToView(CGPoint(x: ax, y: ay), viewSize: viewSize)
+            let r: CGFloat = 5.0
+            let ring = CGRect(x: c.x - r, y: c.y - r, width: r * 2.0, height: r * 2.0)
+            ctx.setStrokeColor(red: 0.04, green: 0.06, blue: 0.09, alpha: 0.36)
+            ctx.setLineWidth(2.6)
+            ctx.strokeEllipse(in: ring)
+            ctx.setStrokeColor(red: 56.0 / 255.0, green: 189.0 / 255.0, blue: 248.0 / 255.0, alpha: 0.92)
+            ctx.setLineWidth(1.5)
+            ctx.strokeEllipse(in: ring)
+
+            let arm: CGFloat = 3.0
+            ctx.beginPath()
+            ctx.move(to: CGPoint(x: c.x - arm, y: c.y))
+            ctx.addLine(to: CGPoint(x: c.x + arm, y: c.y))
+            ctx.move(to: CGPoint(x: c.x, y: c.y - arm))
+            ctx.addLine(to: CGPoint(x: c.x, y: c.y + arm))
+            ctx.strokePath()
         }
         ctx.restoreGState()
     }
@@ -5611,23 +5696,28 @@ private final class MacCanvasSurfaceView: NSView {
             activeStrokeIsStylus = false
             lastStylusPressure = 0.0
         }
-        let tiltX = (dev == BridgeDeviceType.stylus || dev == BridgeDeviceType.stylusEraser)
-            ? Double(event.tilt.x) : 0.0
-        let tiltY = (dev == BridgeDeviceType.stylus || dev == BridgeDeviceType.stylusEraser)
-            ? Double(event.tilt.y) : 0.0
+        let isStylus = (dev == BridgeDeviceType.stylus || dev == BridgeDeviceType.stylusEraser)
+        let tiltX = isStylus ? Double(event.tilt.x) : 0.0
+        let tiltY = isStylus ? Double(event.tilt.y) : 0.0
+        let barrelRotationDeg: Double = {
+            guard isStylus else { return 0.0 }
+            let raw = Double(event.rotation)
+            return raw.isFinite ? raw : 0.0
+        }()
         let mods = modifierMask(for: event)
         let tsMs = event.timestamp * 1000.0
         if kind == BridgePointerKind.down || kind == BridgePointerKind.move {
             lastDispatchTsMs = tsMs
             lastDispatchUptimeMs = ProcessInfo.processInfo.systemUptime * 1000.0
         }
-        let changed = misarin_bridge_pointer_event(
+        let changed = misarin_bridge_pointer_event_ext(
             kind,
             Double(canvasPt.x),
             Double(canvasPt.y),
             pressure,
             tiltX,
             tiltY,
+            barrelRotationDeg,
             dev,
             mods,
             tsMs
@@ -7192,6 +7282,17 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         return (Double(unit.dx) * cosAlt, Double(unit.dy) * cosAlt)
     }
 
+    private func barrelRotationDegrees(for touch: UITouch) -> Double {
+        guard touch.type == .pencil else { return 0.0 }
+        #if os(iOS)
+        if #available(iOS 17.5, *) {
+            let deg = Double(touch.rollAngle) * 180.0 / .pi
+            return deg.isFinite ? deg : 0.0
+        }
+        #endif
+        return 0.0
+    }
+
     private func dispatchTouchSample(_ touch: UITouch, kind: UInt32) {
         let loc = touch.preciseLocation(in: self)
         renderer.hoverViewPoint = (kind == BridgePointerKind.up || kind == BridgePointerKind.cancel)
@@ -7201,18 +7302,20 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         let dev: UInt32 = (touch.type == .pencil) ? BridgeDeviceType.stylus : BridgeDeviceType.touch
         let pressure = normalizedPressure(for: touch)
         let (tiltX, tiltY) = tiltComponents(for: touch)
+        let barrelRotationDeg = barrelRotationDegrees(for: touch)
         let tsMs = touch.timestamp * 1000.0
         if kind == BridgePointerKind.down || kind == BridgePointerKind.move {
             lastDispatchTsMs = tsMs
             lastDispatchMediaMs = CACurrentMediaTime() * 1000.0
         }
-        _ = misarin_bridge_pointer_event(
+        _ = misarin_bridge_pointer_event_ext(
             kind,
             Double(canvasPt.x),
             Double(canvasPt.y),
             pressure,
             tiltX,
             tiltY,
+            barrelRotationDeg,
             dev,
             0,
             tsMs

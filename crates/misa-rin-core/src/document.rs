@@ -30,9 +30,9 @@ use bern::media::MediaSource;
 use misa_rin_creative::{
     CanvasBounds, CanvasTextAlign as CreativeTextAlign, CanvasTextData as CreativeTextData,
     CanvasTextOrientation as CreativeTextOrientation, CurveControlPoint, CurveInterpolationMode,
-    CurvePenPath, FreeTransformState, KritaSprayEngine, KritaSprayEngineSettings, PerspectiveGuide,
+    CurvePenPath, FreeTransformState, PerspectiveGuide,
     PerspectiveGuideMode as CreativePerspectiveMode, Point2, Rect2D, RenderedTextBitmap,
-    ShapeGenerator, ShapeToolVariant, StrokeDynamics,
+    ShapeGenerator, ShapeToolVariant, SplatterSprayEngine, SplatterSpraySettings, StrokeDynamics,
     StrokePressureProfile as CreativePressureProfile, StrokePressureSimulator, StrokeStabilizer,
     TextEngine, TextLayoutGeometry,
 };
@@ -42,18 +42,20 @@ use misa_rin_engine::{
         cpu_filters::{cpu_filters_apply_antialias_rgba, cpu_filters_apply_filter_rgba_bytes},
         selection_path::selection_path_vertices_from_mask,
     },
+    blend::blend_brush_pixel,
+    brush_math::{StrokePaintMode, StrokeSpeedSmoother},
     cpu_brush::{
-        cpu_brush_draw_krita_dabs_buildup, cpu_brush_draw_krita_dabs_wash, cpu_brush_draw_points,
-        cpu_brush_draw_points_wash, cpu_brush_draw_spray, cpu_brush_draw_stamp,
-        cpu_brush_draw_stamp_segment, cpu_brush_fill_polygon,
-        cpu_brush_sample_segment_points_with_residual, cpu_brush_single_stamp_point,
-        FlatKritaWashStore, KritaDab, KritaWashTileStore, StampPoint, WashTileStore,
+        cpu_brush_draw_dabs_buildup_ex, cpu_brush_draw_dabs_wash_ex, cpu_brush_draw_smudge,
+        cpu_brush_draw_points_ex, cpu_brush_draw_points_wash_ex, cpu_brush_draw_spray_ex,
+        cpu_brush_fill_polygon, cpu_brush_sample_segment_points_with_residual,
+        cpu_brush_single_stamp_point, BrushDab, BrushRenderExtras, BrushWashTileStore,
+        FlatBrushWashStore, MaskedBrushTip, PatternTexture, SmudgeBrushParams, SmudgeStrokeState,
+        StampPoint, WashTileStore,
     },
-    krita_brush::{KritaPaintMode, KritaSpeedSmoother},
 };
 use misa_rin_formats::{
     blend::{argb_to_rgba, blend_argb, build_layer_argb, rgba_to_argb},
-    brush_library::{BrushPreset, KritaBrushDynamics},
+    brush_library::{BrushDynamics, BrushPreset},
     color_range::{count_layer_colors, reduce_color_range},
     export::{resize_rgba, ResampleFilter},
     rin::{
@@ -66,7 +68,8 @@ use misa_rin_formats::{
 use misa_rin_protocol::misarin::{
     BlendMode, CanvasAnchor, FilterKind, FilterSessionState, FreeTransformViewState, LayerSummary,
     PerspectiveMode, PerspectiveState, PressureProfile, ResampleMode, SelectionShape,
-    SelectionState, ShapeVariant, SwallowColorLineMode, TextAlign, TextOrientation,
+    SelectionState, ShapeVariant, SwallowColorLineMode, SymmetryMode, SymmetryState, TextAlign,
+    TextOrientation,
 };
 
 use crate::mem_images;
@@ -89,6 +92,7 @@ pub struct LiveLayer {
     pub visible: bool,
     pub opacity: f64,
     pub locked: bool,
+    pub alpha_lock: bool,
     pub clipping_mask: bool,
     pub blend_mode: BlendMode,
     /// Copy-on-write full-canvas ARGB8888 (`0xAARRGGBB`), length = `width * height`.
@@ -119,6 +123,7 @@ impl LiveLayer {
             visible: true,
             opacity: 1.0,
             locked: false,
+            alpha_lock: false,
             clipping_mask: false,
             blend_mode: BlendMode::Normal,
             pixels: Arc::new(vec![0u32; (width as usize) * (height as usize)]),
@@ -140,6 +145,7 @@ impl LiveLayer {
             visible: self.visible,
             opacity: self.opacity,
             locked: self.locked,
+            alpha_lock: self.alpha_lock,
             clipping_mask: self.clipping_mask,
             blend_mode: self.blend_mode.clone(),
         }
@@ -307,9 +313,45 @@ pub struct BrushDrawParams {
     pub use_auto_spacing: bool,
     pub auto_spacing_coeff: f32,
     pub isotropic_spacing: bool,
-    pub paint_mode: KritaPaintMode,
+    pub paint_mode: StrokePaintMode,
     pub creamy_alpha_darken: bool,
     pub opacity: f32,
+    pub blend_mode: u8,
+    pub masked_brush_enabled: bool,
+    pub masked_brush_shape: u32,
+    pub masked_brush_size_scale: f32,
+    pub masked_brush_hardness: f32,
+    pub masked_brush_ratio: f32,
+    pub masked_brush_rotation_rad: f32,
+    pub masked_brush_rotation_jitter: f32,
+    pub masked_brush_scatter: f32,
+    pub masked_brush_blend_mode: u32,
+    pub masked_brush_opacity: f32,
+    pub pattern_enabled: bool,
+    pub pattern_scale: f32,
+    pub pattern_strength: f32,
+    pub pattern_mode: u32,
+    pub pattern_invert: bool,
+    pub color_dynamics_enabled: bool,
+    pub hue_jitter: f32,
+    pub saturation_jitter: f32,
+    pub value_jitter: f32,
+    pub is_eraser: bool,
+    pub smudge_enabled: bool,
+    pub smudge_rate: f32,
+    pub color_rate: f32,
+    pub smudge_dulling: bool,
+    pub smudge_overlay: bool,
+}
+
+/// Optional borrowed texture/mask assets attached to a brush rasterization call.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BrushRenderAssets<'a> {
+    pub masked_custom_mask: Option<(u32, u32, &'a [u8])>,
+    pub pattern_raster: Option<(u32, u32, &'a [u8])>,
+    pub rgba_tip: Option<(u32, u32, &'a [u32])>,
+    pub extra_masks: Option<&'a [(u32, u32, Vec<u8>)]>,
+    pub frame_selection_mode: u32,
 }
 
 impl BrushDrawParams {
@@ -350,9 +392,91 @@ impl BrushDrawParams {
             use_auto_spacing: preset.use_auto_spacing,
             auto_spacing_coeff: preset.auto_spacing_coeff.clamp(0.05, 5.0) as f32,
             isotropic_spacing: preset.isotropic_spacing,
-            paint_mode: KritaPaintMode::from_u32(preset.paint_mode),
+            paint_mode: StrokePaintMode::from_u32(preset.paint_mode),
             creamy_alpha_darken: preset.creamy_alpha_darken,
             opacity: preset.opacity.clamp(0.0, 1.0) as f32,
+            blend_mode: (preset.blend_mode as u8).min(26),
+            masked_brush_enabled: preset.masked_brush_enabled,
+            masked_brush_shape: preset.masked_brush_shape as u32,
+            masked_brush_size_scale: preset.masked_brush_size_scale.clamp(0.05, 4.0) as f32,
+            masked_brush_hardness: preset.masked_brush_hardness.clamp(0.0, 1.0) as f32,
+            masked_brush_ratio: preset.masked_brush_ratio.clamp(0.01, 1.0) as f32,
+            masked_brush_rotation_rad: preset
+                .masked_brush_rotation
+                .clamp(-180.0, 180.0)
+                .to_radians() as f32,
+            masked_brush_rotation_jitter: preset.masked_brush_rotation_jitter.clamp(0.0, 1.0)
+                as f32,
+            masked_brush_scatter: preset.masked_brush_scatter.clamp(0.0, 2.0) as f32,
+            masked_brush_blend_mode: preset.masked_brush_blend_mode.min(3),
+            masked_brush_opacity: preset.masked_brush_opacity.clamp(0.0, 1.0) as f32,
+            pattern_enabled: preset.pattern_enabled,
+            pattern_scale: preset.pattern_scale.clamp(0.1, 10.0) as f32,
+            pattern_strength: preset.pattern_strength.clamp(0.0, 1.0) as f32,
+            pattern_mode: preset.pattern_mode.min(2),
+            pattern_invert: preset.pattern_invert,
+            color_dynamics_enabled: preset.color_dynamics_enabled,
+            hue_jitter: preset.hue_jitter.clamp(0.0, 1.0) as f32,
+            saturation_jitter: preset.saturation_jitter.clamp(0.0, 1.0) as f32,
+            value_jitter: preset.value_jitter.clamp(0.0, 1.0) as f32,
+            is_eraser: preset.is_eraser,
+            smudge_enabled: preset.smudge_enabled,
+            smudge_rate: preset.smudge_rate.clamp(0.0, 1.0) as f32,
+            color_rate: preset.color_rate.clamp(0.0, 1.0) as f32,
+            smudge_dulling: preset.smudge_dulling,
+            smudge_overlay: preset.smudge_overlay,
+        }
+    }
+
+    #[inline]
+    pub fn to_render_extras<'a>(
+        &self,
+        alpha_lock: bool,
+        effective_erase: bool,
+        assets: BrushRenderAssets<'a>,
+        extra_masks_slices: Option<&'a [(u32, u32, &'a [u8])]>,
+    ) -> BrushRenderExtras<'a> {
+        let masked_brush = if self.masked_brush_enabled {
+            Some(MaskedBrushTip {
+                shape: self.masked_brush_shape,
+                custom_mask: assets.masked_custom_mask,
+                size_scale: self.masked_brush_size_scale,
+                hardness: self.masked_brush_hardness,
+                ratio: self.masked_brush_ratio,
+                rotation_rad: self.masked_brush_rotation_rad,
+                rotation_jitter: self.masked_brush_rotation_jitter,
+                scatter: self.masked_brush_scatter,
+                blend_mode: self.masked_brush_blend_mode,
+                opacity: self.masked_brush_opacity,
+            })
+        } else {
+            None
+        };
+        let pattern = if self.pattern_enabled {
+            assets
+                .pattern_raster
+                .map(|(width, height, gray)| PatternTexture {
+                    width,
+                    height,
+                    gray,
+                    scale: self.pattern_scale,
+                    strength: self.pattern_strength,
+                    mode: self.pattern_mode,
+                    invert: self.pattern_invert,
+                    offset_x: 0.0,
+                    offset_y: 0.0,
+                })
+        } else {
+            None
+        };
+        BrushRenderExtras {
+            blend_mode: if effective_erase { 0 } else { self.blend_mode },
+            alpha_lock,
+            masked_brush,
+            pattern,
+            rgba_tip: if effective_erase { None } else { assets.rgba_tip },
+            extra_masks: extra_masks_slices,
+            frame_selection_mode: assets.frame_selection_mode,
         }
     }
 
@@ -363,12 +487,12 @@ impl BrushDrawParams {
 
     #[inline]
     pub fn is_hollow_active(&self, erase: bool) -> bool {
-        !erase && self.hollow_enabled && self.hollow_ratio > 0.0001
+        !(erase || self.is_eraser) && self.hollow_enabled && self.hollow_ratio > 0.0001
     }
 
     #[inline]
     pub fn use_wash_mode(&self) -> bool {
-        !self.snap_to_pixel && self.paint_mode == KritaPaintMode::Wash
+        !self.snap_to_pixel && self.paint_mode == StrokePaintMode::Wash
     }
 }
 
@@ -403,6 +527,7 @@ pub struct LayerMetaSnapshot {
     pub visible: bool,
     pub opacity: f64,
     pub locked: bool,
+    pub alpha_lock: bool,
     pub clipping_mask: bool,
     pub blend_mode: BlendMode,
 }
@@ -478,9 +603,9 @@ pub struct StrokeTileRecorder {
     tile_indices: Vec<u32>,
     /// Lazily populated per-tile max coverage (`0..=255`) for legacy Wash mode.
     wash_coverage: Vec<Vec<u8>>,
-    /// Lazily populated 16-bit temporary stroke-layer alpha (`0..=65535`) for Krita `ALPHA_DARKEN` Wash mode.
+    /// Lazily populated 16-bit temporary stroke-layer alpha (`0..=65535`) for Wash alpha-darken mode.
     wash_alpha16: Vec<Vec<u16>>,
-    /// Running Krita `averageOpacity` across incremental dabs of this stroke.
+    /// Running smoothed opacity ceiling across incremental dabs of this stroke.
     wash_average_opacity: f32,
     pub before_content_bbox: Option<(u32, u32, u32, u32)>,
     pub before_content_bbox_dirty: bool,
@@ -575,7 +700,7 @@ impl StrokeTileRecorder {
     }
 }
 
-impl KritaWashTileStore for StrokeTileRecorder {
+impl BrushWashTileStore for StrokeTileRecorder {
     #[inline]
     fn tile_size(&self) -> u32 {
         UNDO_TILE_SIZE
@@ -658,6 +783,7 @@ pub struct LayerHistoryData {
     pub visible: bool,
     pub opacity: f64,
     pub locked: bool,
+    pub alpha_lock: bool,
     pub clipping_mask: bool,
     pub blend_mode: BlendMode,
     pub pixels: Arc<Vec<u32>>,
@@ -851,6 +977,12 @@ pub struct ActiveStrokeSession {
     pub prev_control_radius: f32,
     pub has_curve_control: bool,
     pub custom_mask: Option<(u32, u32, Vec<u8>)>,
+    pub custom_rgba_tip: Option<(u32, u32, Vec<u32>)>,
+    pub custom_extra_masks: Vec<(u32, u32, Vec<u8>)>,
+    pub custom_frame_selection_mode: u32,
+    pub masked_custom_mask: Option<(u32, u32, Vec<u8>)>,
+    pub pattern_raster: Option<(u32, u32, Vec<u8>)>,
+    pub smudge_state: SmudgeStrokeState,
     pub stroke_color_argb: u32,
     pub base_radius: f64,
     pub anchor_point: Point2,
@@ -868,19 +1000,21 @@ pub struct ActiveStrokeSession {
     pub pre_stroke_pixels: Option<Arc<Vec<u32>>>,
     pub scratch_stamp_points: Vec<StampPoint>,
     pub hollow_stamp_points: Vec<StampPoint>,
-    pub krita_dynamics: KritaBrushDynamics,
-    pub krita_speed_smoother: KritaSpeedSmoother,
-    pub krita_scratch_dabs: Vec<KritaDab>,
+    pub brush_dynamics: BrushDynamics,
+    pub speed_smoother: StrokeSpeedSmoother,
+    pub scratch_dabs: Vec<BrushDab>,
+    pub scratch_colors: Vec<u32>,
     pub last_tilt_x: f64,
     pub last_tilt_y: f64,
+    pub last_barrel_rotation_deg: f64,
     pub last_mapped_pressure: f64,
     pub last_drawing_speed: f64,
     pub last_drawing_angle: f64,
     pub stroke_distance_px: f64,
-    pub krita_dab_index: u32,
-    pub krita_fuzzy_stroke: f64,
+    pub dab_index: u32,
+    pub fuzzy_stroke: f64,
     pub stabilizer: StrokeStabilizer,
-    pub spray_engine: KritaSprayEngine,
+    pub spray_engine: SplatterSprayEngine,
     pub spray_active: bool,
     pub spray_last_tick_ms: f64,
     pub spray_emission_accum: f64,
@@ -899,6 +1033,29 @@ pub struct ActiveStrokeSession {
     pub history_pushed: bool,
     pub tile_undo_active: bool,
     pub seed: u32,
+}
+
+impl ActiveStrokeSession {
+    #[inline]
+    pub fn brush_assets(&self) -> BrushRenderAssets<'_> {
+        BrushRenderAssets {
+            masked_custom_mask: self
+                .masked_custom_mask
+                .as_ref()
+                .map(|(w, h, d)| (*w, *h, d.as_slice())),
+            pattern_raster: self
+                .pattern_raster
+                .as_ref()
+                .map(|(w, h, d)| (*w, *h, d.as_slice())),
+            rgba_tip: self
+                .custom_rgba_tip
+                .as_ref()
+                .map(|(w, h, d)| (*w, *h, d.as_slice())),
+            extra_masks: (!self.custom_extra_masks.is_empty())
+                .then_some(self.custom_extra_masks.as_slice()),
+            frame_selection_mode: self.custom_frame_selection_mode,
+        }
+    }
 }
 
 /// Complete live document inside a workspace tab.
@@ -1066,6 +1223,7 @@ impl LiveDocument {
                 visible: layer_data.visible,
                 opacity: (layer_data.opacity as f64).clamp(0.0, 1.0),
                 locked: layer_data.locked,
+                alpha_lock: layer_data.alpha_lock,
                 clipping_mask: layer_data.clipping_mask,
                 blend_mode: blend_from_rin(layer_data.blend_mode),
                 pixels: Arc::new(pixels),
@@ -1198,6 +1356,7 @@ impl LiveDocument {
                 visible: l.visible,
                 opacity: l.opacity as f32,
                 locked: l.locked,
+                alpha_lock: l.alpha_lock,
                 clipping_mask: l.clipping_mask,
                 blend_mode: blend_to_rin(l.blend_mode.clone()),
                 fill_color: None,
@@ -1523,6 +1682,7 @@ impl LiveDocument {
                     visible: l.visible,
                     opacity: l.opacity,
                     locked: l.locked,
+                    alpha_lock: l.alpha_lock,
                     clipping_mask: l.clipping_mask,
                     blend_mode: l.blend_mode.clone(),
                     pixels: l.pixels.clone(),
@@ -1928,6 +2088,7 @@ impl LiveDocument {
         std::mem::swap(&mut self.layers[idx].visible, &mut delta.meta.visible);
         std::mem::swap(&mut self.layers[idx].opacity, &mut delta.meta.opacity);
         std::mem::swap(&mut self.layers[idx].locked, &mut delta.meta.locked);
+        std::mem::swap(&mut self.layers[idx].alpha_lock, &mut delta.meta.alpha_lock);
         std::mem::swap(
             &mut self.layers[idx].clipping_mask,
             &mut delta.meta.clipping_mask,
@@ -1993,6 +2154,7 @@ impl LiveDocument {
                 visible: l.visible,
                 opacity: l.opacity,
                 locked: l.locked,
+                alpha_lock: l.alpha_lock,
                 clipping_mask: l.clipping_mask,
                 blend_mode: l.blend_mode.clone(),
                 pixels: l.pixels,
@@ -3308,119 +3470,46 @@ impl LiveDocument {
         custom_mask: Option<&(u32, u32, Vec<u8>)>,
         seed: u32,
     ) -> bool {
-        let Some(idx) = self.layer_index(layer_id) else {
-            return false;
-        };
-        if self.layers[idx].locked {
-            return false;
-        }
-        let w = self.width;
-        let h = self.height;
-        let r = radius.max(0.02);
-        let pad_r = r.max(0.5);
-        let softness = params.softness();
-        let edge = 3.5f32.max(pad_r * softness);
-        let pad = (pad_r + edge + 2.0).ceil() as i32;
-        let rx0 = x.floor() as i32 - pad;
-        let ry0 = y.floor() as i32 - pad;
-        let rx1 = x.ceil() as i32 + pad + 1;
-        let ry1 = y.ceil() as i32 + pad + 1;
-        self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
+        self.draw_brush_stamp_params_ex(
+            layer_id,
+            x,
+            y,
+            radius,
+            color_argb,
+            params,
+            erase,
+            custom_mask,
+            seed,
+            BrushRenderAssets::default(),
+        )
+    }
 
-        let effective_color = apply_flow_to_argb(color_argb, params.flow);
-        let use_wash = params.use_wash_mode();
-
-        let ok = if use_wash
-            && self
-                .tile_undo_recorder
-                .as_ref()
-                .is_some_and(|rec| rec.layer_id == layer_id && rec.width == w && rec.height == h)
-        {
-            let cm = custom_mask.map(|(cw, ch, d)| (*cw, *ch, d.as_slice()));
-            let sel = self.selection_mask.as_deref().map(|m| m.as_slice());
-            let pt = cpu_brush_single_stamp_point(
-                x,
-                y,
-                r,
-                params.shape,
-                params.random_rotation,
-                seed,
-                params.rotation_jitter,
-                params.snap_to_pixel,
-                cm.is_some(),
-            );
-            let rec = self.tile_undo_recorder.as_mut().unwrap();
-            rec.ensure_wash_tiles();
-            let pixels = self.layers[idx].pixels_mut_raw();
-            cpu_brush_draw_points_wash(
-                pixels,
-                w,
-                h,
-                &[pt],
-                effective_color,
-                params.shape,
-                params.antialias_level,
-                softness,
-                erase,
-                cm,
-                sel,
-                params.screentone_enabled,
-                params.screentone_spacing,
-                params.screentone_dot_size,
-                params.screentone_rotation,
-                params.screentone_softness,
-                params.screentone_shape,
-                rec,
-            )
-        } else {
-            let (sel_ptr, sel_len) = match self.selection_mask.as_deref() {
-                Some(mask) => (mask.as_ptr(), mask.len()),
-                None => (std::ptr::null(), 0),
-            };
-            let (cm_w, cm_h, cm_ptr, cm_len) = match custom_mask {
-                Some((cw, ch, d)) => (*cw, *ch, d.as_ptr(), d.len()),
-                None => (0, 0, std::ptr::null(), 0),
-            };
-            let pixels = self.layers[idx].pixels_mut_raw();
-            cpu_brush_draw_stamp(
-                pixels.as_mut_ptr(),
-                pixels.len(),
-                w,
-                h,
-                x,
-                y,
-                r,
-                effective_color,
-                params.shape,
-                params.antialias_level,
-                softness,
-                u8::from(erase),
-                u8::from(params.random_rotation),
-                u8::from(params.smooth_rotation),
-                seed,
-                params.rotation_jitter,
-                u8::from(params.screentone_enabled),
-                params.screentone_spacing,
-                params.screentone_dot_size,
-                params.screentone_rotation,
-                params.screentone_softness,
-                params.screentone_shape,
-                u8::from(params.snap_to_pixel),
-                cm_w,
-                cm_h,
-                cm_ptr,
-                cm_len,
-                sel_ptr,
-                sel_len,
-            ) != 0
-        };
-        self.layers[idx].overflow = None;
-        self.layers[idx].thumb_dirty = true;
-        if !erase && (effective_color >> 24) != 0 {
-            self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
-        }
-        self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);
-        ok
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_brush_stamp_params_ex(
+        &mut self,
+        layer_id: &str,
+        x: f32,
+        y: f32,
+        radius: f32,
+        color_argb: u32,
+        params: BrushDrawParams,
+        erase: bool,
+        custom_mask: Option<&(u32, u32, Vec<u8>)>,
+        seed: u32,
+        assets: BrushRenderAssets<'_>,
+    ) -> bool {
+        let pt = cpu_brush_single_stamp_point(
+            x,
+            y,
+            radius.max(0.02),
+            params.shape,
+            params.random_rotation,
+            seed,
+            params.rotation_jitter,
+            params.snap_to_pixel,
+            custom_mask.is_some(),
+        );
+        self.draw_brush_points_ex(layer_id, &[pt], color_argb, params, erase, custom_mask, assets)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3474,155 +3563,135 @@ impl LiveDocument {
         custom_mask: Option<&(u32, u32, Vec<u8>)>,
         seed: u32,
     ) -> bool {
-        let Some(idx) = self.layer_index(layer_id) else {
-            return false;
-        };
-        if self.layers[idx].locked {
-            return false;
-        }
-        let w = self.width;
-        let h = self.height;
-        let softness = params.softness();
-        let max_r = start_radius.max(end_radius).max(0.5);
-        let edge = 3.5f32.max(max_r * softness);
-        let scatter_ext = max_r * params.scatter * 2.0;
-        let pad = (max_r + edge + scatter_ext + 2.0).ceil() as i32;
-        let rx0 = ax.min(bx).floor() as i32 - pad;
-        let ry0 = ay.min(by).floor() as i32 - pad;
-        let rx1 = ax.max(bx).ceil() as i32 + pad + 1;
-        let ry1 = ay.max(by).ceil() as i32 + pad + 1;
-        self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
-
-        let effective_color = apply_flow_to_argb(color_argb, params.flow);
-        let use_wash = params.use_wash_mode();
-
-        let ok = if use_wash
-            && self
-                .tile_undo_recorder
-                .as_ref()
-                .is_some_and(|rec| rec.layer_id == layer_id && rec.width == w && rec.height == h)
-        {
-            let cm = custom_mask.map(|(cw, ch, d)| (*cw, *ch, d.as_slice()));
-            let cm_dims = custom_mask.map(|(cw, ch, _)| (*cw, *ch));
-            let sel = self.selection_mask.as_deref().map(|m| m.as_slice());
-            let mut batch = Vec::new();
-            let mut residual = 0.0f32;
-            cpu_brush_sample_segment_points_with_residual(
-                &mut batch,
-                ax,
-                ay,
-                bx,
-                by,
-                start_radius.max(0.02),
-                end_radius.max(0.02),
-                params.shape,
-                include_start,
-                params.random_rotation,
-                params.smooth_rotation,
-                seed,
-                params.rotation_jitter,
-                params.spacing,
-                params.scatter,
-                params.snap_to_pixel,
-                cm_dims,
-                &mut residual,
-            );
-            if batch.is_empty() {
-                true
-            } else {
-                let rec = self.tile_undo_recorder.as_mut().unwrap();
-                rec.ensure_wash_tiles();
-                let pixels = self.layers[idx].pixels_mut_raw();
-                cpu_brush_draw_points_wash(
-                    pixels,
-                    w,
-                    h,
-                    &batch,
-                    effective_color,
-                    params.shape,
-                    params.antialias_level,
-                    softness,
-                    erase,
-                    cm,
-                    sel,
-                    params.screentone_enabled,
-                    params.screentone_spacing,
-                    params.screentone_dot_size,
-                    params.screentone_rotation,
-                    params.screentone_softness,
-                    params.screentone_shape,
-                    rec,
-                )
-            }
-        } else {
-            let (sel_ptr, sel_len) = match self.selection_mask.as_deref() {
-                Some(mask) => (mask.as_ptr(), mask.len()),
-                None => (std::ptr::null(), 0),
-            };
-            let (cm_w, cm_h, cm_ptr, cm_len) = match custom_mask {
-                Some((cw, ch, d)) => (*cw, *ch, d.as_ptr(), d.len()),
-                None => (0, 0, std::ptr::null(), 0),
-            };
-            let pixels = self.layers[idx].pixels_mut_raw();
-            cpu_brush_draw_stamp_segment(
-                pixels.as_mut_ptr(),
-                pixels.len(),
-                w,
-                h,
-                ax,
-                ay,
-                bx,
-                by,
-                start_radius.max(0.25),
-                end_radius.max(0.25),
-                effective_color,
-                params.shape,
-                params.antialias_level,
-                u8::from(include_start),
-                u8::from(erase),
-                u8::from(params.random_rotation),
-                u8::from(params.smooth_rotation),
-                seed,
-                params.rotation_jitter,
-                u8::from(params.screentone_enabled),
-                params.screentone_spacing,
-                params.screentone_dot_size,
-                params.screentone_rotation,
-                params.screentone_softness,
-                params.screentone_shape,
-                params.spacing,
-                params.scatter,
-                softness,
-                u8::from(params.snap_to_pixel),
-                u8::from(!use_wash),
-                cm_w,
-                cm_h,
-                cm_ptr,
-                cm_len,
-                sel_ptr,
-                sel_len,
-            ) != 0
-        };
-        self.layers[idx].overflow = None;
-        self.layers[idx].thumb_dirty = true;
-        if !erase && (effective_color >> 24) != 0 {
-            self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
-        }
-        self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);
-        ok
+        self.draw_brush_segment_params_ex(
+            layer_id,
+            ax,
+            ay,
+            bx,
+            by,
+            start_radius,
+            end_radius,
+            color_argb,
+            params,
+            erase,
+            include_start,
+            custom_mask,
+            seed,
+            BrushRenderAssets::default(),
+        )
     }
 
-    /// Rasterize a batch of exact Krita dabs using 16-bit `KoCompositeOpAlphaDarken` Wash mode
-    /// (when `params.paint_mode == Wash && !params.snap_to_pixel`) or BuildUp mode.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_krita_dabs(
+    pub fn draw_brush_segment_params_ex(
         &mut self,
         layer_id: &str,
-        dabs: &[KritaDab],
+        ax: f32,
+        ay: f32,
+        bx: f32,
+        by: f32,
+        start_radius: f32,
+        end_radius: f32,
+        color_argb: u32,
+        params: BrushDrawParams,
+        erase: bool,
+        include_start: bool,
+        custom_mask: Option<&(u32, u32, Vec<u8>)>,
+        seed: u32,
+        assets: BrushRenderAssets<'_>,
+    ) -> bool {
+        let cm_dims = custom_mask.map(|(cw, ch, _)| (*cw, *ch));
+        let mut batch = Vec::new();
+        let mut residual = 0.0f32;
+        cpu_brush_sample_segment_points_with_residual(
+            &mut batch,
+            ax,
+            ay,
+            bx,
+            by,
+            start_radius.max(0.02),
+            end_radius.max(0.02),
+            params.shape,
+            include_start,
+            params.random_rotation,
+            params.smooth_rotation,
+            seed,
+            params.rotation_jitter,
+            params.spacing,
+            params.scatter,
+            params.snap_to_pixel,
+            cm_dims,
+            &mut residual,
+        );
+        if batch.is_empty() {
+            return true;
+        }
+        self.draw_brush_points_ex(layer_id, &batch, color_argb, params, erase, custom_mask, assets)
+    }
+
+    /// Rasterize a batch of evaluated brush dabs using 16-bit Wash alpha-darken mode
+    /// (when `params.paint_mode == Wash && !params.snap_to_pixel`) or BuildUp mode.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_brush_dabs(
+        &mut self,
+        layer_id: &str,
+        dabs: &[BrushDab],
         color_argb: u32,
         params: BrushDrawParams,
         erase: bool,
         custom_mask: Option<&(u32, u32, Vec<u8>)>,
+    ) -> bool {
+        self.draw_brush_dabs_ex(
+            layer_id,
+            dabs,
+            color_argb,
+            params,
+            erase,
+            custom_mask,
+            None,
+            BrushRenderAssets::default(),
+        )
+    }
+
+    /// Extended brush dab rasterizer with per-dab HSV colors, 27 blend modes, Alpha Lock,
+    /// Masked Brush dual tip, Pattern paper texture, `.gih` multi-frame tips, RGBA tips, and Color Smudge.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_brush_dabs_ex(
+        &mut self,
+        layer_id: &str,
+        dabs: &[BrushDab],
+        color_argb: u32,
+        params: BrushDrawParams,
+        erase: bool,
+        custom_mask: Option<&(u32, u32, Vec<u8>)>,
+        dab_colors: Option<&[u32]>,
+        assets: BrushRenderAssets<'_>,
+    ) -> bool {
+        self.draw_brush_dabs_ex_with_smudge(
+            layer_id,
+            dabs,
+            color_argb,
+            params,
+            erase,
+            custom_mask,
+            dab_colors,
+            assets,
+            None,
+        )
+    }
+
+    /// Extended brush dab rasterizer with optional persistent `SmudgeStrokeState` across batches.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_brush_dabs_ex_with_smudge(
+        &mut self,
+        layer_id: &str,
+        dabs: &[BrushDab],
+        color_argb: u32,
+        params: BrushDrawParams,
+        erase: bool,
+        custom_mask: Option<&(u32, u32, Vec<u8>)>,
+        dab_colors: Option<&[u32]>,
+        assets: BrushRenderAssets<'_>,
+        smudge_state: Option<&mut SmudgeStrokeState>,
     ) -> bool {
         if dabs.is_empty() {
             return false;
@@ -3633,6 +3702,23 @@ impl LiveDocument {
         if self.layers[idx].locked {
             return false;
         }
+        let effective_erase = erase || params.is_eraser;
+        let alpha_lock = self.layers[idx].alpha_lock;
+        let extra_mask_slices: Vec<(u32, u32, &[u8])> = assets
+            .extra_masks
+            .map(|frames| {
+                frames
+                    .iter()
+                    .map(|(fw, fh, data)| (*fw, *fh, data.as_slice()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let extras = params.to_render_extras(
+            alpha_lock,
+            effective_erase,
+            assets,
+            (!extra_mask_slices.is_empty()).then_some(extra_mask_slices.as_slice()),
+        );
         let w = self.width;
         let h = self.height;
         let softness = params.softness();
@@ -3662,68 +3748,27 @@ impl LiveDocument {
         let ry1 = max_y.ceil() as i32 + 1;
         self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
 
+        let overlay_backdrop = if params.smudge_enabled && !effective_erase && params.smudge_overlay {
+            Some(self.composite_argb())
+        } else {
+            None
+        };
+
         let cm = custom_mask.map(|(cw, ch, d)| (*cw, *ch, d.as_slice()));
         let sel = self.selection_mask.as_deref().map(|m| m.as_slice());
         let use_wash = params.use_wash_mode();
 
-        let ok = if use_wash {
-            if self
-                .tile_undo_recorder
-                .as_ref()
-                .is_some_and(|rec| rec.layer_id == layer_id && rec.width == w && rec.height == h)
-            {
-                let rec = self.tile_undo_recorder.as_mut().unwrap();
-                rec.ensure_wash_alpha16_tiles();
-                let pixels = self.layers[idx].pixels_mut_raw();
-                cpu_brush_draw_krita_dabs_wash(
-                    pixels,
-                    w,
-                    h,
-                    dabs,
-                    color_argb,
-                    params.opacity,
-                    params.shape,
-                    params.antialias_level,
-                    erase,
-                    params.creamy_alpha_darken,
-                    cm,
-                    sel,
-                    params.screentone_enabled,
-                    params.screentone_spacing,
-                    params.screentone_dot_size,
-                    params.screentone_rotation,
-                    params.screentone_softness,
-                    params.screentone_shape,
-                    rec,
-                )
-            } else {
-                let pixels = self.layers[idx].pixels_mut_raw();
-                let mut flat = FlatKritaWashStore::from_pixels(pixels, w, h);
-                cpu_brush_draw_krita_dabs_wash(
-                    pixels,
-                    w,
-                    h,
-                    dabs,
-                    color_argb,
-                    params.opacity,
-                    params.shape,
-                    params.antialias_level,
-                    erase,
-                    params.creamy_alpha_darken,
-                    cm,
-                    sel,
-                    params.screentone_enabled,
-                    params.screentone_spacing,
-                    params.screentone_dot_size,
-                    params.screentone_rotation,
-                    params.screentone_softness,
-                    params.screentone_shape,
-                    &mut flat,
-                )
-            }
-        } else {
+        let ok = if params.smudge_enabled && !effective_erase {
+            let mut local_smudge = SmudgeStrokeState::default();
+            let state_ref = smudge_state.unwrap_or(&mut local_smudge);
+            let smudge_params = SmudgeBrushParams {
+                smudge_rate: params.smudge_rate,
+                color_rate: params.color_rate,
+                dulling: params.smudge_dulling,
+                overlay: params.smudge_overlay,
+            };
             let pixels = self.layers[idx].pixels_mut_raw();
-            cpu_brush_draw_krita_dabs_buildup(
+            cpu_brush_draw_smudge(
                 pixels,
                 w,
                 h,
@@ -3732,7 +3777,84 @@ impl LiveDocument {
                 params.opacity,
                 params.shape,
                 params.antialias_level,
-                erase,
+                cm,
+                sel,
+                &extras,
+                smudge_params,
+                overlay_backdrop.as_deref(),
+                state_ref,
+            )
+        } else if use_wash {
+            if self
+                .tile_undo_recorder
+                .as_ref()
+                .is_some_and(|rec| rec.layer_id == layer_id && rec.width == w && rec.height == h)
+            {
+                let rec = self.tile_undo_recorder.as_mut().unwrap();
+                rec.ensure_wash_alpha16_tiles();
+                let pixels = self.layers[idx].pixels_mut_raw();
+                cpu_brush_draw_dabs_wash_ex(
+                    pixels,
+                    w,
+                    h,
+                    dabs,
+                    color_argb,
+                    params.opacity,
+                    params.shape,
+                    params.antialias_level,
+                    effective_erase,
+                    params.creamy_alpha_darken,
+                    cm,
+                    sel,
+                    params.screentone_enabled,
+                    params.screentone_spacing,
+                    params.screentone_dot_size,
+                    params.screentone_rotation,
+                    params.screentone_softness,
+                    params.screentone_shape,
+                    dab_colors,
+                    &extras,
+                    rec,
+                )
+            } else {
+                let pixels = self.layers[idx].pixels_mut_raw();
+                let mut flat = FlatBrushWashStore::from_pixels(pixels, w, h);
+                cpu_brush_draw_dabs_wash_ex(
+                    pixels,
+                    w,
+                    h,
+                    dabs,
+                    color_argb,
+                    params.opacity,
+                    params.shape,
+                    params.antialias_level,
+                    effective_erase,
+                    params.creamy_alpha_darken,
+                    cm,
+                    sel,
+                    params.screentone_enabled,
+                    params.screentone_spacing,
+                    params.screentone_dot_size,
+                    params.screentone_rotation,
+                    params.screentone_softness,
+                    params.screentone_shape,
+                    dab_colors,
+                    &extras,
+                    &mut flat,
+                )
+            }
+        } else {
+            let pixels = self.layers[idx].pixels_mut_raw();
+            cpu_brush_draw_dabs_buildup_ex(
+                pixels,
+                w,
+                h,
+                dabs,
+                color_argb,
+                params.opacity,
+                params.shape,
+                params.antialias_level,
+                effective_erase,
                 cm,
                 sel,
                 params.screentone_enabled,
@@ -3741,11 +3863,17 @@ impl LiveDocument {
                 params.screentone_rotation,
                 params.screentone_softness,
                 params.screentone_shape,
+                dab_colors,
+                &extras,
             )
         };
         self.layers[idx].overflow = None;
         self.layers[idx].thumb_dirty = true;
-        if !erase && (color_argb >> 24) != 0 && params.opacity > 0.0 {
+        if !effective_erase
+            && !alpha_lock
+            && ((color_argb >> 24) != 0 || params.smudge_enabled)
+            && params.opacity > 0.0
+        {
             self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
         }
         self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);
@@ -3763,6 +3891,30 @@ impl LiveDocument {
         erase: bool,
         custom_mask: Option<&(u32, u32, Vec<u8>)>,
     ) -> bool {
+        self.draw_brush_points_ex(
+            layer_id,
+            points,
+            color_argb,
+            params,
+            erase,
+            custom_mask,
+            BrushRenderAssets::default(),
+        )
+    }
+
+    /// Extended `StampPoint` batch rasterizer supporting 27 blend modes, Alpha Lock,
+    /// Masked Brush dual tip, and Pattern paper texture.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_brush_points_ex(
+        &mut self,
+        layer_id: &str,
+        points: &[StampPoint],
+        color_argb: u32,
+        params: BrushDrawParams,
+        erase: bool,
+        custom_mask: Option<&(u32, u32, Vec<u8>)>,
+        assets: BrushRenderAssets<'_>,
+    ) -> bool {
         if points.is_empty() {
             return false;
         }
@@ -3772,6 +3924,23 @@ impl LiveDocument {
         if self.layers[idx].locked {
             return false;
         }
+        let effective_erase = erase || params.is_eraser;
+        let alpha_lock = self.layers[idx].alpha_lock;
+        let extra_mask_slices: Vec<(u32, u32, &[u8])> = assets
+            .extra_masks
+            .map(|frames| {
+                frames
+                    .iter()
+                    .map(|(fw, fh, data)| (*fw, *fh, data.as_slice()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let extras = params.to_render_extras(
+            alpha_lock,
+            effective_erase,
+            assets,
+            (!extra_mask_slices.is_empty()).then_some(extra_mask_slices.as_slice()),
+        );
         let w = self.width;
         let h = self.height;
         let softness = params.softness();
@@ -3815,7 +3984,7 @@ impl LiveDocument {
             let rec = self.tile_undo_recorder.as_mut().unwrap();
             rec.ensure_wash_tiles();
             let pixels = self.layers[idx].pixels_mut_raw();
-            cpu_brush_draw_points_wash(
+            cpu_brush_draw_points_wash_ex(
                 pixels,
                 w,
                 h,
@@ -3824,7 +3993,7 @@ impl LiveDocument {
                 params.shape,
                 params.antialias_level,
                 softness,
-                erase,
+                effective_erase,
                 cm,
                 sel,
                 params.screentone_enabled,
@@ -3833,11 +4002,12 @@ impl LiveDocument {
                 params.screentone_rotation,
                 params.screentone_softness,
                 params.screentone_shape,
+                &extras,
                 rec,
             )
         } else {
             let pixels = self.layers[idx].pixels_mut_raw();
-            cpu_brush_draw_points(
+            cpu_brush_draw_points_ex(
                 pixels,
                 w,
                 h,
@@ -3846,7 +4016,7 @@ impl LiveDocument {
                 params.shape,
                 params.antialias_level,
                 softness,
-                erase,
+                effective_erase,
                 !use_wash,
                 cm,
                 sel,
@@ -3856,11 +4026,12 @@ impl LiveDocument {
                 params.screentone_rotation,
                 params.screentone_softness,
                 params.screentone_shape,
+                &extras,
             )
         };
         self.layers[idx].overflow = None;
         self.layers[idx].thumb_dirty = true;
-        if !erase && (effective_color >> 24) != 0 {
+        if !effective_erase && !alpha_lock && (effective_color >> 24) != 0 {
             self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
         }
         self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);
@@ -3883,6 +4054,28 @@ impl LiveDocument {
         custom_mask: Option<&(u32, u32, Vec<u8>)>,
         restore_tile_undo: bool,
     ) -> bool {
+        self.render_hollow_stroke_points_ex(
+            layer_id,
+            points,
+            color_argb,
+            params,
+            custom_mask,
+            restore_tile_undo,
+            BrushRenderAssets::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_hollow_stroke_points_ex(
+        &mut self,
+        layer_id: &str,
+        points: &[StampPoint],
+        color_argb: u32,
+        params: BrushDrawParams,
+        custom_mask: Option<&(u32, u32, Vec<u8>)>,
+        restore_tile_undo: bool,
+        assets: BrushRenderAssets<'_>,
+    ) -> bool {
         if points.is_empty() {
             return false;
         }
@@ -3892,6 +4085,22 @@ impl LiveDocument {
         if self.layers[idx].locked {
             return false;
         }
+        let alpha_lock = self.layers[idx].alpha_lock;
+        let extra_mask_slices: Vec<(u32, u32, &[u8])> = assets
+            .extra_masks
+            .map(|frames| {
+                frames
+                    .iter()
+                    .map(|(fw, fh, data)| (*fw, *fh, data.as_slice()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let extras = params.to_render_extras(
+            alpha_lock,
+            false,
+            assets,
+            (!extra_mask_slices.is_empty()).then_some(extra_mask_slices.as_slice()),
+        );
         let w = self.width;
         let h = self.height;
         if w == 0 || h == 0 {
@@ -3945,8 +4154,12 @@ impl LiveDocument {
 
         let ok = if params.hollow_erase_occluded_parts {
             let sel = self.selection_mask.as_deref().map(|m| m.as_slice());
+            let erase_extras = BrushRenderExtras {
+                alpha_lock,
+                ..BrushRenderExtras::default()
+            };
             let pixels = self.layers[idx].pixels_mut_raw();
-            let pass1 = cpu_brush_draw_points(
+            let pass1 = cpu_brush_draw_points_ex(
                 pixels,
                 w,
                 h,
@@ -3965,8 +4178,9 @@ impl LiveDocument {
                 params.screentone_rotation,
                 params.screentone_softness,
                 params.screentone_shape,
+                &extras,
             );
-            let pass2 = cpu_brush_draw_points(
+            let pass2 = cpu_brush_draw_points_ex(
                 pixels,
                 w,
                 h,
@@ -3985,6 +4199,7 @@ impl LiveDocument {
                 45.0,
                 0.0,
                 0,
+                &erase_extras,
             );
             pass1 || pass2
         } else {
@@ -4023,7 +4238,20 @@ impl LiveDocument {
             });
             let sel_ref = sel_sub.as_deref();
             let mut scratch = vec![0u32; (bw as usize) * (bh as usize)];
-            let pass1 = cpu_brush_draw_points(
+            let scratch_extras = BrushRenderExtras {
+                blend_mode: 0,
+                alpha_lock: false,
+                masked_brush: extras.masked_brush,
+                pattern: extras.pattern.map(|mut p| {
+                    p.offset_x += off_x;
+                    p.offset_y += off_y;
+                    p
+                }),
+                rgba_tip: extras.rgba_tip,
+                extra_masks: extras.extra_masks,
+                frame_selection_mode: extras.frame_selection_mode,
+            };
+            let pass1 = cpu_brush_draw_points_ex(
                 &mut scratch,
                 bw,
                 bh,
@@ -4042,8 +4270,10 @@ impl LiveDocument {
                 params.screentone_rotation,
                 params.screentone_softness,
                 params.screentone_shape,
+                &scratch_extras,
             );
-            let _ = cpu_brush_draw_points(
+            let default_extras = BrushRenderExtras::default();
+            let _ = cpu_brush_draw_points_ex(
                 &mut scratch,
                 bw,
                 bh,
@@ -4062,6 +4292,7 @@ impl LiveDocument {
                 45.0,
                 0.0,
                 0,
+                &default_extras,
             );
             if pass1 {
                 let pixels = self.layers[idx].pixels_mut_raw();
@@ -4073,8 +4304,17 @@ impl LiveDocument {
                     let row_src = ly * bw_u;
                     for lx in 0..bw_u {
                         let s = scratch[row_src + lx];
-                        if (s >> 24) != 0 {
-                            pixels[row_dst + lx] = blend_argb_over(pixels[row_dst + lx], s);
+                        let sa = (s >> 24) & 0xff;
+                        if sa != 0 {
+                            let dst_idx = row_dst + lx;
+                            pixels[dst_idx] = blend_brush_pixel(
+                                pixels[dst_idx],
+                                s,
+                                (sa as f32) / 255.0,
+                                extras.blend_mode,
+                                dst_idx,
+                                alpha_lock,
+                            );
                         }
                     }
                 }
@@ -4086,7 +4326,7 @@ impl LiveDocument {
         self.layers[idx].thumb_dirty = true;
         if params.hollow_erase_occluded_parts {
             self.layers[idx].content_bbox_dirty = true;
-        } else if (effective_color >> 24) != 0 {
+        } else if !alpha_lock && (effective_color >> 24) != 0 {
             self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
         }
         let (mut dirty_x0, mut dirty_y0, mut dirty_x1, mut dirty_y1) = (rx0, ry0, rx1, ry1);
@@ -4113,10 +4353,40 @@ impl LiveDocument {
         erase: bool,
         custom_mask: Option<&(u32, u32, Vec<u8>)>,
     ) -> bool {
+        self.draw_brush_points_with_hollow_ex(
+            layer_id,
+            points,
+            color_argb,
+            params,
+            erase,
+            custom_mask,
+            BrushRenderAssets::default(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_brush_points_with_hollow_ex(
+        &mut self,
+        layer_id: &str,
+        points: &[StampPoint],
+        color_argb: u32,
+        params: BrushDrawParams,
+        erase: bool,
+        custom_mask: Option<&(u32, u32, Vec<u8>)>,
+        assets: BrushRenderAssets<'_>,
+    ) -> bool {
         if params.is_hollow_active(erase) {
-            self.render_hollow_stroke_points(layer_id, points, color_argb, params, custom_mask, false)
+            self.render_hollow_stroke_points_ex(
+                layer_id,
+                points,
+                color_argb,
+                params,
+                custom_mask,
+                false,
+                assets,
+            )
         } else {
-            self.draw_brush_points(layer_id, points, color_argb, params, erase, custom_mask)
+            self.draw_brush_points_ex(layer_id, points, color_argb, params, erase, custom_mask, assets)
         }
     }
 
@@ -4134,6 +4404,7 @@ impl LiveDocument {
         if self.layers[idx].locked || points.is_empty() {
             return false;
         }
+        let alpha_lock = self.layers[idx].alpha_lock;
         let soft = softness.clamp(0.0, 1.0);
         let mut min_x = f32::INFINITY;
         let mut min_y = f32::INFINITY;
@@ -4165,28 +4436,24 @@ impl LiveDocument {
         } else {
             self.record_tile_undo_rect(layer_id, 0, 0, w as i32, h as i32);
         }
-        let (sel_ptr, sel_len) = match self.selection_mask.as_deref() {
-            Some(mask) => (mask.as_ptr(), mask.len()),
-            None => (std::ptr::null(), 0),
-        };
+        let sel = self.selection_mask.as_deref().map(|m| m.as_slice());
         let ok = {
             let pixels = self.layers[idx].pixels_mut_raw();
-            cpu_brush_draw_spray(
-                pixels.as_mut_ptr(),
-                pixels.len(),
+            cpu_brush_draw_spray_ex(
+                pixels,
                 w,
                 h,
-                points.as_ptr(),
-                points.len(),
+                &points,
                 color_argb,
                 0,
                 1,
                 softness,
-                u8::from(erase),
-                1,
-                sel_ptr,
-                sel_len,
-            ) != 0
+                erase,
+                true,
+                sel,
+                0,
+                alpha_lock,
+            )
         };
         self.layers[idx].overflow = None;
         self.layers[idx].thumb_dirty = true;
@@ -4195,7 +4462,7 @@ impl LiveDocument {
             let ry0 = min_y.floor() as i32;
             let rx1 = max_x.ceil() as i32 + 1;
             let ry1 = max_y.ceil() as i32 + 1;
-            if !erase && (color_argb >> 24) != 0 {
+            if !erase && !alpha_lock && (color_argb >> 24) != 0 {
                 self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
             }
             self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);
@@ -4222,6 +4489,7 @@ impl LiveDocument {
         if self.layers[idx].locked {
             return false;
         }
+        let alpha_lock = self.layers[idx].alpha_lock;
         let w = self.width as i32;
         let h = self.height as i32;
         let r = radius.clamp(2.0, 250.0);
@@ -4286,7 +4554,16 @@ impl LiveDocument {
                 }
                 let s_px = src_patch[((sy - s_min_y) as usize) * patch_w + ((sx - s_min_x) as usize)];
                 let d_px = dst[p_idx];
-                dst[p_idx] = lerp_argb(d_px, s_px, t);
+                let dst_a = d_px & 0xFF00_0000;
+                if alpha_lock && (dst_a == 0 || (s_px >> 24) == 0) {
+                    continue;
+                }
+                let out = lerp_argb(d_px, s_px, t);
+                dst[p_idx] = if alpha_lock {
+                    dst_a | (out & 0x00FF_FFFF)
+                } else {
+                    out
+                };
             }
         }
         self.layers[idx].overflow = None;
@@ -4312,6 +4589,7 @@ impl LiveDocument {
         if self.layers[idx].locked {
             return false;
         }
+        let alpha_lock = self.layers[idx].alpha_lock;
         let w = self.width as i32;
         let h = self.height as i32;
         let r = radius.clamp(2.0, 250.0);
@@ -4368,6 +4646,11 @@ impl LiveDocument {
                 if dist >= 1.0 {
                     continue;
                 }
+                let d_px = dst[p_idx];
+                let dst_a = d_px & 0xFF00_0000;
+                if alpha_lock && dst_a == 0 {
+                    continue;
+                }
                 let weight = (1.0 - dist * dist).powf(1.0 + softness * 1.5) * strength;
                 let sx = (x as f64 - dx * weight).clamp(0.0, (w - 1) as f64) - p_min_x as f64;
                 let sy = (y as f64 - dy * weight).clamp(0.0, (h - 1) as f64) - p_min_y as f64;
@@ -4378,11 +4661,19 @@ impl LiveDocument {
                     sx.clamp(0.0, (patch_w - 1) as f64),
                     sy.clamp(0.0, (patch_h - 1) as f64),
                 );
-                if mix > 0.0 {
-                    dst[p_idx] = lerp_argb(sampled, dst[p_idx], mix * 0.5);
-                } else {
-                    dst[p_idx] = sampled;
+                if alpha_lock && (sampled >> 24) == 0 {
+                    continue;
                 }
+                let out = if mix > 0.0 {
+                    lerp_argb(sampled, d_px, mix * 0.5)
+                } else {
+                    sampled
+                };
+                dst[p_idx] = if alpha_lock {
+                    dst_a | (out & 0x00FF_FFFF)
+                } else {
+                    out
+                };
             }
         }
         self.layers[idx].overflow = None;
@@ -6394,6 +6685,7 @@ impl LiveDocument {
                 opacity: l.opacity,
                 opacity_pct: (l.opacity.clamp(0.0, 1.0) * 100.0).round() as i64,
                 locked: l.locked,
+                alpha_lock: l.alpha_lock,
                 clipping_mask: l.clipping_mask,
                 blend_mode: l.blend_mode.clone(),
                 is_text: l.text.is_some(),
@@ -7653,6 +7945,7 @@ fn apply_flow_to_argb(argb: u32, flow: f64) -> u32 {
     (na << 24) | (argb & 0x00FF_FFFF)
 }
 
+#[allow(dead_code)]
 #[inline]
 fn blend_argb_over(dst: u32, src: u32) -> u32 {
     let sa = (src >> 24) & 0xff;
@@ -7849,10 +8142,10 @@ fn flip_rgba_horizontal_in_place(rgba: &mut [u8], w: usize, h: usize) {
     }
 }
 
-pub fn default_spray_settings(size: f64) -> KritaSprayEngineSettings {
-    KritaSprayEngineSettings {
+pub fn default_spray_settings(size: f64) -> SplatterSpraySettings {
+    SplatterSpraySettings {
         diameter: size.clamp(1.0, 5000.0),
-        ..KritaSprayEngineSettings::default()
+        ..SplatterSpraySettings::default()
     }
 }
 
@@ -8298,6 +8591,237 @@ pub(crate) fn finalize_sampled_rgba_thumbnail(
         }
     }
     apply_thumbnail_border(sampled, dst_w, dst_h);
+}
+
+// =============================================================================
+// Symmetry Painting Geometry Helpers
+// =============================================================================
+
+/// Return all transformed symmetry points `[original, replica_1, ...]` for `pt`.
+pub fn symmetry_transform_points(pt: Point2, sym: &SymmetryState) -> Vec<Point2> {
+    if !sym.enabled || sym.mode == SymmetryMode::Off {
+        return vec![pt];
+    }
+    let ax = sym.axis_x;
+    let ay = sym.axis_y;
+    match sym.mode {
+        SymmetryMode::Off => vec![pt],
+        SymmetryMode::Vertical => vec![pt, Point2::new(2.0 * ax - pt.x, pt.y)],
+        SymmetryMode::Horizontal => vec![pt, Point2::new(pt.x, 2.0 * ay - pt.y)],
+        SymmetryMode::Both => vec![
+            pt,
+            Point2::new(2.0 * ax - pt.x, pt.y),
+            Point2::new(pt.x, 2.0 * ay - pt.y),
+            Point2::new(2.0 * ax - pt.x, 2.0 * ay - pt.y),
+        ],
+        SymmetryMode::Radial => {
+            let n = sym.radial_count.clamp(2, 16) as usize;
+            let mut out = Vec::with_capacity(n);
+            out.push(pt);
+            let dx = pt.x - ax;
+            let dy = pt.y - ay;
+            let step = std::f64::consts::TAU / (n as f64);
+            for k in 1..n {
+                let (s, c) = (step * (k as f64)).sin_cos();
+                out.push(Point2::new(ax + dx * c - dy * s, ay + dx * s + dy * c));
+            }
+            out
+        }
+    }
+}
+
+/// Return the extra (non-original) symmetry copies `(x, y, rot_sin, rot_cos)` for a dab/stamp.
+#[inline]
+pub fn symmetry_extra_copies_with_rot(
+    x: f32,
+    y: f32,
+    rot_sin: f32,
+    rot_cos: f32,
+    sym: &SymmetryState,
+) -> Vec<(f32, f32, f32, f32)> {
+    if !sym.enabled || sym.mode == SymmetryMode::Off {
+        return Vec::new();
+    }
+    let ax = sym.axis_x as f32;
+    let ay = sym.axis_y as f32;
+    match sym.mode {
+        SymmetryMode::Off => Vec::new(),
+        SymmetryMode::Vertical => vec![(2.0 * ax - x, y, -rot_sin, rot_cos)],
+        SymmetryMode::Horizontal => vec![(x, 2.0 * ay - y, -rot_sin, rot_cos)],
+        SymmetryMode::Both => vec![
+            (2.0 * ax - x, y, -rot_sin, rot_cos),
+            (x, 2.0 * ay - y, -rot_sin, rot_cos),
+            (2.0 * ax - x, 2.0 * ay - y, -rot_sin, -rot_cos),
+        ],
+        SymmetryMode::Radial => {
+            let n = sym.radial_count.clamp(2, 16) as usize;
+            let mut out = Vec::with_capacity(n.saturating_sub(1));
+            let dx = x - ax;
+            let dy = y - ay;
+            let step = std::f64::consts::TAU / (n as f64);
+            for k in 1..n {
+                let (s64, c64) = (step * (k as f64)).sin_cos();
+                let s = s64 as f32;
+                let c = c64 as f32;
+                let nx = ax + dx * c - dy * s;
+                let ny = ay + dx * s + dy * c;
+                let n_sin = rot_sin * c + rot_cos * s;
+                let n_cos = rot_cos * c - rot_sin * s;
+                out.push((nx, ny, n_sin, n_cos));
+            }
+            out
+        }
+    }
+}
+
+/// Expand a batch of `BrushDab`s (and optional per-dab HSV colors) across all active symmetry axes
+/// so every copy composites together in a single Wash/BuildUp pass under one `StrokeTileRecorder`.
+pub fn expand_brush_dabs_with_symmetry(
+    dabs: &[BrushDab],
+    dab_colors: Option<&[u32]>,
+    sym: &SymmetryState,
+) -> (Vec<BrushDab>, Option<Vec<u32>>) {
+    let copies_per_dab = match sym.mode {
+        SymmetryMode::Off => 1,
+        SymmetryMode::Vertical | SymmetryMode::Horizontal => 2,
+        SymmetryMode::Both => 4,
+        SymmetryMode::Radial => sym.radial_count.clamp(2, 16) as usize,
+    };
+    if !sym.enabled || copies_per_dab <= 1 {
+        return (dabs.to_vec(), dab_colors.map(|c| c.to_vec()));
+    }
+    let mut out_dabs = Vec::with_capacity(dabs.len() * copies_per_dab);
+    let mut out_colors = dab_colors.map(|_| Vec::with_capacity(dabs.len() * copies_per_dab));
+    for (idx, d) in dabs.iter().enumerate() {
+        out_dabs.push(*d);
+        let col = dab_colors.and_then(|cs| cs.get(idx).copied());
+        if let (Some(oc), Some(c)) = (out_colors.as_mut(), col) {
+            oc.push(c);
+        }
+        for (nx, ny, n_sin, n_cos) in
+            symmetry_extra_copies_with_rot(d.x, d.y, d.rot_sin, d.rot_cos, sym)
+        {
+            out_dabs.push(BrushDab {
+                x: nx,
+                y: ny,
+                rot_sin: n_sin,
+                rot_cos: n_cos,
+                ..*d
+            });
+            if let (Some(oc), Some(c)) = (out_colors.as_mut(), col) {
+                oc.push(c);
+            }
+        }
+    }
+    (out_dabs, out_colors)
+}
+
+/// Expand a batch of `StampPoint`s across all active symmetry axes.
+pub fn expand_stamp_points_with_symmetry(
+    points: &[StampPoint],
+    sym: &SymmetryState,
+) -> Vec<StampPoint> {
+    let copies_per_pt = match sym.mode {
+        SymmetryMode::Off => 1,
+        SymmetryMode::Vertical | SymmetryMode::Horizontal => 2,
+        SymmetryMode::Both => 4,
+        SymmetryMode::Radial => sym.radial_count.clamp(2, 16) as usize,
+    };
+    if !sym.enabled || copies_per_pt <= 1 {
+        return points.to_vec();
+    }
+    let mut out = Vec::with_capacity(points.len() * copies_per_pt);
+    for p in points {
+        out.push(*p);
+        for (nx, ny, n_sin, n_cos) in
+            symmetry_extra_copies_with_rot(p.x, p.y, p.rot_sin, p.rot_cos, sym)
+        {
+            out.push(StampPoint {
+                x: nx,
+                y: ny,
+                rot_sin: n_sin,
+                rot_cos: n_cos,
+                ..*p
+            });
+        }
+    }
+    out
+}
+
+/// Expand packed spray particle tuples `(x, y, r, opacity)` across all active symmetry axes.
+pub fn expand_spray_particles_with_symmetry(points: &[f32], sym: &SymmetryState) -> Vec<f32> {
+    let copies_per_pt = match sym.mode {
+        SymmetryMode::Off => 1,
+        SymmetryMode::Vertical | SymmetryMode::Horizontal => 2,
+        SymmetryMode::Both => 4,
+        SymmetryMode::Radial => sym.radial_count.clamp(2, 16) as usize,
+    };
+    if !sym.enabled || copies_per_pt <= 1 {
+        return points.to_vec();
+    }
+    let mut out = Vec::with_capacity(points.len() * copies_per_pt);
+    for chunk in points.chunks_exact(4) {
+        let (x, y, r, op) = (chunk[0], chunk[1], chunk[2], chunk[3]);
+        out.extend_from_slice(&[x, y, r, op]);
+        for (nx, ny, _, _) in symmetry_extra_copies_with_rot(x, y, 0.0, 1.0, sym) {
+            out.extend_from_slice(&[nx, ny, r, op]);
+        }
+    }
+    out
+}
+
+/// Generate overlay guide line segments `(x0, y0, x1, y1)` clipped/extended to canvas bounds.
+pub fn symmetry_guide_lines(
+    sym: &SymmetryState,
+    canvas_w: f64,
+    canvas_h: f64,
+) -> Vec<(f64, f64, f64, f64)> {
+    if !sym.enabled || !sym.visible || sym.mode == SymmetryMode::Off {
+        return Vec::new();
+    }
+    let w = canvas_w.max(1.0);
+    let h = canvas_h.max(1.0);
+    let ax = sym.axis_x;
+    let ay = sym.axis_y;
+    match sym.mode {
+        SymmetryMode::Off => Vec::new(),
+        SymmetryMode::Vertical => vec![(ax, 0.0, ax, h)],
+        SymmetryMode::Horizontal => vec![(0.0, ay, w, ay)],
+        SymmetryMode::Both => vec![(ax, 0.0, ax, h), (0.0, ay, w, ay)],
+        SymmetryMode::Radial => {
+            let n = sym.radial_count.clamp(2, 16) as usize;
+            let mut lines = Vec::with_capacity(n);
+            let fallback_len = w.hypot(h) + ax.abs() + ay.abs();
+            let inside_box = ax >= 0.0 && ax <= w && ay >= 0.0 && ay <= h;
+            let step = std::f64::consts::TAU / (n as f64);
+            for k in 0..n {
+                let angle = -std::f64::consts::FRAC_PI_2 + step * (k as f64);
+                let (dy, dx) = angle.sin_cos();
+                let t_hit = if inside_box {
+                    let mut t_min = f64::INFINITY;
+                    if dx > 1e-9 {
+                        t_min = t_min.min((w - ax) / dx);
+                    } else if dx < -1e-9 {
+                        t_min = t_min.min((0.0 - ax) / dx);
+                    }
+                    if dy > 1e-9 {
+                        t_min = t_min.min((h - ay) / dy);
+                    } else if dy < -1e-9 {
+                        t_min = t_min.min((0.0 - ay) / dy);
+                    }
+                    if t_min.is_finite() && t_min >= 0.0 {
+                        t_min
+                    } else {
+                        fallback_len
+                    }
+                } else {
+                    fallback_len
+                };
+                lines.push((ax, ay, ax + dx * t_hit, ay + dy * t_hit));
+            }
+            lines
+        }
+    }
 }
 
 #[cfg(test)]

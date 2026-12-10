@@ -64,6 +64,12 @@ pub struct StoreListing {
     pub author: String,
     #[serde(default)]
     pub category: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub brush_format: String,
+    #[serde(default)]
+    pub brush_count: u32,
     #[serde(default, alias = "minHostVersion")]
     pub min_host_version: Option<String>,
     #[serde(default)]
@@ -89,6 +95,37 @@ impl StoreListing {
         } else {
             self.id.trim()
         }
+    }
+
+    pub fn resolved_kind(&self) -> &str {
+        let trimmed = self.kind.trim();
+        if trimmed.is_empty() {
+            if self.is_brush_package() {
+                "brush_pack"
+            } else {
+                "plugin"
+            }
+        } else {
+            trimmed
+        }
+    }
+
+    pub fn is_brush_package(&self) -> bool {
+        let k = self.kind.trim().to_ascii_lowercase();
+        if matches!(
+            k.as_str(),
+            "brush_pack" | "brush_mrb" | "brush_kpp" | "brush_bundle" | "brush_myb"
+        ) {
+            return true;
+        }
+        if self.category.trim().eq_ignore_ascii_case("brush") {
+            return true;
+        }
+        let pkg = self.package.trim().to_ascii_lowercase();
+        pkg.ends_with(".mrb")
+            || pkg.ends_with(".kpp")
+            || pkg.ends_with(".bundle")
+            || pkg.ends_with(".myb")
     }
 }
 
@@ -394,26 +431,12 @@ impl PluginStoreClient {
                             error,
                         },
                         Ok((bytes, _matched_url)) => {
-                            let expected_sha = listing.sha256.trim().to_ascii_lowercase();
-                            if bytes.len() < 4 || &bytes[..2] != b"PK" {
-                                StoreJobEvent::PackageFailed {
+                            match validate_package_bytes(&bytes, &listing) {
+                                Ok(()) => StoreJobEvent::PackageDownloaded { listing, bytes },
+                                Err(error) => StoreJobEvent::PackageFailed {
                                     plugin_id: listing.id,
-                                    error: "不是有效的 .msr 插件包".to_string(),
-                                }
-                            } else if !expected_sha.is_empty() {
-                                let actual = sha256_hex(&bytes);
-                                if actual != expected_sha {
-                                    StoreJobEvent::PackageFailed {
-                                        plugin_id: listing.id,
-                                        error: format!(
-                                            "SHA-256 校验失败 (期望 {expected_sha}，实际 {actual})"
-                                        ),
-                                    }
-                                } else {
-                                    StoreJobEvent::PackageDownloaded { listing, bytes }
-                                }
-                            } else {
-                                StoreJobEvent::PackageDownloaded { listing, bytes }
+                                    error,
+                                },
                             }
                         }
                     };
@@ -749,23 +772,111 @@ fn fetch_index_and_icons(
     Ok((index.plugins, icons))
 }
 
+fn looks_like_html_page(bytes: &[u8]) -> bool {
+    let prefix_len = bytes.len().min(256);
+    let prefix = String::from_utf8_lossy(&bytes[..prefix_len]);
+    let trimmed = prefix.trim_start_matches('\u{feff}').trim_start();
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("<!doctype html") || lower.starts_with("<html") || lower.starts_with("<head")
+}
+
+/// Validate downloaded package bytes against magic header expectations and optional SHA-256.
+pub fn validate_package_bytes(bytes: &[u8], listing: &StoreListing) -> Result<(), String> {
+    if bytes.is_empty() {
+        return Err("下载的安装包为空".to_string());
+    }
+    if looks_like_html_page(bytes) {
+        return Err("返回了非预期 HTML 页面，已拦截安装".to_string());
+    }
+
+    let pkg_lower = listing.package.trim().to_ascii_lowercase();
+    let kind_lower = listing.kind.trim().to_ascii_lowercase();
+
+    let trimmed_bom = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        &bytes[3..]
+    } else {
+        bytes
+    };
+
+    if pkg_lower.ends_with(".mrb") || kind_lower == "brush_mrb" {
+        let is_zip = bytes.len() >= 4 && &bytes[..2] == b"PK";
+        let is_mrb_text = trimmed_bom.starts_with(b"MRB-TEXT");
+        if !is_zip && !is_mrb_text {
+            return Err("不是有效的 .mrb 笔刷文件".to_string());
+        }
+    } else if pkg_lower.ends_with(".kpp") || kind_lower == "brush_kpp" {
+        if bytes.len() < 8 || &bytes[..4] != b"\x89PNG" {
+            return Err("不是有效的 .kpp 笔刷文件".to_string());
+        }
+    } else if pkg_lower.ends_with(".myb") || kind_lower == "brush_myb" {
+        let first_non_ws = trimmed_bom
+            .iter()
+            .copied()
+            .find(|b| !b.is_ascii_whitespace());
+        if first_non_ws != Some(b'{') {
+            return Err("不是有效的 MyPaint .myb 笔刷文件".to_string());
+        }
+    } else if bytes.len() < 4 || &bytes[..2] != b"PK" {
+        return Err("不是有效的 .msr / .bundle 插件包".to_string());
+    }
+
+    let expected_sha = listing.sha256.trim().to_ascii_lowercase();
+    if !expected_sha.is_empty() {
+        let actual = sha256_hex(bytes);
+        if actual != expected_sha {
+            return Err(format!(
+                "SHA-256 校验失败 (期望 {expected_sha}，实际 {actual})"
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn fetch_verified_package(package_url: &str, listing: &StoreListing) -> Result<Vec<u8>, String> {
-    let expected_sha = listing.sha256.trim().to_ascii_lowercase();
     fetch_with_fallback(package_url, 45, MAX_PACKAGE_BYTES, |bytes| {
-        if bytes.len() < 4 || &bytes[..2] != b"PK" {
-            return Err("不是有效的 .msr 插件包".to_string());
-        }
-        if !expected_sha.is_empty() {
-            let actual = sha256_hex(bytes);
-            if actual != expected_sha {
-                return Err(format!(
-                    "SHA-256 校验失败 (期望 {expected_sha}，实际 {actual})"
-                ));
-            }
-        }
-        Ok(())
+        validate_package_bytes(bytes, listing)
     })
+}
+
+/// Upload a packaged brush pack JSON payload (with base64 `.msr` bytes) to an HTTP/HTTPS endpoint.
+#[cfg(not(target_family = "wasm"))]
+pub fn post_brush_pack_upload(
+    url: &str,
+    payload: &serde_json::Value,
+) -> Result<String, String> {
+    let mut builder = ureq::Agent::config_builder()
+        .timeout_connect(Some(std::time::Duration::from_secs(10)))
+        .timeout_global(Some(std::time::Duration::from_secs(60)))
+        .https_only(false);
+    #[cfg(not(target_os = "android"))]
+    {
+        builder = builder.tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                .build(),
+        );
+    }
+    let agent: ureq::Agent = builder.build().into();
+    let body = serde_json::to_vec(payload).map_err(|e| format!("序列化上传载荷失败: {e}"))?;
+    let mut response = agent
+        .post(url)
+        .header("User-Agent", concat!("MisaRin2/", env!("CARGO_PKG_VERSION")))
+        .header("Content-Type", "application/json")
+        .send(body.as_slice())
+        .map_err(|e| format!("上传请求失败: {e}"))?;
+    let status = response.status().as_u16();
+    let resp_text = response
+        .body_mut()
+        .with_config()
+        .limit(256 * 1024)
+        .read_to_string()
+        .unwrap_or_default();
+    if !(200..300).contains(&status) {
+        return Err(format!("上传接口返回 HTTP {status}: {}", resp_text.trim()));
+    }
+    Ok(resp_text)
 }
 
 #[cfg(test)]

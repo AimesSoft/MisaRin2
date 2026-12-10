@@ -474,7 +474,7 @@ mod native {
     ) -> Vec<SimPointerEvent> {
         let mut events = Vec::with_capacity(steps + 2);
         let p_at = |t: f64| -> f64 {
-            // Smooth bell-like tablet pressure profile matching Krita diagonal swipe:
+            // Smooth bell-like tablet pressure profile for natural diagonal swipe:
             // sin(pi * t)^1.15 gives natural entry/exit taper with smooth mid-body.
             (std::f64::consts::PI * t.clamp(0.0, 1.0)).sin().powf(1.15) * peak_pressure
         };
@@ -537,13 +537,13 @@ mod native {
             color_argb: 0xFF00_0000,
         };
 
-        let krita_diagonals = || SimScript {
-            name: "krita_diagonals".into(),
+        let natural_diagonals = || SimScript {
+            name: "natural_diagonals".into(),
             width: 960,
             height: 720,
             background_argb: 0xFFE2_E2E2,
             strokes: vec![
-                // 1. 200Hz high-frequency natural diagonal (matching Krita Fig 1 left stroke)
+                // 1. 200Hz high-frequency natural diagonal
                 SimStrokeSpec {
                     label: "diag_200hz_natural".into(),
                     config: base_cfg(0.0, 0.0),
@@ -551,7 +551,7 @@ mod native {
                         170.0, 560.0, 470.0, 180.0, 90, 5.0, 0.55, 100.0, true, true,
                     ),
                 },
-                // 2. 200Hz heavier mid-pressure diagonal (matching Krita Fig 1 middle stroke)
+                // 2. 200Hz heavier mid-pressure diagonal
                 SimStrokeSpec {
                     label: "diag_200hz_medium".into(),
                     config: base_cfg(0.0, 0.0),
@@ -815,12 +815,12 @@ mod native {
         };
 
         match preset {
-            "krita-diagonals" | "krita_diagonals" => vec![krita_diagonals()],
+            "natural-diagonals" | "natural_diagonals" => vec![natural_diagonals()],
             "tablet-quirks" | "tablet_quirks" => vec![tablet_quirks()],
             "subpixel-taper" | "subpixel_taper" => vec![subpixel_taper()],
             "dirty-sync" | "dirty_sync" => vec![dirty_sync()],
             _ => vec![
-                krita_diagonals(),
+                natural_diagonals(),
                 tablet_quirks(),
                 subpixel_taper(),
                 dirty_sync(),
@@ -847,7 +847,7 @@ mod native {
                     println!(
                         "misarin-stylus-sim: Headless tablet/stylus brush CLI test harness\n\
                          Options:\n\
-                         \t--preset <krita-diagonals|tablet-quirks|subpixel-taper|dirty-sync|all>\n\
+                         \t--preset <natural-diagonals|tablet-quirks|subpixel-taper|dirty-sync|all>\n\
                          \t--script <path.json>\n\
                          \t--out-dir <dir>\n\
                          \t--brush <id>           (default: pen)\n\

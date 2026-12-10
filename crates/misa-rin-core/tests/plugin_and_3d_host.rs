@@ -13,6 +13,7 @@ use misa_rin_core::{
     misarin_bridge_viewport3d_zoom, native_bridge, MisaRinEngine,
 };
 use misa_rin_protocol::misarin::{
+    AnimePoseBakeResolution, AnimePoseCameraPreset, AnimePoseLightingPreset, AnimePoseRenderMode,
     BakePreset, BakeResolution, BedrockModelKind, Commands, CubeExportFormat, CubeMaterialMode,
     DialogKind, Engine, PluginSource,
 };
@@ -817,6 +818,176 @@ fn live_plugin_store_fetch_install_and_hot_reload() {
             .iter()
             .any(|f| f == "HYLiLiangHeiJ_Regular"),
         "安装 3D 艺术字插件后应立即热重载中文字体 JSON"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
+    let _guard = PLUGIN_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("anime_pose_3d");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.bind_native_bridge();
+    let _cli_reg = engine.install_in_process_cli_host();
+
+    // 1. Package & install anime-pose-3d `.msr` plugin, verify hot-reload loads GLB + reference menu
+    let msr_path = dir.join("anime-pose-3d-1.0.0.msr");
+    pack_dir_to_msr(&plugin_fixture_dir("anime-pose-3d"), &msr_path);
+    engine
+        .install_plugin_from_path(msr_path.to_string_lossy().into_owned())
+        .unwrap();
+    assert!(
+        engine
+            .state()
+            .plugins
+            .items
+            .iter()
+            .any(|p| p.id == "anime-pose-3d" && p.enabled),
+        "安装 anime-pose-3d 后插件应立即启用"
+    );
+    assert!(engine.state().plugins.has_menu_reference);
+    assert!(
+        engine.state().anime_pose.model_loaded,
+        "安装 anime-pose-3d 后宿主应立即热加载 anime_female_6head.glb"
+    );
+    assert!(
+        engine.state().anime_pose.poses.len() >= 8,
+        "应内置至少 8 组固定模特姿势"
+    );
+
+    assert!(
+        engine
+            .state()
+            .plugins
+            .enabled_menus
+            .iter()
+            .any(|m| m.plugin_id == "anime-pose-3d" && m.action_id == "open_studio"),
+        "插件应注册参考菜单项 open_studio"
+    );
+    assert!(
+        engine
+            .state()
+            .plugins
+            .enabled_menus
+            .iter()
+            .any(|m| m.plugin_id == "anime-pose-3d" && m.action_id == "open_floating_card"),
+        "插件应注册参考菜单项 open_floating_card"
+    );
+
+    // 2. Open AnimePoseStudio modal -> renders 3D viewport frame via zero-copy viewport_3d bridge
+    engine.host3d_open_anime_pose_studio().unwrap();
+    assert_eq!(engine.state().active_dialog, DialogKind::AnimePoseStudio);
+    assert!(
+        engine.state().anime_pose.studio_viewport_revision > 0,
+        "打开人偶工作台后应立即渲染首帧 3D 视口"
+    );
+    let frame_initial = native_bridge::read_viewport3d_frame("anime_pose:studio").unwrap();
+    let rev_initial = frame_initial.revision;
+
+    // 3. Switch pose, camera angle preset, lighting preset (Sun + sunset time), orbit, and render mode
+    engine
+        .host3d_anime_pose_set_pose("look_back".into())
+        .unwrap();
+    assert_eq!(engine.state().anime_pose.pose_id, "look_back");
+
+    engine
+        .host3d_anime_pose_set_camera_preset(AnimePoseCameraPreset::Face34)
+        .unwrap();
+    assert_eq!(
+        engine.state().anime_pose.camera_preset,
+        AnimePoseCameraPreset::Face34
+    );
+
+    engine
+        .host3d_anime_pose_set_lighting_preset(AnimePoseLightingPreset::Sun)
+        .unwrap();
+    engine
+        .host3d_anime_pose_set_studio_params(17.75, 18.0, 38.0, 28.0, false, 0.45, 0.55, 0.06, 34.0)
+        .unwrap();
+    assert!(
+        engine.state().anime_pose.sun_time_label.contains("17:45"),
+        "太阳时间应正确格式化为 17:45 时段标签，实际: {}",
+        engine.state().anime_pose.sun_time_label
+    );
+
+    engine
+        .host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Cel)
+        .unwrap();
+    let vp_studio = b"anime_pose:studio";
+    assert_eq!(
+        misarin_bridge_viewport3d_orbit(vp_studio.as_ptr(), vp_studio.len(), 12.0, -5.0),
+        1
+    );
+    let frame_after = native_bridge::read_viewport3d_frame("anime_pose:studio").unwrap();
+    assert!(frame_after.revision > rev_initial);
+    assert_ne!(
+        *frame_initial.rgba, *frame_after.rgba,
+        "切换姿势/机位/太阳日落光及轨道旋转后，3D 预览帧像素应发生变化"
+    );
+
+    // 4. Open floating reference card & cycle pose / reset camera
+    engine.host3d_open_anime_pose_card().unwrap();
+    let card_id = engine
+        .state()
+        .plugins
+        .floating_cards
+        .iter()
+        .find(|c| c.plugin_id == "anime-pose-3d" && c.viewport_revision > 0)
+        .expect("应打开带实时 3D 视口的二次元人偶悬浮参考卡")
+        .id
+        .clone();
+    engine
+        .host3d_anime_pose_card_next_pose(card_id.clone())
+        .unwrap();
+    assert_ne!(
+        engine.state().anime_pose.pose_id, "look_back",
+        "悬浮卡片点击切姿势应切换到下一套固定姿势"
+    );
+    engine
+        .host3d_anime_pose_card_reset_camera(card_id)
+        .unwrap();
+
+    // 5. Bake to canvas layer (transparent background) -> inserts new non-empty layer onto active canvas!
+    engine
+        .new_canvas_with_options("人偶测试画布".into(), 512, 512, 0xFFFF_FFFFu32 as i64)
+        .unwrap();
+    let layers_before = engine.state().layers.len();
+    engine
+        .host3d_anime_pose_set_bake_options(true, AnimePoseBakeResolution::Canvas)
+        .unwrap();
+    engine.host3d_anime_pose_bake_insert_to_canvas().unwrap();
+    assert_eq!(
+        engine.state().layers.len(),
+        layers_before + 1,
+        "烘焙到画布后应新增一个图层"
+    );
+    assert!(
+        engine
+            .state()
+            .layers
+            .iter()
+            .any(|l| l.name.starts_with("二次元人偶")),
+        "新烘焙图层应带有二次元人偶前缀名称"
+    );
+
+    // 6. Export transparent PNG file and verify silhouette coverage + transparent background
+    let out_png = dir.join("anime_pose_baked.png");
+    engine
+        .host3d_anime_pose_export_png(out_png.to_string_lossy().to_string())
+        .unwrap();
+    let png_bytes = fs::read(&out_png).unwrap();
+    assert!(
+        png_bytes.len() > 2048 && png_bytes.starts_with(b"\x89PNG"),
+        "导出 PNG 应为有效图像文件"
+    );
+    let img = image::load_from_memory(&png_bytes).unwrap().to_rgba8();
+    assert_eq!(img.get_pixel(0, 0)[3], 0, "透明背景烘焙时四角应为透明像素");
+    let opaque_px = img.pixels().filter(|p| p[3] > 200).count();
+    let total_px = (img.width() * img.height()) as usize;
+    assert!(
+        opaque_px > total_px / 25,
+        "烘焙结果应包含完整可见的二次元人偶像素（opaque={opaque_px}/{total_px}）"
     );
 
     let _ = fs::remove_dir_all(&dir);

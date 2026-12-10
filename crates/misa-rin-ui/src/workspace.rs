@@ -78,6 +78,9 @@ pub fn studio_workspace(
             if let Some(src) = draft.brush_shape_file {
                 Watch(value: draft.brush_shape_pick_trigger) => app.import_brush_shape_file(src.url)
             }
+            if let Some(src) = draft.brush_pattern_file {
+                Watch(value: draft.brush_pattern_pick_trigger) => app.import_brush_pattern_file(src.url)
+            }
             if let Some(src) = draft.palette_import_file {
                 Watch(value: draft.palette_pick_trigger) => app.import_palette_file(src.url)
             }
@@ -86,6 +89,9 @@ pub fn studio_workspace(
             }
             if let Some(src) = draft.plugin_install_file {
                 Watch(value: draft.plugin_install_pick_trigger) => app.install_plugin_from_path(src.url)
+            }
+            if let Some(src) = draft.brush_upload_source_file {
+                Watch(value: draft.brush_upload_source_pick_trigger) => draft.brush_upload_source_path.set(src.url)
             }
             if let Some(src) = draft.plugin_bedrock_import_file {
                 Watch(value: draft.plugin_bedrock_import_trigger) => app.host3d_open_bedrock_card(BedrockModelKind::Custom, src.url)

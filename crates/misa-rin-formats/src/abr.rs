@@ -340,7 +340,7 @@ fn read_brush_sample(
         return None;
     }
 
-    // Krita's ABR path ultimately uses the decompressed sample byte as mask
+    // ABR brush tips store the decompressed sample byte directly as mask coverage
     // coverage. Do not invert here, otherwise the brush turns into a mostly
     // opaque rectangle.
     let mut alpha_mask: Vec<u8> = vec![0; pixel_count];
@@ -572,7 +572,6 @@ impl<'a> AbrReader<'a> {
 #[cfg(test)]
 mod tests {
     use super::{abr_decode, AbrFile};
-    use std::fs;
 
     fn push_i16_be(bytes: &mut Vec<u8>, value: i16) {
         bytes.extend_from_slice(&value.to_be_bytes());
@@ -597,46 +596,45 @@ mod tests {
     }
 
     #[test]
-    fn parses_krita_sample() {
-        let bytes = fs::read("../krita/libs/brush/tests/data/brushes_by_mar_ka_d338ela.abr")
-            .unwrap_or_else(|_| {
-                // Self-contained ABR v6.1 (`8BIM` + `samp`) fixture when external Krita checkout is absent.
-                let mut brush_payload: Vec<u8> = Vec::new();
-                brush_payload.extend_from_slice(&[0u8; 37 + 10]); // v6.1 header skip
-                push_i32_be(&mut brush_payload, 0); // top
-                push_i32_be(&mut brush_payload, 0); // left
-                push_i32_be(&mut brush_payload, 8); // bottom
-                push_i32_be(&mut brush_payload, 8); // right
-                push_i16_be(&mut brush_payload, 8); // depth
-                brush_payload.push(0); // raw uncompressed
-                for y in 0..8i32 {
-                    for x in 0..8i32 {
-                        let dx = (x as f32 - 3.5).abs();
-                        let dy = (y as f32 - 3.5).abs();
-                        let dist = (dx * dx + dy * dy).sqrt();
-                        let alpha = ((1.0 - dist / 4.2).max(0.0) * 180.0).round() as u8;
-                        brush_payload.push(alpha);
-                    }
+    fn parses_abr_v61_sample() {
+        // Self-contained ABR v6.1 (`8BIM` + `samp`) fixture.
+        let bytes = {
+            let mut brush_payload: Vec<u8> = Vec::new();
+            brush_payload.extend_from_slice(&[0u8; 37 + 10]); // v6.1 header skip
+            push_i32_be(&mut brush_payload, 0); // top
+            push_i32_be(&mut brush_payload, 0); // left
+            push_i32_be(&mut brush_payload, 8); // bottom
+            push_i32_be(&mut brush_payload, 8); // right
+            push_i16_be(&mut brush_payload, 8); // depth
+            brush_payload.push(0); // raw uncompressed
+            for y in 0..8i32 {
+                for x in 0..8i32 {
+                    let dx = (x as f32 - 3.5).abs();
+                    let dy = (y as f32 - 3.5).abs();
+                    let dist = (dx * dx + dy * dy).sqrt();
+                    let alpha = ((1.0 - dist / 4.2).max(0.0) * 180.0).round() as u8;
+                    brush_payload.push(alpha);
                 }
-                let brush_size = brush_payload.len() as i32;
-                while brush_payload.len() % 4 != 0 {
-                    brush_payload.push(0);
-                }
+            }
+            let brush_size = brush_payload.len() as i32;
+            while brush_payload.len() % 4 != 0 {
+                brush_payload.push(0);
+            }
 
-                let mut section: Vec<u8> = Vec::new();
-                push_i32_be(&mut section, brush_size);
-                section.extend_from_slice(&brush_payload);
+            let mut section: Vec<u8> = Vec::new();
+            push_i32_be(&mut section, brush_size);
+            section.extend_from_slice(&brush_payload);
 
-                let mut file: Vec<u8> = Vec::new();
-                push_i16_be(&mut file, 6); // version 6
-                push_i16_be(&mut file, 1); // subversion 1
-                file.extend_from_slice(b"8BIM");
-                file.extend_from_slice(b"samp");
-                push_i32_be(&mut file, section.len() as i32);
-                file.extend_from_slice(&section);
-                file
-            });
-        let parsed: AbrFile = abr_decode(bytes, Some("brushes_by_mar_ka_d338ela.abr".to_string()))
+            let mut file: Vec<u8> = Vec::new();
+            push_i16_be(&mut file, 6); // version 6
+            push_i16_be(&mut file, 1); // subversion 1
+            file.extend_from_slice(b"8BIM");
+            file.extend_from_slice(b"samp");
+            push_i32_be(&mut file, section.len() as i32);
+            file.extend_from_slice(&section);
+            file
+        };
+        let parsed: AbrFile = abr_decode(bytes, Some("sample_v61.abr".to_string()))
             .expect("failed to parse abr sample");
 
         assert!(!parsed.tips.is_empty());

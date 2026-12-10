@@ -6,6 +6,7 @@
 
 pub mod actions_dialogs;
 pub mod actions_panel;
+pub mod anime_pose_ui;
 pub mod canvas_view;
 pub mod dialogs;
 pub mod dialogs_3d;

@@ -50,7 +50,7 @@
   - **Windows**：WinUI 3 原生界面 + Direct2D / SwapChain 高刷新率自适应独立渲染线程与 `WM_POINTER` 高精度压感输入。
   - **Linux**：GTK4 / libadwaita 原生界面 + Cairo 高响应绘图管线。
 - **`64×64` 分块增量零拷贝 Undo**：按脏区域分块记录历史快照，大幅画布多步撤销/重做依然瞬时响应且低内存占用。
-- **Krita 风格三次贝塞尔笔触平滑**：结合压感曲线（模拟压感与硬件数位板）、防抖稳定器与喷枪粒子，线稿流畅锐利无折角。
+- **三次贝塞尔笔触平滑与 11 通道动力学引擎**：结合自定义三次样条传感器曲线（模拟压感与硬件数位板/倾角/笔杆旋转）、双笔尖动态遮罩、无缝纸张纹理、27 种笔刷级混合模式、厚涂混色（Color Smudge）、多帧 `.gih` / RGBA 彩色笔尖、防抖稳定器与喷枪粒子。
 - **三段式图层并行合成 & 单 Pass GPU 字形图集标尺**：利用 `rayon` 多核并行分块合成，标尺刻度与游标通过单 Pass GPU 字形图集绘制，高刷新率缩放拖拽零掉帧。
 - **完整专业绘画工具箱**：内置全 **17 种绘图与辅助工具**、**27 种图层混合模式**、14 类实时滤镜、多点透视尺、自由变换与选区工具，以及 **3D 艺术字**与 **Bedrock 3D 角色参考模型**（支持姿势、骨骼动画与昼夜体积云天空烘焙）工作台。
 - **丰富工程与图像格式支持**：原生读写 `.rin`（v4–v9 工程格式）、`.psd`、`.ora`、`.sai2`、PNG、WebP（有损/无损）与 SVG 导入/矢量化导出，并支持 `.mrb` / `.abr` 笔刷包与 `.gpl` / `.ase` / `.aseprite` 调色盘。
@@ -141,7 +141,7 @@ While the first-generation MisaRin paired a Flutter UI with a Rust painting core
   - **Windows**: Native WinUI 3 chrome + Direct2D / SwapChain dedicated high-refresh-rate adaptive render thread with `WM_POINTER` high-precision pen input.
   - **Linux**: Native GTK4 / libadwaita chrome + Cairo responsive drawing pipeline.
 - **`64×64` Tile-Incremental Zero-Copy Undo**: Dirty-tile snapshot history delivers instant undo/redo with minimal memory overhead even on large canvases.
-- **Krita-Style Cubic Bézier Stroke Smoothing**: Smooth, crisp line work combining pressure curves, stabilizer filtering, and airbrush particle dynamics.
+- **Cubic Bézier Stroke Smoothing & 11-Channel Brush Dynamics**: Clean-room natural cubic spline sensor curves (pressure, speed, tilt, barrel rotation), dual-tip Masked Brush, seamless paper textures, 27 per-brush blend modes, Color Smudge impasto blending, multi-frame `.gih` & RGBA color tips, stabilizer filtering, and splatter airbrush dynamics.
 - **3-Stage Parallel Layer Compositing & Single-Pass GPU Glyph-Atlas Rulers**: Multi-core `rayon` tile compositing paired with single-pass GPU glyph-atlas rulers for tear-free panning and zooming at high refresh rates.
 - **Complete Illustration Toolset**: **17 painting & utility tools**, **27 layer blend modes**, 14 real-time filters, multi-point perspective rulers, free transform & selection tools, plus integrated **3D Typography** and **Bedrock 3D Reference Model** studios (poses, skeletal animations, and time-of-day sky lighting).
 - **Broad Format Interoperability**: Native read/write support for `.rin` (v4–v9), `.psd`, `.ora`, `.sai2`, PNG, WebP (lossy & lossless), SVG import/vectorization, `.mrb` / `.abr` brush packs, and `.gpl` / `.ase` / `.aseprite` color palettes.

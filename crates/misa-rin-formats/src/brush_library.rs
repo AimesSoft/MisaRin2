@@ -11,12 +11,13 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use image::ImageEncoder;
 use serde::{Deserialize, Serialize};
-use misa_rin_engine::krita_brush::{
-    KisCubicCurve, KritaCurveMode, KritaCurveOption, KritaPaintInfo, KritaSensorConfig,
-    KritaSensorId,
+use misa_rin_engine::brush_math::{
+    CubicCurve, CurveCombineMode, DynamicsCurveOption, DynamicsSensorId, SensorCurveConfig,
+    StrokeSampleInfo,
 };
 use serde_json::Value;
 
+use crate::rin::CanvasLayerBlendMode;
 use crate::{FormatError, Result};
 
 /// `.mrb` 文本打包格式魔数。
@@ -91,6 +92,8 @@ impl BrushShape {
 pub enum BrushShapeFileType {
     Svg,
     Png,
+    Gbr,
+    Gih,
 }
 
 impl BrushShapeFileType {
@@ -98,6 +101,8 @@ impl BrushShapeFileType {
         match raw.trim().to_ascii_lowercase().as_str() {
             "svg" => Some(Self::Svg),
             "png" => Some(Self::Png),
+            "gbr" => Some(Self::Gbr),
+            "gih" => Some(Self::Gih),
             _ => None,
         }
     }
@@ -108,6 +113,10 @@ impl BrushShapeFileType {
             Some(Self::Svg)
         } else if lower.ends_with(".png") {
             Some(Self::Png)
+        } else if lower.ends_with(".gbr") {
+            Some(Self::Gbr)
+        } else if lower.ends_with(".gih") {
+            Some(Self::Gih)
         } else {
             None
         }
@@ -117,7 +126,13 @@ impl BrushShapeFileType {
         match self {
             Self::Svg => "svg",
             Self::Png => "png",
+            Self::Gbr => "gbr",
+            Self::Gih => "gih",
         }
+    }
+
+    pub fn is_binary(self) -> bool {
+        !matches!(self, Self::Svg)
     }
 }
 
@@ -157,12 +172,12 @@ pub struct BrushPreset {
     pub screentone_rotation: f64,
     pub screentone_softness: f64,
     pub screentone_shape: BrushShape,
-    // ---- Krita Pixel Brush (`KisBrushOp`) 1:1 parity fields ----
-    /// Aspect ratio (`KisMaskGenerator::ratio`, `0.01..=1.0`, default `1.0`).
+    // ---- Pixel Brush Tip Optics & Dynamics fields ----
+    /// Aspect ratio (`0.01..=1.0`, default `1.0`).
     pub ratio: f64,
-    /// Horizontal fade / hardness (`KisCircleMaskGenerator::hfade`, `0.0..=1.0`).
+    /// Horizontal fade / hardness (`0.0..=1.0`).
     pub hfade: f64,
-    /// Vertical fade / hardness (`KisCircleMaskGenerator::vfade`, `0.0..=1.0`).
+    /// Vertical fade / hardness (`0.0..=1.0`).
     pub vfade: f64,
     /// Circle mask spikes (`2..=20`, default `2` = smooth circle/ellipse).
     pub spikes: u32,
@@ -170,65 +185,133 @@ pub struct BrushPreset {
     pub density: f64,
     /// Dab pixel alpha randomness (`0.0..=1.0`, default `0.0`).
     pub randomness: f64,
-    /// Krita Auto Spacing toggle (`useAutoSpacing`, `calcAutoSpacing(v, c)`).
+    /// Square-root Auto Spacing toggle (`useAutoSpacing`, `calc_auto_spacing(v, c)`).
     pub use_auto_spacing: bool,
-    /// Krita Auto Spacing coefficient (`autoSpacingCoeff`, default `0.8`).
+    /// Auto Spacing coefficient (`autoSpacingCoeff`, default `0.8`).
     pub auto_spacing_coeff: f64,
-    /// Krita Isotropic Spacing toggle (`isotropicSpacing`, default `false`).
+    /// Isotropic Spacing toggle (`isotropicSpacing`, default `false`).
     pub isotropic_spacing: bool,
-    /// Krita Painting Mode (`0 = Wash`, `1 = BuildUp`, default `0`).
+    /// Stroke Painting Mode (`0 = Wash`, `1 = BuildUp`, default `0`).
     pub paint_mode: u32,
-    /// Krita Creamy vs Hard `KoCompositeOpAlphaDarken` (`true` = Creamy default).
+    /// Smooth (`true`) vs hard (`false`) Wash alpha-darken compositing.
     pub creamy_alpha_darken: bool,
     /// Base brush opacity (`0.0..=1.0`, default `1.0`, independent from `flow`).
     pub opacity: f64,
-    /// Per-brush Size sensor option (`KisSizeOption`).
+    /// Per-brush Size sensor option.
     pub size_dynamics_enabled: bool,
     pub size_curve: String,
     pub size_sensor: String,
-    /// Per-brush Opacity sensor option (`KisOpacityOption`).
+    /// Per-brush Opacity sensor option.
     pub opacity_dynamics_enabled: bool,
     pub opacity_curve: String,
     pub opacity_sensor: String,
-    /// Per-brush Flow sensor option (`KisFlowOption`).
+    /// Per-brush Flow sensor option.
     pub flow_dynamics_enabled: bool,
     pub flow_curve: String,
     pub flow_sensor: String,
-    /// Per-brush Softness sensor option (`KisSoftnessOption`, range `[0.1, 1.0]`).
+    /// Per-brush Softness sensor option (range `[0.1, 1.0]`).
     pub softness_dynamics_enabled: bool,
     pub softness_curve: String,
     pub softness_sensor: String,
-    /// Per-brush Rotation sensor option (`KisRotationOption`).
+    /// Per-brush Rotation sensor option.
     pub rotation_dynamics_enabled: bool,
     pub rotation_curve: String,
     pub rotation_sensor: String,
-    /// Per-brush Aspect Ratio sensor option (`KisRatioOption`).
+    /// Per-brush Aspect Ratio sensor option.
     pub ratio_dynamics_enabled: bool,
     pub ratio_curve: String,
     pub ratio_sensor: String,
     /// Multi-sensor combine mode (`0=Multiply, 1=Add, 2=Max, 3=Min, 4=Difference`).
     pub curve_combine_mode: u32,
+    // ---- Per-brush Blend Mode ----
+    /// Per-brush compositing blend mode (default `Normal`, JSON key `"blendMode"`).
+    pub blend_mode: CanvasLayerBlendMode,
+    // ---- Masked Brush (Dual-Tip Dynamic Mask) ----
+    pub masked_brush_enabled: bool,
+    pub masked_brush_shape: BrushShape,
+    pub masked_brush_shape_id: Option<String>,
+    pub masked_brush_size_scale: f64,
+    pub masked_brush_hardness: f64,
+    pub masked_brush_ratio: f64,
+    pub masked_brush_rotation: f64,
+    pub masked_brush_rotation_jitter: f64,
+    pub masked_brush_scatter: f64,
+    /// `0` = Multiply, `1` = Subtract, `2` = Darken, `3` = AlphaDarken
+    pub masked_brush_blend_mode: u32,
+    pub masked_brush_opacity: f64,
+    // ---- Pattern Paper Texture ----
+    pub pattern_enabled: bool,
+    pub pattern_id: Option<String>,
+    pub pattern_scale: f64,
+    pub pattern_strength: f64,
+    /// `0` = Multiply, `1` = Subtract, `2` = Cutoff
+    pub pattern_mode: u32,
+    pub pattern_invert: bool,
+    // ---- Extended Pixel Brush Dynamics (Spacing / Scatter / HSV Color Jitter) ----
+    pub spacing_dynamics_enabled: bool,
+    pub spacing_curve: String,
+    pub spacing_sensor: String,
+    pub scatter_dynamics_enabled: bool,
+    pub scatter_curve: String,
+    pub scatter_sensor: String,
+    pub color_dynamics_enabled: bool,
+    pub hue_jitter: f64,
+    pub saturation_jitter: f64,
+    pub value_jitter: f64,
+    pub hue_dynamics_enabled: bool,
+    pub hue_curve: String,
+    pub hue_sensor: String,
+    pub saturation_dynamics_enabled: bool,
+    pub saturation_curve: String,
+    pub saturation_sensor: String,
+    pub value_dynamics_enabled: bool,
+    pub value_curve: String,
+    pub value_sensor: String,
+    // ---- Eraser / Color Smudge / Source Engine Metadata ----
+    /// Whether this preset acts as an eraser (`CompositeOp=erase` / `EraserMode` / MyPaint `eraser`).
+    pub is_eraser: bool,
+    /// Color smudge / wet paint blending toggle (`colorsmudge` / MyPaint `smudge`).
+    pub smudge_enabled: bool,
+    /// Smudge pickup rate (`0.0..=1.0`, default `0.5`).
+    pub smudge_rate: f64,
+    /// Foreground color mix rate during smudge (`0.0..=1.0`, default `0.5`).
+    pub color_rate: f64,
+    /// Color Smudge dulling mode (`SmudgeMode=1` / `SmudgeRateMode=1`).
+    pub smudge_dulling: bool,
+    /// Color Smudge overlay / merged layers sampling (`OverlayMode` / `MergedPaint`).
+    pub smudge_overlay: bool,
+    /// Neutral engine tag (e.g. `"pixel"`, `"smudge"`, `"mypaint"`).
+    pub source_engine: Option<String>,
+    /// Plugin brush pack ID if installed from an external brush pack (`None` for built-in/user brushes).
+    pub pack_id: Option<String>,
+    /// Plugin brush pack display name for UI grouping (`None` for built-in/user brushes).
+    pub pack_name: Option<String>,
 }
 
-/// Compiled Krita 6-channel brush dynamics (zero per-dab string parsing).
+/// Compiled 11-channel brush dynamics (zero per-dab string parsing).
 #[derive(Debug, Clone)]
-pub struct KritaBrushDynamics {
-    pub size: KritaCurveOption,
-    pub opacity: KritaCurveOption,
-    pub flow: KritaCurveOption,
-    pub softness: KritaCurveOption,
-    pub rotation: KritaCurveOption,
-    pub ratio: KritaCurveOption,
+pub struct BrushDynamics {
+    pub size: DynamicsCurveOption,
+    pub opacity: DynamicsCurveOption,
+    pub flow: DynamicsCurveOption,
+    pub softness: DynamicsCurveOption,
+    pub rotation: DynamicsCurveOption,
+    pub ratio: DynamicsCurveOption,
+    pub spacing: DynamicsCurveOption,
+    pub scatter: DynamicsCurveOption,
+    pub hue: DynamicsCurveOption,
+    pub saturation: DynamicsCurveOption,
+    pub value: DynamicsCurveOption,
 }
 
-impl KritaBrushDynamics {
+impl BrushDynamics {
     #[inline]
-    pub fn eval_size(&self, info: &KritaPaintInfo) -> f64 {
+    pub fn eval_size(&self, info: &StrokeSampleInfo) -> f64 {
         self.size.compute_size_like_value(info, 0.0, 1.0, true)
     }
 
     #[inline]
-    pub fn eval_opacity(&self, info: &KritaPaintInfo, base_opacity: f64) -> f64 {
+    pub fn eval_opacity(&self, info: &StrokeSampleInfo, base_opacity: f64) -> f64 {
         if !self.opacity.enabled {
             return base_opacity.clamp(0.0, 1.0);
         }
@@ -236,7 +319,7 @@ impl KritaBrushDynamics {
     }
 
     #[inline]
-    pub fn eval_flow(&self, info: &KritaPaintInfo, base_flow: f64) -> f64 {
+    pub fn eval_flow(&self, info: &StrokeSampleInfo, base_flow: f64) -> f64 {
         if !self.flow.enabled {
             return base_flow.clamp(0.0, 1.0);
         }
@@ -244,43 +327,105 @@ impl KritaBrushDynamics {
     }
 
     #[inline]
-    pub fn eval_softness(&self, info: &KritaPaintInfo) -> f64 {
+    pub fn eval_softness(&self, info: &StrokeSampleInfo) -> f64 {
         self.softness.compute_size_like_value(info, 0.1, 1.0, true)
     }
 
     #[inline]
-    pub fn eval_rotation_rad(&self, info: &KritaPaintInfo) -> f64 {
+    pub fn eval_rotation_rad(&self, info: &StrokeSampleInfo) -> f64 {
         self.rotation.compute_rotation_rad(info)
     }
 
     #[inline]
-    pub fn eval_ratio(&self, info: &KritaPaintInfo, base_ratio: f64) -> f64 {
+    pub fn eval_ratio(&self, info: &StrokeSampleInfo, base_ratio: f64) -> f64 {
         if !self.ratio.enabled {
             return base_ratio.clamp(0.01, 1.0);
         }
         (base_ratio * self.ratio.compute_size_like_value(info, 0.01, 1.0, false)).clamp(0.01, 1.0)
     }
+
+    #[inline]
+    pub fn eval_spacing(&self, info: &StrokeSampleInfo, base_spacing: f64) -> f64 {
+        if !self.spacing.enabled {
+            return base_spacing.clamp(0.02, 2.5);
+        }
+        let mult = self.spacing.compute_size_like_value(info, 0.02, 1.0, false);
+        (base_spacing * mult).clamp(0.02, 2.5)
+    }
+
+    #[inline]
+    pub fn eval_scatter(&self, info: &StrokeSampleInfo, base_scatter: f64) -> f64 {
+        if !self.scatter.enabled {
+            return base_scatter.clamp(0.0, 1.0);
+        }
+        (base_scatter * self.scatter.compute_size_like_value(info, 0.0, 1.0, false)).clamp(0.0, 1.0)
+    }
+
+    /// Evaluate bipolar Hue delta in `[-1.0, 1.0]` scaled by `hue_jitter`.
+    #[inline]
+    pub fn eval_hue_delta(&self, info: &StrokeSampleInfo, hue_jitter: f64) -> f64 {
+        let j = hue_jitter.clamp(0.0, 1.0);
+        if j <= 1e-6 {
+            return 0.0;
+        }
+        let raw = if self.hue.enabled {
+            self.hue.compute_size_like_value(info, 0.0, 1.0, false)
+        } else {
+            info.fuzzy_dab.clamp(0.0, 1.0)
+        };
+        ((raw * 2.0 - 1.0) * j).clamp(-1.0, 1.0)
+    }
+
+    /// Evaluate bipolar Saturation delta in `[-1.0, 1.0]` scaled by `saturation_jitter`.
+    #[inline]
+    pub fn eval_saturation_delta(&self, info: &StrokeSampleInfo, saturation_jitter: f64) -> f64 {
+        let j = saturation_jitter.clamp(0.0, 1.0);
+        if j <= 1e-6 {
+            return 0.0;
+        }
+        let raw = if self.saturation.enabled {
+            self.saturation.compute_size_like_value(info, 0.0, 1.0, false)
+        } else {
+            info.fuzzy_dab.clamp(0.0, 1.0)
+        };
+        ((raw * 2.0 - 1.0) * j).clamp(-1.0, 1.0)
+    }
+
+    /// Evaluate bipolar Value delta in `[-1.0, 1.0]` scaled by `value_jitter`.
+    #[inline]
+    pub fn eval_value_delta(&self, info: &StrokeSampleInfo, value_jitter: f64) -> f64 {
+        let j = value_jitter.clamp(0.0, 1.0);
+        if j <= 1e-6 {
+            return 0.0;
+        }
+        let raw = if self.value.enabled {
+            self.value.compute_size_like_value(info, 0.0, 1.0, false)
+        } else {
+            info.fuzzy_dab.clamp(0.0, 1.0)
+        };
+        ((raw * 2.0 - 1.0) * j).clamp(-1.0, 1.0)
+    }
 }
 
-fn build_krita_option(
+fn build_dynamics_option(
     enabled: bool,
     strength_value: f64,
     curve_str: &str,
     sensor_list: &str,
     combine_mode: u32,
-) -> KritaCurveOption {
+) -> DynamicsCurveOption {
     if !enabled {
-        return KritaCurveOption::disabled(strength_value);
+        return DynamicsCurveOption::disabled(strength_value);
     }
-    let curve = KisCubicCurve::parse_krita_str(curve_str);
+    let curve = CubicCurve::parse_str(curve_str);
     let mut sensors = Vec::new();
     for part in sensor_list.split(',') {
         let p = part.trim();
         if p.is_empty() {
             continue;
         }
-        if let Some(id) = KritaSensorId::from_str_id(p) {
-            sensors.push(KritaSensorConfig {
+        if let Some(id) = DynamicsSensorId::from_str_id(p) {
+            sensors.push(SensorCurveConfig {
                 sensor: id,
                 enabled: true,
                 curve: curve.clone(),
@@ -289,13 +434,13 @@ fn build_krita_option(
         }
     }
     if sensors.is_empty() {
-        sensors.push(KritaSensorConfig::pressure(curve));
+        sensors.push(SensorCurveConfig::pressure(curve));
     }
-    KritaCurveOption {
+    DynamicsCurveOption {
         enabled: true,
         use_curve: true,
         strength_value: strength_value.clamp(0.0, 1.0),
-        curve_mode: KritaCurveMode::from_u32(combine_mode),
+        curve_mode: CurveCombineMode::from_u32(combine_mode),
         sensors,
     }
 }
@@ -359,6 +504,52 @@ impl Default for BrushPreset {
             ratio_curve: "0,0;1,1;".to_string(),
             ratio_sensor: "pressure".to_string(),
             curve_combine_mode: 0,
+            blend_mode: CanvasLayerBlendMode::Normal,
+            masked_brush_enabled: false,
+            masked_brush_shape: BrushShape::Circle,
+            masked_brush_shape_id: None,
+            masked_brush_size_scale: 1.0,
+            masked_brush_hardness: 0.8,
+            masked_brush_ratio: 1.0,
+            masked_brush_rotation: 0.0,
+            masked_brush_rotation_jitter: 0.0,
+            masked_brush_scatter: 0.0,
+            masked_brush_blend_mode: 0,
+            masked_brush_opacity: 1.0,
+            pattern_enabled: false,
+            pattern_id: None,
+            pattern_scale: 1.0,
+            pattern_strength: 0.5,
+            pattern_mode: 0,
+            pattern_invert: false,
+            spacing_dynamics_enabled: false,
+            spacing_curve: "0,0;1,1;".to_string(),
+            spacing_sensor: "pressure".to_string(),
+            scatter_dynamics_enabled: false,
+            scatter_curve: "0,0;1,1;".to_string(),
+            scatter_sensor: "pressure".to_string(),
+            color_dynamics_enabled: false,
+            hue_jitter: 0.0,
+            saturation_jitter: 0.0,
+            value_jitter: 0.0,
+            hue_dynamics_enabled: false,
+            hue_curve: "0,0;1,1;".to_string(),
+            hue_sensor: "fuzzyDab".to_string(),
+            saturation_dynamics_enabled: false,
+            saturation_curve: "0,0;1,1;".to_string(),
+            saturation_sensor: "fuzzyDab".to_string(),
+            value_dynamics_enabled: false,
+            value_curve: "0,0;1,1;".to_string(),
+            value_sensor: "fuzzyDab".to_string(),
+            is_eraser: false,
+            smudge_enabled: false,
+            smudge_rate: 0.5,
+            color_rate: 0.5,
+            smudge_dulling: false,
+            smudge_overlay: false,
+            source_engine: None,
+            pack_id: None,
+            pack_name: None,
         }
     }
 }
@@ -494,6 +685,120 @@ impl BrushPreset {
                 trimmed.to_string()
             }
         };
+        let masked_brush_shape_id = self
+            .masked_brush_shape_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let masked_brush_size_scale = if self.masked_brush_size_scale.is_finite() {
+            self.masked_brush_size_scale
+        } else {
+            1.0
+        }
+        .clamp(0.05, 4.0);
+        let masked_brush_hardness = if self.masked_brush_hardness.is_finite() {
+            self.masked_brush_hardness
+        } else {
+            0.8
+        }
+        .clamp(0.0, 1.0);
+        let masked_brush_ratio = if self.masked_brush_ratio.is_finite() {
+            self.masked_brush_ratio
+        } else {
+            1.0
+        }
+        .clamp(0.01, 1.0);
+        let masked_brush_rotation = if self.masked_brush_rotation.is_finite() {
+            self.masked_brush_rotation
+        } else {
+            0.0
+        }
+        .clamp(-180.0, 180.0);
+        let masked_brush_rotation_jitter = if self.masked_brush_rotation_jitter.is_finite() {
+            self.masked_brush_rotation_jitter
+        } else {
+            0.0
+        }
+        .clamp(0.0, 1.0);
+        let masked_brush_scatter = if self.masked_brush_scatter.is_finite() {
+            self.masked_brush_scatter
+        } else {
+            0.0
+        }
+        .clamp(0.0, 2.0);
+        let masked_brush_opacity = if self.masked_brush_opacity.is_finite() {
+            self.masked_brush_opacity
+        } else {
+            1.0
+        }
+        .clamp(0.0, 1.0);
+        let pattern_id = self
+            .pattern_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let pattern_scale = if self.pattern_scale.is_finite() {
+            self.pattern_scale
+        } else {
+            1.0
+        }
+        .clamp(0.1, 10.0);
+        let pattern_strength = if self.pattern_strength.is_finite() {
+            self.pattern_strength
+        } else {
+            0.5
+        }
+        .clamp(0.0, 1.0);
+        let hue_jitter = if self.hue_jitter.is_finite() {
+            self.hue_jitter
+        } else {
+            0.0
+        }
+        .clamp(0.0, 1.0);
+        let saturation_jitter = if self.saturation_jitter.is_finite() {
+            self.saturation_jitter
+        } else {
+            0.0
+        }
+        .clamp(0.0, 1.0);
+        let value_jitter = if self.value_jitter.is_finite() {
+            self.value_jitter
+        } else {
+            0.0
+        }
+        .clamp(0.0, 1.0);
+        let smudge_rate = if self.smudge_rate.is_finite() {
+            self.smudge_rate
+        } else {
+            0.5
+        }
+        .clamp(0.0, 1.0);
+        let color_rate = if self.color_rate.is_finite() {
+            self.color_rate
+        } else {
+            0.5
+        }
+        .clamp(0.0, 1.0);
+        let source_engine = self
+            .source_engine
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let pack_id = self
+            .pack_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+        let pack_name = self
+            .pack_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
 
         Self {
             id: self.id.clone(),
@@ -552,53 +857,134 @@ impl BrushPreset {
             ratio_curve: norm_curve(&self.ratio_curve),
             ratio_sensor: norm_sensor(&self.ratio_sensor, "pressure"),
             curve_combine_mode: self.curve_combine_mode.min(4),
+            blend_mode: self.blend_mode,
+            masked_brush_enabled: self.masked_brush_enabled,
+            masked_brush_shape: self.masked_brush_shape,
+            masked_brush_shape_id,
+            masked_brush_size_scale,
+            masked_brush_hardness,
+            masked_brush_ratio,
+            masked_brush_rotation,
+            masked_brush_rotation_jitter,
+            masked_brush_scatter,
+            masked_brush_blend_mode: self.masked_brush_blend_mode.min(3),
+            masked_brush_opacity,
+            pattern_enabled: self.pattern_enabled,
+            pattern_id,
+            pattern_scale,
+            pattern_strength,
+            pattern_mode: self.pattern_mode.min(2),
+            pattern_invert: self.pattern_invert,
+            spacing_dynamics_enabled: self.spacing_dynamics_enabled,
+            spacing_curve: norm_curve(&self.spacing_curve),
+            spacing_sensor: norm_sensor(&self.spacing_sensor, "pressure"),
+            scatter_dynamics_enabled: self.scatter_dynamics_enabled,
+            scatter_curve: norm_curve(&self.scatter_curve),
+            scatter_sensor: norm_sensor(&self.scatter_sensor, "pressure"),
+            color_dynamics_enabled: self.color_dynamics_enabled,
+            hue_jitter,
+            saturation_jitter,
+            value_jitter,
+            hue_dynamics_enabled: self.hue_dynamics_enabled,
+            hue_curve: norm_curve(&self.hue_curve),
+            hue_sensor: norm_sensor(&self.hue_sensor, "fuzzyDab"),
+            saturation_dynamics_enabled: self.saturation_dynamics_enabled,
+            saturation_curve: norm_curve(&self.saturation_curve),
+            saturation_sensor: norm_sensor(&self.saturation_sensor, "fuzzyDab"),
+            value_dynamics_enabled: self.value_dynamics_enabled,
+            value_curve: norm_curve(&self.value_curve),
+            value_sensor: norm_sensor(&self.value_sensor, "fuzzyDab"),
+            is_eraser: self.is_eraser,
+            smudge_enabled: self.smudge_enabled,
+            smudge_rate,
+            color_rate,
+            smudge_dulling: self.smudge_dulling,
+            smudge_overlay: self.smudge_overlay,
+            source_engine,
+            pack_id,
+            pack_name,
         }
     }
 
-    /// Compile this preset's Krita 6-channel dynamic sensor options into cached 256-sample LUTs.
-    pub fn build_krita_dynamics(&self) -> KritaBrushDynamics {
+    /// Compile this preset's 11-channel dynamic sensor options into cached 256-sample LUTs.
+    pub fn build_dynamics(&self) -> BrushDynamics {
         let s = self.sanitized();
-        KritaBrushDynamics {
-            size: build_krita_option(
+        BrushDynamics {
+            size: build_dynamics_option(
                 s.size_dynamics_enabled,
                 1.0,
                 &s.size_curve,
                 &s.size_sensor,
                 s.curve_combine_mode,
             ),
-            opacity: build_krita_option(
+            opacity: build_dynamics_option(
                 s.opacity_dynamics_enabled,
                 s.opacity,
                 &s.opacity_curve,
                 &s.opacity_sensor,
                 s.curve_combine_mode,
             ),
-            flow: build_krita_option(
+            flow: build_dynamics_option(
                 s.flow_dynamics_enabled,
                 s.flow,
                 &s.flow_curve,
                 &s.flow_sensor,
                 s.curve_combine_mode,
             ),
-            softness: build_krita_option(
+            softness: build_dynamics_option(
                 s.softness_dynamics_enabled,
                 1.0,
                 &s.softness_curve,
                 &s.softness_sensor,
                 s.curve_combine_mode,
             ),
-            rotation: build_krita_option(
+            rotation: build_dynamics_option(
                 s.rotation_dynamics_enabled,
                 1.0,
                 &s.rotation_curve,
                 &s.rotation_sensor,
                 s.curve_combine_mode,
             ),
-            ratio: build_krita_option(
+            ratio: build_dynamics_option(
                 s.ratio_dynamics_enabled,
                 s.ratio,
                 &s.ratio_curve,
                 &s.ratio_sensor,
+                s.curve_combine_mode,
+            ),
+            spacing: build_dynamics_option(
+                s.spacing_dynamics_enabled,
+                1.0,
+                &s.spacing_curve,
+                &s.spacing_sensor,
+                s.curve_combine_mode,
+            ),
+            scatter: build_dynamics_option(
+                s.scatter_dynamics_enabled,
+                1.0,
+                &s.scatter_curve,
+                &s.scatter_sensor,
+                s.curve_combine_mode,
+            ),
+            hue: build_dynamics_option(
+                s.hue_dynamics_enabled,
+                1.0,
+                &s.hue_curve,
+                &s.hue_sensor,
+                s.curve_combine_mode,
+            ),
+            saturation: build_dynamics_option(
+                s.saturation_dynamics_enabled,
+                1.0,
+                &s.saturation_curve,
+                &s.saturation_sensor,
+                s.curve_combine_mode,
+            ),
+            value: build_dynamics_option(
+                s.value_dynamics_enabled,
+                1.0,
+                &s.value_curve,
+                &s.value_sensor,
                 s.curve_combine_mode,
             ),
         }
@@ -825,6 +1211,207 @@ impl BrushPreset {
                 .get("curveCombineMode")
                 .and_then(Value::as_u64)
                 .unwrap_or(0) as u32,
+            blend_mode: json
+                .get("blendMode")
+                .map(blend_mode_from_json_value)
+                .unwrap_or(CanvasLayerBlendMode::Normal),
+            masked_brush_enabled: json
+                .get("maskedBrushEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            masked_brush_shape: {
+                let raw_idx = json
+                    .get("maskedBrushShape")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0)
+                    .clamp(0, 3) as u8;
+                json.get("maskedBrushShapeId")
+                    .and_then(Value::as_str)
+                    .and_then(BrushShape::from_id)
+                    .unwrap_or_else(|| BrushShape::from_u8(raw_idx))
+            },
+            masked_brush_shape_id: json
+                .get("maskedBrushShapeId")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
+            masked_brush_size_scale: json
+                .get("maskedBrushSizeScale")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0),
+            masked_brush_hardness: json
+                .get("maskedBrushHardness")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.8),
+            masked_brush_ratio: json
+                .get("maskedBrushRatio")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0),
+            masked_brush_rotation: json
+                .get("maskedBrushRotation")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
+            masked_brush_rotation_jitter: json
+                .get("maskedBrushRotationJitter")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
+            masked_brush_scatter: json
+                .get("maskedBrushScatter")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
+            masked_brush_blend_mode: json
+                .get("maskedBrushBlendMode")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32,
+            masked_brush_opacity: json
+                .get("maskedBrushOpacity")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0),
+            pattern_enabled: json
+                .get("patternEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            pattern_id: json
+                .get("patternId")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
+            pattern_scale: json
+                .get("patternScale")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.0),
+            pattern_strength: json
+                .get("patternStrength")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.5),
+            pattern_mode: json
+                .get("patternMode")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32,
+            pattern_invert: json
+                .get("patternInvert")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            spacing_dynamics_enabled: json
+                .get("spacingDynamicsEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            spacing_curve: json
+                .get("spacingCurve")
+                .and_then(Value::as_str)
+                .unwrap_or("0,0;1,1;")
+                .to_string(),
+            spacing_sensor: json
+                .get("spacingSensor")
+                .and_then(Value::as_str)
+                .unwrap_or("pressure")
+                .to_string(),
+            scatter_dynamics_enabled: json
+                .get("scatterDynamicsEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            scatter_curve: json
+                .get("scatterCurve")
+                .and_then(Value::as_str)
+                .unwrap_or("0,0;1,1;")
+                .to_string(),
+            scatter_sensor: json
+                .get("scatterSensor")
+                .and_then(Value::as_str)
+                .unwrap_or("pressure")
+                .to_string(),
+            color_dynamics_enabled: json
+                .get("colorDynamicsEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            hue_jitter: json
+                .get("hueJitter")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
+            saturation_jitter: json
+                .get("saturationJitter")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
+            value_jitter: json
+                .get("valueJitter")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0),
+            hue_dynamics_enabled: json
+                .get("hueDynamicsEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            hue_curve: json
+                .get("hueCurve")
+                .and_then(Value::as_str)
+                .unwrap_or("0,0;1,1;")
+                .to_string(),
+            hue_sensor: json
+                .get("hueSensor")
+                .and_then(Value::as_str)
+                .unwrap_or("fuzzyDab")
+                .to_string(),
+            saturation_dynamics_enabled: json
+                .get("saturationDynamicsEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            saturation_curve: json
+                .get("saturationCurve")
+                .and_then(Value::as_str)
+                .unwrap_or("0,0;1,1;")
+                .to_string(),
+            saturation_sensor: json
+                .get("saturationSensor")
+                .and_then(Value::as_str)
+                .unwrap_or("fuzzyDab")
+                .to_string(),
+            value_dynamics_enabled: json
+                .get("valueDynamicsEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            value_curve: json
+                .get("valueCurve")
+                .and_then(Value::as_str)
+                .unwrap_or("0,0;1,1;")
+                .to_string(),
+            value_sensor: json
+                .get("valueSensor")
+                .and_then(Value::as_str)
+                .unwrap_or("fuzzyDab")
+                .to_string(),
+            is_eraser: json
+                .get("isEraser")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            smudge_enabled: json
+                .get("smudgeEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            smudge_rate: json
+                .get("smudgeRate")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.5),
+            color_rate: json
+                .get("colorRate")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.5),
+            smudge_dulling: json
+                .get("smudgeDulling")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            smudge_overlay: json
+                .get("smudgeOverlay")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            source_engine: json
+                .get("sourceEngine")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
+            pack_id: json
+                .get("packId")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
+            pack_name: json
+                .get("packName")
+                .and_then(Value::as_str)
+                .map(ToString::to_string),
         };
         preset.sanitized()
     }
@@ -977,45 +1564,200 @@ impl BrushPreset {
             "curveCombineMode".into(),
             Value::from(self.curve_combine_mode),
         );
+        map.insert(
+            "blendMode".into(),
+            Value::String(self.blend_mode.as_name().to_string()),
+        );
+        map.insert(
+            "maskedBrushEnabled".into(),
+            Value::from(self.masked_brush_enabled),
+        );
+        map.insert(
+            "maskedBrushShape".into(),
+            Value::from(self.masked_brush_shape as u8),
+        );
+        map.insert(
+            "maskedBrushShapeId".into(),
+            self.masked_brush_shape_id
+                .as_ref()
+                .map(|s| Value::String(s.clone()))
+                .unwrap_or(Value::Null),
+        );
+        map.insert(
+            "maskedBrushSizeScale".into(),
+            Value::from(self.masked_brush_size_scale),
+        );
+        map.insert(
+            "maskedBrushHardness".into(),
+            Value::from(self.masked_brush_hardness),
+        );
+        map.insert(
+            "maskedBrushRatio".into(),
+            Value::from(self.masked_brush_ratio),
+        );
+        map.insert(
+            "maskedBrushRotation".into(),
+            Value::from(self.masked_brush_rotation),
+        );
+        map.insert(
+            "maskedBrushRotationJitter".into(),
+            Value::from(self.masked_brush_rotation_jitter),
+        );
+        map.insert(
+            "maskedBrushScatter".into(),
+            Value::from(self.masked_brush_scatter),
+        );
+        map.insert(
+            "maskedBrushBlendMode".into(),
+            Value::from(self.masked_brush_blend_mode),
+        );
+        map.insert(
+            "maskedBrushOpacity".into(),
+            Value::from(self.masked_brush_opacity),
+        );
+        map.insert("patternEnabled".into(), Value::from(self.pattern_enabled));
+        map.insert(
+            "patternId".into(),
+            self.pattern_id
+                .as_ref()
+                .map(|s| Value::String(s.clone()))
+                .unwrap_or(Value::Null),
+        );
+        map.insert("patternScale".into(), Value::from(self.pattern_scale));
+        map.insert("patternStrength".into(), Value::from(self.pattern_strength));
+        map.insert("patternMode".into(), Value::from(self.pattern_mode));
+        map.insert("patternInvert".into(), Value::from(self.pattern_invert));
+        map.insert(
+            "spacingDynamicsEnabled".into(),
+            Value::from(self.spacing_dynamics_enabled),
+        );
+        map.insert(
+            "spacingCurve".into(),
+            Value::String(self.spacing_curve.clone()),
+        );
+        map.insert(
+            "spacingSensor".into(),
+            Value::String(self.spacing_sensor.clone()),
+        );
+        map.insert(
+            "scatterDynamicsEnabled".into(),
+            Value::from(self.scatter_dynamics_enabled),
+        );
+        map.insert(
+            "scatterCurve".into(),
+            Value::String(self.scatter_curve.clone()),
+        );
+        map.insert(
+            "scatterSensor".into(),
+            Value::String(self.scatter_sensor.clone()),
+        );
+        map.insert(
+            "colorDynamicsEnabled".into(),
+            Value::from(self.color_dynamics_enabled),
+        );
+        map.insert("hueJitter".into(), Value::from(self.hue_jitter));
+        map.insert(
+            "saturationJitter".into(),
+            Value::from(self.saturation_jitter),
+        );
+        map.insert("valueJitter".into(), Value::from(self.value_jitter));
+        map.insert(
+            "hueDynamicsEnabled".into(),
+            Value::from(self.hue_dynamics_enabled),
+        );
+        map.insert("hueCurve".into(), Value::String(self.hue_curve.clone()));
+        map.insert("hueSensor".into(), Value::String(self.hue_sensor.clone()));
+        map.insert(
+            "saturationDynamicsEnabled".into(),
+            Value::from(self.saturation_dynamics_enabled),
+        );
+        map.insert(
+            "saturationCurve".into(),
+            Value::String(self.saturation_curve.clone()),
+        );
+        map.insert(
+            "saturationSensor".into(),
+            Value::String(self.saturation_sensor.clone()),
+        );
+        map.insert(
+            "valueDynamicsEnabled".into(),
+            Value::from(self.value_dynamics_enabled),
+        );
+        map.insert("valueCurve".into(), Value::String(self.value_curve.clone()));
+        map.insert(
+            "valueSensor".into(),
+            Value::String(self.value_sensor.clone()),
+        );
+        map.insert("isEraser".into(), Value::from(self.is_eraser));
+        map.insert("smudgeEnabled".into(), Value::from(self.smudge_enabled));
+        map.insert("smudgeRate".into(), Value::from(self.smudge_rate));
+        map.insert("colorRate".into(), Value::from(self.color_rate));
+        map.insert("smudgeDulling".into(), Value::from(self.smudge_dulling));
+        map.insert("smudgeOverlay".into(), Value::from(self.smudge_overlay));
+        map.insert(
+            "sourceEngine".into(),
+            self.source_engine
+                .as_ref()
+                .map(|s| Value::String(s.clone()))
+                .unwrap_or(Value::Null),
+        );
+        map.insert(
+            "packId".into(),
+            self.pack_id
+                .as_ref()
+                .map(|s| Value::String(s.clone()))
+                .unwrap_or(Value::Null),
+        );
+        map.insert(
+            "packName".into(),
+            self.pack_name
+                .as_ref()
+                .map(|s| Value::String(s.clone()))
+                .unwrap_or(Value::Null),
+        );
         map
     }
 
     pub fn is_same_as(&self, other: &Self) -> bool {
+        #[inline]
+        fn approx(x: f64, y: f64) -> bool {
+            (x - y).abs() <= 1e-12
+        }
         let a = self.sanitized();
         let b = other.sanitized();
         a.name == b.name
             && a.resolved_shape_id() == b.resolved_shape_id()
-            && a.spacing == b.spacing
-            && a.hardness == b.hardness
-            && a.flow == b.flow
-            && a.scatter == b.scatter
+            && approx(a.spacing, b.spacing)
+            && approx(a.hardness, b.hardness)
+            && approx(a.flow, b.flow)
+            && approx(a.scatter, b.scatter)
             && a.random_rotation == b.random_rotation
             && a.smooth_rotation == b.smooth_rotation
-            && a.rotation_jitter == b.rotation_jitter
+            && approx(a.rotation_jitter, b.rotation_jitter)
             && a.antialias_level == b.antialias_level
             && a.hollow_enabled == b.hollow_enabled
-            && a.hollow_ratio == b.hollow_ratio
+            && approx(a.hollow_ratio, b.hollow_ratio)
             && a.hollow_erase_occluded_parts == b.hollow_erase_occluded_parts
             && a.auto_sharp_taper == b.auto_sharp_taper
             && a.snap_to_pixel == b.snap_to_pixel
             && a.screentone_enabled == b.screentone_enabled
-            && a.screentone_spacing == b.screentone_spacing
-            && a.screentone_dot_size == b.screentone_dot_size
-            && a.screentone_rotation == b.screentone_rotation
-            && a.screentone_softness == b.screentone_softness
+            && approx(a.screentone_spacing, b.screentone_spacing)
+            && approx(a.screentone_dot_size, b.screentone_dot_size)
+            && approx(a.screentone_rotation, b.screentone_rotation)
+            && approx(a.screentone_softness, b.screentone_softness)
             && a.screentone_shape == b.screentone_shape
-            && a.ratio == b.ratio
-            && a.hfade == b.hfade
-            && a.vfade == b.vfade
+            && approx(a.ratio, b.ratio)
+            && approx(a.hfade, b.hfade)
+            && approx(a.vfade, b.vfade)
             && a.spikes == b.spikes
-            && a.density == b.density
-            && a.randomness == b.randomness
+            && approx(a.density, b.density)
+            && approx(a.randomness, b.randomness)
             && a.use_auto_spacing == b.use_auto_spacing
-            && a.auto_spacing_coeff == b.auto_spacing_coeff
+            && approx(a.auto_spacing_coeff, b.auto_spacing_coeff)
             && a.isotropic_spacing == b.isotropic_spacing
             && a.paint_mode == b.paint_mode
             && a.creamy_alpha_darken == b.creamy_alpha_darken
-            && a.opacity == b.opacity
+            && approx(a.opacity, b.opacity)
             && a.size_dynamics_enabled == b.size_dynamics_enabled
             && a.size_curve == b.size_curve
             && a.size_sensor == b.size_sensor
@@ -1035,9 +1777,73 @@ impl BrushPreset {
             && a.ratio_curve == b.ratio_curve
             && a.ratio_sensor == b.ratio_sensor
             && a.curve_combine_mode == b.curve_combine_mode
+            && a.blend_mode == b.blend_mode
+            && a.masked_brush_enabled == b.masked_brush_enabled
+            && a.masked_brush_shape == b.masked_brush_shape
+            && a.masked_brush_shape_id == b.masked_brush_shape_id
+            && approx(a.masked_brush_size_scale, b.masked_brush_size_scale)
+            && approx(a.masked_brush_hardness, b.masked_brush_hardness)
+            && approx(a.masked_brush_ratio, b.masked_brush_ratio)
+            && approx(a.masked_brush_rotation, b.masked_brush_rotation)
+            && approx(a.masked_brush_rotation_jitter, b.masked_brush_rotation_jitter)
+            && approx(a.masked_brush_scatter, b.masked_brush_scatter)
+            && a.masked_brush_blend_mode == b.masked_brush_blend_mode
+            && approx(a.masked_brush_opacity, b.masked_brush_opacity)
+            && a.pattern_enabled == b.pattern_enabled
+            && a.pattern_id == b.pattern_id
+            && approx(a.pattern_scale, b.pattern_scale)
+            && approx(a.pattern_strength, b.pattern_strength)
+            && a.pattern_mode == b.pattern_mode
+            && a.pattern_invert == b.pattern_invert
+            && a.spacing_dynamics_enabled == b.spacing_dynamics_enabled
+            && a.spacing_curve == b.spacing_curve
+            && a.spacing_sensor == b.spacing_sensor
+            && a.scatter_dynamics_enabled == b.scatter_dynamics_enabled
+            && a.scatter_curve == b.scatter_curve
+            && a.scatter_sensor == b.scatter_sensor
+            && a.color_dynamics_enabled == b.color_dynamics_enabled
+            && approx(a.hue_jitter, b.hue_jitter)
+            && approx(a.saturation_jitter, b.saturation_jitter)
+            && approx(a.value_jitter, b.value_jitter)
+            && a.hue_dynamics_enabled == b.hue_dynamics_enabled
+            && a.hue_curve == b.hue_curve
+            && a.hue_sensor == b.hue_sensor
+            && a.saturation_dynamics_enabled == b.saturation_dynamics_enabled
+            && a.saturation_curve == b.saturation_curve
+            && a.saturation_sensor == b.saturation_sensor
+            && a.value_dynamics_enabled == b.value_dynamics_enabled
+            && a.value_curve == b.value_curve
+            && a.value_sensor == b.value_sensor
+            && a.is_eraser == b.is_eraser
+            && a.smudge_enabled == b.smudge_enabled
+            && approx(a.smudge_rate, b.smudge_rate)
+            && approx(a.color_rate, b.color_rate)
+            && a.smudge_dulling == b.smudge_dulling
+            && a.smudge_overlay == b.smudge_overlay
+            && a.source_engine == b.source_engine
+            && a.pack_id == b.pack_id
+            && a.pack_name == b.pack_name
             && a.author == b.author
             && a.version == b.version
     }
+}
+
+fn blend_mode_from_json_value(v: &Value) -> CanvasLayerBlendMode {
+    if let Some(n) = v.as_u64() {
+        return CanvasLayerBlendMode::from_u8(n.min(26) as u8);
+    }
+    if let Some(n) = v.as_i64() {
+        return CanvasLayerBlendMode::from_u8(n.clamp(0, 26) as u8);
+    }
+    if let Some(s) = v.as_str() {
+        if let Some(mode) = CanvasLayerBlendMode::from_name(s) {
+            return mode;
+        }
+        if let Ok(n) = s.trim().parse::<u8>() {
+            return CanvasLayerBlendMode::from_u8(n);
+        }
+    }
+    CanvasLayerBlendMode::Normal
 }
 
 /// 多语言词表（解析自 `brush_lang.txt` 的 `key|locale|value` 或制表符分隔格式）。
@@ -1291,6 +2097,9 @@ pub struct BrushPackageData {
     pub shape_file_name: Option<String>,
     pub shape_type: Option<BrushShapeFileType>,
     pub shape_bytes: Option<Vec<u8>>,
+    pub masked_shape_file_name: Option<String>,
+    pub masked_shape_type: Option<BrushShapeFileType>,
+    pub masked_shape_bytes: Option<Vec<u8>>,
     pub localization_file_name: Option<String>,
     pub localizations: Option<BrushLocalizationTable>,
 }
@@ -1325,12 +2134,43 @@ impl BrushPackageCodec {
         localization_file_name: Option<&str>,
         as_text: bool,
     ) -> Result<Vec<u8>> {
+        Self::encode_with_masked_shape(
+            preset,
+            shape_bytes,
+            shape_file_name,
+            shape_type,
+            None,
+            None,
+            None,
+            localizations,
+            localization_file_name,
+            as_text,
+        )
+    }
+
+    /// 编码含主笔尖与可选次笔尖（Masked Brush）的 `.mrb` 笔刷包。
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_with_masked_shape(
+        preset: &BrushPreset,
+        shape_bytes: Option<&[u8]>,
+        shape_file_name: Option<&str>,
+        shape_type: Option<BrushShapeFileType>,
+        masked_shape_bytes: Option<&[u8]>,
+        masked_shape_file_name: Option<&str>,
+        masked_shape_type: Option<BrushShapeFileType>,
+        localizations: Option<&BrushLocalizationTable>,
+        localization_file_name: Option<&str>,
+        as_text: bool,
+    ) -> Result<Vec<u8>> {
         if as_text {
             encode_text_package(
                 preset,
                 shape_bytes,
                 shape_file_name,
                 shape_type,
+                masked_shape_bytes,
+                masked_shape_file_name,
+                masked_shape_type,
                 localizations,
                 localization_file_name,
             )
@@ -1340,6 +2180,9 @@ impl BrushPackageCodec {
                 shape_bytes,
                 shape_file_name,
                 shape_type,
+                masked_shape_bytes,
+                masked_shape_file_name,
+                masked_shape_type,
                 localizations,
                 localization_file_name,
             )
@@ -1450,6 +2293,50 @@ impl<'a> TextCursor<'a> {
     }
 }
 
+fn decode_text_shape_section(
+    file_name: &str,
+    section_bytes: &[u8],
+    explicit_type: Option<BrushShapeFileType>,
+) -> Result<(String, BrushShapeFileType, Vec<u8>)> {
+    let lower = file_name.to_ascii_lowercase();
+    let (clean_name, had_b64_suffix) = if lower.ends_with(".base64") {
+        (&file_name[..file_name.len() - ".base64".len()], true)
+    } else {
+        (file_name, false)
+    };
+    let shape_type = explicit_type
+        .or_else(|| BrushShapeFileType::from_path(clean_name))
+        .unwrap_or(BrushShapeFileType::Svg);
+    let data = if had_b64_suffix || shape_type.is_binary() {
+        let cleaned: String = String::from_utf8_lossy(section_bytes)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        base64::engine::general_purpose::STANDARD
+            .decode(&cleaned)
+            .map_err(|e| FormatError::InvalidData(format!("笔尖 base64 解码失败: {e}")))?
+    } else {
+        section_bytes.to_vec()
+    };
+    Ok((clean_name.to_string(), shape_type, data))
+}
+
+fn find_text_section<'a>(
+    sections: &'a [(String, Vec<u8>)],
+    target_name: &str,
+) -> Option<(&'a str, &'a [u8])> {
+    let target_b64 = format!("{target_name}.base64");
+    for (name, data) in sections {
+        if name == target_name
+            || name.eq_ignore_ascii_case(target_name)
+            || name.eq_ignore_ascii_case(&target_b64)
+        {
+            return Some((name.as_str(), data.as_slice()));
+        }
+    }
+    None
+}
+
 fn decode_text_package(bytes: &[u8], normalize_crlf: bool) -> Result<BrushPackageData> {
     let mut cursor = TextCursor::new(bytes, skip_utf8_bom(bytes));
     let magic_line = cursor
@@ -1462,9 +2349,7 @@ fn decode_text_package(bytes: &[u8], normalize_crlf: bool) -> Result<BrushPackag
     let mut config_bytes: Option<Vec<u8>> = None;
     let mut localization_bytes: Option<Vec<u8>> = None;
     let mut localization_file_name: Option<String> = None;
-    let mut shape_bytes: Option<Vec<u8>> = None;
-    let mut shape_file_name: Option<String> = None;
-    let mut shape_type: Option<BrushShapeFileType> = None;
+    let mut shape_sections: Vec<(String, Vec<u8>)> = Vec::new();
 
     while !cursor.is_done() {
         let Some(header_line) = cursor.read_line() else {
@@ -1504,32 +2389,11 @@ fn decode_text_package(bytes: &[u8], normalize_crlf: bool) -> Result<BrushPackag
         } else if lower.ends_with(".txt") {
             localization_bytes = Some(section_bytes);
             localization_file_name = Some(file_name);
-        } else if lower.ends_with(".svg") {
-            shape_bytes = Some(section_bytes);
-            shape_file_name = Some(file_name);
-            shape_type = Some(BrushShapeFileType::Svg);
-        } else if lower.ends_with(".png.base64") {
-            let cleaned: String = String::from_utf8_lossy(&section_bytes)
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .collect();
-            let decoded = base64::engine::general_purpose::STANDARD
-                .decode(&cleaned)
-                .map_err(|e| FormatError::InvalidData(format!("PNG base64 解码失败: {e}")))?;
-            shape_bytes = Some(decoded);
-            shape_file_name = Some(file_name[..file_name.len() - ".base64".len()].to_string());
-            shape_type = Some(BrushShapeFileType::Png);
-        } else if lower.ends_with(".png") {
-            let cleaned: String = String::from_utf8_lossy(&section_bytes)
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .collect();
-            let decoded = base64::engine::general_purpose::STANDARD
-                .decode(&cleaned)
-                .map_err(|e| FormatError::InvalidData(format!("PNG base64 解码失败: {e}")))?;
-            shape_bytes = Some(decoded);
-            shape_file_name = Some(file_name);
-            shape_type = Some(BrushShapeFileType::Png);
+        } else {
+            let clean_lower = lower.strip_suffix(".base64").unwrap_or(&lower);
+            if BrushShapeFileType::from_path(clean_lower).is_some() {
+                shape_sections.push((file_name, section_bytes));
+            }
         }
     }
 
@@ -1545,16 +2409,80 @@ fn decode_text_package(bytes: &[u8], normalize_crlf: bool) -> Result<BrushPackag
         .get("shapeFile")
         .and_then(Value::as_str)
         .map(ToString::to_string);
-    let shape_type_raw = config.get("shapeType").and_then(Value::as_str);
+    let config_shape_type = config
+        .get("shapeType")
+        .and_then(Value::as_str)
+        .and_then(BrushShapeFileType::from_str_loose);
+    let config_masked_shape_file = config
+        .get("maskedShapeFile")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let config_masked_shape_type = config
+        .get("maskedShapeType")
+        .and_then(Value::as_str)
+        .and_then(BrushShapeFileType::from_str_loose);
+
+    let mut shape_bytes: Option<Vec<u8>> = None;
+    let mut shape_file_name: Option<String> = None;
+    let mut shape_type: Option<BrushShapeFileType> = None;
+
+    if let Some(ref target) = config_shape_file {
+        if let Some((sec_name, sec_data)) = find_text_section(&shape_sections, target) {
+            let (clean, st, data) =
+                decode_text_shape_section(sec_name, sec_data, config_shape_type)?;
+            shape_file_name = Some(clean);
+            shape_type = Some(st);
+            shape_bytes = Some(data);
+        }
+    }
+    if shape_bytes.is_none() {
+        // 兼容未写 shapeFile 的旧 MRB-TEXT 包：取首个非 maskedShapeFile 的笔尖区块
+        for (sec_name, sec_data) in &shape_sections {
+            let is_masked = config_masked_shape_file.as_deref().is_some_and(|m| {
+                sec_name.eq_ignore_ascii_case(m)
+                    || sec_name.eq_ignore_ascii_case(&format!("{m}.base64"))
+            });
+            if is_masked {
+                continue;
+            }
+            let (clean, st, data) =
+                decode_text_shape_section(sec_name, sec_data, config_shape_type)?;
+            shape_file_name = Some(clean);
+            shape_type = Some(st);
+            shape_bytes = Some(data);
+            break;
+        }
+    }
+
+    let mut masked_shape_bytes: Option<Vec<u8>> = None;
+    let mut masked_shape_file_name: Option<String> = None;
+    let mut masked_shape_type: Option<BrushShapeFileType> = None;
+    if let Some(ref target) = config_masked_shape_file {
+        if let Some((sec_name, sec_data)) = find_text_section(&shape_sections, target) {
+            let (clean, st, data) =
+                decode_text_shape_section(sec_name, sec_data, config_masked_shape_type)?;
+            masked_shape_file_name = Some(clean);
+            masked_shape_type = Some(st);
+            masked_shape_bytes = Some(data);
+        }
+    }
 
     let resolved_shape_type = shape_type
-        .or_else(|| shape_type_raw.and_then(BrushShapeFileType::from_str_loose))
+        .or(config_shape_type)
         .or_else(|| {
             config_shape_file
                 .as_deref()
                 .and_then(BrushShapeFileType::from_path)
         });
     let resolved_shape_file = shape_file_name.or(config_shape_file);
+    let resolved_masked_shape_type = masked_shape_type
+        .or(config_masked_shape_type)
+        .or_else(|| {
+            config_masked_shape_file
+                .as_deref()
+                .and_then(BrushShapeFileType::from_path)
+        });
+    let resolved_masked_shape_file = masked_shape_file_name.or(config_masked_shape_file);
     let resolved_loc_file = localization_file_name.or_else(|| {
         config
             .get(LOCALIZATION_FILE_KEY)
@@ -1570,6 +2498,9 @@ fn decode_text_package(bytes: &[u8], normalize_crlf: bool) -> Result<BrushPackag
         shape_file_name: resolved_shape_file,
         shape_type: resolved_shape_type,
         shape_bytes,
+        masked_shape_file_name: resolved_masked_shape_file,
+        masked_shape_type: resolved_masked_shape_type,
+        masked_shape_bytes,
         localization_file_name: resolved_loc_file,
         localizations,
     })
@@ -1627,6 +2558,24 @@ fn decode_zip_package(bytes: &[u8]) -> Result<BrushPackageData> {
         .and_then(|name| files.get(name))
         .cloned();
 
+    let masked_shape_file_name = config
+        .get("maskedShapeFile")
+        .and_then(Value::as_str)
+        .map(ToString::to_string);
+    let masked_shape_type = config
+        .get("maskedShapeType")
+        .and_then(Value::as_str)
+        .and_then(BrushShapeFileType::from_str_loose)
+        .or_else(|| {
+            masked_shape_file_name
+                .as_deref()
+                .and_then(BrushShapeFileType::from_path)
+        });
+    let masked_shape_bytes = masked_shape_file_name
+        .as_deref()
+        .and_then(|name| files.get(name))
+        .cloned();
+
     let loc_file_name = config
         .get(LOCALIZATION_FILE_KEY)
         .and_then(Value::as_str)
@@ -1651,16 +2600,28 @@ fn decode_zip_package(bytes: &[u8]) -> Result<BrushPackageData> {
         shape_file_name,
         shape_type,
         shape_bytes,
+        masked_shape_file_name,
+        masked_shape_type,
+        masked_shape_bytes,
         localization_file_name: loc_file_name,
         localizations,
     })
 }
 
+fn default_shape_filename(prefix: &str, shape_type: Option<BrushShapeFileType>) -> String {
+    let ext = shape_type.unwrap_or(BrushShapeFileType::Svg).as_str();
+    format!("{prefix}.{ext}")
+}
+
+#[allow(clippy::too_many_arguments)]
 fn encode_text_package(
     preset: &BrushPreset,
     shape_bytes: Option<&[u8]>,
     shape_file_name: Option<&str>,
     shape_type: Option<BrushShapeFileType>,
+    masked_shape_bytes: Option<&[u8]>,
+    masked_shape_file_name: Option<&str>,
+    masked_shape_type: Option<BrushShapeFileType>,
     localizations: Option<&BrushLocalizationTable>,
     localization_file_name: Option<&str>,
 ) -> Result<Vec<u8>> {
@@ -1670,11 +2631,47 @@ fn encode_text_package(
     let resolved_shape_type = shape_type.or_else(|| {
         shape_file_name.and_then(BrushShapeFileType::from_path)
     });
-    if let Some(name) = shape_file_name {
-        config.insert("shapeFile".into(), Value::String(name.to_string()));
+    let resolved_shape_name = if shape_bytes.is_some() {
+        Some(
+            shape_file_name
+                .map(ToString::to_string)
+                .unwrap_or_else(|| default_shape_filename("shape", resolved_shape_type)),
+        )
+    } else {
+        shape_file_name.map(ToString::to_string)
+    };
+    if let Some(ref name) = resolved_shape_name {
+        config.insert("shapeFile".into(), Value::String(name.clone()));
     }
     if let Some(st) = resolved_shape_type {
         config.insert("shapeType".into(), Value::String(st.as_str().to_string()));
+    }
+
+    let resolved_masked_type = masked_shape_type.or_else(|| {
+        masked_shape_file_name.and_then(BrushShapeFileType::from_path)
+    });
+    let mut resolved_masked_name = if masked_shape_bytes.is_some() {
+        Some(
+            masked_shape_file_name
+                .map(ToString::to_string)
+                .unwrap_or_else(|| default_shape_filename("masked_shape", resolved_masked_type)),
+        )
+    } else {
+        masked_shape_file_name.map(ToString::to_string)
+    };
+    if let (Some(main_n), Some(mask_n)) = (&resolved_shape_name, &resolved_masked_name) {
+        if main_n.eq_ignore_ascii_case(mask_n) && masked_shape_bytes.is_some() {
+            resolved_masked_name = Some(format!("masked_{mask_n}"));
+        }
+    }
+    if let Some(ref name) = resolved_masked_name {
+        config.insert("maskedShapeFile".into(), Value::String(name.clone()));
+    }
+    if let Some(st) = resolved_masked_type {
+        config.insert(
+            "maskedShapeType".into(),
+            Value::String(st.as_str().to_string()),
+        );
     }
 
     let mut resolved_loc_file = localization_file_name.map(ToString::to_string);
@@ -1698,33 +2695,32 @@ fn encode_text_package(
         }
     }
 
-    if let Some(bytes) = shape_bytes {
-        let mut st = resolved_shape_type;
-        let mut fname = shape_file_name.map(ToString::to_string);
-        if st.is_none() {
-            if let Some(ref n) = fname {
-                st = BrushShapeFileType::from_path(n);
-            }
-        }
-        if st.is_none() && fname.is_none() {
-            st = Some(BrushShapeFileType::Svg);
-            fname = Some("shape.svg".to_string());
-        } else if fname.is_none() {
-            fname = Some(match st {
-                Some(BrushShapeFileType::Png) => "shape.png".to_string(),
-                _ => "shape.svg".to_string(),
-            });
-        }
-        if let Some(file_name) = fname {
-            let payload = if st == Some(BrushShapeFileType::Png) {
-                base64::engine::general_purpose::STANDARD
-                    .encode(bytes)
-                    .into_bytes()
-            } else {
-                bytes.to_vec()
-            };
-            sections.push((file_name, payload));
-        }
+    if let (Some(bytes), Some(file_name)) = (shape_bytes, resolved_shape_name) {
+        let st = resolved_shape_type
+            .or_else(|| BrushShapeFileType::from_path(&file_name))
+            .unwrap_or(BrushShapeFileType::Svg);
+        let payload = if st.is_binary() {
+            base64::engine::general_purpose::STANDARD
+                .encode(bytes)
+                .into_bytes()
+        } else {
+            bytes.to_vec()
+        };
+        sections.push((file_name, payload));
+    }
+
+    if let (Some(bytes), Some(file_name)) = (masked_shape_bytes, resolved_masked_name) {
+        let st = resolved_masked_type
+            .or_else(|| BrushShapeFileType::from_path(&file_name))
+            .unwrap_or(BrushShapeFileType::Svg);
+        let payload = if st.is_binary() {
+            base64::engine::general_purpose::STANDARD
+                .encode(bytes)
+                .into_bytes()
+        } else {
+            bytes.to_vec()
+        };
+        sections.push((file_name, payload));
     }
 
     let mut out = Vec::new();
@@ -1739,22 +2735,67 @@ fn encode_text_package(
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn encode_zip_package(
     preset: &BrushPreset,
     shape_bytes: Option<&[u8]>,
     shape_file_name: Option<&str>,
     shape_type: Option<BrushShapeFileType>,
+    masked_shape_bytes: Option<&[u8]>,
+    masked_shape_file_name: Option<&str>,
+    masked_shape_type: Option<BrushShapeFileType>,
     localizations: Option<&BrushLocalizationTable>,
     localization_file_name: Option<&str>,
 ) -> Result<Vec<u8>> {
     let mut config = preset.to_json_map();
     config.insert("formatVersion".into(), Value::from(1));
-    if let Some(name) = shape_file_name {
-        config.insert("shapeFile".into(), Value::String(name.to_string()));
+
+    let resolved_shape_type = shape_type.or_else(|| {
+        shape_file_name.and_then(BrushShapeFileType::from_path)
+    });
+    let resolved_shape_name = if shape_bytes.is_some() {
+        Some(
+            shape_file_name
+                .map(ToString::to_string)
+                .unwrap_or_else(|| default_shape_filename("shape", resolved_shape_type)),
+        )
+    } else {
+        shape_file_name.map(ToString::to_string)
+    };
+    if let Some(ref name) = resolved_shape_name {
+        config.insert("shapeFile".into(), Value::String(name.clone()));
     }
-    if let Some(st) = shape_type {
+    if let Some(st) = resolved_shape_type {
         config.insert("shapeType".into(), Value::String(st.as_str().to_string()));
     }
+
+    let resolved_masked_type = masked_shape_type.or_else(|| {
+        masked_shape_file_name.and_then(BrushShapeFileType::from_path)
+    });
+    let mut resolved_masked_name = if masked_shape_bytes.is_some() {
+        Some(
+            masked_shape_file_name
+                .map(ToString::to_string)
+                .unwrap_or_else(|| default_shape_filename("masked_shape", resolved_masked_type)),
+        )
+    } else {
+        masked_shape_file_name.map(ToString::to_string)
+    };
+    if let (Some(main_n), Some(mask_n)) = (&resolved_shape_name, &resolved_masked_name) {
+        if main_n.eq_ignore_ascii_case(mask_n) && masked_shape_bytes.is_some() {
+            resolved_masked_name = Some(format!("masked_{mask_n}"));
+        }
+    }
+    if let Some(ref name) = resolved_masked_name {
+        config.insert("maskedShapeFile".into(), Value::String(name.clone()));
+    }
+    if let Some(st) = resolved_masked_type {
+        config.insert(
+            "maskedShapeType".into(),
+            Value::String(st.as_str().to_string()),
+        );
+    }
+
     let mut resolved_loc_file = localization_file_name.map(ToString::to_string);
     if let Some(table) = localizations {
         if !table.entries.is_empty() {
@@ -1775,9 +2816,15 @@ fn encode_zip_package(
             .map_err(|e| FormatError::InvalidData(format!("ZIP 写入失败: {e}")))?;
         zip.write_all(&json_bytes)?;
 
-        if let (Some(bytes), Some(name)) = (shape_bytes, shape_file_name) {
+        if let (Some(bytes), Some(name)) = (shape_bytes, &resolved_shape_name) {
             zip.start_file(name, opts)
                 .map_err(|e| FormatError::InvalidData(format!("ZIP 写入笔尖失败: {e}")))?;
+            zip.write_all(bytes)?;
+        }
+
+        if let (Some(bytes), Some(name)) = (masked_shape_bytes, &resolved_masked_name) {
+            zip.start_file(name, opts)
+                .map_err(|e| FormatError::InvalidData(format!("ZIP 写入次笔尖失败: {e}")))?;
             zip.write_all(bytes)?;
         }
 
@@ -1807,6 +2854,12 @@ pub struct BrushShapeRaster {
     pub height: u32,
     pub alpha: Vec<u8>,
     pub soft_alpha: Vec<u8>,
+    /// 彩色笔尖的直通 ARGB8888 (`0xAARRGGBB`) 像素（`.gbr` 4-bpp / `.gih` 首帧 4-bpp / 彩色 `.png`）。
+    pub rgba: Option<Vec<u32>>,
+    /// `.gih` 多帧笔管的其余帧列表，每项为 `(width, height, alpha, soft_alpha)`。
+    pub extra_frames: Vec<(u32, u32, Vec<u8>, Vec<u8>)>,
+    /// `.gih` 选帧模式（`0=Constant, 1=Incremental, 2=Random, 3=Angular, 4=Pressure, 5=Tilt`）。
+    pub frame_selection_mode: u32,
 }
 
 impl BrushShapeRaster {
@@ -1836,7 +2889,48 @@ pub struct BrushShapeDefinition {
     pub built_in_shape: Option<BrushShape>,
 }
 
-/// 栅格化 SVG 或 PNG 字节为 `BrushShapeRaster`（默认 SVG 尺寸 128×128，与 Dart 一致）。
+fn resize_alpha_if_needed(
+    width: u32,
+    height: u32,
+    alpha: Vec<u8>,
+    rgba: Option<Vec<u32>>,
+    target: Option<u32>,
+) -> (u32, u32, Vec<u8>, Option<Vec<u32>>) {
+    let Some(t) = target.filter(|&s| s > 0 && (s != width || s != height)) else {
+        return (width, height, alpha, rgba);
+    };
+    let resized_alpha = if let Some(img) = image::GrayImage::from_raw(width, height, alpha.clone()) {
+        image::imageops::resize(&img, t, t, image::imageops::FilterType::Triangle).into_raw()
+    } else {
+        return (width, height, alpha, rgba);
+    };
+    let resized_rgba = rgba.and_then(|argb| {
+        let mut rgba_bytes = Vec::with_capacity(argb.len() * 4);
+        for px in argb {
+            rgba_bytes.push(((px >> 16) & 0xFF) as u8);
+            rgba_bytes.push(((px >> 8) & 0xFF) as u8);
+            rgba_bytes.push((px & 0xFF) as u8);
+            rgba_bytes.push(((px >> 24) & 0xFF) as u8);
+        }
+        let img = image::RgbaImage::from_raw(width, height, rgba_bytes)?;
+        let scaled = image::imageops::resize(&img, t, t, image::imageops::FilterType::Triangle);
+        Some(
+            scaled
+                .into_raw()
+                .chunks_exact(4)
+                .map(|p| {
+                    ((p[3] as u32) << 24)
+                        | ((p[0] as u32) << 16)
+                        | ((p[1] as u32) << 8)
+                        | (p[2] as u32)
+                })
+                .collect(),
+        )
+    });
+    (t, t, resized_alpha, resized_rgba)
+}
+
+/// 栅格化 SVG / PNG / GBR / GIH 字节为 `BrushShapeRaster`（默认 SVG 尺寸 128×128，与 Dart 一致）。
 pub fn rasterize_brush_shape(
     id: impl Into<String>,
     bytes: &[u8],
@@ -1844,20 +2938,65 @@ pub fn rasterize_brush_shape(
     size: Option<u32>,
 ) -> Result<BrushShapeRaster> {
     let id = id.into();
-    let (width, height, alpha) = match file_type {
+    match file_type {
         BrushShapeFileType::Png => {
             let img = image::load_from_memory(bytes)
                 .map_err(|e| FormatError::InvalidData(format!("笔尖 PNG 解码失败: {e}")))?;
-            let rgba = if let Some(target) = size.filter(|&s| s > 0) {
+            let rgba_img = if let Some(target) = size.filter(|&s| s > 0) {
                 img.resize_exact(target, target, image::imageops::FilterType::Triangle)
                     .to_rgba8()
             } else {
                 img.to_rgba8()
             };
-            let (w, h) = rgba.dimensions();
-            let raw = rgba.into_raw();
-            let alpha: Vec<u8> = raw.chunks_exact(4).map(|px| px[3]).collect();
-            (w, h, alpha)
+            let (width, height) = rgba_img.dimensions();
+            let raw = rgba_img.into_raw();
+            let all_opaque = raw.chunks_exact(4).all(|px| px[3] == 255);
+            let has_color = raw.chunks_exact(4).any(|px| {
+                px[3] > 0
+                    && (px[0].abs_diff(px[1]) > 2
+                        || px[1].abs_diff(px[2]) > 2
+                        || px[0].abs_diff(px[2]) > 2)
+            });
+
+            let mut alpha = Vec::with_capacity((width as usize) * (height as usize));
+            let mut rgba_out = if has_color {
+                Some(Vec::with_capacity((width as usize) * (height as usize)))
+            } else {
+                None
+            };
+            for px in raw.chunks_exact(4) {
+                let r = px[0];
+                let g = px[1];
+                let b = px[2];
+                let a = px[3];
+                if all_opaque {
+                    let luma = (0.299 * r as f64 + 0.587 * g as f64 + 0.114 * b as f64)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                    alpha.push(255u8.saturating_sub(luma));
+                } else {
+                    alpha.push(a);
+                }
+                if let Some(ref mut buf) = rgba_out {
+                    buf.push(
+                        ((a as u32) << 24)
+                            | ((r as u32) << 16)
+                            | ((g as u32) << 8)
+                            | (b as u32),
+                    );
+                }
+            }
+            let soft_alpha = blur_alpha_3x3(&alpha, width as usize, height as usize);
+            Ok(BrushShapeRaster {
+                id,
+                width,
+                height,
+                alpha,
+                soft_alpha,
+                rgba: rgba_out,
+                extra_frames: Vec::new(),
+                frame_selection_mode: 0,
+            })
         }
         BrushShapeFileType::Svg => {
             let raster_size = size.filter(|&s| s > 0).unwrap_or(128);
@@ -1878,18 +3017,65 @@ pub fn rasterize_brush_shape(
             };
             resvg::render(&tree, transform, &mut pixmap.as_mut());
             let alpha: Vec<u8> = pixmap.data().chunks_exact(4).map(|px| px[3]).collect();
-            (raster_size, raster_size, alpha)
+            let soft_alpha = blur_alpha_3x3(&alpha, raster_size as usize, raster_size as usize);
+            Ok(BrushShapeRaster {
+                id,
+                width: raster_size,
+                height: raster_size,
+                alpha,
+                soft_alpha,
+                rgba: None,
+                extra_frames: Vec::new(),
+                frame_selection_mode: 0,
+            })
         }
-    };
+        BrushShapeFileType::Gbr => {
+            let frame = crate::gbr::decode_gbr(bytes)
+                .map_err(|e| FormatError::InvalidData(format!("笔尖 GBR 解码失败: {e}")))?;
+            let (width, height, alpha, rgba) =
+                resize_alpha_if_needed(frame.width, frame.height, frame.alpha, frame.rgba, size);
+            let soft_alpha = blur_alpha_3x3(&alpha, width as usize, height as usize);
+            Ok(BrushShapeRaster {
+                id,
+                width,
+                height,
+                alpha,
+                soft_alpha,
+                rgba,
+                extra_frames: Vec::new(),
+                frame_selection_mode: 0,
+            })
+        }
+        BrushShapeFileType::Gih => {
+            let gih = crate::gbr::decode_gih(bytes)
+                .map_err(|e| FormatError::InvalidData(format!("笔尖 GIH 解码失败: {e}")))?;
+            let mut iter = gih.frames.into_iter();
+            let first = iter
+                .next()
+                .ok_or_else(|| FormatError::InvalidData("GIH 笔尖不含有效帧".into()))?;
+            let (width, height, alpha, rgba) =
+                resize_alpha_if_needed(first.width, first.height, first.alpha, first.rgba, size);
+            let soft_alpha = blur_alpha_3x3(&alpha, width as usize, height as usize);
 
-    let soft_alpha = blur_alpha_3x3(&alpha, width as usize, height as usize);
-    Ok(BrushShapeRaster {
-        id,
-        width,
-        height,
-        alpha,
-        soft_alpha,
-    })
+            let mut extra_frames = Vec::new();
+            for frame in iter {
+                let (fw, fh, f_alpha, _) =
+                    resize_alpha_if_needed(frame.width, frame.height, frame.alpha, None, size);
+                let f_soft = blur_alpha_3x3(&f_alpha, fw as usize, fh as usize);
+                extra_frames.push((fw, fh, f_alpha, f_soft));
+            }
+            Ok(BrushShapeRaster {
+                id,
+                width,
+                height,
+                alpha,
+                soft_alpha,
+                rgba,
+                extra_frames,
+                frame_selection_mode: gih.selection_mode.as_u32(),
+            })
+        }
+    }
 }
 
 fn blur_alpha_3x3(src: &[u8], width: usize, height: usize) -> Vec<u8> {
@@ -2044,6 +3230,9 @@ impl BrushShapeLibrary {
         file_type: BrushShapeFileType,
     ) -> String {
         let sanitized = sanitize_file_id(id, "shape");
+        if BrushShape::from_id(&sanitized).is_some() && self.resolve(&sanitized).is_some() {
+            return sanitized;
+        }
         if let Some(existing) = self.load_shape_bytes(&sanitized).ok() {
             if shape_bytes_equal(&existing, &bytes, file_type) {
                 return sanitized;
@@ -2358,6 +3547,28 @@ impl BrushLibrary {
                 };
                 let mut preset = BrushPreset::from_json_value(map);
                 preset.id = id.clone();
+                if let Some(sid) = preset.shape_id.clone() {
+                    let healed = if let Some((base, suffix)) = sid.rsplit_once('_') {
+                        if !suffix.is_empty()
+                            && suffix.chars().all(|c| c.is_ascii_digit())
+                            && BrushShape::from_id(base).is_some()
+                        {
+                            Some(base.to_string())
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(canonical_id) = healed {
+                        if let Some(builtin) = BrushShape::from_id(&canonical_id) {
+                            preset.shape = builtin;
+                            preset.shape_id = Some(canonical_id);
+                        }
+                    } else if self.shape_library.resolve(&sid).is_none() {
+                        preset.shape_id = Some(preset.shape.as_id().to_string());
+                    }
+                }
                 if let Some(idx) = self.presets.iter().position(|p| p.id == *id) {
                     self.presets[idx] = preset.clone();
                     if self.base_presets.get(id).is_some_and(|b| b.is_same_as(&preset)) {
@@ -2522,11 +3733,14 @@ impl BrushLibrary {
                 path = dir.join(format!("{base}_{suffix}.mrb"));
                 suffix += 1;
             }
-            let encoded = BrushPackageCodec::encode(
+            let encoded = BrushPackageCodec::encode_with_masked_shape(
                 &preset,
                 pkg.shape_bytes.as_deref(),
                 pkg.shape_file_name.as_deref(),
                 pkg.shape_type,
+                pkg.masked_shape_bytes.as_deref(),
+                pkg.masked_shape_file_name.as_deref(),
+                pkg.masked_shape_type,
                 pkg.localizations.as_ref(),
                 pkg.localization_file_name.as_deref(),
                 true,
@@ -2611,11 +3825,32 @@ impl BrushLibrary {
             } else {
                 (None, None, None)
             };
-        let encoded = BrushPackageCodec::encode(
+        let (masked_bytes, masked_file_name, masked_type) =
+            if let Some(ref m_id) = sanitized.masked_brush_shape_id {
+                if let Some(def) = self.shape_library.resolve(m_id) {
+                    let bytes = self.shape_library.load_shape_bytes(&def.id).ok();
+                    let file_name = def
+                        .file_path
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .and_then(|n| n.to_str())
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| format!("{}.{}", def.id, def.file_type.as_str()));
+                    (bytes, Some(file_name), Some(def.file_type))
+                } else {
+                    (None, None, None)
+                }
+            } else {
+                (None, None, None)
+            };
+        let encoded = BrushPackageCodec::encode_with_masked_shape(
             &sanitized,
             shape_bytes.as_deref(),
             shape_file_name.as_deref(),
             shape_type,
+            masked_bytes.as_deref(),
+            masked_file_name.as_deref(),
+            masked_type,
             None,
             None,
             true,
@@ -2690,12 +3925,33 @@ impl BrushLibrary {
         } else {
             (None, None, None)
         };
+        let (masked_bytes, masked_file_name, masked_type) =
+            if let Some(ref m_id) = preset.masked_brush_shape_id {
+                if let Some(def) = self.shape_library.resolve(m_id) {
+                    let bytes = self.shape_library.load_shape_bytes(&def.id).ok();
+                    let file_name = def
+                        .file_path
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .and_then(|n| n.to_str())
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| format!("{}.{}", def.id, def.file_type.as_str()));
+                    (bytes, Some(file_name), Some(def.file_type))
+                } else {
+                    (None, None, None)
+                }
+            } else {
+                (None, None, None)
+            };
         let localizations = self.localizations.get(id);
-        BrushPackageCodec::encode(
+        BrushPackageCodec::encode_with_masked_shape(
             preset,
             shape_bytes.as_deref(),
             shape_file_name.as_deref(),
             shape_type,
+            masked_bytes.as_deref(),
+            masked_file_name.as_deref(),
+            masked_type,
             localizations,
             None,
             as_text,
@@ -2709,17 +3965,38 @@ fn ensure_shape_for_package(
     pkg: &BrushPackageData,
 ) -> Result<()> {
     let shape_id = preset.resolved_shape_id();
-    let (Some(bytes), Some(file_type)) = (pkg.shape_bytes.as_deref(), pkg.shape_type) else {
-        return Ok(());
-    };
-    if let Some(existing_bytes) = shape_library.load_shape_bytes(&shape_id).ok() {
-        if !existing_bytes.is_empty() && shape_bytes_equal(&existing_bytes, bytes, file_type) {
-            return Ok(());
+    if let (Some(bytes), Some(file_type)) = (pkg.shape_bytes.as_deref(), pkg.shape_type) {
+        let already_same = shape_library
+            .load_shape_bytes(&shape_id)
+            .ok()
+            .is_some_and(|existing| {
+                !existing.is_empty() && shape_bytes_equal(&existing, bytes, file_type)
+            });
+        if !already_same {
+            let imported_id = shape_library.import_shape_bytes(&shape_id, bytes, file_type)?;
+            if imported_id != shape_id {
+                preset.shape_id = Some(imported_id);
+            }
         }
     }
-    let imported_id = shape_library.import_shape_bytes(&shape_id, bytes, file_type)?;
-    if imported_id != shape_id {
-        preset.shape_id = Some(imported_id);
+
+    if let (Some(bytes), Some(file_type)) =
+        (pkg.masked_shape_bytes.as_deref(), pkg.masked_shape_type)
+    {
+        let mask_id = preset
+            .masked_brush_shape_id
+            .clone()
+            .unwrap_or_else(|| format!("{}_mask", preset.id));
+        let already_same = shape_library
+            .load_shape_bytes(&mask_id)
+            .ok()
+            .is_some_and(|existing| {
+                !existing.is_empty() && shape_bytes_equal(&existing, bytes, file_type)
+            });
+        if !already_same {
+            let imported_id = shape_library.import_shape_bytes(&mask_id, bytes, file_type)?;
+            preset.masked_brush_shape_id = Some(imported_id);
+        }
     }
     Ok(())
 }
@@ -2905,7 +4182,7 @@ fn normalize_line_endings(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-fn sanitize_file_id(raw: &str, fallback: &str) -> String {
+pub(crate) fn sanitize_file_id(raw: &str, fallback: &str) -> String {
     let sanitized: String = raw
         .chars()
         .map(|c| {
@@ -2932,7 +4209,7 @@ fn title_case_id(id: &str) -> String {
     }
 }
 
-fn unique_id(base: &str, used: &HashSet<String>) -> String {
+pub(crate) fn unique_id(base: &str, used: &HashSet<String>) -> String {
     if !used.contains(base) {
         return base.to_string();
     }
@@ -2946,7 +4223,7 @@ fn unique_id(base: &str, used: &HashSet<String>) -> String {
     }
 }
 
-fn unique_name(base: &str, used: &HashSet<String>) -> String {
+pub(crate) fn unique_name(base: &str, used: &HashSet<String>) -> String {
     if !used.contains(base) {
         return base.to_string();
     }
@@ -2957,5 +4234,253 @@ fn unique_name(base: &str, used: &HashSet<String>) -> String {
             return candidate;
         }
         counter += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brush_preset_new_fields_json_and_mrb_roundtrip() {
+        let preset = BrushPreset {
+            id: "dynamics_full".to_string(),
+            name: "Dynamics Full".to_string(),
+            blend_mode: CanvasLayerBlendMode::Overlay,
+            masked_brush_enabled: true,
+            masked_brush_shape: BrushShape::Square,
+            masked_brush_shape_id: Some("square".to_string()),
+            masked_brush_size_scale: 1.75,
+            masked_brush_hardness: 0.45,
+            masked_brush_ratio: 0.65,
+            masked_brush_rotation: -35.0,
+            masked_brush_rotation_jitter: 0.4,
+            masked_brush_scatter: 1.25,
+            masked_brush_blend_mode: 2,
+            masked_brush_opacity: 0.72,
+            pattern_enabled: true,
+            pattern_id: Some("watercolor_cold".to_string()),
+            pattern_scale: 2.4,
+            pattern_strength: 0.8,
+            pattern_mode: 1,
+            pattern_invert: true,
+            spacing_dynamics_enabled: true,
+            spacing_curve: "0,0.2;1,1;".to_string(),
+            spacing_sensor: "speed".to_string(),
+            scatter_dynamics_enabled: true,
+            scatter_curve: "0,0;0.5,0.8;1,1;".to_string(),
+            scatter_sensor: "pressure".to_string(),
+            color_dynamics_enabled: true,
+            hue_jitter: 0.3,
+            saturation_jitter: 0.2,
+            value_jitter: 0.15,
+            hue_dynamics_enabled: true,
+            hue_curve: "0,0.1;1,0.9;".to_string(),
+            hue_sensor: "fuzzyDab".to_string(),
+            saturation_dynamics_enabled: true,
+            saturation_curve: "0,0.2;1,0.8;".to_string(),
+            saturation_sensor: "pressure".to_string(),
+            value_dynamics_enabled: true,
+            value_curve: "0,0;1,1;".to_string(),
+            value_sensor: "fade".to_string(),
+            ..BrushPreset::default()
+        }
+        .sanitized();
+
+        // JSON 往返
+        let map = preset.to_json_map();
+        let parsed = BrushPreset::from_json_value(&map);
+        assert!(parsed.is_same_as(&preset));
+        assert_eq!(parsed.blend_mode, CanvasLayerBlendMode::Overlay);
+
+        // MRB-TEXT 1 往返
+        let text_mrb = BrushPackageCodec::encode(&preset, None, None, None, None, None, true)
+            .expect("encode mrb text");
+        let decoded_text = BrushPackageCodec::decode(&text_mrb).expect("decode mrb text");
+        assert!(decoded_text.preset.is_same_as(&preset));
+
+        // MRB ZIP 往返
+        let zip_mrb = BrushPackageCodec::encode(&preset, None, None, None, None, None, false)
+            .expect("encode mrb zip");
+        let decoded_zip = BrushPackageCodec::decode(&zip_mrb).expect("decode mrb zip");
+        assert!(decoded_zip.preset.is_same_as(&preset));
+
+        // 11 通道 BrushDynamics 编译与求值验证
+        let dyn_compiled = preset.build_dynamics();
+        assert!(dyn_compiled.spacing.enabled);
+        assert!(dyn_compiled.scatter.enabled);
+        assert!(dyn_compiled.hue.enabled);
+        assert!(dyn_compiled.saturation.enabled);
+        assert!(dyn_compiled.value.enabled);
+
+        let info = StrokeSampleInfo {
+            pressure: 0.5,
+            drawing_speed: 0.5,
+            fuzzy_dab: 1.0,
+            ..StrokeSampleInfo::default()
+        };
+        let h_delta = dyn_compiled.eval_hue_delta(&info, preset.hue_jitter);
+        assert!(h_delta > 0.0 && h_delta <= preset.hue_jitter + 1e-6);
+    }
+
+    #[test]
+    fn brush_preset_legacy_json_defaults_and_integer_blend_mode() {
+        let legacy: serde_json::Map<String, Value> = serde_json::from_str(
+            r#"{
+                "id": "legacy_pen",
+                "name": "Legacy Pen",
+                "shape": 0,
+                "spacing": 0.12,
+                "blendMode": 1
+            }"#,
+        )
+        .unwrap();
+        let p = BrushPreset::from_json_value(&legacy);
+        assert_eq!(p.blend_mode, CanvasLayerBlendMode::Multiply);
+        assert!(!p.masked_brush_enabled);
+        assert!((p.masked_brush_size_scale - 1.0).abs() < 1e-6);
+        assert!(!p.pattern_enabled);
+        assert_eq!(p.pattern_id, None);
+        assert!((p.pattern_scale - 1.0).abs() < 1e-6);
+        assert!((p.pattern_strength - 0.5).abs() < 1e-6);
+        assert!(!p.spacing_dynamics_enabled);
+        assert!(!p.scatter_dynamics_enabled);
+        assert!(!p.color_dynamics_enabled);
+        assert_eq!(p.hue_sensor, "fuzzyDab");
+        assert_eq!(p.saturation_sensor, "fuzzyDab");
+        assert_eq!(p.value_sensor, "fuzzyDab");
+        assert!(!p.is_eraser);
+        assert!(!p.smudge_enabled);
+        assert!((p.smudge_rate - 0.5).abs() < 1e-6);
+        assert!((p.color_rate - 0.5).abs() < 1e-6);
+        assert!(!p.smudge_dulling);
+        assert!(!p.smudge_overlay);
+        assert_eq!(p.source_engine, None);
+        assert_eq!(p.pack_id, None);
+        assert_eq!(p.pack_name, None);
+    }
+
+    #[test]
+    fn brush_preset_smudge_eraser_and_mrb_gbr_gih_masked_roundtrip() {
+        let preset = BrushPreset {
+            id: "smudge_dual".to_string(),
+            name: "Smudge Dual".to_string(),
+            shape_id: Some("tip_hose".to_string()),
+            masked_brush_enabled: true,
+            masked_brush_shape_id: Some("tip_mask".to_string()),
+            is_eraser: true,
+            smudge_enabled: true,
+            smudge_rate: 0.72,
+            color_rate: 0.35,
+            smudge_dulling: true,
+            smudge_overlay: true,
+            source_engine: Some("smudge".to_string()),
+            pack_id: Some("classic_pack".to_string()),
+            pack_name: Some("Classic Pack".to_string()),
+            ..BrushPreset::default()
+        }
+        .sanitized();
+
+        // Build synthetic 1-bpp .gbr + 2-frame .gih
+        let make_gbr = |name: &str, px: &[u8]| {
+            let mut nb = name.as_bytes().to_vec();
+            nb.push(0);
+            let hsize = 28 + nb.len() as u32;
+            let mut out = Vec::new();
+            out.extend_from_slice(&hsize.to_be_bytes());
+            out.extend_from_slice(&2u32.to_be_bytes());
+            out.extend_from_slice(&2u32.to_be_bytes());
+            out.extend_from_slice(&2u32.to_be_bytes());
+            out.extend_from_slice(&1u32.to_be_bytes());
+            out.extend_from_slice(b"GIMP");
+            out.extend_from_slice(&10u32.to_be_bytes());
+            out.extend_from_slice(&nb);
+            out.extend_from_slice(px);
+            out
+        };
+        let gbr1 = make_gbr("f1", &[0, 128, 255, 64]);
+        let gbr2 = make_gbr("f2", &[255, 255, 0, 0]);
+        let mut gih = Vec::new();
+        gih.extend_from_slice(b"TestHose\n2 ncells:2 sel0:pressure\n");
+        gih.extend_from_slice(&gbr1);
+        gih.extend_from_slice(&gbr2);
+
+        // Roundtrip in both MRB-TEXT and MRB-ZIP
+        for as_text in [true, false] {
+            let encoded = BrushPackageCodec::encode_with_masked_shape(
+                &preset,
+                Some(&gih),
+                Some("tip_hose.gih"),
+                Some(BrushShapeFileType::Gih),
+                Some(&gbr1),
+                Some("tip_mask.gbr"),
+                Some(BrushShapeFileType::Gbr),
+                None,
+                None,
+                as_text,
+            )
+            .expect("encode mrb with gih + masked gbr");
+
+            let decoded = BrushPackageCodec::decode(&encoded).expect("decode mrb");
+            assert!(decoded.preset.is_same_as(&preset));
+            assert!(decoded.preset.is_eraser);
+            assert!(decoded.preset.smudge_enabled);
+            assert!((decoded.preset.smudge_rate - 0.72).abs() < 1e-6);
+            assert!((decoded.preset.color_rate - 0.35).abs() < 1e-6);
+            assert!(decoded.preset.smudge_dulling);
+            assert!(decoded.preset.smudge_overlay);
+            assert_eq!(decoded.preset.source_engine.as_deref(), Some("smudge"));
+            assert_eq!(decoded.preset.pack_id.as_deref(), Some("classic_pack"));
+            assert_eq!(decoded.preset.pack_name.as_deref(), Some("Classic Pack"));
+            assert_eq!(decoded.shape_type, Some(BrushShapeFileType::Gih));
+            assert_eq!(decoded.shape_bytes.as_deref(), Some(gih.as_slice()));
+            assert_eq!(decoded.masked_shape_type, Some(BrushShapeFileType::Gbr));
+            assert_eq!(decoded.masked_shape_bytes.as_deref(), Some(gbr1.as_slice()));
+        }
+
+        // Rasterize GIH and verify multi-frame + selection mode
+        let gih_raster = rasterize_brush_shape("tip_hose", &gih, BrushShapeFileType::Gih, None)
+            .expect("rasterize gih");
+        assert_eq!(gih_raster.width, 2);
+        assert_eq!(gih_raster.height, 2);
+        assert_eq!(gih_raster.alpha, vec![0, 128, 255, 64]);
+        assert_eq!(gih_raster.extra_frames.len(), 1);
+        assert_eq!(gih_raster.extra_frames[0].2, vec![255, 255, 0, 0]);
+        assert_eq!(gih_raster.frame_selection_mode, 4); // Pressure
+
+        // Rasterize opaque grayscale PNG -> must extract 255 - luma instead of all 255!
+        let mut opaque_gray_png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut opaque_gray_png)
+            .write_image(
+                &[255, 255, 255, 255, 0, 0, 0, 255],
+                2,
+                1,
+                image::ExtendedColorType::Rgba8,
+            )
+            .unwrap();
+        let png_gray_raster =
+            rasterize_brush_shape("gray_png", &opaque_gray_png, BrushShapeFileType::Png, None)
+                .expect("rasterize opaque gray png");
+        assert_eq!(png_gray_raster.alpha, vec![0, 255]);
+        assert!(png_gray_raster.rgba.is_none());
+
+        // Rasterize color RGBA PNG -> must preserve rgba
+        let mut color_png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut color_png)
+            .write_image(
+                &[255, 0, 0, 200, 0, 0, 255, 100],
+                2,
+                1,
+                image::ExtendedColorType::Rgba8,
+            )
+            .unwrap();
+        let png_color_raster =
+            rasterize_brush_shape("color_png", &color_png, BrushShapeFileType::Png, None)
+                .expect("rasterize color png");
+        assert_eq!(png_color_raster.alpha, vec![200, 100]);
+        assert_eq!(
+            png_color_raster.rgba,
+            Some(vec![0xC8FF_0000, 0x6400_00FF])
+        );
     }
 }

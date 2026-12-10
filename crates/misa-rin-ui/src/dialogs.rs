@@ -6,6 +6,7 @@
 //! and Floating Palette Manager.
 
 use crate::actions_dialogs::*;
+use crate::anime_pose_ui::*;
 use crate::AppWindows;
 use crate::dialogs_3d::*;
 use crate::dialogs_project::*;
@@ -52,6 +53,7 @@ pub fn dialog_host(app: misarin::Client) -> impl View {
             DialogKind::PluginManager => { plugin_manager_modal(app: app) }
             DialogKind::PluginModal => { plugin_generic_modal(app: app) }
             DialogKind::BedrockActions => { bedrock_actions_modal(app: app) }
+            DialogKind::AnimePoseStudio => { anime_pose_studio_modal(app: app) }
         }
     }
 }
@@ -113,11 +115,11 @@ pub fn about_modal(app: misarin::Client) -> impl View {
                         )
                         Text(
                             content: tr! {
-                                "zh-Hans" => "开源致谢：cube-3d-text · Krita · Aseprite · Blockbench",
-                                "zh-Hant" => "開源致謝：cube-3d-text · Krita · Aseprite · Blockbench",
-                                "en" => "Credits: cube-3d-text · Krita · Aseprite · Blockbench",
-                                "ja" => "謝辞：cube-3d-text · Krita · Aseprite · Blockbench",
-                                "ko" => "오픈소스 감사: cube-3d-text · Krita · Aseprite · Blockbench"
+                                "zh-Hans" => "开源致谢：cube-3d-text · Aseprite · Blockbench",
+                                "zh-Hant" => "開源致謝：cube-3d-text · Aseprite · Blockbench",
+                                "en" => "Credits: cube-3d-text · Aseprite · Blockbench",
+                                "ja" => "謝辞：cube-3d-text · Aseprite · Blockbench",
+                                "ko" => "오픈소스 감사: cube-3d-text · Aseprite · Blockbench"
                             },
                             style: caption,
                             emphasis: secondary,
@@ -2014,18 +2016,18 @@ pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -
                         }
                         Tooltip(
                             content: tr! {
-                                "zh-Hans" => "导入 .mrb / .abr 笔刷包",
-                                "zh-Hant" => "匯入 .mrb / .abr 筆刷包",
-                                "en" => "Import .mrb / .abr Brush Pack",
-                                "ja" => ".mrb / .abr ブラシを読み込み",
-                                "ko" => ".mrb / .abr 브러시 가져오기"
+                                "zh-Hans" => "导入 .mrb / .abr / .kpp / .bundle / .myb 笔刷",
+                                "zh-Hant" => "匯入 .mrb / .abr / .kpp / .bundle / .myb 筆刷",
+                                "en" => "Import .mrb / .abr / .kpp / .bundle / .myb Brush",
+                                "ja" => ".mrb / .abr / .kpp / .bundle / .myb ブラシを読み込み",
+                                "ko" => ".mrb / .abr / .kpp / .bundle / .myb 브러시 가져오기"
                             },
                         ) {
                             Button(
                                 id: bs_import,
-                                label: tr! { "zh-Hans" => "导入 .mrb/.abr…", "zh-Hant" => "匯入 .mrb/.abr…", "en" => "Import .mrb/.abr…", "ja" => ".mrb/.abr 読込…", "ko" => ".mrb/.abr 가져오기…" },
+                                label: tr! { "zh-Hans" => "导入笔刷…", "zh-Hant" => "匯入筆刷…", "en" => "Import Brush…", "ja" => "ブラシ読込…", "ko" => "브러시 가져오기…" },
                                 pick: draft.brush_import_file,
-                                files: ".mrb .abr",
+                                files: ".mrb .abr .kpp .bundle .myb",
                                 variant: sharp_btn,
                             ) => draft.brush_import_pick_trigger.add(1)
                         }
@@ -2052,136 +2054,249 @@ pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -
                     Row(gap: 12, align: top) {
                         // Left pane: preset list with live stroke previews
                         Column(width: 268, gap: 6) {
+                            Flow(gap: 4) {
+                                if draft.brush_list_filter == "all" || draft.brush_list_filter == "" {
+                                    Button(
+                                        id: bs_flt_all_on,
+                                        label: tr! { "zh-Hans" => "全部", "zh-Hant" => "全部", "en" => "All", "ja" => "すべて", "ko" => "전체" },
+                                        height: 22,
+                                        variant: sharp_primary,
+                                    ) => draft.brush_list_filter.set("all")
+                                } else {
+                                    Button(
+                                        id: bs_flt_all_off,
+                                        label: tr! { "zh-Hans" => "全部", "zh-Hant" => "全部", "en" => "All", "ja" => "すべて", "ko" => "전체" },
+                                        height: 22,
+                                        variant: sharp_micro,
+                                    ) => draft.brush_list_filter.set("all")
+                                }
+                                if draft.brush_list_filter == "builtin" {
+                                    Button(
+                                        id: bs_flt_builtin_on,
+                                        label: tr! { "zh-Hans" => "内置", "zh-Hant" => "內建", "en" => "Built-in", "ja" => "内蔵", "ko" => "기본" },
+                                        height: 22,
+                                        variant: sharp_primary,
+                                    ) => draft.brush_list_filter.set("builtin")
+                                } else {
+                                    Button(
+                                        id: bs_flt_builtin_off,
+                                        label: tr! { "zh-Hans" => "内置", "zh-Hant" => "內建", "en" => "Built-in", "ja" => "内蔵", "ko" => "기본" },
+                                        height: 22,
+                                        variant: sharp_micro,
+                                    ) => draft.brush_list_filter.set("builtin")
+                                }
+                                if draft.brush_list_filter == "pack" {
+                                    Button(
+                                        id: bs_flt_pack_on,
+                                        label: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Packs", "ja" => "パック", "ko" => "팩" },
+                                        height: 22,
+                                        variant: sharp_primary,
+                                    ) => draft.brush_list_filter.set("pack")
+                                } else {
+                                    Button(
+                                        id: bs_flt_pack_off,
+                                        label: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Packs", "ja" => "パック", "ko" => "팩" },
+                                        height: 22,
+                                        variant: sharp_micro,
+                                    ) => draft.brush_list_filter.set("pack")
+                                }
+                                if draft.brush_list_filter == "eraser" {
+                                    Button(
+                                        id: bs_flt_eraser_on,
+                                        label: tr! { "zh-Hans" => "橡皮", "zh-Hant" => "橡皮", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" },
+                                        height: 22,
+                                        variant: sharp_primary,
+                                    ) => draft.brush_list_filter.set("eraser")
+                                } else {
+                                    Button(
+                                        id: bs_flt_eraser_off,
+                                        label: tr! { "zh-Hans" => "橡皮", "zh-Hant" => "橡皮", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" },
+                                        height: 22,
+                                        variant: sharp_micro,
+                                    ) => draft.brush_list_filter.set("eraser")
+                                }
+                                if draft.brush_list_filter == "smudge" {
+                                    Button(
+                                        id: bs_flt_smudge_on,
+                                        label: tr! { "zh-Hans" => "混色", "zh-Hant" => "混色", "en" => "Smudge", "ja" => "ぼかし", "ko" => "스머지" },
+                                        height: 22,
+                                        variant: sharp_primary,
+                                    ) => draft.brush_list_filter.set("smudge")
+                                } else {
+                                    Button(
+                                        id: bs_flt_smudge_off,
+                                        label: tr! { "zh-Hans" => "混色", "zh-Hant" => "混色", "en" => "Smudge", "ja" => "ぼかし", "ko" => "스머지" },
+                                        height: 22,
+                                        variant: sharp_micro,
+                                    ) => draft.brush_list_filter.set("smudge")
+                                }
+                            }
                             ScrollView {
                                 Column(gap: 4) {
                                     ForEach(items: app.brushes, key: id) |brush| {
-                                        if brush.id == app.brush_editor_draft.id {
-                                            Stack(variant: layer_row_active) {
-                                                Row(gap: 2, padding_x: 2, padding_y: 0, align: center) {
-                                                    Button(
-                                                        id: bs_card_active,
-                                                        label: brush.name,
-                                                        width: fill,
-                                                        variant: layer_row_body,
-                                                    ) {
-                                                        Column(gap: 4, padding_x: 6, padding_y: 6) {
-                                                            Row(gap: 4, align: center) {
-                                                                Text(content: brush.name, style: caption, bold: true, lines: 1)
-                                                                if brush.is_builtin {
-                                                                    Badge(
-                                                                        content: tr! { "zh-Hans" => "内置", "zh-Hant" => "內建", "en" => "Built-in", "ja" => "内蔵", "ko" => "기본" },
-                                                                        tone: neutral,
-                                                                    )
-                                                                }
-                                                                if brush.is_modified {
-                                                                    Badge(
-                                                                        content: tr! { "zh-Hans" => "已改", "zh-Hant" => "已改", "en" => "Mod", "ja" => "変更", "ko" => "수정" },
-                                                                        tone: accent,
-                                                                    )
-                                                                }
-                                                                Spacer
-                                                            }
-                                                            Image(
-                                                                source: brush.preview_url,
-                                                                width: 204,
-                                                                height: 24,
-                                                                fit: contain,
-                                                                rendering: template,
-                                                                label: brush.name,
-                                                            )
-                                                        }
-                                                    } => app.select_brush_for_editing(brush.id)
-                                                    Column(gap: 2, align: center) {
-                                                        Tooltip(
-                                                            content: tr! { "zh-Hans" => "复制笔刷", "zh-Hant" => "複製筆刷", "en" => "Duplicate Brush", "ja" => "複製", "ko" => "복제" },
+                                        if draft.brush_list_filter == "all"
+                                            || draft.brush_list_filter == ""
+                                            || (draft.brush_list_filter == "builtin" && brush.is_builtin)
+                                            || (draft.brush_list_filter == "pack" && (!brush.is_builtin || brush.pack_name != "" || brush.pack_id != ""))
+                                            || (draft.brush_list_filter == "eraser" && brush.is_eraser)
+                                            || (draft.brush_list_filter == "smudge" && !brush.is_eraser && brush.smudge_enabled)
+                                        {
+                                            if brush.id == app.brush_editor_draft.id {
+                                                Stack(variant: layer_row_active) {
+                                                    Row(gap: 2, padding_x: 2, padding_y: 0, align: center) {
+                                                        Button(
+                                                            id: bs_card_active,
+                                                            label: brush.name,
+                                                            width: fill,
+                                                            variant: layer_row_body,
                                                         ) {
-                                                            IconButton(
-                                                                id: bs_dup_active,
-                                                                icon: "assets/icons/layer_duplicate.svg",
-                                                                font_size: 11,
-                                                                height: 22,
-                                                                prominence: plain,
-                                                                label: tr! { "zh-Hans" => "复制", "zh-Hant" => "複製", "en" => "Duplicate", "ja" => "複製", "ko" => "복제" },
-                                                            ) => app.duplicate_brush(brush.id)
-                                                        }
-                                                        if !brush.is_builtin {
+                                                            Column(gap: 3, padding_x: 6, padding_y: 6) {
+                                                                Row(gap: 4, align: center) {
+                                                                    Text(content: brush.name, style: caption, bold: true, lines: 1)
+                                                                    if brush.is_eraser {
+                                                                        Badge(
+                                                                            content: tr! { "zh-Hans" => "橡皮", "zh-Hant" => "橡皮", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" },
+                                                                            tone: warning,
+                                                                        )
+                                                                    } else if brush.smudge_enabled {
+                                                                        Badge(
+                                                                            content: tr! { "zh-Hans" => "混色", "zh-Hant" => "混色", "en" => "Smudge", "ja" => "ぼかし", "ko" => "스머지" },
+                                                                            tone: accent,
+                                                                        )
+                                                                    }
+                                                                    if brush.is_builtin {
+                                                                        Badge(
+                                                                            content: tr! { "zh-Hans" => "内置", "zh-Hant" => "內建", "en" => "Built-in", "ja" => "内蔵", "ko" => "기본" },
+                                                                            tone: neutral,
+                                                                        )
+                                                                    }
+                                                                    if brush.is_modified {
+                                                                        Badge(
+                                                                            content: tr! { "zh-Hans" => "已改", "zh-Hant" => "已改", "en" => "Mod", "ja" => "変更", "ko" => "수정" },
+                                                                            tone: accent,
+                                                                        )
+                                                                    }
+                                                                    Spacer
+                                                                }
+                                                                if brush.pack_name != "" {
+                                                                    Text(content: brush.pack_name, style: caption2, emphasis: secondary, lines: 1)
+                                                                }
+                                                                Image(
+                                                                    source: brush.preview_url,
+                                                                    width: 204,
+                                                                    height: 24,
+                                                                    fit: contain,
+                                                                    rendering: template,
+                                                                    label: brush.name,
+                                                                )
+                                                            }
+                                                        } => app.select_brush_for_editing(brush.id)
+                                                        Column(gap: 2, align: center) {
                                                             Tooltip(
-                                                                content: tr! { "zh-Hans" => "删除自定义笔刷", "zh-Hant" => "刪除自訂筆刷", "en" => "Delete Custom Brush", "ja" => "削除", "ko" => "삭제" },
+                                                                content: tr! { "zh-Hans" => "复制笔刷", "zh-Hant" => "複製筆刷", "en" => "Duplicate Brush", "ja" => "複製", "ko" => "복제" },
                                                             ) {
                                                                 IconButton(
-                                                                    id: bs_del_active,
-                                                                    icon: "assets/icons/trash.svg",
+                                                                    id: bs_dup_active,
+                                                                    icon: "assets/icons/layer_duplicate.svg",
                                                                     font_size: 11,
                                                                     height: 22,
                                                                     prominence: plain,
-                                                                    label: tr! { "zh-Hans" => "删除", "zh-Hant" => "刪除", "en" => "Delete", "ja" => "削除", "ko" => "삭제" },
-                                                                ) => app.delete_brush(brush.id)
+                                                                    label: tr! { "zh-Hans" => "复制", "zh-Hant" => "複製", "en" => "Duplicate", "ja" => "複製", "ko" => "복제" },
+                                                                ) => app.duplicate_brush(brush.id)
+                                                            }
+                                                            if !brush.is_builtin {
+                                                                Tooltip(
+                                                                    content: tr! { "zh-Hans" => "删除自定义笔刷", "zh-Hant" => "刪除自訂筆刷", "en" => "Delete Custom Brush", "ja" => "削除", "ko" => "삭제" },
+                                                                ) {
+                                                                    IconButton(
+                                                                        id: bs_del_active,
+                                                                        icon: "assets/icons/trash.svg",
+                                                                        font_size: 11,
+                                                                        height: 22,
+                                                                        prominence: plain,
+                                                                        label: tr! { "zh-Hans" => "删除", "zh-Hant" => "刪除", "en" => "Delete", "ja" => "削除", "ko" => "삭제" },
+                                                                    ) => app.delete_brush(brush.id)
+                                                                }
                                                             }
                                                         }
                                                     }
                                                 }
-                                            }
-                                        } else {
-                                            Stack(variant: layer_row) {
-                                                Row(gap: 2, padding_x: 2, padding_y: 0, align: center) {
-                                                    Button(
-                                                        id: bs_card_idle,
-                                                        label: brush.name,
-                                                        width: fill,
-                                                        variant: layer_row_body,
-                                                    ) {
-                                                        Column(gap: 4, padding_x: 6, padding_y: 6) {
-                                                            Row(gap: 4, align: center) {
-                                                                Text(content: brush.name, style: caption, emphasis: secondary, lines: 1)
-                                                                if brush.is_builtin {
-                                                                    Badge(
-                                                                        content: tr! { "zh-Hans" => "内置", "zh-Hant" => "內建", "en" => "Built-in", "ja" => "内蔵", "ko" => "기본" },
-                                                                        tone: neutral,
-                                                                    )
-                                                                }
-                                                                if brush.is_modified {
-                                                                    Badge(
-                                                                        content: tr! { "zh-Hans" => "已改", "zh-Hant" => "已改", "en" => "Mod", "ja" => "変更", "ko" => "수정" },
-                                                                        tone: accent,
-                                                                    )
-                                                                }
-                                                                Spacer
-                                                            }
-                                                            Image(
-                                                                source: brush.preview_url,
-                                                                width: 204,
-                                                                height: 24,
-                                                                fit: contain,
-                                                                rendering: template,
-                                                                label: brush.name,
-                                                            )
-                                                        }
-                                                    } => app.select_brush_for_editing(brush.id)
-                                                    Column(gap: 2, align: center) {
-                                                        Tooltip(
-                                                            content: tr! { "zh-Hans" => "复制笔刷", "zh-Hant" => "複製筆刷", "en" => "Duplicate Brush", "ja" => "複製", "ko" => "복제" },
+                                            } else {
+                                                Stack(variant: layer_row) {
+                                                    Row(gap: 2, padding_x: 2, padding_y: 0, align: center) {
+                                                        Button(
+                                                            id: bs_card_idle,
+                                                            label: brush.name,
+                                                            width: fill,
+                                                            variant: layer_row_body,
                                                         ) {
-                                                            IconButton(
-                                                                id: bs_dup_idle,
-                                                                icon: "assets/icons/layer_duplicate.svg",
-                                                                font_size: 11,
-                                                                height: 22,
-                                                                prominence: plain,
-                                                                label: tr! { "zh-Hans" => "复制", "zh-Hant" => "複製", "en" => "Duplicate", "ja" => "複製", "ko" => "복제" },
-                                                            ) => app.duplicate_brush(brush.id)
-                                                        }
-                                                        if !brush.is_builtin {
+                                                            Column(gap: 3, padding_x: 6, padding_y: 6) {
+                                                                Row(gap: 4, align: center) {
+                                                                    Text(content: brush.name, style: caption, emphasis: secondary, lines: 1)
+                                                                    if brush.is_eraser {
+                                                                        Badge(
+                                                                            content: tr! { "zh-Hans" => "橡皮", "zh-Hant" => "橡皮", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" },
+                                                                            tone: warning,
+                                                                        )
+                                                                    } else if brush.smudge_enabled {
+                                                                        Badge(
+                                                                            content: tr! { "zh-Hans" => "混色", "zh-Hant" => "混色", "en" => "Smudge", "ja" => "ぼかし", "ko" => "스머지" },
+                                                                            tone: accent,
+                                                                        )
+                                                                    }
+                                                                    if brush.is_builtin {
+                                                                        Badge(
+                                                                            content: tr! { "zh-Hans" => "内置", "zh-Hant" => "內建", "en" => "Built-in", "ja" => "内蔵", "ko" => "기본" },
+                                                                            tone: neutral,
+                                                                        )
+                                                                    }
+                                                                    if brush.is_modified {
+                                                                        Badge(
+                                                                            content: tr! { "zh-Hans" => "已改", "zh-Hant" => "已改", "en" => "Mod", "ja" => "変更", "ko" => "수정" },
+                                                                            tone: accent,
+                                                                        )
+                                                                    }
+                                                                    Spacer
+                                                                }
+                                                                if brush.pack_name != "" {
+                                                                    Text(content: brush.pack_name, style: caption2, emphasis: secondary, lines: 1)
+                                                                }
+                                                                Image(
+                                                                    source: brush.preview_url,
+                                                                    width: 204,
+                                                                    height: 24,
+                                                                    fit: contain,
+                                                                    rendering: template,
+                                                                    label: brush.name,
+                                                                )
+                                                            }
+                                                        } => app.select_brush_for_editing(brush.id)
+                                                        Column(gap: 2, align: center) {
                                                             Tooltip(
-                                                                content: tr! { "zh-Hans" => "删除自定义笔刷", "zh-Hant" => "刪除自訂筆刷", "en" => "Delete Custom Brush", "ja" => "削除", "ko" => "삭제" },
+                                                                content: tr! { "zh-Hans" => "复制笔刷", "zh-Hant" => "複製筆刷", "en" => "Duplicate Brush", "ja" => "複製", "ko" => "복제" },
                                                             ) {
                                                                 IconButton(
-                                                                    id: bs_del_idle,
-                                                                    icon: "assets/icons/trash.svg",
+                                                                    id: bs_dup_idle,
+                                                                    icon: "assets/icons/layer_duplicate.svg",
                                                                     font_size: 11,
                                                                     height: 22,
                                                                     prominence: plain,
-                                                                    label: tr! { "zh-Hans" => "删除", "zh-Hant" => "刪除", "en" => "Delete", "ja" => "削除", "ko" => "삭제" },
-                                                                ) => app.delete_brush(brush.id)
+                                                                    label: tr! { "zh-Hans" => "复制", "zh-Hant" => "複製", "en" => "Duplicate", "ja" => "複製", "ko" => "복제" },
+                                                                ) => app.duplicate_brush(brush.id)
+                                                            }
+                                                            if !brush.is_builtin {
+                                                                Tooltip(
+                                                                    content: tr! { "zh-Hans" => "删除自定义笔刷", "zh-Hant" => "刪除自訂筆刷", "en" => "Delete Custom Brush", "ja" => "削除", "ko" => "삭제" },
+                                                                ) {
+                                                                    IconButton(
+                                                                        id: bs_del_idle,
+                                                                        icon: "assets/icons/trash.svg",
+                                                                        font_size: 11,
+                                                                        height: 22,
+                                                                        prominence: plain,
+                                                                        label: tr! { "zh-Hans" => "删除", "zh-Hant" => "刪除", "en" => "Delete", "ja" => "削除", "ko" => "삭제" },
+                                                                    ) => app.delete_brush(brush.id)
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -2215,6 +2330,17 @@ pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -
 
                             Row(gap: 6, align: center) {
                                 Text(content: app.brush_editor_draft.name, style: headline, lines: 1)
+                                if app.brush_editor_draft.is_eraser {
+                                    Badge(
+                                        content: tr! { "zh-Hans" => "橡皮", "zh-Hant" => "橡皮", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" },
+                                        tone: warning,
+                                    )
+                                } else if app.brush_editor_draft.smudge_enabled {
+                                    Badge(
+                                        content: tr! { "zh-Hans" => "混色", "zh-Hant" => "混色", "en" => "Smudge", "ja" => "ぼかし", "ko" => "스머지" },
+                                        tone: accent,
+                                    )
+                                }
                                 if app.brush_editor_draft.is_modified {
                                     Badge(
                                         content: tr! { "zh-Hans" => "已修改", "zh-Hant" => "已修改", "en" => "Modified", "ja" => "変更済み", "ko" => "수정됨" },
@@ -2222,6 +2348,12 @@ pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -
                                     )
                                 }
                                 Spacer
+                                if app.brush_editor_draft.pack_name != "" {
+                                    Badge(
+                                        content: app.brush_editor_draft.pack_name,
+                                        tone: neutral,
+                                    )
+                                }
                                 if app.brush_editor_draft.is_builtin {
                                     Badge(
                                         content: tr! { "zh-Hans" => "内置", "zh-Hant" => "內建", "en" => "Built-in", "ja" => "内蔵", "ko" => "기본" },
@@ -2593,12 +2725,23 @@ pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -
                                         )
                                     }
 
-                                    Section(title: tr! { "zh-Hans" => "Krita 笔尖与混合", "zh-Hant" => "Krita 筆尖與混合", "en" => "Krita Tip & Blending", "ja" => "Krita ブラシ先と合成", "ko" => "Krita 브러시 팁 및 혼합" }) {
+                                    Section(title: tr! { "zh-Hans" => "笔尖光学与混合", "zh-Hant" => "筆尖光學與混合", "en" => "Tip Optics & Blending", "ja" => "ペン先とブレンド", "ko" => "브러시 팁 및 블렌딩" }) {
+                                        Picker(
+                                            id: be_blend_mode,
+                                            label: tr! { "zh-Hans" => "笔刷混合模式", "zh-Hant" => "筆刷混合模式", "en" => "Brush Blend Mode", "ja" => "ブラシ合成モード", "ko" => "브러시 블렌드 모드" },
+                                            selected: app.brush_editor_draft.blend_mode,
+                                            style: menu,
+                                        ) => app.set_brush_draft_blend_mode(app.brush_editor_draft.blend_mode)
+                                        Switch(
+                                            id: be_is_eraser,
+                                            label: tr! { "zh-Hans" => "作为橡皮擦预设", "zh-Hant" => "作為橡皮擦預設", "en" => "Eraser Preset", "ja" => "消しゴムプリセット", "ko" => "지우개 프리셋" },
+                                            checked: app.brush_editor_draft.is_eraser,
+                                        ) => app.set_brush_draft_eraser(app.brush_editor_draft.is_eraser)
                                         Switch(
                                             id: be_auto_sp,
                                             label: tr! { "zh-Hans" => "自动间距 (Auto Spacing)", "zh-Hant" => "自動間距 (Auto Spacing)", "en" => "Auto Spacing", "ja" => "自動間隔", "ko" => "자동 간격" },
                                             checked: app.brush_editor_draft.use_auto_spacing,
-                                        ) => app.set_brush_draft_krita_tip(
+                                        ) => app.set_brush_draft_tip_optics(
                                             app.brush_editor_draft.ratio,
                                             app.brush_editor_draft.hfade,
                                             app.brush_editor_draft.vfade,
@@ -2621,7 +2764,7 @@ pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -
                                                 min: 0.1,
                                                 max: 3.0,
                                                 step: 0.05,
-                                            ) => app.set_brush_draft_krita_tip(
+                                            ) => app.set_brush_draft_tip_optics(
                                                 app.brush_editor_draft.ratio,
                                                 app.brush_editor_draft.hfade,
                                                 app.brush_editor_draft.vfade,
@@ -2641,7 +2784,7 @@ pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -
                                                 id: be_mode_wash,
                                                 label: tr! { "zh-Hans" => "冲洗 (Wash)", "zh-Hant" => "沖洗 (Wash)", "en" => "Wash", "ja" => "ウォッシュ", "ko" => "워시" },
                                                 prominence: standard,
-                                            ) => app.set_brush_draft_krita_tip(
+                                            ) => app.set_brush_draft_tip_optics(
                                                 app.brush_editor_draft.ratio,
                                                 app.brush_editor_draft.hfade,
                                                 app.brush_editor_draft.vfade,
@@ -2659,7 +2802,7 @@ pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -
                                                 id: be_mode_build,
                                                 label: tr! { "zh-Hans" => "叠加 (Build Up)", "zh-Hant" => "疊加 (Build Up)", "en" => "Build Up", "ja" => "ビルドアップ", "ko" => "빌드업" },
                                                 prominence: standard,
-                                            ) => app.set_brush_draft_krita_tip(
+                                            ) => app.set_brush_draft_tip_optics(
                                                 app.brush_editor_draft.ratio,
                                                 app.brush_editor_draft.hfade,
                                                 app.brush_editor_draft.vfade,
@@ -2682,7 +2825,7 @@ pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -
                                             min: 0.01,
                                             max: 1.0,
                                             step: 0.01,
-                                        ) => app.set_brush_draft_krita_tip(
+                                        ) => app.set_brush_draft_tip_optics(
                                             app.brush_editor_draft.ratio,
                                             app.brush_editor_draft.hfade,
                                             app.brush_editor_draft.vfade,
@@ -2704,7 +2847,7 @@ pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -
                                             min: 0.05,
                                             max: 1.0,
                                             step: 0.01,
-                                        ) => app.set_brush_draft_krita_tip(
+                                        ) => app.set_brush_draft_tip_optics(
                                             app.brush_editor_draft.ratio,
                                             app.brush_editor_draft.hfade,
                                             app.brush_editor_draft.vfade,
@@ -2726,7 +2869,7 @@ pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -
                                             min: 0.0,
                                             max: 1.0,
                                             step: 0.01,
-                                        ) => app.set_brush_draft_krita_tip(
+                                        ) => app.set_brush_draft_tip_optics(
                                             app.brush_editor_draft.ratio,
                                             app.brush_editor_draft.hfade,
                                             app.brush_editor_draft.vfade,
@@ -2748,7 +2891,7 @@ pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -
                                             min: 0.0,
                                             max: 1.0,
                                             step: 0.01,
-                                        ) => app.set_brush_draft_krita_tip(
+                                        ) => app.set_brush_draft_tip_optics(
                                             app.brush_editor_draft.ratio,
                                             app.brush_editor_draft.hfade,
                                             app.brush_editor_draft.vfade,
@@ -2770,7 +2913,7 @@ pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -
                                             min: 2,
                                             max: 20,
                                             step: 1,
-                                        ) => app.set_brush_draft_krita_tip(
+                                        ) => app.set_brush_draft_tip_optics(
                                             app.brush_editor_draft.ratio,
                                             app.brush_editor_draft.hfade,
                                             app.brush_editor_draft.vfade,
@@ -2792,7 +2935,7 @@ pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -
                                             min: 0.05,
                                             max: 1.0,
                                             step: 0.01,
-                                        ) => app.set_brush_draft_krita_tip(
+                                        ) => app.set_brush_draft_tip_optics(
                                             app.brush_editor_draft.ratio,
                                             app.brush_editor_draft.hfade,
                                             app.brush_editor_draft.vfade,
@@ -2814,7 +2957,7 @@ pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -
                                             min: 0.0,
                                             max: 1.0,
                                             step: 0.01,
-                                        ) => app.set_brush_draft_krita_tip(
+                                        ) => app.set_brush_draft_tip_optics(
                                             app.brush_editor_draft.ratio,
                                             app.brush_editor_draft.hfade,
                                             app.brush_editor_draft.vfade,
@@ -2830,123 +2973,599 @@ pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -
                                         )
                                     }
 
-                                    Section(title: tr! { "zh-Hans" => "Krita 传感器曲线", "zh-Hant" => "Krita 感測器曲線", "en" => "Krita Sensor Curves", "ja" => "Krita センサーカーブ", "ko" => "Krita 센서 커브" }) {
+                                    Section(title: tr! { "zh-Hans" => "混色与涂抹 (Color Smudge)", "zh-Hant" => "混色與塗抹 (Color Smudge)", "en" => "Color Smudge", "ja" => "混色・スマッジ (Color Smudge)", "ko" => "혼색 및 문지르기 (Color Smudge)" }) {
                                         Switch(
-                                            id: be_dyn_size,
-                                            label: tr! { "zh-Hans" => "尺寸动态 (Size)", "zh-Hant" => "尺寸動態 (Size)", "en" => "Size Dynamics", "ja" => "サイズ動的制御", "ko" => "크기 다이나믹" },
-                                            checked: app.brush_editor_draft.size_dynamics_enabled,
-                                        ) => app.set_brush_draft_krita_channel(
-                                            "size",
-                                            app.brush_editor_draft.size_dynamics_enabled,
-                                            app.brush_editor_draft.size_curve,
-                                            app.brush_editor_draft.size_sensor,
-                                            app.brush_editor_draft.curve_combine_mode,
+                                            id: be_smudge_on,
+                                            label: tr! { "zh-Hans" => "启用混色涂抹", "zh-Hant" => "啟用混色塗抹", "en" => "Enable Color Smudge", "ja" => "混色スマッジ有効", "ko" => "혼색 문지르기 사용" },
+                                            checked: app.brush_editor_draft.smudge_enabled,
+                                        ) => app.set_brush_draft_smudge(
+                                            app.brush_editor_draft.smudge_enabled,
+                                            app.brush_editor_draft.smudge_rate,
+                                            app.brush_editor_draft.color_rate,
+                                            app.brush_editor_draft.smudge_dulling,
+                                            app.brush_editor_draft.smudge_overlay,
                                         )
-                                        if app.brush_editor_draft.size_dynamics_enabled {
-                                            TextInput(
-                                                id: be_dyn_size_c,
-                                                label: tr! { "zh-Hans" => "Size 曲线", "zh-Hant" => "Size 曲線", "en" => "Size Curve", "ja" => "Size カーブ", "ko" => "Size 커브" },
-                                                current: app.brush_editor_draft.size_curve,
-                                            ) => app.set_brush_draft_krita_channel(
-                                                "size",
-                                                app.brush_editor_draft.size_dynamics_enabled,
-                                                app.brush_editor_draft.size_curve,
-                                                app.brush_editor_draft.size_sensor,
-                                                app.brush_editor_draft.curve_combine_mode,
+                                        if app.brush_editor_draft.smudge_enabled {
+                                            Slider(
+                                                id: be_smudge_rate,
+                                                label: tr! { "zh-Hans" => "涂抹强度", "zh-Hant" => "塗抹強度", "en" => "Smudge Rate", "ja" => "混色強度", "ko" => "문지르기 강도" },
+                                                current: app.brush_editor_draft.smudge_rate,
+                                                continuous: true,
+                                                min: 0.0,
+                                                max: 1.0,
+                                                step: 0.01,
+                                            ) => app.set_brush_draft_smudge(
+                                                app.brush_editor_draft.smudge_enabled,
+                                                app.brush_editor_draft.smudge_rate,
+                                                app.brush_editor_draft.color_rate,
+                                                app.brush_editor_draft.smudge_dulling,
+                                                app.brush_editor_draft.smudge_overlay,
                                             )
-                                            TextInput(
-                                                id: be_dyn_size_s,
-                                                label: tr! { "zh-Hans" => "Size 传感器", "zh-Hant" => "Size 感測器", "en" => "Size Sensor", "ja" => "Size センサー", "ko" => "Size 센서" },
-                                                current: app.brush_editor_draft.size_sensor,
-                                            ) => app.set_brush_draft_krita_channel(
-                                                "size",
-                                                app.brush_editor_draft.size_dynamics_enabled,
-                                                app.brush_editor_draft.size_curve,
-                                                app.brush_editor_draft.size_sensor,
-                                                app.brush_editor_draft.curve_combine_mode,
+                                            Slider(
+                                                id: be_smudge_color_rate,
+                                                label: tr! { "zh-Hans" => "颜料占比", "zh-Hant" => "顏料佔比", "en" => "Color Rate", "ja" => "着色率", "ko" => "안료 비율" },
+                                                current: app.brush_editor_draft.color_rate,
+                                                continuous: true,
+                                                min: 0.0,
+                                                max: 1.0,
+                                                step: 0.01,
+                                            ) => app.set_brush_draft_smudge(
+                                                app.brush_editor_draft.smudge_enabled,
+                                                app.brush_editor_draft.smudge_rate,
+                                                app.brush_editor_draft.color_rate,
+                                                app.brush_editor_draft.smudge_dulling,
+                                                app.brush_editor_draft.smudge_overlay,
                                             )
-                                        }
-                                        Switch(
-                                            id: be_dyn_flow,
-                                            label: tr! { "zh-Hans" => "流量动态 (Flow)", "zh-Hant" => "流量動態 (Flow)", "en" => "Flow Dynamics", "ja" => "流量動的制御", "ko" => "흐름 다이나믹" },
-                                            checked: app.brush_editor_draft.flow_dynamics_enabled,
-                                        ) => app.set_brush_draft_krita_channel(
-                                            "flow",
-                                            app.brush_editor_draft.flow_dynamics_enabled,
-                                            app.brush_editor_draft.flow_curve,
-                                            app.brush_editor_draft.flow_sensor,
-                                            app.brush_editor_draft.curve_combine_mode,
-                                        )
-                                        if app.brush_editor_draft.flow_dynamics_enabled {
-                                            TextInput(
-                                                id: be_dyn_flow_c,
-                                                label: tr! { "zh-Hans" => "Flow 曲线", "zh-Hant" => "Flow 曲線", "en" => "Flow Curve", "ja" => "Flow カーブ", "ko" => "Flow 커브" },
-                                                current: app.brush_editor_draft.flow_curve,
-                                            ) => app.set_brush_draft_krita_channel(
-                                                "flow",
-                                                app.brush_editor_draft.flow_dynamics_enabled,
-                                                app.brush_editor_draft.flow_curve,
-                                                app.brush_editor_draft.flow_sensor,
-                                                app.brush_editor_draft.curve_combine_mode,
+                                            Switch(
+                                                id: be_smudge_dulling,
+                                                label: tr! { "zh-Hans" => "失色保形模式", "zh-Hant" => "失色保形模式", "en" => "Dulling Mode", "ja" => "ダリングモード", "ko" => "덜링 모드" },
+                                                checked: app.brush_editor_draft.smudge_dulling,
+                                            ) => app.set_brush_draft_smudge(
+                                                app.brush_editor_draft.smudge_enabled,
+                                                app.brush_editor_draft.smudge_rate,
+                                                app.brush_editor_draft.color_rate,
+                                                app.brush_editor_draft.smudge_dulling,
+                                                app.brush_editor_draft.smudge_overlay,
                                             )
-                                        }
-                                        Switch(
-                                            id: be_dyn_op,
-                                            label: tr! { "zh-Hans" => "不透明度动态 (Opacity)", "zh-Hant" => "不透明度動態 (Opacity)", "en" => "Opacity Dynamics", "ja" => "不透明度動的制御", "ko" => "불투명도 다이나믹" },
-                                            checked: app.brush_editor_draft.opacity_dynamics_enabled,
-                                        ) => app.set_brush_draft_krita_channel(
-                                            "opacity",
-                                            app.brush_editor_draft.opacity_dynamics_enabled,
-                                            app.brush_editor_draft.opacity_curve,
-                                            app.brush_editor_draft.opacity_sensor,
-                                            app.brush_editor_draft.curve_combine_mode,
-                                        )
-                                        if app.brush_editor_draft.opacity_dynamics_enabled {
-                                            TextInput(
-                                                id: be_dyn_op_c,
-                                                label: tr! { "zh-Hans" => "Opacity 曲线", "zh-Hant" => "Opacity 曲線", "en" => "Opacity Curve", "ja" => "Opacity カーブ", "ko" => "Opacity 커브" },
-                                                current: app.brush_editor_draft.opacity_curve,
-                                            ) => app.set_brush_draft_krita_channel(
-                                                "opacity",
-                                                app.brush_editor_draft.opacity_dynamics_enabled,
-                                                app.brush_editor_draft.opacity_curve,
-                                                app.brush_editor_draft.opacity_sensor,
-                                                app.brush_editor_draft.curve_combine_mode,
+                                            Switch(
+                                                id: be_smudge_overlay,
+                                                label: tr! { "zh-Hans" => "跨图层采色", "zh-Hant" => "跨圖層採色", "en" => "Overlay Mode", "ja" => "レイヤー横断サンプリング", "ko" => "레이어 교차 샘플링" },
+                                                checked: app.brush_editor_draft.smudge_overlay,
+                                            ) => app.set_brush_draft_smudge(
+                                                app.brush_editor_draft.smudge_enabled,
+                                                app.brush_editor_draft.smudge_rate,
+                                                app.brush_editor_draft.color_rate,
+                                                app.brush_editor_draft.smudge_dulling,
+                                                app.brush_editor_draft.smudge_overlay,
                                             )
                                         }
+                                    }
+
+                                    Section(title: tr! { "zh-Hans" => "动力学与传感器曲线", "zh-Hant" => "動力學與感測器曲線", "en" => "Dynamics & Sensor Curves", "ja" => "ダイナミクスとセンサーカーブ", "ko" => "다이나믹 및 센서 커브" }) {
+                                        brush_dynamics_editor(app: app)
+                                    }
+
+                                    Section(title: tr! { "zh-Hans" => "双笔尖遮罩", "zh-Hant" => "雙筆尖遮罩", "en" => "Masked Brush", "ja" => "マスクブラシ", "ko" => "마스크 브러시" }) {
                                         Switch(
-                                            id: be_dyn_soft,
-                                            label: tr! { "zh-Hans" => "柔度动态 (Softness)", "zh-Hant" => "柔度動態 (Softness)", "en" => "Softness Dynamics", "ja" => "柔らかさ動的制御", "ko" => "부드러움 다이나믹" },
-                                            checked: app.brush_editor_draft.softness_dynamics_enabled,
-                                        ) => app.set_brush_draft_krita_channel(
-                                            "softness",
-                                            app.brush_editor_draft.softness_dynamics_enabled,
-                                            app.brush_editor_draft.softness_curve,
-                                            app.brush_editor_draft.softness_sensor,
-                                            app.brush_editor_draft.curve_combine_mode,
+                                            id: be_mask_on,
+                                            label: tr! { "zh-Hans" => "启用双笔尖遮罩", "zh-Hant" => "啟用雙筆尖遮罩", "en" => "Enable Masked Brush", "ja" => "マスクブラシ有効", "ko" => "마스크 브러시 사용" },
+                                            checked: app.brush_editor_draft.masked_brush_enabled,
+                                        ) => app.set_brush_draft_masked_brush(
+                                            app.brush_editor_draft.masked_brush_enabled,
+                                            app.brush_editor_draft.masked_brush_shape,
+                                            app.brush_editor_draft.masked_brush_shape_id,
+                                            app.brush_editor_draft.masked_brush_size_scale,
+                                            app.brush_editor_draft.masked_brush_hardness,
+                                            app.brush_editor_draft.masked_brush_ratio,
+                                            app.brush_editor_draft.masked_brush_rotation,
+                                            app.brush_editor_draft.masked_brush_rotation_jitter,
+                                            app.brush_editor_draft.masked_brush_scatter,
+                                            app.brush_editor_draft.masked_brush_blend_mode,
+                                            app.brush_editor_draft.masked_brush_opacity,
                                         )
+                                        if app.brush_editor_draft.masked_brush_enabled {
+                                            Picker(
+                                                id: be_mask_shape_id,
+                                                label: tr! { "zh-Hans" => "次笔尖素材", "zh-Hant" => "次筆尖素材", "en" => "Mask Tip", "ja" => "マスク先端", "ko" => "마스크 팁" },
+                                                selected: app.brush_editor_draft.masked_brush_shape_id,
+                                                items: app.brush_shapes,
+                                                key: id,
+                                                item_label: name,
+                                                style: menu,
+                                            ) => app.set_brush_draft_masked_brush(
+                                                app.brush_editor_draft.masked_brush_enabled,
+                                                if app.brush_editor_draft.masked_brush_shape_id == "triangle" { 1 }
+                                                else if app.brush_editor_draft.masked_brush_shape_id == "square" { 2 }
+                                                else if app.brush_editor_draft.masked_brush_shape_id == "star" { 3 }
+                                                else { 0 },
+                                                app.brush_editor_draft.masked_brush_shape_id,
+                                                app.brush_editor_draft.masked_brush_size_scale,
+                                                app.brush_editor_draft.masked_brush_hardness,
+                                                app.brush_editor_draft.masked_brush_ratio,
+                                                app.brush_editor_draft.masked_brush_rotation,
+                                                app.brush_editor_draft.masked_brush_rotation_jitter,
+                                                app.brush_editor_draft.masked_brush_scatter,
+                                                app.brush_editor_draft.masked_brush_blend_mode,
+                                                app.brush_editor_draft.masked_brush_opacity,
+                                            )
+                                            Flow(gap: 4) {
+                                                ForEach(items: app.brush_shapes, key: id) |sh| {
+                                                    if app.brush_editor_draft.masked_brush_shape_id == sh.id {
+                                                        Stack(variant: layer_row_active, width: 32, height: 32) {
+                                                            Tooltip(
+                                                                content: tr! { "zh-Hans" => "{t}", "zh-Hant" => "{t}", "en" => "{t}", "ja" => "{t}", "ko" => "{t}"; t: sh.name },
+                                                            ) {
+                                                                Button(
+                                                                    id: be_mask_tip_on,
+                                                                    label: sh.name,
+                                                                    variant: swatch_btn,
+                                                                ) {
+                                                                    Image(
+                                                                        source: sh.tip_preview_url,
+                                                                        width: 28,
+                                                                        height: 28,
+                                                                        fit: contain,
+                                                                        rendering: template,
+                                                                        label: sh.name,
+                                                                    )
+                                                                } => app.set_brush_draft_masked_brush(
+                                                                    app.brush_editor_draft.masked_brush_enabled,
+                                                                    if sh.id == "triangle" { 1 }
+                                                                    else if sh.id == "square" { 2 }
+                                                                    else if sh.id == "star" { 3 }
+                                                                    else { 0 },
+                                                                    sh.id,
+                                                                    app.brush_editor_draft.masked_brush_size_scale,
+                                                                    app.brush_editor_draft.masked_brush_hardness,
+                                                                    app.brush_editor_draft.masked_brush_ratio,
+                                                                    app.brush_editor_draft.masked_brush_rotation,
+                                                                    app.brush_editor_draft.masked_brush_rotation_jitter,
+                                                                    app.brush_editor_draft.masked_brush_scatter,
+                                                                    app.brush_editor_draft.masked_brush_blend_mode,
+                                                                    app.brush_editor_draft.masked_brush_opacity,
+                                                                )
+                                                            }
+                                                        }
+                                                    } else {
+                                                        Stack(variant: layer_row, width: 32, height: 32) {
+                                                            Tooltip(
+                                                                content: tr! { "zh-Hans" => "{t}", "zh-Hant" => "{t}", "en" => "{t}", "ja" => "{t}", "ko" => "{t}"; t: sh.name },
+                                                            ) {
+                                                                Button(
+                                                                    id: be_mask_tip_off,
+                                                                    label: sh.name,
+                                                                    variant: swatch_btn,
+                                                                ) {
+                                                                    Image(
+                                                                        source: sh.tip_preview_url,
+                                                                        width: 28,
+                                                                        height: 28,
+                                                                        fit: contain,
+                                                                        rendering: template,
+                                                                        label: sh.name,
+                                                                    )
+                                                                } => app.set_brush_draft_masked_brush(
+                                                                    app.brush_editor_draft.masked_brush_enabled,
+                                                                    if sh.id == "triangle" { 1 }
+                                                                    else if sh.id == "square" { 2 }
+                                                                    else if sh.id == "star" { 3 }
+                                                                    else { 0 },
+                                                                    sh.id,
+                                                                    app.brush_editor_draft.masked_brush_size_scale,
+                                                                    app.brush_editor_draft.masked_brush_hardness,
+                                                                    app.brush_editor_draft.masked_brush_ratio,
+                                                                    app.brush_editor_draft.masked_brush_rotation,
+                                                                    app.brush_editor_draft.masked_brush_rotation_jitter,
+                                                                    app.brush_editor_draft.masked_brush_scatter,
+                                                                    app.brush_editor_draft.masked_brush_blend_mode,
+                                                                    app.brush_editor_draft.masked_brush_opacity,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Row(gap: 4, align: center) {
+                                                Text(
+                                                    content: tr! { "zh-Hans" => "遮罩混合", "zh-Hant" => "遮罩混合", "en" => "Mask Blend", "ja" => "マスク合成", "ko" => "마스크 혼합" },
+                                                    style: caption,
+                                                    emphasis: secondary,
+                                                )
+                                                Spacer
+                                                if app.brush_editor_draft.masked_brush_blend_mode == 0 {
+                                                    Button(id: be_mb_mul_on, label: tr! { "zh-Hans" => "相乘", "zh-Hant" => "相乘", "en" => "Multiply", "ja" => "乗算", "ko" => "곱하기" }, height: 24, variant: sharp_primary) => app.set_brush_draft_masked_brush(app.brush_editor_draft.masked_brush_enabled, app.brush_editor_draft.masked_brush_shape, app.brush_editor_draft.masked_brush_shape_id, app.brush_editor_draft.masked_brush_size_scale, app.brush_editor_draft.masked_brush_hardness, app.brush_editor_draft.masked_brush_ratio, app.brush_editor_draft.masked_brush_rotation, app.brush_editor_draft.masked_brush_rotation_jitter, app.brush_editor_draft.masked_brush_scatter, 0, app.brush_editor_draft.masked_brush_opacity)
+                                                } else {
+                                                    Button(id: be_mb_mul_off, label: tr! { "zh-Hans" => "相乘", "zh-Hant" => "相乘", "en" => "Multiply", "ja" => "乗算", "ko" => "곱하기" }, height: 24, variant: sharp_btn) => app.set_brush_draft_masked_brush(app.brush_editor_draft.masked_brush_enabled, app.brush_editor_draft.masked_brush_shape, app.brush_editor_draft.masked_brush_shape_id, app.brush_editor_draft.masked_brush_size_scale, app.brush_editor_draft.masked_brush_hardness, app.brush_editor_draft.masked_brush_ratio, app.brush_editor_draft.masked_brush_rotation, app.brush_editor_draft.masked_brush_rotation_jitter, app.brush_editor_draft.masked_brush_scatter, 0, app.brush_editor_draft.masked_brush_opacity)
+                                                }
+                                                if app.brush_editor_draft.masked_brush_blend_mode == 1 {
+                                                    Button(id: be_mb_sub_on, label: tr! { "zh-Hans" => "相减", "zh-Hant" => "相減", "en" => "Subtract", "ja" => "減算", "ko" => "빼기" }, height: 24, variant: sharp_primary) => app.set_brush_draft_masked_brush(app.brush_editor_draft.masked_brush_enabled, app.brush_editor_draft.masked_brush_shape, app.brush_editor_draft.masked_brush_shape_id, app.brush_editor_draft.masked_brush_size_scale, app.brush_editor_draft.masked_brush_hardness, app.brush_editor_draft.masked_brush_ratio, app.brush_editor_draft.masked_brush_rotation, app.brush_editor_draft.masked_brush_rotation_jitter, app.brush_editor_draft.masked_brush_scatter, 1, app.brush_editor_draft.masked_brush_opacity)
+                                                } else {
+                                                    Button(id: be_mb_sub_off, label: tr! { "zh-Hans" => "相减", "zh-Hant" => "相減", "en" => "Subtract", "ja" => "減算", "ko" => "빼기" }, height: 24, variant: sharp_btn) => app.set_brush_draft_masked_brush(app.brush_editor_draft.masked_brush_enabled, app.brush_editor_draft.masked_brush_shape, app.brush_editor_draft.masked_brush_shape_id, app.brush_editor_draft.masked_brush_size_scale, app.brush_editor_draft.masked_brush_hardness, app.brush_editor_draft.masked_brush_ratio, app.brush_editor_draft.masked_brush_rotation, app.brush_editor_draft.masked_brush_rotation_jitter, app.brush_editor_draft.masked_brush_scatter, 1, app.brush_editor_draft.masked_brush_opacity)
+                                                }
+                                                if app.brush_editor_draft.masked_brush_blend_mode == 2 {
+                                                    Button(id: be_mb_drk_on, label: tr! { "zh-Hans" => "变暗", "zh-Hant" => "變暗", "en" => "Darken", "ja" => "比較(暗)", "ko" => "어둡게" }, height: 24, variant: sharp_primary) => app.set_brush_draft_masked_brush(app.brush_editor_draft.masked_brush_enabled, app.brush_editor_draft.masked_brush_shape, app.brush_editor_draft.masked_brush_shape_id, app.brush_editor_draft.masked_brush_size_scale, app.brush_editor_draft.masked_brush_hardness, app.brush_editor_draft.masked_brush_ratio, app.brush_editor_draft.masked_brush_rotation, app.brush_editor_draft.masked_brush_rotation_jitter, app.brush_editor_draft.masked_brush_scatter, 2, app.brush_editor_draft.masked_brush_opacity)
+                                                } else {
+                                                    Button(id: be_mb_drk_off, label: tr! { "zh-Hans" => "变暗", "zh-Hant" => "變暗", "en" => "Darken", "ja" => "比較(暗)", "ko" => "어둡게" }, height: 24, variant: sharp_btn) => app.set_brush_draft_masked_brush(app.brush_editor_draft.masked_brush_enabled, app.brush_editor_draft.masked_brush_shape, app.brush_editor_draft.masked_brush_shape_id, app.brush_editor_draft.masked_brush_size_scale, app.brush_editor_draft.masked_brush_hardness, app.brush_editor_draft.masked_brush_ratio, app.brush_editor_draft.masked_brush_rotation, app.brush_editor_draft.masked_brush_rotation_jitter, app.brush_editor_draft.masked_brush_scatter, 2, app.brush_editor_draft.masked_brush_opacity)
+                                                }
+                                                if app.brush_editor_draft.masked_brush_blend_mode == 3 {
+                                                    Button(id: be_mb_ad_on, label: tr! { "zh-Hans" => "透明变暗", "zh-Hant" => "透明變暗", "en" => "AlphaDarken", "ja" => "透過暗化", "ko" => "알파 어둡게" }, height: 24, variant: sharp_primary) => app.set_brush_draft_masked_brush(app.brush_editor_draft.masked_brush_enabled, app.brush_editor_draft.masked_brush_shape, app.brush_editor_draft.masked_brush_shape_id, app.brush_editor_draft.masked_brush_size_scale, app.brush_editor_draft.masked_brush_hardness, app.brush_editor_draft.masked_brush_ratio, app.brush_editor_draft.masked_brush_rotation, app.brush_editor_draft.masked_brush_rotation_jitter, app.brush_editor_draft.masked_brush_scatter, 3, app.brush_editor_draft.masked_brush_opacity)
+                                                } else {
+                                                    Button(id: be_mb_ad_off, label: tr! { "zh-Hans" => "透明变暗", "zh-Hant" => "透明變暗", "en" => "AlphaDarken", "ja" => "透過暗化", "ko" => "알파 어둡게" }, height: 24, variant: sharp_btn) => app.set_brush_draft_masked_brush(app.brush_editor_draft.masked_brush_enabled, app.brush_editor_draft.masked_brush_shape, app.brush_editor_draft.masked_brush_shape_id, app.brush_editor_draft.masked_brush_size_scale, app.brush_editor_draft.masked_brush_hardness, app.brush_editor_draft.masked_brush_ratio, app.brush_editor_draft.masked_brush_rotation, app.brush_editor_draft.masked_brush_rotation_jitter, app.brush_editor_draft.masked_brush_scatter, 3, app.brush_editor_draft.masked_brush_opacity)
+                                                }
+                                            }
+                                            Slider(
+                                                id: be_mb_scale,
+                                                label: tr! { "zh-Hans" => "缩放比例", "zh-Hant" => "縮放比例", "en" => "Size Scale", "ja" => "サイズ倍率", "ko" => "크기 비율" },
+                                                current: app.brush_editor_draft.masked_brush_size_scale,
+                                                continuous: true,
+                                                min: 0.05,
+                                                max: 4.0,
+                                                step: 0.05,
+                                            ) => app.set_brush_draft_masked_brush(
+                                                app.brush_editor_draft.masked_brush_enabled,
+                                                app.brush_editor_draft.masked_brush_shape,
+                                                app.brush_editor_draft.masked_brush_shape_id,
+                                                app.brush_editor_draft.masked_brush_size_scale,
+                                                app.brush_editor_draft.masked_brush_hardness,
+                                                app.brush_editor_draft.masked_brush_ratio,
+                                                app.brush_editor_draft.masked_brush_rotation,
+                                                app.brush_editor_draft.masked_brush_rotation_jitter,
+                                                app.brush_editor_draft.masked_brush_scatter,
+                                                app.brush_editor_draft.masked_brush_blend_mode,
+                                                app.brush_editor_draft.masked_brush_opacity,
+                                            )
+                                            Slider(
+                                                id: be_mb_opacity,
+                                                label: tr! { "zh-Hans" => "不透明度", "zh-Hant" => "不透明度", "en" => "Opacity", "ja" => "不透明度", "ko" => "불투명도" },
+                                                current: app.brush_editor_draft.masked_brush_opacity,
+                                                continuous: true,
+                                                min: 0.0,
+                                                max: 1.0,
+                                                step: 0.01,
+                                            ) => app.set_brush_draft_masked_brush(
+                                                app.brush_editor_draft.masked_brush_enabled,
+                                                app.brush_editor_draft.masked_brush_shape,
+                                                app.brush_editor_draft.masked_brush_shape_id,
+                                                app.brush_editor_draft.masked_brush_size_scale,
+                                                app.brush_editor_draft.masked_brush_hardness,
+                                                app.brush_editor_draft.masked_brush_ratio,
+                                                app.brush_editor_draft.masked_brush_rotation,
+                                                app.brush_editor_draft.masked_brush_rotation_jitter,
+                                                app.brush_editor_draft.masked_brush_scatter,
+                                                app.brush_editor_draft.masked_brush_blend_mode,
+                                                app.brush_editor_draft.masked_brush_opacity,
+                                            )
+                                            Slider(
+                                                id: be_mb_hard,
+                                                label: tr! { "zh-Hans" => "硬度", "zh-Hant" => "硬度", "en" => "Hardness", "ja" => "硬さ", "ko" => "경도" },
+                                                current: app.brush_editor_draft.masked_brush_hardness,
+                                                continuous: true,
+                                                min: 0.0,
+                                                max: 1.0,
+                                                step: 0.01,
+                                            ) => app.set_brush_draft_masked_brush(
+                                                app.brush_editor_draft.masked_brush_enabled,
+                                                app.brush_editor_draft.masked_brush_shape,
+                                                app.brush_editor_draft.masked_brush_shape_id,
+                                                app.brush_editor_draft.masked_brush_size_scale,
+                                                app.brush_editor_draft.masked_brush_hardness,
+                                                app.brush_editor_draft.masked_brush_ratio,
+                                                app.brush_editor_draft.masked_brush_rotation,
+                                                app.brush_editor_draft.masked_brush_rotation_jitter,
+                                                app.brush_editor_draft.masked_brush_scatter,
+                                                app.brush_editor_draft.masked_brush_blend_mode,
+                                                app.brush_editor_draft.masked_brush_opacity,
+                                            )
+                                            Slider(
+                                                id: be_mb_ratio,
+                                                label: tr! { "zh-Hans" => "圆度", "zh-Hant" => "圓度", "en" => "Ratio", "ja" => "比率", "ko" => "비율" },
+                                                current: app.brush_editor_draft.masked_brush_ratio,
+                                                continuous: true,
+                                                min: 0.01,
+                                                max: 1.0,
+                                                step: 0.01,
+                                            ) => app.set_brush_draft_masked_brush(
+                                                app.brush_editor_draft.masked_brush_enabled,
+                                                app.brush_editor_draft.masked_brush_shape,
+                                                app.brush_editor_draft.masked_brush_shape_id,
+                                                app.brush_editor_draft.masked_brush_size_scale,
+                                                app.brush_editor_draft.masked_brush_hardness,
+                                                app.brush_editor_draft.masked_brush_ratio,
+                                                app.brush_editor_draft.masked_brush_rotation,
+                                                app.brush_editor_draft.masked_brush_rotation_jitter,
+                                                app.brush_editor_draft.masked_brush_scatter,
+                                                app.brush_editor_draft.masked_brush_blend_mode,
+                                                app.brush_editor_draft.masked_brush_opacity,
+                                            )
+                                            Slider(
+                                                id: be_mb_rot,
+                                                label: tr! { "zh-Hans" => "基础旋转", "zh-Hant" => "基礎旋轉", "en" => "Rotation", "ja" => "基本回転", "ko" => "기본 회전" },
+                                                current: app.brush_editor_draft.masked_brush_rotation,
+                                                continuous: true,
+                                                min: -180.0,
+                                                max: 180.0,
+                                                step: 1.0,
+                                            ) => app.set_brush_draft_masked_brush(
+                                                app.brush_editor_draft.masked_brush_enabled,
+                                                app.brush_editor_draft.masked_brush_shape,
+                                                app.brush_editor_draft.masked_brush_shape_id,
+                                                app.brush_editor_draft.masked_brush_size_scale,
+                                                app.brush_editor_draft.masked_brush_hardness,
+                                                app.brush_editor_draft.masked_brush_ratio,
+                                                app.brush_editor_draft.masked_brush_rotation,
+                                                app.brush_editor_draft.masked_brush_rotation_jitter,
+                                                app.brush_editor_draft.masked_brush_scatter,
+                                                app.brush_editor_draft.masked_brush_blend_mode,
+                                                app.brush_editor_draft.masked_brush_opacity,
+                                            )
+                                            Slider(
+                                                id: be_mb_rot_jit,
+                                                label: tr! { "zh-Hans" => "旋转抖动", "zh-Hant" => "旋轉抖動", "en" => "Rotation Jitter", "ja" => "回転ジッター", "ko" => "회전 지터" },
+                                                current: app.brush_editor_draft.masked_brush_rotation_jitter,
+                                                continuous: true,
+                                                min: 0.0,
+                                                max: 1.0,
+                                                step: 0.01,
+                                            ) => app.set_brush_draft_masked_brush(
+                                                app.brush_editor_draft.masked_brush_enabled,
+                                                app.brush_editor_draft.masked_brush_shape,
+                                                app.brush_editor_draft.masked_brush_shape_id,
+                                                app.brush_editor_draft.masked_brush_size_scale,
+                                                app.brush_editor_draft.masked_brush_hardness,
+                                                app.brush_editor_draft.masked_brush_ratio,
+                                                app.brush_editor_draft.masked_brush_rotation,
+                                                app.brush_editor_draft.masked_brush_rotation_jitter,
+                                                app.brush_editor_draft.masked_brush_scatter,
+                                                app.brush_editor_draft.masked_brush_blend_mode,
+                                                app.brush_editor_draft.masked_brush_opacity,
+                                            )
+                                            Slider(
+                                                id: be_mb_scatter,
+                                                label: tr! { "zh-Hans" => "散射", "zh-Hant" => "散射", "en" => "Scatter", "ja" => "散布", "ko" => "분산" },
+                                                current: app.brush_editor_draft.masked_brush_scatter,
+                                                continuous: true,
+                                                min: 0.0,
+                                                max: 2.0,
+                                                step: 0.02,
+                                            ) => app.set_brush_draft_masked_brush(
+                                                app.brush_editor_draft.masked_brush_enabled,
+                                                app.brush_editor_draft.masked_brush_shape,
+                                                app.brush_editor_draft.masked_brush_shape_id,
+                                                app.brush_editor_draft.masked_brush_size_scale,
+                                                app.brush_editor_draft.masked_brush_hardness,
+                                                app.brush_editor_draft.masked_brush_ratio,
+                                                app.brush_editor_draft.masked_brush_rotation,
+                                                app.brush_editor_draft.masked_brush_rotation_jitter,
+                                                app.brush_editor_draft.masked_brush_scatter,
+                                                app.brush_editor_draft.masked_brush_blend_mode,
+                                                app.brush_editor_draft.masked_brush_opacity,
+                                            )
+                                        }
+                                    }
+
+                                    Section(title: tr! { "zh-Hans" => "纸张纹理", "zh-Hant" => "紙張紋理", "en" => "Pattern Texture", "ja" => "テクスチャ", "ko" => "패턴 텍스처" }) {
                                         Switch(
-                                            id: be_dyn_rot,
-                                            label: tr! { "zh-Hans" => "旋转动态 (Rotation)", "zh-Hant" => "旋轉動態 (Rotation)", "en" => "Rotation Dynamics", "ja" => "回転動的制御", "ko" => "회전 다이나믹" },
-                                            checked: app.brush_editor_draft.rotation_dynamics_enabled,
-                                        ) => app.set_brush_draft_krita_channel(
-                                            "rotation",
-                                            app.brush_editor_draft.rotation_dynamics_enabled,
-                                            app.brush_editor_draft.rotation_curve,
-                                            app.brush_editor_draft.rotation_sensor,
-                                            app.brush_editor_draft.curve_combine_mode,
+                                            id: be_pat_on,
+                                            label: tr! { "zh-Hans" => "启用纸张纹理", "zh-Hant" => "啟用紙張紋理", "en" => "Enable Pattern", "ja" => "テクスチャ有効", "ko" => "패턴 사용" },
+                                            checked: app.brush_editor_draft.pattern_enabled,
+                                        ) => app.set_brush_draft_pattern(
+                                            app.brush_editor_draft.pattern_enabled,
+                                            app.brush_editor_draft.pattern_id,
+                                            app.brush_editor_draft.pattern_scale,
+                                            app.brush_editor_draft.pattern_strength,
+                                            app.brush_editor_draft.pattern_mode,
+                                            app.brush_editor_draft.pattern_invert,
                                         )
+                                        if app.brush_editor_draft.pattern_enabled {
+                                            Row(gap: 6, align: center) {
+                                                Picker(
+                                                    id: be_pat_pick,
+                                                    label: tr! { "zh-Hans" => "纹理预设", "zh-Hant" => "紋理預設", "en" => "Pattern", "ja" => "パターン", "ko" => "패턴" },
+                                                    selected: app.brush_editor_draft.pattern_id,
+                                                    items: app.brush_patterns,
+                                                    key: id,
+                                                    item_label: name,
+                                                    style: menu,
+                                                ) => app.set_brush_draft_pattern(
+                                                    app.brush_editor_draft.pattern_enabled,
+                                                    app.brush_editor_draft.pattern_id,
+                                                    app.brush_editor_draft.pattern_scale,
+                                                    app.brush_editor_draft.pattern_strength,
+                                                    app.brush_editor_draft.pattern_mode,
+                                                    app.brush_editor_draft.pattern_invert,
+                                                )
+                                                Spacer
+                                                Button(
+                                                    id: be_pat_import,
+                                                    label: tr! { "zh-Hans" => "导入纹理…", "zh-Hant" => "匯入紋理…", "en" => "Import Pattern…", "ja" => "画像読込…", "ko" => "텍스처 가져오기…" },
+                                                    pick: draft.brush_pattern_file,
+                                                    files: "picture",
+                                                    height: 24,
+                                                    variant: sharp_btn,
+                                                ) => draft.brush_pattern_pick_trigger.add(1)
+                                            }
+                                            Flow(gap: 4) {
+                                                ForEach(items: app.brush_patterns, key: id) |pat| {
+                                                    if app.brush_editor_draft.pattern_id == pat.id {
+                                                        Stack(variant: layer_row_active) {
+                                                            Button(
+                                                                id: be_pat_thumb_on,
+                                                                label: pat.name,
+                                                                variant: layer_row_body,
+                                                            ) {
+                                                                Row(gap: 4, padding_x: 4, padding_y: 2, align: center) {
+                                                                    Image(
+                                                                        source: pat.preview_url,
+                                                                        width: 24,
+                                                                        height: 24,
+                                                                        fit: cover,
+                                                                        label: pat.name,
+                                                                    )
+                                                                    Text(content: pat.name, style: caption2, bold: true, lines: 1)
+                                                                }
+                                                            } => app.set_brush_draft_pattern(
+                                                                app.brush_editor_draft.pattern_enabled,
+                                                                pat.id,
+                                                                app.brush_editor_draft.pattern_scale,
+                                                                app.brush_editor_draft.pattern_strength,
+                                                                app.brush_editor_draft.pattern_mode,
+                                                                app.brush_editor_draft.pattern_invert,
+                                                            )
+                                                        }
+                                                    } else {
+                                                        Stack(variant: layer_row) {
+                                                            Button(
+                                                                id: be_pat_thumb_off,
+                                                                label: pat.name,
+                                                                variant: layer_row_body,
+                                                            ) {
+                                                                Row(gap: 4, padding_x: 4, padding_y: 2, align: center) {
+                                                                    Image(
+                                                                        source: pat.preview_url,
+                                                                        width: 24,
+                                                                        height: 24,
+                                                                        fit: cover,
+                                                                        label: pat.name,
+                                                                    )
+                                                                    Text(content: pat.name, style: caption2, emphasis: secondary, lines: 1)
+                                                                }
+                                                            } => app.set_brush_draft_pattern(
+                                                                app.brush_editor_draft.pattern_enabled,
+                                                                pat.id,
+                                                                app.brush_editor_draft.pattern_scale,
+                                                                app.brush_editor_draft.pattern_strength,
+                                                                app.brush_editor_draft.pattern_mode,
+                                                                app.brush_editor_draft.pattern_invert,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            Row(gap: 4, align: center) {
+                                                Text(
+                                                    content: tr! { "zh-Hans" => "纹理混合", "zh-Hant" => "紋理混合", "en" => "Mode", "ja" => "合成", "ko" => "모드" },
+                                                    style: caption,
+                                                    emphasis: secondary,
+                                                )
+                                                Spacer
+                                                if app.brush_editor_draft.pattern_mode == 0 {
+                                                    Button(id: be_pat_mul_on, label: tr! { "zh-Hans" => "相乘", "zh-Hant" => "相乘", "en" => "Multiply", "ja" => "乗算", "ko" => "곱하기" }, height: 24, variant: sharp_primary) => app.set_brush_draft_pattern(app.brush_editor_draft.pattern_enabled, app.brush_editor_draft.pattern_id, app.brush_editor_draft.pattern_scale, app.brush_editor_draft.pattern_strength, 0, app.brush_editor_draft.pattern_invert)
+                                                } else {
+                                                    Button(id: be_pat_mul_off, label: tr! { "zh-Hans" => "相乘", "zh-Hant" => "相乘", "en" => "Multiply", "ja" => "乗算", "ko" => "곱하기" }, height: 24, variant: sharp_btn) => app.set_brush_draft_pattern(app.brush_editor_draft.pattern_enabled, app.brush_editor_draft.pattern_id, app.brush_editor_draft.pattern_scale, app.brush_editor_draft.pattern_strength, 0, app.brush_editor_draft.pattern_invert)
+                                                }
+                                                if app.brush_editor_draft.pattern_mode == 1 {
+                                                    Button(id: be_pat_sub_on, label: tr! { "zh-Hans" => "相减", "zh-Hant" => "相減", "en" => "Subtract", "ja" => "減算", "ko" => "빼기" }, height: 24, variant: sharp_primary) => app.set_brush_draft_pattern(app.brush_editor_draft.pattern_enabled, app.brush_editor_draft.pattern_id, app.brush_editor_draft.pattern_scale, app.brush_editor_draft.pattern_strength, 1, app.brush_editor_draft.pattern_invert)
+                                                } else {
+                                                    Button(id: be_pat_sub_off, label: tr! { "zh-Hans" => "相减", "zh-Hant" => "相減", "en" => "Subtract", "ja" => "減算", "ko" => "빼기" }, height: 24, variant: sharp_btn) => app.set_brush_draft_pattern(app.brush_editor_draft.pattern_enabled, app.brush_editor_draft.pattern_id, app.brush_editor_draft.pattern_scale, app.brush_editor_draft.pattern_strength, 1, app.brush_editor_draft.pattern_invert)
+                                                }
+                                                if app.brush_editor_draft.pattern_mode == 2 {
+                                                    Button(id: be_pat_cut_on, label: tr! { "zh-Hans" => "硬截断", "zh-Hant" => "硬截斷", "en" => "Cutoff", "ja" => "カットオフ", "ko" => "컷오프" }, height: 24, variant: sharp_primary) => app.set_brush_draft_pattern(app.brush_editor_draft.pattern_enabled, app.brush_editor_draft.pattern_id, app.brush_editor_draft.pattern_scale, app.brush_editor_draft.pattern_strength, 2, app.brush_editor_draft.pattern_invert)
+                                                } else {
+                                                    Button(id: be_pat_cut_off, label: tr! { "zh-Hans" => "硬截断", "zh-Hant" => "硬截斷", "en" => "Cutoff", "ja" => "カットオフ", "ko" => "컷오프" }, height: 24, variant: sharp_btn) => app.set_brush_draft_pattern(app.brush_editor_draft.pattern_enabled, app.brush_editor_draft.pattern_id, app.brush_editor_draft.pattern_scale, app.brush_editor_draft.pattern_strength, 2, app.brush_editor_draft.pattern_invert)
+                                                }
+                                            }
+                                            Slider(
+                                                id: be_pat_scale,
+                                                label: tr! { "zh-Hans" => "缩放", "zh-Hant" => "縮放", "en" => "Scale", "ja" => "拡大率", "ko" => "크기" },
+                                                current: app.brush_editor_draft.pattern_scale,
+                                                continuous: true,
+                                                min: 0.1,
+                                                max: 10.0,
+                                                step: 0.05,
+                                            ) => app.set_brush_draft_pattern(
+                                                app.brush_editor_draft.pattern_enabled,
+                                                app.brush_editor_draft.pattern_id,
+                                                app.brush_editor_draft.pattern_scale,
+                                                app.brush_editor_draft.pattern_strength,
+                                                app.brush_editor_draft.pattern_mode,
+                                                app.brush_editor_draft.pattern_invert,
+                                            )
+                                            Slider(
+                                                id: be_pat_str,
+                                                label: tr! { "zh-Hans" => "强度", "zh-Hant" => "強度", "en" => "Strength", "ja" => "強さ", "ko" => "강도" },
+                                                current: app.brush_editor_draft.pattern_strength,
+                                                continuous: true,
+                                                min: 0.0,
+                                                max: 1.0,
+                                                step: 0.01,
+                                            ) => app.set_brush_draft_pattern(
+                                                app.brush_editor_draft.pattern_enabled,
+                                                app.brush_editor_draft.pattern_id,
+                                                app.brush_editor_draft.pattern_scale,
+                                                app.brush_editor_draft.pattern_strength,
+                                                app.brush_editor_draft.pattern_mode,
+                                                app.brush_editor_draft.pattern_invert,
+                                            )
+                                            Switch(
+                                                id: be_pat_inv,
+                                                label: tr! { "zh-Hans" => "反相", "zh-Hant" => "反相", "en" => "Invert", "ja" => "反転", "ko" => "반전" },
+                                                checked: app.brush_editor_draft.pattern_invert,
+                                            ) => app.set_brush_draft_pattern(
+                                                app.brush_editor_draft.pattern_enabled,
+                                                app.brush_editor_draft.pattern_id,
+                                                app.brush_editor_draft.pattern_scale,
+                                                app.brush_editor_draft.pattern_strength,
+                                                app.brush_editor_draft.pattern_mode,
+                                                app.brush_editor_draft.pattern_invert,
+                                            )
+                                        }
+                                    }
+
+                                    Section(title: tr! { "zh-Hans" => "色彩抖动", "zh-Hant" => "色彩抖動", "en" => "Color Jitter", "ja" => "カラー揺らぎ", "ko" => "색상 지터" }) {
                                         Switch(
-                                            id: be_dyn_ratio,
-                                            label: tr! { "zh-Hans" => "宽高比动态 (Ratio)", "zh-Hant" => "寬高比動態 (Ratio)", "en" => "Ratio Dynamics", "ja" => "比率動的制御", "ko" => "비율 다이나믹" },
-                                            checked: app.brush_editor_draft.ratio_dynamics_enabled,
-                                        ) => app.set_brush_draft_krita_channel(
-                                            "ratio",
-                                            app.brush_editor_draft.ratio_dynamics_enabled,
-                                            app.brush_editor_draft.ratio_curve,
-                                            app.brush_editor_draft.ratio_sensor,
-                                            app.brush_editor_draft.curve_combine_mode,
+                                            id: be_cj_on,
+                                            label: tr! { "zh-Hans" => "启用色彩抖动", "zh-Hant" => "啟用色彩抖動", "en" => "Enable Color Jitter", "ja" => "カラー揺らぎ有効", "ko" => "색상 지터 사용" },
+                                            checked: app.brush_editor_draft.color_dynamics_enabled,
+                                        ) => app.set_brush_draft_color_jitter(
+                                            app.brush_editor_draft.color_dynamics_enabled,
+                                            app.brush_editor_draft.hue_jitter,
+                                            app.brush_editor_draft.saturation_jitter,
+                                            app.brush_editor_draft.value_jitter,
                                         )
+                                        if app.brush_editor_draft.color_dynamics_enabled {
+                                            Slider(
+                                                id: be_cj_hue,
+                                                label: tr! { "zh-Hans" => "色相抖动", "zh-Hant" => "色相抖動", "en" => "Hue Jitter", "ja" => "色相揺らぎ", "ko" => "색조 지터" },
+                                                current: app.brush_editor_draft.hue_jitter,
+                                                continuous: true,
+                                                min: 0.0,
+                                                max: 1.0,
+                                                step: 0.01,
+                                            ) => app.set_brush_draft_color_jitter(
+                                                app.brush_editor_draft.color_dynamics_enabled,
+                                                app.brush_editor_draft.hue_jitter,
+                                                app.brush_editor_draft.saturation_jitter,
+                                                app.brush_editor_draft.value_jitter,
+                                            )
+                                            Slider(
+                                                id: be_cj_sat,
+                                                label: tr! { "zh-Hans" => "饱和度抖动", "zh-Hant" => "飽和度抖動", "en" => "Saturation Jitter", "ja" => "彩度揺らぎ", "ko" => "채도 지터" },
+                                                current: app.brush_editor_draft.saturation_jitter,
+                                                continuous: true,
+                                                min: 0.0,
+                                                max: 1.0,
+                                                step: 0.01,
+                                            ) => app.set_brush_draft_color_jitter(
+                                                app.brush_editor_draft.color_dynamics_enabled,
+                                                app.brush_editor_draft.hue_jitter,
+                                                app.brush_editor_draft.saturation_jitter,
+                                                app.brush_editor_draft.value_jitter,
+                                            )
+                                            Slider(
+                                                id: be_cj_val,
+                                                label: tr! { "zh-Hans" => "明度抖动", "zh-Hant" => "明度抖動", "en" => "Value Jitter", "ja" => "明度揺らぎ", "ko" => "명도 지터" },
+                                                current: app.brush_editor_draft.value_jitter,
+                                                continuous: true,
+                                                min: 0.0,
+                                                max: 1.0,
+                                                step: 0.01,
+                                            ) => app.set_brush_draft_color_jitter(
+                                                app.brush_editor_draft.color_dynamics_enabled,
+                                                app.brush_editor_draft.hue_jitter,
+                                                app.brush_editor_draft.saturation_jitter,
+                                                app.brush_editor_draft.value_jitter,
+                                            )
+                                        }
                                     }
 
                                     Section(title: tr! { "zh-Hans" => "中空描边", "zh-Hant" => "中空描邊", "en" => "Hollow Stroke", "ja" => "中抜き線", "ko" => "속빈 선" }) {
@@ -3142,6 +3761,447 @@ pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -
                 }
             }
         } => app.close_dialog()
+    }
+}
+
+/// Full 11-channel Brush Studio dynamics panel with graphical spline curve editor (`NativeView(id: curve_editor)`).
+#[component]
+pub fn brush_dynamics_editor(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Column(gap: 8) {
+            // 11-channel switcher bar
+            Flow(gap: 4) {
+                // 1. Size
+                if app.brush_editor_curve_channel == "size" || app.brush_editor_curve_channel == "" {
+                    Button(id: be_ch_size_on, label: tr! { "zh-Hans" => "大小", "zh-Hant" => "大小", "en" => "Size", "ja" => "サイズ", "ko" => "크기" }, height: 24, variant: sharp_primary) => app.set_brush_editor_curve_channel("size")
+                } else {
+                    Button(id: be_ch_size_off, label: tr! { "zh-Hans" => "大小", "zh-Hant" => "大小", "en" => "Size", "ja" => "サイズ", "ko" => "크기" }, height: 24, variant: sharp_btn) {
+                        Row(gap: 4, align: center) {
+                            if app.brush_editor_draft.size_dynamics_enabled {
+                                Stack(variant: filter_pending_dot, width: 5, height: 5) {}
+                            }
+                            Text(content: tr! { "zh-Hans" => "大小", "zh-Hant" => "大小", "en" => "Size", "ja" => "サイズ", "ko" => "크기" }, style: caption, lines: 1)
+                        }
+                    } => app.set_brush_editor_curve_channel("size")
+                }
+                // 2. Opacity
+                if app.brush_editor_curve_channel == "opacity" {
+                    Button(id: be_ch_op_on, label: tr! { "zh-Hans" => "不透明度", "zh-Hant" => "不透明度", "en" => "Opacity", "ja" => "不透明度", "ko" => "불투명도" }, height: 24, variant: sharp_primary) => app.set_brush_editor_curve_channel("opacity")
+                } else {
+                    Button(id: be_ch_op_off, label: tr! { "zh-Hans" => "不透明度", "zh-Hant" => "不透明度", "en" => "Opacity", "ja" => "不透明度", "ko" => "불투명도" }, height: 24, variant: sharp_btn) {
+                        Row(gap: 4, align: center) {
+                            if app.brush_editor_draft.opacity_dynamics_enabled {
+                                Stack(variant: filter_pending_dot, width: 5, height: 5) {}
+                            }
+                            Text(content: tr! { "zh-Hans" => "不透明度", "zh-Hant" => "不透明度", "en" => "Opacity", "ja" => "不透明度", "ko" => "불투명도" }, style: caption, lines: 1)
+                        }
+                    } => app.set_brush_editor_curve_channel("opacity")
+                }
+                // 3. Flow
+                if app.brush_editor_curve_channel == "flow" {
+                    Button(id: be_ch_flow_on, label: tr! { "zh-Hans" => "流量", "zh-Hant" => "流量", "en" => "Flow", "ja" => "流量", "ko" => "흐름" }, height: 24, variant: sharp_primary) => app.set_brush_editor_curve_channel("flow")
+                } else {
+                    Button(id: be_ch_flow_off, label: tr! { "zh-Hans" => "流量", "zh-Hant" => "流量", "en" => "Flow", "ja" => "流量", "ko" => "흐름" }, height: 24, variant: sharp_btn) {
+                        Row(gap: 4, align: center) {
+                            if app.brush_editor_draft.flow_dynamics_enabled {
+                                Stack(variant: filter_pending_dot, width: 5, height: 5) {}
+                            }
+                            Text(content: tr! { "zh-Hans" => "流量", "zh-Hant" => "流量", "en" => "Flow", "ja" => "流量", "ko" => "흐름" }, style: caption, lines: 1)
+                        }
+                    } => app.set_brush_editor_curve_channel("flow")
+                }
+                // 4. Softness
+                if app.brush_editor_curve_channel == "softness" {
+                    Button(id: be_ch_soft_on, label: tr! { "zh-Hans" => "柔边", "zh-Hant" => "柔邊", "en" => "Softness", "ja" => "柔らかさ", "ko" => "부드러움" }, height: 24, variant: sharp_primary) => app.set_brush_editor_curve_channel("softness")
+                } else {
+                    Button(id: be_ch_soft_off, label: tr! { "zh-Hans" => "柔边", "zh-Hant" => "柔邊", "en" => "Softness", "ja" => "柔らかさ", "ko" => "부드러움" }, height: 24, variant: sharp_btn) {
+                        Row(gap: 4, align: center) {
+                            if app.brush_editor_draft.softness_dynamics_enabled {
+                                Stack(variant: filter_pending_dot, width: 5, height: 5) {}
+                            }
+                            Text(content: tr! { "zh-Hans" => "柔边", "zh-Hant" => "柔邊", "en" => "Softness", "ja" => "柔らかさ", "ko" => "부드러움" }, style: caption, lines: 1)
+                        }
+                    } => app.set_brush_editor_curve_channel("softness")
+                }
+                // 5. Rotation
+                if app.brush_editor_curve_channel == "rotation" {
+                    Button(id: be_ch_rot_on, label: tr! { "zh-Hans" => "旋转", "zh-Hant" => "旋轉", "en" => "Rotation", "ja" => "回転", "ko" => "회전" }, height: 24, variant: sharp_primary) => app.set_brush_editor_curve_channel("rotation")
+                } else {
+                    Button(id: be_ch_rot_off, label: tr! { "zh-Hans" => "旋转", "zh-Hant" => "旋轉", "en" => "Rotation", "ja" => "回転", "ko" => "회전" }, height: 24, variant: sharp_btn) {
+                        Row(gap: 4, align: center) {
+                            if app.brush_editor_draft.rotation_dynamics_enabled {
+                                Stack(variant: filter_pending_dot, width: 5, height: 5) {}
+                            }
+                            Text(content: tr! { "zh-Hans" => "旋转", "zh-Hant" => "旋轉", "en" => "Rotation", "ja" => "回転", "ko" => "회전" }, style: caption, lines: 1)
+                        }
+                    } => app.set_brush_editor_curve_channel("rotation")
+                }
+                // 6. Ratio
+                if app.brush_editor_curve_channel == "ratio" {
+                    Button(id: be_ch_ratio_on, label: tr! { "zh-Hans" => "圆度", "zh-Hant" => "圓度", "en" => "Ratio", "ja" => "比率", "ko" => "비율" }, height: 24, variant: sharp_primary) => app.set_brush_editor_curve_channel("ratio")
+                } else {
+                    Button(id: be_ch_ratio_off, label: tr! { "zh-Hans" => "圆度", "zh-Hant" => "圓度", "en" => "Ratio", "ja" => "比率", "ko" => "비율" }, height: 24, variant: sharp_btn) {
+                        Row(gap: 4, align: center) {
+                            if app.brush_editor_draft.ratio_dynamics_enabled {
+                                Stack(variant: filter_pending_dot, width: 5, height: 5) {}
+                            }
+                            Text(content: tr! { "zh-Hans" => "圆度", "zh-Hant" => "圓度", "en" => "Ratio", "ja" => "比率", "ko" => "비율" }, style: caption, lines: 1)
+                        }
+                    } => app.set_brush_editor_curve_channel("ratio")
+                }
+                // 7. Spacing
+                if app.brush_editor_curve_channel == "spacing" {
+                    Button(id: be_ch_sp_on, label: tr! { "zh-Hans" => "间距", "zh-Hant" => "間距", "en" => "Spacing", "ja" => "間隔", "ko" => "간격" }, height: 24, variant: sharp_primary) => app.set_brush_editor_curve_channel("spacing")
+                } else {
+                    Button(id: be_ch_sp_off, label: tr! { "zh-Hans" => "间距", "zh-Hant" => "間距", "en" => "Spacing", "ja" => "間隔", "ko" => "간격" }, height: 24, variant: sharp_btn) {
+                        Row(gap: 4, align: center) {
+                            if app.brush_editor_draft.spacing_dynamics_enabled {
+                                Stack(variant: filter_pending_dot, width: 5, height: 5) {}
+                            }
+                            Text(content: tr! { "zh-Hans" => "间距", "zh-Hant" => "間距", "en" => "Spacing", "ja" => "間隔", "ko" => "간격" }, style: caption, lines: 1)
+                        }
+                    } => app.set_brush_editor_curve_channel("spacing")
+                }
+                // 8. Scatter
+                if app.brush_editor_curve_channel == "scatter" {
+                    Button(id: be_ch_sc_on, label: tr! { "zh-Hans" => "散射", "zh-Hant" => "散射", "en" => "Scatter", "ja" => "散布", "ko" => "분산" }, height: 24, variant: sharp_primary) => app.set_brush_editor_curve_channel("scatter")
+                } else {
+                    Button(id: be_ch_sc_off, label: tr! { "zh-Hans" => "散射", "zh-Hant" => "散射", "en" => "Scatter", "ja" => "散布", "ko" => "분산" }, height: 24, variant: sharp_btn) {
+                        Row(gap: 4, align: center) {
+                            if app.brush_editor_draft.scatter_dynamics_enabled {
+                                Stack(variant: filter_pending_dot, width: 5, height: 5) {}
+                            }
+                            Text(content: tr! { "zh-Hans" => "散射", "zh-Hant" => "散射", "en" => "Scatter", "ja" => "散布", "ko" => "분산" }, style: caption, lines: 1)
+                        }
+                    } => app.set_brush_editor_curve_channel("scatter")
+                }
+                // 9. Hue
+                if app.brush_editor_curve_channel == "hue" {
+                    Button(id: be_ch_hue_on, label: tr! { "zh-Hans" => "色相", "zh-Hant" => "色相", "en" => "Hue", "ja" => "色相", "ko" => "색조" }, height: 24, variant: sharp_primary) => app.set_brush_editor_curve_channel("hue")
+                } else {
+                    Button(id: be_ch_hue_off, label: tr! { "zh-Hans" => "色相", "zh-Hant" => "色相", "en" => "Hue", "ja" => "色相", "ko" => "색조" }, height: 24, variant: sharp_btn) {
+                        Row(gap: 4, align: center) {
+                            if app.brush_editor_draft.hue_dynamics_enabled {
+                                Stack(variant: filter_pending_dot, width: 5, height: 5) {}
+                            }
+                            Text(content: tr! { "zh-Hans" => "色相", "zh-Hant" => "色相", "en" => "Hue", "ja" => "色相", "ko" => "색조" }, style: caption, lines: 1)
+                        }
+                    } => app.set_brush_editor_curve_channel("hue")
+                }
+                // 10. Saturation
+                if app.brush_editor_curve_channel == "saturation" {
+                    Button(id: be_ch_sat_on, label: tr! { "zh-Hans" => "饱和度", "zh-Hant" => "飽和度", "en" => "Saturation", "ja" => "彩度", "ko" => "채도" }, height: 24, variant: sharp_primary) => app.set_brush_editor_curve_channel("saturation")
+                } else {
+                    Button(id: be_ch_sat_off, label: tr! { "zh-Hans" => "饱和度", "zh-Hant" => "飽和度", "en" => "Saturation", "ja" => "彩度", "ko" => "채도" }, height: 24, variant: sharp_btn) {
+                        Row(gap: 4, align: center) {
+                            if app.brush_editor_draft.saturation_dynamics_enabled {
+                                Stack(variant: filter_pending_dot, width: 5, height: 5) {}
+                            }
+                            Text(content: tr! { "zh-Hans" => "饱和度", "zh-Hant" => "飽和度", "en" => "Saturation", "ja" => "彩度", "ko" => "채도" }, style: caption, lines: 1)
+                        }
+                    } => app.set_brush_editor_curve_channel("saturation")
+                }
+                // 11. Value
+                if app.brush_editor_curve_channel == "value" {
+                    Button(id: be_ch_val_on, label: tr! { "zh-Hans" => "明度", "zh-Hant" => "明度", "en" => "Value", "ja" => "明度", "ko" => "명도" }, height: 24, variant: sharp_primary) => app.set_brush_editor_curve_channel("value")
+                } else {
+                    Button(id: be_ch_val_off, label: tr! { "zh-Hans" => "明度", "zh-Hant" => "明度", "en" => "Value", "ja" => "明度", "ko" => "명도" }, height: 24, variant: sharp_btn) {
+                        Row(gap: 4, align: center) {
+                            if app.brush_editor_draft.value_dynamics_enabled {
+                                Stack(variant: filter_pending_dot, width: 5, height: 5) {}
+                            }
+                            Text(content: tr! { "zh-Hans" => "明度", "zh-Hant" => "明度", "en" => "Value", "ja" => "明度", "ko" => "명도" }, style: caption, lines: 1)
+                        }
+                    } => app.set_brush_editor_curve_channel("value")
+                }
+            }
+
+            // Active channel enable switch + sensor & combine mode selectors
+            if app.brush_editor_curve_channel == "opacity" {
+                Switch(
+                    id: be_dyn_op,
+                    label: tr! { "zh-Hans" => "启用不透明度动态", "zh-Hant" => "啟用不透明度動態", "en" => "Enable Opacity Dynamics", "ja" => "不透明度動的制御を有効", "ko" => "불투명도 다이나믹 사용" },
+                    checked: app.brush_editor_draft.opacity_dynamics_enabled,
+                ) => app.set_brush_draft_dynamics_channel("opacity", app.brush_editor_draft.opacity_dynamics_enabled, app.brush_editor_draft.opacity_curve, app.brush_editor_draft.opacity_sensor, app.brush_editor_draft.curve_combine_mode)
+                brush_curve_sensor_bar(app: app, channel_id: "opacity", enabled: app.brush_editor_draft.opacity_dynamics_enabled, curve: app.brush_editor_draft.opacity_curve, sensor: app.brush_editor_draft.opacity_sensor, combine_mode: app.brush_editor_draft.curve_combine_mode)
+            } else if app.brush_editor_curve_channel == "flow" {
+                Switch(
+                    id: be_dyn_flow,
+                    label: tr! { "zh-Hans" => "启用流量动态", "zh-Hant" => "啟用流量動態", "en" => "Enable Flow Dynamics", "ja" => "流量動的制御を有効", "ko" => "흐름 다이나믹 사용" },
+                    checked: app.brush_editor_draft.flow_dynamics_enabled,
+                ) => app.set_brush_draft_dynamics_channel("flow", app.brush_editor_draft.flow_dynamics_enabled, app.brush_editor_draft.flow_curve, app.brush_editor_draft.flow_sensor, app.brush_editor_draft.curve_combine_mode)
+                brush_curve_sensor_bar(app: app, channel_id: "flow", enabled: app.brush_editor_draft.flow_dynamics_enabled, curve: app.brush_editor_draft.flow_curve, sensor: app.brush_editor_draft.flow_sensor, combine_mode: app.brush_editor_draft.curve_combine_mode)
+            } else if app.brush_editor_curve_channel == "softness" {
+                Switch(
+                    id: be_dyn_soft,
+                    label: tr! { "zh-Hans" => "启用柔边动态", "zh-Hant" => "啟用柔邊動態", "en" => "Enable Softness Dynamics", "ja" => "柔らかさ動的制御を有効", "ko" => "부드러움 다이나믹 사용" },
+                    checked: app.brush_editor_draft.softness_dynamics_enabled,
+                ) => app.set_brush_draft_dynamics_channel("softness", app.brush_editor_draft.softness_dynamics_enabled, app.brush_editor_draft.softness_curve, app.brush_editor_draft.softness_sensor, app.brush_editor_draft.curve_combine_mode)
+                brush_curve_sensor_bar(app: app, channel_id: "softness", enabled: app.brush_editor_draft.softness_dynamics_enabled, curve: app.brush_editor_draft.softness_curve, sensor: app.brush_editor_draft.softness_sensor, combine_mode: app.brush_editor_draft.curve_combine_mode)
+            } else if app.brush_editor_curve_channel == "rotation" {
+                Switch(
+                    id: be_dyn_rot,
+                    label: tr! { "zh-Hans" => "启用旋转动态", "zh-Hant" => "啟用旋轉動態", "en" => "Enable Rotation Dynamics", "ja" => "回転動的制御を有効", "ko" => "회전 다이나믹 사용" },
+                    checked: app.brush_editor_draft.rotation_dynamics_enabled,
+                ) => app.set_brush_draft_dynamics_channel("rotation", app.brush_editor_draft.rotation_dynamics_enabled, app.brush_editor_draft.rotation_curve, app.brush_editor_draft.rotation_sensor, app.brush_editor_draft.curve_combine_mode)
+                brush_curve_sensor_bar(app: app, channel_id: "rotation", enabled: app.brush_editor_draft.rotation_dynamics_enabled, curve: app.brush_editor_draft.rotation_curve, sensor: app.brush_editor_draft.rotation_sensor, combine_mode: app.brush_editor_draft.curve_combine_mode)
+            } else if app.brush_editor_curve_channel == "ratio" {
+                Switch(
+                    id: be_dyn_ratio,
+                    label: tr! { "zh-Hans" => "启用圆度动态", "zh-Hant" => "啟用圓度動態", "en" => "Enable Ratio Dynamics", "ja" => "比率動的制御を有効", "ko" => "비율 다이나믹 사용" },
+                    checked: app.brush_editor_draft.ratio_dynamics_enabled,
+                ) => app.set_brush_draft_dynamics_channel("ratio", app.brush_editor_draft.ratio_dynamics_enabled, app.brush_editor_draft.ratio_curve, app.brush_editor_draft.ratio_sensor, app.brush_editor_draft.curve_combine_mode)
+                brush_curve_sensor_bar(app: app, channel_id: "ratio", enabled: app.brush_editor_draft.ratio_dynamics_enabled, curve: app.brush_editor_draft.ratio_curve, sensor: app.brush_editor_draft.ratio_sensor, combine_mode: app.brush_editor_draft.curve_combine_mode)
+            } else if app.brush_editor_curve_channel == "spacing" {
+                Switch(
+                    id: be_dyn_sp,
+                    label: tr! { "zh-Hans" => "启用间距动态", "zh-Hant" => "啟用間距動態", "en" => "Enable Spacing Dynamics", "ja" => "間隔動的制御を有効", "ko" => "간격 다이나믹 사용" },
+                    checked: app.brush_editor_draft.spacing_dynamics_enabled,
+                ) => app.set_brush_draft_dynamics_channel("spacing", app.brush_editor_draft.spacing_dynamics_enabled, app.brush_editor_draft.spacing_curve, app.brush_editor_draft.spacing_sensor, app.brush_editor_draft.curve_combine_mode)
+                brush_curve_sensor_bar(app: app, channel_id: "spacing", enabled: app.brush_editor_draft.spacing_dynamics_enabled, curve: app.brush_editor_draft.spacing_curve, sensor: app.brush_editor_draft.spacing_sensor, combine_mode: app.brush_editor_draft.curve_combine_mode)
+            } else if app.brush_editor_curve_channel == "scatter" {
+                Switch(
+                    id: be_dyn_sc,
+                    label: tr! { "zh-Hans" => "启用散射动态", "zh-Hant" => "啟用散射動態", "en" => "Enable Scatter Dynamics", "ja" => "散布動的制御を有効", "ko" => "분산 다이나믹 사용" },
+                    checked: app.brush_editor_draft.scatter_dynamics_enabled,
+                ) => app.set_brush_draft_dynamics_channel("scatter", app.brush_editor_draft.scatter_dynamics_enabled, app.brush_editor_draft.scatter_curve, app.brush_editor_draft.scatter_sensor, app.brush_editor_draft.curve_combine_mode)
+                brush_curve_sensor_bar(app: app, channel_id: "scatter", enabled: app.brush_editor_draft.scatter_dynamics_enabled, curve: app.brush_editor_draft.scatter_curve, sensor: app.brush_editor_draft.scatter_sensor, combine_mode: app.brush_editor_draft.curve_combine_mode)
+            } else if app.brush_editor_curve_channel == "hue" {
+                Switch(
+                    id: be_dyn_hue,
+                    label: tr! { "zh-Hans" => "启用色相动态", "zh-Hant" => "啟用色相動態", "en" => "Enable Hue Dynamics", "ja" => "色相動的制御を有効", "ko" => "색조 다이나믹 사용" },
+                    checked: app.brush_editor_draft.hue_dynamics_enabled,
+                ) => app.set_brush_draft_dynamics_channel("hue", app.brush_editor_draft.hue_dynamics_enabled, app.brush_editor_draft.hue_curve, app.brush_editor_draft.hue_sensor, app.brush_editor_draft.curve_combine_mode)
+                brush_curve_sensor_bar(app: app, channel_id: "hue", enabled: app.brush_editor_draft.hue_dynamics_enabled, curve: app.brush_editor_draft.hue_curve, sensor: app.brush_editor_draft.hue_sensor, combine_mode: app.brush_editor_draft.curve_combine_mode)
+            } else if app.brush_editor_curve_channel == "saturation" {
+                Switch(
+                    id: be_dyn_sat,
+                    label: tr! { "zh-Hans" => "启用饱和度动态", "zh-Hant" => "啟用飽和度動態", "en" => "Enable Saturation Dynamics", "ja" => "彩度動的制御を有効", "ko" => "채도 다이나믹 사용" },
+                    checked: app.brush_editor_draft.saturation_dynamics_enabled,
+                ) => app.set_brush_draft_dynamics_channel("saturation", app.brush_editor_draft.saturation_dynamics_enabled, app.brush_editor_draft.saturation_curve, app.brush_editor_draft.saturation_sensor, app.brush_editor_draft.curve_combine_mode)
+                brush_curve_sensor_bar(app: app, channel_id: "saturation", enabled: app.brush_editor_draft.saturation_dynamics_enabled, curve: app.brush_editor_draft.saturation_curve, sensor: app.brush_editor_draft.saturation_sensor, combine_mode: app.brush_editor_draft.curve_combine_mode)
+            } else if app.brush_editor_curve_channel == "value" {
+                Switch(
+                    id: be_dyn_val,
+                    label: tr! { "zh-Hans" => "启用明度动态", "zh-Hant" => "啟用明度動態", "en" => "Enable Value Dynamics", "ja" => "明度動的制御を有効", "ko" => "명도 다이나믹 사용" },
+                    checked: app.brush_editor_draft.value_dynamics_enabled,
+                ) => app.set_brush_draft_dynamics_channel("value", app.brush_editor_draft.value_dynamics_enabled, app.brush_editor_draft.value_curve, app.brush_editor_draft.value_sensor, app.brush_editor_draft.curve_combine_mode)
+                brush_curve_sensor_bar(app: app, channel_id: "value", enabled: app.brush_editor_draft.value_dynamics_enabled, curve: app.brush_editor_draft.value_curve, sensor: app.brush_editor_draft.value_sensor, combine_mode: app.brush_editor_draft.curve_combine_mode)
+            } else {
+                Switch(
+                    id: be_dyn_size,
+                    label: tr! { "zh-Hans" => "启用大小动态", "zh-Hant" => "啟用大小動態", "en" => "Enable Size Dynamics", "ja" => "サイズ動的制御を有効", "ko" => "크기 다이나믹 사용" },
+                    checked: app.brush_editor_draft.size_dynamics_enabled,
+                ) => app.set_brush_draft_dynamics_channel("size", app.brush_editor_draft.size_dynamics_enabled, app.brush_editor_draft.size_curve, app.brush_editor_draft.size_sensor, app.brush_editor_draft.curve_combine_mode)
+                brush_curve_sensor_bar(app: app, channel_id: "size", enabled: app.brush_editor_draft.size_dynamics_enabled, curve: app.brush_editor_draft.size_curve, sensor: app.brush_editor_draft.size_sensor, combine_mode: app.brush_editor_draft.curve_combine_mode)
+            }
+
+            // Interactive 5-backend graphical spline curve editor
+            Stack(height: 180) {
+                NativeView(
+                    id: curve_editor,
+                    label: tr! { "zh-Hans" => "动力学曲线编辑器", "zh-Hant" => "動力學曲線編輯器", "en" => "Dynamics Curve Editor", "ja" => "ダイナミクスカーブ", "ko" => "다이나믹 커브 편집기" },
+                    swiftui: "native/curve_editor.swiftui.swift",
+                    winui3: "native/curve_editor.winui3.cpp",
+                    compose: "native/curve_editor.compose.kt",
+                    gtk: "native/curve_editor.gtk.rs",
+                    web: "native/curve_editor.web.js",
+                ) {
+                    NativeValue(
+                        name: channel,
+                        value: if app.brush_editor_curve_channel == "" { "size" } else { app.brush_editor_curve_channel },
+                    )
+                    NativeValue(
+                        name: curve,
+                        value: if app.brush_editor_curve_channel == "opacity" {
+                            app.brush_editor_draft.opacity_curve
+                        } else if app.brush_editor_curve_channel == "flow" {
+                            app.brush_editor_draft.flow_curve
+                        } else if app.brush_editor_curve_channel == "softness" {
+                            app.brush_editor_draft.softness_curve
+                        } else if app.brush_editor_curve_channel == "rotation" {
+                            app.brush_editor_draft.rotation_curve
+                        } else if app.brush_editor_curve_channel == "ratio" {
+                            app.brush_editor_draft.ratio_curve
+                        } else if app.brush_editor_curve_channel == "spacing" {
+                            app.brush_editor_draft.spacing_curve
+                        } else if app.brush_editor_curve_channel == "scatter" {
+                            app.brush_editor_draft.scatter_curve
+                        } else if app.brush_editor_curve_channel == "hue" {
+                            app.brush_editor_draft.hue_curve
+                        } else if app.brush_editor_curve_channel == "saturation" {
+                            app.brush_editor_draft.saturation_curve
+                        } else if app.brush_editor_curve_channel == "value" {
+                            app.brush_editor_draft.value_curve
+                        } else {
+                            app.brush_editor_draft.size_curve
+                        },
+                    )
+                    NativeValue(name: dark_brightness, value: app.preferences.dark_brightness)
+                    NativeAction(
+                        id: curve_committed,
+                        label: tr! { "zh-Hans" => "同步曲线", "zh-Hant" => "同步曲線", "en" => "Sync Curve", "ja" => "カーブ同期", "ko" => "커브 동기화" },
+                    ) => app.set_brush_editor_curve_channel(
+                        if app.brush_editor_curve_channel == "" { "size" } else { app.brush_editor_curve_channel }
+                    )
+                    Fallback {
+                        brush_curve_text_input(app: app)
+                    }
+                }
+            }
+
+            // Compact action strip: reset to linear + collapsible numeric curve input
+            Row(gap: 6, align: center) {
+                if app.brush_editor_curve_channel == "opacity" {
+                    Button(id: be_curve_rst_op, label: tr! { "zh-Hans" => "重置直线", "zh-Hant" => "重設直線", "en" => "Reset Linear", "ja" => "直線に戻す", "ko" => "직선 초기화" }, height: 24, variant: sharp_btn) => app.set_brush_draft_dynamics_channel("opacity", app.brush_editor_draft.opacity_dynamics_enabled, "0,0;1,1;", app.brush_editor_draft.opacity_sensor, app.brush_editor_draft.curve_combine_mode)
+                } else if app.brush_editor_curve_channel == "flow" {
+                    Button(id: be_curve_rst_flow, label: tr! { "zh-Hans" => "重置直线", "zh-Hant" => "重設直線", "en" => "Reset Linear", "ja" => "直線に戻す", "ko" => "직선 초기화" }, height: 24, variant: sharp_btn) => app.set_brush_draft_dynamics_channel("flow", app.brush_editor_draft.flow_dynamics_enabled, "0,0;1,1;", app.brush_editor_draft.flow_sensor, app.brush_editor_draft.curve_combine_mode)
+                } else if app.brush_editor_curve_channel == "softness" {
+                    Button(id: be_curve_rst_soft, label: tr! { "zh-Hans" => "重置直线", "zh-Hant" => "重設直線", "en" => "Reset Linear", "ja" => "直線に戻す", "ko" => "직선 초기화" }, height: 24, variant: sharp_btn) => app.set_brush_draft_dynamics_channel("softness", app.brush_editor_draft.softness_dynamics_enabled, "0,0;1,1;", app.brush_editor_draft.softness_sensor, app.brush_editor_draft.curve_combine_mode)
+                } else if app.brush_editor_curve_channel == "rotation" {
+                    Button(id: be_curve_rst_rot, label: tr! { "zh-Hans" => "重置直线", "zh-Hant" => "重設直線", "en" => "Reset Linear", "ja" => "直線に戻す", "ko" => "직선 초기화" }, height: 24, variant: sharp_btn) => app.set_brush_draft_dynamics_channel("rotation", app.brush_editor_draft.rotation_dynamics_enabled, "0,0;1,1;", app.brush_editor_draft.rotation_sensor, app.brush_editor_draft.curve_combine_mode)
+                } else if app.brush_editor_curve_channel == "ratio" {
+                    Button(id: be_curve_rst_ratio, label: tr! { "zh-Hans" => "重置直线", "zh-Hant" => "重設直線", "en" => "Reset Linear", "ja" => "直線に戻す", "ko" => "직선 초기화" }, height: 24, variant: sharp_btn) => app.set_brush_draft_dynamics_channel("ratio", app.brush_editor_draft.ratio_dynamics_enabled, "0,0;1,1;", app.brush_editor_draft.ratio_sensor, app.brush_editor_draft.curve_combine_mode)
+                } else if app.brush_editor_curve_channel == "spacing" {
+                    Button(id: be_curve_rst_sp, label: tr! { "zh-Hans" => "重置直线", "zh-Hant" => "重設直線", "en" => "Reset Linear", "ja" => "直線に戻す", "ko" => "직선 초기화" }, height: 24, variant: sharp_btn) => app.set_brush_draft_dynamics_channel("spacing", app.brush_editor_draft.spacing_dynamics_enabled, "0,0;1,1;", app.brush_editor_draft.spacing_sensor, app.brush_editor_draft.curve_combine_mode)
+                } else if app.brush_editor_curve_channel == "scatter" {
+                    Button(id: be_curve_rst_sc, label: tr! { "zh-Hans" => "重置直线", "zh-Hant" => "重設直線", "en" => "Reset Linear", "ja" => "直線に戻す", "ko" => "직선 초기화" }, height: 24, variant: sharp_btn) => app.set_brush_draft_dynamics_channel("scatter", app.brush_editor_draft.scatter_dynamics_enabled, "0,0;1,1;", app.brush_editor_draft.scatter_sensor, app.brush_editor_draft.curve_combine_mode)
+                } else if app.brush_editor_curve_channel == "hue" {
+                    Button(id: be_curve_rst_hue, label: tr! { "zh-Hans" => "重置直线", "zh-Hant" => "重設直線", "en" => "Reset Linear", "ja" => "直線に戻す", "ko" => "직선 초기화" }, height: 24, variant: sharp_btn) => app.set_brush_draft_dynamics_channel("hue", app.brush_editor_draft.hue_dynamics_enabled, "0,0;1,1;", app.brush_editor_draft.hue_sensor, app.brush_editor_draft.curve_combine_mode)
+                } else if app.brush_editor_curve_channel == "saturation" {
+                    Button(id: be_curve_rst_sat, label: tr! { "zh-Hans" => "重置直线", "zh-Hant" => "重設直線", "en" => "Reset Linear", "ja" => "直線に戻す", "ko" => "직선 초기화" }, height: 24, variant: sharp_btn) => app.set_brush_draft_dynamics_channel("saturation", app.brush_editor_draft.saturation_dynamics_enabled, "0,0;1,1;", app.brush_editor_draft.saturation_sensor, app.brush_editor_draft.curve_combine_mode)
+                } else if app.brush_editor_curve_channel == "value" {
+                    Button(id: be_curve_rst_val, label: tr! { "zh-Hans" => "重置直线", "zh-Hant" => "重設直線", "en" => "Reset Linear", "ja" => "直線に戻す", "ko" => "직선 초기화" }, height: 24, variant: sharp_btn) => app.set_brush_draft_dynamics_channel("value", app.brush_editor_draft.value_dynamics_enabled, "0,0;1,1;", app.brush_editor_draft.value_sensor, app.brush_editor_draft.curve_combine_mode)
+                } else {
+                    Button(id: be_curve_rst_size, label: tr! { "zh-Hans" => "重置直线", "zh-Hant" => "重設直線", "en" => "Reset Linear", "ja" => "直線に戻す", "ko" => "직선 초기화" }, height: 24, variant: sharp_btn) => app.set_brush_draft_dynamics_channel("size", app.brush_editor_draft.size_dynamics_enabled, "0,0;1,1;", app.brush_editor_draft.size_sensor, app.brush_editor_draft.curve_combine_mode)
+                }
+                Spacer
+                if draft.brush_curve_text_open {
+                    Button(id: be_curve_txt_on, label: tr! { "zh-Hans" => "曲线数值", "zh-Hant" => "曲線數值", "en" => "Curve Text", "ja" => "数値入力", "ko" => "커브 수치" }, height: 24, variant: sharp_toggle_on) => draft.brush_curve_text_open.toggle()
+                } else {
+                    Button(id: be_curve_txt_off, label: tr! { "zh-Hans" => "曲线数值", "zh-Hant" => "曲線數值", "en" => "Curve Text", "ja" => "数値入力", "ko" => "커브 수치" }, height: 24, variant: sharp_toggle_off) => draft.brush_curve_text_open.toggle()
+                }
+            }
+            if draft.brush_curve_text_open {
+                brush_curve_text_input(app: app)
+            }
+        }
+    }
+}
+
+/// Reusable 10-sensor & 5-combine-mode dropdown row for the active dynamics channel.
+#[component]
+fn brush_curve_sensor_bar(
+    app: misarin::Client,
+    channel_id: String,
+    enabled: bool,
+    curve: String,
+    sensor: String,
+    combine_mode: i64,
+) -> impl View {
+    ui! {
+        Row(gap: 6, align: center) {
+            Text(
+                content: tr! { "zh-Hans" => "传感器", "zh-Hant" => "感測器", "en" => "Sensor", "ja" => "センサー", "ko" => "센서" },
+                style: caption,
+                emphasis: secondary,
+                lines: 1,
+            )
+            if sensor == "speed" {
+                Text(content: tr! { "zh-Hans" => "速度", "zh-Hant" => "速度", "en" => "Speed", "ja" => "速度", "ko" => "속도" }, style: caption, bold: true, lines: 1)
+            } else if sensor == "tiltElevation" {
+                Text(content: tr! { "zh-Hans" => "倾角", "zh-Hant" => "傾角", "en" => "Tilt Elevation", "ja" => "傾き", "ko" => "기울기" }, style: caption, bold: true, lines: 1)
+            } else if sensor == "tiltDirection" {
+                Text(content: tr! { "zh-Hans" => "倾斜方向", "zh-Hant" => "傾斜方向", "en" => "Tilt Direction", "ja" => "傾き方向", "ko" => "기울기 방향" }, style: caption, bold: true, lines: 1)
+            } else if sensor == "drawingAngle" {
+                Text(content: tr! { "zh-Hans" => "运笔角度", "zh-Hant" => "運筆角度", "en" => "Drawing Angle", "ja" => "描画角度", "ko" => "그리기 각도" }, style: caption, bold: true, lines: 1)
+            } else if sensor == "rotation" {
+                Text(content: tr! { "zh-Hans" => "笔杆旋转", "zh-Hant" => "筆桿旋轉", "en" => "Barrel Rotation", "ja" => "回転", "ko" => "회전" }, style: caption, bold: true, lines: 1)
+            } else if sensor == "distance" {
+                Text(content: tr! { "zh-Hans" => "距离", "zh-Hant" => "距離", "en" => "Distance", "ja" => "距離", "ko" => "거리" }, style: caption, bold: true, lines: 1)
+            } else if sensor == "fade" {
+                Text(content: tr! { "zh-Hans" => "渐隐", "zh-Hant" => "漸隱", "en" => "Fade", "ja" => "フェード", "ko" => "페이드" }, style: caption, bold: true, lines: 1)
+            } else if sensor == "fuzzyDab" {
+                Text(content: tr! { "zh-Hans" => "单印章随机", "zh-Hant" => "單印章隨機", "en" => "Fuzzy Dab", "ja" => "ランダム(スタンプ)", "ko" => "랜덤(스탬프)" }, style: caption, bold: true, lines: 1)
+            } else if sensor == "fuzzyStroke" {
+                Text(content: tr! { "zh-Hans" => "单笔触随机", "zh-Hant" => "單筆觸隨機", "en" => "Fuzzy Stroke", "ja" => "ランダム(ストローク)", "ko" => "랜덤(스트로크)" }, style: caption, bold: true, lines: 1)
+            } else {
+                Text(content: tr! { "zh-Hans" => "压感", "zh-Hant" => "壓感", "en" => "Pressure", "ja" => "筆圧", "ko" => "필압" }, style: caption, bold: true, lines: 1)
+            }
+            Menu(
+                id: be_sensor_menu,
+                label: tr! { "zh-Hans" => "选择传感器", "zh-Hant" => "選擇感測器", "en" => "Sensor", "ja" => "センサー選択", "ko" => "센서 선택" },
+            ) {
+                MenuItem(id: be_s_pressure, label: tr! { "zh-Hans" => "压感", "zh-Hant" => "壓感", "en" => "Pressure", "ja" => "筆圧", "ko" => "필압" }, checked: sensor == "pressure" || sensor == "") => app.set_brush_draft_dynamics_channel(channel_id, enabled, curve, "pressure", combine_mode)
+                MenuItem(id: be_s_speed, label: tr! { "zh-Hans" => "速度", "zh-Hant" => "速度", "en" => "Speed", "ja" => "速度", "ko" => "속도" }, checked: sensor == "speed") => app.set_brush_draft_dynamics_channel(channel_id, enabled, curve, "speed", combine_mode)
+                MenuItem(id: be_s_tilt_el, label: tr! { "zh-Hans" => "倾角", "zh-Hant" => "傾角", "en" => "Tilt Elevation", "ja" => "傾き", "ko" => "기울기" }, checked: sensor == "tiltElevation") => app.set_brush_draft_dynamics_channel(channel_id, enabled, curve, "tiltElevation", combine_mode)
+                MenuItem(id: be_s_tilt_dir, label: tr! { "zh-Hans" => "倾斜方向", "zh-Hant" => "傾斜方向", "en" => "Tilt Direction", "ja" => "傾き方向", "ko" => "기울기 방향" }, checked: sensor == "tiltDirection") => app.set_brush_draft_dynamics_channel(channel_id, enabled, curve, "tiltDirection", combine_mode)
+                MenuItem(id: be_s_draw_ang, label: tr! { "zh-Hans" => "运笔角度", "zh-Hant" => "運筆角度", "en" => "Drawing Angle", "ja" => "描画角度", "ko" => "그리기 각도" }, checked: sensor == "drawingAngle") => app.set_brush_draft_dynamics_channel(channel_id, enabled, curve, "drawingAngle", combine_mode)
+                MenuItem(id: be_s_rot, label: tr! { "zh-Hans" => "笔杆旋转", "zh-Hant" => "筆桿旋轉", "en" => "Barrel Rotation", "ja" => "回転", "ko" => "회전" }, checked: sensor == "rotation") => app.set_brush_draft_dynamics_channel(channel_id, enabled, curve, "rotation", combine_mode)
+                MenuItem(id: be_s_dist, label: tr! { "zh-Hans" => "距离", "zh-Hant" => "距離", "en" => "Distance", "ja" => "距離", "ko" => "거리" }, checked: sensor == "distance") => app.set_brush_draft_dynamics_channel(channel_id, enabled, curve, "distance", combine_mode)
+                MenuItem(id: be_s_fade, label: tr! { "zh-Hans" => "渐隐", "zh-Hant" => "漸隱", "en" => "Fade", "ja" => "フェード", "ko" => "페이드" }, checked: sensor == "fade") => app.set_brush_draft_dynamics_channel(channel_id, enabled, curve, "fade", combine_mode)
+                MenuItem(id: be_s_fdab, label: tr! { "zh-Hans" => "单印章随机", "zh-Hant" => "單印章隨機", "en" => "Fuzzy Dab", "ja" => "ランダム(スタンプ)", "ko" => "랜덤(스탬프)" }, checked: sensor == "fuzzyDab") => app.set_brush_draft_dynamics_channel(channel_id, enabled, curve, "fuzzyDab", combine_mode)
+                MenuItem(id: be_s_fstr, label: tr! { "zh-Hans" => "单笔触随机", "zh-Hant" => "單筆觸隨機", "en" => "Fuzzy Stroke", "ja" => "ランダム(ストローク)", "ko" => "랜덤(스트로크)" }, checked: sensor == "fuzzyStroke") => app.set_brush_draft_dynamics_channel(channel_id, enabled, curve, "fuzzyStroke", combine_mode)
+            }
+            Spacer
+            Text(
+                content: tr! { "zh-Hans" => "组合", "zh-Hant" => "組合", "en" => "Combine", "ja" => "合成", "ko" => "결합" },
+                style: caption,
+                emphasis: secondary,
+                lines: 1,
+            )
+            if combine_mode == 1 {
+                Text(content: tr! { "zh-Hans" => "相加", "zh-Hant" => "相加", "en" => "Add", "ja" => "加算", "ko" => "더하기" }, style: caption, bold: true, lines: 1)
+            } else if combine_mode == 2 {
+                Text(content: tr! { "zh-Hans" => "最大", "zh-Hant" => "最大", "en" => "Max", "ja" => "最大", "ko" => "최대" }, style: caption, bold: true, lines: 1)
+            } else if combine_mode == 3 {
+                Text(content: tr! { "zh-Hans" => "最小", "zh-Hant" => "最小", "en" => "Min", "ja" => "最小", "ko" => "최소" }, style: caption, bold: true, lines: 1)
+            } else if combine_mode == 4 {
+                Text(content: tr! { "zh-Hans" => "差值", "zh-Hant" => "差值", "en" => "Diff", "ja" => "差", "ko" => "차이" }, style: caption, bold: true, lines: 1)
+            } else {
+                Text(content: tr! { "zh-Hans" => "相乘", "zh-Hant" => "相乘", "en" => "Multiply", "ja" => "乗算", "ko" => "곱하기" }, style: caption, bold: true, lines: 1)
+            }
+            Menu(
+                id: be_combine_menu,
+                label: tr! { "zh-Hans" => "组合模式", "zh-Hant" => "組合模式", "en" => "Combine Mode", "ja" => "合成モード", "ko" => "결합 모드" },
+            ) {
+                MenuItem(id: be_cm_mul, label: tr! { "zh-Hans" => "相乘", "zh-Hant" => "相乘", "en" => "Multiply", "ja" => "乗算", "ko" => "곱하기" }, checked: combine_mode == 0) => app.set_brush_draft_dynamics_channel(channel_id, enabled, curve, sensor, 0)
+                MenuItem(id: be_cm_add, label: tr! { "zh-Hans" => "相加", "zh-Hant" => "相加", "en" => "Add", "ja" => "加算", "ko" => "더하기" }, checked: combine_mode == 1) => app.set_brush_draft_dynamics_channel(channel_id, enabled, curve, sensor, 1)
+                MenuItem(id: be_cm_max, label: tr! { "zh-Hans" => "最大", "zh-Hant" => "最大", "en" => "Max", "ja" => "最大", "ko" => "최대" }, checked: combine_mode == 2) => app.set_brush_draft_dynamics_channel(channel_id, enabled, curve, sensor, 2)
+                MenuItem(id: be_cm_min, label: tr! { "zh-Hans" => "最小", "zh-Hant" => "最小", "en" => "Min", "ja" => "最小", "ko" => "최소" }, checked: combine_mode == 3) => app.set_brush_draft_dynamics_channel(channel_id, enabled, curve, sensor, 3)
+                MenuItem(id: be_cm_diff, label: tr! { "zh-Hans" => "差值", "zh-Hant" => "差值", "en" => "Difference", "ja" => "差の絶対値", "ko" => "차이" }, checked: combine_mode == 4) => app.set_brush_draft_dynamics_channel(channel_id, enabled, curve, sensor, 4)
+            }
+        }
+    }
+}
+
+/// Active channel numeric curve text input (used both as collapsible precision editor and NativeView fallback).
+#[component]
+fn brush_curve_text_input(app: misarin::Client) -> impl View {
+    ui! {
+        if app.brush_editor_curve_channel == "opacity" {
+            TextInput(id: be_ct_op, label: tr! { "zh-Hans" => "曲线", "zh-Hant" => "曲線", "en" => "Curve", "ja" => "カーブ", "ko" => "커브" }, current: app.brush_editor_draft.opacity_curve) => app.set_brush_draft_dynamics_channel("opacity", app.brush_editor_draft.opacity_dynamics_enabled, app.brush_editor_draft.opacity_curve, app.brush_editor_draft.opacity_sensor, app.brush_editor_draft.curve_combine_mode)
+        } else if app.brush_editor_curve_channel == "flow" {
+            TextInput(id: be_ct_flow, label: tr! { "zh-Hans" => "曲线", "zh-Hant" => "曲線", "en" => "Curve", "ja" => "カーブ", "ko" => "커브" }, current: app.brush_editor_draft.flow_curve) => app.set_brush_draft_dynamics_channel("flow", app.brush_editor_draft.flow_dynamics_enabled, app.brush_editor_draft.flow_curve, app.brush_editor_draft.flow_sensor, app.brush_editor_draft.curve_combine_mode)
+        } else if app.brush_editor_curve_channel == "softness" {
+            TextInput(id: be_ct_soft, label: tr! { "zh-Hans" => "曲线", "zh-Hant" => "曲線", "en" => "Curve", "ja" => "カーブ", "ko" => "커브" }, current: app.brush_editor_draft.softness_curve) => app.set_brush_draft_dynamics_channel("softness", app.brush_editor_draft.softness_dynamics_enabled, app.brush_editor_draft.softness_curve, app.brush_editor_draft.softness_sensor, app.brush_editor_draft.curve_combine_mode)
+        } else if app.brush_editor_curve_channel == "rotation" {
+            TextInput(id: be_ct_rot, label: tr! { "zh-Hans" => "曲线", "zh-Hant" => "曲線", "en" => "Curve", "ja" => "カーブ", "ko" => "커브" }, current: app.brush_editor_draft.rotation_curve) => app.set_brush_draft_dynamics_channel("rotation", app.brush_editor_draft.rotation_dynamics_enabled, app.brush_editor_draft.rotation_curve, app.brush_editor_draft.rotation_sensor, app.brush_editor_draft.curve_combine_mode)
+        } else if app.brush_editor_curve_channel == "ratio" {
+            TextInput(id: be_ct_ratio, label: tr! { "zh-Hans" => "曲线", "zh-Hant" => "曲線", "en" => "Curve", "ja" => "カーブ", "ko" => "커브" }, current: app.brush_editor_draft.ratio_curve) => app.set_brush_draft_dynamics_channel("ratio", app.brush_editor_draft.ratio_dynamics_enabled, app.brush_editor_draft.ratio_curve, app.brush_editor_draft.ratio_sensor, app.brush_editor_draft.curve_combine_mode)
+        } else if app.brush_editor_curve_channel == "spacing" {
+            TextInput(id: be_ct_sp, label: tr! { "zh-Hans" => "曲线", "zh-Hant" => "曲線", "en" => "Curve", "ja" => "カーブ", "ko" => "커브" }, current: app.brush_editor_draft.spacing_curve) => app.set_brush_draft_dynamics_channel("spacing", app.brush_editor_draft.spacing_dynamics_enabled, app.brush_editor_draft.spacing_curve, app.brush_editor_draft.spacing_sensor, app.brush_editor_draft.curve_combine_mode)
+        } else if app.brush_editor_curve_channel == "scatter" {
+            TextInput(id: be_ct_sc, label: tr! { "zh-Hans" => "曲线", "zh-Hant" => "曲線", "en" => "Curve", "ja" => "カーブ", "ko" => "커브" }, current: app.brush_editor_draft.scatter_curve) => app.set_brush_draft_dynamics_channel("scatter", app.brush_editor_draft.scatter_dynamics_enabled, app.brush_editor_draft.scatter_curve, app.brush_editor_draft.scatter_sensor, app.brush_editor_draft.curve_combine_mode)
+        } else if app.brush_editor_curve_channel == "hue" {
+            TextInput(id: be_ct_hue, label: tr! { "zh-Hans" => "曲线", "zh-Hant" => "曲線", "en" => "Curve", "ja" => "カーブ", "ko" => "커브" }, current: app.brush_editor_draft.hue_curve) => app.set_brush_draft_dynamics_channel("hue", app.brush_editor_draft.hue_dynamics_enabled, app.brush_editor_draft.hue_curve, app.brush_editor_draft.hue_sensor, app.brush_editor_draft.curve_combine_mode)
+        } else if app.brush_editor_curve_channel == "saturation" {
+            TextInput(id: be_ct_sat, label: tr! { "zh-Hans" => "曲线", "zh-Hant" => "曲線", "en" => "Curve", "ja" => "カーブ", "ko" => "커브" }, current: app.brush_editor_draft.saturation_curve) => app.set_brush_draft_dynamics_channel("saturation", app.brush_editor_draft.saturation_dynamics_enabled, app.brush_editor_draft.saturation_curve, app.brush_editor_draft.saturation_sensor, app.brush_editor_draft.curve_combine_mode)
+        } else if app.brush_editor_curve_channel == "value" {
+            TextInput(id: be_ct_val, label: tr! { "zh-Hans" => "曲线", "zh-Hant" => "曲線", "en" => "Curve", "ja" => "カーブ", "ko" => "커브" }, current: app.brush_editor_draft.value_curve) => app.set_brush_draft_dynamics_channel("value", app.brush_editor_draft.value_dynamics_enabled, app.brush_editor_draft.value_curve, app.brush_editor_draft.value_sensor, app.brush_editor_draft.curve_combine_mode)
+        } else {
+            TextInput(id: be_ct_size, label: tr! { "zh-Hans" => "曲线", "zh-Hant" => "曲線", "en" => "Curve", "ja" => "カーブ", "ko" => "커브" }, current: app.brush_editor_draft.size_curve) => app.set_brush_draft_dynamics_channel("size", app.brush_editor_draft.size_dynamics_enabled, app.brush_editor_draft.size_curve, app.brush_editor_draft.size_sensor, app.brush_editor_draft.curve_combine_mode)
+        }
     }
 }
 

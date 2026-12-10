@@ -7,7 +7,7 @@
 use crate::state::StudioDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
-    self, CanvasTool, DialogKind, PerspectiveMode, StrokeSliderRange,
+    self, CanvasTool, DialogKind, PerspectiveMode, StrokeSliderRange, SymmetryMode,
 };
 
 /// Pure-Bern precision scale track (102×6) for normalized `f64` position (`0.0..=100.0`).
@@ -844,6 +844,83 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
 
                         Divider
 
+                        // 1b. Symmetry Painting Popover
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "对称绘",
+                                "zh-Hant" => "對稱繪",
+                                "en" => "Symmetry",
+                                "ja" => "対称描画",
+                                "ko" => "대칭 그리기",
+                            },
+                        ) {
+                            Row(gap: 0, padding_x: 4, padding_y: 0, height: 26, align: center) {
+                                PopoverButton(
+                                    id: view_sym_pop,
+                                    icon: "assets/icons/mirror_h.svg",
+                                    label: tr! { "zh-Hans" => "对称绘", "zh-Hant" => "對稱繪", "en" => "Symmetry", "ja" => "対称", "ko" => "대칭" },
+                                    height: 24,
+                                    prominence: plain,
+                                    placement: below,
+                                    presented: draft.symmetry_pop_open,
+                                ) {
+                                    symmetry_popover(app: app)
+                                }
+                                match app.symmetry.mode {
+                                    SymmetryMode::Off => {
+                                        Button(
+                                            id: sym_badge_off,
+                                            label: tr! { "zh-Hans" => "对称: 关", "zh-Hant" => "對稱: 關", "en" => "Sym: Off", "ja" => "対称: 切", "ko" => "대칭: 끔" },
+                                            height: 26,
+                                            prominence: plain,
+                                            variant: bare_tab_idle,
+                                        ) => draft.symmetry_pop_open.toggle()
+                                    }
+                                    SymmetryMode::Vertical => {
+                                        Button(
+                                            id: sym_badge_v,
+                                            label: tr! { "zh-Hans" => "对称: 垂直", "zh-Hant" => "對稱: 垂直", "en" => "Sym: V", "ja" => "対称: 左右", "ko" => "대칭: 수직" },
+                                            height: 26,
+                                            variant: view_toggle_active,
+                                        ) => draft.symmetry_pop_open.toggle()
+                                    }
+                                    SymmetryMode::Horizontal => {
+                                        Button(
+                                            id: sym_badge_h,
+                                            label: tr! { "zh-Hans" => "对称: 水平", "zh-Hant" => "對稱: 水平", "en" => "Sym: H", "ja" => "対称: 上下", "ko" => "대칭: 수평" },
+                                            height: 26,
+                                            variant: view_toggle_active,
+                                        ) => draft.symmetry_pop_open.toggle()
+                                    }
+                                    SymmetryMode::Both => {
+                                        Button(
+                                            id: sym_badge_both,
+                                            label: tr! { "zh-Hans" => "对称: 四象限", "zh-Hant" => "對稱: 四象限", "en" => "Sym: Quad", "ja" => "対称: 四象限", "ko" => "대칭: 사분면" },
+                                            height: 26,
+                                            variant: view_toggle_active,
+                                        ) => draft.symmetry_pop_open.toggle()
+                                    }
+                                    SymmetryMode::Radial => {
+                                        Button(
+                                            id: sym_badge_rad,
+                                            label: tr! {
+                                                "zh-Hans" => "对称: {n}折",
+                                                "zh-Hant" => "對稱: {n}折",
+                                                "en" => "Sym: {n}x",
+                                                "ja" => "対称: {n}軸",
+                                                "ko" => "대칭: {n}축";
+                                                n: app.symmetry.radial_count
+                                            },
+                                            height: 26,
+                                            variant: view_toggle_active,
+                                        ) => draft.symmetry_pop_open.toggle()
+                                    }
+                                }
+                            }
+                        }
+
+                        Divider
+
                         // 2. Horizontal Mirror Preview (F)
                         if app.view.mirror_preview {
                             Tooltip(
@@ -1319,6 +1396,138 @@ pub fn perspective_popover(app: misarin::Client) -> impl View {
                     ) => app.set_perspective_mode(PerspectiveMode::ThreePoint)
                 }
             }
+        }
+    }
+}
+
+/// Symmetry painting popover (Off / Vertical / Horizontal / Both / Radial + fold count, guide toggle, reset).
+#[component]
+pub fn symmetry_popover(app: misarin::Client) -> impl View {
+    ui! {
+        Column(gap: 4, padding: 8, width: 196) {
+            if app.symmetry.mode == SymmetryMode::Off {
+                Button(
+                    id: pop_sym_off_on,
+                    label: tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Off", "ja" => "オフ", "ko" => "끄기" },
+                    width: fill,
+                    height: 26,
+                    variant: popover_item_active,
+                ) => app.set_symmetry_mode(SymmetryMode::Off)
+            } else {
+                Button(
+                    id: pop_sym_off_idle,
+                    label: tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Off", "ja" => "オフ", "ko" => "끄기" },
+                    width: fill,
+                    height: 26,
+                    prominence: plain,
+                    variant: popover_item_idle,
+                ) => app.set_symmetry_mode(SymmetryMode::Off)
+            }
+            if app.symmetry.mode == SymmetryMode::Vertical {
+                Button(
+                    id: pop_sym_v_on,
+                    label: tr! { "zh-Hans" => "垂直对称", "zh-Hant" => "垂直對稱", "en" => "Vertical", "ja" => "左右対称", "ko" => "수직 대칭" },
+                    width: fill,
+                    height: 26,
+                    variant: popover_item_active,
+                ) => app.set_symmetry_mode(SymmetryMode::Vertical)
+            } else {
+                Button(
+                    id: pop_sym_v_idle,
+                    label: tr! { "zh-Hans" => "垂直对称", "zh-Hant" => "垂直對稱", "en" => "Vertical", "ja" => "左右対称", "ko" => "수직 대칭" },
+                    width: fill,
+                    height: 26,
+                    prominence: plain,
+                    variant: popover_item_idle,
+                ) => app.set_symmetry_mode(SymmetryMode::Vertical)
+            }
+            if app.symmetry.mode == SymmetryMode::Horizontal {
+                Button(
+                    id: pop_sym_h_on,
+                    label: tr! { "zh-Hans" => "水平对称", "zh-Hant" => "水平對稱", "en" => "Horizontal", "ja" => "上下対称", "ko" => "수평 대칭" },
+                    width: fill,
+                    height: 26,
+                    variant: popover_item_active,
+                ) => app.set_symmetry_mode(SymmetryMode::Horizontal)
+            } else {
+                Button(
+                    id: pop_sym_h_idle,
+                    label: tr! { "zh-Hans" => "水平对称", "zh-Hant" => "水平對稱", "en" => "Horizontal", "ja" => "上下対称", "ko" => "수평 대칭" },
+                    width: fill,
+                    height: 26,
+                    prominence: plain,
+                    variant: popover_item_idle,
+                ) => app.set_symmetry_mode(SymmetryMode::Horizontal)
+            }
+            if app.symmetry.mode == SymmetryMode::Both {
+                Button(
+                    id: pop_sym_both_on,
+                    label: tr! { "zh-Hans" => "四象限对称", "zh-Hant" => "四象限對稱", "en" => "Both Axes", "ja" => "上下左右対称", "ko" => "상하좌우 대칭" },
+                    width: fill,
+                    height: 26,
+                    variant: popover_item_active,
+                ) => app.set_symmetry_mode(SymmetryMode::Both)
+            } else {
+                Button(
+                    id: pop_sym_both_idle,
+                    label: tr! { "zh-Hans" => "四象限对称", "zh-Hant" => "四象限對稱", "en" => "Both Axes", "ja" => "上下左右対称", "ko" => "상하좌우 대칭" },
+                    width: fill,
+                    height: 26,
+                    prominence: plain,
+                    variant: popover_item_idle,
+                ) => app.set_symmetry_mode(SymmetryMode::Both)
+            }
+            if app.symmetry.mode == SymmetryMode::Radial {
+                Button(
+                    id: pop_sym_rad_on,
+                    label: tr! { "zh-Hans" => "辐射对称", "zh-Hant" => "輻射對稱", "en" => "Radial", "ja" => "放射対称", "ko" => "방사형 대칭" },
+                    width: fill,
+                    height: 26,
+                    variant: popover_item_active,
+                ) => app.set_symmetry_mode(SymmetryMode::Radial)
+            } else {
+                Button(
+                    id: pop_sym_rad_idle,
+                    label: tr! { "zh-Hans" => "辐射对称", "zh-Hant" => "輻射對稱", "en" => "Radial", "ja" => "放射対称", "ko" => "방사형 대칭" },
+                    width: fill,
+                    height: 26,
+                    prominence: plain,
+                    variant: popover_item_idle,
+                ) => app.set_symmetry_mode(SymmetryMode::Radial)
+            }
+            if app.symmetry.mode == SymmetryMode::Radial {
+                Divider
+                Slider(
+                    id: pop_sym_radial_count,
+                    label: tr! {
+                        "zh-Hans" => "折数 ({n})",
+                        "zh-Hant" => "折數 ({n})",
+                        "en" => "Folds ({n})",
+                        "ja" => "分割数 ({n})",
+                        "ko" => "분할 수 ({n})";
+                        n: app.symmetry.radial_count
+                    },
+                    current: app.symmetry.radial_count,
+                    continuous: true,
+                    min: 3,
+                    max: 16,
+                    step: 1,
+                ) => app.set_symmetry_radial_count(app.symmetry.radial_count)
+            }
+            Divider
+            Switch(
+                id: pop_sym_visible,
+                label: tr! { "zh-Hans" => "显示参考线", "zh-Hant" => "顯示參考線", "en" => "Show Guides", "ja" => "ガイドを表示", "ko" => "안내선 표시" },
+                checked: app.symmetry.visible,
+                style: checkbox,
+            ) => app.toggle_symmetry_visible()
+            Button(
+                id: pop_sym_reset,
+                label: tr! { "zh-Hans" => "重置中心轴", "zh-Hant" => "重設中心軸", "en" => "Reset Axis", "ja" => "中心軸をリセット", "ko" => "중심축 초기화" },
+                width: fill,
+                height: 26,
+                variant: sharp_btn,
+            ) => app.reset_symmetry()
         }
     }
 }

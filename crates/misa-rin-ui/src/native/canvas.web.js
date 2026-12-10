@@ -1600,6 +1600,52 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       }
     }
 
+    // 3a2. Symmetry axis guide lines & center reticle
+    const sym = ov.symmetry;
+    if (sym && sym.visible && Array.isArray(sym.lines) && sym.lines.length > 0) {
+      c.save();
+      c.setLineDash([6, 4]);
+      for (let i = 0; i < sym.lines.length; i++) {
+        const l = sym.lines[i];
+        const [vx0, vy0] = canvasToView(l.x0, l.y0);
+        const [vx1, vy1] = canvasToView(l.x1, l.y1);
+        c.strokeStyle = "rgba(10, 15, 24, 0.25)";
+        c.lineWidth = 2.4;
+        c.beginPath();
+        c.moveTo(vx0, vy0);
+        c.lineTo(vx1, vy1);
+        c.stroke();
+
+        c.strokeStyle = "rgba(56, 189, 248, 0.78)";
+        c.lineWidth = 1.4;
+        c.beginPath();
+        c.moveTo(vx0, vy0);
+        c.lineTo(vx1, vy1);
+        c.stroke();
+      }
+      if (Number.isFinite(sym.axisX) && Number.isFinite(sym.axisY)) {
+        c.setLineDash([]);
+        const [cx, cy] = canvasToView(sym.axisX, sym.axisY);
+        c.beginPath();
+        c.arc(cx, cy, 5, 0, Math.PI * 2);
+        c.strokeStyle = "rgba(10, 15, 24, 0.35)";
+        c.lineWidth = 2.6;
+        c.stroke();
+        c.strokeStyle = "rgba(56, 189, 248, 0.92)";
+        c.lineWidth = 1.5;
+        c.stroke();
+
+        c.beginPath();
+        c.moveTo(cx - 3, cy);
+        c.lineTo(cx + 3, cy);
+        c.moveTo(cx, cy - 3);
+        c.lineTo(cx, cy + 3);
+        c.lineWidth = 1.25;
+        c.stroke();
+      }
+      c.restore();
+    }
+
     // 3b. Animated marching ants selection polygons
     if (Array.isArray(ov.selection_polygons) && ov.selection_polygons.length > 0) {
       c.beginPath();
@@ -2457,6 +2503,47 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     return { cx, cy, dist, angle };
   }
 
+  function dispatchPointer(
+    bridge,
+    kind,
+    x,
+    y,
+    pressure,
+    tiltX,
+    tiltY,
+    barrelRotationDeg,
+    deviceType,
+    modifiers,
+    timestampMs
+  ) {
+    const rot = Number.isFinite(barrelRotationDeg) ? barrelRotationDeg : 0;
+    if (typeof bridge.pointerEventExt === "function") {
+      return bridge.pointerEventExt(
+        kind,
+        x,
+        y,
+        pressure,
+        tiltX,
+        tiltY,
+        rot,
+        deviceType,
+        modifiers,
+        timestampMs
+      );
+    }
+    return bridge.pointerEvent(
+      kind,
+      x,
+      y,
+      pressure,
+      tiltX,
+      tiltY,
+      deviceType,
+      modifiers,
+      timestampMs
+    );
+  }
+
   function pointerDeviceInfo(e, fallbackType = null) {
     const pType = e.pointerType || fallbackType || "mouse";
     const mozSrc = typeof e.mozInputSource === "number" ? e.mozInputSource : 0;
@@ -2483,12 +2570,13 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
         : 1.0;
       const tiltX = clamp((Number(e.tiltX) || 0) / 90, -1, 1);
       const tiltY = clamp((Number(e.tiltY) || 0) / 90, -1, 1);
-      return { dev, isEraser, pressure, tiltX, tiltY };
+      const barrelRotationDeg = Number.isFinite(e.twist) ? Number(e.twist) : 0;
+      return { dev, isEraser, pressure, tiltX, tiltY, barrelRotationDeg };
     }
     if (pType === "touch") {
-      return { dev: DEVICE_TOUCH, isEraser: false, pressure: 1.0, tiltX: 0, tiltY: 0 };
+      return { dev: DEVICE_TOUCH, isEraser: false, pressure: 1.0, tiltX: 0, tiltY: 0, barrelRotationDeg: 0 };
     }
-    return { dev: DEVICE_MOUSE, isEraser: false, pressure: 1.0, tiltX: 0, tiltY: 0 };
+    return { dev: DEVICE_MOUSE, isEraser: false, pressure: 1.0, tiltX: 0, tiltY: 0, barrelRotationDeg: 0 };
   }
 
   const onContextMenu = (e) => {
@@ -2590,7 +2678,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     }
     state.textMultiClickActive = false;
 
-    const { dev, isEraser, pressure, tiltX, tiltY } = pointerDeviceInfo(e);
+    const { dev, isEraser, pressure, tiltX, tiltY, barrelRotationDeg } = pointerDeviceInfo(e);
     state.activeStylusDev = dev;
     state.lastPenPressure =
       (dev === DEVICE_STYLUS || dev === DEVICE_STYLUS_ERASER) &&
@@ -2634,7 +2722,19 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     state.hoverCanvasPos = [cx, cy];
     state.activeDrawing = true;
     const wasText = activeTool() === "text" || isTextEditing(bridge);
-    bridge.pointerEvent(POINTER_DOWN, cx, cy, pressure, tiltX, tiltY, dev, mods, nowMs());
+    dispatchPointer(
+      bridge,
+      POINTER_DOWN,
+      cx,
+      cy,
+      pressure,
+      tiltX,
+      tiltY,
+      barrelRotationDeg,
+      dev,
+      mods,
+      nowMs()
+    );
     // Text tool needs synchronous IME focus inside user gesture; drawing strokes batch into rAF.
     if (wasText || isTextEditing(bridge)) {
       syncAfterInput(bridge);
@@ -2793,13 +2893,29 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
         }
         const tiltX = Number.isFinite(ev.tiltX) && ev.tiltX !== 0 ? info.tiltX : parentInfo.tiltX;
         const tiltY = Number.isFinite(ev.tiltY) && ev.tiltY !== 0 ? info.tiltY : parentInfo.tiltY;
+        const barrelRotationDeg =
+          Number.isFinite(ev.twist) && ev.twist !== 0
+            ? info.barrelRotationDeg
+            : parentInfo.barrelRotationDeg;
         let mods = eventModifiers(ev, bridge);
         if (state.activePointerButton === 2) mods |= MOD_ALT;
         const ts =
           list.length > 1
             ? baseTs - (list.length - 1 - i) * 0.5
             : baseTs;
-        bridge.pointerEvent(POINTER_MOVE, cx, cy, pressure, tiltX, tiltY, dev, mods, ts);
+        dispatchPointer(
+          bridge,
+          POINTER_MOVE,
+          cx,
+          cy,
+          pressure,
+          tiltX,
+          tiltY,
+          barrelRotationDeg,
+          dev,
+          mods,
+          ts
+        );
       }
       if (parentIsPen && state.stylusPressureEnabled) {
         if (Math.abs(parentInfo.pressure - 0.5) > 0.002 || state.lastPenPressure !== null) {
@@ -2824,7 +2940,8 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
           : e.pointerType === "touch"
             ? DEVICE_TOUCH
             : DEVICE_MOUSE;
-      bridge.pointerEvent(POINTER_HOVER, cx, cy, 0, 0, 0, dev, mods, nowMs());
+      const hoverRot = dev === DEVICE_STYLUS && Number.isFinite(e.twist) ? Number(e.twist) : 0;
+      dispatchPointer(bridge, POINTER_HOVER, cx, cy, 0, 0, 0, hoverRot, dev, mods, nowMs());
       state.needsSync = true;
     }
   };
@@ -2909,13 +3026,15 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
             ? savedStylusDev
             : info.dev;
         const mods = eventModifiers(e, bridge);
-        bridge.pointerEvent(
+        dispatchPointer(
+          bridge,
           isCancel ? POINTER_CANCEL : POINTER_UP,
           cx,
           cy,
           0,
           0,
           0,
+          isCancel ? 0 : info.barrelRotationDeg,
           dev,
           mods,
           nowMs()

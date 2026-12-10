@@ -3,6 +3,8 @@ use std::f32::consts::{FRAC_1_SQRT_2, PI};
 #[cfg(not(target_family = "wasm"))]
 use rayon::prelude::*;
 
+use crate::blend::blend_brush_pixel;
+
 #[cfg(not(target_family = "wasm"))]
 const PARALLEL_BBOX_PIXEL_THRESHOLD: usize = 8_192;
 
@@ -341,7 +343,7 @@ fn supersample_circle_coverage(
         return radial_coverage(dist, radius, feather, antialias_level);
     }
     // Keep true geometric disk boundary (never inflate sub-10px tips by +feather)
-    // and only apply softness inside the disk radius, matching Krita KisCircleMaskGenerator.
+    // and only apply softness inside the disk radius.
     let soft = if radius > EPS && feather > 0.0 {
         ((feather - 0.7).max(0.0) / radius).clamp(0.0, 0.95)
     } else {
@@ -422,7 +424,7 @@ fn custom_mask_alpha(
         return 0.0;
     }
     // Preserve the original tip aspect ratio. `radius` controls the half-size
-    // of the longer side, matching Krita-style image brush scaling.
+    // of the longer side, preserving aspect ratio for image tips.
     let mask_w = mask.width as f32;
     let mask_h = mask.height as f32;
     let max_dim = mask_w.max(mask_h).max(1.0);
@@ -1137,11 +1139,11 @@ impl CircleStamp {
             // black "wire" artifact on tiny radii while tapering smoothly to zero.
             (1u8, 0.0f32, r + HALF_PIXEL + 0.05)
         } else if r < 1.25 {
-            // 6x6 geometric supersampling (Krita shouldSupersample6x6 equivalent).
+            // 6x6 geometric supersampling for tiny tip radii.
             let solid_r = (r * (1.0 - soft) - FRAC_1_SQRT_2).max(0.0);
             (2u8, solid_r, r + FRAC_1_SQRT_2 + 0.05)
         } else if r < SUPERSAMPLE_DIAMETER_THRESHOLD * 0.5 {
-            // 3x3 geometric supersampling (Krita shouldSupersample equivalent for d < 10px).
+            // 3x3 geometric supersampling for small tips (d < 10px).
             let solid_r = (r * (1.0 - soft) - FRAC_1_SQRT_2).max(0.0);
             (3u8, solid_r, r + FRAC_1_SQRT_2 + 0.05)
         } else {
@@ -1600,6 +1602,184 @@ fn draw_circle_stamps_multi(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_circle_stamps_multi_ex(
+    pixels: &mut [u32],
+    width: usize,
+    selection: Option<&[u8]>,
+    stamps: &[CircleStamp],
+    union_min_x: i32,
+    union_max_x: i32,
+    union_min_y: i32,
+    union_max_y: i32,
+    color_argb: u32,
+    base_a_f32: f32,
+    erase: bool,
+    accumulate: bool,
+    blend_mode: u8,
+    alpha_lock: bool,
+    pattern: Option<&PreparedPattern<'_>>,
+) {
+    let min_y = union_min_y as usize;
+    let max_y = union_max_y as usize;
+    #[cfg(not(target_family = "wasm"))]
+    let bbox_w = (union_max_x - union_min_x + 1).max(0) as usize;
+    #[cfg(not(target_family = "wasm"))]
+    let bbox_h = max_y - min_y + 1;
+    let slice = &mut pixels[min_y * width..(max_y + 1) * width];
+
+    let process_row = |y: usize, row_px: &mut [u32], active_vec: &mut Vec<usize>| {
+        let yi = y as i32;
+        let py = yi as f32 + 0.5;
+        let row_sel = selection.map(|s| &s[y * width..(y + 1) * width]);
+        let row_offset = y * width;
+
+        let mut active_indices: [usize; 64] = [0; 64];
+        let mut active_len = 0usize;
+        active_vec.clear();
+        let mut row_x0 = union_max_x + 1;
+        let mut row_x1 = union_min_x - 1;
+        for (i, s) in stamps.iter().enumerate() {
+            if yi >= s.min_y && yi <= s.max_y {
+                let dy = py - s.y;
+                let dy2 = dy * dy;
+                if dy2 <= s.outer_sq {
+                    if active_len < active_indices.len() && active_vec.is_empty() {
+                        active_indices[active_len] = i;
+                        active_len += 1;
+                    } else {
+                        if active_vec.is_empty() {
+                            active_vec.extend_from_slice(&active_indices[..active_len]);
+                        }
+                        active_vec.push(i);
+                    }
+                    let max_dx = (s.outer_sq - dy2).max(0.0).sqrt();
+                    let sx0 = ((s.x - max_dx - 0.5).floor() as i32).max(s.min_x);
+                    let sx1 = ((s.x + max_dx - 0.5).ceil() as i32).min(s.max_x);
+                    if sx0 < row_x0 {
+                        row_x0 = sx0;
+                    }
+                    if sx1 > row_x1 {
+                        row_x1 = sx1;
+                    }
+                }
+            }
+        }
+        let active: &[usize] = if active_vec.is_empty() {
+            &active_indices[..active_len]
+        } else {
+            active_vec.as_slice()
+        };
+        if active.is_empty() || row_x0 > row_x1 {
+            return;
+        }
+        let row_x0 = row_x0.max(union_min_x);
+        let row_x1 = row_x1.min(union_max_x);
+
+        for x in row_x0..=row_x1 {
+            let xi = x as usize;
+            if let Some(sel) = row_sel {
+                if sel[xi] == 0 {
+                    continue;
+                }
+            }
+            let px = x as f32 + 0.5;
+            let mut cov = if accumulate {
+                let mut remain = 1.0f32;
+                for &si in active {
+                    let s = &stamps[si];
+                    let dx = px - s.x;
+                    if dx.abs() > s.outer {
+                        continue;
+                    }
+                    let dy = py - s.y;
+                    let dist_sq = dx * dx + dy * dy;
+                    let c = s.coverage_at(dx, dy, dist_sq);
+                    if c <= 0.0 {
+                        continue;
+                    }
+                    let a = c * s.alpha;
+                    if a > 0.0 {
+                        remain *= 1.0 - a;
+                        if remain <= 0.0001 {
+                            remain = 0.0;
+                            break;
+                        }
+                    }
+                }
+                1.0 - remain
+            } else {
+                let mut best = 0.0f32;
+                for &si in active {
+                    let s = &stamps[si];
+                    let dx = px - s.x;
+                    if dx.abs() > s.outer {
+                        continue;
+                    }
+                    let dy = py - s.y;
+                    let dist_sq = dx * dx + dy * dy;
+                    let c = s.coverage_at(dx, dy, dist_sq);
+                    if c <= 0.0 {
+                        continue;
+                    }
+                    let a = c * s.alpha;
+                    if a > best {
+                        best = a;
+                        if best >= 1.0 {
+                            break;
+                        }
+                    }
+                }
+                best
+            };
+            if cov <= 0.0 {
+                continue;
+            }
+            if let Some(pat) = pattern {
+                cov = pat.modulate(cov, px, py);
+                if cov <= 0.0 {
+                    continue;
+                }
+            }
+            let eff_a = (cov * base_a_f32).clamp(0.0, 1.0);
+            if eff_a <= 0.0 {
+                continue;
+            }
+            row_px[xi] = composite_brush_pixel(
+                row_px[xi],
+                color_argb,
+                eff_a,
+                erase,
+                blend_mode,
+                alpha_lock,
+                row_offset + xi,
+            );
+        }
+    };
+
+    #[cfg(not(target_family = "wasm"))]
+    if bbox_w.saturating_mul(bbox_h) > PARALLEL_BBOX_PIXEL_THRESHOLD && bbox_h >= 16 {
+        let stripe_rows = 8usize;
+        let stripe_len = width * stripe_rows;
+        slice
+            .par_chunks_mut(stripe_len)
+            .enumerate()
+            .for_each(|(stripe_idx, chunk)| {
+                let y_start = min_y + stripe_idx * stripe_rows;
+                let mut active_vec: Vec<usize> = Vec::new();
+                for (ry, row_px) in chunk.chunks_exact_mut(width).enumerate() {
+                    process_row(y_start + ry, row_px, &mut active_vec);
+                }
+            });
+        return;
+    }
+
+    let mut active_vec: Vec<usize> = Vec::new();
+    for (ry, row_px) in slice.chunks_exact_mut(width).enumerate() {
+        process_row(min_y + ry, row_px, &mut active_vec);
+    }
+}
+
 fn draw_points_sampled<'a>(
     pixels_ptr: *mut u32,
     pixels_len: usize,
@@ -1616,6 +1796,45 @@ fn draw_points_sampled<'a>(
     selection_len: usize,
     custom_mask: Option<CustomMaskView<'a>>,
     screentone: ScreentoneSettings,
+) -> u8 {
+    draw_points_sampled_ex(
+        pixels_ptr,
+        pixels_len,
+        width,
+        height,
+        points,
+        color_argb,
+        brush_shape,
+        antialias_level,
+        softness,
+        erase,
+        accumulate,
+        selection_ptr,
+        selection_len,
+        custom_mask,
+        screentone,
+        &BrushRenderExtras::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_points_sampled_ex<'a>(
+    pixels_ptr: *mut u32,
+    pixels_len: usize,
+    width: u32,
+    height: u32,
+    points: &[BrushPoint],
+    color_argb: u32,
+    brush_shape: u32,
+    antialias_level: u32,
+    softness: f32,
+    erase: u8,
+    accumulate: bool,
+    selection_ptr: *const u8,
+    selection_len: usize,
+    custom_mask: Option<CustomMaskView<'a>>,
+    screentone: ScreentoneSettings,
+    extras: &BrushRenderExtras<'_>,
 ) -> u8 {
     if points.is_empty() || pixels_ptr.is_null() || width == 0 || height == 0 {
         return 0;
@@ -1640,13 +1859,19 @@ fn draw_points_sampled<'a>(
     let feather = antialias_feather(aa_level);
     let use_screentone = screentone.enabled;
     let erase_flag = erase != 0;
+    let pattern = extras.pattern.as_ref().and_then(PreparedPattern::new);
+    let has_masked_brush = extras
+        .masked_brush
+        .as_ref()
+        .is_some_and(|m| m.opacity.is_finite() && m.opacity > 1e-6 && m.size_scale.is_finite() && m.size_scale > 0.0);
+    let fast_blend = extras.blend_mode == 0 && !extras.alpha_lock;
 
-    // Unified high-precision circular brush path (without custom texture or screentone):
+    // Unified high-precision circular brush path (without custom texture, screentone, or masked brush):
     // - radius <= 0.6px: exact subpixel disk-pixel area integral
     // - 0.6px < radius < 1.25px: 6x6 geometric supersampling
     // - 1.25px <= radius < 5.0px: 3x3 geometric supersampling
     // - radius >= 5.0px (or aa_level == 0): analytic scanline fast path with symmetric AA
-    if brush_shape == 0 && custom_mask.is_none() && !use_screentone {
+    if brush_shape == 0 && custom_mask.is_none() && !use_screentone && !has_masked_brush {
         {
             let mut stamps = Vec::with_capacity(points.len());
             let mut union_min_x = width as i32;
@@ -1673,18 +1898,35 @@ fn draw_points_sampled<'a>(
                 return 1;
             }
             let pixels = unsafe { std::slice::from_raw_parts_mut(pixels_ptr, pixel_count) };
-            if stamps.len() == 1 {
-                draw_single_circle_stamp(
-                    pixels,
-                    width as usize,
-                    selection,
-                    &stamps[0],
-                    color_argb,
-                    base_a,
-                    erase_flag,
-                );
+            if fast_blend && pattern.is_none() {
+                if stamps.len() == 1 {
+                    draw_single_circle_stamp(
+                        pixels,
+                        width as usize,
+                        selection,
+                        &stamps[0],
+                        color_argb,
+                        base_a,
+                        erase_flag,
+                    );
+                } else {
+                    draw_circle_stamps_multi(
+                        pixels,
+                        width as usize,
+                        selection,
+                        &stamps,
+                        union_min_x,
+                        union_max_x,
+                        union_min_y,
+                        union_max_y,
+                        color_argb,
+                        base_a,
+                        erase_flag,
+                        accumulate,
+                    );
+                }
             } else {
-                draw_circle_stamps_multi(
+                draw_circle_stamps_multi_ex(
                     pixels,
                     width as usize,
                     selection,
@@ -1697,13 +1939,16 @@ fn draw_points_sampled<'a>(
                     base_a,
                     erase_flag,
                     accumulate,
+                    extras.blend_mode,
+                    extras.alpha_lock,
+                    pattern.as_ref(),
                 );
             }
             return 1;
         }
     }
 
-    // General path (small <10px AA brushes, triangle/square/star shapes, custom masks, screentone)
+    // General path (small <10px AA brushes, triangle/square/star shapes, custom masks, screentone, masked brush)
     // with per-point bbox culling, bilinear large custom-mask single-sample optimization, and row parallelism.
     let sr = (color_argb >> 16) & 0xff;
     let sg = (color_argb >> 8) & 0xff;
@@ -1711,23 +1956,24 @@ fn draw_points_sampled<'a>(
     let custom_mask_ref = custom_mask.as_ref();
 
     #[derive(Clone, Copy)]
-    struct BoundedPoint {
+    struct BoundedPoint<'b> {
         p: BrushPoint,
         alpha: f32,
         min_x: i32,
         max_x: i32,
         min_y: i32,
         max_y: i32,
+        masked: Option<PreparedMaskedTip<'b>>,
     }
 
-    let mut bounded: Vec<BoundedPoint> = Vec::with_capacity(points.len());
+    let mut bounded: Vec<BoundedPoint<'_>> = Vec::with_capacity(points.len());
     let mut union_min_x = width as i32;
     let mut union_min_y = height as i32;
     let mut union_max_x: i32 = 0;
     let mut union_max_y: i32 = 0;
     let mut min_valid_radius = f32::INFINITY;
 
-    for p in points {
+    for (pt_idx, p) in points.iter().enumerate() {
         if !p.x.is_finite() || !p.y.is_finite() || !p.radius.is_finite() || p.radius <= 0.0 {
             continue;
         }
@@ -1760,6 +2006,14 @@ fn draw_points_sampled<'a>(
             union_min_y = union_min_y.min(min_y);
             union_max_y = union_max_y.max(max_y);
         }
+        let masked = extras.masked_brush.as_ref().and_then(|tip| {
+            let seed = mix32(
+                (pt_idx as u32).wrapping_mul(0x9E37_79B1)
+                    ^ p.x.to_bits().rotate_left(13)
+                    ^ p.y.to_bits(),
+            );
+            PreparedMaskedTip::new(tip, p.x, p.y, p.radius * 2.0, p.rot_sin, p.rot_cos, seed, aa_level)
+        });
         bounded.push(BoundedPoint {
             p: *p,
             alpha,
@@ -1767,6 +2021,7 @@ fn draw_points_sampled<'a>(
             max_x,
             min_y,
             max_y,
+            masked,
         });
     }
 
@@ -1779,7 +2034,7 @@ fn draw_points_sampled<'a>(
     // For non-circle shapes, screentone, or sub-6px AA>=2 circles, cap supersampling order
     // at 4x4 so high AA levels never stall interactive strokes.
     let _ = min_valid_radius;
-    let samples = if custom_mask_ref.is_some() && !use_screentone {
+    let samples = if (custom_mask_ref.is_some() || has_masked_brush) && !use_screentone {
         1u32
     } else {
         antialias_samples_per_axis(aa_level).min(MAX_GENERAL_SUPERSAMPLE_AXIS)
@@ -1796,6 +2051,9 @@ fn draw_points_sampled<'a>(
     let bbox_h = max_y_u - min_y_u + 1;
     let pixels = unsafe { std::slice::from_raw_parts_mut(pixels_ptr, pixel_count) };
     let slice = &mut pixels[min_y_u * w_usize..(max_y_u + 1) * w_usize];
+    let pattern_ref = pattern.as_ref();
+    let blend_mode = extras.blend_mode;
+    let alpha_lock = extras.alpha_lock;
 
     let process_row = |y: usize, row_px: &mut [u32], row_pts_overflow: &mut Vec<usize>| {
         let yi = y as i32;
@@ -1841,7 +2099,7 @@ fn draw_points_sampled<'a>(
                         continue;
                     }
                     let p = &bp.p;
-                    let a = if let Some(mask) = custom_mask_ref {
+                    let mut a = if let Some(mask) = custom_mask_ref {
                         let rel_x = sample_x - p.x;
                         let rel_y = sample_y - p.y;
                         let (rx, ry) =
@@ -1861,6 +2119,11 @@ fn draw_points_sampled<'a>(
                         brush_alpha(dist, p.radius, soft, aa_level) * bp.alpha
                     };
                     if a > 0.0 {
+                        if let Some(ref mt) = bp.masked {
+                            a = mt.modulate(a, sample_x, sample_y);
+                        }
+                    }
+                    if a > 0.0 {
                         remain *= 1.0 - a;
                         if remain <= 0.0001 {
                             remain = 0.0;
@@ -1877,7 +2140,7 @@ fn draw_points_sampled<'a>(
                         continue;
                     }
                     let p = &bp.p;
-                    let a = if let Some(mask) = custom_mask_ref {
+                    let mut a = if let Some(mask) = custom_mask_ref {
                         let rel_x = sample_x - p.x;
                         let rel_y = sample_y - p.y;
                         let (rx, ry) =
@@ -1896,6 +2159,11 @@ fn draw_points_sampled<'a>(
                         );
                         brush_alpha(dist, p.radius, soft, aa_level) * bp.alpha
                     };
+                    if a > 0.0 {
+                        if let Some(ref mt) = bp.masked {
+                            a = mt.modulate(a, sample_x, sample_y);
+                        }
+                    }
                     if a > best {
                         best = a;
                         if best >= 1.0 {
@@ -1916,6 +2184,7 @@ fn draw_points_sampled<'a>(
         };
 
         let center_y = yi as f32 + 0.5;
+        let row_offset = y * w_usize;
         for x in rx0..=rx1 {
             let xi = x as usize;
             if let Some(sel) = row_sel {
@@ -1923,8 +2192,9 @@ fn draw_points_sampled<'a>(
                     continue;
                 }
             }
-            let coverage = if samples == 1 {
-                clamp01(eval_sample(x, x as f32 + 0.5, center_y))
+            let center_x = x as f32 + 0.5;
+            let mut coverage = if samples == 1 {
+                clamp01(eval_sample(x, center_x, center_y))
             } else {
                 let mut accum = 0.0f32;
                 for sy in 0..samples {
@@ -1932,7 +2202,7 @@ fn draw_points_sampled<'a>(
                     let sample_y = center_y + oy;
                     for sx in 0..samples {
                         let ox = (sx as f32 + 0.5) * inv_samples - 0.5;
-                        let sample_x = x as f32 + 0.5 + ox;
+                        let sample_x = center_x + ox;
                         accum += eval_sample(x, sample_x, sample_y);
                     }
                 }
@@ -1941,15 +2211,37 @@ fn draw_points_sampled<'a>(
             if coverage <= 0.0 {
                 continue;
             }
-            let paint_a = (clamp01(coverage * base_a) * 255.0 + 0.5) as u32;
-            if paint_a == 0 {
+            if let Some(pat) = pattern_ref {
+                coverage = pat.modulate(coverage, center_x, center_y);
+                if coverage <= 0.0 {
+                    continue;
+                }
+            }
+            let eff_a = clamp01(coverage * base_a);
+            if eff_a <= 0.0 {
                 continue;
             }
             let dst = row_px[xi];
-            row_px[xi] = if erase_flag {
-                blend_erase_u8(dst, paint_a)
+            row_px[xi] = if fast_blend {
+                let paint_a = (eff_a * 255.0 + 0.5) as u32;
+                if paint_a == 0 {
+                    continue;
+                }
+                if erase_flag {
+                    blend_erase_u8(dst, paint_a)
+                } else {
+                    blend_paint_u8(dst, sr, sg, sb, paint_a)
+                }
             } else {
-                blend_paint_u8(dst, sr, sg, sb, paint_a)
+                composite_brush_pixel(
+                    dst,
+                    color_argb,
+                    eff_a,
+                    erase_flag,
+                    blend_mode,
+                    alpha_lock,
+                    row_offset + xi,
+                )
             };
         }
     };
@@ -2461,15 +2753,735 @@ pub fn cpu_brush_sample_segment_points(
     }
 }
 
-use crate::krita_brush::{
-    krita_alpha_darken_wash_alpha, krita_apply_randomness_and_density,
-    krita_update_average_opacity, KritaCircleMask,
+use crate::brush_math::{
+    alpha_darken_wash_alpha, apply_randomness_and_density,
+    update_average_opacity, EllipticalTipMask, MaskedBrushBlendMode, PatternTextureMode,
 };
 
-/// Single evaluated Krita dab ready for exact `KisCircleMaskGenerator` / `KoCompositeOpAlphaDarken`
-/// rasterization (1:1 port of Krita's `KisDabRenderingJob`).
+/// 双笔尖动态遮罩（Masked Brush）次笔尖参数。
 #[derive(Clone, Copy, Debug)]
-pub struct KritaDab {
+pub struct MaskedBrushTip<'a> {
+    pub shape: u32,
+    pub custom_mask: Option<(u32, u32, &'a [u8])>,
+    pub size_scale: f32,
+    pub hardness: f32,
+    pub ratio: f32,
+    pub rotation_rad: f32,
+    pub rotation_jitter: f32,
+    pub scatter: f32,
+    pub blend_mode: u32, // 0=Multiply, 1=Subtract, 2=Darken, 3=AlphaDarken
+    pub opacity: f32,
+}
+
+/// 纸张/图案纹理（Pattern Texture）参数。
+#[derive(Clone, Copy, Debug)]
+pub struct PatternTexture<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub gray: &'a [u8], // 长度 width * height, 0..=255
+    pub scale: f32,
+    pub strength: f32,
+    pub mode: u32, // 0=Multiply, 1=Subtract, 2=Cutoff
+    pub invert: bool,
+    pub offset_x: f32,
+    pub offset_y: f32,
+}
+
+/// 笔刷扩展渲染参数（混合模式、Alpha Lock、Masked Brush、Pattern 纸张纹理、RGBA 彩色笔尖与 `.gih` 多帧笔尖）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BrushRenderExtras<'a> {
+    pub blend_mode: u8, // 0..=26
+    pub alpha_lock: bool,
+    pub masked_brush: Option<MaskedBrushTip<'a>>,
+    pub pattern: Option<PatternTexture<'a>>,
+    pub rgba_tip: Option<(u32, u32, &'a [u32])>, // 直通 ARGB8888 彩色笔尖 (w, h, pixels)
+    pub extra_masks: Option<&'a [(u32, u32, &'a [u8])]>, // .gih 多帧双通道遮罩切片（若非空且 len > 1，则按 frame_selection_mode 选帧）
+    pub frame_selection_mode: u32, // 0=Constant, 1=Incremental, 2=Random, 3=Angular, 4=Pressure, 5=Tilt
+}
+
+/// Color Smudge 厚涂混色参数。
+#[derive(Clone, Copy, Debug)]
+pub struct SmudgeBrushParams {
+    pub smudge_rate: f32, // 0.0..=1.0，混色/拖色强度
+    pub color_rate: f32,  // 0.0..=1.0，前景色颜料占比
+    pub dulling: bool,    // false=Smearing(沿笔迹拖色), true=Dulling(取均值保持笔尖轮廓柔和混色)
+    pub overlay: bool,    // true=若提供 overlay_backdrop 则从全层合成画面采色
+}
+
+impl Default for SmudgeBrushParams {
+    fn default() -> Self {
+        Self {
+            smudge_rate: 0.5,
+            color_rate: 0.0,
+            dulling: false,
+            overlay: false,
+        }
+    }
+}
+
+/// 单笔触内持续携带的 Color Smudge 蘸色状态（跨多批次 `dabs` 延续拖色/混色）。
+#[derive(Clone, Debug, Default)]
+pub struct SmudgeStrokeState {
+    pub width: u32,
+    pub height: u32,
+    pub buffer: Vec<u32>, // 上一枚 dab 采样并携带的局部像素块（Smearing）
+    pub dull_color: u32,  // 上一枚 dab 的平均蘸取色（Dulling）
+    pub initialized: bool,
+}
+
+#[inline]
+fn hash_u32(mut x: u32) -> u32 {
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7FEB_352D);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846C_A68B);
+    x ^= x >> 16;
+    x
+}
+
+#[inline]
+fn select_gih_frame_index(dab_idx: usize, dab: &BrushDab, frame_count: usize, mode: u32) -> usize {
+    if frame_count <= 1 {
+        return 0;
+    }
+    match mode {
+        0 => 0,                                                               // Constant
+        1 => dab_idx % frame_count,                                           // Incremental
+        2 => (hash_u32(dab.seed ^ 0xA5A5_1234) as usize) % frame_count,       // Random
+        3 => {
+            // Angular: map atan2(rot_sin, rot_cos) -> [0..frame_count)
+            let angle = dab.rot_sin.atan2(dab.rot_cos);
+            if !angle.is_finite() {
+                0
+            } else {
+                let norm = angle.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+                ((norm * frame_count as f32).floor() as usize).min(frame_count - 1)
+            }
+        }
+        4 => {
+            // Pressure: normalized from dab.opacity
+            let t = clamp01(dab.opacity);
+            ((t * (frame_count - 1) as f32).round() as usize).min(frame_count - 1)
+        }
+        5 => {
+            // Tilt: normalized from dab.flow
+            let t = clamp01(dab.flow);
+            ((t * (frame_count - 1) as f32).round() as usize).min(frame_count - 1)
+        }
+        _ => dab_idx % frame_count,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct RgbaTipView<'a> {
+    width: u32,
+    height: u32,
+    pixels: &'a [u32],
+}
+
+impl<'a> RgbaTipView<'a> {
+    fn from_tuple(width: u32, height: u32, pixels: &'a [u32]) -> Option<Self> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let expected = (width as usize).checked_mul(height as usize)?;
+        if pixels.len() < expected {
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            pixels: &pixels[..expected],
+        })
+    }
+
+    /// Premultiplied bilinear sampling in brush space; returns `(0xFFRRGGBB, coverage_0_1)`.
+    #[inline]
+    fn sample(&self, rel_x: f32, rel_y: f32, radius: f32) -> (u32, f32) {
+        if radius <= EPS || self.width == 0 || self.height == 0 {
+            return (0, 0.0);
+        }
+        let tip_w = self.width as f32;
+        let tip_h = self.height as f32;
+        let max_dim = tip_w.max(tip_h).max(1.0);
+        let half_w = radius * (tip_w / max_dim);
+        let half_h = radius * (tip_h / max_dim);
+        if half_w <= EPS || half_h <= EPS {
+            return (0, 0.0);
+        }
+        let u = rel_x / half_w * 0.5 + 0.5;
+        let v = rel_y / half_h * 0.5 + 0.5;
+        if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+            return (0, 0.0);
+        }
+        let fx = u * (self.width - 1) as f32;
+        let fy = v * (self.height - 1) as f32;
+        let x0 = fx.floor() as usize;
+        let y0 = fy.floor() as usize;
+        let x1 = (x0 + 1).min(self.width as usize - 1);
+        let y1 = (y0 + 1).min(self.height as usize - 1);
+        let tx = fx - x0 as f32;
+        let ty = fy - y0 as f32;
+
+        let w00 = (1.0 - tx) * (1.0 - ty);
+        let w10 = tx * (1.0 - ty);
+        let w01 = (1.0 - tx) * ty;
+        let w11 = tx * ty;
+
+        let stride = self.width as usize;
+        let p00 = self.pixels[y0 * stride + x0];
+        let p10 = self.pixels[y0 * stride + x1];
+        let p01 = self.pixels[y1 * stride + x0];
+        let p11 = self.pixels[y1 * stride + x1];
+
+        let inv255 = 1.0f32 / 255.0;
+        let a00 = ((p00 >> 24) & 0xff) as f32 * inv255;
+        let a10 = ((p10 >> 24) & 0xff) as f32 * inv255;
+        let a01 = ((p01 >> 24) & 0xff) as f32 * inv255;
+        let a11 = ((p11 >> 24) & 0xff) as f32 * inv255;
+
+        let a = (a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11).clamp(0.0, 1.0);
+        if a <= EPS {
+            return (0, 0.0);
+        }
+
+        let r_pre = (((p00 >> 16) & 0xff) as f32) * a00 * w00
+            + (((p10 >> 16) & 0xff) as f32) * a10 * w10
+            + (((p01 >> 16) & 0xff) as f32) * a01 * w01
+            + (((p11 >> 16) & 0xff) as f32) * a11 * w11;
+        let g_pre = (((p00 >> 8) & 0xff) as f32) * a00 * w00
+            + (((p10 >> 8) & 0xff) as f32) * a10 * w10
+            + (((p01 >> 8) & 0xff) as f32) * a01 * w01
+            + (((p11 >> 8) & 0xff) as f32) * a11 * w11;
+        let b_pre = ((p00 & 0xff) as f32) * a00 * w00
+            + ((p10 & 0xff) as f32) * a10 * w10
+            + ((p01 & 0xff) as f32) * a01 * w01
+            + ((p11 & 0xff) as f32) * a11 * w11;
+
+        let inv_a = 1.0 / a;
+        let r = (r_pre * inv_a + 0.5).clamp(0.0, 255.0) as u32;
+        let g = (g_pre * inv_a + 0.5).clamp(0.0, 255.0) as u32;
+        let b = (b_pre * inv_a + 0.5).clamp(0.0, 255.0) as u32;
+        (0xFF00_0000 | (r << 16) | (g << 8) | b, a)
+    }
+}
+
+/// Premultiplied linear interpolation between two straight ARGB8888 pixels (`t=0` -> `a`, `t=1` -> `b`).
+#[inline]
+fn lerp_argb_premul(a: u32, b: u32, t: f32) -> u32 {
+    let t = clamp01(t);
+    if t <= EPS {
+        return a;
+    }
+    if t >= 1.0 - EPS {
+        return b;
+    }
+    let inv_t = 1.0 - t;
+    let aa = ((a >> 24) & 0xff) as f32 * (1.0 / 255.0);
+    let ba = ((b >> 24) & 0xff) as f32 * (1.0 / 255.0);
+    let out_a = (aa * inv_t + ba * t).clamp(0.0, 1.0);
+    if out_a <= EPS {
+        return 0;
+    }
+    let wa = aa * inv_t;
+    let wb = ba * t;
+    let inv_out_a = 1.0 / out_a;
+    let ar = ((a >> 16) & 0xff) as f32;
+    let ag = ((a >> 8) & 0xff) as f32;
+    let ab = (a & 0xff) as f32;
+    let br = ((b >> 16) & 0xff) as f32;
+    let bg = ((b >> 8) & 0xff) as f32;
+    let bb = (b & 0xff) as f32;
+    let r = ((ar * wa + br * wb) * inv_out_a + 0.5).clamp(0.0, 255.0) as u32;
+    let g = ((ag * wa + bg * wb) * inv_out_a + 0.5).clamp(0.0, 255.0) as u32;
+    let bl = ((ab * wa + bb * wb) * inv_out_a + 0.5).clamp(0.0, 255.0) as u32;
+    let a_u8 = (out_a * 255.0 + 0.5).clamp(0.0, 255.0) as u32;
+    (a_u8 << 24) | (r << 16) | (g << 8) | bl
+}
+
+/// Premultiplied bilinear sample from a straight ARGB8888 buffer at continuous pixel coordinates `(fx, fy)`.
+#[inline]
+fn sample_argb_bilinear(pixels: &[u32], width: u32, height: u32, fx: f32, fy: f32) -> u32 {
+    if width == 0 || height == 0 || pixels.is_empty() {
+        return 0;
+    }
+    let w = width as usize;
+    let h = height as usize;
+    let fx = fx.clamp(0.0, (width - 1) as f32);
+    let fy = fy.clamp(0.0, (height - 1) as f32);
+    let x0 = fx.floor() as usize;
+    let y0 = fy.floor() as usize;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let tx = fx - x0 as f32;
+    let ty = fy - y0 as f32;
+
+    let w00 = (1.0 - tx) * (1.0 - ty);
+    let w10 = tx * (1.0 - ty);
+    let w01 = (1.0 - tx) * ty;
+    let w11 = tx * ty;
+
+    let p00 = pixels[y0 * w + x0];
+    let p10 = pixels[y0 * w + x1];
+    let p01 = pixels[y1 * w + x0];
+    let p11 = pixels[y1 * w + x1];
+
+    let inv255 = 1.0f32 / 255.0;
+    let a00 = ((p00 >> 24) & 0xff) as f32 * inv255;
+    let a10 = ((p10 >> 24) & 0xff) as f32 * inv255;
+    let a01 = ((p01 >> 24) & 0xff) as f32 * inv255;
+    let a11 = ((p11 >> 24) & 0xff) as f32 * inv255;
+
+    let out_a = (a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11).clamp(0.0, 1.0);
+    if out_a <= EPS {
+        return 0;
+    }
+    let r_pre = (((p00 >> 16) & 0xff) as f32) * a00 * w00
+        + (((p10 >> 16) & 0xff) as f32) * a10 * w10
+        + (((p01 >> 16) & 0xff) as f32) * a01 * w01
+        + (((p11 >> 16) & 0xff) as f32) * a11 * w11;
+    let g_pre = (((p00 >> 8) & 0xff) as f32) * a00 * w00
+        + (((p10 >> 8) & 0xff) as f32) * a10 * w10
+        + (((p01 >> 8) & 0xff) as f32) * a01 * w01
+        + (((p11 >> 8) & 0xff) as f32) * a11 * w11;
+    let b_pre = ((p00 & 0xff) as f32) * a00 * w00
+        + ((p10 & 0xff) as f32) * a10 * w10
+        + ((p01 & 0xff) as f32) * a01 * w01
+        + ((p11 & 0xff) as f32) * a11 * w11;
+    let inv_a = 1.0 / out_a;
+    let r = (r_pre * inv_a + 0.5).clamp(0.0, 255.0) as u32;
+    let g = (g_pre * inv_a + 0.5).clamp(0.0, 255.0) as u32;
+    let b = (b_pre * inv_a + 0.5).clamp(0.0, 255.0) as u32;
+    let a_u8 = (out_a * 255.0 + 0.5).clamp(0.0, 255.0) as u32;
+    (a_u8 << 24) | (r << 16) | (g << 8) | b
+}
+
+#[inline]
+fn sample_patch_uv(width: u32, height: u32, buf: &[u32], u: f32, v: f32) -> u32 {
+    if width == 0 || height == 0 {
+        return 0;
+    }
+    let expected = (width as usize).saturating_mul(height as usize);
+    if buf.len() < expected {
+        return 0;
+    }
+    let fx = clamp01(u) * (width - 1) as f32;
+    let fy = clamp01(v) * (height - 1) as f32;
+    sample_argb_bilinear(&buf[..expected], width, height, fx, fy)
+}
+
+/// Combine carried smudge pixel (weighted by `w_smudge`) and opaque foreground color
+/// (weighted by `w_color`) in premultiplied space. Returns `(0xFFRRGGBB, out_alpha_0_1)`.
+#[inline]
+fn mix_smudge_and_fg(carried_px: u32, fg_argb: u32, w_smudge: f32, w_color: f32) -> (u32, f32) {
+    let ca = ((carried_px >> 24) & 0xff) as f32 * (1.0 / 255.0);
+    let a_smudge = w_smudge * ca;
+    let out_a = (a_smudge + w_color).clamp(0.0, 1.0);
+    if out_a <= EPS {
+        return (0, 0.0);
+    }
+    if w_color <= EPS {
+        return (0xFF00_0000 | (carried_px & 0x00FF_FFFF), out_a);
+    }
+    if a_smudge <= EPS {
+        return (0xFF00_0000 | (fg_argb & 0x00FF_FFFF), out_a);
+    }
+    let inv_out_a = 1.0 / out_a;
+    let cr = ((carried_px >> 16) & 0xff) as f32;
+    let cg = ((carried_px >> 8) & 0xff) as f32;
+    let cb = (carried_px & 0xff) as f32;
+    let fgr = ((fg_argb >> 16) & 0xff) as f32;
+    let fgg = ((fg_argb >> 8) & 0xff) as f32;
+    let fgb = (fg_argb & 0xff) as f32;
+    let r = ((cr * a_smudge + fgr * w_color) * inv_out_a + 0.5).clamp(0.0, 255.0) as u32;
+    let g = ((cg * a_smudge + fgg * w_color) * inv_out_a + 0.5).clamp(0.0, 255.0) as u32;
+    let b = ((cb * a_smudge + fgb * w_color) * inv_out_a + 0.5).clamp(0.0, 255.0) as u32;
+    (0xFF00_0000 | (r << 16) | (g << 8) | b, out_a)
+}
+
+#[derive(Clone, Copy)]
+enum MaskedCustomMask<'a> {
+    TwoChannel(CustomMaskView<'a>),
+    SingleChannel {
+        width: u32,
+        height: u32,
+        data: &'a [u8],
+    },
+}
+
+impl<'a> MaskedCustomMask<'a> {
+    fn from_tuple(width: u32, height: u32, data: &'a [u8]) -> Option<Self> {
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let pixels = (width as usize).checked_mul(height as usize)?;
+        if let Some(two_ch) = pixels.checked_mul(2) {
+            if data.len() >= two_ch {
+                return Some(Self::TwoChannel(CustomMaskView {
+                    width,
+                    height,
+                    data: &data[..two_ch],
+                }));
+            }
+        }
+        if data.len() >= pixels {
+            return Some(Self::SingleChannel {
+                width,
+                height,
+                data: &data[..pixels],
+            });
+        }
+        None
+    }
+
+    #[inline]
+    fn sample(&self, rel_x: f32, rel_y: f32, radius: f32, softness: f32) -> f32 {
+        match *self {
+            Self::TwoChannel(ref view) => custom_mask_alpha(rel_x, rel_y, radius, softness, view),
+            Self::SingleChannel {
+                width,
+                height,
+                data,
+            } => {
+                if radius <= EPS || width == 0 || height == 0 {
+                    return 0.0;
+                }
+                let mask_w = width as f32;
+                let mask_h = height as f32;
+                let max_dim = mask_w.max(mask_h).max(1.0);
+                let half_w = radius * (mask_w / max_dim);
+                let half_h = radius * (mask_h / max_dim);
+                if half_w <= EPS || half_h <= EPS {
+                    return 0.0;
+                }
+                let u = rel_x / half_w * 0.5 + 0.5;
+                let v = rel_y / half_h * 0.5 + 0.5;
+                if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+                    return 0.0;
+                }
+                let fx = u * (width - 1) as f32;
+                let fy = v * (height - 1) as f32;
+                let x0 = fx.floor() as usize;
+                let y0 = fy.floor() as usize;
+                let x1 = (x0 + 1).min(width as usize - 1);
+                let y1 = (y0 + 1).min(height as usize - 1);
+                let tx = fx - x0 as f32;
+                let ty = fy - y0 as f32;
+                let stride = width as usize;
+                let g00 = data[y0 * stride + x0] as f32;
+                let g10 = data[y0 * stride + x1] as f32;
+                let g01 = data[y1 * stride + x0] as f32;
+                let g11 = data[y1 * stride + x1] as f32;
+                let g0 = g00 + (g10 - g00) * tx;
+                let g1 = g01 + (g11 - g01) * tx;
+                ((g0 + (g1 - g0) * ty) * (1.0 / 255.0)).clamp(0.0, 1.0)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PreparedMaskedTip<'a> {
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    ratio: f32,
+    softness: f32,
+    shape: u32,
+    rot_sin: f32,
+    rot_cos: f32,
+    circle_mask: Option<EllipticalTipMask>,
+    custom_mask: Option<MaskedCustomMask<'a>>,
+    mode: MaskedBrushBlendMode,
+    opacity: f32,
+    aa_level: u32,
+}
+
+impl<'a> PreparedMaskedTip<'a> {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        tip: &MaskedBrushTip<'a>,
+        dab_x: f32,
+        dab_y: f32,
+        dab_diameter: f32,
+        dab_rot_sin: f32,
+        dab_rot_cos: f32,
+        dab_seed: u32,
+        aa_level: u32,
+    ) -> Option<Self> {
+        let opacity = clamp01(tip.opacity);
+        if opacity <= 1e-6 || !tip.size_scale.is_finite() || tip.size_scale <= 0.0 {
+            return None;
+        }
+        let seed = dab_seed ^ 0x9E37_79B9;
+        let mask_diameter = (dab_diameter * tip.size_scale).max(1.0);
+        let mask_radius = mask_diameter * 0.5;
+        let hardness = clamp01(tip.hardness);
+        let ratio = if tip.ratio.is_finite() {
+            tip.ratio.clamp(0.05, 1.0)
+        } else {
+            1.0
+        };
+        let extra_rot = if tip.rotation_rad.is_finite() {
+            tip.rotation_rad
+        } else {
+            0.0
+        };
+        let base_angle = dab_rot_sin.atan2(dab_rot_cos) + extra_rot;
+        let rot_jitter = clamp01(tip.rotation_jitter);
+        let jitter_angle = if rot_jitter > 1e-5 {
+            brush_random_rotation_radians(dab_x, dab_y, seed) * rot_jitter
+        } else {
+            0.0
+        };
+        let total_angle = base_angle + jitter_angle;
+        let (rot_sin, rot_cos) = (total_angle.sin(), total_angle.cos());
+
+        let scatter = clamp01(tip.scatter);
+        let (sx, sy) = if scatter > 1e-5 {
+            brush_scatter_offset(dab_x, dab_y, seed, mask_radius * scatter * 2.0, 0xA5A5_1234)
+        } else {
+            (0.0, 0.0)
+        };
+        let custom_mask = tip
+            .custom_mask
+            .and_then(|(w, h, data)| MaskedCustomMask::from_tuple(w, h, data));
+        let circle_mask = if custom_mask.is_none() && tip.shape == 0 {
+            Some(EllipticalTipMask::new(
+                mask_diameter,
+                ratio,
+                hardness,
+                hardness,
+                1.0,
+                2,
+                aa_level > 0,
+            ))
+        } else {
+            None
+        };
+        Some(Self {
+            cx: dab_x + sx,
+            cy: dab_y + sy,
+            radius: mask_radius,
+            ratio,
+            softness: 1.0 - hardness,
+            shape: tip.shape,
+            rot_sin,
+            rot_cos,
+            circle_mask,
+            custom_mask,
+            mode: MaskedBrushBlendMode::from_u32(tip.blend_mode),
+            opacity,
+            aa_level,
+        })
+    }
+
+    #[inline(always)]
+    fn sample_coverage(&self, px: f32, py: f32) -> f32 {
+        let dx = px - self.cx;
+        let dy = py - self.cy;
+        if let Some(ref cm) = self.custom_mask {
+            let (rx, ry) = rotate_to_brush_space(dx, dy, self.rot_sin, self.rot_cos);
+            let ry_scaled = if self.ratio > 1e-4 {
+                ry / self.ratio
+            } else {
+                ry
+            };
+            cm.sample(rx, ry_scaled, self.radius, self.softness)
+        } else if let Some(ref circle) = self.circle_mask {
+            circle.pixel_coverage(dx, dy, self.rot_sin, self.rot_cos)
+        } else {
+            let dist = shape_distance_to_point(
+                px,
+                py,
+                self.cx,
+                self.cy,
+                self.radius,
+                self.rot_sin,
+                self.rot_cos,
+                self.shape,
+            );
+            brush_alpha(dist, self.radius, self.softness, self.aa_level)
+        }
+    }
+
+    #[inline(always)]
+    fn modulate(&self, cov: f32, px: f32, py: f32) -> f32 {
+        if cov <= 0.0 {
+            return 0.0;
+        }
+        let m_cov = self.sample_coverage(px, py).clamp(0.0, 1.0);
+        let op = self.opacity;
+        let out = match self.mode {
+            MaskedBrushBlendMode::Multiply => cov * (1.0 - op + op * m_cov),
+            MaskedBrushBlendMode::Subtract => (cov - m_cov * op).max(0.0),
+            MaskedBrushBlendMode::Darken => cov + (cov.min(m_cov) - cov) * op,
+            MaskedBrushBlendMode::AlphaDarken => cov.min(m_cov * op + (1.0 - op)),
+        };
+        out.clamp(0.0, 1.0)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PreparedPattern<'a> {
+    width: usize,
+    height: usize,
+    width_f: f32,
+    height_f: f32,
+    gray: &'a [u8],
+    inv_scale: f32,
+    strength: f32,
+    mode: PatternTextureMode,
+    invert: bool,
+    offset_x: f32,
+    offset_y: f32,
+}
+
+impl<'a> PreparedPattern<'a> {
+    fn new(pat: &PatternTexture<'a>) -> Option<Self> {
+        if pat.width == 0 || pat.height == 0 {
+            return None;
+        }
+        let expected = (pat.width as usize).checked_mul(pat.height as usize)?;
+        if pat.gray.len() < expected {
+            return None;
+        }
+        let strength = clamp01(pat.strength);
+        if strength <= 1e-6 {
+            return None;
+        }
+        let scale = if pat.scale.is_finite() {
+            pat.scale.max(0.05)
+        } else {
+            1.0
+        };
+        Some(Self {
+            width: pat.width as usize,
+            height: pat.height as usize,
+            width_f: pat.width as f32,
+            height_f: pat.height as f32,
+            gray: &pat.gray[..expected],
+            inv_scale: 1.0 / scale,
+            strength,
+            mode: PatternTextureMode::from_u32(pat.mode),
+            invert: pat.invert,
+            offset_x: if pat.offset_x.is_finite() {
+                pat.offset_x
+            } else {
+                0.0
+            },
+            offset_y: if pat.offset_y.is_finite() {
+                pat.offset_y
+            } else {
+                0.0
+            },
+        })
+    }
+
+    #[inline(always)]
+    fn sample_tex(&self, px: f32, py: f32) -> f32 {
+        let u = (px + self.offset_x) * self.inv_scale;
+        let v = (py + self.offset_y) * self.inv_scale;
+        let tu = u.rem_euclid(self.width_f);
+        let tv = v.rem_euclid(self.height_f);
+        let x0 = (tu.floor() as usize) % self.width;
+        let y0 = (tv.floor() as usize) % self.height;
+        let x1 = (x0 + 1) % self.width;
+        let y1 = (y0 + 1) % self.height;
+        let fx = tu - tu.floor();
+        let fy = tv - tv.floor();
+        let g00 = self.gray[y0 * self.width + x0] as f32;
+        let g10 = self.gray[y0 * self.width + x1] as f32;
+        let g01 = self.gray[y1 * self.width + x0] as f32;
+        let g11 = self.gray[y1 * self.width + x1] as f32;
+        let g0 = g00 + (g10 - g00) * fx;
+        let g1 = g01 + (g11 - g01) * fx;
+        let mut tex = ((g0 + (g1 - g0) * fy) * (1.0 / 255.0)).clamp(0.0, 1.0);
+        if self.invert {
+            tex = 1.0 - tex;
+        }
+        tex
+    }
+
+    #[inline(always)]
+    fn modulate(&self, cov: f32, px: f32, py: f32) -> f32 {
+        if cov <= 0.0 {
+            return 0.0;
+        }
+        let tex = self.sample_tex(px, py);
+        let s = self.strength;
+        let out = match self.mode {
+            PatternTextureMode::Multiply => cov * (1.0 - s + s * tex),
+            PatternTextureMode::Subtract => (cov - (1.0 - tex) * s).max(0.0),
+            PatternTextureMode::Cutoff => {
+                let threshold = (1.0 - cov * 0.85) * s;
+                let feather = (1.0 - threshold).min(1.0 - s * 0.85).max(0.05);
+                let ramp = ((tex - threshold) / feather).clamp(0.0, 1.0);
+                let smooth = ramp * ramp * (3.0 - 2.0 * ramp);
+                let target = cov * smooth;
+                cov + (target - cov) * s
+            }
+        };
+        out.clamp(0.0, 1.0)
+    }
+}
+
+#[inline(always)]
+fn composite_brush_pixel(
+    dst: u32,
+    color_argb: u32,
+    alpha_0_1: f32,
+    erase: bool,
+    blend_mode: u8,
+    alpha_lock: bool,
+    pixel_index: usize,
+) -> u32 {
+    if erase {
+        if alpha_lock {
+            return dst;
+        }
+        let ea = (alpha_0_1.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+        blend_erase_u8(dst, ea)
+    } else if blend_mode == 0 && !alpha_lock {
+        let sa = (alpha_0_1.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+        let sr = (color_argb >> 16) & 0xff;
+        let sg = (color_argb >> 8) & 0xff;
+        let sb = color_argb & 0xff;
+        blend_paint_u8(dst, sr, sg, sb, sa)
+    } else {
+        blend_brush_pixel(dst, color_argb, alpha_0_1, blend_mode, pixel_index, alpha_lock)
+    }
+}
+
+#[inline(always)]
+fn lerp_rgb_keep_target_alpha(cur: u32, target: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    if t >= 1.0 - 1e-4 || ((cur >> 24) & 0xff) == 0 {
+        return target;
+    }
+    let w = (t * 255.0 + 0.5) as u32;
+    if w == 0 {
+        return (target & 0xFF00_0000) | (cur & 0x00FF_FFFF);
+    }
+    if w >= 255 {
+        return target;
+    }
+    let inv = 255 - w;
+    let cr = (cur >> 16) & 0xff;
+    let cg = (cur >> 8) & 0xff;
+    let cb = cur & 0xff;
+    let tr = (target >> 16) & 0xff;
+    let tg = (target >> 8) & 0xff;
+    let tb = target & 0xff;
+    let r = div_255_round(tr * w + cr * inv);
+    let g = div_255_round(tg * w + cg * inv);
+    let b = div_255_round(tb * w + cb * inv);
+    (target & 0xFF00_0000) | (r << 16) | (g << 8) | b
+}
+
+/// Single evaluated brush dab ready for elliptical / custom-tip rasterization.
+#[derive(Clone, Copy, Debug)]
+pub struct BrushDab {
     pub x: f32,
     pub y: f32,
     pub diameter: f32,
@@ -2487,7 +3499,7 @@ pub struct KritaDab {
     pub seed: u32,
 }
 
-impl KritaDab {
+impl BrushDab {
     #[inline]
     pub fn simple_circle(x: f32, y: f32, diameter: f32) -> Self {
         Self {
@@ -2510,19 +3522,19 @@ impl KritaDab {
     }
 }
 
-/// 16-bit internal temporary stroke-layer backing for Krita's `KoCompositeOpAlphaDarken` Wash mode
-/// (`PaintWash`). Stores per-pixel 16-bit (`0..=65535`) temporary stroke alpha plus the running
-/// `averageOpacity` state across incremental dabs.
-pub trait KritaWashTileStore {
+/// 16-bit internal temporary stroke-layer backing for Wash compositing mode.
+/// Stores per-pixel 16-bit (`0..=65535`) temporary stroke alpha plus the running
+/// `average_opacity` state across incremental dabs.
+pub trait BrushWashTileStore {
     fn tile_size(&self) -> u32;
     fn average_opacity_mut(&mut self) -> &mut f32;
     /// Return `(before_row_argb, temp_stroke_alpha_u16_row)` for tile `(tx, ty)` at local row `ly`.
     fn tile_row_alpha16_mut(&mut self, tx: u32, ty: u32, ly: usize) -> Option<(&[u32], &mut [u16])>;
 }
 
-/// Lightweight single-buffer `KritaWashTileStore` for one-shot rendering (e.g. brush previews
+/// Lightweight single-buffer `BrushWashTileStore` for one-shot rendering (e.g. brush previews
 /// or callers without an active `StrokeTileRecorder`).
-pub struct FlatKritaWashStore {
+pub struct FlatBrushWashStore {
     width: usize,
     height: usize,
     before: Vec<u32>,
@@ -2530,7 +3542,7 @@ pub struct FlatKritaWashStore {
     average_opacity: f32,
 }
 
-impl FlatKritaWashStore {
+impl FlatBrushWashStore {
     pub fn from_pixels(pixels: &[u32], width: u32, height: u32) -> Self {
         let len = (width as usize).saturating_mul(height as usize);
         let mut before = vec![0u32; len];
@@ -2546,7 +3558,7 @@ impl FlatKritaWashStore {
     }
 }
 
-impl KritaWashTileStore for FlatKritaWashStore {
+impl BrushWashTileStore for FlatBrushWashStore {
     #[inline]
     fn tile_size(&self) -> u32 {
         self.width.max(self.height).max(1) as u32
@@ -2570,13 +3582,13 @@ impl KritaWashTileStore for FlatKritaWashStore {
     }
 }
 
-/// Rasterize Krita dabs in exact 16-bit Wash mode (`KoCompositeOpAlphaDarken` Creamy or Hard).
+/// Rasterize brush dabs in 16-bit Wash mode (smooth or hard alpha-darken cap).
 #[allow(clippy::too_many_arguments)]
-pub fn cpu_brush_draw_krita_dabs_wash(
+pub fn cpu_brush_draw_dabs_wash(
     pixels: &mut [u32],
     width: u32,
     height: u32,
-    dabs: &[KritaDab],
+    dabs: &[BrushDab],
     color_argb: u32,
     stroke_opacity: f32,
     brush_shape: u32,
@@ -2591,7 +3603,58 @@ pub fn cpu_brush_draw_krita_dabs_wash(
     screentone_rotation: f32,
     screentone_softness: f32,
     screentone_shape: u32,
-    wash: &mut dyn KritaWashTileStore,
+    wash: &mut dyn BrushWashTileStore,
+) -> bool {
+    cpu_brush_draw_dabs_wash_ex(
+        pixels,
+        width,
+        height,
+        dabs,
+        color_argb,
+        stroke_opacity,
+        brush_shape,
+        antialias_level,
+        erase,
+        creamy_alpha_darken,
+        custom_mask,
+        selection,
+        screentone_enabled,
+        screentone_spacing,
+        screentone_dot_size,
+        screentone_rotation,
+        screentone_softness,
+        screentone_shape,
+        None,
+        &BrushRenderExtras::default(),
+        wash,
+    )
+}
+
+/// Rasterize brush dabs in 16-bit Wash mode with optional per-dab colors (HSV jitter),
+/// 27 blend modes, Alpha Lock, Masked Brush dual tip, and Pattern paper texture.
+#[allow(clippy::too_many_arguments)]
+pub fn cpu_brush_draw_dabs_wash_ex(
+    pixels: &mut [u32],
+    width: u32,
+    height: u32,
+    dabs: &[BrushDab],
+    color_argb: u32,
+    stroke_opacity: f32,
+    brush_shape: u32,
+    antialias_level: u32,
+    erase: bool,
+    creamy_alpha_darken: bool,
+    custom_mask: Option<(u32, u32, &[u8])>,
+    selection: Option<&[u8]>,
+    screentone_enabled: bool,
+    screentone_spacing: f32,
+    screentone_dot_size: f32,
+    screentone_rotation: f32,
+    screentone_softness: f32,
+    screentone_shape: u32,
+    dab_colors: Option<&[u32]>,
+    extras: &BrushRenderExtras<'_>,
+    wash: &mut dyn BrushWashTileStore,
 ) -> bool {
     if dabs.is_empty() || width == 0 || height == 0 {
         return false;
@@ -2600,14 +3663,11 @@ pub fn cpu_brush_draw_krita_dabs_wash(
     if pixel_count == 0 || pixels.len() < pixel_count {
         return false;
     }
-    let color_a = unpack_a(color_argb);
+    let color_a = if erase { 1.0 } else { unpack_a(color_argb) };
     let final_stroke_opacity = (color_a * stroke_opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
     if final_stroke_opacity <= 0.0 {
         return true;
     }
-    let sr = (color_argb >> 16) & 0xff;
-    let sg = (color_argb >> 8) & 0xff;
-    let sb = color_argb & 0xff;
     let selection = selection.filter(|s| s.len() >= pixel_count);
     let custom_mask_view = custom_mask.and_then(|(cw, ch, data)| {
         custom_mask_view_from_params(cw, ch, data.as_ptr(), data.len())
@@ -2623,13 +3683,29 @@ pub fn cpu_brush_draw_krita_dabs_wash(
     let aa_level = antialias_level.min(9);
     let aa_edges = aa_level > 0;
     let use_screentone = screentone.enabled;
-    let is_krita_circle = brush_shape == 0 && custom_mask_view.is_none() && !use_screentone;
-    let custom_mask_ref = custom_mask_view.as_ref();
+    let rgba_tip_view = if !erase {
+        extras
+            .rgba_tip
+            .and_then(|(tw, th, tpx)| RgbaTipView::from_tuple(tw, th, tpx))
+    } else {
+        None
+    };
+    let extra_frames = extras.extra_masks.filter(|f| f.len() > 1);
+    let has_any_custom_tip =
+        rgba_tip_view.is_some() || extra_frames.is_some() || custom_mask_view.is_some();
+    let is_elliptical_tip = brush_shape == 0 && !has_any_custom_tip && !use_screentone;
+    let pattern = extras.pattern.as_ref().and_then(PreparedPattern::new);
+    let pattern_ref = pattern.as_ref();
+    let blend_mode = extras.blend_mode;
+    let alpha_lock = extras.alpha_lock;
+    let fast_blend = blend_mode == 0 && !alpha_lock;
+    let has_per_dab_color = !erase && (dab_colors.is_some() || rgba_tip_view.is_some());
+
     let tile_size = wash.tile_size().max(1);
     let w_usize = width as usize;
     let w_i32 = width as i32;
     let h_i32 = height as i32;
-    let general_samples = if custom_mask_ref.is_some() && !use_screentone {
+    let general_samples = if has_any_custom_tip && !use_screentone {
         1u32
     } else {
         antialias_samples_per_axis(aa_level).min(MAX_GENERAL_SUPERSAMPLE_AXIS)
@@ -2637,7 +3713,7 @@ pub fn cpu_brush_draw_krita_dabs_wash(
     let inv_gen_samples = 1.0 / (general_samples as f32);
     let total_gen_samples = (general_samples * general_samples) as f32;
 
-    for dab in dabs {
+    for (dab_idx, dab) in dabs.iter().enumerate() {
         if !dab.x.is_finite()
             || !dab.y.is_finite()
             || !dab.diameter.is_finite()
@@ -2650,13 +3726,37 @@ pub fn cpu_brush_draw_krita_dabs_wash(
         if dab_op <= 0.0 || dab_flow <= 0.0 {
             continue;
         }
+        let dab_color = dab_colors
+            .and_then(|cols| cols.get(dab_idx).copied())
+            .unwrap_or(color_argb);
+        let sr = (dab_color >> 16) & 0xff;
+        let sg = (dab_color >> 8) & 0xff;
+        let sb = dab_color & 0xff;
+
+        let dab_custom_mask: Option<MaskedCustomMask<'_>> = if rgba_tip_view.is_some() {
+            None
+        } else {
+            extra_frames
+                .and_then(|frames| {
+                    let fidx = select_gih_frame_index(
+                        dab_idx,
+                        dab,
+                        frames.len(),
+                        extras.frame_selection_mode,
+                    );
+                    let (fw, fh, fdata) = frames[fidx];
+                    MaskedCustomMask::from_tuple(fw, fh, fdata)
+                })
+                .or_else(|| custom_mask_view.map(MaskedCustomMask::TwoChannel))
+        };
+
         let avg_op = {
             let avg = wash.average_opacity_mut();
-            *avg = krita_update_average_opacity(*avg, dab_op);
+            *avg = update_average_opacity(*avg, dab_op);
             *avg
         };
         let radius = dab.diameter * 0.5;
-        let bound = if is_krita_circle {
+        let bound = if is_elliptical_tip || rgba_tip_view.is_some() || dab_custom_mask.is_some() {
             radius + 2.0
         } else {
             let soft = (1.0 - dab.hfade.min(dab.vfade)).clamp(0.0, 1.0);
@@ -2670,8 +3770,8 @@ pub fn cpu_brush_draw_krita_dabs_wash(
             continue;
         }
 
-        let circle_mask = if is_krita_circle {
-            Some(KritaCircleMask::new(
+        let circle_mask = if is_elliptical_tip {
+            Some(EllipticalTipMask::new(
                 dab.diameter,
                 dab.ratio,
                 dab.hfade,
@@ -2683,6 +3783,18 @@ pub fn cpu_brush_draw_krita_dabs_wash(
         } else {
             None
         };
+        let masked_tip = extras.masked_brush.as_ref().and_then(|tip| {
+            PreparedMaskedTip::new(
+                tip,
+                dab.x,
+                dab.y,
+                dab.diameter,
+                dab.rot_sin,
+                dab.rot_cos,
+                dab.seed,
+                aa_level,
+            )
+        });
         let soft_legacy = (1.0 - dab.hfade.min(dab.vfade) * dab.softness).clamp(0.0, 1.0);
         let max_reachable_a = if creamy_alpha_darken {
             dab_op.max(avg_op)
@@ -2695,8 +3807,9 @@ pub fn cpu_brush_draw_krita_dabs_wash(
         for y in (min_y as usize)..=(max_y as usize) {
             let py = (y as f32) + 0.5;
             let dy = py - dab.y;
-            let row_px = &mut pixels[y * w_usize..(y + 1) * w_usize];
-            let row_sel = selection.map(|s| &s[y * w_usize..(y + 1) * w_usize]);
+            let row_offset = y * w_usize;
+            let row_px = &mut pixels[row_offset..(y + 1) * w_usize];
+            let row_sel = selection.map(|s| &s[row_offset..(y + 1) * w_usize]);
 
             let ty = (y as u32) / tile_size;
             let ly = ((y as u32) - ty * tile_size) as usize;
@@ -2719,19 +3832,31 @@ pub fn cpu_brush_draw_krita_dabs_wash(
                     }
                     let lx = (x - tile_x0) as usize;
                     let old_a16 = alpha16_row[lx];
-                    if creamy_alpha_darken && old_a16 >= max_reachable_u16 && max_reachable_u16 > 0 {
+                    if !has_per_dab_color
+                        && creamy_alpha_darken
+                        && old_a16 >= max_reachable_u16
+                        && max_reachable_u16 > 0
+                    {
                         continue;
                     }
                     let px = (x as f32) + 0.5;
                     let dx = px - dab.x;
 
-                    let mut cov = if let Some(ref mask) = circle_mask {
-                        mask.pixel_coverage(dx, dy, dab.rot_sin, dab.rot_cos)
+                    let (px_color, mut cov) = if let Some(ref tip) = rgba_tip_view {
+                        let (rx, ry) = rotate_to_brush_space(dx, dy, dab.rot_sin, dab.rot_cos);
+                        let ry_scaled = if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
+                        let (tip_rgb, mut c) = tip.sample(rx, ry_scaled, radius);
+                        if use_screentone && c > 0.0 {
+                            c *= screentone_mask_at(px, py, screentone, aa_level);
+                        }
+                        (tip_rgb, c)
+                    } else if let Some(ref mask) = circle_mask {
+                        (dab_color, mask.pixel_coverage(dx, dy, dab.rot_sin, dab.rot_cos))
                     } else if general_samples == 1 {
-                        let c = if let Some(cm) = custom_mask_ref {
+                        let c = if let Some(ref cm) = dab_custom_mask {
                             let (rx, ry) = rotate_to_brush_space(dx, dy, dab.rot_sin, dab.rot_cos);
                             let ry_scaled = if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
-                            custom_mask_alpha(rx, ry_scaled, radius, soft_legacy, cm)
+                            cm.sample(rx, ry_scaled, radius, soft_legacy)
                         } else {
                             let dist = shape_distance_to_point(
                                 px,
@@ -2745,11 +3870,12 @@ pub fn cpu_brush_draw_krita_dabs_wash(
                             );
                             brush_alpha(dist, radius, soft_legacy, aa_level)
                         };
-                        if use_screentone {
+                        let c = if use_screentone {
                             c * screentone_mask_at(px, py, screentone, aa_level)
                         } else {
                             c
-                        }
+                        };
+                        (dab_color, c)
                     } else {
                         let mut acc = 0.0f32;
                         for sy in 0..general_samples {
@@ -2758,7 +3884,7 @@ pub fn cpu_brush_draw_krita_dabs_wash(
                             for sx in 0..general_samples {
                                 let ox = (sx as f32 + 0.5) * inv_gen_samples - 0.5;
                                 let sample_x = px + ox;
-                                let mut c = if let Some(cm) = custom_mask_ref {
+                                let mut c = if let Some(ref cm) = dab_custom_mask {
                                     let (rx, ry) = rotate_to_brush_space(
                                         sample_x - dab.x,
                                         sample_y - dab.y,
@@ -2767,7 +3893,7 @@ pub fn cpu_brush_draw_krita_dabs_wash(
                                     );
                                     let ry_scaled =
                                         if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
-                                    custom_mask_alpha(rx, ry_scaled, radius, soft_legacy, cm)
+                                    cm.sample(rx, ry_scaled, radius, soft_legacy)
                                 } else {
                                     let dist = shape_distance_to_point(
                                         sample_x,
@@ -2787,14 +3913,26 @@ pub fn cpu_brush_draw_krita_dabs_wash(
                                 acc += c;
                             }
                         }
-                        (acc / total_gen_samples).clamp(0.0, 1.0)
+                        (dab_color, (acc / total_gen_samples).clamp(0.0, 1.0))
                     };
 
                     if cov <= 0.0 {
                         continue;
                     }
+                    if let Some(ref mt) = masked_tip {
+                        cov = mt.modulate(cov, px, py);
+                        if cov <= 0.0 {
+                            continue;
+                        }
+                    }
+                    if let Some(pat) = pattern_ref {
+                        cov = pat.modulate(cov, px, py);
+                        if cov <= 0.0 {
+                            continue;
+                        }
+                    }
                     if has_rand_or_density {
-                        cov = krita_apply_randomness_and_density(
+                        cov = apply_randomness_and_density(
                             cov,
                             dab.randomness,
                             dab.density,
@@ -2808,7 +3946,7 @@ pub fn cpu_brush_draw_krita_dabs_wash(
                     }
 
                     let dst_a = (old_a16 as f32) * (1.0 / 65535.0);
-                    let new_a = krita_alpha_darken_wash_alpha(
+                    let new_a = alpha_darken_wash_alpha(
                         dst_a,
                         cov,
                         dab_op,
@@ -2817,20 +3955,52 @@ pub fn cpu_brush_draw_krita_dabs_wash(
                         creamy_alpha_darken,
                     );
                     let new_a16 = (new_a * 65535.0 + 0.5).clamp(0.0, 65535.0) as u16;
-                    if new_a16 == old_a16 {
+                    if !has_per_dab_color && new_a16 == old_a16 {
                         continue;
                     }
                     alpha16_row[lx] = new_a16;
-                    let paint_a = ((new_a * final_stroke_opacity).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
-                    if paint_a == 0 {
+                    let paint_a_f = (new_a * final_stroke_opacity).clamp(0.0, 1.0);
+                    if paint_a_f <= 0.0 {
                         continue;
                     }
                     let pre = before_row[lx];
-                    row_px[xi] = if erase {
-                        blend_erase_u8(pre, paint_a)
+                    if has_per_dab_color {
+                        let target = composite_brush_pixel(
+                            pre,
+                            px_color,
+                            paint_a_f,
+                            false,
+                            blend_mode,
+                            alpha_lock,
+                            row_offset + xi,
+                        );
+                        row_px[xi] = if old_a16 == 0 {
+                            target
+                        } else {
+                            let mix_t = (cov * dab_flow).clamp(0.0, 1.0);
+                            lerp_rgb_keep_target_alpha(row_px[xi], target, mix_t)
+                        };
+                    } else if fast_blend {
+                        let paint_a = (paint_a_f * 255.0 + 0.5) as u32;
+                        if paint_a == 0 {
+                            continue;
+                        }
+                        row_px[xi] = if erase {
+                            blend_erase_u8(pre, paint_a)
+                        } else {
+                            blend_paint_u8(pre, sr, sg, sb, paint_a)
+                        };
                     } else {
-                        blend_paint_u8(pre, sr, sg, sb, paint_a)
-                    };
+                        row_px[xi] = composite_brush_pixel(
+                            pre,
+                            px_color,
+                            paint_a_f,
+                            erase,
+                            blend_mode,
+                            alpha_lock,
+                            row_offset + xi,
+                        );
+                    }
                 }
             }
         }
@@ -2839,13 +4009,13 @@ pub fn cpu_brush_draw_krita_dabs_wash(
     true
 }
 
-/// Rasterize Krita dabs in BuildUp mode (`PaintIncremental`: each dab composites directly onto destination).
+/// Rasterize brush dabs in BuildUp mode (each dab composites directly onto destination).
 #[allow(clippy::too_many_arguments)]
-pub fn cpu_brush_draw_krita_dabs_buildup(
+pub fn cpu_brush_draw_dabs_buildup(
     pixels: &mut [u32],
     width: u32,
     height: u32,
-    dabs: &[KritaDab],
+    dabs: &[BrushDab],
     color_argb: u32,
     stroke_opacity: f32,
     brush_shape: u32,
@@ -2860,6 +4030,53 @@ pub fn cpu_brush_draw_krita_dabs_buildup(
     screentone_softness: f32,
     screentone_shape: u32,
 ) -> bool {
+    cpu_brush_draw_dabs_buildup_ex(
+        pixels,
+        width,
+        height,
+        dabs,
+        color_argb,
+        stroke_opacity,
+        brush_shape,
+        antialias_level,
+        erase,
+        custom_mask,
+        selection,
+        screentone_enabled,
+        screentone_spacing,
+        screentone_dot_size,
+        screentone_rotation,
+        screentone_softness,
+        screentone_shape,
+        None,
+        &BrushRenderExtras::default(),
+    )
+}
+
+/// Rasterize brush dabs in BuildUp mode with optional per-dab colors (HSV jitter),
+/// 27 blend modes, Alpha Lock, Masked Brush dual tip, and Pattern paper texture.
+#[allow(clippy::too_many_arguments)]
+pub fn cpu_brush_draw_dabs_buildup_ex(
+    pixels: &mut [u32],
+    width: u32,
+    height: u32,
+    dabs: &[BrushDab],
+    color_argb: u32,
+    stroke_opacity: f32,
+    brush_shape: u32,
+    antialias_level: u32,
+    erase: bool,
+    custom_mask: Option<(u32, u32, &[u8])>,
+    selection: Option<&[u8]>,
+    screentone_enabled: bool,
+    screentone_spacing: f32,
+    screentone_dot_size: f32,
+    screentone_rotation: f32,
+    screentone_softness: f32,
+    screentone_shape: u32,
+    dab_colors: Option<&[u32]>,
+    extras: &BrushRenderExtras<'_>,
+) -> bool {
     if dabs.is_empty() || width == 0 || height == 0 {
         return false;
     }
@@ -2867,14 +4084,11 @@ pub fn cpu_brush_draw_krita_dabs_buildup(
     if pixel_count == 0 || pixels.len() < pixel_count {
         return false;
     }
-    let color_a = unpack_a(color_argb);
+    let color_a = if erase { 1.0 } else { unpack_a(color_argb) };
     let final_stroke_opacity = (color_a * stroke_opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
     if final_stroke_opacity <= 0.0 {
         return true;
     }
-    let sr = (color_argb >> 16) & 0xff;
-    let sg = (color_argb >> 8) & 0xff;
-    let sb = color_argb & 0xff;
     let selection = selection.filter(|s| s.len() >= pixel_count);
     let custom_mask_view = custom_mask.and_then(|(cw, ch, data)| {
         custom_mask_view_from_params(cw, ch, data.as_ptr(), data.len())
@@ -2890,13 +4104,28 @@ pub fn cpu_brush_draw_krita_dabs_buildup(
     let aa_level = antialias_level.min(9);
     let aa_edges = aa_level > 0;
     let use_screentone = screentone.enabled;
-    let is_krita_circle = brush_shape == 0 && custom_mask_view.is_none() && !use_screentone;
-    let custom_mask_ref = custom_mask_view.as_ref();
+    let rgba_tip_view = if !erase {
+        extras
+            .rgba_tip
+            .and_then(|(tw, th, tpx)| RgbaTipView::from_tuple(tw, th, tpx))
+    } else {
+        None
+    };
+    let extra_frames = extras.extra_masks.filter(|f| f.len() > 1);
+    let has_any_custom_tip =
+        rgba_tip_view.is_some() || extra_frames.is_some() || custom_mask_view.is_some();
+    let is_elliptical_tip = brush_shape == 0 && !has_any_custom_tip && !use_screentone;
+    let pattern = extras.pattern.as_ref().and_then(PreparedPattern::new);
+    let pattern_ref = pattern.as_ref();
+    let blend_mode = extras.blend_mode;
+    let alpha_lock = extras.alpha_lock;
+    let fast_blend = blend_mode == 0 && !alpha_lock;
+
     let w_usize = width as usize;
     let w_i32 = width as i32;
     let h_i32 = height as i32;
 
-    for dab in dabs {
+    for (dab_idx, dab) in dabs.iter().enumerate() {
         if !dab.x.is_finite()
             || !dab.y.is_finite()
             || !dab.diameter.is_finite()
@@ -2909,6 +4138,27 @@ pub fn cpu_brush_draw_krita_dabs_buildup(
         if dab_alpha <= 0.0 {
             continue;
         }
+        let dab_color = dab_colors
+            .and_then(|cols| cols.get(dab_idx).copied())
+            .unwrap_or(color_argb);
+
+        let dab_custom_mask: Option<MaskedCustomMask<'_>> = if rgba_tip_view.is_some() {
+            None
+        } else {
+            extra_frames
+                .and_then(|frames| {
+                    let fidx = select_gih_frame_index(
+                        dab_idx,
+                        dab,
+                        frames.len(),
+                        extras.frame_selection_mode,
+                    );
+                    let (fw, fh, fdata) = frames[fidx];
+                    MaskedCustomMask::from_tuple(fw, fh, fdata)
+                })
+                .or_else(|| custom_mask_view.map(MaskedCustomMask::TwoChannel))
+        };
+
         let radius = dab.diameter * 0.5;
         let bound = radius + 2.5;
         let min_x = (dab.x - bound).floor().max(0.0) as i32;
@@ -2918,8 +4168,8 @@ pub fn cpu_brush_draw_krita_dabs_buildup(
         if min_x > max_x || min_y > max_y {
             continue;
         }
-        let circle_mask = if is_krita_circle {
-            Some(KritaCircleMask::new(
+        let circle_mask = if is_elliptical_tip {
+            Some(EllipticalTipMask::new(
                 dab.diameter,
                 dab.ratio,
                 dab.hfade,
@@ -2931,14 +4181,27 @@ pub fn cpu_brush_draw_krita_dabs_buildup(
         } else {
             None
         };
+        let masked_tip = extras.masked_brush.as_ref().and_then(|tip| {
+            PreparedMaskedTip::new(
+                tip,
+                dab.x,
+                dab.y,
+                dab.diameter,
+                dab.rot_sin,
+                dab.rot_cos,
+                dab.seed,
+                aa_level,
+            )
+        });
         let soft_legacy = (1.0 - dab.hfade.min(dab.vfade) * dab.softness).clamp(0.0, 1.0);
         let has_rand_or_density = dab.randomness > 1e-6 || dab.density < 1.0 - 1e-6;
 
         for y in (min_y as usize)..=(max_y as usize) {
             let py = (y as f32) + 0.5;
             let dy = py - dab.y;
-            let row_px = &mut pixels[y * w_usize..(y + 1) * w_usize];
-            let row_sel = selection.map(|s| &s[y * w_usize..(y + 1) * w_usize]);
+            let row_offset = y * w_usize;
+            let row_px = &mut pixels[row_offset..(y + 1) * w_usize];
+            let row_sel = selection.map(|s| &s[row_offset..(y + 1) * w_usize]);
             for x in min_x..=max_x {
                 let xi = x as usize;
                 if let Some(sel) = row_sel {
@@ -2948,13 +4211,21 @@ pub fn cpu_brush_draw_krita_dabs_buildup(
                 }
                 let px = (x as f32) + 0.5;
                 let dx = px - dab.x;
-                let mut cov = if let Some(ref mask) = circle_mask {
-                    mask.pixel_coverage(dx, dy, dab.rot_sin, dab.rot_cos)
+                let (px_color, mut cov) = if let Some(ref tip) = rgba_tip_view {
+                    let (rx, ry) = rotate_to_brush_space(dx, dy, dab.rot_sin, dab.rot_cos);
+                    let ry_scaled = if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
+                    let (tip_rgb, mut c) = tip.sample(rx, ry_scaled, radius);
+                    if use_screentone && c > 0.0 {
+                        c *= screentone_mask_at(px, py, screentone, aa_level);
+                    }
+                    (tip_rgb, c)
+                } else if let Some(ref mask) = circle_mask {
+                    (dab_color, mask.pixel_coverage(dx, dy, dab.rot_sin, dab.rot_cos))
                 } else {
-                    let c = if let Some(cm) = custom_mask_ref {
+                    let c = if let Some(ref cm) = dab_custom_mask {
                         let (rx, ry) = rotate_to_brush_space(dx, dy, dab.rot_sin, dab.rot_cos);
                         let ry_scaled = if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
-                        custom_mask_alpha(rx, ry_scaled, radius, soft_legacy, cm)
+                        cm.sample(rx, ry_scaled, radius, soft_legacy)
                     } else {
                         let dist = shape_distance_to_point(
                             px,
@@ -2968,17 +4239,30 @@ pub fn cpu_brush_draw_krita_dabs_buildup(
                         );
                         brush_alpha(dist, radius, soft_legacy, aa_level)
                     };
-                    if use_screentone {
+                    let c = if use_screentone {
                         c * screentone_mask_at(px, py, screentone, aa_level)
                     } else {
                         c
-                    }
+                    };
+                    (dab_color, c)
                 };
                 if cov <= 0.0 {
                     continue;
                 }
+                if let Some(ref mt) = masked_tip {
+                    cov = mt.modulate(cov, px, py);
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                }
+                if let Some(pat) = pattern_ref {
+                    cov = pat.modulate(cov, px, py);
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                }
                 if has_rand_or_density {
-                    cov = krita_apply_randomness_and_density(
+                    cov = apply_randomness_and_density(
                         cov,
                         dab.randomness,
                         dab.density,
@@ -2990,15 +4274,34 @@ pub fn cpu_brush_draw_krita_dabs_buildup(
                         continue;
                     }
                 }
-                let paint_a = ((cov * dab_alpha).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
-                if paint_a == 0 {
+                let eff_a = (cov * dab_alpha).clamp(0.0, 1.0);
+                if eff_a <= 0.0 {
                     continue;
                 }
                 let dst = row_px[xi];
-                row_px[xi] = if erase {
-                    blend_erase_u8(dst, paint_a)
+                row_px[xi] = if fast_blend {
+                    let paint_a = (eff_a * 255.0 + 0.5) as u32;
+                    if paint_a == 0 {
+                        continue;
+                    }
+                    if erase {
+                        blend_erase_u8(dst, paint_a)
+                    } else {
+                        let sr = (px_color >> 16) & 0xff;
+                        let sg = (px_color >> 8) & 0xff;
+                        let sb = px_color & 0xff;
+                        blend_paint_u8(dst, sr, sg, sb, paint_a)
+                    }
                 } else {
-                    blend_paint_u8(dst, sr, sg, sb, paint_a)
+                    composite_brush_pixel(
+                        dst,
+                        px_color,
+                        eff_a,
+                        erase,
+                        blend_mode,
+                        alpha_lock,
+                        row_offset + xi,
+                    )
                 };
             }
         }
@@ -3006,7 +4309,653 @@ pub fn cpu_brush_draw_krita_dabs_buildup(
     true
 }
 
-/// Sparse tile storage for Krita-style Wash painting mode (`max` coverage per stroke
+const MAX_SMUDGE_BUFFER_DIM: u32 = 128;
+
+/// Rasterize Color Smudge dabs (Smearing & Dulling modes, optional cross-layer
+/// `overlay_backdrop`, foreground `color_rate` mixing, full mask/gih/RGBA-tip/pattern/
+/// masked-brush/selection/blend-mode/Alpha-Lock support).
+#[allow(clippy::too_many_arguments)]
+pub fn cpu_brush_draw_smudge(
+    pixels: &mut [u32],
+    width: u32,
+    height: u32,
+    dabs: &[BrushDab],
+    color_argb: u32,
+    stroke_opacity: f32,
+    brush_shape: u32,
+    antialias_level: u32,
+    custom_mask: Option<(u32, u32, &[u8])>,
+    selection: Option<&[u8]>,
+    extras: &BrushRenderExtras<'_>,
+    smudge: SmudgeBrushParams,
+    overlay_backdrop: Option<&[u32]>,
+    state: &mut SmudgeStrokeState,
+) -> bool {
+    if dabs.is_empty() || width == 0 || height == 0 {
+        return false;
+    }
+    let pixel_count = (width as usize).saturating_mul(height as usize);
+    if pixel_count == 0 || pixels.len() < pixel_count {
+        return false;
+    }
+    let stroke_op = clamp01(stroke_opacity);
+    if stroke_op <= 0.0 {
+        return true;
+    }
+    let color_a = unpack_a(color_argb);
+    let smudge_rate = clamp01(smudge.smudge_rate);
+    let color_rate = (clamp01(smudge.color_rate) * color_a).clamp(0.0, 1.0);
+    if smudge_rate <= 0.0 && color_rate <= 0.0 {
+        return true;
+    }
+    let fg_color = 0xFF00_0000 | (color_argb & 0x00FF_FFFF);
+    let w_smudge = smudge_rate * (1.0 - color_rate);
+    let w_color = color_rate;
+
+    let selection = selection.filter(|s| s.len() >= pixel_count);
+    let overlay_src = if smudge.overlay {
+        overlay_backdrop.filter(|b| b.len() >= pixel_count)
+    } else {
+        None
+    };
+    let custom_mask_view = custom_mask.and_then(|(cw, ch, data)| {
+        custom_mask_view_from_params(cw, ch, data.as_ptr(), data.len())
+    });
+    let rgba_tip_view = extras
+        .rgba_tip
+        .and_then(|(tw, th, tpx)| RgbaTipView::from_tuple(tw, th, tpx));
+    let extra_frames = extras.extra_masks.filter(|f| f.len() > 1);
+    let has_any_custom_tip =
+        rgba_tip_view.is_some() || extra_frames.is_some() || custom_mask_view.is_some();
+
+    let aa_level = antialias_level.min(9);
+    let aa_edges = aa_level > 0;
+    let is_elliptical_tip = brush_shape == 0 && !has_any_custom_tip;
+    let pattern = extras.pattern.as_ref().and_then(PreparedPattern::new);
+    let pattern_ref = pattern.as_ref();
+    let blend_mode = extras.blend_mode;
+    let alpha_lock = extras.alpha_lock;
+
+    let w_usize = width as usize;
+    let w_i32 = width as i32;
+    let h_i32 = height as i32;
+
+    // Reusable scratch buffers across dabs to avoid per-dab heap churn.
+    let mut mask_buf: Vec<f32> = Vec::new();
+    let mut fg_buf: Vec<u32> = Vec::new();
+    let mut patch_buf: Vec<u32> = Vec::new();
+    let mut next_buf: Vec<u32> = Vec::new();
+
+    for (dab_idx, dab) in dabs.iter().enumerate() {
+        if !dab.x.is_finite()
+            || !dab.y.is_finite()
+            || !dab.diameter.is_finite()
+            || dab.diameter <= 0.0
+        {
+            continue;
+        }
+        let base_dab_alpha = (dab.opacity.clamp(0.0, 1.0) * dab.flow.clamp(0.0, 1.0) * stroke_op)
+            .clamp(0.0, 1.0);
+        if base_dab_alpha <= 0.0 {
+            continue;
+        }
+
+        let dab_custom_mask: Option<MaskedCustomMask<'_>> = if rgba_tip_view.is_some() {
+            None
+        } else {
+            extra_frames
+                .and_then(|frames| {
+                    let fidx = select_gih_frame_index(
+                        dab_idx,
+                        dab,
+                        frames.len(),
+                        extras.frame_selection_mode,
+                    );
+                    let (fw, fh, fdata) = frames[fidx];
+                    MaskedCustomMask::from_tuple(fw, fh, fdata)
+                })
+                .or_else(|| custom_mask_view.map(MaskedCustomMask::TwoChannel))
+        };
+
+        let radius = dab.diameter * 0.5;
+        let bound = if is_elliptical_tip || rgba_tip_view.is_some() || dab_custom_mask.is_some() {
+            radius + 2.0
+        } else {
+            let soft = (1.0 - dab.hfade.min(dab.vfade)).clamp(0.0, 1.0);
+            radius + antialias_feather(aa_level).max(radius * soft) + 2.0
+        };
+        let min_x = (dab.x - bound).floor().max(0.0) as i32;
+        let max_x = (dab.x + bound).ceil().min((w_i32 - 1) as f32) as i32;
+        let min_y = (dab.y - bound).floor().max(0.0) as i32;
+        let max_y = (dab.y + bound).ceil().min((h_i32 - 1) as f32) as i32;
+        if min_x > max_x || min_y > max_y {
+            continue;
+        }
+
+        let circle_mask = if is_elliptical_tip {
+            Some(EllipticalTipMask::new(
+                dab.diameter,
+                dab.ratio,
+                dab.hfade,
+                dab.vfade,
+                dab.softness,
+                dab.spikes,
+                aa_edges,
+            ))
+        } else {
+            None
+        };
+        let masked_tip = extras.masked_brush.as_ref().and_then(|tip| {
+            PreparedMaskedTip::new(
+                tip,
+                dab.x,
+                dab.y,
+                dab.diameter,
+                dab.rot_sin,
+                dab.rot_cos,
+                dab.seed,
+                aa_level,
+            )
+        });
+        let soft_legacy = (1.0 - dab.hfade.min(dab.vfade) * dab.softness).clamp(0.0, 1.0);
+        let has_rand_or_density = dab.randomness > 1e-6 || dab.density < 1.0 - 1e-6;
+
+        let bw = (max_x - min_x + 1) as usize;
+        let bh = (max_y - min_y + 1) as usize;
+
+        if smudge.dulling {
+            // --- Dulling mode: compute mask-weighted average color under dab, then stamp tip ---
+            let bbox_len = bw * bh;
+            mask_buf.clear();
+            mask_buf.resize(bbox_len, 0.0);
+            let use_rgba_fg = rgba_tip_view.is_some();
+            if use_rgba_fg {
+                fg_buf.clear();
+                fg_buf.resize(bbox_len, fg_color);
+            }
+
+            let sample_src: &[u32] = overlay_src.unwrap_or(&pixels[..pixel_count]);
+            let mut w_total = 0.0f32;
+            let mut a_sum = 0.0f32;
+            let mut r_pre_sum = 0.0f32;
+            let mut g_pre_sum = 0.0f32;
+            let mut b_pre_sum = 0.0f32;
+
+            for ly in 0..bh {
+                let y = min_y as usize + ly;
+                let py = (y as f32) + 0.5;
+                let dy = py - dab.y;
+                let row_offset = y * w_usize;
+                let row_sel = selection.map(|s| &s[row_offset..(y + 1) * w_usize]);
+                let row_src = &sample_src[row_offset..(y + 1) * w_usize];
+                let mask_row = &mut mask_buf[ly * bw..(ly + 1) * bw];
+                let mut fg_row = if use_rgba_fg {
+                    Some(&mut fg_buf[ly * bw..(ly + 1) * bw])
+                } else {
+                    None
+                };
+
+                for lx in 0..bw {
+                    let x = min_x + lx as i32;
+                    let xi = x as usize;
+                    if let Some(sel) = row_sel {
+                        if sel[xi] == 0 {
+                            continue;
+                        }
+                    }
+                    let px = (x as f32) + 0.5;
+                    let dx = px - dab.x;
+                    let mut cov = if let Some(ref tip) = rgba_tip_view {
+                        let (rx, ry) = rotate_to_brush_space(dx, dy, dab.rot_sin, dab.rot_cos);
+                        let ry_scaled = if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
+                        let (tip_rgb, c) = tip.sample(rx, ry_scaled, radius);
+                        if let Some(ref mut fgr) = fg_row {
+                            fgr[lx] = tip_rgb;
+                        }
+                        c
+                    } else if let Some(ref mask) = circle_mask {
+                        mask.pixel_coverage(dx, dy, dab.rot_sin, dab.rot_cos)
+                    } else if let Some(ref cm) = dab_custom_mask {
+                        let (rx, ry) = rotate_to_brush_space(dx, dy, dab.rot_sin, dab.rot_cos);
+                        let ry_scaled = if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
+                        cm.sample(rx, ry_scaled, radius, soft_legacy)
+                    } else {
+                        let dist = shape_distance_to_point(
+                            px,
+                            py,
+                            dab.x,
+                            dab.y,
+                            radius,
+                            dab.rot_sin,
+                            dab.rot_cos,
+                            brush_shape,
+                        );
+                        brush_alpha(dist, radius, soft_legacy, aa_level)
+                    };
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                    if let Some(ref mt) = masked_tip {
+                        cov = mt.modulate(cov, px, py);
+                        if cov <= 0.0 {
+                            continue;
+                        }
+                    }
+                    if let Some(pat) = pattern_ref {
+                        cov = pat.modulate(cov, px, py);
+                        if cov <= 0.0 {
+                            continue;
+                        }
+                    }
+                    if has_rand_or_density {
+                        cov = apply_randomness_and_density(
+                            cov,
+                            dab.randomness,
+                            dab.density,
+                            x as u32,
+                            y as u32,
+                            dab.seed,
+                        );
+                        if cov <= 0.0 {
+                            continue;
+                        }
+                    }
+                    mask_row[lx] = cov;
+                    w_total += cov;
+                    let spx = row_src[xi];
+                    let sa = ((spx >> 24) & 0xff) as f32 * (1.0 / 255.0);
+                    if sa > EPS {
+                        let w_sa = cov * sa;
+                        a_sum += w_sa;
+                        r_pre_sum += w_sa * (((spx >> 16) & 0xff) as f32);
+                        g_pre_sum += w_sa * (((spx >> 8) & 0xff) as f32);
+                        b_pre_sum += w_sa * ((spx & 0xff) as f32);
+                    }
+                }
+            }
+
+            if w_total <= EPS {
+                continue;
+            }
+            let sampled_avg = if a_sum > EPS {
+                let avg_a = (a_sum / w_total).clamp(0.0, 1.0);
+                let inv_a_sum = 1.0 / a_sum;
+                let r = (r_pre_sum * inv_a_sum + 0.5).clamp(0.0, 255.0) as u32;
+                let g = (g_pre_sum * inv_a_sum + 0.5).clamp(0.0, 255.0) as u32;
+                let b = (b_pre_sum * inv_a_sum + 0.5).clamp(0.0, 255.0) as u32;
+                let a_u8 = (avg_a * 255.0 + 0.5).clamp(0.0, 255.0) as u32;
+                (a_u8 << 24) | (r << 16) | (g << 8) | b
+            } else {
+                0
+            };
+
+            if !state.initialized {
+                state.dull_color = if a_sum > EPS {
+                    sampled_avg
+                } else if color_rate > 0.0 {
+                    fg_color
+                } else {
+                    0
+                };
+                state.initialized = true;
+            } else if (state.dull_color >> 24) == 0 && a_sum > EPS {
+                state.dull_color = sampled_avg;
+            } else {
+                state.dull_color =
+                    lerp_argb_premul(sampled_avg, state.dull_color, smudge_rate.min(0.92));
+            }
+
+            let carried = state.dull_color;
+            if !use_rgba_fg {
+                let (paint_rgb, out_a) = mix_smudge_and_fg(carried, fg_color, w_smudge, w_color);
+                if out_a <= EPS {
+                    continue;
+                }
+                let dab_eff_scale = base_dab_alpha * out_a;
+                for ly in 0..bh {
+                    let y = min_y as usize + ly;
+                    let row_offset = y * w_usize;
+                    let row_px = &mut pixels[row_offset..(y + 1) * w_usize];
+                    let mask_row = &mask_buf[ly * bw..(ly + 1) * bw];
+                    for lx in 0..bw {
+                        let cov = mask_row[lx];
+                        if cov <= 0.0 {
+                            continue;
+                        }
+                        let eff_a = (cov * dab_eff_scale).clamp(0.0, 1.0);
+                        if eff_a <= 0.0 {
+                            continue;
+                        }
+                        let xi = (min_x + lx as i32) as usize;
+                        row_px[xi] = composite_brush_pixel(
+                            row_px[xi],
+                            paint_rgb,
+                            eff_a,
+                            false,
+                            blend_mode,
+                            alpha_lock,
+                            row_offset + xi,
+                        );
+                    }
+                }
+            } else {
+                for ly in 0..bh {
+                    let y = min_y as usize + ly;
+                    let row_offset = y * w_usize;
+                    let row_px = &mut pixels[row_offset..(y + 1) * w_usize];
+                    let mask_row = &mask_buf[ly * bw..(ly + 1) * bw];
+                    let fg_row = &fg_buf[ly * bw..(ly + 1) * bw];
+                    for lx in 0..bw {
+                        let cov = mask_row[lx];
+                        if cov <= 0.0 {
+                            continue;
+                        }
+                        let (paint_rgb, out_a) =
+                            mix_smudge_and_fg(carried, fg_row[lx], w_smudge, w_color);
+                        let eff_a = (cov * base_dab_alpha * out_a).clamp(0.0, 1.0);
+                        if eff_a <= 0.0 {
+                            continue;
+                        }
+                        let xi = (min_x + lx as i32) as usize;
+                        row_px[xi] = composite_brush_pixel(
+                            row_px[xi],
+                            paint_rgb,
+                            eff_a,
+                            false,
+                            blend_mode,
+                            alpha_lock,
+                            row_offset + xi,
+                        );
+                    }
+                }
+            }
+        } else {
+            // --- Smearing mode: carry local pixel patch (capped at 128x128) along stroke ---
+            let sample_half = bound.max(1.0);
+            let sample_span = sample_half * 2.0;
+            let buf_dim = (sample_span.ceil() as u32).clamp(1, MAX_SMUDGE_BUFFER_DIM);
+            let buf_len = (buf_dim as usize) * (buf_dim as usize);
+            let inv_dim_m1 = if buf_dim > 1 {
+                1.0 / ((buf_dim - 1) as f32)
+            } else {
+                0.0
+            };
+
+            // Sample pre-dab source canvas into `patch_buf`.
+            patch_buf.clear();
+            patch_buf.resize(buf_len, 0);
+            {
+                let sample_src: &[u32] = overlay_src.unwrap_or(&pixels[..pixel_count]);
+                for by in 0..buf_dim {
+                    let v = if buf_dim > 1 {
+                        (by as f32) * inv_dim_m1
+                    } else {
+                        0.5
+                    };
+                    let sy = dab.y + (v - 0.5) * sample_span - 0.5;
+                    let row_off = (by as usize) * (buf_dim as usize);
+                    for bx in 0..buf_dim {
+                        let u = if buf_dim > 1 {
+                            (bx as f32) * inv_dim_m1
+                        } else {
+                            0.5
+                        };
+                        let sx = dab.x + (u - 0.5) * sample_span - 0.5;
+                        patch_buf[row_off + bx as usize] =
+                            sample_argb_bilinear(sample_src, width, height, sx, sy);
+                    }
+                }
+            }
+
+            let state_valid = state.initialized
+                && state.width > 0
+                && state.height > 0
+                && state.buffer.len() >= (state.width as usize).saturating_mul(state.height as usize);
+
+            if !state_valid {
+                // First dab: load bristles from canvas; if foreground paint or overlay is active,
+                // immediately deposit paint on dab 0 (ensuring transparent canvas + color_rate > 0 paints).
+                state.buffer.clear();
+                state.buffer.extend_from_slice(&patch_buf);
+                state.width = buf_dim;
+                state.height = buf_dim;
+                state.initialized = true;
+
+                if color_rate > 0.0 || overlay_src.is_some() {
+                    let inv_span = 1.0 / sample_span;
+                    for y in (min_y as usize)..=(max_y as usize) {
+                        let py = (y as f32) + 0.5;
+                        let dy = py - dab.y;
+                        let v = (dy * inv_span + 0.5).clamp(0.0, 1.0);
+                        let row_offset = y * w_usize;
+                        let row_px = &mut pixels[row_offset..(y + 1) * w_usize];
+                        let row_sel = selection.map(|s| &s[row_offset..(y + 1) * w_usize]);
+                        for x in min_x..=max_x {
+                            let xi = x as usize;
+                            if let Some(sel) = row_sel {
+                                if sel[xi] == 0 {
+                                    continue;
+                                }
+                            }
+                            let px = (x as f32) + 0.5;
+                            let dx = px - dab.x;
+                            let (px_fg, mut cov) = if let Some(ref tip) = rgba_tip_view {
+                                let (rx, ry) =
+                                    rotate_to_brush_space(dx, dy, dab.rot_sin, dab.rot_cos);
+                                let ry_scaled =
+                                    if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
+                                tip.sample(rx, ry_scaled, radius)
+                            } else if let Some(ref mask) = circle_mask {
+                                (fg_color, mask.pixel_coverage(dx, dy, dab.rot_sin, dab.rot_cos))
+                            } else if let Some(ref cm) = dab_custom_mask {
+                                let (rx, ry) =
+                                    rotate_to_brush_space(dx, dy, dab.rot_sin, dab.rot_cos);
+                                let ry_scaled =
+                                    if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
+                                (fg_color, cm.sample(rx, ry_scaled, radius, soft_legacy))
+                            } else {
+                                let dist = shape_distance_to_point(
+                                    px,
+                                    py,
+                                    dab.x,
+                                    dab.y,
+                                    radius,
+                                    dab.rot_sin,
+                                    dab.rot_cos,
+                                    brush_shape,
+                                );
+                                (fg_color, brush_alpha(dist, radius, soft_legacy, aa_level))
+                            };
+                            if cov <= 0.0 {
+                                continue;
+                            }
+                            if let Some(ref mt) = masked_tip {
+                                cov = mt.modulate(cov, px, py);
+                                if cov <= 0.0 {
+                                    continue;
+                                }
+                            }
+                            if let Some(pat) = pattern_ref {
+                                cov = pat.modulate(cov, px, py);
+                                if cov <= 0.0 {
+                                    continue;
+                                }
+                            }
+                            if has_rand_or_density {
+                                cov = apply_randomness_and_density(
+                                    cov,
+                                    dab.randomness,
+                                    dab.density,
+                                    x as u32,
+                                    y as u32,
+                                    dab.seed,
+                                );
+                                if cov <= 0.0 {
+                                    continue;
+                                }
+                            }
+                            let u = (dx * inv_span + 0.5).clamp(0.0, 1.0);
+                            let carried =
+                                sample_patch_uv(state.width, state.height, &state.buffer, u, v);
+                            let (paint_rgb, out_a) =
+                                mix_smudge_and_fg(carried, px_fg, w_smudge, w_color);
+                            let eff_a = (cov * base_dab_alpha * out_a).clamp(0.0, 1.0);
+                            if eff_a <= 0.0 {
+                                continue;
+                            }
+                            row_px[xi] = composite_brush_pixel(
+                                row_px[xi],
+                                paint_rgb,
+                                eff_a,
+                                false,
+                                blend_mode,
+                                alpha_lock,
+                                row_offset + xi,
+                            );
+                        }
+                    }
+
+                    if color_rate > 0.0 {
+                        for px in &mut state.buffer {
+                            *px = lerp_argb_premul(*px, fg_color, color_rate);
+                        }
+                    }
+                }
+            } else {
+                // Subsequent dab: paint carried `state.buffer` (bilinearly resampled) + fg onto canvas.
+                let inv_span = 1.0 / sample_span;
+                for y in (min_y as usize)..=(max_y as usize) {
+                    let py = (y as f32) + 0.5;
+                    let dy = py - dab.y;
+                    let v = (dy * inv_span + 0.5).clamp(0.0, 1.0);
+                    let row_offset = y * w_usize;
+                    let row_px = &mut pixels[row_offset..(y + 1) * w_usize];
+                    let row_sel = selection.map(|s| &s[row_offset..(y + 1) * w_usize]);
+                    for x in min_x..=max_x {
+                        let xi = x as usize;
+                        if let Some(sel) = row_sel {
+                            if sel[xi] == 0 {
+                                continue;
+                            }
+                        }
+                        let px = (x as f32) + 0.5;
+                        let dx = px - dab.x;
+                        let (px_fg, mut cov) = if let Some(ref tip) = rgba_tip_view {
+                            let (rx, ry) =
+                                rotate_to_brush_space(dx, dy, dab.rot_sin, dab.rot_cos);
+                            let ry_scaled = if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
+                            tip.sample(rx, ry_scaled, radius)
+                        } else if let Some(ref mask) = circle_mask {
+                            (fg_color, mask.pixel_coverage(dx, dy, dab.rot_sin, dab.rot_cos))
+                        } else if let Some(ref cm) = dab_custom_mask {
+                            let (rx, ry) =
+                                rotate_to_brush_space(dx, dy, dab.rot_sin, dab.rot_cos);
+                            let ry_scaled = if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
+                            (fg_color, cm.sample(rx, ry_scaled, radius, soft_legacy))
+                        } else {
+                            let dist = shape_distance_to_point(
+                                px,
+                                py,
+                                dab.x,
+                                dab.y,
+                                radius,
+                                dab.rot_sin,
+                                dab.rot_cos,
+                                brush_shape,
+                            );
+                            (fg_color, brush_alpha(dist, radius, soft_legacy, aa_level))
+                        };
+                        if cov <= 0.0 {
+                            continue;
+                        }
+                        if let Some(ref mt) = masked_tip {
+                            cov = mt.modulate(cov, px, py);
+                            if cov <= 0.0 {
+                                continue;
+                            }
+                        }
+                        if let Some(pat) = pattern_ref {
+                            cov = pat.modulate(cov, px, py);
+                            if cov <= 0.0 {
+                                continue;
+                            }
+                        }
+                        if has_rand_or_density {
+                            cov = apply_randomness_and_density(
+                                cov,
+                                dab.randomness,
+                                dab.density,
+                                x as u32,
+                                y as u32,
+                                dab.seed,
+                            );
+                            if cov <= 0.0 {
+                                continue;
+                            }
+                        }
+                        let u = (dx * inv_span + 0.5).clamp(0.0, 1.0);
+                        let carried =
+                            sample_patch_uv(state.width, state.height, &state.buffer, u, v);
+                        let (paint_rgb, out_a) =
+                            mix_smudge_and_fg(carried, px_fg, w_smudge, w_color);
+                        let eff_a = (cov * base_dab_alpha * out_a).clamp(0.0, 1.0);
+                        if eff_a <= 0.0 {
+                            continue;
+                        }
+                        row_px[xi] = composite_brush_pixel(
+                            row_px[xi],
+                            paint_rgb,
+                            eff_a,
+                            false,
+                            blend_mode,
+                            alpha_lock,
+                            row_offset + xi,
+                        );
+                    }
+                }
+
+                // Update carried buffer for next dab: blend pre-dab canvas sample with previous carried patch.
+                next_buf.clear();
+                next_buf.resize(buf_len, 0);
+                for by in 0..buf_dim {
+                    let v = if buf_dim > 1 {
+                        (by as f32) * inv_dim_m1
+                    } else {
+                        0.5
+                    };
+                    let row_off = (by as usize) * (buf_dim as usize);
+                    for bx in 0..buf_dim {
+                        let u = if buf_dim > 1 {
+                            (bx as f32) * inv_dim_m1
+                        } else {
+                            0.5
+                        };
+                        let idx = row_off + bx as usize;
+                        let old_px =
+                            sample_patch_uv(state.width, state.height, &state.buffer, u, v);
+                        let src_px = patch_buf[idx];
+                        let mut updated = if (old_px >> 24) == 0 && (src_px >> 24) > 0 {
+                            src_px
+                        } else {
+                            lerp_argb_premul(src_px, old_px, smudge_rate.min(0.92))
+                        };
+                        if color_rate > 0.0 {
+                            updated = lerp_argb_premul(updated, fg_color, color_rate);
+                        }
+                        next_buf[idx] = updated;
+                    }
+                }
+                std::mem::swap(&mut state.buffer, &mut next_buf);
+                state.width = buf_dim;
+                state.height = buf_dim;
+            }
+        }
+    }
+
+    true
+}
+
+/// Sparse tile storage for Wash painting mode (`max` coverage per stroke
 /// composited once over the pre-stroke layer snapshot, preventing overlapping-dab AA
 /// edge crushing and subpixel hairline darkening).
 pub trait WashTileStore {
@@ -3066,7 +5015,7 @@ pub fn cpu_brush_single_stamp_point(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_circle_stamps_wash(
+fn draw_circle_stamps_wash_ex(
     pixels: &mut [u32],
     width: usize,
     selection: Option<&[u8]>,
@@ -3077,15 +5026,20 @@ fn draw_circle_stamps_wash(
     union_max_y: i32,
     color_argb: u32,
     erase: bool,
+    blend_mode: u8,
+    alpha_lock: bool,
+    pattern: Option<&PreparedPattern<'_>>,
     wash: &mut dyn WashTileStore,
 ) {
     let base_a_u8 = ((color_argb >> 24) & 0xff) as u8;
     if base_a_u8 == 0 {
         return;
     }
+    let base_a_f32 = (base_a_u8 as f32) / 255.0;
     let sr = (color_argb >> 16) & 0xff;
     let sg = (color_argb >> 8) & 0xff;
     let sb = color_argb & 0xff;
+    let fast_blend = blend_mode == 0 && !alpha_lock;
     let tile_size = wash.tile_size().max(1);
     let min_y = union_min_y as usize;
     let max_y = union_max_y as usize;
@@ -3094,8 +5048,9 @@ fn draw_circle_stamps_wash(
     for y in min_y..=max_y {
         let yi = y as i32;
         let py = yi as f32 + 0.5;
-        let row_px = &mut pixels[y * width..(y + 1) * width];
-        let row_sel = selection.map(|s| &s[y * width..(y + 1) * width]);
+        let row_offset = y * width;
+        let row_px = &mut pixels[row_offset..(y + 1) * width];
+        let row_sel = selection.map(|s| &s[row_offset..(y + 1) * width]);
 
         let mut active_stack: [usize; 64] = [0; 64];
         let mut active_len = 0usize;
@@ -3177,31 +5132,53 @@ fn draw_circle_stamps_wash(
                 if best <= 0.0 {
                     continue;
                 }
+                if let Some(pat) = pattern {
+                    best = pat.modulate(best, px, py);
+                    if best <= 0.0 {
+                        continue;
+                    }
+                }
                 let new_cov = (best.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                 if new_cov <= old_cov {
                     continue;
                 }
                 cov_row[lx] = new_cov;
-                let paint_a = if base_a_u8 == 255 {
-                    new_cov as u32
-                } else {
-                    div_255_round((new_cov as u32) * (base_a_u8 as u32))
-                };
-                if paint_a == 0 {
-                    continue;
-                }
                 let pre = before_row[lx];
-                row_px[xi] = if erase {
-                    blend_erase_u8(pre, paint_a)
+                if fast_blend {
+                    let paint_a = if base_a_u8 == 255 {
+                        new_cov as u32
+                    } else {
+                        div_255_round((new_cov as u32) * (base_a_u8 as u32))
+                    };
+                    if paint_a == 0 {
+                        continue;
+                    }
+                    row_px[xi] = if erase {
+                        blend_erase_u8(pre, paint_a)
+                    } else {
+                        blend_paint_u8(pre, sr, sg, sb, paint_a)
+                    };
                 } else {
-                    blend_paint_u8(pre, sr, sg, sb, paint_a)
-                };
+                    let eff_a = ((new_cov as f32) / 255.0 * base_a_f32).clamp(0.0, 1.0);
+                    if eff_a <= 0.0 {
+                        continue;
+                    }
+                    row_px[xi] = composite_brush_pixel(
+                        pre,
+                        color_argb,
+                        eff_a,
+                        erase,
+                        blend_mode,
+                        alpha_lock,
+                        row_offset + xi,
+                    );
+                }
             }
         }
     }
 }
 
-/// Rasterize a batch of `StampPoint`s using Krita-style Wash painting mode (`max` coverage
+/// Rasterize a batch of `StampPoint`s using Wash painting mode (`max` coverage
 /// accumulated across the entire stroke and composited once over the pre-stroke layer tiles).
 #[allow(clippy::too_many_arguments)]
 pub fn cpu_brush_draw_points_wash(
@@ -3224,6 +5201,53 @@ pub fn cpu_brush_draw_points_wash(
     screentone_shape: u32,
     wash: &mut dyn WashTileStore,
 ) -> bool {
+    cpu_brush_draw_points_wash_ex(
+        pixels,
+        width,
+        height,
+        points,
+        color_argb,
+        brush_shape,
+        antialias_level,
+        softness,
+        erase,
+        custom_mask,
+        selection,
+        screentone_enabled,
+        screentone_spacing,
+        screentone_dot_size,
+        screentone_rotation,
+        screentone_softness,
+        screentone_shape,
+        &BrushRenderExtras::default(),
+        wash,
+    )
+}
+
+/// Rasterize a batch of `StampPoint`s in Wash mode with 27 blend modes, Alpha Lock,
+/// Masked Brush dual tip, and Pattern paper texture.
+#[allow(clippy::too_many_arguments)]
+pub fn cpu_brush_draw_points_wash_ex(
+    pixels: &mut [u32],
+    width: u32,
+    height: u32,
+    points: &[StampPoint],
+    color_argb: u32,
+    brush_shape: u32,
+    antialias_level: u32,
+    softness: f32,
+    erase: bool,
+    custom_mask: Option<(u32, u32, &[u8])>,
+    selection: Option<&[u8]>,
+    screentone_enabled: bool,
+    screentone_spacing: f32,
+    screentone_dot_size: f32,
+    screentone_rotation: f32,
+    screentone_softness: f32,
+    screentone_shape: u32,
+    extras: &BrushRenderExtras<'_>,
+    wash: &mut dyn WashTileStore,
+) -> bool {
     if points.is_empty() || width == 0 || height == 0 {
         return false;
     }
@@ -3235,6 +5259,7 @@ pub fn cpu_brush_draw_points_wash(
     if base_a_u8 == 0 {
         return true;
     }
+    let base_a_f32 = (base_a_u8 as f32) / 255.0;
     let selection = selection.filter(|s| s.len() >= pixel_count);
     let custom_mask_view = custom_mask.and_then(|(cw, ch, data)| {
         custom_mask_view_from_params(cw, ch, data.as_ptr(), data.len())
@@ -3251,9 +5276,18 @@ pub fn cpu_brush_draw_points_wash(
     let soft = clamp01(softness);
     let feather = antialias_feather(aa_level);
     let use_screentone = screentone.enabled;
+    let pattern = extras.pattern.as_ref().and_then(PreparedPattern::new);
+    let pattern_ref = pattern.as_ref();
+    let has_masked_brush = extras
+        .masked_brush
+        .as_ref()
+        .is_some_and(|m| m.opacity.is_finite() && m.opacity > 1e-6 && m.size_scale.is_finite() && m.size_scale > 0.0);
+    let blend_mode = extras.blend_mode;
+    let alpha_lock = extras.alpha_lock;
+    let fast_blend = blend_mode == 0 && !alpha_lock;
 
-    // Unified high-precision circular brush path (without custom texture or screentone).
-    if brush_shape == 0 && custom_mask_view.is_none() && !use_screentone {
+    // Unified high-precision circular brush path (without custom texture, screentone, or masked brush).
+    if brush_shape == 0 && custom_mask_view.is_none() && !use_screentone && !has_masked_brush {
         let mut stamps = Vec::with_capacity(points.len());
         let mut union_min_x = width as i32;
         let mut union_min_y = height as i32;
@@ -3278,7 +5312,7 @@ pub fn cpu_brush_draw_points_wash(
         if stamps.is_empty() {
             return true;
         }
-        draw_circle_stamps_wash(
+        draw_circle_stamps_wash_ex(
             &mut pixels[..pixel_count],
             width as usize,
             selection,
@@ -3289,34 +5323,38 @@ pub fn cpu_brush_draw_points_wash(
             union_max_y,
             color_argb,
             erase,
+            blend_mode,
+            alpha_lock,
+            pattern_ref,
             wash,
         );
         return true;
     }
 
-    // General Wash path (non-circle shapes, custom texture masks, screentone).
+    // General Wash path (non-circle shapes, custom texture masks, screentone, masked brush).
     let sr = (color_argb >> 16) & 0xff;
     let sg = (color_argb >> 8) & 0xff;
     let sb = color_argb & 0xff;
     let custom_mask_ref = custom_mask_view.as_ref();
 
     #[derive(Clone, Copy)]
-    struct BoundedPoint {
+    struct BoundedPoint<'b> {
         p: BrushPoint,
         alpha: f32,
         min_x: i32,
         max_x: i32,
         min_y: i32,
         max_y: i32,
+        masked: Option<PreparedMaskedTip<'b>>,
     }
 
-    let mut bounded: Vec<BoundedPoint> = Vec::with_capacity(points.len());
+    let mut bounded: Vec<BoundedPoint<'_>> = Vec::with_capacity(points.len());
     let mut union_min_x = width as i32;
     let mut union_min_y = height as i32;
     let mut union_max_x = 0i32;
     let mut union_max_y = 0i32;
 
-    for p in points {
+    for (pt_idx, p) in points.iter().enumerate() {
         if !p.x.is_finite() || !p.y.is_finite() || !p.radius.is_finite() || p.radius <= 0.0 {
             continue;
         }
@@ -3348,6 +5386,14 @@ pub fn cpu_brush_draw_points_wash(
             union_min_y = union_min_y.min(min_y);
             union_max_y = union_max_y.max(max_y);
         }
+        let masked = extras.masked_brush.as_ref().and_then(|tip| {
+            let seed = mix32(
+                (pt_idx as u32).wrapping_mul(0x9E37_79B1)
+                    ^ p.x.to_bits().rotate_left(13)
+                    ^ p.y.to_bits(),
+            );
+            PreparedMaskedTip::new(tip, p.x, p.y, p.radius * 2.0, p.rot_sin, p.rot_cos, seed, aa_level)
+        });
         bounded.push(BoundedPoint {
             p: *p,
             alpha,
@@ -3355,6 +5401,7 @@ pub fn cpu_brush_draw_points_wash(
             max_x,
             min_y,
             max_y,
+            masked,
         });
     }
 
@@ -3362,7 +5409,7 @@ pub fn cpu_brush_draw_points_wash(
         return true;
     }
 
-    let samples = if custom_mask_ref.is_some() && !use_screentone {
+    let samples = if (custom_mask_ref.is_some() || has_masked_brush) && !use_screentone {
         1u32
     } else {
         antialias_samples_per_axis(aa_level).min(MAX_GENERAL_SUPERSAMPLE_AXIS)
@@ -3377,8 +5424,9 @@ pub fn cpu_brush_draw_points_wash(
 
     for y in min_y_u..=max_y_u {
         let yi = y as i32;
-        let row_px = &mut pixels[y * w_usize..(y + 1) * w_usize];
-        let row_sel = selection.map(|s| &s[y * w_usize..(y + 1) * w_usize]);
+        let row_offset = y * w_usize;
+        let row_px = &mut pixels[row_offset..(y + 1) * w_usize];
+        let row_sel = selection.map(|s| &s[row_offset..(y + 1) * w_usize]);
 
         let mut row_pts_stack: [usize; 64] = [0; 64];
         let mut row_pts_len = 0usize;
@@ -3420,7 +5468,7 @@ pub fn cpu_brush_draw_points_wash(
                     continue;
                 }
                 let p = &bp.p;
-                let a = if let Some(mask) = custom_mask_ref {
+                let mut a = if let Some(mask) = custom_mask_ref {
                     let rel_x = sample_x - p.x;
                     let rel_y = sample_y - p.y;
                     let (rx, ry) = rotate_to_brush_space(rel_x, rel_y, p.rot_sin, p.rot_cos);
@@ -3438,6 +5486,11 @@ pub fn cpu_brush_draw_points_wash(
                     );
                     brush_alpha(dist, p.radius, soft, aa_level) * bp.alpha
                 };
+                if a > 0.0 {
+                    if let Some(ref mt) = bp.masked {
+                        a = mt.modulate(a, sample_x, sample_y);
+                    }
+                }
                 if a > best {
                     best = a;
                     if best >= 1.0 {
@@ -3479,8 +5532,9 @@ pub fn cpu_brush_draw_points_wash(
                 if old_cov == 255 {
                     continue;
                 }
-                let coverage = if samples == 1 {
-                    clamp01(eval_sample(x, x as f32 + 0.5, center_y))
+                let center_x = x as f32 + 0.5;
+                let mut coverage = if samples == 1 {
+                    clamp01(eval_sample(x, center_x, center_y))
                 } else {
                     let mut accum = 0.0f32;
                     for sy in 0..samples {
@@ -3488,7 +5542,7 @@ pub fn cpu_brush_draw_points_wash(
                         let sample_y = center_y + oy;
                         for sx in 0..samples {
                             let ox = (sx as f32 + 0.5) * inv_samples - 0.5;
-                            let sample_x = x as f32 + 0.5 + ox;
+                            let sample_x = center_x + ox;
                             accum += eval_sample(x, sample_x, sample_y);
                         }
                     }
@@ -3497,25 +5551,47 @@ pub fn cpu_brush_draw_points_wash(
                 if coverage <= 0.0 {
                     continue;
                 }
+                if let Some(pat) = pattern_ref {
+                    coverage = pat.modulate(coverage, center_x, center_y);
+                    if coverage <= 0.0 {
+                        continue;
+                    }
+                }
                 let new_cov = (coverage * 255.0 + 0.5) as u8;
                 if new_cov <= old_cov {
                     continue;
                 }
                 cov_row[lx] = new_cov;
-                let paint_a = if base_a_u8 == 255 {
-                    new_cov as u32
-                } else {
-                    div_255_round((new_cov as u32) * (base_a_u8 as u32))
-                };
-                if paint_a == 0 {
-                    continue;
-                }
                 let pre = before_row[lx];
-                row_px[xi] = if erase {
-                    blend_erase_u8(pre, paint_a)
+                if fast_blend {
+                    let paint_a = if base_a_u8 == 255 {
+                        new_cov as u32
+                    } else {
+                        div_255_round((new_cov as u32) * (base_a_u8 as u32))
+                    };
+                    if paint_a == 0 {
+                        continue;
+                    }
+                    row_px[xi] = if erase {
+                        blend_erase_u8(pre, paint_a)
+                    } else {
+                        blend_paint_u8(pre, sr, sg, sb, paint_a)
+                    };
                 } else {
-                    blend_paint_u8(pre, sr, sg, sb, paint_a)
-                };
+                    let eff_a = ((new_cov as f32) / 255.0 * base_a_f32).clamp(0.0, 1.0);
+                    if eff_a <= 0.0 {
+                        continue;
+                    }
+                    row_px[xi] = composite_brush_pixel(
+                        pre,
+                        color_argb,
+                        eff_a,
+                        erase,
+                        blend_mode,
+                        alpha_lock,
+                        row_offset + xi,
+                    );
+                }
             }
         }
     }
@@ -3545,6 +5621,53 @@ pub fn cpu_brush_draw_points(
     screentone_softness: f32,
     screentone_shape: u32,
 ) -> bool {
+    cpu_brush_draw_points_ex(
+        pixels,
+        width,
+        height,
+        points,
+        color_argb,
+        brush_shape,
+        antialias_level,
+        softness,
+        erase,
+        accumulate,
+        custom_mask,
+        selection,
+        screentone_enabled,
+        screentone_spacing,
+        screentone_dot_size,
+        screentone_rotation,
+        screentone_softness,
+        screentone_shape,
+        &BrushRenderExtras::default(),
+    )
+}
+
+/// Rasterize a pre-sampled batch of `StampPoint`s with 27 blend modes, Alpha Lock,
+/// Masked Brush dual tip, and Pattern paper texture.
+#[allow(clippy::too_many_arguments)]
+pub fn cpu_brush_draw_points_ex(
+    pixels: &mut [u32],
+    width: u32,
+    height: u32,
+    points: &[StampPoint],
+    color_argb: u32,
+    brush_shape: u32,
+    antialias_level: u32,
+    softness: f32,
+    erase: bool,
+    accumulate: bool,
+    custom_mask: Option<(u32, u32, &[u8])>,
+    selection: Option<&[u8]>,
+    screentone_enabled: bool,
+    screentone_spacing: f32,
+    screentone_dot_size: f32,
+    screentone_rotation: f32,
+    screentone_softness: f32,
+    screentone_shape: u32,
+    extras: &BrushRenderExtras<'_>,
+) -> bool {
     if points.is_empty() || width == 0 || height == 0 {
         return false;
     }
@@ -3563,7 +5686,7 @@ pub fn cpu_brush_draw_points(
         screentone_softness,
         screentone_shape,
     );
-    draw_points_sampled(
+    draw_points_sampled_ex(
         pixels.as_mut_ptr(),
         pixels.len(),
         width,
@@ -3579,6 +5702,7 @@ pub fn cpu_brush_draw_points(
         sel_len,
         custom_mask_view,
         screentone,
+        extras,
     ) != 0
 }
 
@@ -4095,57 +6219,48 @@ pub extern "C" fn cpu_brush_fill_polygon(
     1
 }
 
-#[no_mangle]
-pub extern "C" fn cpu_brush_draw_spray(
-    pixels_ptr: *mut u32,
-    pixels_len: usize,
+/// Safe Rust spray particle rasterizer supporting all 27 brush blend modes and Alpha Lock.
+#[allow(clippy::too_many_arguments)]
+pub fn cpu_brush_draw_spray_ex(
+    pixels: &mut [u32],
     width: u32,
     height: u32,
-    points_ptr: *const f32,
-    points_len: usize,
+    points: &[f32],
     color_argb: u32,
     brush_shape: u32,
     antialias_level: u32,
     softness: f32,
-    erase: u8,
-    accumulate: u8,
-    selection_ptr: *const u8,
-    selection_len: usize,
-) -> u8 {
-    if pixels_ptr.is_null() || width == 0 || height == 0 {
-        return 0;
-    }
-    if points_ptr.is_null() || points_len < 4 {
-        return 0;
+    erase: bool,
+    accumulate: bool,
+    selection: Option<&[u8]>,
+    blend_mode: u8,
+    alpha_lock: bool,
+) -> bool {
+    if width == 0 || height == 0 || points.len() < 4 {
+        return false;
     }
     let pixel_count = (width as usize).saturating_mul(height as usize);
-    if pixel_count == 0 || pixels_len < pixel_count {
-        return 0;
+    if pixel_count == 0 || pixels.len() < pixel_count {
+        return false;
     }
-    let points = unsafe { std::slice::from_raw_parts(points_ptr, points_len) };
-    let point_count = points_len / 4;
+    let point_count = points.len() / 4;
     if point_count == 0 {
-        return 0;
+        return false;
     }
 
     let base_a = unpack_a(color_argb);
     if base_a <= 0.0 {
-        return 1;
+        return true;
     }
 
-    let selection = if selection_ptr.is_null() || selection_len < pixel_count {
-        None
-    } else {
-        Some(unsafe { std::slice::from_raw_parts(selection_ptr, selection_len) })
-    };
-
+    let selection = selection.filter(|s| s.len() >= pixel_count);
     let aa_level = antialias_level.min(9);
     let soft = clamp01(softness);
     let feather = antialias_feather(aa_level);
-    let erase_flag = erase != 0;
+    let fast_blend = blend_mode == 0 && !alpha_lock;
 
     // Non-accumulating multi-particle spray (rare): use row-filtered multi-stamp max coverage.
-    if accumulate == 0 && point_count > 1 {
+    if !accumulate && point_count > 1 {
         let mut brush_points: Vec<BrushPoint> = Vec::with_capacity(point_count);
         for i in 0..point_count {
             let idx = i * 4;
@@ -4174,11 +6289,20 @@ pub extern "C" fn cpu_brush_draw_spray(
             });
         }
         if brush_points.is_empty() {
-            return 1;
+            return true;
         }
-        return draw_points_sampled(
-            pixels_ptr,
-            pixels_len,
+        let (sel_ptr, sel_len) = match selection {
+            Some(mask) => (mask.as_ptr(), mask.len()),
+            None => (std::ptr::null(), 0),
+        };
+        let extras = BrushRenderExtras {
+            blend_mode,
+            alpha_lock,
+            ..Default::default()
+        };
+        return draw_points_sampled_ex(
+            pixels.as_mut_ptr(),
+            pixels.len(),
             width,
             height,
             &brush_points,
@@ -4186,17 +6310,18 @@ pub extern "C" fn cpu_brush_draw_spray(
             brush_shape,
             antialias_level,
             softness,
-            erase,
+            u8::from(erase),
             false,
-            selection_ptr,
-            selection_len,
+            sel_ptr,
+            sel_len,
             None,
             ScreentoneSettings::disabled(),
-        );
+            &extras,
+        ) != 0;
     }
 
     // Per-particle local-bbox analytic rasterization (no union-bbox scan, no samples^2 loop).
-    let pixels = unsafe { std::slice::from_raw_parts_mut(pixels_ptr, pixel_count) };
+    let pixels = &mut pixels[..pixel_count];
     let w_usize = width as usize;
     let sr = (color_argb >> 16) & 0xff;
     let sg = (color_argb >> 8) & 0xff;
@@ -4229,15 +6354,35 @@ pub extern "C" fn cpu_brush_draw_spray(
                 rot_cos: 1.0,
             };
             if let Some(stamp) = CircleStamp::from_point(&bp, soft, feather, aa_level, width, height) {
-                draw_single_circle_stamp(
-                    pixels,
-                    w_usize,
-                    selection,
-                    &stamp,
-                    color_argb,
-                    base_a,
-                    erase_flag,
-                );
+                if fast_blend {
+                    draw_single_circle_stamp(
+                        pixels,
+                        w_usize,
+                        selection,
+                        &stamp,
+                        color_argb,
+                        base_a,
+                        erase,
+                    );
+                } else {
+                    draw_circle_stamps_multi_ex(
+                        pixels,
+                        w_usize,
+                        selection,
+                        std::slice::from_ref(&stamp),
+                        stamp.min_x,
+                        stamp.max_x,
+                        stamp.min_y,
+                        stamp.max_y,
+                        color_argb,
+                        base_a,
+                        erase,
+                        true,
+                        blend_mode,
+                        alpha_lock,
+                        None,
+                    );
+                }
             }
         } else {
             let edge = feather.max(radius * soft);
@@ -4266,22 +6411,89 @@ pub extern "C" fn cpu_brush_draw_spray(
                     if cov <= 0.0 {
                         continue;
                     }
-                    let paint_a = (clamp01(cov * effective_base) * 255.0 + 0.5) as u32;
-                    if paint_a == 0 {
+                    let eff_a = clamp01(cov * effective_base);
+                    if eff_a <= 0.0 {
                         continue;
                     }
                     let dst = pixels[dst_idx];
-                    pixels[dst_idx] = if erase_flag {
-                        blend_erase_u8(dst, paint_a)
+                    pixels[dst_idx] = if fast_blend {
+                        let paint_a = (eff_a * 255.0 + 0.5) as u32;
+                        if paint_a == 0 {
+                            continue;
+                        }
+                        if erase {
+                            blend_erase_u8(dst, paint_a)
+                        } else {
+                            blend_paint_u8(dst, sr, sg, sb, paint_a)
+                        }
                     } else {
-                        blend_paint_u8(dst, sr, sg, sb, paint_a)
+                        composite_brush_pixel(
+                            dst,
+                            color_argb,
+                            eff_a,
+                            erase,
+                            blend_mode,
+                            alpha_lock,
+                            dst_idx,
+                        )
                     };
                 }
             }
         }
     }
 
-    1
+    true
+}
+
+#[no_mangle]
+pub extern "C" fn cpu_brush_draw_spray(
+    pixels_ptr: *mut u32,
+    pixels_len: usize,
+    width: u32,
+    height: u32,
+    points_ptr: *const f32,
+    points_len: usize,
+    color_argb: u32,
+    brush_shape: u32,
+    antialias_level: u32,
+    softness: f32,
+    erase: u8,
+    accumulate: u8,
+    selection_ptr: *const u8,
+    selection_len: usize,
+) -> u8 {
+    if pixels_ptr.is_null() || width == 0 || height == 0 {
+        return 0;
+    }
+    if points_ptr.is_null() || points_len < 4 {
+        return 0;
+    }
+    let pixel_count = (width as usize).saturating_mul(height as usize);
+    if pixel_count == 0 || pixels_len < pixel_count {
+        return 0;
+    }
+    let pixels = unsafe { std::slice::from_raw_parts_mut(pixels_ptr, pixels_len) };
+    let points = unsafe { std::slice::from_raw_parts(points_ptr, points_len) };
+    let selection = if selection_ptr.is_null() || selection_len < pixel_count {
+        None
+    } else {
+        Some(unsafe { std::slice::from_raw_parts(selection_ptr, selection_len) })
+    };
+    u8::from(cpu_brush_draw_spray_ex(
+        pixels,
+        width,
+        height,
+        points,
+        color_argb,
+        brush_shape,
+        antialias_level,
+        softness,
+        erase != 0,
+        accumulate != 0,
+        selection,
+        0,
+        false,
+    ))
 }
 
 #[derive(Clone, Copy)]
@@ -4500,5 +6712,1380 @@ pub fn cpu_brush_apply_streamline_samples(
     CpuStreamlineResult {
         ok: ok != 0,
         samples,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blend::BrushBlendMode;
+    use crate::brush_math::apply_hsv_jitter;
+
+    struct FlatWashStore {
+        width: usize,
+        height: usize,
+        before: Vec<u32>,
+        cov: Vec<u8>,
+    }
+
+    impl FlatWashStore {
+        fn from_pixels(pixels: &[u32], width: u32, height: u32) -> Self {
+            let len = (width as usize) * (height as usize);
+            let mut before = vec![0u32; len];
+            before.copy_from_slice(&pixels[..len]);
+            Self {
+                width: width as usize,
+                height: height as usize,
+                before,
+                cov: vec![0u8; len],
+            }
+        }
+    }
+
+    impl WashTileStore for FlatWashStore {
+        fn tile_size(&self) -> u32 {
+            self.width.max(self.height).max(1) as u32
+        }
+
+        fn tile_row_mut(&mut self, tx: u32, ty: u32, ly: usize) -> Option<(&[u32], &mut [u8])> {
+            if tx != 0 || ty != 0 || ly >= self.height {
+                return None;
+            }
+            let off = ly * self.width;
+            Some((&self.before[off..off + self.width], &mut self.cov[off..off + self.width]))
+        }
+    }
+
+    #[test]
+    fn test_masked_brush_four_modes_and_custom_mask() {
+        let w = 48u32;
+        let h = 48u32;
+        let mut dab = BrushDab::simple_circle(24.0, 24.0, 28.0);
+        dab.opacity = 1.0;
+        dab.flow = 1.0;
+        dab.seed = 12345;
+        let color = 0xFFFF_0000;
+
+        // Baseline without masked brush
+        let mut base = vec![0u32; (w * h) as usize];
+        assert!(cpu_brush_draw_dabs_buildup_ex(
+            &mut base,
+            w,
+            h,
+            &[dab],
+            color,
+            1.0,
+            0,
+            1,
+            false,
+            None,
+            None,
+            false,
+            10.0,
+            0.5,
+            0.0,
+            0.0,
+            0,
+            None,
+            &BrushRenderExtras::default(),
+        ));
+        let center_idx = (24 * w + 24) as usize;
+        let outer_idx = (24 * w + 34) as usize; // r=10px from center (inside main d=28, outside mask d=11.2)
+        assert_eq!((base[center_idx] >> 24) & 0xff, 255);
+        assert_eq!((base[outer_idx] >> 24) & 0xff, 255);
+
+        // Mode 0 (Multiply) with smaller secondary circle (size_scale=0.4 -> d=11.2):
+        // center stays opaque, outer ring is masked out to transparent
+        let make_tip = |mode: u32, opacity: f32| MaskedBrushTip {
+            shape: 0,
+            custom_mask: None,
+            size_scale: 0.4,
+            hardness: 1.0,
+            ratio: 1.0,
+            rotation_rad: 0.0,
+            rotation_jitter: 0.0,
+            scatter: 0.0,
+            blend_mode: mode,
+            opacity,
+        };
+
+        let mut mul_buf = vec![0u32; (w * h) as usize];
+        let extras_mul = BrushRenderExtras {
+            masked_brush: Some(make_tip(0, 1.0)),
+            ..Default::default()
+        };
+        assert!(cpu_brush_draw_dabs_buildup_ex(
+            &mut mul_buf, w, h, &[dab], color, 1.0, 0, 1, false, None, None,
+            false, 10.0, 0.5, 0.0, 0.0, 0, None, &extras_mul,
+        ));
+        assert_eq!((mul_buf[center_idx] >> 24) & 0xff, 255);
+        assert_eq!((mul_buf[outer_idx] >> 24) & 0xff, 0);
+
+        // Mode 1 (Subtract): center is carved out (0), outer ring remains opaque (255)!
+        let mut sub_buf = vec![0u32; (w * h) as usize];
+        let extras_sub = BrushRenderExtras {
+            masked_brush: Some(make_tip(1, 1.0)),
+            ..Default::default()
+        };
+        assert!(cpu_brush_draw_dabs_buildup_ex(
+            &mut sub_buf, w, h, &[dab], color, 1.0, 0, 1, false, None, None,
+            false, 10.0, 0.5, 0.0, 0.0, 0, None, &extras_sub,
+        ));
+        assert_eq!((sub_buf[center_idx] >> 24) & 0xff, 0);
+        assert_eq!((sub_buf[outer_idx] >> 24) & 0xff, 255);
+
+        // Mode 2 (Darken) at opacity=0.5 vs Mode 3 (AlphaDarken) at opacity=0.5 on soft coverage:
+        // Verify all 4 modes produce valid modulated alphas and opacity=0 is exact identity.
+        let mut darken_buf = vec![0u32; (w * h) as usize];
+        let extras_darken = BrushRenderExtras {
+            masked_brush: Some(make_tip(2, 0.5)),
+            ..Default::default()
+        };
+        assert!(cpu_brush_draw_dabs_buildup_ex(
+            &mut darken_buf, w, h, &[dab], color, 1.0, 0, 1, false, None, None,
+            false, 10.0, 0.5, 0.0, 0.0, 0, None, &extras_darken,
+        ));
+        let outer_a_darken = (darken_buf[outer_idx] >> 24) & 0xff;
+        assert!(outer_a_darken > 100 && outer_a_darken < 160, "darken outer alpha={outer_a_darken}");
+
+        let mut ad_buf = vec![0u32; (w * h) as usize];
+        let extras_ad = BrushRenderExtras {
+            masked_brush: Some(make_tip(3, 0.5)),
+            ..Default::default()
+        };
+        assert!(cpu_brush_draw_dabs_buildup_ex(
+            &mut ad_buf, w, h, &[dab], color, 1.0, 0, 1, false, None, None,
+            false, 10.0, 0.5, 0.0, 0.0, 0, None, &extras_ad,
+        ));
+        let outer_a_ad = (ad_buf[outer_idx] >> 24) & 0xff;
+        assert!(outer_a_ad > 100 && outer_a_ad < 160, "alpha_darken outer alpha={outer_a_ad}");
+
+        // Opacity = 0 is exact identity with baseline
+        let mut id_buf = vec![0u32; (w * h) as usize];
+        let extras_zero = BrushRenderExtras {
+            masked_brush: Some(make_tip(0, 0.0)),
+            ..Default::default()
+        };
+        assert!(cpu_brush_draw_dabs_buildup_ex(
+            &mut id_buf, w, h, &[dab], color, 1.0, 0, 1, false, None, None,
+            false, 10.0, 0.5, 0.0, 0.0, 0, None, &extras_zero,
+        ));
+        assert_eq!(id_buf, base);
+
+        // Single-channel 4x4 quadrant custom mask on MaskedBrushTip:
+        // top-left 2x2 = 255, top-right 2x2 = 0, bottom-left 2x2 = 0, bottom-right 2x2 = 255
+        let mask_1ch: [u8; 16] = [
+            255, 255, 0, 0,
+            255, 255, 0, 0,
+            0, 0, 255, 255,
+            0, 0, 255, 255,
+        ];
+        let mut cm_buf = vec![0u32; (w * h) as usize];
+        let extras_cm = BrushRenderExtras {
+            masked_brush: Some(MaskedBrushTip {
+                shape: 0,
+                custom_mask: Some((4, 4, &mask_1ch)),
+                size_scale: 1.0,
+                hardness: 1.0,
+                ratio: 1.0,
+                rotation_rad: 0.0,
+                rotation_jitter: 0.0,
+                scatter: 0.0,
+                blend_mode: 0,
+                opacity: 1.0,
+            }),
+            ..Default::default()
+        };
+        assert!(cpu_brush_draw_dabs_buildup_ex(
+            &mut cm_buf, w, h, &[dab], color, 1.0, 0, 1, false, None, None,
+            false, 10.0, 0.5, 0.0, 0.0, 0, None, &extras_cm,
+        ));
+        let tl_a = (cm_buf[(18 * w + 18) as usize] >> 24) & 0xff;
+        let tr_a = (cm_buf[(18 * w + 30) as usize] >> 24) & 0xff;
+        assert!(tl_a > 220 && tr_a < 35, "1ch custom mask should modulate quadrants: tl={tl_a}, tr={tr_a}");
+
+        // Two-channel custom mask (hard/soft interleaved) works identically when hardness=1.0
+        let mut mask_2ch = Vec::with_capacity(32);
+        for &v in &mask_1ch {
+            mask_2ch.push(v);
+            mask_2ch.push(v / 2);
+        }
+        let mut cm2_buf = vec![0u32; (w * h) as usize];
+        let extras_cm2 = BrushRenderExtras {
+            masked_brush: Some(MaskedBrushTip {
+                shape: 0,
+                custom_mask: Some((4, 4, &mask_2ch)),
+                size_scale: 1.0,
+                hardness: 1.0,
+                ratio: 1.0,
+                rotation_rad: 0.0,
+                rotation_jitter: 0.0,
+                scatter: 0.0,
+                blend_mode: 0,
+                opacity: 1.0,
+            }),
+            ..Default::default()
+        };
+        assert!(cpu_brush_draw_dabs_buildup_ex(
+            &mut cm2_buf, w, h, &[dab], color, 1.0, 0, 1, false, None, None,
+            false, 10.0, 0.5, 0.0, 0.0, 0, None, &extras_cm2,
+        ));
+        assert_eq!(cm2_buf, cm_buf);
+    }
+
+    #[test]
+    fn test_pattern_texture_three_modes_and_invert() {
+        let w = 32u32;
+        let h = 32u32;
+        // 4x4 striped pattern: left 2 cols = 255 (paper peak), right 2 cols = 0 (paper valley)
+        let mut pat_gray = vec![0u8; 16];
+        for y in 0..4 {
+            for x in 0..4 {
+                pat_gray[y * 4 + x] = if x < 2 { 255 } else { 0 };
+            }
+        }
+        let dab = BrushDab::simple_circle(16.0, 16.0, 24.0);
+        let color = 0xFF20_80FF;
+
+        // Strength = 0 must match no-pattern baseline identically
+        let mut no_pat = vec![0u32; (w * h) as usize];
+        let mut zero_pat = vec![0u32; (w * h) as usize];
+        assert!(cpu_brush_draw_dabs_buildup_ex(
+            &mut no_pat, w, h, &[dab], color, 1.0, 0, 1, false, None, None,
+            false, 10.0, 0.5, 0.0, 0.0, 0, None, &BrushRenderExtras::default(),
+        ));
+        let pat_zero = PatternTexture {
+            width: 4,
+            height: 4,
+            gray: &pat_gray,
+            scale: 2.0,
+            strength: 0.0,
+            mode: 2,
+            invert: false,
+            offset_x: 0.0,
+            offset_y: 0.0,
+        };
+        assert!(cpu_brush_draw_dabs_buildup_ex(
+            &mut zero_pat, w, h, &[dab], color, 1.0, 0, 1, false, None, None,
+            false, 10.0, 0.5, 0.0, 0.0, 0, None,
+            &BrushRenderExtras { pattern: Some(pat_zero), ..Default::default() },
+        ));
+        assert_eq!(zero_pat, no_pat);
+
+        // Test all 3 modes at strength=1.0: peaks (x=16 -> u=8.25 -> col 0) > valleys (x=20 -> u=10.25 -> col 2)
+        let peak_idx = (16 * w + 16) as usize;
+        let valley_idx = (16 * w + 20) as usize;
+        for mode in 0..=2u32 {
+            let mut buf = vec![0u32; (w * h) as usize];
+            let pat = PatternTexture {
+                width: 4,
+                height: 4,
+                gray: &pat_gray,
+                scale: 2.0,
+                strength: 1.0,
+                mode,
+                invert: false,
+                offset_x: 0.0,
+                offset_y: 0.0,
+            };
+            assert!(cpu_brush_draw_dabs_buildup_ex(
+                &mut buf, w, h, &[dab], color, 1.0, 0, 1, false, None, None,
+                false, 10.0, 0.5, 0.0, 0.0, 0, None,
+                &BrushRenderExtras { pattern: Some(pat), ..Default::default() },
+            ));
+            let peak_a = (buf[peak_idx] >> 24) & 0xff;
+            let valley_a = (buf[valley_idx] >> 24) & 0xff;
+            assert!(
+                peak_a >= 240 && valley_a <= 20,
+                "pattern mode {mode} failed: peak_a={peak_a}, valley_a={valley_a}"
+            );
+
+            // Inverted pattern swaps peak and valley!
+            let mut inv_buf = vec![0u32; (w * h) as usize];
+            let inv_pat = PatternTexture { invert: true, ..pat };
+            assert!(cpu_brush_draw_dabs_buildup_ex(
+                &mut inv_buf, w, h, &[dab], color, 1.0, 0, 1, false, None, None,
+                false, 10.0, 0.5, 0.0, 0.0, 0, None,
+                &BrushRenderExtras { pattern: Some(inv_pat), ..Default::default() },
+            ));
+            let inv_peak_a = (inv_buf[peak_idx] >> 24) & 0xff;
+            let inv_valley_a = (inv_buf[valley_idx] >> 24) & 0xff;
+            assert!(
+                inv_valley_a >= 240 && inv_peak_a <= 20,
+                "inverted pattern mode {mode} failed: peak_a={inv_peak_a}, valley_a={inv_valley_a}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_wash_and_buildup_blend_mode_consistency_and_alpha_lock() {
+        let w = 32u32;
+        let h = 32u32;
+        // Left half opaque warm gray, right half transparent (alpha=0)
+        let mut bg = vec![0u32; (w * h) as usize];
+        for y in 0..h {
+            for x in 0..16 {
+                bg[(y * w + x) as usize] = 0xC0B4_783C; // alpha=192
+            }
+        }
+        let dab = BrushDab::simple_circle(16.0, 16.0, 20.0);
+        let brush_color = 0xFF64_C896;
+
+        for mode in [
+            BrushBlendMode::Normal.as_u8(),
+            BrushBlendMode::Multiply.as_u8(),
+            BrushBlendMode::Screen.as_u8(),
+            BrushBlendMode::Overlay.as_u8(),
+            BrushBlendMode::Difference.as_u8(),
+            BrushBlendMode::Color.as_u8(),
+        ] {
+            let extras = BrushRenderExtras {
+                blend_mode: mode,
+                alpha_lock: false,
+                ..Default::default()
+            };
+            let mut wash_px = bg.clone();
+            let mut store = FlatBrushWashStore::from_pixels(&wash_px, w, h);
+            assert!(cpu_brush_draw_dabs_wash_ex(
+                &mut wash_px, w, h, &[dab], brush_color, 0.75, 0, 1, false, true,
+                None, None, false, 10.0, 0.5, 0.0, 0.0, 0, None, &extras, &mut store,
+            ));
+
+            let mut buildup_px = bg.clone();
+            assert!(cpu_brush_draw_dabs_buildup_ex(
+                &mut buildup_px, w, h, &[dab], brush_color, 0.75, 0, 1, false,
+                None, None, false, 10.0, 0.5, 0.0, 0.0, 0, None, &extras,
+            ));
+
+            // For a single dab at flow=1.0, Wash and BuildUp must produce identical pixels!
+            assert_eq!(wash_px, buildup_px, "Wash vs BuildUp mismatch on blend mode {mode}");
+        }
+
+        // Alpha Lock test on Wash + BuildUp + Erase
+        let locked_extras = BrushRenderExtras {
+            blend_mode: BrushBlendMode::Multiply.as_u8(),
+            alpha_lock: true,
+            ..Default::default()
+        };
+        let mut locked_wash = bg.clone();
+        let mut store = FlatBrushWashStore::from_pixels(&locked_wash, w, h);
+        assert!(cpu_brush_draw_dabs_wash_ex(
+            &mut locked_wash, w, h, &[dab], brush_color, 1.0, 0, 1, false, true,
+            None, None, false, 10.0, 0.5, 0.0, 0.0, 0, None, &locked_extras, &mut store,
+        ));
+        for y in 0..h {
+            for x in 0..w {
+                let idx = (y * w + x) as usize;
+                assert_eq!(
+                    (locked_wash[idx] >> 24) & 0xff,
+                    (bg[idx] >> 24) & 0xff,
+                    "Alpha Lock violated at ({x},{y})"
+                );
+            }
+        }
+        // Verify left-side RGB actually changed under Multiply
+        assert_ne!(locked_wash[(16 * w + 12) as usize], bg[(16 * w + 12) as usize]);
+
+        // Erase under Alpha Lock must leave pixels 100% untouched
+        let mut erase_locked = bg.clone();
+        let mut store_e = FlatBrushWashStore::from_pixels(&erase_locked, w, h);
+        assert!(cpu_brush_draw_dabs_wash_ex(
+            &mut erase_locked, w, h, &[dab], 0xFFFF_FFFF, 1.0, 0, 1, true, true,
+            None, None, false, 10.0, 0.5, 0.0, 0.0, 0, None, &locked_extras, &mut store_e,
+        ));
+        assert_eq!(erase_locked, bg);
+    }
+
+    #[test]
+    fn test_per_dab_hsv_jitter_in_wash_and_buildup() {
+        let w = 48u32;
+        let h = 24u32;
+        let mut d0 = BrushDab::simple_circle(16.0, 12.0, 14.0);
+        let mut d1 = BrushDab::simple_circle(28.0, 12.0, 14.0);
+        d0.opacity = 0.5;
+        d1.opacity = 0.5;
+        let base_color = 0xFFFF_0000; // pure red
+        let c0 = apply_hsv_jitter(base_color, 0.0, 0.0, 0.0); // red
+        let c1 = apply_hsv_jitter(base_color, 240.0, 0.0, 0.0); // blue
+
+        // Wash mode with per-dab colors: left dab red, right dab blue, overlap never exceeds 0.5 Wash alpha cap
+        let mut wash_px = vec![0u32; (w * h) as usize];
+        let mut store = FlatBrushWashStore::from_pixels(&wash_px, w, h);
+        assert!(cpu_brush_draw_dabs_wash_ex(
+            &mut wash_px,
+            w,
+            h,
+            &[d0, d1],
+            base_color,
+            1.0,
+            0,
+            1,
+            false,
+            true,
+            None,
+            None,
+            false,
+            10.0,
+            0.5,
+            0.0,
+            0.0,
+            0,
+            Some(&[c0, c1]),
+            &BrushRenderExtras::default(),
+            &mut store,
+        ));
+
+        let left_px = wash_px[(12 * w + 12) as usize];
+        let right_px = wash_px[(12 * w + 32) as usize];
+        let mid_px = wash_px[(12 * w + 22) as usize];
+        assert!(((left_px >> 16) & 0xff) > 200 && (left_px & 0xff) < 30, "left should be red: {left_px:#010x}");
+        assert!((right_px & 0xff) > 200 && ((right_px >> 16) & 0xff) < 30, "right should be blue: {right_px:#010x}");
+        let mid_a = (mid_px >> 24) & 0xff;
+        assert!(mid_a <= 130, "Wash alpha cap violated in overlap: alpha={mid_a}");
+
+        // BuildUp mode with per-dab colors
+        let mut buildup_px = vec![0u32; (w * h) as usize];
+        assert!(cpu_brush_draw_dabs_buildup_ex(
+            &mut buildup_px,
+            w,
+            h,
+            &[d0, d1],
+            base_color,
+            1.0,
+            0,
+            1,
+            false,
+            None,
+            None,
+            false,
+            10.0,
+            0.5,
+            0.0,
+            0.0,
+            0,
+            Some(&[c0, c1]),
+            &BrushRenderExtras::default(),
+        ));
+        let b_left = buildup_px[(12 * w + 12) as usize];
+        let b_right = buildup_px[(12 * w + 32) as usize];
+        assert!(((b_left >> 16) & 0xff) > 200 && (b_left & 0xff) < 30);
+        assert!((b_right & 0xff) > 200 && ((b_right >> 16) & 0xff) < 30);
+    }
+
+    #[test]
+    fn test_points_wash_ex_points_ex_and_spray_ex_blend_and_alpha_lock() {
+        let w = 32u32;
+        let h = 32u32;
+        let mut bg = vec![0u32; (w * h) as usize];
+        for y in 0..h {
+            for x in 0..16 {
+                bg[(y * w + x) as usize] = 0xFF80_8080;
+            }
+        }
+        let pt = StampPoint {
+            x: 16.0,
+            y: 16.0,
+            radius: 8.0,
+            alpha: 1.0,
+            rot_sin: 0.0,
+            rot_cos: 1.0,
+        };
+        let extras = BrushRenderExtras {
+            blend_mode: BrushBlendMode::Multiply.as_u8(),
+            alpha_lock: true,
+            ..Default::default()
+        };
+
+        // cpu_brush_draw_points_wash_ex
+        let mut p_wash = bg.clone();
+        let mut store = FlatWashStore::from_pixels(&p_wash, w, h);
+        assert!(cpu_brush_draw_points_wash_ex(
+            &mut p_wash, w, h, &[pt], 0xFFFF_0000, 0, 1, 0.0, false,
+            None, None, false, 10.0, 0.5, 0.0, 0.0, 0, &extras, &mut store,
+        ));
+        assert_eq!(p_wash[(16 * w + 20) as usize], 0); // transparent side locked
+        let hit = p_wash[(16 * w + 12) as usize];
+        assert_eq!(hit, 0xFF80_0000); // Multiply(128,128,128 with 255,0,0) = (128,0,0)
+
+        // cpu_brush_draw_points_ex
+        let mut p_direct = bg.clone();
+        assert!(cpu_brush_draw_points_ex(
+            &mut p_direct, w, h, &[pt], 0xFFFF_0000, 0, 1, 0.0, false, true,
+            None, None, false, 10.0, 0.5, 0.0, 0.0, 0, &extras,
+        ));
+        assert_eq!(p_direct[(16 * w + 20) as usize], 0);
+        assert_eq!(p_direct[(16 * w + 12) as usize], 0xFF80_0000);
+
+        // cpu_brush_draw_spray_ex
+        let spray_pts = [16.0f32, 16.0, 8.0, 1.0];
+        let mut p_spray = bg.clone();
+        assert!(cpu_brush_draw_spray_ex(
+            &mut p_spray,
+            w,
+            h,
+            &spray_pts,
+            0xFFFF_0000,
+            0,
+            1,
+            0.0,
+            false,
+            true,
+            None,
+            BrushBlendMode::Multiply.as_u8(),
+            true,
+        ));
+        assert_eq!(p_spray[(16 * w + 20) as usize], 0);
+        assert_eq!(p_spray[(16 * w + 12) as usize], 0xFF80_0000);
+    }
+
+    #[test]
+    fn test_smudge_smearing_smooth_gradient_across_color_boundary() {
+        let w = 80u32;
+        let h = 32u32;
+        let mut bg = vec![0u32; (w * h) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                bg[(y * w + x) as usize] = if x < 32 { 0xFFFF_0000 } else { 0xFF00_00FF };
+            }
+        }
+        let dabs: Vec<BrushDab> = (0..10)
+            .map(|i| BrushDab::simple_circle(22.0 + i as f32 * 4.0, 16.0, 14.0))
+            .collect();
+        let params = SmudgeBrushParams {
+            smudge_rate: 0.8,
+            color_rate: 0.0,
+            dulling: false,
+            overlay: false,
+        };
+
+        // Single-batch render
+        let mut pixels_batch = bg.clone();
+        let mut state_batch = SmudgeStrokeState::default();
+        assert!(cpu_brush_draw_smudge(
+            &mut pixels_batch,
+            w,
+            h,
+            &dabs,
+            0xFF00_FF00,
+            1.0,
+            0,
+            1,
+            None,
+            None,
+            &BrushRenderExtras::default(),
+            params,
+            None,
+            &mut state_batch,
+        ));
+        assert!(state_batch.initialized);
+
+        // Incremental 1-dab-per-call render with shared state must match bit-for-bit
+        let mut pixels_inc = bg.clone();
+        let mut state_inc = SmudgeStrokeState::default();
+        for dab in &dabs {
+            assert!(cpu_brush_draw_smudge(
+                &mut pixels_inc,
+                w,
+                h,
+                &[*dab],
+                0xFF00_FF00,
+                1.0,
+                0,
+                1,
+                None,
+                None,
+                &BrushRenderExtras::default(),
+                params,
+                None,
+                &mut state_inc,
+            ));
+        }
+        assert_eq!(pixels_batch, pixels_inc);
+
+        // Verify smooth red-to-blue smear dragged into the right (blue) half
+        let r_at = |x: u32| ((pixels_batch[(16 * w + x) as usize] >> 16) & 0xff) as i32;
+        let b_at = |x: u32| (pixels_batch[(16 * w + x) as usize] & 0xff) as i32;
+        let a_at = |x: u32| (pixels_batch[(16 * w + x) as usize] >> 24) & 0xff;
+        assert_eq!(a_at(34), 255);
+        assert_eq!(a_at(42), 255);
+        assert!(
+            r_at(34) > 120 && r_at(34) > r_at(40) && r_at(40) > r_at(48) && r_at(48) > 10,
+            "Expected monotonic red smear decay: r(34)={}, r(40)={}, r(48)={}",
+            r_at(34),
+            r_at(40),
+            r_at(48)
+        );
+        assert!(
+            b_at(34) < b_at(40) && b_at(40) < b_at(48) && b_at(70) == 255,
+            "Expected monotonic blue rise: b(34)={}, b(40)={}, b(48)={}",
+            b_at(34),
+            b_at(40),
+            b_at(48)
+        );
+
+        // Verify oversized brush diameter caps local buffer dimension at <= 128
+        let mut big_state = SmudgeStrokeState::default();
+        let big_dab = BrushDab::simple_circle(40.0, 16.0, 320.0);
+        let mut big_px = bg.clone();
+        assert!(cpu_brush_draw_smudge(
+            &mut big_px,
+            w,
+            h,
+            &[big_dab],
+            0xFFFF_FFFF,
+            1.0,
+            0,
+            1,
+            None,
+            None,
+            &BrushRenderExtras::default(),
+            params,
+            None,
+            &mut big_state,
+        ));
+        assert!(big_state.width <= MAX_SMUDGE_BUFFER_DIM && big_state.height <= MAX_SMUDGE_BUFFER_DIM);
+    }
+
+    #[test]
+    fn test_smudge_dulling_smooth_blend_preserves_tip_shape() {
+        let w = 64u32;
+        let h = 48u32;
+        let mut bg = vec![0u32; (w * h) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                bg[(y * w + x) as usize] = if x < 28 { 0xFFFF_0000 } else { 0xFF00_00FF };
+            }
+        }
+        // Build a 2-channel 4x4 top-half-only custom mask to verify Dulling preserves exact tip silhouette.
+        let mut top_mask_2ch = Vec::with_capacity(4 * 4 * 2);
+        for y in 0..4 {
+            for _x in 0..4 {
+                let v = if y < 2 { 255u8 } else { 0u8 };
+                top_mask_2ch.push(v);
+                top_mask_2ch.push(v);
+            }
+        }
+
+        let dabs = [
+            BrushDab::simple_circle(20.0, 24.0, 16.0),
+            BrushDab::simple_circle(28.0, 24.0, 16.0),
+            BrushDab::simple_circle(36.0, 24.0, 16.0),
+        ];
+        let params = SmudgeBrushParams {
+            smudge_rate: 0.75,
+            color_rate: 0.0,
+            dulling: true,
+            overlay: false,
+        };
+        let mut px = bg.clone();
+        let mut state = SmudgeStrokeState::default();
+        assert!(cpu_brush_draw_smudge(
+            &mut px,
+            w,
+            h,
+            &dabs,
+            0xFF00_FF00,
+            1.0,
+            0,
+            1,
+            Some((4, 4, &top_mask_2ch)),
+            None,
+            &BrushRenderExtras::default(),
+            params,
+            None,
+            &mut state,
+        ));
+        assert!(state.initialized);
+
+        // Top half of dab 2 (y=19, x=36) was painted with mixed red+blue dull color
+        let blended = px[(19 * w + 36) as usize];
+        let br = (blended >> 16) & 0xff;
+        let bb = blended & 0xff;
+        assert!(
+            br > 60 && bb > 60,
+            "Dulling should blend red and blue in top half: pixel={blended:#010x}"
+        );
+        // Bottom half of dab 2 (y=29, x=36) was masked out -> remains untouched pure blue!
+        assert_eq!(
+            px[(29 * w + 36) as usize],
+            0xFF00_00FF,
+            "Dulling must preserve custom tip silhouette"
+        );
+    }
+
+    #[test]
+    fn test_smudge_transparent_canvas_with_color_rate_paints_foreground() {
+        let w = 48u32;
+        let h = 32u32;
+        let fg = 0xFF20_A0FF;
+        let dabs = [
+            BrushDab::simple_circle(16.0, 16.0, 14.0),
+            BrushDab::simple_circle(24.0, 16.0, 14.0),
+            BrushDab::simple_circle(32.0, 16.0, 14.0),
+        ];
+
+        for dulling in [false, true] {
+            // With color_rate > 0 on empty transparent canvas -> must visibly paint foreground!
+            let mut px = vec![0u32; (w * h) as usize];
+            let mut state = SmudgeStrokeState::default();
+            let params = SmudgeBrushParams {
+                smudge_rate: 0.7,
+                color_rate: 0.5,
+                dulling,
+                overlay: false,
+            };
+            assert!(cpu_brush_draw_smudge(
+                &mut px,
+                w,
+                h,
+                &dabs,
+                fg,
+                1.0,
+                0,
+                1,
+                None,
+                None,
+                &BrushRenderExtras::default(),
+                params,
+                None,
+                &mut state,
+            ));
+            for x in [16u32, 24, 32] {
+                let p = px[(16 * w + x) as usize];
+                let a = (p >> 24) & 0xff;
+                let r = (p >> 16) & 0xff;
+                let g = (p >> 8) & 0xff;
+                let b = p & 0xff;
+                assert!(
+                    a >= 110 && r <= 40 && g >= 145 && b >= 240,
+                    "dulling={dulling} failed to paint fg on transparent canvas at x={x}: {p:#010x}"
+                );
+            }
+
+            // With color_rate == 0 on empty transparent canvas -> stays transparent
+            let mut empty_px = vec![0u32; (w * h) as usize];
+            let mut empty_state = SmudgeStrokeState::default();
+            let pure_smudge = SmudgeBrushParams {
+                smudge_rate: 0.8,
+                color_rate: 0.0,
+                dulling,
+                overlay: false,
+            };
+            assert!(cpu_brush_draw_smudge(
+                &mut empty_px,
+                w,
+                h,
+                &dabs,
+                fg,
+                1.0,
+                0,
+                1,
+                None,
+                None,
+                &BrushRenderExtras::default(),
+                pure_smudge,
+                None,
+                &mut empty_state,
+            ));
+            assert!(empty_px.iter().all(|&p| p == 0));
+        }
+    }
+
+    #[test]
+    fn test_smudge_overlay_backdrop_and_alpha_lock() {
+        let w = 64u32;
+        let h = 32u32;
+        let mut backdrop = vec![0u32; (w * h) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                backdrop[(y * w + x) as usize] = if x < 32 { 0xFFFF_0000 } else { 0xFF00_00FF };
+            }
+        }
+        let dabs = [
+            BrushDab::simple_circle(22.0, 16.0, 14.0),
+            BrushDab::simple_circle(30.0, 16.0, 14.0),
+            BrushDab::simple_circle(38.0, 16.0, 14.0),
+        ];
+
+        // 1) Overlay backdrop cross-layer sampling onto an empty active layer (both Smearing & Dulling)
+        for dulling in [false, true] {
+            let mut layer = vec![0u32; (w * h) as usize];
+            let mut state = SmudgeStrokeState::default();
+            let params = SmudgeBrushParams {
+                smudge_rate: 0.8,
+                color_rate: 0.0,
+                dulling,
+                overlay: true,
+            };
+            assert!(cpu_brush_draw_smudge(
+                &mut layer,
+                w,
+                h,
+                &dabs,
+                0xFF00_FF00,
+                1.0,
+                0,
+                1,
+                None,
+                None,
+                &BrushRenderExtras::default(),
+                params,
+                Some(&backdrop),
+                &mut state,
+            ));
+            let p_left = layer[(16 * w + 22) as usize];
+            let p_right = layer[(16 * w + 38) as usize];
+            assert!(
+                ((p_left >> 24) & 0xff) > 150 && ((p_left >> 16) & 0xff) > 200,
+                "overlay dulling={dulling} should sample red from backdrop: {p_left:#010x}"
+            );
+            assert!(
+                ((p_right >> 24) & 0xff) > 150 && ((p_right >> 16) & 0xff) > 80,
+                "overlay dulling={dulling} should drag red across to x=38: {p_right:#010x}"
+            );
+
+            // With overlay=false, backdrop is ignored and empty layer stays empty
+            let mut no_ov = vec![0u32; (w * h) as usize];
+            let mut no_ov_state = SmudgeStrokeState::default();
+            assert!(cpu_brush_draw_smudge(
+                &mut no_ov,
+                w,
+                h,
+                &dabs,
+                0xFF00_FF00,
+                1.0,
+                0,
+                1,
+                None,
+                None,
+                &BrushRenderExtras::default(),
+                SmudgeBrushParams { overlay: false, ..params },
+                Some(&backdrop),
+                &mut no_ov_state,
+            ));
+            assert!(no_ov.iter().all(|&p| p == 0));
+        }
+
+        // 2) Alpha Lock protection: top half opaque (red left / blue right), bottom half transparent
+        let mut half_bg = vec![0u32; (w * h) as usize];
+        for y in 0..16 {
+            for x in 0..w {
+                half_bg[(y * w + x) as usize] = if x < 32 { 0xC0FF_0000 } else { 0xC000_00FF };
+            }
+        }
+        let locked_extras = BrushRenderExtras {
+            alpha_lock: true,
+            ..Default::default()
+        };
+        for dulling in [false, true] {
+            let mut px = half_bg.clone();
+            let mut state = SmudgeStrokeState::default();
+            let params = SmudgeBrushParams {
+                smudge_rate: 0.8,
+                color_rate: 0.3,
+                dulling,
+                overlay: false,
+            };
+            assert!(cpu_brush_draw_smudge(
+                &mut px,
+                w,
+                h,
+                &dabs,
+                0xFF00_FF00,
+                1.0,
+                0,
+                1,
+                None,
+                None,
+                &locked_extras,
+                params,
+                None,
+                &mut state,
+            ));
+            for i in 0..px.len() {
+                assert_eq!(
+                    (px[i] >> 24) & 0xff,
+                    (half_bg[i] >> 24) & 0xff,
+                    "Smudge dulling={dulling} violated alpha_lock at pixel {i}"
+                );
+            }
+            // Verify opaque region RGB actually blended
+            assert_ne!(px[(14 * w + 34) as usize], half_bg[(14 * w + 34) as usize]);
+        }
+    }
+
+    #[test]
+    fn test_rgba_tip_colored_stamp_wash_and_buildup() {
+        let w = 48u32;
+        let h = 48u32;
+        // 4x4 straight ARGB8888 colored brush tip:
+        // TL = red, TR = green, BL = blue, BR = transparent
+        const R: u32 = 0xFFFF_0000;
+        const G: u32 = 0xFF00_FF00;
+        const B: u32 = 0xFF00_00FF;
+        const T: u32 = 0x0000_0000;
+        let tip_px: [u32; 16] = [
+            R, R, G, G,
+            R, R, G, G,
+            B, B, T, T,
+            B, B, T, T,
+        ];
+        let dab = BrushDab::simple_circle(24.0, 24.0, 24.0);
+        let extras = BrushRenderExtras {
+            rgba_tip: Some((4, 4, &tip_px)),
+            ..Default::default()
+        };
+
+        // BuildUp mode
+        let mut buildup = vec![0u32; (w * h) as usize];
+        assert!(cpu_brush_draw_dabs_buildup_ex(
+            &mut buildup,
+            w,
+            h,
+            &[dab],
+            0xFF10_1010, // should be superseded by rgba_tip pixel RGB
+            1.0,
+            0,
+            1,
+            false,
+            None,
+            None,
+            false,
+            10.0,
+            0.5,
+            0.0,
+            0.0,
+            0,
+            None,
+            &extras,
+        ));
+
+        // Wash mode
+        let mut wash = vec![0u32; (w * h) as usize];
+        let mut store = FlatBrushWashStore::from_pixels(&wash, w, h);
+        assert!(cpu_brush_draw_dabs_wash_ex(
+            &mut wash,
+            w,
+            h,
+            &[dab],
+            0xFF10_1010,
+            1.0,
+            0,
+            1,
+            false,
+            true,
+            None,
+            None,
+            false,
+            10.0,
+            0.5,
+            0.0,
+            0.0,
+            0,
+            None,
+            &extras,
+            &mut store,
+        ));
+
+        for (label, buf) in [("buildup", &buildup), ("wash", &wash)] {
+            let tl = buf[(16 * w + 16) as usize];
+            let tr = buf[(16 * w + 31) as usize];
+            let bl = buf[(31 * w + 16) as usize];
+            let br = buf[(31 * w + 31) as usize];
+            assert!(
+                ((tl >> 24) & 0xff) >= 240 && ((tl >> 16) & 0xff) >= 240 && ((tl >> 8) & 0xff) <= 15,
+                "{label} TL should be red: {tl:#010x}"
+            );
+            assert!(
+                ((tr >> 24) & 0xff) >= 240 && ((tr >> 8) & 0xff) >= 240 && ((tr >> 16) & 0xff) <= 15,
+                "{label} TR should be green: {tr:#010x}"
+            );
+            assert!(
+                ((bl >> 24) & 0xff) >= 240 && (bl & 0xff) >= 240 && ((bl >> 16) & 0xff) <= 15,
+                "{label} BL should be blue: {bl:#010x}"
+            );
+            assert_eq!(
+                (br >> 24) & 0xff,
+                0,
+                "{label} BR should remain transparent: {br:#010x}"
+            );
+        }
+
+        // Pattern modulation applies to rgba_tip coverage as well
+        let zero_pat = vec![0u8; 16];
+        let extras_pat = BrushRenderExtras {
+            rgba_tip: Some((4, 4, &tip_px)),
+            pattern: Some(PatternTexture {
+                width: 4,
+                height: 4,
+                gray: &zero_pat,
+                scale: 1.0,
+                strength: 1.0,
+                mode: 0,
+                invert: false,
+                offset_x: 0.0,
+                offset_y: 0.0,
+            }),
+            ..Default::default()
+        };
+        let mut pat_buf = vec![0u32; (w * h) as usize];
+        assert!(cpu_brush_draw_dabs_buildup_ex(
+            &mut pat_buf,
+            w,
+            h,
+            &[dab],
+            0xFFFF_FFFF,
+            1.0,
+            0,
+            1,
+            false,
+            None,
+            None,
+            false,
+            10.0,
+            0.5,
+            0.0,
+            0.0,
+            0,
+            None,
+            &extras_pat,
+        ));
+        assert!(pat_buf.iter().all(|&p| p == 0));
+    }
+
+    #[test]
+    fn test_gih_extra_masks_incremental_random_angular_modes() {
+        // 4 rotation-invariant 2-channel 4x4 frames with distinct uniform intensities:
+        // frame 0 = 60, frame 1 = 125, frame 2 = 190, frame 3 = 255
+        let make_const_2ch = |val: u8| -> Vec<u8> { vec![val; 4 * 4 * 2] };
+        let f0 = make_const_2ch(60);
+        let f1 = make_const_2ch(125);
+        let f2 = make_const_2ch(190);
+        let f3 = make_const_2ch(255);
+        let frames: [(u32, u32, &[u8]); 4] = [
+            (4, 4, &f0),
+            (4, 4, &f1),
+            (4, 4, &f2),
+            (4, 4, &f3),
+        ];
+        let expected_vals = [60u32, 125, 190, 255];
+
+        let w = 128u32;
+        let h = 32u32;
+        let centers = [16.0f32, 48.0, 80.0, 112.0];
+
+        // 1) Mode 1 (Incremental): dab 0..3 -> frames 0, 1, 2, 3 in both BuildUp and Wash
+        let inc_dabs: Vec<BrushDab> = centers
+            .iter()
+            .map(|&cx| BrushDab::simple_circle(cx, 16.0, 16.0))
+            .collect();
+        let extras_inc = BrushRenderExtras {
+            extra_masks: Some(&frames),
+            frame_selection_mode: 1,
+            ..Default::default()
+        };
+        let mut buf_inc = vec![0u32; (w * h) as usize];
+        assert!(cpu_brush_draw_dabs_buildup_ex(
+            &mut buf_inc,
+            w,
+            h,
+            &inc_dabs,
+            0xFFFF_0000,
+            1.0,
+            0,
+            1,
+            false,
+            None,
+            None,
+            false,
+            10.0,
+            0.5,
+            0.0,
+            0.0,
+            0,
+            None,
+            &extras_inc,
+        ));
+        let mut buf_inc_wash = vec![0u32; (w * h) as usize];
+        let mut wash_store = FlatBrushWashStore::from_pixels(&buf_inc_wash, w, h);
+        assert!(cpu_brush_draw_dabs_wash_ex(
+            &mut buf_inc_wash,
+            w,
+            h,
+            &inc_dabs,
+            0xFFFF_0000,
+            1.0,
+            0,
+            1,
+            false,
+            true,
+            None,
+            None,
+            false,
+            10.0,
+            0.5,
+            0.0,
+            0.0,
+            0,
+            None,
+            &extras_inc,
+            &mut wash_store,
+        ));
+        for (i, &cx) in centers.iter().enumerate() {
+            let a_b = (buf_inc[(16 * w + cx as u32) as usize] >> 24) & 0xff;
+            let a_w = (buf_inc_wash[(16 * w + cx as u32) as usize] >> 24) & 0xff;
+            let exp = expected_vals[i];
+            assert!(
+                a_b.abs_diff(exp) <= 2 && a_w.abs_diff(exp) <= 2,
+                "Incremental dab {i}: expected ~{exp}, buildup={a_b}, wash={a_w}"
+            );
+        }
+
+        // 2) Mode 2 (Random): deterministic selection matching hash_u32(seed ^ 0xA5A5_1234) % 4
+        let mut rand_dabs = Vec::new();
+        let mut rand_expected = Vec::new();
+        let w_rand = 256u32;
+        for i in 0..8usize {
+            let mut d = BrushDab::simple_circle(16.0 + i as f32 * 32.0, 16.0, 16.0);
+            d.seed = (i as u32 + 1) * 7919;
+            let fidx = (hash_u32(d.seed ^ 0xA5A5_1234) as usize) % frames.len();
+            rand_expected.push(expected_vals[fidx]);
+            rand_dabs.push(d);
+        }
+        let mut buf_rand = vec![0u32; (w_rand * h) as usize];
+        let extras_rand = BrushRenderExtras {
+            extra_masks: Some(&frames),
+            frame_selection_mode: 2,
+            ..Default::default()
+        };
+        assert!(cpu_brush_draw_dabs_buildup_ex(
+            &mut buf_rand,
+            w_rand,
+            h,
+            &rand_dabs,
+            0xFFFF_0000,
+            1.0,
+            0,
+            1,
+            false,
+            None,
+            None,
+            false,
+            10.0,
+            0.5,
+            0.0,
+            0.0,
+            0,
+            None,
+            &extras_rand,
+        ));
+        let mut distinct_alphas = std::collections::HashSet::new();
+        for (i, &exp) in rand_expected.iter().enumerate() {
+            let cx = 16 + i as u32 * 32;
+            let a = (buf_rand[(16 * w_rand + cx) as usize] >> 24) & 0xff;
+            assert!(
+                a.abs_diff(exp) <= 2,
+                "Random dab {i}: expected ~{exp}, got {a}"
+            );
+            distinct_alphas.insert(exp);
+        }
+        assert!(
+            distinct_alphas.len() >= 3,
+            "Random mode should switch across multiple frames: {distinct_alphas:?}"
+        );
+
+        // 3) Mode 3 (Angular): 45°, 135°, 225°, 315° -> frames 0, 1, 2, 3
+        let angles_deg = [45.0f32, 135.0, 225.0, 315.0];
+        let ang_dabs: Vec<BrushDab> = centers
+            .iter()
+            .zip(angles_deg.iter())
+            .map(|(&cx, &deg)| {
+                let rad = deg.to_radians();
+                let mut d = BrushDab::simple_circle(cx, 16.0, 16.0);
+                d.rot_sin = rad.sin();
+                d.rot_cos = rad.cos();
+                d
+            })
+            .collect();
+        let mut buf_ang = vec![0u32; (w * h) as usize];
+        let extras_ang = BrushRenderExtras {
+            extra_masks: Some(&frames),
+            frame_selection_mode: 3,
+            ..Default::default()
+        };
+        assert!(cpu_brush_draw_dabs_buildup_ex(
+            &mut buf_ang,
+            w,
+            h,
+            &ang_dabs,
+            0xFFFF_0000,
+            1.0,
+            0,
+            1,
+            false,
+            None,
+            None,
+            false,
+            10.0,
+            0.5,
+            0.0,
+            0.0,
+            0,
+            None,
+            &extras_ang,
+        ));
+        for (i, &cx) in centers.iter().enumerate() {
+            let a = (buf_ang[(16 * w + cx as u32) as usize] >> 24) & 0xff;
+            let exp = expected_vals[i];
+            assert!(
+                a.abs_diff(exp) <= 2,
+                "Angular dab {i}: expected ~{exp}, got {a}"
+            );
+        }
+
+        // 4) Mode 0 (Constant): all 4 dabs select frame 0 (60)
+        let mut buf_const = vec![0u32; (w * h) as usize];
+        let extras_const = BrushRenderExtras {
+            extra_masks: Some(&frames),
+            frame_selection_mode: 0,
+            ..Default::default()
+        };
+        assert!(cpu_brush_draw_dabs_buildup_ex(
+            &mut buf_const,
+            w,
+            h,
+            &inc_dabs,
+            0xFFFF_0000,
+            1.0,
+            0,
+            1,
+            false,
+            None,
+            None,
+            false,
+            10.0,
+            0.5,
+            0.0,
+            0.0,
+            0,
+            None,
+            &extras_const,
+        ));
+        for &cx in &centers {
+            let a = (buf_const[(16 * w + cx as u32) as usize] >> 24) & 0xff;
+            assert!(a.abs_diff(60) <= 2, "Constant mode expected ~60, got {a}");
+        }
+    }
+
+    #[test]
+    fn test_soft_zero_fade_airbrush_eraser_buildup_and_wash() {
+        // Airbrush_eraser style: erase=true, BuildUp, hfade=0, vfade=0, opacity=1.0, flow=1.0
+        let w = 64u32;
+        let h = 64u32;
+        let mut pixels = vec![0xFF33_66CCu32; (w * h) as usize];
+        let mut dab = BrushDab::simple_circle(32.5, 32.5, 40.0);
+        dab.hfade = 0.0;
+        dab.vfade = 0.0;
+        dab.softness = 1.0;
+        dab.opacity = 1.0;
+        dab.flow = 1.0;
+
+        // Even with transparent foreground color_argb, erase=true must still erase!
+        assert!(cpu_brush_draw_dabs_buildup_ex(
+            &mut pixels,
+            w,
+            h,
+            &[dab],
+            0x0000_0000,
+            1.0,
+            0,
+            0,
+            true,
+            None,
+            None,
+            false,
+            10.0,
+            0.5,
+            0.0,
+            0.0,
+            0,
+            None,
+            &BrushRenderExtras::default(),
+        ));
+
+        let center_a = (pixels[(32 * w + 32) as usize] >> 24) & 0xff;
+        let mid_a = (pixels[(32 * w + 42) as usize] >> 24) & 0xff;
+        let outer_a = (pixels[(32 * w + 55) as usize] >> 24) & 0xff;
+        assert_eq!(center_a, 0, "soft airbrush eraser center must fully erase");
+        assert!(
+            mid_a > 60 && mid_a < 200,
+            "soft airbrush eraser mid-radius should smoothly partially erase, got alpha={mid_a}"
+        );
+        assert_eq!(outer_a, 255, "pixels outside tip must remain untouched");
+
+        // Low-flow BuildUp repeated soft erase accumulates smoothly
+        let mut low_flow_px = vec![0xFF33_66CCu32; (w * h) as usize];
+        let mut low_dab = dab;
+        low_dab.flow = 0.25;
+        assert!(cpu_brush_draw_dabs_buildup_ex(
+            &mut low_flow_px,
+            w,
+            h,
+            &[low_dab, low_dab, low_dab],
+            0xFFFF_FFFF,
+            1.0,
+            0,
+            1,
+            true,
+            None,
+            None,
+            false,
+            10.0,
+            0.5,
+            0.0,
+            0.0,
+            0,
+            None,
+            &BrushRenderExtras::default(),
+        ));
+        let lf_center_a = (low_flow_px[(32 * w + 32) as usize] >> 24) & 0xff;
+        assert!(
+            lf_center_a < 120 && lf_center_a > 70,
+            "3x 0.25 flow buildup erase expected ~108 alpha remaining, got {lf_center_a}"
+        );
+
+        // Wash mode soft eraser (hfade=0, vfade=0) also smoothly erases
+        let mut wash_px = vec![0xFF33_66CCu32; (w * h) as usize];
+        let mut wash_store = FlatBrushWashStore::from_pixels(&wash_px, w, h);
+        assert!(cpu_brush_draw_dabs_wash_ex(
+            &mut wash_px,
+            w,
+            h,
+            &[dab],
+            0xFFFF_FFFF,
+            1.0,
+            0,
+            1,
+            true,
+            true,
+            None,
+            None,
+            false,
+            10.0,
+            0.5,
+            0.0,
+            0.0,
+            0,
+            None,
+            &BrushRenderExtras::default(),
+            &mut wash_store,
+        ));
+        let wash_center_a = (wash_px[(32 * w + 32) as usize] >> 24) & 0xff;
+        let wash_mid_a = (wash_px[(32 * w + 42) as usize] >> 24) & 0xff;
+        assert_eq!(wash_center_a, 0, "wash soft eraser center must fully erase");
+        assert!(
+            wash_mid_a > 60 && wash_mid_a < 200,
+            "wash soft eraser mid-radius should smoothly partially erase, got {wash_mid_a}"
+        );
     }
 }

@@ -257,6 +257,21 @@ pub mod misarin {
         ThreePoint,
     }
 
+    /// Canvas painting symmetry ruler mode.
+    #[value]
+    pub enum SymmetryMode {
+        #[label(tr! { "zh-Hans" => "关", "zh-Hant" => "關", "en" => "Off", "ja" => "切", "ko" => "끔" })]
+        Off,
+        #[label(tr! { "zh-Hans" => "垂直对称", "zh-Hant" => "垂直對稱", "en" => "Vertical", "ja" => "左右対称", "ko" => "수직 대칭" })]
+        Vertical,
+        #[label(tr! { "zh-Hans" => "水平对称", "zh-Hant" => "水平對稱", "en" => "Horizontal", "ja" => "上下対称", "ko" => "수평 대칭" })]
+        Horizontal,
+        #[label(tr! { "zh-Hans" => "四象限对称", "zh-Hant" => "四象限對稱", "en" => "Both Axes", "ja" => "上下左右対称", "ko" => "상하좌우 대칭" })]
+        Both,
+        #[label(tr! { "zh-Hans" => "万花筒对称", "zh-Hant" => "萬花筒對稱", "en" => "Radial", "ja" => "放射対称", "ko" => "방사형 대칭" })]
+        Radial,
+    }
+
     /// Four color picker views.
     #[value]
     pub enum ColorPickerMode {
@@ -623,6 +638,66 @@ pub mod misarin {
         PluginModal,
         #[label(tr! { "zh-Hans" => "切换动作", "zh-Hant" => "切換動作", "en" => "Bedrock Actions", "ja" => "アクション切替", "ko" => "동작 전환" })]
         BedrockActions,
+        #[label(tr! { "zh-Hans" => "二次元人偶与打光参考", "zh-Hant" => "二次元人偶與打光參考", "en" => "Anime Pose & Lighting", "ja" => "アニメポーズ＆ライティング", "ko" => "애니 포즈 및 조명" })]
+        AnimePoseStudio,
+    }
+
+    /// Anime 3D reference model render mode.
+    #[value]
+    pub enum AnimePoseRenderMode {
+        #[label(tr! { "zh-Hans" => "赛璐珞", "zh-Hant" => "賽璐珞", "en" => "Cel", "ja" => "セル", "ko" => "셀" })]
+        Cel,
+        #[label(tr! { "zh-Hans" => "起稿线稿", "zh-Hant" => "起稿線稿", "en" => "Sketch", "ja" => "下描き", "ko" => "스케치" })]
+        Sketch,
+        #[label(tr! { "zh-Hans" => "素描体积", "zh-Hant" => "素描體積", "en" => "Sculpt", "ja" => "立体灰模", "ko" => "조소" })]
+        Sculpt,
+    }
+
+    /// Anime 3D reference model lighting environment preset.
+    #[value]
+    pub enum AnimePoseLightingPreset {
+        #[label(tr! { "zh-Hans" => "太阳自然光", "zh-Hant" => "太陽自然光", "en" => "Sun", "ja" => "太陽光", "ko" => "태양광" })]
+        Sun,
+        #[label(tr! { "zh-Hans" => "棚拍柔光", "zh-Hant" => "棚拍柔光", "en" => "Studio", "ja" => "スタジオ", "ko" => "스튜디오" })]
+        Studio,
+        #[label(tr! { "zh-Hans" => "动漫逆光", "zh-Hant" => "動漫逆光", "en" => "Backlight", "ja" => "逆光", "ko" => "역광" })]
+        Backlight,
+        #[label(tr! { "zh-Hans" => "戏剧顶光", "zh-Hant" => "戲劇頂光", "en" => "Top Drama", "ja" => "トップライト", "ko" => "탑 라이트" })]
+        TopDrama,
+        #[label(tr! { "zh-Hans" => "月夜冷光", "zh-Hant" => "月夜冷光", "en" => "Moonlight", "ja" => "月明かり", "ko" => "달빛" })]
+        Moonlight,
+        #[label(tr! { "zh-Hans" => "双色霓虹", "zh-Hant" => "雙色霓虹", "en" => "Neon Dual", "ja" => "ネオン二色", "ko" => "네온 듀얼" })]
+        NeonDual,
+    }
+
+    /// Anime 3D reference model camera angle preset.
+    #[value]
+    pub enum AnimePoseCameraPreset {
+        #[label(tr! { "zh-Hans" => "正面全身", "zh-Hant" => "正面全身", "en" => "Full Front", "ja" => "正面全身", "ko" => "정면 전신" })]
+        FrontFull,
+        #[label(tr! { "zh-Hans" => "正面特写", "zh-Hant" => "正面特寫", "en" => "Face Front", "ja" => "正面アップ", "ko" => "정면 클로즈업" })]
+        FaceFront,
+        #[label(tr! { "zh-Hans" => "3/4 侧脸", "zh-Hant" => "3/4 側臉", "en" => "3/4 Face", "ja" => "斜め顔", "ko" => "3/4 측면" })]
+        Face34,
+        #[label(tr! { "zh-Hans" => "90° 侧颜", "zh-Hant" => "90° 側顏", "en" => "Profile", "ja" => "横顔", "ko" => "옆모습" })]
+        FaceProfile,
+        #[label(tr! { "zh-Hans" => "大仰视", "zh-Hant" => "大仰視", "en" => "Low Angle", "ja" => "煽り", "ko" => "로우 앵글" })]
+        LowAngle,
+        #[label(tr! { "zh-Hans" => "大俯视", "zh-Hant" => "大俯視", "en" => "High Angle", "ja" => "俯瞰", "ko" => "하이 앵글" })]
+        HighAngle,
+        #[label(tr! { "zh-Hans" => "广角冲击", "zh-Hant" => "廣角衝擊", "en" => "Wide Action", "ja" => "広角パース", "ko" => "광각 액션" })]
+        WideAction,
+    }
+
+    /// Anime 3D bake output resolution preset.
+    #[value]
+    pub enum AnimePoseBakeResolution {
+        #[label(tr! { "zh-Hans" => "适配画布", "zh-Hant" => "適配畫布", "en" => "Match Canvas", "ja" => "キャンバス基準", "ko" => "캔버스 맞춤" })]
+        Canvas,
+        #[label(tr! { "zh-Hans" => "1080 × 1080", "zh-Hant" => "1080 × 1080", "en" => "1080 × 1080", "ja" => "1080 × 1080", "ko" => "1080 × 1080" })]
+        Hd1080,
+        #[label(tr! { "zh-Hans" => "2048 × 2048", "zh-Hant" => "2048 × 2048", "en" => "2048 × 2048", "ja" => "2048 × 2048", "ko" => "2048 × 2048" })]
+        Uhd2k,
     }
 
     /// Origin of an external plugin package.
@@ -917,9 +992,70 @@ pub mod misarin {
         #[content]
         pub ratio_sensor: String,
         pub curve_combine_mode: i64,
+        pub blend_mode: BlendMode,
+        pub masked_brush_enabled: bool,
+        pub masked_brush_shape: i64,
+        #[content]
+        pub masked_brush_shape_id: String,
+        pub masked_brush_size_scale: f64,
+        pub masked_brush_hardness: f64,
+        pub masked_brush_ratio: f64,
+        pub masked_brush_rotation: f64,
+        pub masked_brush_rotation_jitter: f64,
+        pub masked_brush_scatter: f64,
+        pub masked_brush_blend_mode: i64,
+        pub masked_brush_opacity: f64,
+        pub pattern_enabled: bool,
+        #[content]
+        pub pattern_id: String,
+        pub pattern_scale: f64,
+        pub pattern_strength: f64,
+        pub pattern_mode: i64,
+        pub pattern_invert: bool,
+        pub spacing_dynamics_enabled: bool,
+        #[content]
+        pub spacing_curve: String,
+        #[content]
+        pub spacing_sensor: String,
+        pub scatter_dynamics_enabled: bool,
+        #[content]
+        pub scatter_curve: String,
+        #[content]
+        pub scatter_sensor: String,
+        pub color_dynamics_enabled: bool,
+        pub hue_jitter: f64,
+        pub saturation_jitter: f64,
+        pub value_jitter: f64,
+        pub hue_dynamics_enabled: bool,
+        #[content]
+        pub hue_curve: String,
+        #[content]
+        pub hue_sensor: String,
+        pub saturation_dynamics_enabled: bool,
+        #[content]
+        pub saturation_curve: String,
+        #[content]
+        pub saturation_sensor: String,
+        pub value_dynamics_enabled: bool,
+        #[content]
+        pub value_curve: String,
+        #[content]
+        pub value_sensor: String,
         pub preview_url: MediaSource,
         pub active_preview_url: MediaSource,
         pub is_modified: bool,
+        pub is_eraser: bool,
+        pub smudge_enabled: bool,
+        pub smudge_rate: f64,
+        pub color_rate: f64,
+        pub smudge_dulling: bool,
+        pub smudge_overlay: bool,
+        #[content]
+        pub source_engine: String,
+        #[content]
+        pub pack_id: String,
+        #[content]
+        pub pack_name: String,
     }
 
     /// Built-in or custom brush tip shape descriptor.
@@ -935,6 +1071,17 @@ pub mod misarin {
         pub tip_preview_url: MediaSource,
     }
 
+    /// Built-in or custom brush paper pattern texture descriptor.
+    #[value]
+    pub struct BrushPatternInfo {
+        #[content]
+        pub id: String,
+        #[content]
+        pub name: String,
+        pub is_builtin: bool,
+        pub preview_url: MediaSource,
+    }
+
     /// Layer stack item shown in the layers panel.
     #[value]
     pub struct LayerSummary {
@@ -946,6 +1093,7 @@ pub mod misarin {
         pub opacity: f64,
         pub opacity_pct: i64,
         pub locked: bool,
+        pub alpha_lock: bool,
         pub clipping_mask: bool,
         pub blend_mode: BlendMode,
         pub is_text: bool,
@@ -1030,6 +1178,17 @@ pub mod misarin {
         pub vp3_x: f64,
         pub vp3_y: f64,
         pub snap_tolerance_deg: f64,
+    }
+
+    /// Canvas painting symmetry ruler state.
+    #[value]
+    pub struct SymmetryState {
+        pub mode: SymmetryMode,
+        pub enabled: bool,
+        pub visible: bool,
+        pub axis_x: f64,
+        pub axis_y: f64,
+        pub radial_count: i64,
     }
 
     /// Structured swatch entry with deterministic cached PNG image URL.
@@ -1250,6 +1409,59 @@ pub mod misarin {
         pub view_mode: BedrockViewMode,
         pub preview_url: MediaSource,
         pub bake: BedrockBakeState,
+    }
+
+    /// Built-in fixed pose entry for the Anime Pose 3D plugin.
+    #[value]
+    pub struct AnimePosePresetInfo {
+        #[content]
+        pub id: String,
+        #[content]
+        pub label: String,
+    }
+
+    /// Anime 3D reference model & lighting studio state.
+    #[value]
+    pub struct AnimePoseState {
+        pub model_loaded: bool,
+        #[content]
+        pub active_card_id: String,
+        #[content]
+        pub pose_id: String,
+        #[content]
+        pub pose_label: String,
+        pub poses: Vec<AnimePosePresetInfo>,
+        pub camera_preset: AnimePoseCameraPreset,
+        pub yaw_deg: f64,
+        pub pitch_deg: f64,
+        pub zoom: f64,
+        pub fov_deg: f64,
+        pub render_mode: AnimePoseRenderMode,
+        pub lighting_preset: AnimePoseLightingPreset,
+        pub sun_time_hours: f64,
+        #[content]
+        pub sun_time_label: String,
+        pub sun_azimuth_offset_deg: f64,
+        pub light_azimuth_deg: f64,
+        pub light_elevation_deg: f64,
+        pub follow_camera_light: bool,
+        pub ambient_strength: f64,
+        pub rim_strength: f64,
+        pub cel_threshold: f64,
+        pub anime_correct_enabled: bool,
+        pub anime_correct_strength: f64,
+        pub show_outline: bool,
+        pub outline_width: f64,
+        pub show_face_guides: bool,
+        pub show_body_guides: bool,
+        pub show_texture: bool,
+        pub bake_transparent_bg: bool,
+        pub bake_resolution: AnimePoseBakeResolution,
+        pub studio_viewport_revision: i64,
+        pub studio_viewport_url: MediaSource,
+        pub bake_busy: bool,
+        #[content]
+        pub bake_status: String,
     }
 
     /// Cube 3D Text single material face slot.
@@ -1567,6 +1779,11 @@ pub mod misarin {
         pub has_error: bool,
         #[content]
         pub error_message: String,
+        #[content]
+        pub kind: String,
+        #[content]
+        pub brush_format: String,
+        pub brush_count: i64,
     }
 
     /// Header action button inside a floating plugin card.
@@ -1676,6 +1893,11 @@ pub mod misarin {
         pub installing: bool,
         #[content]
         pub error_message: String,
+        #[content]
+        pub kind: String,
+        #[content]
+        pub brush_format: String,
+        pub brush_count: i64,
     }
 
     /// External plugins registry, online store catalog, dynamic menus, floating cards & active generic modal.
@@ -1708,6 +1930,13 @@ pub mod misarin {
         pub store_loaded: bool,
         #[content]
         pub store_error: String,
+        pub brush_upload_busy: bool,
+        #[content]
+        pub brush_upload_status: String,
+        #[content]
+        pub brush_upload_error: String,
+        #[content]
+        pub brush_upload_output_path: String,
     }
 
     // =========================================================================
@@ -1763,8 +1992,13 @@ pub mod misarin {
         pub selected_brush_preview_url: MediaSource,
         /// Brush editor live draft (23+ attributes).
         pub brush_editor_draft: BrushPresetInfo,
+        /// Active dynamic curve channel currently selected in Brush Studio (`"size"`, `"opacity"`, etc.).
+        #[content]
+        pub brush_editor_curve_channel: String,
         /// Built-in (4) + custom brush tip shapes.
         pub brush_shapes: Vec<BrushShapeInfo>,
+        /// Built-in (6) + custom brush paper pattern textures.
+        pub brush_patterns: Vec<BrushPatternInfo>,
         /// Active document layer stack (bottom to top).
         pub layers: Vec<LayerSummary>,
         #[content]
@@ -1781,6 +2015,7 @@ pub mod misarin {
         pub active_layer_opacity_pct: i64,
         pub active_layer_clipping_mask: bool,
         pub active_layer_locked: bool,
+        pub active_layer_alpha_lock: bool,
         pub active_layer_is_text: bool,
         /// Active selection state.
         pub selection: SelectionState,
@@ -1792,6 +2027,8 @@ pub mod misarin {
         pub view: ViewTransformState,
         /// 1/2/3-point perspective ruler state.
         pub perspective: PerspectiveState,
+        /// Canvas symmetry ruler state.
+        pub symmetry: SymmetryState,
         /// Primary/secondary colors, picker mode, cel lines & floating palettes.
         pub color: ColorState,
         /// Horizontal & vertical manga text tool state.
@@ -1829,6 +2066,8 @@ pub mod misarin {
         pub plugins: PluginsState,
         /// Bedrock pose/animation picker modal state.
         pub bedrock_actions: BedrockActionsModalState,
+        /// Anime 3D reference model & lighting studio state.
+        pub anime_pose: AnimePoseState,
     }
 
     // =========================================================================
@@ -2120,9 +2359,9 @@ pub mod misarin {
             screentone_rotation: f64,
             screentone_softness: f64,
         ) -> Result<(), CommandError>;
-        /// Set Krita tip geometry, auto-spacing, and painting mode attributes on the brush draft.
+        /// Set brush tip optics, auto-spacing, and painting mode attributes on the brush draft.
         #[idempotent]
-        fn set_brush_draft_krita_tip(
+        fn set_brush_draft_tip_optics(
             &mut self,
             ratio: f64,
             hfade: f64,
@@ -2137,9 +2376,9 @@ pub mod misarin {
             creamy_alpha_darken: bool,
             opacity: f64,
         ) -> Result<(), CommandError>;
-        /// Set a Krita dynamic sensor channel (`size`, `opacity`, `flow`, `softness`, `rotation`, `ratio`) on the brush draft.
+        /// Set a dynamic sensor channel (`size`, `opacity`, `flow`, `softness`, `rotation`, `ratio`, `spacing`, `scatter`, `hue`, `saturation`, `value`) on the brush draft.
         #[idempotent]
-        fn set_brush_draft_krita_channel(
+        fn set_brush_draft_dynamics_channel(
             &mut self,
             channel: String,
             enabled: bool,
@@ -2147,18 +2386,76 @@ pub mod misarin {
             sensor: String,
             combine_mode: i64,
         ) -> Result<(), CommandError>;
+        /// Set per-brush compositing blend mode on the brush editor draft.
+        #[idempotent]
+        fn set_brush_draft_blend_mode(&mut self, mode: BlendMode) -> Result<(), CommandError>;
+        /// Set Masked Brush (dual-tip dynamic mask) attributes on the brush editor draft.
+        #[allow(clippy::too_many_arguments)]
+        #[idempotent]
+        fn set_brush_draft_masked_brush(
+            &mut self,
+            enabled: bool,
+            shape: i64,
+            shape_id: String,
+            size_scale: f64,
+            hardness: f64,
+            ratio: f64,
+            rotation: f64,
+            rotation_jitter: f64,
+            scatter: f64,
+            blend_mode: i64,
+            opacity: f64,
+        ) -> Result<(), CommandError>;
+        /// Set Pattern paper texture attributes on the brush editor draft.
+        #[idempotent]
+        fn set_brush_draft_pattern(
+            &mut self,
+            enabled: bool,
+            pattern_id: String,
+            scale: f64,
+            strength: f64,
+            mode: i64,
+            invert: bool,
+        ) -> Result<(), CommandError>;
+        /// Set HSV color jitter dynamics attributes on the brush editor draft.
+        #[idempotent]
+        fn set_brush_draft_color_jitter(
+            &mut self,
+            enabled: bool,
+            hue_jitter: f64,
+            saturation_jitter: f64,
+            value_jitter: f64,
+        ) -> Result<(), CommandError>;
+        /// Toggle whether the brush editor draft operates as an eraser preset.
+        #[idempotent]
+        fn set_brush_draft_eraser(&mut self, is_eraser: bool) -> Result<(), CommandError>;
+        /// Set Color Smudge engine parameters on the brush editor draft.
+        #[idempotent]
+        fn set_brush_draft_smudge(
+            &mut self,
+            enabled: bool,
+            smudge_rate: f64,
+            color_rate: f64,
+            dulling: bool,
+            overlay: bool,
+        ) -> Result<(), CommandError>;
+        /// Select the active curve channel tab in Brush Studio (`"size"`, `"opacity"`, etc.).
+        #[idempotent]
+        fn set_brush_editor_curve_channel(&mut self, channel: String) -> Result<(), CommandError>;
         /// Save the brush editor draft back into the brush library.
         fn save_brush_draft(&mut self) -> Result<(), CommandError>;
         /// Duplicate an existing brush preset.
         fn duplicate_brush(&mut self, brush_id: String) -> Result<(), CommandError>;
         /// Delete a user-defined brush preset.
         fn delete_brush(&mut self, brush_id: String) -> Result<(), CommandError>;
-        /// Import a `.mrb` or `.abr` brush file from disk.
+        /// Import a `.mrb`, `.abr`, or `.kpp` brush file from disk.
         fn import_brush_file(&mut self, path: String) -> Result<(), CommandError>;
         /// Export a brush preset to a `.mrb` file on disk.
         fn export_brush_file(&mut self, brush_id: String, path: String) -> Result<(), CommandError>;
         /// Import a custom `.svg` or `.png` brush tip shape.
         fn import_brush_shape_file(&mut self, path: String) -> Result<(), CommandError>;
+        /// Import a custom grayscale paper pattern texture image from disk.
+        fn import_brush_pattern_file(&mut self, path: String) -> Result<(), CommandError>;
 
         // --- Layer System (27 Blend Modes) ---
         /// Add a new transparent layer above the currently selected layer.
@@ -2233,6 +2530,13 @@ pub mod misarin {
         /// Lock or unlock a layer.
         #[idempotent]
         fn set_layer_locked(&mut self, layer_id: String, locked: bool) -> Result<(), CommandError>;
+        /// Lock or unlock transparent pixels (alpha lock) on a layer.
+        #[idempotent]
+        fn set_layer_alpha_lock(
+            &mut self,
+            layer_id: String,
+            alpha_lock: bool,
+        ) -> Result<(), CommandError>;
 
         // --- Selection & Clipboard ---
         /// Select the entire canvas.
@@ -2350,6 +2654,19 @@ pub mod misarin {
         #[idempotent]
         fn set_perspective_vp(&mut self, index: i64, x: f64, y: f64) -> Result<(), CommandError>;
         fn reset_perspective(&mut self) -> Result<(), CommandError>;
+        /// Set canvas symmetry ruler mode (`Off`, `Vertical`, `Horizontal`, `Both`, `Radial`).
+        #[idempotent]
+        fn set_symmetry_mode(&mut self, mode: SymmetryMode) -> Result<(), CommandError>;
+        /// Toggle visibility of the canvas symmetry guide overlay.
+        fn toggle_symmetry_visible(&mut self) -> Result<(), CommandError>;
+        /// Move the canvas symmetry center/axis to canvas coordinates `(x, y)`.
+        #[idempotent]
+        fn set_symmetry_axis(&mut self, x: f64, y: f64) -> Result<(), CommandError>;
+        /// Set radial symmetry fold count (e.g. `2..=16`).
+        #[idempotent]
+        fn set_symmetry_radial_count(&mut self, count: i64) -> Result<(), CommandError>;
+        /// Reset symmetry axis to canvas center and mode to defaults.
+        fn reset_symmetry(&mut self) -> Result<(), CommandError>;
 
         // --- Color, Picker & Floating Palettes ---
         #[idempotent]
@@ -3065,6 +3382,19 @@ pub mod misarin {
         fn install_plugin_from_path(&mut self, path: String) -> Result<(), CommandError>;
         /// Uninstall a user-installed external plugin by id (bundled plugins cannot be uninstalled).
         fn uninstall_plugin(&mut self, plugin_id: String) -> Result<(), CommandError>;
+        /// Package and upload (or export) a MisaRin2 or external `.kpp`/`.bundle` brush pack to a plugin repository, upload endpoint, or output directory.
+        #[allow(clippy::too_many_arguments)]
+        fn upload_brush_to_plugin_repo(
+            &mut self,
+            id: String,
+            name: String,
+            author: String,
+            version: String,
+            description: String,
+            source_path: String,
+            use_selected_brush: bool,
+            repo_or_output_dir: String,
+        ) -> Result<(), CommandError>;
         /// Invoke a plugin menu action inside that plugin's isolated JS runtime (`onMenuAction`).
         fn invoke_plugin_menu(
             &mut self,
@@ -3223,6 +3553,73 @@ pub mod misarin {
         /// Set custom image texture file path on the currently active Cube 3D material face and switch mode to `Texture`.
         fn cube3d_set_active_face_texture_path(&mut self, path: String)
             -> Result<(), CommandError>;
+
+        // --- Anime Pose & Lighting 3D Reference Plugin Host Primitives ---
+        /// Open a floating 3D preview card for the Anime Pose reference model.
+        fn host3d_open_anime_pose_card(&mut self) -> Result<(), CommandError>;
+        /// Open the Anime Pose & Lighting reference studio modal (`DialogKind::AnimePoseStudio`).
+        fn host3d_open_anime_pose_studio(&mut self) -> Result<(), CommandError>;
+        /// Open the Anime Pose studio modal synchronized from a floating card.
+        fn host3d_anime_pose_card_open_studio(&mut self, card_id: String) -> Result<(), CommandError>;
+        /// Cycle to the next built-in pose on an Anime Pose floating card.
+        fn host3d_anime_pose_card_next_pose(&mut self, card_id: String) -> Result<(), CommandError>;
+        /// Reset camera of an Anime Pose floating card.
+        fn host3d_anime_pose_card_reset_camera(&mut self, card_id: String) -> Result<(), CommandError>;
+        /// Switch active built-in fixed pose (`stand_natural`, `hands_on_hips`, `look_back`, etc.).
+        fn host3d_anime_pose_set_pose(&mut self, pose_id: String) -> Result<(), CommandError>;
+        /// Switch camera to a built-in angle preset.
+        fn host3d_anime_pose_set_camera_preset(
+            &mut self,
+            preset: AnimePoseCameraPreset,
+        ) -> Result<(), CommandError>;
+        /// Switch active lighting preset (`Sun`, `Studio`, `Backlight`, `TopDrama`, `Moonlight`, `NeonDual`).
+        fn host3d_anime_pose_set_lighting_preset(
+            &mut self,
+            preset: AnimePoseLightingPreset,
+        ) -> Result<(), CommandError>;
+        /// Switch render mode (`Cel`, `Sketch`, `Sculpt`).
+        #[idempotent]
+        fn host3d_anime_pose_set_render_mode(
+            &mut self,
+            mode: AnimePoseRenderMode,
+        ) -> Result<(), CommandError>;
+        /// Update lighting & camera parameters (including Sun time of day, azimuth/elevation, ambient, rim, FOV).
+        #[idempotent]
+        fn host3d_anime_pose_set_studio_params(
+            &mut self,
+            sun_time_hours: f64,
+            sun_azimuth_offset_deg: f64,
+            light_azimuth_deg: f64,
+            light_elevation_deg: f64,
+            follow_camera_light: bool,
+            ambient_strength: f64,
+            rim_strength: f64,
+            cel_threshold: f64,
+            fov_deg: f64,
+        ) -> Result<(), CommandError>;
+        /// Update anime view-correction, outline, guide lines and texture flags.
+        #[idempotent]
+        fn host3d_anime_pose_set_display_flags(
+            &mut self,
+            anime_correct_enabled: bool,
+            anime_correct_strength: f64,
+            show_outline: bool,
+            outline_width: f64,
+            show_face_guides: bool,
+            show_body_guides: bool,
+            show_texture: bool,
+        ) -> Result<(), CommandError>;
+        /// Update bake options (transparent background & output resolution preset).
+        #[idempotent]
+        fn host3d_anime_pose_set_bake_options(
+            &mut self,
+            transparent_bg: bool,
+            resolution: AnimePoseBakeResolution,
+        ) -> Result<(), CommandError>;
+        /// Bake the current Anime Pose 3D view and insert it as a new layer on the active canvas.
+        fn host3d_anime_pose_bake_insert_to_canvas(&mut self) -> Result<(), CommandError>;
+        /// Export the baked Anime Pose 3D view to a PNG file path.
+        fn host3d_anime_pose_export_png(&mut self, path: String) -> Result<(), CommandError>;
     }
 
     #[queries]

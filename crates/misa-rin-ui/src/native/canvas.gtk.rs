@@ -450,6 +450,9 @@ struct OverlayData {
     perspective_visible: bool,
     perspective_lines: Vec<(f64, f64, f64, f64, bool)>,
     perspective_handles: Vec<(f64, f64)>,
+    symmetry_visible: bool,
+    symmetry_axis: Option<(f64, f64)>,
+    symmetry_lines: Vec<(f64, f64, f64, f64)>,
     perspective_pen_preview: Option<PerspectivePenPreviewData>,
     free_transform_corners: Option<[(f64, f64); 4]>,
     free_transform_handles: Vec<(f64, f64, bool)>,
@@ -595,6 +598,36 @@ impl OverlayData {
                         h.get("y").and_then(JsonVal::as_f64),
                     ) {
                         perspective_handles.push((hx, hy));
+                    }
+                }
+            }
+        }
+
+        let sym = root.get("symmetry").filter(|v| !v.is_null());
+        let symmetry_visible = sym
+            .and_then(|s| s.get("visible"))
+            .and_then(JsonVal::as_bool)
+            .unwrap_or(false);
+        let mut symmetry_axis = None;
+        let mut symmetry_lines = Vec::new();
+        if symmetry_visible {
+            if let (Some(ax), Some(ay)) = (
+                sym.and_then(|s| s.get("axisX")).and_then(JsonVal::as_f64),
+                sym.and_then(|s| s.get("axisY")).and_then(JsonVal::as_f64),
+            ) {
+                if ax.is_finite() && ay.is_finite() {
+                    symmetry_axis = Some((ax, ay));
+                }
+            }
+            if let Some(lines) = sym.and_then(|s| s.get("lines")).and_then(JsonVal::as_arr) {
+                for l in lines {
+                    if let (Some(x0), Some(y0), Some(x1), Some(y1)) = (
+                        l.get("x0").and_then(JsonVal::as_f64),
+                        l.get("y0").and_then(JsonVal::as_f64),
+                        l.get("x1").and_then(JsonVal::as_f64),
+                        l.get("y1").and_then(JsonVal::as_f64),
+                    ) {
+                        symmetry_lines.push((x0, y0, x1, y1));
                     }
                 }
             }
@@ -842,6 +875,9 @@ impl OverlayData {
             perspective_visible,
             perspective_lines,
             perspective_handles,
+            symmetry_visible,
+            symmetry_axis,
+            symmetry_lines,
             perspective_pen_preview,
             free_transform_corners,
             free_transform_handles,
@@ -861,6 +897,19 @@ fn wrap_angle_rad(mut rad: f64) -> f64 {
         rad += std::f64::consts::TAU;
     }
     rad
+}
+
+fn normalize_gdk_rotation_deg(raw: f64) -> f64 {
+    if !raw.is_finite() {
+        return 0.0;
+    }
+    if (0.0..=1.0).contains(&raw) {
+        raw * 360.0
+    } else if raw.abs() <= std::f64::consts::TAU {
+        raw.to_degrees()
+    } else {
+        raw
+    }
 }
 
 fn char_idx_to_utf16(s: &str, char_idx: i32) -> u32 {
@@ -1929,6 +1978,46 @@ impl CanvasState {
                 }
             }
 
+            // 3a2. Symmetry axis guide lines & center reticle
+            if ov.symmetry_visible && !ov.symmetry_lines.is_empty() {
+                let _ = cr.save();
+                cr.set_dash(&[6.0, 4.0], 0.0);
+                for &(x0, y0, x1, y1) in &ov.symmetry_lines {
+                    let (vx0, vy0) = self.canvas_to_view(x0, y0, vw, vh);
+                    let (vx1, vy1) = self.canvas_to_view(x1, y1, vw, vh);
+                    cr.set_source_rgba(0.04, 0.06, 0.09, 0.25);
+                    cr.set_line_width(2.4);
+                    cr.move_to(vx0, vy0);
+                    cr.line_to(vx1, vy1);
+                    let _ = cr.stroke();
+
+                    cr.set_source_rgba(56.0 / 255.0, 189.0 / 255.0, 248.0 / 255.0, 0.78);
+                    cr.set_line_width(1.4);
+                    cr.move_to(vx0, vy0);
+                    cr.line_to(vx1, vy1);
+                    let _ = cr.stroke();
+                }
+                if let Some((ax, ay)) = ov.symmetry_axis {
+                    cr.set_dash(&[], 0.0);
+                    let (vx, vy) = self.canvas_to_view(ax, ay, vw, vh);
+                    cr.arc(vx, vy, 5.0, 0.0, std::f64::consts::TAU);
+                    cr.set_source_rgba(0.04, 0.06, 0.09, 0.35);
+                    cr.set_line_width(2.6);
+                    let _ = cr.stroke_preserve();
+                    cr.set_source_rgba(56.0 / 255.0, 189.0 / 255.0, 248.0 / 255.0, 0.92);
+                    cr.set_line_width(1.5);
+                    let _ = cr.stroke();
+
+                    cr.set_line_width(1.25);
+                    cr.move_to(vx - 3.0, vy);
+                    cr.line_to(vx + 3.0, vy);
+                    cr.move_to(vx, vy - 3.0);
+                    cr.line_to(vx, vy + 3.0);
+                    let _ = cr.stroke();
+                }
+                let _ = cr.restore();
+            }
+
             // 3b. Animated marching ants selection polygons
             if !ov.selection_polygons.is_empty() {
                 for poly in &ov.selection_polygons {
@@ -2757,6 +2846,10 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             st.last_stylus_pressure = pressure;
             let tx = g.axis(gdk::AxisUse::Xtilt).unwrap_or(0.0).clamp(-1.0, 1.0);
             let ty = g.axis(gdk::AxisUse::Ytilt).unwrap_or(0.0).clamp(-1.0, 1.0);
+            let barrel_rot = g
+                .axis(gdk::AxisUse::Rotation)
+                .map(normalize_gdk_rotation_deg)
+                .unwrap_or(0.0);
             let dev = if is_eraser {
                 DEVICE_STYLUS_ERASER
             } else {
@@ -2764,13 +2857,14 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             };
             let ts = st.now_ms();
             st.active_drawing = true;
-            if native_bridge::dispatch_pointer_event(
+            if native_bridge::dispatch_pointer_event_ext(
                 POINTER_DOWN,
                 cx,
                 cy,
                 pressure,
                 tx,
                 ty,
+                barrel_rot,
                 dev,
                 mods,
                 ts,
@@ -2868,6 +2962,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                     let p_idx = gdk::AxisUse::Pressure.into_glib() as usize;
                     let xt_idx = gdk::AxisUse::Xtilt.into_glib() as usize;
                     let yt_idx = gdk::AxisUse::Ytilt.into_glib() as usize;
+                    let rot_idx = gdk::AxisUse::Rotation.into_glib() as usize;
                     let last_coord_time = backlog
                         .last()
                         .map(|c| c.time())
@@ -2913,16 +3008,25 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                         } else {
                             0.0
                         };
+                        let brot = if flags.contains(gdk::AxisFlags::ROTATION) {
+                            axes.get(rot_idx)
+                                .copied()
+                                .map(normalize_gdk_rotation_deg)
+                                .unwrap_or(0.0)
+                        } else {
+                            0.0
+                        };
                         let dt_back = ref_time.saturating_sub(coord.time()) as f64;
                         let bts = (now_ts - dt_back.min(200.0)).max(0.0);
                         let (bcx, bcy) = st.view_to_canvas(bx, by, view_w, view_h);
-                        if native_bridge::dispatch_pointer_event(
+                        if native_bridge::dispatch_pointer_event_ext(
                             POINTER_MOVE,
                             bcx,
                             bcy,
                             bp,
                             btx,
                             bty,
+                            brot,
                             dev,
                             mods,
                             bts,
@@ -2949,13 +3053,18 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             };
             let tx = g.axis(gdk::AxisUse::Xtilt).unwrap_or(0.0).clamp(-1.0, 1.0);
             let ty = g.axis(gdk::AxisUse::Ytilt).unwrap_or(0.0).clamp(-1.0, 1.0);
-            if native_bridge::dispatch_pointer_event(
+            let barrel_rot = g
+                .axis(gdk::AxisUse::Rotation)
+                .map(normalize_gdk_rotation_deg)
+                .unwrap_or(0.0);
+            if native_bridge::dispatch_pointer_event_ext(
                 POINTER_MOVE,
                 cx,
                 cy,
                 pressure,
                 tx,
                 ty,
+                barrel_rot,
                 dev,
                 mods,
                 now_ts,
@@ -3018,14 +3127,19 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             } else {
                 0.0
             };
+            let up_rot = g
+                .axis(gdk::AxisUse::Rotation)
+                .map(normalize_gdk_rotation_deg)
+                .unwrap_or(0.0);
             st.last_stylus_pressure = 0.0;
-            if native_bridge::dispatch_pointer_event(
+            if native_bridge::dispatch_pointer_event_ext(
                 POINTER_UP,
                 cx,
                 cy,
                 up_p,
                 0.0,
                 0.0,
+                up_rot,
                 dev,
                 mods,
                 ts,

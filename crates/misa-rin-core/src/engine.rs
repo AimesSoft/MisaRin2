@@ -31,7 +31,8 @@ use misa_rin_formats::{
     sai2::{export_sai2_bytes, import_sai2_bytes},
 };
 use misa_rin_protocol::misarin::{
-    self, ActionLabelColor, ActionPlaybackMode, AppLocale, AppThemeMode, BakeAtmosphere,
+    self, ActionLabelColor, ActionPlaybackMode, AnimePoseBakeResolution, AnimePoseCameraPreset,
+    AnimePoseLightingPreset, AnimePoseRenderMode, AppLocale, AppThemeMode, BakeAtmosphere,
     BakeGroundMaterial, BakePreset, BakeQuality, BakeResolution, BatchDestinationKind,
     BatchSourceKind, BedrockBakeState, BedrockModelKind, BedrockViewMode, BitmapExportFormat,
     BlendMode, BrushPresetInfo, BrushShapeKind, CanvasAnchor, CanvasTool, ColorPickerMode,
@@ -39,8 +40,8 @@ use misa_rin_protocol::misarin::{
     CubeTextObjectState, DarkThemeTone, DialogKind, ExportDialogState, ExportModeKind, FilterKind,
     FilterSessionState, FloatingCardState, NamedOption, PaletteExportFormat, PerspectiveMode,
     PluginModalState, PreferencesTab, PressureProfile, ResampleMode, SelectionShape, ShapeVariant,
-    SprayMode, State, StrokeSliderRange, SwallowColorLineMode, TextAlign, TextOrientation,
-    TextToolState, WorkspaceLayout,
+    SprayMode, State, StrokeSliderRange, SwallowColorLineMode, SymmetryMode, TextAlign,
+    TextOrientation, TextToolState, WorkspaceLayout,
 };
 use serde_json::{json, Value};
 
@@ -511,6 +512,81 @@ impl MisaRinEngine {
                 core.status_notice = format!("已从 ABR 导入 {count} 个笔刷");
                 Ok(())
             }
+            "kpp" => {
+                let bytes = file_io::read_bytes(path_str)?;
+                let resources = crate::core_state::collect_external_brush_resources_for_path(
+                    local_path.as_deref(),
+                );
+                let (preset, warnings) = core
+                    .import_kpp_bytes_into_library(&bytes, Some(&display_name), Some(&resources))
+                    .map_err(|e| CommandError::new("brush_import_failed", e))?;
+                if preset.pattern_enabled {
+                    core.refresh_brush_pattern_previews();
+                }
+                core.brush_library.select_preset(&preset.id);
+                core.prefs.pen_antialias_level = preset.antialias_level.clamp(0, 9) as u8;
+                core.sync_brush_editor_draft_from_id(&preset.id);
+                core.save_brush_library_state_wasm_if_needed();
+                core.status_notice = if warnings.is_empty() {
+                    format!("已导入 KPP 笔刷: {}", preset.name)
+                } else {
+                    format!(
+                        "已导入 KPP 笔刷: {}（{} 条提示：{}）",
+                        preset.name,
+                        warnings.len(),
+                        warnings[0]
+                    )
+                };
+                Ok(())
+            }
+            "bundle" => {
+                let bytes = file_io::read_bytes(path_str)?;
+                let resources = crate::core_state::collect_external_brush_resources_for_path(
+                    local_path.as_deref(),
+                );
+                let (presets, pat_cnt, warnings) = core
+                    .import_kpp_bundle_bytes_into_library(
+                        &bytes,
+                        Some(&display_name),
+                        Some(&resources),
+                    )
+                    .map_err(|e| CommandError::new("brush_import_failed", e))?;
+                if pat_cnt > 0 {
+                    core.refresh_brush_pattern_previews();
+                }
+                if let Some(last) = presets.last() {
+                    core.brush_library.select_preset(&last.id);
+                    core.prefs.pen_antialias_level = last.antialias_level.clamp(0, 9) as u8;
+                    core.sync_brush_editor_draft_from_id(&last.id);
+                }
+                core.save_brush_library_state_wasm_if_needed();
+                core.status_notice = if warnings.is_empty() {
+                    format!(
+                        "已从笔刷包导入 {} 个笔刷、{} 个纸张纹理",
+                        presets.len(),
+                        pat_cnt
+                    )
+                } else {
+                    format!(
+                        "已从笔刷包导入 {} 个笔刷（{} 条提示）",
+                        presets.len(),
+                        warnings.len()
+                    )
+                };
+                Ok(())
+            }
+            "myb" => {
+                let bytes = file_io::read_bytes(path_str)?;
+                let preset = core
+                    .import_myb_bytes_into_library(&bytes, Some(&display_name))
+                    .map_err(|e| CommandError::new("brush_import_failed", e))?;
+                core.brush_library.select_preset(&preset.id);
+                core.prefs.pen_antialias_level = preset.antialias_level.clamp(0, 9) as u8;
+                core.sync_brush_editor_draft_from_id(&preset.id);
+                core.save_brush_library_state_wasm_if_needed();
+                core.status_notice = format!("已导入 MyPaint 笔刷: {}", preset.name);
+                Ok(())
+            }
             "atn" | "mra" => {
                 let bytes = file_io::read_bytes(path_str)?;
                 let count = core
@@ -606,6 +682,15 @@ impl misarin::Engine for MisaRinEngine {
             let plugin_poll = guard.plugins.poll_background_work();
             if plugin_poll.installed_plugins_changed {
                 guard.reload_3d_plugin_hosts();
+            }
+            if !plugin_poll.pending_brush_imports.is_empty() {
+                guard.import_pending_plugin_brushes(plugin_poll.pending_brush_imports);
+                guard.sync_brush_pack_plugins();
+                changed = true;
+            } else if plugin_poll.installed_plugins_changed {
+                if guard.sync_brush_pack_plugins() > 0 {
+                    changed = true;
+                }
             }
             if plugin_poll.state_changed {
                 if !guard.plugins.last_notice.is_empty() {
@@ -759,6 +844,7 @@ impl misarin::Commands for MisaRinEngine {
             let doc = LiveDocument::new(name.clone(), width as u32, height as u32, background_argb as u32);
             core.documents.push(doc);
             core.active_doc_index = core.documents.len() - 1;
+            core.reset_symmetry_axis_to_active_doc();
             core.export_options.width = width;
             core.export_options.height = height;
             core.active_dialog = DialogKind::None;
@@ -2042,7 +2128,7 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
-    fn set_brush_draft_krita_tip(
+    fn set_brush_draft_tip_optics(
         &mut self,
         ratio: f64,
         hfade: f64,
@@ -2077,7 +2163,7 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
-    fn set_brush_draft_krita_channel(
+    fn set_brush_draft_dynamics_channel(
         &mut self,
         channel: String,
         enabled: bool,
@@ -2137,9 +2223,205 @@ impl misarin::Commands for MisaRinEngine {
                         d.ratio_sensor = s;
                     }
                 }
+                "spacing" => {
+                    d.spacing_dynamics_enabled = enabled;
+                    d.spacing_curve = c;
+                    if !s.is_empty() {
+                        d.spacing_sensor = s;
+                    }
+                }
+                "scatter" => {
+                    d.scatter_dynamics_enabled = enabled;
+                    d.scatter_curve = c;
+                    if !s.is_empty() {
+                        d.scatter_sensor = s;
+                    }
+                }
+                "hue" => {
+                    d.hue_dynamics_enabled = enabled;
+                    d.hue_curve = c;
+                    if !s.is_empty() {
+                        d.hue_sensor = s;
+                    }
+                }
+                "saturation" => {
+                    d.saturation_dynamics_enabled = enabled;
+                    d.saturation_curve = c;
+                    if !s.is_empty() {
+                        d.saturation_sensor = s;
+                    }
+                }
+                "value" => {
+                    d.value_dynamics_enabled = enabled;
+                    d.value_curve = c;
+                    if !s.is_empty() {
+                        d.value_sensor = s;
+                    }
+                }
                 _ => {}
             }
             core.refresh_brush_previews();
+            Ok(())
+        })
+    }
+
+    fn set_brush_draft_blend_mode(&mut self, mode: BlendMode) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.brush_editor_draft.blend_mode = mode;
+            core.refresh_brush_previews();
+            Ok(())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn set_brush_draft_masked_brush(
+        &mut self,
+        enabled: bool,
+        shape: i64,
+        shape_id: String,
+        size_scale: f64,
+        hardness: f64,
+        ratio: f64,
+        rotation: f64,
+        rotation_jitter: f64,
+        scatter: f64,
+        blend_mode: i64,
+        opacity: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let d = &mut core.brush_editor_draft;
+            d.masked_brush_enabled = enabled;
+            d.masked_brush_shape = shape.clamp(0, 3);
+            let trimmed_sid = shape_id.trim();
+            if !trimmed_sid.is_empty() {
+                d.masked_brush_shape_id = trimmed_sid.to_string();
+            } else {
+                d.masked_brush_shape_id = BrushShape::from_u8(d.masked_brush_shape as u8)
+                    .as_id()
+                    .to_string();
+            }
+            if size_scale.is_finite() {
+                d.masked_brush_size_scale = size_scale.clamp(0.05, 4.0);
+            }
+            if hardness.is_finite() {
+                d.masked_brush_hardness = hardness.clamp(0.0, 1.0);
+            }
+            if ratio.is_finite() {
+                d.masked_brush_ratio = ratio.clamp(0.01, 1.0);
+            }
+            if rotation.is_finite() {
+                d.masked_brush_rotation = rotation.clamp(-180.0, 180.0);
+            }
+            if rotation_jitter.is_finite() {
+                d.masked_brush_rotation_jitter = rotation_jitter.clamp(0.0, 1.0);
+            }
+            if scatter.is_finite() {
+                d.masked_brush_scatter = scatter.clamp(0.0, 2.0);
+            }
+            d.masked_brush_blend_mode = blend_mode.clamp(0, 3);
+            if opacity.is_finite() {
+                d.masked_brush_opacity = opacity.clamp(0.0, 1.0);
+            }
+            core.refresh_brush_previews();
+            Ok(())
+        })
+    }
+
+    fn set_brush_draft_pattern(
+        &mut self,
+        enabled: bool,
+        pattern_id: String,
+        scale: f64,
+        strength: f64,
+        mode: i64,
+        invert: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let d = &mut core.brush_editor_draft;
+            d.pattern_enabled = enabled;
+            let trimmed_pid = pattern_id.trim();
+            if !trimmed_pid.is_empty() {
+                d.pattern_id = trimmed_pid.to_string();
+            } else if d.pattern_id.trim().is_empty() {
+                d.pattern_id = "paper_fine".to_string();
+            }
+            if scale.is_finite() {
+                d.pattern_scale = scale.clamp(0.1, 10.0);
+            }
+            if strength.is_finite() {
+                d.pattern_strength = strength.clamp(0.0, 1.0);
+            }
+            d.pattern_mode = mode.clamp(0, 2);
+            d.pattern_invert = invert;
+            core.refresh_brush_previews();
+            Ok(())
+        })
+    }
+
+    fn set_brush_draft_color_jitter(
+        &mut self,
+        enabled: bool,
+        hue_jitter: f64,
+        saturation_jitter: f64,
+        value_jitter: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let d = &mut core.brush_editor_draft;
+            d.color_dynamics_enabled = enabled;
+            if hue_jitter.is_finite() {
+                d.hue_jitter = hue_jitter.clamp(0.0, 1.0);
+            }
+            if saturation_jitter.is_finite() {
+                d.saturation_jitter = saturation_jitter.clamp(0.0, 1.0);
+            }
+            if value_jitter.is_finite() {
+                d.value_jitter = value_jitter.clamp(0.0, 1.0);
+            }
+            core.refresh_brush_previews();
+            Ok(())
+        })
+    }
+
+    fn set_brush_draft_eraser(&mut self, is_eraser: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.brush_editor_draft.is_eraser = is_eraser;
+            core.refresh_brush_previews();
+            Ok(())
+        })
+    }
+
+    fn set_brush_draft_smudge(
+        &mut self,
+        enabled: bool,
+        smudge_rate: f64,
+        color_rate: f64,
+        dulling: bool,
+        overlay: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let d = &mut core.brush_editor_draft;
+            d.smudge_enabled = enabled;
+            if smudge_rate.is_finite() {
+                d.smudge_rate = smudge_rate.clamp(0.0, 1.0);
+            }
+            if color_rate.is_finite() {
+                d.color_rate = color_rate.clamp(0.0, 1.0);
+            }
+            d.smudge_dulling = dulling;
+            d.smudge_overlay = overlay;
+            core.refresh_brush_previews();
+            Ok(())
+        })
+    }
+
+    fn set_brush_editor_curve_channel(&mut self, channel: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let normalized = match channel.trim() {
+                "size" | "opacity" | "flow" | "softness" | "rotation" | "ratio" | "spacing"
+                | "scatter" | "hue" | "saturation" | "value" => channel.trim().to_string(),
+                _ => "size".to_string(),
+            };
+            core.brush_editor_curve_channel = normalized;
             Ok(())
         })
     }
@@ -2290,6 +2572,28 @@ impl misarin::Commands for MisaRinEngine {
             core.brush_editor_draft.shape_id = id.clone();
             core.refresh_brush_previews();
             core.status_notice = format!("已导入笔尖: {id}");
+            Ok(())
+        })
+    }
+
+    fn import_brush_pattern_file(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let name = file_io::display_name(&path);
+            let bytes = file_io::read_bytes(&path)?;
+            let stem = Path::new(&name)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("custom_pattern");
+            let def = core
+                .pattern_library
+                .import_pattern_bytes(stem, &bytes)
+                .map_err(|e| CommandError::new("pattern_import_failed", e))?;
+            core.refresh_brush_pattern_previews();
+            core.brush_editor_draft.pattern_id = def.id.clone();
+            core.brush_editor_draft.pattern_enabled = true;
+            core.refresh_brush_previews();
+            core.status_notice = format!("已导入纸张纹理: {}", def.name);
             Ok(())
         })
     }
@@ -2971,6 +3275,47 @@ impl misarin::Commands for MisaRinEngine {
                 "锁定图层",
                 if locked { "锁定图层" } else { "解锁图层" },
                 vec![format!("锁定: {}", if locked { "是" } else { "否" })],
+                false,
+            );
+            Ok(())
+        })
+    }
+
+    fn set_layer_alpha_lock(
+        &mut self,
+        layer_id: String,
+        alpha_lock: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let layer_target =
+                actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
+            let limit = core.prefs.history_limit as usize;
+            let doc = core.active_doc_mut();
+            let Some(idx) = doc.layer_index(&layer_id) else {
+                return Err(CommandError::new("not_found", "未找到图层"));
+            };
+            if doc.layers[idx].alpha_lock == alpha_lock {
+                return Ok(());
+            }
+            let before = doc.layers[idx].meta_snapshot();
+            doc.layers[idx].alpha_lock = alpha_lock;
+            doc.push_layer_meta_undo(&layer_id, before, limit);
+            doc.revision = doc.revision.saturating_add(1);
+            doc.updated_at_micros = now_micros();
+            core.actions.record_command(
+                "misarin.set_layer_alpha_lock",
+                json!({ "alpha_lock": alpha_lock }),
+                Some(layer_target),
+                "锁定透明像素",
+                if alpha_lock {
+                    "启用锁定透明像素"
+                } else {
+                    "关闭锁定透明像素"
+                },
+                vec![format!(
+                    "锁定透明像素: {}",
+                    if alpha_lock { "是" } else { "否" }
+                )],
                 false,
             );
             Ok(())
@@ -4096,6 +4441,60 @@ impl misarin::Commands for MisaRinEngine {
                 doc.push_perspective_undo(before, limit);
                 doc.mark_overlay_changed();
             }
+            Ok(())
+        })
+    }
+
+    fn set_symmetry_mode(&mut self, mode: SymmetryMode) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.symmetry.mode = mode.clone();
+            core.symmetry.enabled = mode != SymmetryMode::Off;
+            core.active_doc_mut().mark_overlay_changed();
+            Ok(())
+        })
+    }
+
+    fn toggle_symmetry_visible(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.symmetry.visible = !core.symmetry.visible;
+            core.active_doc_mut().mark_overlay_changed();
+            Ok(())
+        })
+    }
+
+    fn set_symmetry_axis(&mut self, x: f64, y: f64) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let (w, h) = {
+                let doc = core.active_doc();
+                (doc.width.max(1) as f64, doc.height.max(1) as f64)
+            };
+            if x.is_finite() {
+                core.symmetry.axis_x = x.clamp(0.0, w);
+            }
+            if y.is_finite() {
+                core.symmetry.axis_y = y.clamp(0.0, h);
+            }
+            core.active_doc_mut().mark_overlay_changed();
+            Ok(())
+        })
+    }
+
+    fn set_symmetry_radial_count(&mut self, count: i64) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.symmetry.radial_count = count.clamp(2, 16);
+            core.active_doc_mut().mark_overlay_changed();
+            Ok(())
+        })
+    }
+
+    fn reset_symmetry(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.symmetry.mode = SymmetryMode::Off;
+            core.symmetry.enabled = false;
+            core.symmetry.visible = true;
+            core.symmetry.radial_count = 6;
+            core.reset_symmetry_axis_to_active_doc();
+            core.active_doc_mut().mark_overlay_changed();
             Ok(())
         })
     }
@@ -7279,7 +7678,10 @@ impl misarin::Commands for MisaRinEngine {
             if was_disabled || !enabled {
                 core.cleanup_disabled_plugin(&plugin_id);
             }
-            core.status_notice = core.plugins.last_notice.clone();
+            let synced = core.sync_brush_pack_plugins();
+            if synced == 0 {
+                core.status_notice = core.plugins.last_notice.clone();
+            }
             Ok(())
         })
     }
@@ -7291,7 +7693,10 @@ impl misarin::Commands for MisaRinEngine {
                 .install_from_path(&path)
                 .map_err(|e| CommandError::new("plugin_install_failed", e))?;
             core.reload_3d_plugin_hosts();
-            core.status_notice = core.plugins.last_notice.clone();
+            let imported = core.sync_brush_pack_plugins();
+            if imported == 0 {
+                core.status_notice = core.plugins.last_notice.clone();
+            }
             Ok(())
         })
     }
@@ -7303,8 +7708,35 @@ impl misarin::Commands for MisaRinEngine {
                 .uninstall(&plugin_id)
                 .map_err(|e| CommandError::new("plugin_uninstall_failed", e))?;
             core.reload_3d_plugin_hosts();
+            core.sync_brush_pack_plugins();
             core.status_notice = core.plugins.last_notice.clone();
             Ok(())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn upload_brush_to_plugin_repo(
+        &mut self,
+        id: String,
+        name: String,
+        author: String,
+        version: String,
+        description: String,
+        source_path: String,
+        use_selected_brush: bool,
+        repo_or_output_dir: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.upload_brush_to_plugin_repo(
+                id,
+                name,
+                author,
+                version,
+                description,
+                source_path,
+                use_selected_brush,
+                repo_or_output_dir,
+            )
         })
     }
 
@@ -7849,6 +8281,184 @@ impl misarin::Commands for MisaRinEngine {
             Ok(())
         })
     }
+
+    fn host3d_open_anime_pose_card(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.open_anime_pose_floating_card()
+                .map(|_| ())
+                .map_err(|e| CommandError::new("anime_pose_open_failed", e))
+        })
+    }
+
+    fn host3d_open_anime_pose_studio(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.open_anime_pose_studio_modal(None)
+                .map_err(|e| CommandError::new("anime_pose_studio_failed", e))
+        })
+    }
+
+    fn host3d_anime_pose_card_open_studio(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.open_anime_pose_studio_modal(Some(&card_id))
+                .map_err(|e| CommandError::new("anime_pose_studio_failed", e))
+        })
+    }
+
+    fn host3d_anime_pose_card_next_pose(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_card_next_pose(&card_id);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_card_reset_camera(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_card_reset_camera(&card_id);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_pose(&mut self, pose_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_set_pose(&pose_id);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_camera_preset(
+        &mut self,
+        preset: AnimePoseCameraPreset,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_set_camera_preset(preset);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_lighting_preset(
+        &mut self,
+        preset: AnimePoseLightingPreset,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_set_lighting_preset(preset);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_render_mode(
+        &mut self,
+        mode: AnimePoseRenderMode,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_state.render_mode = mode;
+            core.render_anime_pose_studio_and_cards();
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_studio_params(
+        &mut self,
+        sun_time_hours: f64,
+        sun_azimuth_offset_deg: f64,
+        light_azimuth_deg: f64,
+        light_elevation_deg: f64,
+        follow_camera_light: bool,
+        ambient_strength: f64,
+        rim_strength: f64,
+        cel_threshold: f64,
+        fov_deg: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let st = &mut core.anime_pose_state;
+            if sun_time_hours.is_finite() {
+                st.sun_time_hours = sun_time_hours.clamp(5.0, 20.0);
+                st.sun_time_label = crate::anime_pose_host::format_sun_time_label(st.sun_time_hours);
+            }
+            if sun_azimuth_offset_deg.is_finite() {
+                st.sun_azimuth_offset_deg = sun_azimuth_offset_deg.clamp(-180.0, 180.0);
+            }
+            if light_azimuth_deg.is_finite() {
+                st.light_azimuth_deg = light_azimuth_deg.clamp(-180.0, 180.0);
+            }
+            if light_elevation_deg.is_finite() {
+                st.light_elevation_deg = light_elevation_deg.clamp(-45.0, 86.0);
+            }
+            st.follow_camera_light = follow_camera_light;
+            if ambient_strength.is_finite() {
+                st.ambient_strength = ambient_strength.clamp(0.0, 1.0);
+            }
+            if rim_strength.is_finite() {
+                st.rim_strength = rim_strength.clamp(0.0, 1.4);
+            }
+            if cel_threshold.is_finite() {
+                st.cel_threshold = cel_threshold.clamp(-0.5, 0.5);
+            }
+            if fov_deg.is_finite() {
+                st.fov_deg = fov_deg.clamp(18.0, 80.0);
+            }
+            let active_cid = st.active_card_id.clone();
+            let fov_val = st.fov_deg;
+            if let Some(scene) = core.anime_pose_scenes.get_mut(&active_cid) {
+                scene.fov_deg = fov_val;
+            }
+            core.render_anime_pose_studio_and_cards();
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_display_flags(
+        &mut self,
+        anime_correct_enabled: bool,
+        anime_correct_strength: f64,
+        show_outline: bool,
+        outline_width: f64,
+        show_face_guides: bool,
+        show_body_guides: bool,
+        show_texture: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let st = &mut core.anime_pose_state;
+            st.anime_correct_enabled = anime_correct_enabled;
+            if anime_correct_strength.is_finite() {
+                st.anime_correct_strength = anime_correct_strength.clamp(0.0, 1.5);
+            }
+            st.show_outline = show_outline;
+            if outline_width.is_finite() {
+                st.outline_width = outline_width.clamp(0.0, 4.0);
+            }
+            st.show_face_guides = show_face_guides;
+            st.show_body_guides = show_body_guides;
+            st.show_texture = show_texture;
+            core.render_anime_pose_studio_and_cards();
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_bake_options(
+        &mut self,
+        transparent_bg: bool,
+        resolution: AnimePoseBakeResolution,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_state.bake_transparent_bg = transparent_bg;
+            core.anime_pose_state.bake_resolution = resolution;
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_bake_insert_to_canvas(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.anime_pose_bake_insert_to_canvas()
+                .map_err(|e| CommandError::new("anime_pose_bake_failed", e))
+        })
+    }
+
+    fn host3d_anime_pose_export_png(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_export_png(&path)
+                .map_err(|e| CommandError::new("anime_pose_export_failed", e))
+        })
+    }
 }
 
 /// Install an in-process `bern::script::CliDispatcher` backed directly by this engine's `CoreState`.
@@ -8117,6 +8727,126 @@ fn dispatch_plugin_cli_on_core(
             core.schedule_cube3d_render();
             Ok(json!({ "ok": true }))
         }
+        "misarin.host3d_open_anime_pose_card" => core
+            .open_anime_pose_floating_card()
+            .map(|card_id| json!({ "ok": true, "card_id": card_id })),
+        "misarin.host3d_open_anime_pose_studio" => core
+            .open_anime_pose_studio_modal(None)
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_anime_pose_card_open_studio" => {
+            let cid = str_param("card_id");
+            core.open_anime_pose_studio_modal(if cid.is_empty() { None } else { Some(cid.as_str()) })
+                .map(|()| json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_card_next_pose" => {
+            let cid = str_param("card_id");
+            core.anime_pose_card_next_pose(&cid);
+            Ok(json!({ "ok": true, "pose_id": core.anime_pose_state.pose_id }))
+        }
+        "misarin.host3d_anime_pose_card_reset_camera" => {
+            let cid = str_param("card_id");
+            core.anime_pose_card_reset_camera(&cid);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_set_pose" => {
+            core.anime_pose_set_pose(&str_param("pose_id"));
+            Ok(json!({ "ok": true, "pose_id": core.anime_pose_state.pose_id }))
+        }
+        "misarin.host3d_anime_pose_set_camera_preset" => {
+            let preset = match str_param("preset").to_ascii_lowercase().as_str() {
+                "face_front" | "facefront" => AnimePoseCameraPreset::FaceFront,
+                "face_34" | "face34" => AnimePoseCameraPreset::Face34,
+                "face_profile" | "faceprofile" => AnimePoseCameraPreset::FaceProfile,
+                "low_angle" | "lowangle" => AnimePoseCameraPreset::LowAngle,
+                "high_angle" | "highangle" => AnimePoseCameraPreset::HighAngle,
+                "wide_action" | "wideaction" => AnimePoseCameraPreset::WideAction,
+                _ => AnimePoseCameraPreset::FrontFull,
+            };
+            core.anime_pose_set_camera_preset(preset);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_set_lighting_preset" => {
+            let preset = match str_param("preset").to_ascii_lowercase().as_str() {
+                "studio" => AnimePoseLightingPreset::Studio,
+                "backlight" | "rim" => AnimePoseLightingPreset::Backlight,
+                "top_drama" | "topdrama" | "top" => AnimePoseLightingPreset::TopDrama,
+                "moonlight" | "night" => AnimePoseLightingPreset::Moonlight,
+                "neon_dual" | "neondual" | "neon" => AnimePoseLightingPreset::NeonDual,
+                _ => AnimePoseLightingPreset::Sun,
+            };
+            core.anime_pose_set_lighting_preset(preset);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_set_render_mode" => {
+            let mode = match str_param("mode").to_ascii_lowercase().as_str() {
+                "sketch" => AnimePoseRenderMode::Sketch,
+                "sculpt" => AnimePoseRenderMode::Sculpt,
+                _ => AnimePoseRenderMode::Cel,
+            };
+            core.anime_pose_state.render_mode = mode;
+            core.render_anime_pose_studio_and_cards();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_set_studio_params" => {
+            let cur = core.anime_pose_state.clone();
+            let sun_h = f64_param("sun_time_hours", cur.sun_time_hours).clamp(5.0, 20.0);
+            core.anime_pose_state.sun_time_hours = sun_h;
+            core.anime_pose_state.sun_time_label = crate::anime_pose_host::format_sun_time_label(sun_h);
+            core.anime_pose_state.sun_azimuth_offset_deg =
+                f64_param("sun_azimuth_offset_deg", cur.sun_azimuth_offset_deg).clamp(-180.0, 180.0);
+            core.anime_pose_state.light_azimuth_deg =
+                f64_param("light_azimuth_deg", cur.light_azimuth_deg).clamp(-180.0, 180.0);
+            core.anime_pose_state.light_elevation_deg =
+                f64_param("light_elevation_deg", cur.light_elevation_deg).clamp(-45.0, 86.0);
+            core.anime_pose_state.follow_camera_light = params
+                .get("follow_camera_light")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(cur.follow_camera_light);
+            core.anime_pose_state.ambient_strength =
+                f64_param("ambient_strength", cur.ambient_strength).clamp(0.0, 1.0);
+            core.anime_pose_state.rim_strength =
+                f64_param("rim_strength", cur.rim_strength).clamp(0.0, 1.4);
+            core.anime_pose_state.cel_threshold =
+                f64_param("cel_threshold", cur.cel_threshold).clamp(-0.5, 0.5);
+            core.anime_pose_state.fov_deg = f64_param("fov_deg", cur.fov_deg).clamp(18.0, 80.0);
+            core.render_anime_pose_studio_and_cards();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_set_display_flags" => {
+            let cur = core.anime_pose_state.clone();
+            let bool_p = |k: &str, d: bool| params.get(k).and_then(|v| v.as_bool()).unwrap_or(d);
+            core.anime_pose_state.anime_correct_enabled = bool_p("anime_correct_enabled", cur.anime_correct_enabled);
+            core.anime_pose_state.anime_correct_strength =
+                f64_param("anime_correct_strength", cur.anime_correct_strength).clamp(0.0, 1.5);
+            core.anime_pose_state.show_outline = bool_p("show_outline", cur.show_outline);
+            core.anime_pose_state.outline_width = f64_param("outline_width", cur.outline_width).clamp(0.0, 4.0);
+            core.anime_pose_state.show_face_guides = bool_p("show_face_guides", cur.show_face_guides);
+            core.anime_pose_state.show_body_guides = bool_p("show_body_guides", cur.show_body_guides);
+            core.anime_pose_state.show_texture = bool_p("show_texture", cur.show_texture);
+            core.render_anime_pose_studio_and_cards();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_set_bake_options" => {
+            let cur = core.anime_pose_state.clone();
+            core.anime_pose_state.bake_transparent_bg = params
+                .get("transparent_bg")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(cur.bake_transparent_bg);
+            if let Some(res) = params.get("resolution").and_then(|v| v.as_str()) {
+                core.anime_pose_state.bake_resolution = match res.to_ascii_lowercase().as_str() {
+                    "hd1080" | "1080" => AnimePoseBakeResolution::Hd1080,
+                    "uhd2k" | "2k" | "2048" => AnimePoseBakeResolution::Uhd2k,
+                    _ => AnimePoseBakeResolution::Canvas,
+                };
+            }
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_bake_insert_to_canvas" => core
+            .anime_pose_bake_insert_to_canvas()
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_anime_pose_export_png" => core
+            .anime_pose_export_png(&str_param("path"))
+            .map(|()| json!({ "ok": true })),
         "misarin.cube3d_set_output_size" => {
             core.cube3d_state.output_width = i64_param("width", 1600).clamp(64, 4096);
             core.cube3d_state.output_height = i64_param("height", 900).clamp(64, 4096);
@@ -8599,5 +9329,603 @@ mod platform_service_tests {
             !picked.starts_with('.'),
             "default text font must not be a hidden system font, got {picked:?}"
         );
+    }
+
+    fn test_temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "misarin2-{tag}-{}-{}",
+            std::process::id(),
+            now_micros()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    fn test_png_with_text_chunk(xml: &str) -> Vec<u8> {
+        let base_rgba = vec![200u8, 180, 160, 255, 120, 110, 100, 255, 80, 90, 100, 255, 240, 230, 220, 255];
+        let base_png = encode_png_rgba(&base_rgba, 2, 2).expect("encode base png");
+        // Insert tEXt chunk immediately before the final IEND chunk (last 12 bytes).
+        assert!(base_png.len() > 20);
+        let split_at = base_png.len() - 12;
+        let mut out = Vec::with_capacity(base_png.len() + xml.len() + 32);
+        out.extend_from_slice(&base_png[..split_at]);
+
+        let mut payload = Vec::with_capacity(7 + xml.len());
+        payload.extend_from_slice(b"preset\0");
+        payload.extend_from_slice(xml.as_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        out.extend_from_slice(b"tEXt");
+        out.extend_from_slice(&payload);
+
+        // Standard IEEE 802.3 CRC32 over chunk type + payload
+        let mut crc: u32 = 0xFFFF_FFFF;
+        for &b in b"tEXt".iter().chain(payload.iter()) {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                if (crc & 1) != 0 {
+                    crc = (crc >> 1) ^ 0xEDB8_8320;
+                } else {
+                    crc >>= 1;
+                }
+            }
+        }
+        out.extend_from_slice(&(!crc).to_be_bytes());
+        out.extend_from_slice(&base_png[split_at..]);
+        out
+    }
+
+    #[test]
+    fn alpha_lock_protects_transparent_pixels_across_all_paint_tools_and_roundtrips_rin() {
+        use crate::document::BrushDrawParams;
+        use misa_rin_engine::cpu_brush::{BrushDab, StampPoint};
+        use misa_rin_formats::brush_library::BrushPreset;
+        use misa_rin_formats::rin;
+
+        let dir = test_temp_dir("alpha-lock");
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        engine.new_canvas(64, 64).unwrap();
+        let layer_id = engine.state().selected_layer_id.clone();
+
+        // Prepare half-opaque (left x < 32 = 0x80FF0000), half-transparent (right x >= 32 = 0x00000000)
+        {
+            let core = engine.shared_core();
+            let mut guard = core.lock().unwrap();
+            let doc = guard.active_doc_mut();
+            let idx = doc.layer_index(&layer_id).unwrap();
+            let px = doc.layers[idx].pixels_mut();
+            px.fill(0);
+            for y in 0..64usize {
+                for x in 0..32usize {
+                    px[y * 64 + x] = 0x80FF_0000;
+                }
+            }
+        }
+
+        // Enable Alpha Lock via command + verify Undo/Redo
+        engine.set_layer_alpha_lock(layer_id.clone(), true).unwrap();
+        assert!(engine.state().active_layer_alpha_lock);
+        assert!(engine
+            .state()
+            .layers
+            .iter()
+            .find(|l| l.id == layer_id)
+            .unwrap()
+            .alpha_lock);
+        engine.undo().unwrap();
+        assert!(!engine.state().active_layer_alpha_lock);
+        engine.redo().unwrap();
+        assert!(engine.state().active_layer_alpha_lock);
+
+        // Exercise Wash, BuildUp, Stamp points, Spray, Smudge, and Liquify across boundary
+        {
+            let core = engine.shared_core();
+            let mut guard = core.lock().unwrap();
+            let doc = guard.active_doc_mut();
+
+            let mut wash_preset = BrushPreset::default();
+            wash_preset.paint_mode = 0;
+            let wash_params = BrushDrawParams::from_preset(&wash_preset);
+            let dab = BrushDab {
+                x: 32.0,
+                y: 20.0,
+                diameter: 24.0,
+                ratio: 1.0,
+                hfade: 1.0,
+                vfade: 1.0,
+                softness: 1.0,
+                spikes: 2,
+                opacity: 1.0,
+                flow: 1.0,
+                rot_sin: 0.0,
+                rot_cos: 1.0,
+                density: 1.0,
+                randomness: 0.0,
+                seed: 1,
+            };
+            assert!(doc.draw_brush_dabs(&layer_id, &[dab], 0xFF00_00FF, wash_params, false, None));
+
+            let mut buildup_preset = BrushPreset::default();
+            buildup_preset.paint_mode = 1;
+            let buildup_params = BrushDrawParams::from_preset(&buildup_preset);
+            let dab2 = BrushDab { y: 40.0, ..dab };
+            assert!(doc.draw_brush_dabs(
+                &layer_id,
+                &[dab2],
+                0xFF00_FF00,
+                buildup_params,
+                false,
+                None
+            ));
+
+            let pt = StampPoint {
+                x: 32.0,
+                y: 52.0,
+                radius: 8.0,
+                alpha: 1.0,
+                rot_sin: 0.0,
+                rot_cos: 1.0,
+            };
+            assert!(doc.draw_brush_points(&layer_id, &[pt], 0xFFFF_FF00, buildup_params, false, None));
+
+            assert!(doc.draw_spray_particles(
+                &layer_id,
+                vec![32.0, 12.0, 10.0, 1.0],
+                0xFF00_FFFF,
+                0.2,
+                false
+            ));
+
+            assert!(doc.apply_smudge_dab(
+                &layer_id,
+                Point2::new(26.0, 32.0),
+                Point2::new(36.0, 32.0),
+                10.0,
+                0.9,
+                0.2
+            ));
+
+            assert!(doc.apply_liquify_dab(
+                &layer_id,
+                Point2::new(26.0, 28.0),
+                Point2::new(36.0, 28.0),
+                10.0,
+                0.9,
+                0.2,
+                0.3
+            ));
+
+            // Strictly verify every transparent pixel on the right remained transparent (alpha == 0)
+            // and every originally 0x80-alpha pixel on the left kept alpha == 0x80!
+            let idx = doc.layer_index(&layer_id).unwrap();
+            let px = &doc.layers[idx].pixels;
+            for y in 0..64usize {
+                for x in 32..64usize {
+                    let a = (px[y * 64 + x] >> 24) & 0xff;
+                    assert_eq!(a, 0, "alpha lock violated at transparent ({x},{y}): {:#010x}", px[y * 64 + x]);
+                }
+                for x in 0..32usize {
+                    let a = (px[y * 64 + x] >> 24) & 0xff;
+                    assert_eq!(a, 0x80, "alpha lock altered original alpha at ({x},{y}): {:#010x}", px[y * 64 + x]);
+                }
+            }
+            // Confirm RGB actually changed on the opaque side under the dab!
+            let painted = px[20 * 64 + 28];
+            assert_ne!(painted & 0x00FF_FFFF, 0x00FF_0000, "opaque side RGB should update under alpha lock");
+
+            // Verify .rin serialization roundtrip preserves alpha_lock
+            let project = doc.to_project_document();
+            let encoded = rin::encode(&project).expect("encode rin");
+            let decoded = rin::decode(&encoded, None).expect("decode rin");
+            let restored = LiveDocument::from_project_document(decoded);
+            let r_layer = restored.layers.iter().find(|l| l.id == layer_id).unwrap();
+            assert!(r_layer.alpha_lock, "alpha_lock must survive .rin roundtrip");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn symmetry_painting_mirrors_vertical_horizontal_both_radial_and_exports_overlay_json() {
+        use crate::core_state::{DEVICE_MOUSE, POINTER_DOWN, POINTER_UP};
+
+        let dir = test_temp_dir("symmetry-painting");
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        engine.new_canvas(120, 120).unwrap();
+        engine.set_primary_color_argb(0xFFFF_0000u32 as i64).unwrap();
+        engine.set_pen_size(8.0).unwrap();
+        engine.set_symmetry_axis(60.0, 60.0).unwrap();
+
+        let clear_active_layer = |eng: &mut MisaRinEngine| {
+            let core = eng.shared_core();
+            let mut guard = core.lock().unwrap();
+            let lid = guard.active_doc().selected_layer_id.clone();
+            let doc = guard.active_doc_mut();
+            let idx = doc.layer_index(&lid).unwrap();
+            doc.layers[idx].pixels_mut().fill(0);
+        };
+        let pixel_alpha = |eng: &MisaRinEngine, x: usize, y: usize| -> u32 {
+            let core = eng.shared_core();
+            let guard = core.lock().unwrap();
+            let doc = guard.active_doc();
+            let idx = doc.layer_index(&doc.selected_layer_id).unwrap();
+            (doc.layers[idx].pixels[y * 120 + x] >> 24) & 0xff
+        };
+        let tap_at = |eng: &mut MisaRinEngine, x: f64, y: f64| {
+            let core = eng.shared_core();
+            let mut guard = core.lock().unwrap();
+            guard.handle_pointer_event_ext(POINTER_DOWN, x, y, 1.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 10.0);
+            guard.handle_pointer_event_ext(POINTER_UP, x, y, 0.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 20.0);
+        };
+
+        // 1. Vertical symmetry: (20, 30) -> mirrors to (100, 30)
+        clear_active_layer(&mut engine);
+        engine.set_symmetry_mode(SymmetryMode::Vertical).unwrap();
+        tap_at(&mut engine, 20.0, 30.0);
+        assert!(pixel_alpha(&engine, 20, 30) > 0);
+        assert!(pixel_alpha(&engine, 100, 30) > 0, "vertical symmetry must paint mirrored x=100");
+        assert_eq!(pixel_alpha(&engine, 20, 90), 0);
+
+        // Verify overlay JSON
+        {
+            let core = engine.shared_core();
+            let guard = core.lock().unwrap();
+            let ov: Value = serde_json::from_str(&guard.build_overlay_json()).unwrap();
+            assert_eq!(ov["symmetry"]["visible"], true);
+            assert_eq!(ov["symmetry"]["mode"], "vertical");
+            assert_eq!(ov["symmetry"]["axisX"], 60.0);
+            assert_eq!(ov["symmetry"]["axisY"], 60.0);
+            assert_eq!(ov["symmetry"]["lines"].as_array().unwrap().len(), 1);
+        }
+
+        // 2. Horizontal symmetry: (20, 30) -> mirrors to (20, 90)
+        clear_active_layer(&mut engine);
+        engine.set_symmetry_mode(SymmetryMode::Horizontal).unwrap();
+        tap_at(&mut engine, 20.0, 30.0);
+        assert!(pixel_alpha(&engine, 20, 30) > 0);
+        assert!(pixel_alpha(&engine, 20, 90) > 0, "horizontal symmetry must paint mirrored y=90");
+        assert_eq!(pixel_alpha(&engine, 100, 30), 0);
+
+        // 3. Both axes symmetry: (20, 30) -> (100, 30), (20, 90), (100, 90)
+        clear_active_layer(&mut engine);
+        engine.set_symmetry_mode(SymmetryMode::Both).unwrap();
+        tap_at(&mut engine, 20.0, 30.0);
+        assert!(pixel_alpha(&engine, 20, 30) > 0);
+        assert!(pixel_alpha(&engine, 100, 30) > 0);
+        assert!(pixel_alpha(&engine, 20, 90) > 0);
+        assert!(pixel_alpha(&engine, 100, 90) > 0);
+
+        // 4. Radial symmetry (N=4): (60 + 30, 60) = (90, 60) -> (60, 90), (30, 60), (60, 30)
+        clear_active_layer(&mut engine);
+        engine.set_symmetry_radial_count(4).unwrap();
+        engine.set_symmetry_mode(SymmetryMode::Radial).unwrap();
+        tap_at(&mut engine, 90.0, 60.0);
+        assert!(pixel_alpha(&engine, 90, 60) > 0);
+        assert!(pixel_alpha(&engine, 60, 90) > 0, "radial 90 deg replica missing");
+        assert!(pixel_alpha(&engine, 30, 60) > 0, "radial 180 deg replica missing");
+        assert!(pixel_alpha(&engine, 60, 30) > 0, "radial 270 deg replica missing");
+
+        // Toggle visibility hides guide lines in overlay_json
+        engine.toggle_symmetry_visible().unwrap();
+        {
+            let core = engine.shared_core();
+            let guard = core.lock().unwrap();
+            let ov: Value = serde_json::from_str(&guard.build_overlay_json()).unwrap();
+            assert_eq!(ov["symmetry"]["visible"], false);
+            assert!(ov["symmetry"]["lines"].as_array().unwrap().is_empty());
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn test_base64_encode(input: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+        for chunk in input.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+            let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+            out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+            out.push(if chunk.len() > 1 {
+                TABLE[((n >> 6) & 0x3f) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                TABLE[(n & 0x3f) as usize] as char
+            } else {
+                '='
+            });
+        }
+        out
+    }
+
+    #[test]
+    fn kpp_and_custom_pattern_import_populate_libraries_and_draft() {
+        let dir = test_temp_dir("kpp-import");
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+        // Built-in 6 paper patterns must already be exposed in protocol state
+        assert!(engine.state().brush_patterns.len() >= 6);
+        assert!(engine
+            .state()
+            .brush_patterns
+            .iter()
+            .all(|p| p.preview_url.url.starts_with("data:image/png;base64,")));
+
+        // Build a KPP with embedded PNG pattern, Multiply blend, MaskedBrush, Pattern & HSV jitter
+        let embedded_rgba = vec![180u8; 4 * 4 * 4];
+        let embedded_png = encode_png_rgba(&embedded_rgba, 4, 4).unwrap();
+        let embedded_b64 = test_base64_encode(&embedded_png);
+        let xml = format!(
+            r#"<!DOCTYPE params>
+<Preset name="KPP Studio Ink" paintopid="paintbrush">
+  <param name="brush_definition"><![CDATA[<Brush type="auto_brush" spacing="0.15"><MaskGenerator diameter="30" ratio="0.7" hfade="0.8" vfade="0.8" type="circle"/></Brush>]]></param>
+  <param name="CompositeOp">multiply</param>
+  <param name="OpacityValue">0.9</param>
+  <param name="FlowValue">0.8</param>
+  <param name="MaskingBrush/Enabled">true</param>
+  <param name="MaskingBrush/CompositeOp">subtract</param>
+  <param name="Texture/Pattern/Enabled">true</param>
+  <param name="Texture/Pattern/Scale">1.25</param>
+  <param name="Texture/Pattern/Strength">0.6</param>
+  <param name="Texture/Pattern/PatternName">KPP Embedded Paper</param>
+  <param name="Texture/Pattern/Pattern">{embedded_b64}</param>
+  <param name="PressureHue">true</param>
+  <param name="CurveHue">0,0.1;1,0.9;</param>
+</Preset>"#
+        );
+        let kpp_bytes = test_png_with_text_chunk(&xml);
+        let kpp_path = dir.join("studio_ink.kpp");
+        fs::write(&kpp_path, &kpp_bytes).unwrap();
+
+        engine
+            .import_brush_file(kpp_path.to_string_lossy().into_owned())
+            .unwrap();
+
+        let draft = &engine.state().brush_editor_draft;
+        assert_eq!(draft.name, "KPP Studio Ink");
+        assert_eq!(draft.blend_mode, BlendMode::Multiply);
+        assert!(draft.masked_brush_enabled);
+        assert!(draft.pattern_enabled);
+        assert!(!draft.pattern_id.is_empty());
+        assert_ne!(draft.pattern_id, "paper_fine", "embedded KPP pattern must be bound");
+        assert!(
+            engine
+                .state()
+                .brush_patterns
+                .iter()
+                .any(|p| p.id == draft.pattern_id && !p.is_builtin),
+            "embedded KPP pattern must appear in brush_patterns"
+        );
+
+        // Also test standalone custom pattern import command
+        let pat_path = dir.join("my_grain.png");
+        fs::write(&pat_path, &embedded_png).unwrap();
+        engine
+            .import_brush_pattern_file(pat_path.to_string_lossy().into_owned())
+            .unwrap();
+        assert!(engine.state().brush_editor_draft.pattern_enabled);
+        assert!(engine.state().brush_editor_draft.pattern_id.contains("my_grain"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn barrel_rotation_propagates_to_stroke_sample_info_and_rotates_elliptical_dab() {
+        use crate::core_state::{DEVICE_STYLUS, POINTER_DOWN, POINTER_MOVE, POINTER_UP};
+
+        let dir = test_temp_dir("barrel-rotation");
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        engine.new_canvas(128, 128).unwrap();
+        engine.set_primary_color_argb(0xFFFF_0000u32 as i64).unwrap();
+        engine.set_pen_size(40.0).unwrap();
+
+        // Configure an elongated elliptical brush whose rotation is driven by stylus barrel rotation
+        engine
+            .set_brush_draft_tip_optics(0.2, 1.0, 1.0, 2, 1.0, 0.0, false, 0.8, false, 0, true, 1.0)
+            .unwrap();
+        engine
+            .set_brush_draft_dynamics_channel(
+                "rotation".to_string(),
+                true,
+                "0,0;1,1;".to_string(),
+                "barrelRotation".to_string(),
+                0,
+            )
+            .unwrap();
+        engine.save_brush_draft().unwrap();
+
+        let render_dab_bbox = |eng: &mut MisaRinEngine, barrel_deg: f64| -> (usize, usize) {
+            let core = eng.shared_core();
+            let mut guard = core.lock().unwrap();
+            let lid = guard.active_doc().selected_layer_id.clone();
+            {
+                let doc = guard.active_doc_mut();
+                let idx = doc.layer_index(&lid).unwrap();
+                doc.layers[idx].pixels_mut().fill(0);
+            }
+            guard.handle_pointer_event_ext(
+                POINTER_DOWN,
+                64.0,
+                64.0,
+                1.0,
+                0.0,
+                0.0,
+                barrel_deg,
+                DEVICE_STYLUS,
+                0,
+                10.0,
+            );
+            guard.handle_pointer_event_ext(
+                POINTER_MOVE,
+                64.2,
+                64.0,
+                1.0,
+                0.0,
+                0.0,
+                barrel_deg,
+                DEVICE_STYLUS,
+                0,
+                20.0,
+            );
+            let session_rot = guard
+                .active_doc()
+                .active_stroke
+                .as_ref()
+                .map(|s| s.last_barrel_rotation_deg)
+                .unwrap_or(-999.0);
+            assert!(
+                (session_rot - barrel_deg).abs() < 1e-6,
+                "ActiveStrokeSession must record barrel_rotation_deg={barrel_deg}, got {session_rot}"
+            );
+            guard.handle_pointer_event_ext(
+                POINTER_UP,
+                64.2,
+                64.0,
+                0.0,
+                0.0,
+                0.0,
+                barrel_deg,
+                DEVICE_STYLUS,
+                0,
+                30.0,
+            );
+
+            let doc = guard.active_doc();
+            let idx = doc.layer_index(&lid).unwrap();
+            let px = &doc.layers[idx].pixels;
+            let (mut min_x, mut max_x, mut min_y, mut max_y) = (128usize, 0usize, 128usize, 0usize);
+            for y in 0..128usize {
+                for x in 0..128usize {
+                    if ((px[y * 128 + x] >> 24) & 0xff) > 16 {
+                        min_x = min_x.min(x);
+                        max_x = max_x.max(x);
+                        min_y = min_y.min(y);
+                        max_y = max_y.max(y);
+                    }
+                }
+            }
+            (max_x.saturating_sub(min_x), max_y.saturating_sub(min_y))
+        };
+
+        let (w0, h0) = render_dab_bbox(&mut engine, 0.0);
+        let (w90, h90) = render_dab_bbox(&mut engine, 90.0);
+        assert!(w0 > h0 + 8, "0 deg elliptical dab should be wider than tall: ({w0}, {h0})");
+        assert!(h90 > w90 + 8, "90 deg barrel-rotated dab should be taller than wide: ({w90}, {h90})");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn curve_editor_bridge_updates_all_11_channels_and_marks_draft_modified() {
+        let dir = test_temp_dir("curve-bridge");
+        let engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+        let channels = [
+            "size",
+            "opacity",
+            "flow",
+            "softness",
+            "rotation",
+            "ratio",
+            "spacing",
+            "scatter",
+            "hue",
+            "saturation",
+            "value",
+        ];
+        for (i, ch) in channels.iter().enumerate() {
+            let curve = format!("0.000,0.000;0.500,{:.3};1.000,1.000;", 0.2 + (i as f64) * 0.05);
+            let rc = native_bridge::misarin_bridge_set_brush_curve(
+                ch.as_ptr(),
+                ch.len(),
+                curve.as_ptr(),
+                curve.len(),
+            );
+            assert_eq!(rc, 1, "misarin_bridge_set_brush_curve failed for channel {ch}");
+        }
+        // Unknown channel must return 0
+        let bad_ch = "nonexistent";
+        let bad_cv = "0,0;1,1;";
+        assert_eq!(
+            native_bridge::misarin_bridge_set_brush_curve(
+                bad_ch.as_ptr(),
+                bad_ch.len(),
+                bad_cv.as_ptr(),
+                bad_cv.len()
+            ),
+            0
+        );
+
+        let core = engine.shared_core();
+        let guard = core.lock().unwrap();
+        let d = &guard.brush_editor_draft;
+        assert_eq!(d.size_curve, "0.000,0.000;0.500,0.200;1.000,1.000;");
+        assert_eq!(d.spacing_curve, "0.000,0.000;0.500,0.500;1.000,1.000;");
+        assert_eq!(d.scatter_curve, "0.000,0.000;0.500,0.550;1.000,1.000;");
+        assert_eq!(d.hue_curve, "0.000,0.000;0.500,0.600;1.000,1.000;");
+        assert_eq!(d.saturation_curve, "0.000,0.000;0.500,0.650;1.000,1.000;");
+        assert_eq!(d.value_curve, "0.000,0.000;0.500,0.700;1.000,1.000;");
+        assert!(d.is_modified, "updating curve via bridge must mark draft as modified");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn brush_preview_reflects_masked_brush_pattern_blend_and_hsv_jitter() {
+        use crate::brush_preview::{brush_preview_hash, render_brush_stroke_preview_rgba};
+        use misa_rin_formats::brush_library::BrushPreset;
+        use misa_rin_formats::rin::CanvasLayerBlendMode;
+
+        let dir = test_temp_dir("brush-preview-ext");
+        let engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        let core = engine.shared_core();
+        let mut guard = core.lock().unwrap();
+
+        let base = BrushPreset::default();
+        let mut fancy = BrushPreset::default();
+        fancy.blend_mode = CanvasLayerBlendMode::Multiply;
+        fancy.masked_brush_enabled = true;
+        fancy.masked_brush_size_scale = 0.7;
+        fancy.masked_brush_opacity = 0.8;
+        fancy.pattern_enabled = true;
+        fancy.pattern_id = Some("watercolor_cold".to_string());
+        fancy.pattern_strength = 0.75;
+        fancy.color_dynamics_enabled = true;
+        fancy.hue_jitter = 0.6;
+        fancy.saturation_jitter = 0.3;
+
+        assert_ne!(
+            brush_preview_hash(&base, 240, 48, 0xFFFF_3333),
+            brush_preview_hash(&fancy, 240, 48, 0xFFFF_3333)
+        );
+
+        let pat_lib = guard.pattern_library.clone();
+        let rgba = render_brush_stroke_preview_rgba(
+            &fancy,
+            guard.brush_library.shape_library_mut(),
+            &pat_lib,
+            240,
+            48,
+            0xFFFF_3333,
+        );
+        assert_eq!(rgba.len(), 240 * 48 * 4);
+        let visible_pixels: Vec<[u8; 4]> = rgba
+            .chunks_exact(4)
+            .filter(|c| c[3] > 20)
+            .map(|c| [c[0], c[1], c[2], c[3]])
+            .collect();
+        assert!(!visible_pixels.is_empty(), "preview must contain visible pixels");
+        // HSV hue jitter must produce multiple distinct RGB colors across the S-curve stroke
+        let first_rgb = &visible_pixels[0][..3];
+        assert!(
+            visible_pixels.iter().any(|p| &p[..3] != first_rgb),
+            "HSV jitter preview should show color variation across stroke"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

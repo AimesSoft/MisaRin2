@@ -3,6 +3,7 @@
 //! and in-process `NativeView` C ABI bridge (`native_bridge`).
 
 pub mod actions;
+pub mod anime_pose_host;
 pub mod bedrock_host;
 pub mod brush_preview;
 pub mod clock;
@@ -24,10 +25,10 @@ pub use engine::MisaRinEngine;
 pub use native_bridge::{
     misarin_bridge_canvas_dimensions, misarin_bridge_card_drag, misarin_bridge_card_focus,
     misarin_bridge_dark_canvas_bg_rgb, misarin_bridge_dark_ruler_bg_rgb, misarin_bridge_gesture,
-    misarin_bridge_overlay_json, misarin_bridge_pointer_event, misarin_bridge_ref_eyedrop,
-    misarin_bridge_ref_revision, misarin_bridge_ref_rgba, misarin_bridge_ref_view_update,
-    misarin_bridge_render_composite_rgba, misarin_bridge_revision,
-    misarin_bridge_text_clear_preedit, misarin_bridge_text_copy_selection,
+    misarin_bridge_overlay_json, misarin_bridge_pointer_event, misarin_bridge_pointer_event_ext,
+    misarin_bridge_ref_eyedrop, misarin_bridge_ref_revision, misarin_bridge_ref_rgba,
+    misarin_bridge_ref_view_update, misarin_bridge_render_composite_rgba, misarin_bridge_revision,
+    misarin_bridge_set_brush_curve, misarin_bridge_text_clear_preedit, misarin_bridge_text_copy_selection,
     misarin_bridge_text_get_content_utf8, misarin_bridge_text_get_ime_state,
     misarin_bridge_text_insert, misarin_bridge_text_is_editing, misarin_bridge_text_key_action,
     misarin_bridge_text_pointer_click, misarin_bridge_text_set_preedit,

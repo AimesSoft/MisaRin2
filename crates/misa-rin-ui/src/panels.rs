@@ -1008,7 +1008,7 @@ pub fn navigator_and_color_panel(app: misarin::Client, windows: AppWindows) -> i
 
 /// Section 3: Frameless full-bleed Quick Brush Preset List + bare `管理 / 编辑` triggers.
 #[component]
-pub fn brush_quick_panel(app: misarin::Client) -> impl View {
+pub fn brush_quick_panel(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Column(gap: 0) {
             Row(gap: 6, padding_x: 10, padding_y: 6, align: center) {
@@ -1069,92 +1069,214 @@ pub fn brush_quick_panel(app: misarin::Client) -> impl View {
                 }
             }
 
+            Column(gap: 0, padding_x: 8, padding_y: 4) {
+                Flow(gap: 4) {
+                    if draft.brush_list_filter == "all" || draft.brush_list_filter == "" {
+                        Button(
+                            id: brush_flt_all_on,
+                            label: tr! { "zh-Hans" => "全部", "zh-Hant" => "全部", "en" => "All", "ja" => "すべて", "ko" => "전체" },
+                            height: 22,
+                            variant: sharp_primary,
+                        ) => draft.brush_list_filter.set("all")
+                    } else {
+                        Button(
+                            id: brush_flt_all_off,
+                            label: tr! { "zh-Hans" => "全部", "zh-Hant" => "全部", "en" => "All", "ja" => "すべて", "ko" => "전체" },
+                            height: 22,
+                            variant: sharp_micro,
+                        ) => draft.brush_list_filter.set("all")
+                    }
+                    if draft.brush_list_filter == "builtin" {
+                        Button(
+                            id: brush_flt_builtin_on,
+                            label: tr! { "zh-Hans" => "内置", "zh-Hant" => "內建", "en" => "Built-in", "ja" => "内蔵", "ko" => "기본" },
+                            height: 22,
+                            variant: sharp_primary,
+                        ) => draft.brush_list_filter.set("builtin")
+                    } else {
+                        Button(
+                            id: brush_flt_builtin_off,
+                            label: tr! { "zh-Hans" => "内置", "zh-Hant" => "內建", "en" => "Built-in", "ja" => "内蔵", "ko" => "기본" },
+                            height: 22,
+                            variant: sharp_micro,
+                        ) => draft.brush_list_filter.set("builtin")
+                    }
+                    if draft.brush_list_filter == "pack" {
+                        Button(
+                            id: brush_flt_pack_on,
+                            label: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Packs", "ja" => "パック", "ko" => "팩" },
+                            height: 22,
+                            variant: sharp_primary,
+                        ) => draft.brush_list_filter.set("pack")
+                    } else {
+                        Button(
+                            id: brush_flt_pack_off,
+                            label: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Packs", "ja" => "パック", "ko" => "팩" },
+                            height: 22,
+                            variant: sharp_micro,
+                        ) => draft.brush_list_filter.set("pack")
+                    }
+                    if draft.brush_list_filter == "eraser" {
+                        Button(
+                            id: brush_flt_eraser_on,
+                            label: tr! { "zh-Hans" => "橡皮", "zh-Hant" => "橡皮", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" },
+                            height: 22,
+                            variant: sharp_primary,
+                        ) => draft.brush_list_filter.set("eraser")
+                    } else {
+                        Button(
+                            id: brush_flt_eraser_off,
+                            label: tr! { "zh-Hans" => "橡皮", "zh-Hant" => "橡皮", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" },
+                            height: 22,
+                            variant: sharp_micro,
+                        ) => draft.brush_list_filter.set("eraser")
+                    }
+                    if draft.brush_list_filter == "smudge" {
+                        Button(
+                            id: brush_flt_smudge_on,
+                            label: tr! { "zh-Hans" => "混色", "zh-Hant" => "混色", "en" => "Smudge", "ja" => "ぼかし", "ko" => "스머지" },
+                            height: 22,
+                            variant: sharp_primary,
+                        ) => draft.brush_list_filter.set("smudge")
+                    } else {
+                        Button(
+                            id: brush_flt_smudge_off,
+                            label: tr! { "zh-Hans" => "混色", "zh-Hant" => "混色", "en" => "Smudge", "ja" => "ぼかし", "ko" => "스머지" },
+                            height: 22,
+                            variant: sharp_micro,
+                        ) => draft.brush_list_filter.set("smudge")
+                    }
+                }
+            }
+
             Column(gap: 2) {
                 ForEach(items: app.brushes, key: id) |brush| {
-                    if brush.id == app.selected_brush_id {
-                        Stack(variant: layer_row_active) {
-                            Row(gap: 6, padding_x: 0, padding_y: 0, height: 34, align: center) {
-                                Stack(variant: active_accent_line, width: 2, height: 34) {}
-                                Tooltip(
-                                    content: tr! {
-                                        "zh-Hans" => "{name}（当前笔刷）",
-                                        "zh-Hant" => "{name}（目前筆刷）",
-                                        "en" => "{name} (Active)",
-                                        "ja" => "{name}（使用中）",
-                                        "ko" => "{name} (사용 중)";
-                                        name: brush.name
-                                    },
-                                    detail: tr! {
-                                        "zh-Hans" => "当前正在使用的笔刷预设，可点击上方“编辑”进一步调整笔刷参数。",
-                                        "zh-Hant" => "目前正在使用的筆刷預設，可點擊上方「編輯」進一步調整筆刷參數。",
-                                        "en" => "Currently active brush preset; click Edit above to fine-tune its parameters.",
-                                        "ja" => "現在選択中のブラシプリセットです。上の「編集」から詳細パラメータを調整できます。",
-                                        "ko" => "현재 사용 중인 브러시 프리셋입니다. 위쪽 편집 버튼으로 세부 설정을 조정할 수 있습니다."
-                                    },
-                                ) {
-                                    Button(
-                                        id: brush_sel_on,
-                                        label: brush.name,
-                                        width: fill,
-                                        height: 32,
-                                        variant: layer_name_active,
+                    if draft.brush_list_filter == "all"
+                        || draft.brush_list_filter == ""
+                        || (draft.brush_list_filter == "builtin" && brush.is_builtin)
+                        || (draft.brush_list_filter == "pack" && (!brush.is_builtin || brush.pack_name != "" || brush.pack_id != ""))
+                        || (draft.brush_list_filter == "eraser" && brush.is_eraser)
+                        || (draft.brush_list_filter == "smudge" && !brush.is_eraser && brush.smudge_enabled)
+                    {
+                        if brush.id == app.selected_brush_id {
+                            Stack(variant: layer_row_active) {
+                                Row(gap: 6, padding_x: 0, padding_y: 2, align: center) {
+                                    Stack(variant: active_accent_line, width: 2, height: 32) {}
+                                    Tooltip(
+                                        content: tr! {
+                                            "zh-Hans" => "{name}（当前笔刷）",
+                                            "zh-Hant" => "{name}（目前筆刷）",
+                                            "en" => "{name} (Active)",
+                                            "ja" => "{name}（使用中）",
+                                            "ko" => "{name} (사용 중)";
+                                            name: brush.name
+                                        },
+                                        detail: tr! {
+                                            "zh-Hans" => "当前正在使用的笔刷预设，可点击上方“编辑”进一步调整笔刷参数。",
+                                            "zh-Hant" => "目前正在使用的筆刷預設，可點擊上方「編輯」進一步調整筆刷參數。",
+                                            "en" => "Currently active brush preset; click Edit above to fine-tune its parameters.",
+                                            "ja" => "現在選択中のブラシプリセットです。上の「編集」から詳細パラメータを調整できます。",
+                                            "ko" => "현재 사용 중인 브러시 프리셋입니다. 위쪽 편집 버튼으로 세부 설정을 조정할 수 있습니다."
+                                        },
                                     ) {
-                                        Row(gap: 6, padding_x: 4, padding_y: 0, align: center) {
-                                            Text(content: brush.name, style: caption, bold: true, lines: 1)
-                                            Spacer
-                                            Image(
-                                                source: brush.preview_url,
-                                                width: 88,
-                                                height: 22,
-                                                fit: contain,
-                                                rendering: template,
-                                                label: brush.name,
-                                            )
-                                        }
-                                    } => app.select_brush(brush.id)
+                                        Button(
+                                            id: brush_sel_on,
+                                            label: brush.name,
+                                            width: fill,
+                                            variant: layer_name_active,
+                                        ) {
+                                            Row(gap: 6, padding_x: 4, padding_y: 3, align: center) {
+                                                Column(gap: 1) {
+                                                    Row(gap: 4, align: center) {
+                                                        Text(content: brush.name, style: caption, bold: true, lines: 1)
+                                                        if brush.is_eraser {
+                                                            Badge(
+                                                                content: tr! { "zh-Hans" => "橡皮", "zh-Hant" => "橡皮", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" },
+                                                                tone: warning,
+                                                            )
+                                                        } else if brush.smudge_enabled {
+                                                            Badge(
+                                                                content: tr! { "zh-Hans" => "混色", "zh-Hant" => "混色", "en" => "Smudge", "ja" => "ぼかし", "ko" => "스머지" },
+                                                                tone: accent,
+                                                            )
+                                                        }
+                                                    }
+                                                    if brush.pack_name != "" {
+                                                        Text(content: brush.pack_name, style: caption2, emphasis: secondary, lines: 1)
+                                                    }
+                                                }
+                                                Spacer
+                                                Image(
+                                                    source: brush.preview_url,
+                                                    width: 80,
+                                                    height: 22,
+                                                    fit: contain,
+                                                    rendering: template,
+                                                    label: brush.name,
+                                                )
+                                            }
+                                        } => app.select_brush(brush.id)
+                                    }
                                 }
                             }
-                        }
-                    } else {
-                        Stack(variant: layer_row) {
-                            Row(gap: 6, padding_x: 6, padding_y: 0, height: 32, align: center) {
-                                Tooltip(
-                                    content: tr! {
-                                        "zh-Hans" => "{name}",
-                                        "zh-Hant" => "{name}",
-                                        "en" => "{name}",
-                                        "ja" => "{name}",
-                                        "ko" => "{name}";
-                                        name: brush.name
-                                    },
-                                    detail: tr! {
-                                        "zh-Hans" => "点击切换为该笔刷预设，立即应用其笔尖形状、硬度与压感设定。",
-                                        "zh-Hant" => "點擊切換為該筆刷預設，立即套用其筆尖形狀、硬度與壓感設定。",
-                                        "en" => "Click to switch to this brush preset and apply its tip shape, hardness, and dynamics.",
-                                        "ja" => "クリックしてこのブラシプリセットへ切り替え、先端形状や筆圧設定を即時反映します。",
-                                        "ko" => "클릭하여 이 브러시 프리셋으로 전환하고 팁 모양, 경도 및 필압 설정을 즉시 적용합니다."
-                                    },
-                                ) {
-                                    Button(
-                                        id: brush_sel_off,
-                                        label: brush.name,
-                                        width: fill,
-                                        height: 30,
-                                        variant: layer_name_idle,
+                        } else {
+                            Stack(variant: layer_row) {
+                                Row(gap: 6, padding_x: 6, padding_y: 2, align: center) {
+                                    Tooltip(
+                                        content: tr! {
+                                            "zh-Hans" => "{name}",
+                                            "zh-Hant" => "{name}",
+                                            "en" => "{name}",
+                                            "ja" => "{name}",
+                                            "ko" => "{name}";
+                                            name: brush.name
+                                        },
+                                        detail: tr! {
+                                            "zh-Hans" => "点击切换为该笔刷预设，立即应用其笔尖形状、硬度与压感设定。",
+                                            "zh-Hant" => "點擊切換為該筆刷預設，立即套用其筆尖形狀、硬度與壓感設定。",
+                                            "en" => "Click to switch to this brush preset and apply its tip shape, hardness, and dynamics.",
+                                            "ja" => "クリックしてこのブラシプリセットへ切り替え、先端形状や筆圧設定を即時反映します。",
+                                            "ko" => "클릭하여 이 브러시 프리셋으로 전환하고 팁 모양, 경도 및 필압 설정을 즉시 적용합니다."
+                                        },
                                     ) {
-                                        Row(gap: 6, padding_x: 2, padding_y: 0, align: center) {
-                                            Text(content: brush.name, style: caption, emphasis: secondary, lines: 1)
-                                            Spacer
-                                            Image(
-                                                source: brush.preview_url,
-                                                width: 88,
-                                                height: 22,
-                                                fit: contain,
-                                                rendering: template,
-                                                label: brush.name,
-                                            )
-                                        }
-                                    } => app.select_brush(brush.id)
+                                        Button(
+                                            id: brush_sel_off,
+                                            label: brush.name,
+                                            width: fill,
+                                            variant: layer_name_idle,
+                                        ) {
+                                            Row(gap: 6, padding_x: 2, padding_y: 3, align: center) {
+                                                Column(gap: 1) {
+                                                    Row(gap: 4, align: center) {
+                                                        Text(content: brush.name, style: caption, emphasis: secondary, lines: 1)
+                                                        if brush.is_eraser {
+                                                            Badge(
+                                                                content: tr! { "zh-Hans" => "橡皮", "zh-Hant" => "橡皮", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" },
+                                                                tone: warning,
+                                                            )
+                                                        } else if brush.smudge_enabled {
+                                                            Badge(
+                                                                content: tr! { "zh-Hans" => "混色", "zh-Hant" => "混色", "en" => "Smudge", "ja" => "ぼかし", "ko" => "스머지" },
+                                                                tone: accent,
+                                                            )
+                                                        }
+                                                    }
+                                                    if brush.pack_name != "" {
+                                                        Text(content: brush.pack_name, style: caption2, emphasis: secondary, lines: 1)
+                                                    }
+                                                }
+                                                Spacer
+                                                Image(
+                                                    source: brush.preview_url,
+                                                    width: 80,
+                                                    height: 22,
+                                                    fit: contain,
+                                                    rendering: template,
+                                                    label: brush.name,
+                                                )
+                                            }
+                                        } => app.select_brush(brush.id)
+                                    }
                                 }
                             }
                         }
@@ -1528,6 +1650,46 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                             variant: sharp_tool,
                                             label: tr! { "zh-Hans" => "剪贴蒙版", "zh-Hant" => "剪裁遮色片", "en" => "Clip", "ja" => "クリップ", "ko" => "클립" },
                                         ) => app.set_layer_clipping_mask(app.active_layer_id, true)
+                                    }
+                                }
+                                if app.active_layer_alpha_lock {
+                                    Tooltip(
+                                        content: tr! {
+                                            "zh-Hans" => "取消锁定透明像素",
+                                            "zh-Hant" => "取消鎖定透明像素",
+                                            "en" => "Unlock Transparent Pixels",
+                                            "ja" => "透明ピクセル保護を解除",
+                                            "ko" => "투명 픽셀 잠금 해제"
+                                        },
+                                    ) {
+                                        IconButton(
+                                            id: active_layer_alpha_lock_on,
+                                            icon: "assets/icons/pixel_grid.svg",
+                                            font_size: 14,
+                                            height: 26,
+                                            variant: sharp_tool_active,
+                                            label: tr! { "zh-Hans" => "锁定透明像素", "zh-Hant" => "鎖定透明像素", "en" => "Alpha Lock", "ja" => "透明保護", "ko" => "투명 잠금" },
+                                        ) => app.set_layer_alpha_lock(app.active_layer_id, false)
+                                    }
+                                } else {
+                                    Tooltip(
+                                        content: tr! {
+                                            "zh-Hans" => "锁定透明像素",
+                                            "zh-Hant" => "鎖定透明像素",
+                                            "en" => "Lock Transparent Pixels",
+                                            "ja" => "透明ピクセルを保護",
+                                            "ko" => "투명 픽셀 잠금"
+                                        },
+                                    ) {
+                                        IconButton(
+                                            id: active_layer_alpha_lock_off,
+                                            icon: "assets/icons/pixel_grid.svg",
+                                            font_size: 14,
+                                            height: 26,
+                                            prominence: plain,
+                                            variant: sharp_tool,
+                                            label: tr! { "zh-Hans" => "锁定透明像素", "zh-Hant" => "鎖定透明像素", "en" => "Alpha Lock", "ja" => "透明保護", "ko" => "투명 잠금" },
+                                        ) => app.set_layer_alpha_lock(app.active_layer_id, true)
                                     }
                                 }
                                 if app.active_layer_locked {
@@ -2011,6 +2173,9 @@ pub fn layer_row_body(layer: LayerSummary) -> impl View {
                     )
                     if layer.clipping_mask {
                         Badge(content: tr! { "zh-Hans" => "剪贴", "zh-Hant" => "剪裁", "en" => "Clip", "ja" => "クリップ", "ko" => "클립" }, tone: neutral)
+                    }
+                    if layer.alpha_lock {
+                        Badge(content: tr! { "zh-Hans" => "锁透", "zh-Hant" => "鎖透", "en" => "Alpha", "ja" => "透明保護", "ko" => "투명 잠금" }, tone: neutral)
                     }
                     if layer.locked {
                         Badge(content: tr! { "zh-Hans" => "锁", "zh-Hant" => "鎖", "en" => "Lock", "ja" => "鍵", "ko" => "잠금" }, tone: neutral)

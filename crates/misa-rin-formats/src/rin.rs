@@ -208,6 +208,82 @@ impl CanvasLayerBlendMode {
             _ => Self::Normal,
         }
     }
+
+    /// 规范混合模式英文名称（与 JSON 持久化字段一致）。
+    pub fn as_name(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Multiply => "Multiply",
+            Self::Dissolve => "Dissolve",
+            Self::Darken => "Darken",
+            Self::ColorBurn => "ColorBurn",
+            Self::LinearBurn => "LinearBurn",
+            Self::DarkerColor => "DarkerColor",
+            Self::Lighten => "Lighten",
+            Self::Screen => "Screen",
+            Self::ColorDodge => "ColorDodge",
+            Self::LinearDodge => "LinearDodge",
+            Self::LighterColor => "LighterColor",
+            Self::Overlay => "Overlay",
+            Self::SoftLight => "SoftLight",
+            Self::HardLight => "HardLight",
+            Self::VividLight => "VividLight",
+            Self::LinearLight => "LinearLight",
+            Self::PinLight => "PinLight",
+            Self::HardMix => "HardMix",
+            Self::Difference => "Difference",
+            Self::Exclusion => "Exclusion",
+            Self::Subtract => "Subtract",
+            Self::Divide => "Divide",
+            Self::Hue => "Hue",
+            Self::Saturation => "Saturation",
+            Self::Color => "Color",
+            Self::Luminosity => "Luminosity",
+        }
+    }
+
+    /// 从混合模式名称（大小写不敏感，忽略下划线/连字符/空格，兼容常见行业别名）解析。
+    pub fn from_name(raw: &str) -> Option<Self> {
+        let key: String = raw
+            .chars()
+            .filter(|c| !matches!(c, '_' | '-' | ' '))
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        match key.as_str() {
+            "normal" | "alphadarken" => Some(Self::Normal),
+            "multiply" | "mul" => Some(Self::Multiply),
+            "dissolve" => Some(Self::Dissolve),
+            "darken" => Some(Self::Darken),
+            "colorburn" | "burn" => Some(Self::ColorBurn),
+            "linearburn" => Some(Self::LinearBurn),
+            "darkercolor" => Some(Self::DarkerColor),
+            "lighten" => Some(Self::Lighten),
+            "screen" => Some(Self::Screen),
+            "colordodge" | "dodge" => Some(Self::ColorDodge),
+            "lineardodge" | "add" | "addition" => Some(Self::LinearDodge),
+            "lightercolor" => Some(Self::LighterColor),
+            "overlay" => Some(Self::Overlay),
+            "softlight" | "softlightsvg" | "softlightifsillusions" | "softlightpegtopdelphi" => {
+                Some(Self::SoftLight)
+            }
+            "hardlight" => Some(Self::HardLight),
+            "vividlight" => Some(Self::VividLight),
+            "linearlight" => Some(Self::LinearLight),
+            "pinlight" => Some(Self::PinLight),
+            "hardmix" | "hardmixphotoshop" | "hardmixsofterphotoshop" => Some(Self::HardMix),
+            "difference" | "diff" => Some(Self::Difference),
+            "exclusion" => Some(Self::Exclusion),
+            "subtract" => Some(Self::Subtract),
+            "divide" => Some(Self::Divide),
+            "hue" | "huehsy" | "huehsv" | "huehsl" => Some(Self::Hue),
+            "saturation" | "saturationhsy" | "saturationhsv" | "saturationhsl" => {
+                Some(Self::Saturation)
+            }
+            "color" | "colorhsy" | "colorhsv" | "colorhsl" => Some(Self::Color),
+            "luminosity" | "luminize" | "value" | "lightness" => Some(Self::Luminosity),
+            _ => None,
+        }
+    }
 }
 
 /// 文本对齐（与 Flutter `dart:ui` `TextAlign` 枚举序号 0..=5 一致）。
@@ -413,6 +489,8 @@ pub struct CanvasLayerData {
     pub visible: bool,
     pub opacity: f32,
     pub locked: bool,
+    #[serde(default)]
+    pub alpha_lock: bool,
     pub clipping_mask: bool,
     pub blend_mode: CanvasLayerBlendMode,
     /// ARGB (`0xAARRGGBB`)
@@ -434,6 +512,7 @@ impl CanvasLayerData {
             visible: true,
             opacity: 1.0,
             locked: false,
+            alpha_lock: false,
             clipping_mask: false,
             blend_mode: CanvasLayerBlendMode::Normal,
             fill_color: None,
@@ -567,6 +646,15 @@ pub fn encode(document: &ProjectDocument) -> Result<Vec<u8>> {
         }
     }
 
+    // 向后兼容的可选尾部扩展块：仅当任意图层启用了 alpha_lock 时写出
+    if document.layers.iter().any(|l| l.alpha_lock) {
+        writer.write_bytes(b"ALCK");
+        writer.write_u32(layer_count);
+        for layer in &document.layers {
+            writer.write_bool(layer.alpha_lock);
+        }
+    }
+
     Ok(writer.into_bytes())
 }
 
@@ -647,6 +735,7 @@ pub fn decode(bytes: &[u8], path: Option<String>) -> Result<ProjectDocument> {
             visible,
             opacity,
             locked,
+            alpha_lock: false,
             clipping_mask,
             blend_mode,
             fill_color,
@@ -670,6 +759,18 @@ pub fn decode(bytes: &[u8], path: Option<String>) -> Result<ProjectDocument> {
     } else {
         None
     };
+
+    // 可选尾部扩展块：读取每图层 alpha_lock（旧版 .rin 无此尾部块，保持默认 false）
+    if reader.remaining() >= 8 && reader.peek_bytes(4) == Some(b"ALCK") {
+        let _ = reader.read_bytes(4)?;
+        let count = reader.read_u32()? as usize;
+        for i in 0..count {
+            let locked_alpha = reader.read_bool()?;
+            if let Some(layer) = layers.get_mut(i) {
+                layer.alpha_lock = locked_alpha;
+            }
+        }
+    }
 
     Ok(ProjectDocument {
         id,
@@ -1064,6 +1165,19 @@ impl<'a> BigEndianReader<'a> {
         Self { bytes, offset: 0 }
     }
 
+    fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.offset)
+    }
+
+    fn peek_bytes(&self, len: usize) -> Option<&'a [u8]> {
+        let end = self.offset.checked_add(len)?;
+        if end <= self.bytes.len() {
+            Some(&self.bytes[self.offset..end])
+        } else {
+            None
+        }
+    }
+
     fn expect_magic(&mut self, expected: &[u8]) -> Result<()> {
         let actual = self
             .read_bytes(expected.len())
@@ -1147,5 +1261,44 @@ impl<'a> BigEndianReader<'a> {
     fn skip_string(&mut self) -> Result<()> {
         let len = self.read_u32()? as usize;
         self.skip(len)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rin_alpha_lock_binary_and_serde_backward_compat() {
+        let mut doc = ProjectDocument::new_project(CanvasSettings::default(), "AlphaLock Test");
+        doc.layers[1].alpha_lock = true;
+
+        let encoded = encode(&doc).expect("encode .rin with alpha_lock");
+        let decoded = decode(&encoded, None).expect("decode .rin with alpha_lock");
+        assert!(!decoded.layers[0].alpha_lock);
+        assert!(decoded.layers[1].alpha_lock);
+
+        let summary = decode_summary(&encoded, "/tmp/a.rin", None).expect("decode_summary");
+        assert_eq!(summary.name, "AlphaLock Test");
+
+        // JSON 缺省 alpha_lock 时反序列化向后兼容
+        let legacy_json = r#"{
+            "id": "l1",
+            "name": "Layer 1",
+            "visible": true,
+            "opacity": 1.0,
+            "locked": false,
+            "clipping_mask": false,
+            "blend_mode": "Normal",
+            "fill_color": null,
+            "bitmap": null,
+            "bitmap_width": null,
+            "bitmap_height": null,
+            "bitmap_left": null,
+            "bitmap_top": null,
+            "text": null
+        }"#;
+        let parsed: CanvasLayerData = serde_json::from_str(legacy_json).expect("legacy json");
+        assert!(!parsed.alpha_lock);
     }
 }

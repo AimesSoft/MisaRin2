@@ -7,12 +7,25 @@
 
 use std::f32::consts::PI;
 
+use misa_rin_engine::brush_math::{apply_hsv_jitter, StrokePaintMode, StrokeSampleInfo};
 use misa_rin_engine::cpu_brush::{
-    cpu_brush_draw_krita_dabs_buildup, cpu_brush_draw_krita_dabs_wash, cpu_brush_draw_points,
-    cpu_brush_sample_segment_points_with_residual, FlatKritaWashStore, KritaDab, StampPoint,
+    cpu_brush_draw_dabs_buildup_ex, cpu_brush_draw_dabs_wash_ex, cpu_brush_draw_points,
+    cpu_brush_draw_points_ex, cpu_brush_draw_smudge,
+    cpu_brush_sample_segment_points_with_residual, BrushDab, BrushRenderExtras, FlatBrushWashStore,
+    MaskedBrushTip, PatternTexture, SmudgeBrushParams, SmudgeStrokeState, StampPoint,
 };
-use misa_rin_engine::krita_brush::{KritaPaintInfo, KritaPaintMode};
 use misa_rin_formats::brush_library::{BrushPreset, BrushShape, BrushShapeLibrary};
+use misa_rin_formats::pattern_library::BrushPatternLibrary;
+
+fn pack_alpha_soft_pair(alpha: &[u8], soft: &[u8]) -> Vec<u8> {
+    let n = alpha.len().min(soft.len());
+    let mut out = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        out.push(alpha[i]);
+        out.push(soft[i]);
+    }
+    out
+}
 
 #[inline]
 fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
@@ -63,7 +76,7 @@ pub fn brush_preview_hash(
     fnv1a_f64(&mut h, preset.screentone_rotation);
     fnv1a_f64(&mut h, preset.screentone_softness);
     fnv1a_update(&mut h, &[preset.screentone_shape as u8]);
-    // Krita Pixel Brush 1:1 fields
+    // Pixel Brush tip optics & dynamics fields
     fnv1a_f64(&mut h, preset.ratio);
     fnv1a_f64(&mut h, preset.hfade);
     fnv1a_f64(&mut h, preset.vfade);
@@ -83,6 +96,11 @@ pub fn brush_preview_hash(
         (preset.softness_dynamics_enabled, &preset.softness_curve, &preset.softness_sensor),
         (preset.rotation_dynamics_enabled, &preset.rotation_curve, &preset.rotation_sensor),
         (preset.ratio_dynamics_enabled, &preset.ratio_curve, &preset.ratio_sensor),
+        (preset.spacing_dynamics_enabled, &preset.spacing_curve, &preset.spacing_sensor),
+        (preset.scatter_dynamics_enabled, &preset.scatter_curve, &preset.scatter_sensor),
+        (preset.hue_dynamics_enabled, &preset.hue_curve, &preset.hue_sensor),
+        (preset.saturation_dynamics_enabled, &preset.saturation_curve, &preset.saturation_sensor),
+        (preset.value_dynamics_enabled, &preset.value_curve, &preset.value_sensor),
     ] {
         fnv1a_update(&mut h, &[u8::from(enabled)]);
         fnv1a_update(&mut h, curve.as_bytes());
@@ -91,7 +109,56 @@ pub fn brush_preview_hash(
         fnv1a_update(&mut h, &[0xff]);
     }
     fnv1a_update(&mut h, &preset.curve_combine_mode.to_le_bytes());
+    // Blend mode, Masked Brush, Pattern texture, HSV Color Jitter
+    fnv1a_update(&mut h, &[preset.blend_mode as u8]);
+    fnv1a_update(&mut h, &[u8::from(preset.masked_brush_enabled)]);
+    fnv1a_update(&mut h, &[preset.masked_brush_shape as u8]);
+    if let Some(ref msid) = preset.masked_brush_shape_id {
+        fnv1a_update(&mut h, msid.as_bytes());
+    }
+    fnv1a_update(&mut h, &[0xfd]);
+    fnv1a_f64(&mut h, preset.masked_brush_size_scale);
+    fnv1a_f64(&mut h, preset.masked_brush_hardness);
+    fnv1a_f64(&mut h, preset.masked_brush_ratio);
+    fnv1a_f64(&mut h, preset.masked_brush_rotation);
+    fnv1a_f64(&mut h, preset.masked_brush_rotation_jitter);
+    fnv1a_f64(&mut h, preset.masked_brush_scatter);
+    fnv1a_update(&mut h, &preset.masked_brush_blend_mode.to_le_bytes());
+    fnv1a_f64(&mut h, preset.masked_brush_opacity);
+    fnv1a_update(&mut h, &[u8::from(preset.pattern_enabled)]);
+    if let Some(ref pid) = preset.pattern_id {
+        fnv1a_update(&mut h, pid.as_bytes());
+    }
+    fnv1a_update(&mut h, &[0xfc]);
+    fnv1a_f64(&mut h, preset.pattern_scale);
+    fnv1a_f64(&mut h, preset.pattern_strength);
+    fnv1a_update(&mut h, &preset.pattern_mode.to_le_bytes());
+    fnv1a_update(&mut h, &[u8::from(preset.pattern_invert)]);
+    fnv1a_update(&mut h, &[u8::from(preset.color_dynamics_enabled)]);
+    fnv1a_f64(&mut h, preset.hue_jitter);
+    fnv1a_f64(&mut h, preset.saturation_jitter);
+    fnv1a_f64(&mut h, preset.value_jitter);
+    fnv1a_update(&mut h, &[u8::from(preset.is_eraser)]);
+    fnv1a_update(&mut h, &[u8::from(preset.smudge_enabled)]);
+    fnv1a_f64(&mut h, preset.smudge_rate);
+    fnv1a_f64(&mut h, preset.color_rate);
+    fnv1a_update(&mut h, &[u8::from(preset.smudge_dulling)]);
+    fnv1a_update(&mut h, &[u8::from(preset.smudge_overlay)]);
+    if let Some(ref eng) = preset.source_engine {
+        fnv1a_update(&mut h, eng.as_bytes());
+    }
     h
+}
+
+#[inline]
+fn preview_rand01(index: u32, salt: u32) -> f64 {
+    let mut x = index.wrapping_mul(0x9E37_79B9) ^ salt;
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x85EB_CA6B);
+    x ^= x >> 13;
+    x = x.wrapping_mul(0xC2B2_AE35);
+    x ^= x >> 16;
+    (x as f64) / (u32::MAX as f64)
 }
 
 #[inline]
@@ -123,6 +190,7 @@ fn argb_vec_to_rgba_bytes(pixels: &[u32]) -> Vec<u8> {
 pub fn render_brush_stroke_preview_rgba(
     preset: &BrushPreset,
     shape_library: &mut BrushShapeLibrary,
+    pattern_library: &BrushPatternLibrary,
     width: u32,
     height: u32,
     stroke_color_argb: u32,
@@ -147,16 +215,44 @@ pub fn render_brush_stroke_preview_rgba(
     let p2 = (pad_x + iw * 0.65, pad_y + ih * 0.90);
     let p3 = (pad_x + iw, pad_y + ih * 0.35);
 
-    let custom_mask: Option<(u32, u32, Vec<u8>)> = {
+    let mut custom_mask: Option<(u32, u32, Vec<u8>)> = None;
+    let mut custom_rgba_tip: Option<(u32, u32, Vec<u32>)> = None;
+    let mut custom_extra_masks: Vec<(u32, u32, Vec<u8>)> = Vec::new();
+    let mut frame_selection_mode: u32 = 0;
+    {
         let sid = sanitized.resolved_shape_id();
-        if matches!(sid.as_str(), "circle" | "triangle" | "square" | "star") {
-            None
-        } else {
-            shape_library
-                .load_raster(&sid, Some(128))
-                .ok()
-                .map(|r| (r.width, r.height, r.packed_mask()))
+        if !matches!(sid.as_str(), "circle" | "triangle" | "square" | "star") {
+            if let Ok(r) = shape_library.load_raster(&sid, Some(128)) {
+                let packed0 = r.packed_mask();
+                if !r.extra_frames.is_empty() {
+                    custom_extra_masks.push((r.width, r.height, packed0.clone()));
+                    for (fw, fh, fa, fs) in &r.extra_frames {
+                        custom_extra_masks.push((*fw, *fh, pack_alpha_soft_pair(fa, fs)));
+                    }
+                    frame_selection_mode = r.frame_selection_mode;
+                }
+                if !sanitized.is_eraser {
+                    if let Some(ref rgba) = r.rgba {
+                        custom_rgba_tip = Some((r.width, r.height, rgba.clone()));
+                    }
+                }
+                custom_mask = Some((r.width, r.height, packed0));
+            }
         }
+    }
+    let masked_custom_mask: Option<(u32, u32, Vec<u8>)> = if sanitized.masked_brush_enabled {
+        sanitized
+            .masked_brush_shape_id
+            .as_deref()
+            .filter(|sid| !matches!(*sid, "" | "circle" | "triangle" | "square" | "star"))
+            .and_then(|sid| {
+                shape_library
+                    .load_raster(sid, Some(128))
+                    .ok()
+                    .map(|r| (r.width, r.height, r.packed_mask()))
+            })
+    } else {
+        None
     };
     let cm_dims = custom_mask.as_ref().map(|(cw, ch, _)| (*cw, *ch));
 
@@ -228,40 +324,165 @@ pub fn render_brush_stroke_preview_rgba(
     let cm_ref = custom_mask
         .as_ref()
         .map(|(cw, ch, buf)| (*cw, *ch, buf.as_slice()));
+    let extra_mask_slices: Vec<(u32, u32, &[u8])> = custom_extra_masks
+        .iter()
+        .map(|(fw, fh, data)| (*fw, *fh, data.as_slice()))
+        .collect();
+    let extras = BrushRenderExtras {
+        // Preview strokes render onto a transparent card background; always use Normal
+        // blending so additive/overlay/screen/eraser presets show clear stroke silhouettes.
+        blend_mode: 0,
+        alpha_lock: false,
+        masked_brush: if sanitized.masked_brush_enabled {
+            Some(MaskedBrushTip {
+                shape: sanitized.masked_brush_shape as u32,
+                custom_mask: masked_custom_mask
+                    .as_ref()
+                    .map(|(cw, ch, buf)| (*cw, *ch, buf.as_slice())),
+                size_scale: sanitized.masked_brush_size_scale.clamp(0.05, 4.0) as f32,
+                hardness: sanitized.masked_brush_hardness.clamp(0.0, 1.0) as f32,
+                ratio: sanitized.masked_brush_ratio.clamp(0.01, 1.0) as f32,
+                rotation_rad: sanitized
+                    .masked_brush_rotation
+                    .clamp(-180.0, 180.0)
+                    .to_radians() as f32,
+                rotation_jitter: sanitized.masked_brush_rotation_jitter.clamp(0.0, 1.0) as f32,
+                scatter: sanitized.masked_brush_scatter.clamp(0.0, 2.0) as f32,
+                blend_mode: sanitized.masked_brush_blend_mode.min(3),
+                opacity: sanitized.masked_brush_opacity.clamp(0.0, 1.0) as f32,
+            })
+        } else {
+            None
+        },
+        pattern: if sanitized.pattern_enabled {
+            let pid = sanitized.pattern_id.as_deref().unwrap_or("paper_fine");
+            pattern_library
+                .get_raster(pid)
+                .or_else(|| pattern_library.get_raster("paper_fine"))
+                .map(|r| PatternTexture {
+                    width: r.width,
+                    height: r.height,
+                    gray: &r.gray,
+                    scale: sanitized.pattern_scale.clamp(0.1, 10.0) as f32,
+                    strength: sanitized.pattern_strength.clamp(0.0, 1.0) as f32,
+                    mode: sanitized.pattern_mode.min(2),
+                    invert: sanitized.pattern_invert,
+                    offset_x: 0.0,
+                    offset_y: 0.0,
+                })
+        } else {
+            None
+        },
+        rgba_tip: if sanitized.is_eraser {
+            None
+        } else {
+            custom_rgba_tip
+                .as_ref()
+                .map(|(rw, rh, data)| (*rw, *rh, data.as_slice()))
+        },
+        extra_masks: (!extra_mask_slices.is_empty()).then_some(extra_mask_slices.as_slice()),
+        frame_selection_mode,
+    };
 
     let mut pixels = vec![0u32; (width as usize).saturating_mul(height as usize)];
     if !sanitized.snap_to_pixel && !(sanitized.hollow_enabled && sanitized.hollow_ratio > 0.0001) {
-        let dyn_k = sanitized.build_krita_dynamics();
-        let dabs: Vec<KritaDab> = stamps
+        let dyn_k = sanitized.build_dynamics();
+        let color_jitter_active = sanitized.color_dynamics_enabled
+            && (sanitized.hue_jitter > 1e-6
+                || sanitized.saturation_jitter > 1e-6
+                || sanitized.value_jitter > 1e-6
+                || dyn_k.hue.enabled
+                || dyn_k.saturation.enabled
+                || dyn_k.value.enabled);
+        let mut dab_colors: Option<Vec<u32>> = if color_jitter_active {
+            Some(Vec::with_capacity(stamps.len()))
+        } else {
+            None
+        };
+        let total_stamps = stamps.len().max(1);
+        let dabs: Vec<BrushDab> = stamps
             .iter()
             .enumerate()
             .map(|(idx, s)| {
-                let p = if base_radius > 1e-4 {
-                    ((s.radius / base_radius) as f64).clamp(0.0, 1.0)
+                let frac = if total_stamps > 1 {
+                    (idx as f64) / ((total_stamps - 1) as f64)
+                } else {
+                    0.5
+                };
+                // Smooth bell-shaped preview pressure (0.30 at ends -> 1.0 in mid-stroke) so
+                // pressure-sensitive size/opacity curves (including Airbrush_eraser / Airbrush_linear)
+                // showcase natural tapering while staying clearly visible across the card.
+                let p = if sanitized.auto_sharp_taper && base_radius > 1e-4 {
+                    ((s.radius / base_radius) as f64).clamp(0.18, 1.0)
+                } else {
+                    (0.30 + 0.70 * (std::f64::consts::PI * frac).sin()).clamp(0.30, 1.0)
+                };
+                let info = StrokeSampleInfo {
+                    pressure: p,
+                    dab_index: idx as u32,
+                    fuzzy_dab: preview_rand01(idx as u32, 0x9E37_79B1),
+                    fuzzy_stroke: 0.5,
+                    ..StrokeSampleInfo::default()
+                };
+                let size_mult = if dyn_k.size.enabled {
+                    dyn_k.eval_size(&info).max(0.18)
+                } else if sanitized.auto_sharp_taper {
+                    p
                 } else {
                     1.0
                 };
-                let info = KritaPaintInfo {
-                    pressure: p,
-                    dab_index: idx as u32,
-                    ..KritaPaintInfo::default()
-                };
-                let size_mult = if dyn_k.size.enabled {
-                    dyn_k.eval_size(&info)
-                } else {
-                    p
-                };
-                KritaDab {
+                if let Some(ref mut colors) = dab_colors {
+                    let h_amp = if sanitized.hue_jitter > 1e-6 {
+                        sanitized.hue_jitter
+                    } else if dyn_k.hue.enabled {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    let s_amp = if sanitized.saturation_jitter > 1e-6 {
+                        sanitized.saturation_jitter
+                    } else if dyn_k.saturation.enabled {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    let v_amp = if sanitized.value_jitter > 1e-6 {
+                        sanitized.value_jitter
+                    } else if dyn_k.value.enabled {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    let info_h = StrokeSampleInfo {
+                        fuzzy_dab: preview_rand01(idx as u32, 0x517C_C1B7),
+                        ..info
+                    };
+                    let info_s = StrokeSampleInfo {
+                        fuzzy_dab: preview_rand01(idx as u32, 0x6C62_272E),
+                        ..info
+                    };
+                    let info_v = StrokeSampleInfo {
+                        fuzzy_dab: preview_rand01(idx as u32, 0x94D0_49BB),
+                        ..info
+                    };
+                    let dh = (dyn_k.eval_hue_delta(&info_h, h_amp) * 180.0) as f32;
+                    let ds = dyn_k.eval_saturation_delta(&info_s, s_amp) as f32;
+                    let dv = dyn_k.eval_value_delta(&info_v, v_amp) as f32;
+                    colors.push(apply_hsv_jitter(stroke_color_argb, dh, ds, dv));
+                }
+                let raw_op = dyn_k.eval_opacity(&info, 1.0);
+                let raw_fl = dyn_k.eval_flow(&info, sanitized.flow);
+                BrushDab {
                     x: s.x,
                     y: s.y,
-                    diameter: ((base_radius as f64 * size_mult).max(0.25) * 2.0) as f32,
+                    diameter: ((base_radius as f64 * size_mult).max(0.5) * 2.0) as f32,
                     ratio: dyn_k.eval_ratio(&info, sanitized.ratio) as f32,
                     hfade: sanitized.hfade as f32,
                     vfade: sanitized.vfade as f32,
                     softness: dyn_k.eval_softness(&info) as f32,
                     spikes: sanitized.spikes,
-                    opacity: dyn_k.eval_opacity(&info, 1.0) as f32,
-                    flow: dyn_k.eval_flow(&info, sanitized.flow) as f32,
+                    opacity: raw_op.max(0.18) as f32,
+                    flow: raw_fl.max(0.12) as f32,
                     rot_sin: s.rot_sin,
                     rot_cos: s.rot_cos,
                     density: sanitized.density as f32,
@@ -270,15 +491,92 @@ pub fn render_brush_stroke_preview_rgba(
                 }
             })
             .collect();
-        if KritaPaintMode::from_u32(sanitized.paint_mode) == KritaPaintMode::Wash {
-            let mut flat = FlatKritaWashStore::from_pixels(&pixels, width, height);
-            cpu_brush_draw_krita_dabs_wash(
+        let preview_stroke_opacity = sanitized.opacity.clamp(0.28, 1.0) as f32;
+        if sanitized.smudge_enabled && !sanitized.is_eraser {
+            // Seed soft pigment patches along the opening third of the preview curve so pure-smudge
+            // presets (`color_rate == 0`) visibly smear pigment along the S-curve.
+            let seed_r = (base_radius * 1.25).max(3.5);
+            let mut seed_dabs = Vec::with_capacity(4);
+            for (k, t_seed) in [0.0f32, 0.10, 0.22, 0.34].into_iter().enumerate() {
+                let (sx, sy) = cubic_bezier(p0, p1, p2, p3, t_seed);
+                seed_dabs.push(BrushDab {
+                    x: sx,
+                    y: sy,
+                    diameter: seed_r * 2.0 * (1.0 - t_seed * 0.4),
+                    ratio: 1.0,
+                    hfade: 0.45,
+                    vfade: 0.45,
+                    softness: 0.5,
+                    spikes: 2,
+                    opacity: (0.95 - t_seed * 0.9).max(0.45),
+                    flow: 1.0,
+                    rot_sin: 0.0,
+                    rot_cos: 1.0,
+                    density: 1.0,
+                    randomness: 0.0,
+                    seed: (k as u32) + 1,
+                });
+            }
+            let seed_extras = BrushRenderExtras::default();
+            cpu_brush_draw_dabs_buildup_ex(
+                &mut pixels,
+                width,
+                height,
+                &seed_dabs,
+                stroke_color_argb,
+                0.95,
+                0,
+                aa,
+                false,
+                None,
+                None,
+                false,
+                10.0,
+                0.6,
+                45.0,
+                0.0,
+                0,
+                None,
+                &seed_extras,
+            );
+            let mut smudge_rate = sanitized.smudge_rate.clamp(0.0, 1.0) as f32;
+            let mut color_rate = sanitized.color_rate.clamp(0.0, 1.0) as f32;
+            if smudge_rate < 0.05 && color_rate < 0.05 {
+                smudge_rate = 0.65;
+                color_rate = 0.25;
+            }
+            let smudge_params = SmudgeBrushParams {
+                smudge_rate,
+                color_rate,
+                dulling: sanitized.smudge_dulling,
+                overlay: false,
+            };
+            let mut smudge_state = SmudgeStrokeState::default();
+            cpu_brush_draw_smudge(
                 &mut pixels,
                 width,
                 height,
                 &dabs,
                 stroke_color_argb,
-                sanitized.opacity as f32,
+                preview_stroke_opacity,
+                brush_shape,
+                aa,
+                cm_ref,
+                None,
+                &extras,
+                smudge_params,
+                None,
+                &mut smudge_state,
+            );
+        } else if StrokePaintMode::from_u32(sanitized.paint_mode) == StrokePaintMode::Wash {
+            let mut flat = FlatBrushWashStore::from_pixels(&pixels, width, height);
+            cpu_brush_draw_dabs_wash_ex(
+                &mut pixels,
+                width,
+                height,
+                &dabs,
+                stroke_color_argb,
+                preview_stroke_opacity,
                 brush_shape,
                 aa,
                 false,
@@ -291,16 +589,18 @@ pub fn render_brush_stroke_preview_rgba(
                 sanitized.screentone_rotation as f32,
                 sanitized.screentone_softness as f32,
                 sanitized.screentone_shape as u32,
+                dab_colors.as_deref(),
+                &extras,
                 &mut flat,
             );
         } else {
-            cpu_brush_draw_krita_dabs_buildup(
+            cpu_brush_draw_dabs_buildup_ex(
                 &mut pixels,
                 width,
                 height,
                 &dabs,
                 stroke_color_argb,
-                sanitized.opacity as f32,
+                preview_stroke_opacity,
                 brush_shape,
                 aa,
                 false,
@@ -312,11 +612,13 @@ pub fn render_brush_stroke_preview_rgba(
                 sanitized.screentone_rotation as f32,
                 sanitized.screentone_softness as f32,
                 sanitized.screentone_shape as u32,
+                dab_colors.as_deref(),
+                &extras,
             );
         }
     } else {
         let use_wash = !sanitized.snap_to_pixel && sanitized.flow >= 0.99 && aa > 0;
-        cpu_brush_draw_points(
+        cpu_brush_draw_points_ex(
             &mut pixels,
             width,
             height,
@@ -335,6 +637,7 @@ pub fn render_brush_stroke_preview_rgba(
             sanitized.screentone_rotation as f32,
             sanitized.screentone_softness as f32,
             sanitized.screentone_shape as u32,
+            &extras,
         );
     }
 
@@ -383,17 +686,25 @@ pub fn render_brush_tip_preview_rgba(
         return Vec::new();
     }
     let builtin_shape = BrushShape::from_id(shape_id);
-    let custom_mask: Option<(u32, u32, Vec<u8>)> = if builtin_shape.is_some() {
-        None
-    } else {
-        shape_library
-            .load_raster(shape_id, Some(128))
-            .ok()
-            .map(|r| (r.width, r.height, r.packed_mask()))
-    };
+    let mut custom_mask: Option<(u32, u32, Vec<u8>)> = None;
+    let mut custom_rgba_tip: Option<(u32, u32, Vec<u32>)> = None;
+    if builtin_shape.is_none() {
+        if let Ok(r) = shape_library.load_raster(shape_id, Some(128)) {
+            custom_mask = Some((r.width, r.height, r.packed_mask()));
+            if let Some(ref rgba) = r.rgba {
+                custom_rgba_tip = Some((r.width, r.height, rgba.clone()));
+            }
+        }
+    }
     let cm_ref = custom_mask
         .as_ref()
         .map(|(cw, ch, buf)| (*cw, *ch, buf.as_slice()));
+    let tip_extras = BrushRenderExtras {
+        rgba_tip: custom_rgba_tip
+            .as_ref()
+            .map(|(rw, rh, buf)| (*rw, *rh, buf.as_slice())),
+        ..BrushRenderExtras::default()
+    };
     let shape_idx = builtin_shape.unwrap_or(BrushShape::Circle) as u32;
     let center = (size as f32) * 0.5;
     let radius = ((size as f32) * 0.36).max(2.0);
@@ -406,7 +717,7 @@ pub fn render_brush_tip_preview_rgba(
         rot_cos: 1.0,
     };
     let mut pixels = vec![0u32; (size as usize).saturating_mul(size as usize)];
-    cpu_brush_draw_points(
+    cpu_brush_draw_points_ex(
         &mut pixels,
         size,
         size,
@@ -425,6 +736,7 @@ pub fn render_brush_tip_preview_rgba(
         45.0,
         0.0,
         0,
+        &tip_extras,
     );
     argb_vec_to_rgba_bytes(&pixels)
 }

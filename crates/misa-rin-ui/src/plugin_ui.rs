@@ -427,7 +427,7 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                                 "ko" => "파일에서 설치…"
                             },
                             pick: draft.plugin_install_file,
-                            files: ".msr .zip .mrplugin .json",
+                            files: ".msr .zip .mrplugin .json .mrb .kpp .bundle .myb",
                             variant: sharp_btn,
                         ) => draft.plugin_install_pick_trigger.add(1)
                         if draft.plugin_manager_tab == PluginManagerTab::Store {
@@ -443,7 +443,7 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                                 enabled: !app.plugins.store_loading,
                                 variant: sharp_btn,
                             ) => app.refresh_plugin_store()
-                        } else {
+                        } else if draft.plugin_manager_tab == PluginManagerTab::Installed {
                             Button(
                                 id: pm_refresh_btn,
                                 label: tr! {
@@ -551,6 +551,66 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                                                                     },
                                                                 )
                                                             }
+                                                            if p.kind != "plugin" {
+                                                                if p.brush_format == "mrb" {
+                                                                    Badge(
+                                                                        content: tr! {
+                                                                            "zh-Hans" => "MisaRin 笔刷",
+                                                                            "zh-Hant" => "MisaRin 筆刷",
+                                                                            "en" => "MisaRin Brushes",
+                                                                            "ja" => "MisaRin ブラシ",
+                                                                            "ko" => "MisaRin 브러시"
+                                                                        },
+                                                                        tone: accent,
+                                                                    )
+                                                                } else if p.brush_format == "mixed" {
+                                                                    Badge(
+                                                                        content: tr! {
+                                                                            "zh-Hans" => "混合笔刷",
+                                                                            "zh-Hant" => "混合筆刷",
+                                                                            "en" => "Mixed Brushes",
+                                                                            "ja" => "混合ブラシ",
+                                                                            "ko" => "혼합 브러시"
+                                                                        },
+                                                                        tone: accent,
+                                                                    )
+                                                                } else if p.brush_format != "" {
+                                                                    Badge(
+                                                                        content: tr! {
+                                                                            "zh-Hans" => "KPP 笔刷包",
+                                                                            "zh-Hant" => "KPP 筆刷包",
+                                                                            "en" => "KPP Brushes",
+                                                                            "ja" => "KPP ブラシ",
+                                                                            "ko" => "KPP 브러시"
+                                                                        },
+                                                                        tone: accent,
+                                                                    )
+                                                                } else if p.kind != "" {
+                                                                    Badge(
+                                                                        content: tr! {
+                                                                            "zh-Hans" => "笔刷包",
+                                                                            "zh-Hant" => "筆刷包",
+                                                                            "en" => "Brush Pack",
+                                                                            "ja" => "ブラシパック",
+                                                                            "ko" => "브러시 팩"
+                                                                        },
+                                                                        tone: accent,
+                                                                    )
+                                                                }
+                                                                if p.brush_count > 0 {
+                                                                    Badge(
+                                                                        content: tr! {
+                                                                            "zh-Hans" => "{n} 支",
+                                                                            "zh-Hant" => "{n} 支",
+                                                                            "en" => "{n} brushes",
+                                                                            "ja" => "{n} 本",
+                                                                            "ko" => "{n}개";
+                                                                            n: p.brush_count
+                                                                        },
+                                                                        tone: neutral,
+                                                                    )
+                                                                }
+                                                            }
                                                         }
                                                         if p.description != "" {
                                                             Text(
@@ -621,7 +681,92 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                                 }
                             }
                         }
-                    } else {
+                    } else if draft.plugin_manager_tab == PluginManagerTab::Store {
+                        Row(gap: 6, align: center) {
+                            if draft.plugin_store_filter == "all" {
+                                Button(
+                                    id: pm_filter_all_on,
+                                    label: tr! {
+                                        "zh-Hans" => "全部",
+                                        "zh-Hant" => "全部",
+                                        "en" => "All",
+                                        "ja" => "すべて",
+                                        "ko" => "전체"
+                                    },
+                                    height: 24,
+                                    variant: sharp_primary,
+                                ) => draft.plugin_store_filter.set("all")
+                            } else {
+                                Button(
+                                    id: pm_filter_all_off,
+                                    label: tr! {
+                                        "zh-Hans" => "全部",
+                                        "zh-Hant" => "全部",
+                                        "en" => "All",
+                                        "ja" => "すべて",
+                                        "ko" => "전체"
+                                    },
+                                    height: 24,
+                                    variant: sharp_btn,
+                                ) => draft.plugin_store_filter.set("all")
+                            }
+                            if draft.plugin_store_filter == "plugin" {
+                                Button(
+                                    id: pm_filter_plugin_on,
+                                    label: tr! {
+                                        "zh-Hans" => "脚本插件",
+                                        "zh-Hant" => "指令碼外掛",
+                                        "en" => "Script Plugins",
+                                        "ja" => "スクリプトプラグイン",
+                                        "ko" => "스크립트 플러그인"
+                                    },
+                                    height: 24,
+                                    variant: sharp_primary,
+                                ) => draft.plugin_store_filter.set("plugin")
+                            } else {
+                                Button(
+                                    id: pm_filter_plugin_off,
+                                    label: tr! {
+                                        "zh-Hans" => "脚本插件",
+                                        "zh-Hant" => "指令碼外掛",
+                                        "en" => "Script Plugins",
+                                        "ja" => "スクリプトプラグイン",
+                                        "ko" => "스크립트 플러그인"
+                                    },
+                                    height: 24,
+                                    variant: sharp_btn,
+                                ) => draft.plugin_store_filter.set("plugin")
+                            }
+                            if draft.plugin_store_filter == "brush" {
+                                Button(
+                                    id: pm_filter_brush_on,
+                                    label: tr! {
+                                        "zh-Hans" => "笔刷包",
+                                        "zh-Hant" => "筆刷包",
+                                        "en" => "Brush Packs",
+                                        "ja" => "ブラシパック",
+                                        "ko" => "브러시 팩"
+                                    },
+                                    height: 24,
+                                    variant: sharp_primary,
+                                ) => draft.plugin_store_filter.set("brush")
+                            } else {
+                                Button(
+                                    id: pm_filter_brush_off,
+                                    label: tr! {
+                                        "zh-Hans" => "笔刷包",
+                                        "zh-Hant" => "筆刷包",
+                                        "en" => "Brush Packs",
+                                        "ja" => "ブラシパック",
+                                        "ko" => "브러시 팩"
+                                    },
+                                    height: 24,
+                                    variant: sharp_btn,
+                                ) => draft.plugin_store_filter.set("brush")
+                            }
+                            Spacer
+                        }
+
                         if app.plugins.store_error != "" {
                             Stack(variant: plugin_notice_bar) {
                                 Row(gap: 8, padding_x: 10, padding_y: 6, align: center) {
@@ -700,108 +845,463 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                             ScrollView {
                                 Column(gap: 8) {
                                     ForEach(items: app.plugins.store_items, key: id) |item| {
-                                        Stack(variant: plugin_card_row) {
-                                            Column(gap: 6, padding: 12) {
-                                                Row(gap: 12, align: top) {
-                                                    Image(
-                                                        source: item.icon_url,
-                                                        width: 44,
-                                                        height: 44,
-                                                        fit: contain,
-                                                        label: item.title,
-                                                    )
-                                                    Column(gap: 4) {
-                                                        Row(gap: 6, align: center) {
-                                                            Text(
-                                                                content: item.title,
-                                                                style: subheadline,
-                                                                bold: true,
-                                                                lines: 1,
-                                                            )
-                                                            Text(
-                                                                content: tr! {
-                                                                    "zh-Hans" => "v{ver} · {author} · {size}",
-                                                                    "zh-Hant" => "v{ver} · {author} · {size}",
-                                                                    "en" => "v{ver} · {author} · {size}",
-                                                                    "ja" => "v{ver} · {author} · {size}",
-                                                                    "ko" => "v{ver} · {author} · {size}";
-                                                                    ver: item.version,
-                                                                    author: item.author,
-                                                                    size: item.size_label
-                                                                },
-                                                                style: code,
-                                                                emphasis: secondary,
-                                                                lines: 1,
-                                                            )
-                                                        }
-                                                        if item.description != "" {
-                                                            Text(
-                                                                content: item.description,
-                                                                style: caption,
-                                                                emphasis: secondary,
-                                                                lines: 2,
-                                                            )
-                                                        }
-                                                        if item.error_message != "" {
-                                                            Label(
-                                                                title: item.error_message,
-                                                                icon: "exclamationmark.triangle",
-                                                                style: caption2,
-                                                                color: status.error,
-                                                            )
-                                                        }
-                                                    }
-                                                    Spacer
-                                                    if item.installing {
-                                                        Button(
-                                                            id: pm_store_installing,
-                                                            label: tr! {
-                                                                "zh-Hans" => "安装中…",
-                                                                "zh-Hant" => "安裝中…",
-                                                                "en" => "Installing…",
-                                                                "ja" => "インストール中…",
-                                                                "ko" => "설치 중…"
-                                                            },
-                                                            enabled: false,
-                                                            variant: sharp_btn,
-                                                        ) => app.refresh_plugin_store()
-                                                    } else if item.update_available {
-                                                        Button(
-                                                            id: pm_store_update,
-                                                            label: tr! {
-                                                                "zh-Hans" => "更新",
-                                                                "zh-Hant" => "更新",
-                                                                "en" => "Update",
-                                                                "ja" => "更新",
-                                                                "ko" => "업데이트"
-                                                            },
-                                                            variant: sharp_primary,
-                                                        ) => app.install_store_plugin(item.id)
-                                                    } else if item.installed {
-                                                        Badge(
-                                                            content: tr! {
-                                                                "zh-Hans" => "已安装",
-                                                                "zh-Hant" => "已安裝",
-                                                                "en" => "Installed",
-                                                                "ja" => "導入済み",
-                                                                "ko" => "설치됨"
-                                                            },
+                                        if draft.plugin_store_filter == "all"
+                                            || (draft.plugin_store_filter == "plugin" && (item.kind == "plugin" || item.kind == ""))
+                                            || (draft.plugin_store_filter == "brush" && item.kind != "plugin" && item.kind != "")
+                                        {
+                                            Stack(variant: plugin_card_row) {
+                                                Column(gap: 6, padding: 12) {
+                                                    Row(gap: 12, align: top) {
+                                                        Image(
+                                                            source: item.icon_url,
+                                                            width: 44,
+                                                            height: 44,
+                                                            fit: contain,
+                                                            label: item.title,
                                                         )
-                                                    } else {
-                                                        Button(
-                                                            id: pm_store_install,
-                                                            label: tr! {
-                                                                "zh-Hans" => "安装",
-                                                                "zh-Hant" => "安裝",
-                                                                "en" => "Install",
-                                                                "ja" => "インストール",
-                                                                "ko" => "설치"
-                                                            },
-                                                            variant: sharp_primary,
-                                                        ) => app.install_store_plugin(item.id)
+                                                        Column(gap: 4) {
+                                                            Row(gap: 6, align: center) {
+                                                                Text(
+                                                                    content: item.title,
+                                                                    style: subheadline,
+                                                                    bold: true,
+                                                                    lines: 1,
+                                                                )
+                                                                Text(
+                                                                    content: tr! {
+                                                                        "zh-Hans" => "v{ver} · {author} · {size}",
+                                                                        "zh-Hant" => "v{ver} · {author} · {size}",
+                                                                        "en" => "v{ver} · {author} · {size}",
+                                                                        "ja" => "v{ver} · {author} · {size}",
+                                                                        "ko" => "v{ver} · {author} · {size}";
+                                                                        ver: item.version,
+                                                                        author: item.author,
+                                                                        size: item.size_label
+                                                                    },
+                                                                    style: code,
+                                                                    emphasis: secondary,
+                                                                    lines: 1,
+                                                                )
+                                                                if item.kind != "plugin" {
+                                                                    if item.brush_format == "mrb" {
+                                                                        Badge(
+                                                                            content: tr! {
+                                                                                "zh-Hans" => "MisaRin 笔刷",
+                                                                                "zh-Hant" => "MisaRin 筆刷",
+                                                                                "en" => "MisaRin Brushes",
+                                                                                "ja" => "MisaRin ブラシ",
+                                                                                "ko" => "MisaRin 브러시"
+                                                                            },
+                                                                            tone: accent,
+                                                                        )
+                                                                    } else if item.brush_format == "mixed" {
+                                                                        Badge(
+                                                                            content: tr! {
+                                                                                "zh-Hans" => "混合笔刷",
+                                                                                "zh-Hant" => "混合筆刷",
+                                                                                "en" => "Mixed Brushes",
+                                                                                "ja" => "混合ブラシ",
+                                                                                "ko" => "혼합 브러시"
+                                                                            },
+                                                                            tone: accent,
+                                                                        )
+                                                                    } else if item.brush_format != "" {
+                                                                        Badge(
+                                                                            content: tr! {
+                                                                                "zh-Hans" => "KPP 笔刷包",
+                                                                                "zh-Hant" => "KPP 筆刷包",
+                                                                                "en" => "KPP Brushes",
+                                                                                "ja" => "KPP ブラシ",
+                                                                                "ko" => "KPP 브러시"
+                                                                            },
+                                                                            tone: accent,
+                                                                        )
+                                                                    } else if item.kind != "" {
+                                                                        Badge(
+                                                                            content: tr! {
+                                                                                "zh-Hans" => "笔刷包",
+                                                                                "zh-Hant" => "筆刷包",
+                                                                                "en" => "Brush Pack",
+                                                                                "ja" => "ブラシパック",
+                                                                                "ko" => "브러시 팩"
+                                                                            },
+                                                                            tone: accent,
+                                                                        )
+                                                                    }
+                                                                    if item.brush_count > 0 {
+                                                                        Badge(
+                                                                            content: tr! {
+                                                                                "zh-Hans" => "{n} 支",
+                                                                                "zh-Hant" => "{n} 支",
+                                                                                "en" => "{n} brushes",
+                                                                                "ja" => "{n} 本",
+                                                                                "ko" => "{n}개";
+                                                                                n: item.brush_count
+                                                                            },
+                                                                            tone: neutral,
+                                                                        )
+                                                                    }
+                                                                }
+                                                            }
+                                                            if item.description != "" {
+                                                                Text(
+                                                                    content: item.description,
+                                                                    style: caption,
+                                                                    emphasis: secondary,
+                                                                    lines: 2,
+                                                                )
+                                                            }
+                                                            if item.error_message != "" {
+                                                                Label(
+                                                                    title: item.error_message,
+                                                                    icon: "exclamationmark.triangle",
+                                                                    style: caption2,
+                                                                    color: status.error,
+                                                                )
+                                                            }
+                                                        }
+                                                        Spacer
+                                                        if item.installing {
+                                                            Button(
+                                                                id: pm_store_installing,
+                                                                label: tr! {
+                                                                    "zh-Hans" => "安装中…",
+                                                                    "zh-Hant" => "安裝中…",
+                                                                    "en" => "Installing…",
+                                                                    "ja" => "インストール中…",
+                                                                    "ko" => "설치 중…"
+                                                                },
+                                                                enabled: false,
+                                                                variant: sharp_btn,
+                                                            ) => app.refresh_plugin_store()
+                                                        } else if item.update_available {
+                                                            Button(
+                                                                id: pm_store_update,
+                                                                label: tr! {
+                                                                    "zh-Hans" => "更新",
+                                                                    "zh-Hant" => "更新",
+                                                                    "en" => "Update",
+                                                                    "ja" => "更新",
+                                                                    "ko" => "업데이트"
+                                                                },
+                                                                variant: sharp_primary,
+                                                            ) => app.install_store_plugin(item.id)
+                                                        } else if item.installed {
+                                                            Badge(
+                                                                content: tr! {
+                                                                    "zh-Hans" => "已安装",
+                                                                    "zh-Hant" => "已安裝",
+                                                                    "en" => "Installed",
+                                                                    "ja" => "導入済み",
+                                                                    "ko" => "설치됨"
+                                                                },
+                                                            )
+                                                        } else {
+                                                            Button(
+                                                                id: pm_store_install,
+                                                                label: tr! {
+                                                                    "zh-Hans" => "安装",
+                                                                    "zh-Hant" => "安裝",
+                                                                    "en" => "Install",
+                                                                    "ja" => "インストール",
+                                                                    "ko" => "설치"
+                                                                },
+                                                                variant: sharp_primary,
+                                                            ) => app.install_store_plugin(item.id)
+                                                        }
                                                     }
                                                 }
                                             }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        ScrollView {
+                            Column(gap: 10) {
+                                Row(gap: 6, align: center) {
+                                    if draft.brush_upload_use_selected {
+                                        Button(
+                                            id: pm_up_src_sel_on,
+                                            label: tr! {
+                                                "zh-Hans" => "使用当前选中笔刷 (.mrb)",
+                                                "zh-Hant" => "使用目前選取筆刷 (.mrb)",
+                                                "en" => "Selected Brush (.mrb)",
+                                                "ja" => "選択中のブラシ (.mrb)",
+                                                "ko" => "선택한 브러시 (.mrb)"
+                                            },
+                                            height: 26,
+                                            variant: sharp_primary,
+                                        ) => draft.brush_upload_use_selected.set(true)
+                                        Button(
+                                            id: pm_up_src_file_off,
+                                            label: tr! {
+                                                "zh-Hans" => "选择本地笔刷文件",
+                                                "zh-Hant" => "選擇本機筆刷檔案",
+                                                "en" => "Local Brush File",
+                                                "ja" => "ローカルブラシファイル",
+                                                "ko" => "로컬 브러시 파일"
+                                            },
+                                            height: 26,
+                                            variant: sharp_btn,
+                                        ) => draft.brush_upload_use_selected.set(false)
+                                    } else {
+                                        Button(
+                                            id: pm_up_src_sel_off,
+                                            label: tr! {
+                                                "zh-Hans" => "使用当前选中笔刷 (.mrb)",
+                                                "zh-Hant" => "使用目前選取筆刷 (.mrb)",
+                                                "en" => "Selected Brush (.mrb)",
+                                                "ja" => "選択中のブラシ (.mrb)",
+                                                "ko" => "선택한 브러시 (.mrb)"
+                                            },
+                                            height: 26,
+                                            variant: sharp_btn,
+                                        ) => draft.brush_upload_use_selected.set(true)
+                                        Button(
+                                            id: pm_up_src_file_on,
+                                            label: tr! {
+                                                "zh-Hans" => "选择本地笔刷文件",
+                                                "zh-Hant" => "選擇本機筆刷檔案",
+                                                "en" => "Local Brush File",
+                                                "ja" => "ローカルブラシファイル",
+                                                "ko" => "로컬 브러시 파일"
+                                            },
+                                            height: 26,
+                                            variant: sharp_primary,
+                                        ) => draft.brush_upload_use_selected.set(false)
+                                    }
+                                    Spacer
+                                    if draft.brush_upload_use_selected && app.selected_brush_name != "" {
+                                        Badge(content: app.selected_brush_name, tone: neutral)
+                                    }
+                                }
+
+                                if !draft.brush_upload_use_selected {
+                                    Row(gap: 8, align: center) {
+                                        Button(
+                                            id: pm_up_pick_file,
+                                            label: tr! {
+                                                "zh-Hans" => "选择笔刷文件…",
+                                                "zh-Hant" => "選擇筆刷檔案…",
+                                                "en" => "Choose File…",
+                                                "ja" => "ファイルを選択…",
+                                                "ko" => "파일 선택…"
+                                            },
+                                            pick: draft.brush_upload_source_file,
+                                            files: ".mrb .kpp .bundle .myb",
+                                            variant: sharp_btn,
+                                        ) => draft.brush_upload_source_pick_trigger.add(1)
+                                        if draft.brush_upload_source_path != "" {
+                                            Text(
+                                                content: draft.brush_upload_source_path,
+                                                style: code,
+                                                emphasis: secondary,
+                                                lines: 1,
+                                            )
+                                        } else {
+                                            Text(
+                                                content: tr! {
+                                                    "zh-Hans" => ".mrb / .kpp / .bundle / .myb",
+                                                    "zh-Hant" => ".mrb / .kpp / .bundle / .myb",
+                                                    "en" => ".mrb / .kpp / .bundle / .myb",
+                                                    "ja" => ".mrb / .kpp / .bundle / .myb",
+                                                    "ko" => ".mrb / .kpp / .bundle / .myb"
+                                                },
+                                                style: code,
+                                                emphasis: secondary,
+                                                lines: 1,
+                                            )
+                                        }
+                                        Spacer
+                                    }
+                                }
+
+                                Row(gap: 8, align: center) {
+                                    TextInput(
+                                        id: pm_up_id,
+                                        label: tr! {
+                                            "zh-Hans" => "ID",
+                                            "zh-Hant" => "ID",
+                                            "en" => "ID",
+                                            "ja" => "ID",
+                                            "ko" => "ID"
+                                        },
+                                        value: draft.brush_upload_id,
+                                        prompt: tr! {
+                                            "zh-Hans" => "my-brush-pack",
+                                            "zh-Hant" => "my-brush-pack",
+                                            "en" => "my-brush-pack",
+                                            "ja" => "my-brush-pack",
+                                            "ko" => "my-brush-pack"
+                                        },
+                                    )
+                                    TextInput(
+                                        id: pm_up_name,
+                                        label: tr! {
+                                            "zh-Hans" => "名称",
+                                            "zh-Hant" => "名稱",
+                                            "en" => "Name",
+                                            "ja" => "名前",
+                                            "ko" => "이름"
+                                        },
+                                        value: draft.brush_upload_name,
+                                        prompt: tr! {
+                                            "zh-Hans" => "笔刷包名称",
+                                            "zh-Hant" => "筆刷包名稱",
+                                            "en" => "Brush pack name",
+                                            "ja" => "ブラシパック名",
+                                            "ko" => "브러시 팩 이름"
+                                        },
+                                    )
+                                }
+
+                                Row(gap: 8, align: center) {
+                                    TextInput(
+                                        id: pm_up_author,
+                                        label: tr! {
+                                            "zh-Hans" => "作者",
+                                            "zh-Hant" => "作者",
+                                            "en" => "Author",
+                                            "ja" => "作者",
+                                            "ko" => "작성자"
+                                        },
+                                        value: draft.brush_upload_author,
+                                    )
+                                    TextInput(
+                                        id: pm_up_version,
+                                        label: tr! {
+                                            "zh-Hans" => "版本",
+                                            "zh-Hant" => "版本",
+                                            "en" => "Version",
+                                            "ja" => "バージョン",
+                                            "ko" => "버전"
+                                        },
+                                        value: draft.brush_upload_version,
+                                        prompt: tr! {
+                                            "zh-Hans" => "1.0.0",
+                                            "zh-Hant" => "1.0.0",
+                                            "en" => "1.0.0",
+                                            "ja" => "1.0.0",
+                                            "ko" => "1.0.0"
+                                        },
+                                    )
+                                }
+
+                                TextInput(
+                                    id: pm_up_desc,
+                                    label: tr! {
+                                        "zh-Hans" => "简介",
+                                        "zh-Hant" => "簡介",
+                                        "en" => "Description",
+                                        "ja" => "説明",
+                                        "ko" => "설명"
+                                    },
+                                    value: draft.brush_upload_description,
+                                )
+
+                                TextInput(
+                                    id: pm_up_target,
+                                    label: tr! {
+                                        "zh-Hans" => "目标仓库或上传地址",
+                                        "zh-Hant" => "目標倉庫或上傳位址",
+                                        "en" => "Repository Path or Upload URL",
+                                        "ja" => "リポジトリパスまたは送信先 URL",
+                                        "ko" => "저장소 경로 또는 업로드 URL"
+                                    },
+                                    value: draft.brush_upload_target_dir,
+                                    prompt: tr! {
+                                        "zh-Hans" => "本地 misarin2_plugin 路径 / 上传 URL（留空导出 .msr）",
+                                        "zh-Hant" => "本機 misarin2_plugin 路徑 / 上傳 URL（留空匯出 .msr）",
+                                        "en" => "Local misarin2_plugin path or upload URL (empty exports .msr)",
+                                        "ja" => "misarin2_plugin パスまたは URL（空欄で .msr 書出）",
+                                        "ko" => "로컬 misarin2_plugin 경로 또는 URL (비우면 .msr 내보내기)"
+                                    },
+                                )
+
+                                Row(gap: 8, align: center) {
+                                    Spacer
+                                    if app.plugins.brush_upload_busy {
+                                        Button(
+                                            id: pm_up_submit_busy,
+                                            label: tr! {
+                                                "zh-Hans" => "处理中…",
+                                                "zh-Hant" => "處理中…",
+                                                "en" => "Uploading…",
+                                                "ja" => "処理中…",
+                                                "ko" => "처리 중…"
+                                            },
+                                            enabled: false,
+                                            variant: sharp_primary,
+                                        ) => app.refresh_plugins()
+                                    } else {
+                                        Button(
+                                            id: pm_up_submit,
+                                            label: tr! {
+                                                "zh-Hans" => "打包并上传",
+                                                "zh-Hant" => "打包並上傳",
+                                                "en" => "Package & Upload",
+                                                "ja" => "パッケージして投稿",
+                                                "ko" => "패키지 및 업로드"
+                                            },
+                                            variant: sharp_primary,
+                                        ) => app.upload_brush_to_plugin_repo(
+                                            draft.brush_upload_id,
+                                            draft.brush_upload_name,
+                                            draft.brush_upload_author,
+                                            draft.brush_upload_version,
+                                            draft.brush_upload_description,
+                                            draft.brush_upload_source_path,
+                                            draft.brush_upload_use_selected,
+                                            draft.brush_upload_target_dir,
+                                        )
+                                    }
+                                }
+
+                                if app.plugins.brush_upload_error != "" {
+                                    Stack(variant: plugin_notice_bar) {
+                                        Row(gap: 8, padding_x: 10, padding_y: 6, align: center) {
+                                            Label(
+                                                title: app.plugins.brush_upload_error,
+                                                icon: "exclamationmark.triangle",
+                                                style: caption,
+                                                color: status.error,
+                                            )
+                                            Spacer
+                                        }
+                                    }
+                                }
+
+                                if app.plugins.brush_upload_status != "" {
+                                    Stack(variant: plugin_notice_bar) {
+                                        Column(gap: 4, padding_x: 10, padding_y: 6) {
+                                            Text(
+                                                content: app.plugins.brush_upload_status,
+                                                style: caption,
+                                                emphasis: secondary,
+                                                lines: 2,
+                                            )
+                                            if app.plugins.brush_upload_output_path != "" {
+                                                Text(
+                                                    content: app.plugins.brush_upload_output_path,
+                                                    style: code,
+                                                    emphasis: secondary,
+                                                    lines: 2,
+                                                )
+                                            }
+                                        }
+                                    }
+                                } else if app.plugins.brush_upload_output_path != "" {
+                                    Stack(variant: plugin_notice_bar) {
+                                        Row(gap: 6, padding_x: 10, padding_y: 6, align: center) {
+                                            Text(
+                                                content: app.plugins.brush_upload_output_path,
+                                                style: code,
+                                                emphasis: secondary,
+                                                lines: 2,
+                                            )
+                                            Spacer
                                         }
                                     }
                                 }

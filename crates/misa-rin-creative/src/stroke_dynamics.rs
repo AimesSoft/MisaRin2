@@ -1,4 +1,4 @@
-//! 笔触动力学、真实压感响应曲线、速度模拟压感、防抖器与 Krita 喷枪引擎。
+//! 笔触动力学、真实压感响应曲线、速度模拟压感、防抖器与粒子喷枪引擎。
 //!
 //! 1:1 移植自原 Flutter 项目：
 //! - `lib/bitmap_canvas/stroke_dynamics.dart`
@@ -7,7 +7,7 @@
 //! - `lib/bitmap_canvas/velocity_smoother.dart`
 //! - `lib/painting/stroke_stabilizer_curve.dart`
 //! - `lib/app/widgets/painting_board_interactions_stabilizers.dart`
-//! - `lib/painting/krita_spray_engine.dart`
+//! - `lib/painting/splatter_spray_engine.dart`
 
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -1012,7 +1012,7 @@ pub fn map_stroke_stabilizer_strength(raw: f64) -> f64 {
     mixed.clamp(0.0, 1.0)
 }
 
-/// 实时笔迹防抖器（对应 `_StrokeStabilizer`，同步平滑位置与压感并引入 Krita 减压防拖尾机制）。
+/// 实时笔迹防抖器（对应 `_StrokeStabilizer`，同步平滑位置与压感并引入减压防拖尾机制）。
 #[derive(Debug, Clone, Default)]
 pub struct StrokeStabilizer {
     filtered: Option<Point2>,
@@ -1051,7 +1051,7 @@ impl StrokeStabilizer {
             .0
     }
 
-    /// 同步过滤位置与压感（对齐 Krita `Weighted` / `Stabilizer` 位置与压感同相位平滑 + 减压防拖尾）。
+    /// 同步过滤位置与压感（位置与压感同相位加权平滑 + 减压防拖尾）。
     pub fn filter_with_pressure_and_raw_strength(
         &mut self,
         position: Point2,
@@ -1113,7 +1113,7 @@ impl StrokeStabilizer {
         let follow_mix = lerp(1.0, 0.18, clamped_strength.powf(0.85)).clamp(0.0, 1.0);
         let filtered_pos = previous.add(target_pos.sub(previous).scale(follow_mix));
 
-        // Krita-style tail aggressiveness: when pressure is falling toward lift-off,
+        // Adaptive lift-off tail aggressiveness: when pressure is falling toward lift-off,
         // release historical pressure weight faster so tails taper sharply instead of dragging thick.
         let pressure_drop = (prev_p - p).max(0.0);
         let tail_boost = if pressure_drop > 0.002 {
@@ -1178,7 +1178,7 @@ impl StrokeStabilizer {
         for (i, &(sample, sp)) in self.recent_samples.iter().enumerate() {
             let progress = ((i + 1) as f64 / length as f64).clamp(0.0, 1.0);
             let mut weight = progress.powf(exponent);
-            // Attenuate older higher-pressure samples when releasing pressure (Krita tailAggressiveness).
+            // Attenuate older higher-pressure samples when releasing pressure (lift-off tail taper).
             if sp > newest_p {
                 let drop = (sp - newest_p) * (1.0 - newest_p);
                 weight *= (-drop * 4.5 * (1.0 - progress)).exp();
@@ -1201,9 +1201,9 @@ impl StrokeStabilizer {
     }
 }
 
-/// Krita 喷枪径向分布类型。
+/// 喷枪径向分布类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub enum KritaRadialDistributionType {
+pub enum SprayRadialDistribution {
     Uniform,
     #[default]
     Gaussian,
@@ -1220,16 +1220,16 @@ pub enum SprayBrushShape {
     Star,
 }
 
-/// Krita 喷枪配置参数（对应 `KritaSprayEngineSettings`）。
+/// 喷枪配置参数（`SplatterSpraySettings`）。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct KritaSprayEngineSettings {
+pub struct SplatterSpraySettings {
     pub diameter: f64,
     pub scale: f64,
     pub aspect_ratio: f64,
     pub rotation: f64,
     pub jitter_movement: bool,
     pub jitter_amount: f64,
-    pub radial_distribution: KritaRadialDistributionType,
+    pub radial_distribution: SprayRadialDistribution,
     pub radial_center_biased: bool,
     pub gaussian_sigma: f64,
     pub particle_multiplier: f64,
@@ -1244,7 +1244,7 @@ pub struct KritaSprayEngineSettings {
     pub min_antialias_level: u32,
 }
 
-impl Default for KritaSprayEngineSettings {
+impl Default for SplatterSpraySettings {
     fn default() -> Self {
         Self {
             diameter: 120.0,
@@ -1253,7 +1253,7 @@ impl Default for KritaSprayEngineSettings {
             rotation: 0.0,
             jitter_movement: true,
             jitter_amount: 0.15,
-            radial_distribution: KritaRadialDistributionType::Gaussian,
+            radial_distribution: SprayRadialDistribution::Gaussian,
             radial_center_biased: true,
             gaussian_sigma: 0.35,
             particle_multiplier: 1.0,
@@ -1270,7 +1270,7 @@ impl Default for KritaSprayEngineSettings {
     }
 }
 
-impl KritaSprayEngineSettings {
+impl SplatterSpraySettings {
     #[inline]
     pub fn radius_for_pressure(&self, pressure: f64) -> f64 {
         let clamped = pressure.clamp(0.05, 1.0);
@@ -1280,7 +1280,7 @@ impl KritaSprayEngineSettings {
 
 /// 喷枪生成的单个粒子（可直接喂给画布引擎绘制）。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct KritaSprayParticle {
+pub struct SplatterSprayParticle {
     pub position: Point2,
     pub radius: f64,
     pub opacity_scale: f64,
@@ -1341,22 +1341,22 @@ impl SplitMix64 {
     }
 }
 
-/// Krita 风格喷枪粒子分布引擎（对应 `krita_spray_engine.dart`）。
+/// 粒子喷枪分布引擎。
 #[derive(Debug, Clone)]
-pub struct KritaSprayEngine {
-    settings: KritaSprayEngineSettings,
+pub struct SplatterSprayEngine {
+    settings: SplatterSpraySettings,
     rng: SplitMix64,
     cached_gaussian: Option<f64>,
 }
 
-impl Default for KritaSprayEngine {
+impl Default for SplatterSprayEngine {
     fn default() -> Self {
-        Self::new(KritaSprayEngineSettings::default(), 0x517C_C1B7_2722_0A95)
+        Self::new(SplatterSpraySettings::default(), 0x517C_C1B7_2722_0A95)
     }
 }
 
-impl KritaSprayEngine {
-    pub fn new(settings: KritaSprayEngineSettings, seed: u64) -> Self {
+impl SplatterSprayEngine {
+    pub fn new(settings: SplatterSpraySettings, seed: u64) -> Self {
         Self {
             settings,
             rng: SplitMix64::new(seed),
@@ -1364,11 +1364,11 @@ impl KritaSprayEngine {
         }
     }
 
-    pub fn settings(&self) -> &KritaSprayEngineSettings {
+    pub fn settings(&self) -> &SplatterSpraySettings {
         &self.settings
     }
 
-    pub fn update_settings(&mut self, settings: KritaSprayEngineSettings) {
+    pub fn update_settings(&mut self, settings: SplatterSpraySettings) {
         self.settings = settings;
     }
 
@@ -1380,7 +1380,7 @@ impl KritaSprayEngine {
         pressure: f64,
         base_color: [u8; 4],
         canvas_bounds: Option<CanvasBounds>,
-    ) -> Vec<KritaSprayParticle> {
+    ) -> Vec<SplatterSprayParticle> {
         let mut out = Vec::new();
         self.for_each_particle(
             center,
@@ -1404,7 +1404,7 @@ impl KritaSprayEngine {
         mut on_particle: F,
     ) -> usize
     where
-        F: FnMut(KritaSprayParticle),
+        F: FnMut(SplatterSprayParticle),
     {
         if particle_budget == 0 {
             return 0;
@@ -1451,7 +1451,7 @@ impl KritaSprayEngine {
                 continue;
             }
 
-            on_particle(KritaSprayParticle {
+            on_particle(SplatterSprayParticle {
                 position,
                 radius: particle_radius,
                 opacity_scale,
@@ -1481,7 +1481,7 @@ impl KritaSprayEngine {
     fn sample_radial(&mut self) -> f64 {
         let uniform = self.rng.next_f64().clamp(1e-6, 1.0);
         match self.settings.radial_distribution {
-            KritaRadialDistributionType::Gaussian => {
+            SprayRadialDistribution::Gaussian => {
                 let gaussian = self.gaussian_sample(self.settings.gaussian_sigma) * 0.5 + 0.5;
                 let clamped = gaussian.clamp(0.0, 1.0);
                 if self.settings.radial_center_biased {
@@ -1490,7 +1490,7 @@ impl KritaSprayEngine {
                     clamped.powf(0.85)
                 }
             }
-            KritaRadialDistributionType::Cluster => {
+            SprayRadialDistribution::Cluster => {
                 let cluster = (uniform + self.rng.next_f64()) * 0.5;
                 if self.settings.radial_center_biased {
                     cluster * 0.8
@@ -1498,7 +1498,7 @@ impl KritaSprayEngine {
                     cluster.powf(1.2)
                 }
             }
-            KritaRadialDistributionType::Uniform => {
+            SprayRadialDistribution::Uniform => {
                 let sqrt_sample = uniform.sqrt();
                 if self.settings.radial_center_biased {
                     sqrt_sample * 0.85
@@ -1827,16 +1827,16 @@ mod tests {
     }
 
     #[test]
-    fn test_krita_spray_engine_all_three_distributions() {
+    fn test_splatter_spray_engine_all_three_distributions() {
         let bounds = CanvasBounds::new(500.0, 500.0);
         let center = Point2::new(250.0, 250.0);
 
         for dist in [
-            KritaRadialDistributionType::Uniform,
-            KritaRadialDistributionType::Gaussian,
-            KritaRadialDistributionType::Cluster,
+            SprayRadialDistribution::Uniform,
+            SprayRadialDistribution::Gaussian,
+            SprayRadialDistribution::Cluster,
         ] {
-            let settings = KritaSprayEngineSettings {
+            let settings = SplatterSpraySettings {
                 diameter: 100.0,
                 aspect_ratio: 0.6,
                 rotation: 0.4,
@@ -1847,7 +1847,7 @@ mod tests {
                 max_particle_opacity: 0.9,
                 ..Default::default()
             };
-            let mut engine = KritaSprayEngine::new(settings, 42);
+            let mut engine = SplatterSprayEngine::new(settings, 42);
             let particles = engine.generate_particles(center, 40, 0.8, [255, 100, 50, 255], Some(bounds));
             assert_eq!(particles.len(), 60);
             for p in &particles {

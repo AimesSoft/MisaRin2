@@ -15,9 +15,10 @@ use bern::CommandError;
 use misa_rin_creative::{
     apply_stylus_pressure_curve, apply_taper_ends_exit_envelope, next_char_offset,
     next_word_offset, prev_char_offset, prev_word_offset, utf16_offset_to_utf8,
-    utf8_offset_to_utf16, word_bounds_at, CanvasBounds, CurvePenPath, KritaSprayEngine,
+    utf8_offset_to_utf16, word_bounds_at, CanvasBounds, CurvePenPath,
     PerspectiveGuide, PerspectiveGuideMode as CreativePerspectiveMode, Point2, Rect2D,
-    RenderedTextBitmap, ShapeGenerator, ShapeToolVariant, SimulatedTailInstruction, StrokeDynamics,
+    RenderedTextBitmap, ShapeGenerator, ShapeToolVariant, SimulatedTailInstruction,
+    SplatterSprayEngine, StrokeDynamics,
     StrokePressureSimulator, StrokeStabilizer, TextEngine, TextHandleKind, TextLayoutGeometry,
 };
 #[cfg(not(target_family = "wasm"))]
@@ -26,20 +27,26 @@ use misa_rin_creative::{gpu_pathtracer::gpu_safe_batch_spp, GpuPathTracerContext
 use misa_rin_creative::{GpuPathTraceScenePacket, ProgressiveBakeSession};
 use misa_rin_engine::{
     api::cpu_brush::cpu_brush_apply_streamline_samples,
-    cpu_brush::{cpu_brush_sample_segment_points_with_residual, KritaDab, StampPoint},
-    krita_brush::{
-        krita_directional_spacing, krita_pixel_rand01, KritaPaintInfo, KritaSpeedSmoother,
+    brush_math::{
+        apply_hsv_jitter, directional_spacing, pixel_rand01, StrokeSampleInfo, StrokeSpeedSmoother,
+    },
+    cpu_brush::{
+        cpu_brush_sample_segment_points_with_residual, cpu_brush_single_stamp_point, BrushDab,
+        SmudgeStrokeState, StampPoint,
     },
 };
 use misa_rin_formats::{
     blend::{argb_to_rgba, rgba_to_argb},
-    brush_library::{BrushLibrary, BrushPreset, BrushShape},
+    brush_library::{BrushLibrary, BrushPackageCodec, BrushPreset, BrushShape},
+    convert_kpp_bytes_to_mrb_with_resources, convert_myb_bytes_to_mrb,
     export::encode_png_rgba,
+    import_kpp_bundle_bytes, PresetExternalResources,
     palette::{
         default_builtin_palette_library, parse_palette_library_json,
         serialize_palette_library_json, PaletteColor, PaletteLibrary, StoredPaletteCard,
         StoredPaletteSwatch, PALETTE_LIBRARY_VERSION,
     },
+    pattern_library::BrushPatternLibrary,
     preferences::{
         round_ratio, round_stroke_width, round_stroke_width_clamped, AppPreferences,
         AppearanceTuning, BucketSwallowColorLineMode, DarkThemeTone as PrefDarkThemeTone,
@@ -53,36 +60,49 @@ use misa_rin_formats::{
 #[cfg(not(target_family = "wasm"))]
 use misa_rin_formats::rin::ProjectSummary;
 use misa_rin_protocol::misarin::{
+    AnimePoseBakeResolution, AnimePoseCameraPreset, AnimePoseLightingPreset, AnimePoseState,
     AppLocale, AppThemeMode, BakeAtmosphere, BakeGroundMaterial, BakePreset, BakeQuality,
     BakeResolution, BedrockActionsModalState, BedrockBakeState, BedrockModelKind, BedrockState,
-    BedrockViewMode, BitmapExportFormat, BrushPresetInfo, BrushShapeInfo, BrushShapeKind,
-    CanvasTool, ColorPickerMode, ColorState, Cube3dTextState, CubeExportFormat, CubeMaterialFace,
-    DarkThemeTone, DialogKind, ExportDialogState, ExportModeKind, FilterKind, FilterSessionState,
-    FloatingCardActionState, FloatingCardState, NamedOption, PaletteCardInfo, PaletteSwatchInfo,
-    PerfMetrics, PluginModalFieldKind, PluginModalFieldState, PluginModalState, PreferencesState,
-    PreferencesTab, PressureProfile, ProjectRecordInfo, ReferenceCardInfo, ResampleMode,
-    SelectionShape, ShapeVariant, SprayMode, State, StrokeSliderRange, SwallowColorLineMode,
-    TextAlign, TextOrientation, TextToolState, ToolSettings, ViewTransformState, WorkspaceLayout,
-    WorkspacePanelsState, WorkspaceTabSummary,
+    BedrockViewMode, BitmapExportFormat, BrushPatternInfo, BrushPresetInfo, BrushShapeInfo,
+    BrushShapeKind, CanvasTool, ColorPickerMode, ColorState, Cube3dTextState, CubeExportFormat,
+    CubeMaterialFace, DarkThemeTone, DialogKind, ExportDialogState, ExportModeKind, FilterKind,
+    FilterSessionState, FloatingCardActionState, FloatingCardState, NamedOption, PaletteCardInfo,
+    PaletteSwatchInfo, PerfMetrics, PluginModalFieldKind, PluginModalFieldState, PluginModalState,
+    PreferencesState, PreferencesTab, PressureProfile, ProjectRecordInfo, ReferenceCardInfo,
+    ResampleMode, SelectionShape, ShapeVariant, SprayMode, State, StrokeSliderRange,
+    SwallowColorLineMode, SymmetryMode, SymmetryState, TextAlign, TextOrientation, TextToolState,
+    ToolSettings, ViewTransformState, WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
 };
 use serde_json::{json, Value};
 
 use crate::{
+    anime_pose_host::{
+        default_anime_pose_state, format_sun_time_label, render_params_for_card,
+        render_params_from_state, to_creative_camera_preset, AnimePoseCardScene, AnimePoseHost,
+        ANIME_POSE_PLUGIN_ID, ANIME_POSE_STUDIO_VIEWPORT_ID,
+    },
     bedrock_host::{default_bedrock_bake_state, resolve_bake_dimensions, BedrockHost},
     clock::MonotonicInstant,
     cube3d_host::{default_cube_object, get_face_slot, Cube3dHost},
     document::{
-        compute_filter_full_preview, default_spray_settings, filter_is_identity,
-        perspective_guide_eq, pressure_profile_to_creative, render_fallback_thumbnail_from_raw,
-        sample_argb_raw_nearest, sample_rgba_raw_nearest, sanitize_perspective_guide,
-        text_align_from_rin, text_align_to_rin, text_orientation_from_rin, text_orientation_to_rin,
-        ActiveStrokeSession, ActiveTextPreview, BrushDrawParams, CurvePenInteractiveState,
+        blend_from_rin, blend_to_rin, compute_filter_full_preview, default_spray_settings,
+        expand_brush_dabs_with_symmetry, expand_spray_particles_with_symmetry,
+        expand_stamp_points_with_symmetry, filter_is_identity, perspective_guide_eq,
+        pressure_profile_to_creative, render_fallback_thumbnail_from_raw, sample_argb_raw_nearest,
+        sample_rgba_raw_nearest, sanitize_perspective_guide, symmetry_guide_lines,
+        symmetry_transform_points, text_align_from_rin, text_align_to_rin,
+        text_orientation_from_rin, text_orientation_to_rin, ActiveStrokeSession,
+        ActiveTextPreview, BrushDrawParams, BrushRenderAssets, CurvePenInteractiveState,
         LayerMetaSnapshot, LayerOverflowBuffer, LiveDocument, LiveLayer, LiveReferenceCard,
         PerspectivePenPreview, SelectionPreviewOverlay, ShapePreviewOverlay,
         LAYER_THUMB_CHECKER_CELL, LAYER_THUMB_MAX_SIDE, NAV_THUMB_CHECKER_CELL, NAV_THUMB_MAX_SIDE,
     },
     file_io, mem_images,
-    plugin_manager::{default_plugin_modal_state, PluginManager},
+    plugin_manager::{
+        count_brushes_in_bundle_zip, default_plugin_modal_state, extract_first_kpp_from_bundle_zip,
+        is_valid_plugin_id, sanitize_brush_pack_id, PendingBrushPackageImport, PluginManager,
+    },
+    plugin_store::sha256_hex,
     text_editor::{
         handle_kind_str, is_corner_handle, normalize_rotation_deg, resize_anchor_local,
         solve_origin_for_fixed_anchor, TextBoxHit, TextDraftSnapshot, TextEditorState,
@@ -2330,7 +2350,7 @@ fn downsample_rgba_max_side(src: &[u8], w: u32, h: u32, max_side: u32) -> (u32, 
     (dw, dh, out)
 }
 
-/// Sample point buffered by the Krita `SmoothingMode::Simple` cubic Bezier tangent smoother.
+/// Sample point buffered by the 3-point cubic Bezier tangent smoother.
 #[derive(Clone, Copy, Debug)]
 struct CubicSmoothSample {
     pos: Point2,
@@ -2340,6 +2360,7 @@ struct CubicSmoothSample {
     speed: f64,
     tilt_x: f64,
     tilt_y: f64,
+    barrel_rotation_deg: f64,
 }
 
 /// Per-stroke interactive smoothing & timestamp continuity state owned by `CoreState`.
@@ -2353,7 +2374,7 @@ pub(crate) struct ActiveStrokeSmootherState {
     last_accepted_raw_pos: Option<Point2>,
     /// Deferred mouse position suppressed below the stair-step threshold (flushed on `POINTER_UP`).
     pending_mouse_pos: Option<Point2>,
-    /// Krita `SmoothingMode::Simple` 3-point tangent state (`older -> previous -> current`).
+    /// 3-point cubic tangent state (`older -> previous -> current`).
     smooth_older: Option<CubicSmoothSample>,
     smooth_previous: Option<CubicSmoothSample>,
     smooth_prev_tangent: Point2,
@@ -2392,6 +2413,7 @@ impl ActiveStrokeSmootherState {
             speed: 0.0,
             tilt_x: 0.0,
             tilt_y: 0.0,
+            barrel_rotation_deg: 0.0,
         });
         self.smooth_prev_tangent = Point2::ZERO;
         self.smooth_prev_r_slope = 0.0;
@@ -2563,7 +2585,7 @@ fn point_on_line(start: Point2, end: Point2, length: f64) -> Point2 {
     Point2::new(start.x + dx * t, start.y + dy * t)
 }
 
-/// 1:1 Krita / original MisaRin `bezier_controls_from_tangents` velocity/length-damped cubic handles.
+/// Velocity/length-damped cubic Bezier control handles from endpoint tangents.
 fn bezier_controls_from_tangents(
     p0: Point2,
     p3: Point2,
@@ -2669,9 +2691,11 @@ pub struct CoreState {
     pub appearance_tuning: AppearanceTuning,
     pub project_store: ProjectStore,
     pub brush_library: BrushLibrary,
+    pub pattern_library: BrushPatternLibrary,
     pub text_engine: TextEngine,
     pub system_font_paths: HashMap<String, PathBuf>,
     pub bedrock_host: BedrockHost,
+    pub anime_pose_host: AnimePoseHost,
     pub cube3d_host: Cube3dHost,
 
     pub documents: Vec<LiveDocument>,
@@ -2704,11 +2728,14 @@ pub struct CoreState {
     pub pending_svg_path: Option<String>,
 
     pub brush_editor_draft: BrushPresetInfo,
+    pub brush_editor_curve_channel: String,
     pub last_ui_language: String,
     pub brush_preview_cache: HashMap<u64, bern::media::MediaSource>,
     pub brush_preview_urls: HashMap<String, bern::media::MediaSource>,
     pub brush_active_preview_urls: HashMap<String, bern::media::MediaSource>,
     pub brush_tip_preview_urls: HashMap<String, bern::media::MediaSource>,
+    pub brush_pattern_preview_urls: HashMap<String, bern::media::MediaSource>,
+    pub symmetry: SymmetryState,
     pub text_tool: TextToolState,
     pub text_editor: TextEditorState,
     /// Cached `NamedOption` list for system fonts, rebuilt only on init or `refresh_system_fonts`.
@@ -2718,6 +2745,7 @@ pub struct CoreState {
     /// Monotonic revision bumped whenever system or Cube 3D font lists change.
     pub fonts_revision: u64,
     pub bedrock_state: BedrockState,
+    pub anime_pose_state: AnimePoseState,
     /// Document id & revision captured in the latest `bedrock_state.preview_url`.
     pub bedrock_preview_doc_id: String,
     pub bedrock_preview_doc_revision: u64,
@@ -2782,6 +2810,11 @@ pub struct CoreState {
     pub next_card_seq: u64,
     /// Multi-instance Bedrock 3D floating card scenes keyed by `card_id`.
     pub bedrock_scenes: HashMap<String, BedrockCardScene>,
+    pub anime_pose_scenes: HashMap<String, AnimePoseCardScene>,
+    pub anime_pose_studio_base_distance: f64,
+    pub anime_pose_studio_target_y: f64,
+    pub anime_pose_studio_viewport_w: u32,
+    pub anime_pose_studio_viewport_h: u32,
     /// Bedrock pose/animation picker modal state & independent preview camera.
     pub bedrock_actions_state: BedrockActionsModalState,
     pub bedrock_actions_yaw_deg: f64,
@@ -2909,6 +2942,14 @@ impl CoreState {
             plugins.plugin_assets_vfs("cube-3d-text"),
             true,
         );
+        let anime_pose_vfs = plugins.plugin_assets_vfs(ANIME_POSE_PLUGIN_ID);
+        let anime_pose_host = AnimePoseHost::load_with_plugin_assets(
+            plugins.plugin_assets_dir(ANIME_POSE_PLUGIN_ID).as_deref(),
+            anime_pose_vfs.as_deref(),
+        );
+        let mut anime_pose_state = default_anime_pose_state();
+        anime_pose_state.model_loaded = anime_pose_host.is_loaded();
+        anime_pose_state.studio_viewport_url = mem_images::blank_placeholder();
 
         let default_w = u32::from(prefs.new_canvas_width).clamp(1, 16000);
         let default_h = u32::from(prefs.new_canvas_height).clamp(1, 16000);
@@ -3080,6 +3121,15 @@ impl CoreState {
         let (palette_cards, active_palette_id) = load_palette_library_cards(&palette_library_path);
         let filter_generation = Arc::new(AtomicU64::new(0));
         let filter_worker = FilterAsyncWorker::new(Arc::clone(&filter_generation));
+        let pattern_library = BrushPatternLibrary::load_from_dir(&user_data_dir.join("patterns"));
+        let symmetry = SymmetryState {
+            mode: SymmetryMode::Off,
+            enabled: false,
+            visible: true,
+            axis_x: default_w as f64 * 0.5,
+            axis_y: default_h as f64 * 0.5,
+            radial_count: 6,
+        };
         let mut core = Self {
             assets_dir,
             user_data_dir,
@@ -3088,9 +3138,11 @@ impl CoreState {
             appearance_tuning,
             project_store,
             brush_library,
+            pattern_library,
             text_engine,
             system_font_paths,
             bedrock_host,
+            anime_pose_host,
             cube3d_host,
             documents: vec![doc],
             active_doc_index: 0,
@@ -3118,17 +3170,21 @@ impl CoreState {
             svg_raster_size_px: 1024,
             pending_svg_path: None,
             brush_editor_draft,
+            brush_editor_curve_channel: "size".to_string(),
             last_ui_language: bern::platform::ui_language(),
             brush_preview_cache: HashMap::new(),
             brush_preview_urls: HashMap::new(),
             brush_active_preview_urls: HashMap::new(),
             brush_tip_preview_urls: HashMap::new(),
+            brush_pattern_preview_urls: HashMap::new(),
+            symmetry,
             text_tool,
             text_editor: TextEditorState::default(),
             cached_font_items,
             cached_cube3d_font_items,
             fonts_revision: 1,
             bedrock_state,
+            anime_pose_state,
             bedrock_preview_doc_id: String::new(),
             bedrock_preview_doc_revision: 0,
             bedrock_preview_gen: 0,
@@ -3173,6 +3229,11 @@ impl CoreState {
             next_card_z_order: 1,
             next_card_seq: 1,
             bedrock_scenes: HashMap::new(),
+            anime_pose_scenes: HashMap::new(),
+            anime_pose_studio_base_distance: 2.52,
+            anime_pose_studio_target_y: 0.86,
+            anime_pose_studio_viewport_w: 560,
+            anime_pose_studio_viewport_h: 520,
             bedrock_actions_state,
             bedrock_actions_yaw_deg: 25.0,
             bedrock_actions_pitch_deg: 12.0,
@@ -3188,6 +3249,7 @@ impl CoreState {
             cube3d_viewport_h: 360,
             bedrock_synced_doc: (String::new(), 0),
         };
+        core.sync_brush_pack_plugins();
         core.refresh_brush_previews();
         let active_id = core.brush_library.selected_id().to_string();
         core.sync_brush_editor_draft_from_id(&active_id);
@@ -3278,6 +3340,7 @@ impl CoreState {
                 let rgba = crate::brush_preview::render_brush_stroke_preview_rgba(
                     preset,
                     self.brush_library.shape_library_mut(),
+                    &self.pattern_library,
                     LIST_W,
                     LIST_H,
                     color,
@@ -3301,6 +3364,7 @@ impl CoreState {
                 let rgba = crate::brush_preview::render_brush_stroke_preview_rgba(
                     preset,
                     self.brush_library.shape_library_mut(),
+                    &self.pattern_library,
                     LIST_W,
                     LIST_H,
                     active_color,
@@ -3368,6 +3432,7 @@ impl CoreState {
             let rgba = crate::brush_preview::render_brush_stroke_preview_rgba(
                 &draft_preset,
                 self.brush_library.shape_library_mut(),
+                &self.pattern_library,
                 DRAFT_W,
                 DRAFT_H,
                 color,
@@ -3379,6 +3444,56 @@ impl CoreState {
         self.brush_editor_draft.preview_url = draft_url;
         self.brush_editor_draft.is_modified =
             self.compute_draft_is_modified(&self.brush_editor_draft);
+        self.refresh_brush_pattern_previews();
+    }
+
+    pub fn refresh_brush_pattern_previews(&mut self) {
+        for def in self.pattern_library.definitions() {
+            if !self.brush_pattern_preview_urls.contains_key(&def.id) {
+                if let Some(data_url) = self.pattern_library.pattern_preview_data_url(&def.id) {
+                    self.brush_pattern_preview_urls
+                        .insert(def.id.clone(), bern::media::MediaSource::new(data_url));
+                }
+            }
+        }
+    }
+
+    /// Update a single brush dynamics curve channel on `brush_editor_draft` (all 11 channels)
+    /// and refresh the live draft preview & `is_modified` state.
+    pub fn set_brush_draft_curve_channel_curve(&mut self, channel: &str, curve: &str) -> bool {
+        let trimmed = curve.trim();
+        let c = if trimmed.is_empty() {
+            "0,0;1,1;".to_string()
+        } else {
+            trimmed.to_string()
+        };
+        let d = &mut self.brush_editor_draft;
+        match channel.trim() {
+            "size" => d.size_curve = c,
+            "opacity" => d.opacity_curve = c,
+            "flow" => d.flow_curve = c,
+            "softness" => d.softness_curve = c,
+            "rotation" => d.rotation_curve = c,
+            "ratio" => d.ratio_curve = c,
+            "spacing" => d.spacing_curve = c,
+            "scatter" => d.scatter_curve = c,
+            "hue" => d.hue_curve = c,
+            "saturation" => d.saturation_curve = c,
+            "value" => d.value_curve = c,
+            _ => return false,
+        }
+        self.refresh_brush_previews();
+        true
+    }
+
+    /// Re-center the symmetry ruler axis on the active document's center.
+    pub fn reset_symmetry_axis_to_active_doc(&mut self) {
+        let (w, h) = {
+            let doc = self.active_doc();
+            (doc.width.max(1) as f64, doc.height.max(1) as f64)
+        };
+        self.symmetry.axis_x = w * 0.5;
+        self.symmetry.axis_y = h * 0.5;
     }
 
     pub fn compute_draft_is_modified(&self, draft: &BrushPresetInfo) -> bool {
@@ -5603,6 +5718,19 @@ impl CoreState {
             self.plugins.plugin_assets_vfs("cube-3d-text"),
             true,
         );
+        let anime_vfs = self.plugins.plugin_assets_vfs(ANIME_POSE_PLUGIN_ID);
+        self.anime_pose_host = AnimePoseHost::load_with_plugin_assets(
+            self.plugins
+                .plugin_assets_dir(ANIME_POSE_PLUGIN_ID)
+                .as_deref(),
+            anime_vfs.as_deref(),
+        );
+        self.anime_pose_state.model_loaded = self.anime_pose_host.is_loaded();
+        if let Some(err) = self.anime_pose_host.last_error() {
+            self.anime_pose_state.bake_status = err.to_string();
+        } else if self.anime_pose_host.is_loaded() {
+            self.anime_pose_state.bake_status.clear();
+        }
         self.sync_cube3d_fonts();
         self.cube3d_state.material_presets = self.cube3d_host.material_preset_names();
         if !had_presets {
@@ -6667,6 +6795,11 @@ impl CoreState {
             scene.zoom = clamped;
             self.schedule_bedrock_card_render(card_id);
         }
+        if let Some(scene) = self.anime_pose_scenes.get_mut(card_id) {
+            scene.zoom = clamped;
+            let cid = card_id.to_string();
+            self.render_anime_pose_card_now(&cid);
+        }
         true
     }
 
@@ -6676,6 +6809,10 @@ impl CoreState {
         };
         let removed = self.floating_cards.remove(pos);
         self.bedrock_scenes.remove(card_id);
+        self.anime_pose_scenes.remove(card_id);
+        if self.anime_pose_state.active_card_id == card_id {
+            self.anime_pose_state.active_card_id.clear();
+        }
         if !removed.viewport_id.is_empty() {
             crate::native_bridge::remove_viewport3d(&removed.viewport_id);
             mem_images::remove_slot(&format!("vp3d/{}", removed.viewport_id));
@@ -6713,6 +6850,9 @@ impl CoreState {
                 DialogKind::BedrockActions | DialogKind::BedrockBake
             )
         {
+            self.active_dialog = DialogKind::None;
+        }
+        if plugin_id == ANIME_POSE_PLUGIN_ID && self.active_dialog == DialogKind::AnimePoseStudio {
             self.active_dialog = DialogKind::None;
         }
         if plugin_id == "cube-3d-text" && self.active_dialog == DialogKind::Cube3dText {
@@ -6844,6 +6984,24 @@ impl CoreState {
             self.schedule_bedrock_camera_render();
             return true;
         }
+        if vp == ANIME_POSE_STUDIO_VIEWPORT_ID {
+            self.anime_pose_state.yaw_deg =
+                (self.anime_pose_state.yaw_deg - dyaw_deg + 180.0).rem_euclid(360.0) - 180.0;
+            self.anime_pose_state.pitch_deg =
+                (self.anime_pose_state.pitch_deg - dpitch_deg).clamp(-76.0, 76.0);
+            self.render_anime_pose_studio_now();
+            return true;
+        }
+        if let Some(card_id) = vp.strip_prefix("anime_pose:card:") {
+            let Some(scene) = self.anime_pose_scenes.get_mut(card_id) else {
+                return false;
+            };
+            scene.yaw_deg = (scene.yaw_deg - dyaw_deg + 180.0).rem_euclid(360.0) - 180.0;
+            scene.pitch_deg = (scene.pitch_deg - dpitch_deg).clamp(-76.0, 76.0);
+            let cid = card_id.to_string();
+            self.render_anime_pose_card_now(&cid);
+            return true;
+        }
         if let Some(card_id) = vp.strip_prefix("bedrock:card:") {
             let Some(scene) = self.bedrock_scenes.get_mut(card_id) else {
                 return false;
@@ -6883,6 +7041,24 @@ impl CoreState {
         if vp == "bedrock:preview" {
             self.bedrock_state.zoom = (self.bedrock_state.zoom * factor).clamp(0.35, 6.0);
             self.schedule_bedrock_camera_render();
+            return true;
+        }
+        if vp == ANIME_POSE_STUDIO_VIEWPORT_ID {
+            self.anime_pose_state.zoom = (self.anime_pose_state.zoom * factor).clamp(0.4, 4.0);
+            self.render_anime_pose_studio_now();
+            return true;
+        }
+        if let Some(card_id) = vp.strip_prefix("anime_pose:card:") {
+            let Some(scene) = self.anime_pose_scenes.get_mut(card_id) else {
+                return false;
+            };
+            let next_zoom = (scene.zoom * factor).clamp(0.4, 4.0);
+            scene.zoom = next_zoom;
+            if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) {
+                card.zoom = next_zoom;
+            }
+            let cid = card_id.to_string();
+            self.render_anime_pose_card_now(&cid);
             return true;
         }
         if let Some(card_id) = vp.strip_prefix("bedrock:card:") {
@@ -6929,6 +7105,16 @@ impl CoreState {
             self.bedrock_state.pitch_deg = 12.0;
             self.bedrock_state.zoom = 1.0;
             self.schedule_bedrock_camera_render();
+            return true;
+        }
+        if vp == ANIME_POSE_STUDIO_VIEWPORT_ID {
+            let preset = self.anime_pose_state.camera_preset.clone();
+            self.anime_pose_set_camera_preset(preset);
+            return true;
+        }
+        if let Some(card_id) = vp.strip_prefix("anime_pose:card:") {
+            let cid = card_id.to_string();
+            self.anime_pose_card_reset_camera(&cid);
             return true;
         }
         if let Some(card_id) = vp.strip_prefix("bedrock:card:") {
@@ -6981,6 +7167,30 @@ impl CoreState {
             if self.active_dialog == DialogKind::BedrockActions {
                 self.schedule_bedrock_actions_render();
             }
+            return true;
+        }
+        if vp == ANIME_POSE_STUDIO_VIEWPORT_ID {
+            if self.anime_pose_studio_viewport_w == w && self.anime_pose_studio_viewport_h == h {
+                return false;
+            }
+            self.anime_pose_studio_viewport_w = w;
+            self.anime_pose_studio_viewport_h = h;
+            if self.active_dialog == DialogKind::AnimePoseStudio {
+                self.render_anime_pose_studio_now();
+            }
+            return true;
+        }
+        if let Some(card_id) = vp.strip_prefix("anime_pose:card:") {
+            let Some(scene) = self.anime_pose_scenes.get_mut(card_id) else {
+                return false;
+            };
+            if scene.viewport_width == w && scene.viewport_height == h {
+                return false;
+            }
+            scene.viewport_width = w;
+            scene.viewport_height = h;
+            let cid = card_id.to_string();
+            self.render_anime_pose_card_now(&cid);
             return true;
         }
         if let Some(card_id) = vp.strip_prefix("bedrock:card:") {
@@ -7209,13 +7419,42 @@ impl CoreState {
         modifiers: u32,
         timestamp_ms: f64,
     ) -> bool {
-        self.handle_pointer_event_with_wake(
+        self.handle_pointer_event_ext(
             kind,
             x,
             y,
             pressure,
             tilt_x,
             tilt_y,
+            0.0,
+            device_type,
+            modifiers,
+            timestamp_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_pointer_event_ext(
+        &mut self,
+        kind: u32,
+        x: f64,
+        y: f64,
+        pressure: f64,
+        tilt_x: f64,
+        tilt_y: f64,
+        barrel_rotation_deg: f64,
+        device_type: u32,
+        modifiers: u32,
+        timestamp_ms: f64,
+    ) -> bool {
+        self.handle_pointer_event_with_wake_ext(
+            kind,
+            x,
+            y,
+            pressure,
+            tilt_x,
+            tilt_y,
+            barrel_rotation_deg,
             device_type,
             modifiers,
             timestamp_ms,
@@ -7241,13 +7480,42 @@ impl CoreState {
         modifiers: u32,
         timestamp_ms: f64,
     ) -> (bool, bool) {
-        let (changed, should_wake_ui, _) = self.handle_pointer_event_detailed(
+        self.handle_pointer_event_with_wake_ext(
             kind,
             x,
             y,
             pressure,
             tilt_x,
             tilt_y,
+            0.0,
+            device_type,
+            modifiers,
+            timestamp_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_pointer_event_with_wake_ext(
+        &mut self,
+        kind: u32,
+        x: f64,
+        y: f64,
+        pressure: f64,
+        tilt_x: f64,
+        tilt_y: f64,
+        barrel_rotation_deg: f64,
+        device_type: u32,
+        modifiers: u32,
+        timestamp_ms: f64,
+    ) -> (bool, bool) {
+        let (changed, should_wake_ui, _) = self.handle_pointer_event_detailed_ext(
+            kind,
+            x,
+            y,
+            pressure,
+            tilt_x,
+            tilt_y,
+            barrel_rotation_deg,
             device_type,
             modifiers,
             timestamp_ms,
@@ -7269,6 +7537,41 @@ impl CoreState {
         modifiers: u32,
         timestamp_ms: f64,
     ) -> (bool, bool, bool) {
+        self.handle_pointer_event_detailed_ext(
+            kind,
+            x,
+            y,
+            pressure,
+            tilt_x,
+            tilt_y,
+            0.0,
+            device_type,
+            modifiers,
+            timestamp_ms,
+        )
+    }
+
+    /// Extended pointer handler with stylus barrel rotation (`barrel_rotation_deg`)
+    /// returning `(changed, should_wake_ui, overlay_changed)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_pointer_event_detailed_ext(
+        &mut self,
+        kind: u32,
+        x: f64,
+        y: f64,
+        pressure: f64,
+        tilt_x: f64,
+        tilt_y: f64,
+        barrel_rotation_deg: f64,
+        device_type: u32,
+        modifiers: u32,
+        timestamp_ms: f64,
+    ) -> (bool, bool, bool) {
+        let barrel_rot = if barrel_rotation_deg.is_finite() {
+            barrel_rotation_deg
+        } else {
+            0.0
+        };
         let t0 = MonotonicInstant::now();
         self.hover_x = x;
         self.hover_y = y;
@@ -7384,8 +7687,9 @@ impl CoreState {
         let history_limit = self.prefs.history_limit as usize;
         let brush_params = self.effective_brush_draw_params();
         let primary_color = self.prefs.primary_color;
-        let is_erase_tool =
-            effective_tool == CanvasTool::Eraser || self.prefs.brush_tools_eraser_mode;
+        let is_erase_tool = effective_tool == CanvasTool::Eraser
+            || self.prefs.brush_tools_eraser_mode
+            || (effective_tool == CanvasTool::Pen && brush_params.is_eraser);
 
         // Compute effective pressure (hardware curve or simulated).
         let raw_p = pressure.clamp(0.0, 1.0);
@@ -7508,6 +7812,7 @@ impl CoreState {
                 raw_p,
                 tilt_x,
                 tilt_y,
+                barrel_rot,
                 uses_device_pressure,
                 device_type,
                 modifiers,
@@ -7524,6 +7829,7 @@ impl CoreState {
                 raw_p,
                 tilt_x,
                 tilt_y,
+                barrel_rot,
                 uses_device_pressure,
                 modifiers,
                 timestamp_ms,
@@ -7705,12 +8011,12 @@ impl CoreState {
         dynamics.start(base_radius, None);
         let mut stabilizer = StrokeStabilizer::new();
         stabilizer.start(start_pt);
-        let spray_engine = KritaSprayEngine::new(
+        let spray_engine = SplatterSprayEngine::new(
             default_spray_settings(self.prefs.spray_stroke_width),
             (timestamp_ms.to_bits() ^ 0x517C_C1B7_2722_0A95).max(1),
         );
-        let krita_dynamics = self.effective_brush_preset().build_krita_dynamics();
-        let fuzzy_stroke = krita_pixel_rand01(
+        let brush_dynamics = self.effective_brush_preset().build_dynamics();
+        let fuzzy_stroke = pixel_rand01(
             (timestamp_ms.to_bits() & 0xFFFF_FFFF) as u32,
             (timestamp_ms.to_bits() >> 32) as u32,
             0xA5A5_1357,
@@ -7726,6 +8032,12 @@ impl CoreState {
             prev_control_radius: start_r,
             has_curve_control: false,
             custom_mask,
+            custom_rgba_tip: None,
+            custom_extra_masks: Vec::new(),
+            custom_frame_selection_mode: 0,
+            masked_custom_mask: None,
+            pattern_raster: None,
+            smudge_state: SmudgeStrokeState::default(),
             stroke_color_argb: primary_color,
             base_radius,
             anchor_point: start_pt,
@@ -7743,17 +8055,19 @@ impl CoreState {
             pre_stroke_pixels,
             scratch_stamp_points: Vec::new(),
             hollow_stamp_points: Vec::new(),
-            krita_dynamics,
-            krita_speed_smoother: KritaSpeedSmoother::new(),
-            krita_scratch_dabs: Vec::new(),
+            brush_dynamics,
+            speed_smoother: StrokeSpeedSmoother::new(),
+            scratch_dabs: Vec::new(),
+            scratch_colors: Vec::new(),
             last_tilt_x: 0.0,
             last_tilt_y: 0.0,
+            last_barrel_rotation_deg: 0.0,
             last_mapped_pressure: 1.0,
             last_drawing_speed: 0.0,
             last_drawing_angle: 0.0,
             stroke_distance_px: 0.0,
-            krita_dab_index: 0,
-            krita_fuzzy_stroke: fuzzy_stroke,
+            dab_index: 0,
+            fuzzy_stroke,
             stabilizer,
             spray_engine,
             spray_active: false,
@@ -7775,6 +8089,261 @@ impl CoreState {
             tile_undo_active: false,
             seed: 1,
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_brush_dabs_sym(
+        &mut self,
+        layer_id: &str,
+        dabs: &[BrushDab],
+        dab_colors: Option<&[u32]>,
+        color_argb: u32,
+        params: BrushDrawParams,
+        erase: bool,
+        custom_mask: Option<&(u32, u32, Vec<u8>)>,
+        assets: BrushRenderAssets<'_>,
+        smudge_state: Option<&mut SmudgeStrokeState>,
+    ) -> bool {
+        if !self.symmetry.enabled || self.symmetry.mode == SymmetryMode::Off {
+            self.active_doc_mut().draw_brush_dabs_ex_with_smudge(
+                layer_id,
+                dabs,
+                color_argb,
+                params,
+                erase,
+                custom_mask,
+                dab_colors,
+                assets,
+                smudge_state,
+            )
+        } else {
+            let (exp_dabs, exp_colors) =
+                expand_brush_dabs_with_symmetry(dabs, dab_colors, &self.symmetry);
+            self.active_doc_mut().draw_brush_dabs_ex_with_smudge(
+                layer_id,
+                &exp_dabs,
+                color_argb,
+                params,
+                erase,
+                custom_mask,
+                exp_colors.as_deref(),
+                assets,
+                smudge_state,
+            )
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_brush_points_sym(
+        &mut self,
+        layer_id: &str,
+        points: &[StampPoint],
+        color_argb: u32,
+        params: BrushDrawParams,
+        erase: bool,
+        custom_mask: Option<&(u32, u32, Vec<u8>)>,
+        assets: BrushRenderAssets<'_>,
+    ) -> bool {
+        if !self.symmetry.enabled || self.symmetry.mode == SymmetryMode::Off {
+            self.active_doc_mut().draw_brush_points_ex(
+                layer_id,
+                points,
+                color_argb,
+                params,
+                erase,
+                custom_mask,
+                assets,
+            )
+        } else {
+            let exp_pts = expand_stamp_points_with_symmetry(points, &self.symmetry);
+            self.active_doc_mut().draw_brush_points_ex(
+                layer_id,
+                &exp_pts,
+                color_argb,
+                params,
+                erase,
+                custom_mask,
+                assets,
+            )
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_hollow_stroke_points_sym(
+        &mut self,
+        layer_id: &str,
+        points: &[StampPoint],
+        color_argb: u32,
+        params: BrushDrawParams,
+        custom_mask: Option<&(u32, u32, Vec<u8>)>,
+        restore_tile_undo: bool,
+        assets: BrushRenderAssets<'_>,
+    ) -> bool {
+        if !self.symmetry.enabled || self.symmetry.mode == SymmetryMode::Off {
+            self.active_doc_mut().render_hollow_stroke_points_ex(
+                layer_id,
+                points,
+                color_argb,
+                params,
+                custom_mask,
+                restore_tile_undo,
+                assets,
+            )
+        } else {
+            let exp_pts = expand_stamp_points_with_symmetry(points, &self.symmetry);
+            self.active_doc_mut().render_hollow_stroke_points_ex(
+                layer_id,
+                &exp_pts,
+                color_argb,
+                params,
+                custom_mask,
+                restore_tile_undo,
+                assets,
+            )
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_brush_stamp_sym(
+        &mut self,
+        layer_id: &str,
+        x: f32,
+        y: f32,
+        radius: f32,
+        color_argb: u32,
+        params: BrushDrawParams,
+        erase: bool,
+        custom_mask: Option<&(u32, u32, Vec<u8>)>,
+        seed: u32,
+        assets: BrushRenderAssets<'_>,
+    ) -> bool {
+        let pt = cpu_brush_single_stamp_point(
+            x,
+            y,
+            radius.max(0.02),
+            params.shape,
+            params.random_rotation,
+            seed,
+            params.rotation_jitter,
+            params.snap_to_pixel,
+            custom_mask.is_some(),
+        );
+        self.draw_brush_points_sym(layer_id, &[pt], color_argb, params, erase, custom_mask, assets)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_brush_segment_sym(
+        &mut self,
+        layer_id: &str,
+        ax: f32,
+        ay: f32,
+        bx: f32,
+        by: f32,
+        start_radius: f32,
+        end_radius: f32,
+        color_argb: u32,
+        params: BrushDrawParams,
+        erase: bool,
+        include_start: bool,
+        custom_mask: Option<&(u32, u32, Vec<u8>)>,
+        seed: u32,
+        assets: BrushRenderAssets<'_>,
+    ) -> bool {
+        let cm_dims = custom_mask.map(|(cw, ch, _)| (*cw, *ch));
+        let mut batch = Vec::new();
+        let mut residual = 0.0f32;
+        cpu_brush_sample_segment_points_with_residual(
+            &mut batch,
+            ax,
+            ay,
+            bx,
+            by,
+            start_radius.max(0.02),
+            end_radius.max(0.02),
+            params.shape,
+            include_start,
+            params.random_rotation,
+            params.smooth_rotation,
+            seed,
+            params.rotation_jitter,
+            params.spacing,
+            params.scatter,
+            params.snap_to_pixel,
+            cm_dims,
+            &mut residual,
+        );
+        if batch.is_empty() {
+            return true;
+        }
+        self.draw_brush_points_sym(layer_id, &batch, color_argb, params, erase, custom_mask, assets)
+    }
+
+    fn draw_spray_particles_sym(
+        &mut self,
+        layer_id: &str,
+        points: Vec<f32>,
+        color_argb: u32,
+        softness: f32,
+        erase: bool,
+    ) -> bool {
+        let final_pts = if !self.symmetry.enabled || self.symmetry.mode == SymmetryMode::Off {
+            points
+        } else {
+            expand_spray_particles_with_symmetry(&points, &self.symmetry)
+        };
+        self.active_doc_mut()
+            .draw_spray_particles(layer_id, final_pts, color_argb, softness, erase)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_smudge_dab_sym(
+        &mut self,
+        layer_id: &str,
+        prev: Point2,
+        curr: Point2,
+        radius: f64,
+        strength: f64,
+        softness: f64,
+    ) -> bool {
+        if !self.symmetry.enabled || self.symmetry.mode == SymmetryMode::Off {
+            return self
+                .active_doc_mut()
+                .apply_smudge_dab(layer_id, prev, curr, radius, strength, softness);
+        }
+        let prevs = symmetry_transform_points(prev, &self.symmetry);
+        let currs = symmetry_transform_points(curr, &self.symmetry);
+        let mut ok = false;
+        let doc = self.active_doc_mut();
+        for (p, c) in prevs.into_iter().zip(currs.into_iter()) {
+            ok |= doc.apply_smudge_dab(layer_id, p, c, radius, strength, softness);
+        }
+        ok
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_liquify_dab_sym(
+        &mut self,
+        layer_id: &str,
+        prev: Point2,
+        curr: Point2,
+        radius: f64,
+        strength: f64,
+        softness: f64,
+        mix: f64,
+    ) -> bool {
+        if !self.symmetry.enabled || self.symmetry.mode == SymmetryMode::Off {
+            return self
+                .active_doc_mut()
+                .apply_liquify_dab(layer_id, prev, curr, radius, strength, softness, mix);
+        }
+        let prevs = symmetry_transform_points(prev, &self.symmetry);
+        let currs = symmetry_transform_points(curr, &self.symmetry);
+        let mut ok = false;
+        let doc = self.active_doc_mut();
+        for (p, c) in prevs.into_iter().zip(currs.into_iter()) {
+            ok |= doc.apply_liquify_dab(layer_id, p, c, radius, strength, softness, mix);
+        }
+        ok
     }
 
     fn rerasterize_stroke_samples(
@@ -7890,29 +8459,35 @@ impl CoreState {
                     rot_cos: 1.0,
                 });
             }
-            self.active_doc_mut().render_hollow_stroke_points(
+            self.render_hollow_stroke_points_sym(
                 &session.layer_id,
                 &session.hollow_stamp_points,
                 session.stroke_color_argb,
                 params,
                 session.custom_mask.as_ref(),
                 false,
+                session.brush_assets(),
             );
         } else if !params.snap_to_pixel {
             let canvas_rot = self.active_doc().view_rotation_deg;
-            session.krita_scratch_dabs.clear();
+            session.scratch_dabs.clear();
+            session.scratch_colors.clear();
             session.stroke_distance_px = 0.0;
-            session.krita_dab_index = 0;
+            session.dab_index = 0;
             let uses_device_pressure = session.uses_device_pressure;
+            let simulate_mouse_p = !uses_device_pressure
+                && (self.prefs.simulate_pen_pressure || session.sharp_peak_enabled);
             let base_radius = session.base_radius;
             let p_est = |r: f32| -> f64 {
                 if uses_device_pressure && base_radius > 1e-4 {
                     ((r as f64) / base_radius).clamp(0.0, 1.0)
+                } else if simulate_mouse_p {
+                    simulated_mouse_dynamics_pressure(r, base_radius)
                 } else {
                     1.0
                 }
             };
-            let start_dab = make_krita_dab_for_session(
+            let (start_dab, start_col) = make_brush_dab_for_session(
                 session,
                 x0,
                 y0,
@@ -7921,11 +8496,16 @@ impl CoreState {
                 0.0,
                 session.last_tilt_x,
                 session.last_tilt_y,
+                session.last_barrel_rotation_deg,
                 0.0,
                 canvas_rot,
                 params,
+                session.stroke_color_argb,
             );
-            session.krita_scratch_dabs.push(start_dab);
+            session.scratch_dabs.push(start_dab);
+            if let Some(c) = start_col {
+                session.scratch_colors.push(c);
+            }
             let mut k_residual = 0.0f32;
             for i in 1..count {
                 let ax = samples[(i - 1) * 3];
@@ -7934,7 +8514,7 @@ impl CoreState {
                 let bx = samples[i * 3];
                 let by = samples[i * 3 + 1];
                 let br = samples[i * 3 + 2].max(min_r_floor);
-                sample_krita_dabs_along_chord(
+                sample_brush_dabs_along_chord(
                     session,
                     ax,
                     ay,
@@ -7950,13 +8530,16 @@ impl CoreState {
                     session.last_tilt_x,
                     session.last_tilt_y,
                     session.last_tilt_y,
+                    session.last_barrel_rotation_deg,
+                    session.last_barrel_rotation_deg,
                     canvas_rot,
                     params,
+                    session.stroke_color_argb,
                     &mut k_residual,
                 );
             }
             if need_end_stamp {
-                let end_dab = make_krita_dab_for_session(
+                let (end_dab, end_col) = make_brush_dab_for_session(
                     session,
                     end_x,
                     end_y,
@@ -7965,22 +8548,35 @@ impl CoreState {
                     0.0,
                     session.last_tilt_x,
                     session.last_tilt_y,
+                    session.last_barrel_rotation_deg,
                     session.last_drawing_angle,
                     canvas_rot,
                     params,
+                    session.stroke_color_argb,
                 );
-                session.krita_scratch_dabs.push(end_dab);
+                session.scratch_dabs.push(end_dab);
+                if let Some(c) = end_col {
+                    session.scratch_colors.push(c);
+                }
             }
-            self.active_doc_mut().draw_krita_dabs(
+            let dab_colors = (!session.scratch_colors.is_empty())
+                .then_some(session.scratch_colors.as_slice());
+            let mut smudge_state = std::mem::take(&mut session.smudge_state);
+            self.draw_brush_dabs_sym(
                 &session.layer_id,
-                &session.krita_scratch_dabs,
+                &session.scratch_dabs,
+                dab_colors,
                 session.stroke_color_argb,
                 params,
                 session.is_erase,
                 session.custom_mask.as_ref(),
+                session.brush_assets(),
+                Some(&mut smudge_state),
             );
+            session.smudge_state = smudge_state;
         } else {
-            self.active_doc_mut().draw_brush_stamp_params(
+            let assets = session.brush_assets();
+            self.draw_brush_stamp_sym(
                 &session.layer_id,
                 x0,
                 y0,
@@ -7990,20 +8586,22 @@ impl CoreState {
                 session.is_erase,
                 session.custom_mask.as_ref(),
                 1,
+                assets,
             );
             if !session.scratch_stamp_points.is_empty() {
-                self.active_doc_mut().draw_brush_points(
+                self.draw_brush_points_sym(
                     &session.layer_id,
                     &session.scratch_stamp_points,
                     session.stroke_color_argb,
                     params,
                     session.is_erase,
                     session.custom_mask.as_ref(),
+                    assets,
                 );
             }
             if need_end_stamp {
                 seed = seed.wrapping_add(1);
-                self.active_doc_mut().draw_brush_stamp_params(
+                self.draw_brush_stamp_sym(
                     &session.layer_id,
                     end_x,
                     end_y,
@@ -8013,6 +8611,7 @@ impl CoreState {
                     session.is_erase,
                     session.custom_mask.as_ref(),
                     seed,
+                    assets,
                 );
             }
         }
@@ -8110,7 +8709,7 @@ impl CoreState {
                 pts.push(p.opacity_scale.clamp(0.0, 1.0) as f32);
             }
             if !pts.is_empty() {
-                drew = self.active_doc_mut().draw_spray_particles(
+                drew = self.draw_spray_particles_sym(
                     &session.layer_id,
                     pts,
                     session.stroke_color_argb,
@@ -8132,6 +8731,7 @@ impl CoreState {
         raw_pressure: f64,
         tilt_x: f64,
         tilt_y: f64,
+        barrel_rotation_deg: f64,
         uses_device_pressure: bool,
         device_type: u32,
         modifiers: u32,
@@ -8412,13 +9012,35 @@ impl CoreState {
                         // 2nd click valid: commit full perspective-aligned line and clear anchor.
                         let base_r = ((self.prefs.pen_stroke_width * 0.5) * pressure.clamp(0.05, 1.0))
                             .max(0.5) as f32;
-                        let custom_mask = self.resolve_active_custom_brush_mask();
+                        let brush_tip = self.resolve_active_brush_tip();
+                        let custom_mask = brush_tip.as_ref().map(|t| t.custom_mask.clone());
+                        let masked_custom_mask = self.resolve_active_masked_brush_mask();
+                        let pattern_raster = self.resolve_active_pattern_raster();
+                        let assets = BrushRenderAssets {
+                            masked_custom_mask: masked_custom_mask
+                                .as_ref()
+                                .map(|(w, h, d)| (*w, *h, d.as_slice())),
+                            pattern_raster: pattern_raster
+                                .as_ref()
+                                .map(|(w, h, d)| (*w, *h, d.as_slice())),
+                            rgba_tip: brush_tip
+                                .as_ref()
+                                .and_then(|t| t.rgba_tip.as_ref())
+                                .map(|(w, h, d)| (*w, *h, d.as_slice())),
+                            extra_masks: brush_tip
+                                .as_ref()
+                                .filter(|t| !t.extra_masks.is_empty())
+                                .map(|t| t.extra_masks.as_slice()),
+                            frame_selection_mode: brush_tip
+                                .as_ref()
+                                .map(|t| t.frame_selection_mode)
+                                .unwrap_or(0),
+                        };
                         let max_seg = (self.prefs.pen_stroke_width * 0.5).clamp(2.0, 6.0);
                         let pts = ShapeGenerator::densify_polyline(&[anchor, snapped], max_seg);
-                        let doc = self.active_doc_mut();
-                        doc.begin_tile_undo(&layer_id, history_limit);
+                        self.active_doc_mut().begin_tile_undo(&layer_id, history_limit);
                         if pts.len() < 2 {
-                            doc.draw_brush_stamp_params(
+                            self.draw_brush_stamp_sym(
                                 &layer_id,
                                 anchor.x as f32,
                                 anchor.y as f32,
@@ -8428,6 +9050,7 @@ impl CoreState {
                                 is_erase,
                                 custom_mask.as_ref(),
                                 1,
+                                assets,
                             );
                         } else {
                             let mut batch = Vec::new();
@@ -8470,25 +9093,27 @@ impl CoreState {
                                         rot_cos: 1.0,
                                     });
                                 }
-                                doc.draw_brush_points_with_hollow(
+                                self.render_hollow_stroke_points_sym(
                                     &layer_id,
                                     &batch,
                                     primary_color,
                                     params,
-                                    is_erase,
                                     custom_mask.as_ref(),
+                                    false,
+                                    assets,
                                 );
                             } else {
-                                doc.draw_brush_points(
+                                self.draw_brush_points_sym(
                                     &layer_id,
                                     &batch,
                                     primary_color,
                                     params,
                                     is_erase,
                                     custom_mask.as_ref(),
+                                    assets,
                                 );
                                 if residual >= (end_step * 0.25).min(0.5) {
-                                    doc.draw_brush_stamp_params(
+                                    self.draw_brush_stamp_sym(
                                         &layer_id,
                                         snapped.x as f32,
                                         snapped.y as f32,
@@ -8498,10 +9123,12 @@ impl CoreState {
                                         is_erase,
                                         custom_mask.as_ref(),
                                         (pts.len() as u32).wrapping_add(1),
+                                        assets,
                                     );
                                 }
                             }
                         }
+                        let doc = self.active_doc_mut();
                         doc.commit_tile_undo(history_limit);
                         doc.perspective_pen_preview = None;
                         doc.last_brush_anchor = Some(snapped);
@@ -9226,13 +9853,35 @@ impl CoreState {
                             self.prefs.pen_stroke_width
                         };
                         let r = ((base_diam * 0.5) * pressure.clamp(0.05, 1.0)).max(0.5) as f32;
-                        let custom_mask = self.resolve_active_custom_brush_mask();
+                        let brush_tip = self.resolve_active_brush_tip();
+                        let custom_mask = brush_tip.as_ref().map(|t| t.custom_mask.clone());
+                        let masked_custom_mask = self.resolve_active_masked_brush_mask();
+                        let pattern_raster = self.resolve_active_pattern_raster();
+                        let assets = BrushRenderAssets {
+                            masked_custom_mask: masked_custom_mask
+                                .as_ref()
+                                .map(|(w, h, d)| (*w, *h, d.as_slice())),
+                            pattern_raster: pattern_raster
+                                .as_ref()
+                                .map(|(w, h, d)| (*w, *h, d.as_slice())),
+                            rgba_tip: brush_tip
+                                .as_ref()
+                                .and_then(|t| t.rgba_tip.as_ref())
+                                .map(|(w, h, d)| (*w, *h, d.as_slice())),
+                            extra_masks: brush_tip
+                                .as_ref()
+                                .filter(|t| !t.extra_masks.is_empty())
+                                .map(|t| t.extra_masks.as_slice()),
+                            frame_selection_mode: brush_tip
+                                .as_ref()
+                                .map(|t| t.frame_selection_mode)
+                                .unwrap_or(0),
+                        };
                         let max_seg = (base_diam * 0.5).clamp(2.0, 6.0);
                         let pts = ShapeGenerator::densify_polyline(&[anchor, pos], max_seg);
-                        let doc = self.active_doc_mut();
-                        doc.begin_tile_undo(&layer_id, history_limit);
+                        self.active_doc_mut().begin_tile_undo(&layer_id, history_limit);
                         if pts.len() < 2 {
-                            doc.draw_brush_stamp_params(
+                            self.draw_brush_stamp_sym(
                                 &layer_id,
                                 pos.x as f32,
                                 pos.y as f32,
@@ -9242,6 +9891,7 @@ impl CoreState {
                                 is_erase,
                                 custom_mask.as_ref(),
                                 1,
+                                assets,
                             );
                         } else {
                             let mut batch = Vec::new();
@@ -9284,25 +9934,27 @@ impl CoreState {
                                         rot_cos: 1.0,
                                     });
                                 }
-                                doc.draw_brush_points_with_hollow(
+                                self.render_hollow_stroke_points_sym(
                                     &layer_id,
                                     &batch,
                                     primary_color,
                                     params,
-                                    is_erase,
                                     custom_mask.as_ref(),
+                                    false,
+                                    assets,
                                 );
                             } else {
-                                doc.draw_brush_points(
+                                self.draw_brush_points_sym(
                                     &layer_id,
                                     &batch,
                                     primary_color,
                                     params,
                                     is_erase,
                                     custom_mask.as_ref(),
+                                    assets,
                                 );
                                 if residual >= (end_step * 0.25).min(0.5) {
-                                    doc.draw_brush_stamp_params(
+                                    self.draw_brush_stamp_sym(
                                         &layer_id,
                                         pos.x as f32,
                                         pos.y as f32,
@@ -9312,10 +9964,12 @@ impl CoreState {
                                         is_erase,
                                         custom_mask.as_ref(),
                                         (pts.len() as u32).wrapping_add(1),
+                                        assets,
                                     );
                                 }
                             }
                         }
+                        let doc = self.active_doc_mut();
                         doc.commit_tile_undo(history_limit);
                         doc.last_brush_anchor = Some(pos);
                         self.schedule_thumbnail_refresh();
@@ -9356,17 +10010,18 @@ impl CoreState {
                     1.0,
                     false,
                 );
-                let init_krita_dynamics = self.effective_brush_preset().build_krita_dynamics();
-                let init_paint_info = KritaPaintInfo {
+                let init_dynamics = self.effective_brush_preset().build_dynamics();
+                let init_paint_info = StrokeSampleInfo {
                     pressure: pressure.clamp(0.0, 1.0),
                     drawing_speed: 0.0,
                     x_tilt_deg: (tilt_x * 90.0).clamp(-60.0, 60.0),
                     y_tilt_deg: (tilt_y * 90.0).clamp(-60.0, 60.0),
+                    barrel_rotation_deg,
                     canvas_rotation_deg: self.active_doc().view_rotation_deg,
-                    ..KritaPaintInfo::default()
+                    ..StrokeSampleInfo::default()
                 };
                 let start_r = if uses_device_pressure {
-                    let size_mult = init_krita_dynamics.eval_size(&init_paint_info);
+                    let size_mult = init_dynamics.eval_size(&init_paint_info);
                     (base_radius * size_mult).max(0.02) as f32
                 } else if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
                     && (self.prefs.simulate_pen_pressure || sharp_enabled)
@@ -9383,11 +10038,37 @@ impl CoreState {
                 let tile_undo_started = self.active_doc_mut().begin_tile_undo(&layer_id, history_limit);
                 self.active_doc_mut().perspective.reset_lock();
 
-                let cached_custom_mask = if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser) {
-                    self.resolve_active_custom_brush_mask()
+                let cached_brush_tip = if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser) {
+                    self.resolve_active_brush_tip()
                 } else {
                     None
                 };
+                let (
+                    cached_custom_mask,
+                    cached_rgba_tip,
+                    cached_extra_masks,
+                    cached_frame_selection_mode,
+                ) = match cached_brush_tip {
+                    Some(tip) => (
+                        Some(tip.custom_mask),
+                        tip.rgba_tip,
+                        tip.extra_masks,
+                        tip.frame_selection_mode,
+                    ),
+                    None => (None, None, Vec::new(), 0),
+                };
+                let cached_masked_custom_mask =
+                    if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser) {
+                        self.resolve_active_masked_brush_mask()
+                    } else {
+                        None
+                    };
+                let cached_pattern_raster =
+                    if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser) {
+                        self.resolve_active_pattern_raster()
+                    } else {
+                        None
+                    };
 
                 let mut session = self.build_new_stroke_session(
                     layer_id.clone(),
@@ -9406,18 +10087,28 @@ impl CoreState {
                     None,
                     false,
                 );
+                session.custom_rgba_tip = cached_rgba_tip;
+                session.custom_extra_masks = cached_extra_masks;
+                session.custom_frame_selection_mode = cached_frame_selection_mode;
+                session.masked_custom_mask = cached_masked_custom_mask;
+                session.pattern_raster = cached_pattern_raster;
                 session.tile_undo_active = tile_undo_started;
                 session.streamline_recording = streamline_recording;
                 session.taper_ends_recording = taper_ends_recording;
                 session.last_tilt_x = tilt_x;
                 session.last_tilt_y = tilt_y;
+                session.last_barrel_rotation_deg = barrel_rotation_deg;
                 session.last_mapped_pressure = if uses_device_pressure {
                     pressure.clamp(0.0, 1.0)
+                } else if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
+                    && (self.prefs.simulate_pen_pressure || sharp_enabled)
+                {
+                    simulated_mouse_dynamics_pressure(start_r, base_radius)
                 } else {
                     1.0
                 };
                 let init_zoom = self.active_doc().view_zoom;
-                session.last_drawing_speed = session.krita_speed_smoother.next_speed(
+                session.last_drawing_speed = session.speed_smoother.next_speed(
                     pos.x * init_zoom,
                     pos.y * init_zoom,
                     timestamp_ms,
@@ -9437,6 +10128,7 @@ impl CoreState {
                             prev.speed = session.last_drawing_speed;
                             prev.tilt_x = tilt_x;
                             prev.tilt_y = tilt_y;
+                            prev.barrel_rotation_deg = barrel_rotation_deg;
                         }
                         if session.streamline_recording {
                             session
@@ -9471,7 +10163,7 @@ impl CoreState {
                                 // Original MisaRin airbrush mode: soft circular stamps with softness=1.0.
                                 let r = (self.prefs.spray_stroke_width * 0.5).max(0.5) as f32;
                                 let opacity = (0.35 + pressure.clamp(0.0, 1.0) * 0.65).clamp(0.0, 1.0) as f32;
-                                self.active_doc_mut().draw_spray_particles(
+                                self.draw_spray_particles_sym(
                                     &layer_id,
                                     vec![pos.x as f32, pos.y as f32, r, opacity],
                                     primary_color,
@@ -9495,7 +10187,7 @@ impl CoreState {
                                     pts.push(p.radius as f32);
                                     pts.push(p.opacity_scale.clamp(0.0, 1.0) as f32);
                                 }
-                                self.active_doc_mut().draw_spray_particles(
+                                self.draw_spray_particles_sym(
                                     &layer_id,
                                     pts,
                                     primary_color,
@@ -9524,6 +10216,7 @@ impl CoreState {
         raw_pressure: f64,
         tilt_x: f64,
         tilt_y: f64,
+        barrel_rotation_deg: f64,
         uses_device_pressure: bool,
         modifiers: u32,
         timestamp_ms: f64,
@@ -9692,16 +10385,17 @@ impl CoreState {
                                 );
                             }
                         }
-                        let upgrade_info = KritaPaintInfo {
+                        let upgrade_info = StrokeSampleInfo {
                             pressure: init_p,
                             drawing_speed: session.last_drawing_speed,
                             x_tilt_deg: (tilt_x * 90.0).clamp(-60.0, 60.0),
                             y_tilt_deg: (tilt_y * 90.0).clamp(-60.0, 60.0),
+                            barrel_rotation_deg,
                             canvas_rotation_deg: self.active_doc().view_rotation_deg,
-                            ..KritaPaintInfo::default()
+                            ..StrokeSampleInfo::default()
                         };
                         let upgraded_r = (session.base_radius
-                            * session.krita_dynamics.eval_size(&upgrade_info))
+                            * session.brush_dynamics.eval_size(&upgrade_info))
                         .max(0.02) as f32;
                         session.last_radius = upgraded_r;
                         session.prev_control_radius = upgraded_r;
@@ -9713,6 +10407,7 @@ impl CoreState {
                             prev.pressure = init_p;
                             prev.tilt_x = tilt_x;
                             prev.tilt_y = tilt_y;
+                            prev.barrel_rotation_deg = barrel_rotation_deg;
                             prev.radius = upgraded_r;
                         }
                         if session.streamline_recording && session.streamline_samples.len() >= 3 {
@@ -9776,7 +10471,7 @@ impl CoreState {
 
                 let view_zoom = self.active_doc().view_zoom;
                 let canvas_rot = self.active_doc().view_rotation_deg;
-                let cur_speed = session.krita_speed_smoother.next_speed(
+                let cur_speed = session.speed_smoother.next_speed(
                     target.x * view_zoom,
                     target.y * view_zoom,
                     sample_ts,
@@ -9795,8 +10490,8 @@ impl CoreState {
                         session.smoothed_stylus_pressure = Some(stab_pressure);
                         stab_pressure
                     } else {
-                        // Distance- & gradient-adaptive hardware pressure filter (Krita distance-domain
-                        // philosophy): stays ultra-responsive for normal continuous pressure curves while
+                        // Distance- & gradient-adaptive hardware pressure filter (distance-domain
+                        // smoothing): stays ultra-responsive for normal continuous pressure curves while
                         // unfolding abrupt single-frame pressure cliffs (e.g. rapid flick / nib-switch
                         // rat-tail drops from 0.55 -> 0.02 in one 60Hz frame) into a smooth natural taper.
                         let cur_p = pressure.clamp(0.0, 1.0);
@@ -9836,20 +10531,21 @@ impl CoreState {
                         session.smoothed_stylus_pressure = Some(filtered_p);
                         filtered_p
                     };
-                    let info = KritaPaintInfo {
+                    let info = StrokeSampleInfo {
                         pressure: effective_p.clamp(0.0, 1.0),
                         drawing_speed: cur_speed,
                         x_tilt_deg: (tilt_x * 90.0).clamp(-60.0, 60.0),
                         y_tilt_deg: (tilt_y * 90.0).clamp(-60.0, 60.0),
                         drawing_angle_rad: cur_angle,
+                        barrel_rotation_deg,
                         stroke_distance_px: session.stroke_distance_px,
-                        dab_index: session.krita_dab_index,
+                        dab_index: session.dab_index,
                         fuzzy_dab: 0.5,
-                        fuzzy_stroke: session.krita_fuzzy_stroke,
+                        fuzzy_stroke: session.fuzzy_stroke,
                         canvas_rotation_deg: canvas_rot,
-                        ..KritaPaintInfo::default()
+                        ..StrokeSampleInfo::default()
                     };
-                    let size_mult = session.krita_dynamics.eval_size(&info);
+                    let size_mult = session.brush_dynamics.eval_size(&info);
                     (
                         (session.base_radius * size_mult).max(0.02) as f32,
                         effective_p.clamp(0.0, 1.0),
@@ -9866,17 +10562,14 @@ impl CoreState {
                         )
                         .unwrap_or(session.base_radius)
                         .max(0.5) as f32;
-                    let sim_p = if session.base_radius > 1e-4 {
-                        ((r as f64) / session.base_radius).clamp(0.0, 1.0)
-                    } else {
-                        1.0
-                    };
+                    let sim_p = simulated_mouse_dynamics_pressure(r, session.base_radius);
                     (r, sim_p)
                 } else {
                     (session.base_radius.max(0.5) as f32, 1.0)
                 };
                 session.last_tilt_x = tilt_x;
                 session.last_tilt_y = tilt_y;
+                session.last_barrel_rotation_deg = barrel_rotation_deg;
                 session.last_mapped_pressure = sample_pressure;
                 session.last_drawing_speed = cur_speed;
                 session.last_drawing_angle = cur_angle;
@@ -9931,6 +10624,7 @@ impl CoreState {
                         prev.speed = cur_speed;
                         prev.tilt_x = tilt_x;
                         prev.tilt_y = tilt_y;
+                        prev.barrel_rotation_deg = barrel_rotation_deg;
                     }
                     if session.streamline_recording && session.streamline_samples.len() >= 3 {
                         session.streamline_samples[2] = resolved_start_r;
@@ -9957,7 +10651,7 @@ impl CoreState {
                                     .max(1.0);
                                 let head_pt = session.anchor_point.add(dir.scale(lead_len));
                                 session.seed = session.seed.wrapping_add(1);
-                                let _ = self.active_doc_mut().draw_brush_segment_params(
+                                let _ = self.draw_brush_segment_sym(
                                     &session.layer_id,
                                     head_pt.x as f32,
                                     head_pt.y as f32,
@@ -9971,6 +10665,7 @@ impl CoreState {
                                     true,
                                     session.custom_mask.as_ref(),
                                     session.seed,
+                                    session.brush_assets(),
                                 );
                                 if session.streamline_recording {
                                     session.streamline_samples.splice(
@@ -10031,6 +10726,7 @@ impl CoreState {
                         speed: cur_speed,
                         tilt_x,
                         tilt_y,
+                        barrel_rotation_deg,
                     };
                     self.feed_cubic_sample(&mut session, current, params)
                 }
@@ -10117,7 +10813,7 @@ impl CoreState {
                                 pts.push(pos.y as f32);
                                 pts.push(r as f32);
                                 pts.push(opacity);
-                                ok = self.active_doc_mut().draw_spray_particles(
+                                ok = self.draw_spray_particles_sym(
                                     &session.layer_id,
                                     pts,
                                     primary_color,
@@ -10160,7 +10856,7 @@ impl CoreState {
                                 pts.push(p.opacity_scale.clamp(0.0, 1.0) as f32);
                             }
                             if !pts.is_empty() {
-                                ok = self.active_doc_mut().draw_spray_particles(
+                                ok = self.draw_spray_particles_sym(
                                     &session.layer_id,
                                     pts,
                                     primary_color,
@@ -10198,7 +10894,7 @@ impl CoreState {
                                 break;
                             }
                             let seg_end = prev.add(unit.scale(cursor.min(dist)));
-                            ok |= self.active_doc_mut().apply_smudge_dab(
+                            ok |= self.apply_smudge_dab_sym(
                                 &session.layer_id,
                                 seg_start,
                                 seg_end,
@@ -10241,7 +10937,7 @@ impl CoreState {
                                 break;
                             }
                             let seg_end = prev.add(unit.scale(cursor.min(dist)));
-                            ok |= self.active_doc_mut().apply_liquify_dab(
+                            ok |= self.apply_liquify_dab_sym(
                                 &session.layer_id,
                                 seg_start,
                                 seg_end,
@@ -10703,26 +11399,44 @@ impl CoreState {
                     }
                 }
 
+                if !stationary_tap_done
+                    && !session.uses_device_pressure
+                    && (self.prefs.simulate_pen_pressure || session.sharp_peak_enabled)
+                    && end_pt.distance(session.anchor_point) < 0.5
+                    && !session.has_curve_control
+                    && session.stroke_distance_px < 0.5
+                    && (session.last_radius as f64) < session.base_radius * 0.55
+                {
+                    // Stationary mouse click under simulated pressure (e.g. TaperEnds): upgrade
+                    // the tiny entry tip to a visible single-click stamp (radius & pressure ~0.78).
+                    let tap_r = (session.base_radius * 0.78).max(0.5) as f32;
+                    session.last_radius = tap_r;
+                    session.prev_control_radius = tap_r;
+                    session.last_mapped_pressure = 0.78;
+                    self.commit_start_stamp_for_session(&mut session, tap_r, params);
+                    stationary_tap_done = true;
+                }
+
                 let end_pressure = if session.uses_device_pressure {
                     pressure.clamp(0.0, 1.0)
                 } else {
                     session.last_mapped_pressure
                 };
                 let end_r = if session.uses_device_pressure {
-                    let end_info = KritaPaintInfo {
+                    let end_info = StrokeSampleInfo {
                         pressure: end_pressure,
                         drawing_speed: session.last_drawing_speed,
                         x_tilt_deg: (session.last_tilt_x * 90.0).clamp(-60.0, 60.0),
                         y_tilt_deg: (session.last_tilt_y * 90.0).clamp(-60.0, 60.0),
                         drawing_angle_rad: session.last_drawing_angle,
                         stroke_distance_px: session.stroke_distance_px,
-                        dab_index: session.krita_dab_index,
+                        dab_index: session.dab_index,
                         fuzzy_dab: 0.5,
-                        fuzzy_stroke: session.krita_fuzzy_stroke,
+                        fuzzy_stroke: session.fuzzy_stroke,
                         canvas_rotation_deg: self.active_doc().view_rotation_deg,
-                        ..KritaPaintInfo::default()
+                        ..StrokeSampleInfo::default()
                     };
-                    (session.base_radius * session.krita_dynamics.eval_size(&end_info))
+                    (session.base_radius * session.brush_dynamics.eval_size(&end_info))
                         .max(0.02) as f32
                 } else {
                     session.prev_control_radius.max(0.5)
@@ -10790,6 +11504,7 @@ impl CoreState {
                                 speed: session.last_drawing_speed,
                                 tilt_x: session.last_tilt_x,
                                 tilt_y: session.last_tilt_y,
+                                barrel_rotation_deg: session.last_barrel_rotation_deg,
                             };
                             let _ = self.feed_cubic_sample(&mut session, sample, params);
                             if session.streamline_recording {
@@ -10818,6 +11533,7 @@ impl CoreState {
                             speed: session.last_drawing_speed,
                             tilt_x: session.last_tilt_x,
                             tilt_y: session.last_tilt_y,
+                            barrel_rotation_deg: session.last_barrel_rotation_deg,
                         };
                         let _ = self.feed_cubic_sample(&mut session, sample, params);
                         session.last_mapped_pressure = end_pressure;
@@ -10830,7 +11546,7 @@ impl CoreState {
                         }
                     }
 
-                    // Krita `finish_smoothing`: emit the final cubic segment (`older -> prev`).
+                    // Emit the final cubic segment (`older -> prev`) on stroke completion.
                     let _ = self.finish_cubic_smoothing(&mut session, params);
 
                     // Auto sharp peak exit taper along final stroke tangent (non-stylus only).
@@ -10935,10 +11651,32 @@ impl CoreState {
                 let base_r = (width * 0.5).max(0.5);
                 let sim_p = self.prefs.simulate_pen_pressure;
                 let custom_mask = session.custom_mask;
+                let brush_tip = self.resolve_active_brush_tip();
+                let masked_custom_mask = self.resolve_active_masked_brush_mask();
+                let pattern_raster = self.resolve_active_pattern_raster();
+                let assets = BrushRenderAssets {
+                    masked_custom_mask: masked_custom_mask
+                        .as_ref()
+                        .map(|(w, h, d)| (*w, *h, d.as_slice())),
+                    pattern_raster: pattern_raster
+                        .as_ref()
+                        .map(|(w, h, d)| (*w, *h, d.as_slice())),
+                    rgba_tip: brush_tip
+                        .as_ref()
+                        .and_then(|t| t.rgba_tip.as_ref())
+                        .map(|(w, h, d)| (*w, *h, d.as_slice())),
+                    extra_masks: brush_tip
+                        .as_ref()
+                        .filter(|t| !t.extra_masks.is_empty())
+                        .map(|t| t.extra_masks.as_slice()),
+                    frame_selection_mode: brush_tip
+                        .as_ref()
+                        .map(|t| t.frame_selection_mode)
+                        .unwrap_or(0),
+                };
                 let layer_id = session.layer_id.clone();
 
-                let doc = self.active_doc_mut();
-                doc.begin_tile_undo(&layer_id, history_limit);
+                self.active_doc_mut().begin_tile_undo(&layer_id, history_limit);
                 if sampled.len() >= 2 {
                     let mut batch = Vec::new();
                     let mut residual = 0.0f32;
@@ -10994,26 +11732,28 @@ impl CoreState {
                                 });
                             }
                         }
-                        doc.draw_brush_points_with_hollow(
+                        self.render_hollow_stroke_points_sym(
                             &layer_id,
                             &batch,
                             primary_color,
                             params,
-                            is_erase,
                             custom_mask.as_ref(),
+                            false,
+                            assets,
                         );
                     } else {
-                        doc.draw_brush_points(
+                        self.draw_brush_points_sym(
                             &layer_id,
                             &batch,
                             primary_color,
                             params,
                             is_erase,
                             custom_mask.as_ref(),
+                            assets,
                         );
                         if residual >= (end_step * 0.25).min(0.5) {
                             if let Some(last_pt) = sampled.last() {
-                                doc.draw_brush_stamp_params(
+                                self.draw_brush_stamp_sym(
                                     &layer_id,
                                     last_pt.position.x as f32,
                                     last_pt.position.y as f32,
@@ -11023,11 +11763,13 @@ impl CoreState {
                                     is_erase,
                                     custom_mask.as_ref(),
                                     (sampled.len() as u32).wrapping_add(1),
+                                    assets,
                                 );
                             }
                         }
                     }
                 }
+                let doc = self.active_doc_mut();
                 doc.commit_tile_undo(history_limit);
                 // Advance anchor to `end` for continuous multi-segment curve drawing.
                 doc.curve_pen_state = CurvePenInteractiveState {
@@ -11297,17 +12039,18 @@ impl CoreState {
                 rot_sin: 0.0,
                 rot_cos: 1.0,
             });
-            self.active_doc_mut().render_hollow_stroke_points(
+            self.render_hollow_stroke_points_sym(
                 &session.layer_id,
                 &session.hollow_stamp_points,
                 session.stroke_color_argb,
                 params,
                 session.custom_mask.as_ref(),
                 false,
+                session.brush_assets(),
             );
         } else if !params.snap_to_pixel {
             let canvas_rot = self.active_doc().view_rotation_deg;
-            let dab = make_krita_dab_for_session(
+            let (dab, dab_col) = make_brush_dab_for_session(
                 session,
                 session.anchor_point.x as f32,
                 session.anchor_point.y as f32,
@@ -11316,20 +12059,28 @@ impl CoreState {
                 session.last_drawing_speed,
                 session.last_tilt_x,
                 session.last_tilt_y,
+                session.last_barrel_rotation_deg,
                 session.last_drawing_angle,
                 canvas_rot,
                 params,
+                session.stroke_color_argb,
             );
-            self.active_doc_mut().draw_krita_dabs(
+            let single_col = dab_col.map(|c| [c]);
+            let mut smudge_state = std::mem::take(&mut session.smudge_state);
+            self.draw_brush_dabs_sym(
                 &session.layer_id,
                 &[dab],
+                single_col.as_ref().map(|a| a.as_slice()),
                 session.stroke_color_argb,
                 params,
                 session.is_erase,
                 session.custom_mask.as_ref(),
+                session.brush_assets(),
+                Some(&mut smudge_state),
             );
+            session.smudge_state = smudge_state;
         } else {
-            self.active_doc_mut().draw_brush_stamp_params(
+            self.draw_brush_stamp_sym(
                 &session.layer_id,
                 session.anchor_point.x as f32,
                 session.anchor_point.y as f32,
@@ -11339,6 +12090,7 @@ impl CoreState {
                 session.is_erase,
                 session.custom_mask.as_ref(),
                 session.seed,
+                session.brush_assets(),
             );
         }
     }
@@ -11365,7 +12117,8 @@ impl CoreState {
         let min_r = if session.uses_device_pressure { 0.02 } else { 0.25 };
         if !params.is_hollow_active(session.is_erase) && !params.snap_to_pixel {
             let canvas_rot = self.active_doc().view_rotation_deg;
-            session.krita_scratch_dabs.clear();
+            session.scratch_dabs.clear();
+            session.scratch_colors.clear();
             let mut residual = session.stroke_residual as f32;
             let mut cur_pt = p0;
             let mut cur_r = r0.max(min_r);
@@ -11373,7 +12126,7 @@ impl CoreState {
                 let t = step_idx as f64 / subdivs as f64;
                 let next_pt = p0.lerp(p1, t);
                 let next_r = (r0 + (r1 - r0) * t as f32).max(min_r);
-                sample_krita_dabs_along_chord(
+                sample_brush_dabs_along_chord(
                     session,
                     cur_pt.x as f32,
                     cur_pt.y as f32,
@@ -11389,8 +12142,11 @@ impl CoreState {
                     session.last_tilt_x,
                     session.last_tilt_y,
                     session.last_tilt_y,
+                    session.last_barrel_rotation_deg,
+                    session.last_barrel_rotation_deg,
                     canvas_rot,
                     params,
+                    session.stroke_color_argb,
                     &mut residual,
                 );
                 cur_pt = next_pt;
@@ -11404,17 +12160,25 @@ impl CoreState {
                 }
             }
             session.stroke_residual = residual as f64;
-            if session.krita_scratch_dabs.is_empty() {
+            if session.scratch_dabs.is_empty() {
                 return false;
             }
-            return self.active_doc_mut().draw_krita_dabs(
+            let dab_colors = (!session.scratch_colors.is_empty())
+                .then_some(session.scratch_colors.as_slice());
+            let mut smudge_state = std::mem::take(&mut session.smudge_state);
+            let ok = self.draw_brush_dabs_sym(
                 &session.layer_id,
-                &session.krita_scratch_dabs,
+                &session.scratch_dabs,
+                dab_colors,
                 session.stroke_color_argb,
                 params,
                 session.is_erase,
                 session.custom_mask.as_ref(),
+                session.brush_assets(),
+                Some(&mut smudge_state),
             );
+            session.smudge_state = smudge_state;
+            return ok;
         }
         session.scratch_stamp_points.clear();
         let cm_dims = session.custom_mask.as_ref().map(|(w, h, _)| (*w, *h));
@@ -11472,22 +12236,24 @@ impl CoreState {
             session
                 .hollow_stamp_points
                 .extend_from_slice(&session.scratch_stamp_points);
-            self.active_doc_mut().render_hollow_stroke_points(
+            self.render_hollow_stroke_points_sym(
                 &session.layer_id,
                 &session.hollow_stamp_points,
                 session.stroke_color_argb,
                 params,
                 session.custom_mask.as_ref(),
                 true,
+                session.brush_assets(),
             )
         } else {
-            self.active_doc_mut().draw_brush_points(
+            self.draw_brush_points_sym(
                 &session.layer_id,
                 &session.scratch_stamp_points,
                 session.stroke_color_argb,
                 params,
                 session.is_erase,
                 session.custom_mask.as_ref(),
+                session.brush_assets(),
             )
         }
     }
@@ -11510,7 +12276,7 @@ impl CoreState {
             return false;
         }
         let max_r = p0.radius.abs().max(p1.radius.abs()).max(0.5);
-        let approx_step = krita_directional_spacing(
+        let approx_step = directional_spacing(
             max_r * 2.0,
             max_r * 2.0 * params.ratio,
             params.use_auto_spacing,
@@ -11535,7 +12301,8 @@ impl CoreState {
 
         if !params.is_hollow_active(session.is_erase) && !params.snap_to_pixel {
             let canvas_rot = self.active_doc().view_rotation_deg;
-            session.krita_scratch_dabs.clear();
+            session.scratch_dabs.clear();
+            session.scratch_colors.clear();
             let mut residual = session.stroke_residual as f32;
             let mut cur_pt = p0.pos;
             let mut cur_r = p0.radius.max(min_r);
@@ -11560,7 +12327,11 @@ impl CoreState {
                 let tx1 = p0.tilt_x + (p1.tilt_x - p0.tilt_x) * t;
                 let ty0 = p0.tilt_y + (p1.tilt_y - p0.tilt_y) * prev_t;
                 let ty1 = p0.tilt_y + (p1.tilt_y - p0.tilt_y) * t;
-                sample_krita_dabs_along_chord(
+                let br0 = p0.barrel_rotation_deg
+                    + (p1.barrel_rotation_deg - p0.barrel_rotation_deg) * prev_t;
+                let br1 =
+                    p0.barrel_rotation_deg + (p1.barrel_rotation_deg - p0.barrel_rotation_deg) * t;
+                sample_brush_dabs_along_chord(
                     session,
                     cur_pt.x as f32,
                     cur_pt.y as f32,
@@ -11576,8 +12347,11 @@ impl CoreState {
                     tx1,
                     ty0,
                     ty1,
+                    br0,
+                    br1,
                     canvas_rot,
                     params,
+                    session.stroke_color_argb,
                     &mut residual,
                 );
                 cur_pt = next_pt;
@@ -11592,17 +12366,25 @@ impl CoreState {
                 }
             }
             session.stroke_residual = residual as f64;
-            if session.krita_scratch_dabs.is_empty() {
+            if session.scratch_dabs.is_empty() {
                 return false;
             }
-            return self.active_doc_mut().draw_krita_dabs(
+            let dab_colors = (!session.scratch_colors.is_empty())
+                .then_some(session.scratch_colors.as_slice());
+            let mut smudge_state = std::mem::take(&mut session.smudge_state);
+            let ok = self.draw_brush_dabs_sym(
                 &session.layer_id,
-                &session.krita_scratch_dabs,
+                &session.scratch_dabs,
+                dab_colors,
                 session.stroke_color_argb,
                 params,
                 session.is_erase,
                 session.custom_mask.as_ref(),
+                session.brush_assets(),
+                Some(&mut smudge_state),
             );
+            session.smudge_state = smudge_state;
+            return ok;
         }
 
         session.scratch_stamp_points.clear();
@@ -11784,7 +12566,7 @@ impl CoreState {
     ) {
         let min_r = if session.uses_device_pressure { 0.02 } else { 0.5 };
         let r = session.last_radius.abs().max(min_r);
-        let step = krita_directional_spacing(
+        let step = directional_spacing(
             r * 2.0,
             r * 2.0 * params.ratio,
             params.use_auto_spacing,
@@ -11809,17 +12591,18 @@ impl CoreState {
                     rot_sin: 0.0,
                     rot_cos: 1.0,
                 });
-                self.active_doc_mut().render_hollow_stroke_points(
+                self.render_hollow_stroke_points_sym(
                     &session.layer_id,
                     &session.hollow_stamp_points,
                     session.stroke_color_argb,
                     params,
                     session.custom_mask.as_ref(),
                     true,
+                    session.brush_assets(),
                 );
             } else if !params.snap_to_pixel {
                 let canvas_rot = self.active_doc().view_rotation_deg;
-                let dab = make_krita_dab_for_session(
+                let (dab, dab_col) = make_brush_dab_for_session(
                     session,
                     session.last_point.x as f32,
                     session.last_point.y as f32,
@@ -11828,20 +12611,28 @@ impl CoreState {
                     session.last_drawing_speed,
                     session.last_tilt_x,
                     session.last_tilt_y,
+                    session.last_barrel_rotation_deg,
                     session.last_drawing_angle,
                     canvas_rot,
                     params,
+                    session.stroke_color_argb,
                 );
-                self.active_doc_mut().draw_krita_dabs(
+                let single_col = dab_col.map(|c| [c]);
+                let mut smudge_state = std::mem::take(&mut session.smudge_state);
+                self.draw_brush_dabs_sym(
                     &session.layer_id,
                     &[dab],
+                    single_col.as_ref().map(|a| a.as_slice()),
                     session.stroke_color_argb,
                     params,
                     session.is_erase,
                     session.custom_mask.as_ref(),
+                    session.brush_assets(),
+                    Some(&mut smudge_state),
                 );
+                session.smudge_state = smudge_state;
             } else {
-                self.active_doc_mut().draw_brush_stamp_params(
+                self.draw_brush_stamp_sym(
                     &session.layer_id,
                     session.last_point.x as f32,
                     session.last_point.y as f32,
@@ -11851,6 +12642,7 @@ impl CoreState {
                     session.is_erase,
                     session.custom_mask.as_ref(),
                     session.seed,
+                    session.brush_assets(),
                 );
             }
             session.stroke_residual = 0.0;
@@ -12281,6 +13073,32 @@ impl CoreState {
             _ => self.prefs.pen_stroke_width,
         };
 
+        let sym_mode_str = match self.symmetry.mode {
+            SymmetryMode::Off => "off",
+            SymmetryMode::Vertical => "vertical",
+            SymmetryMode::Horizontal => "horizontal",
+            SymmetryMode::Both => "both",
+            SymmetryMode::Radial => "radial",
+        };
+        let sym_visible = self.symmetry.enabled
+            && self.symmetry.visible
+            && self.symmetry.mode != SymmetryMode::Off;
+        let sym_lines: Vec<serde_json::Value> = if sym_visible {
+            symmetry_guide_lines(&self.symmetry, doc.width as f64, doc.height as f64)
+                .into_iter()
+                .map(|(x0, y0, x1, y1)| {
+                    json!({
+                        "x0": x0,
+                        "y0": y0,
+                        "x1": x1,
+                        "y1": y1,
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         json!({
             "doc_id": doc.id,
             "revision": doc.revision,
@@ -12319,6 +13137,14 @@ impl CoreState {
                 "lines": perspective_lines,
                 "handles": perspective_handles,
             },
+            "symmetry": {
+                "visible": sym_visible,
+                "mode": sym_mode_str,
+                "axisX": self.symmetry.axis_x,
+                "axisY": self.symmetry.axis_y,
+                "radialCount": self.symmetry.radial_count,
+                "lines": sym_lines,
+            },
             "perspective_pen_preview": perspective_pen_preview,
             "free_transform": free_transform,
             "curve_points": curve_points,
@@ -12329,7 +13155,7 @@ impl CoreState {
         .to_string()
     }
 
-    fn resolve_active_custom_brush_mask(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+    fn resolve_active_brush_tip(&mut self) -> Option<ResolvedBrushTip> {
         let sel = self.brush_library.selected_id();
         let shape_id_owned = {
             let preset = self.brush_library.presets().iter().find(|p| p.id == sel);
@@ -12347,7 +13173,1038 @@ impl CoreState {
             .shape_library_mut()
             .load_raster(&shape_id_owned, Some(128))
             .ok()?;
+        let packed0 = raster.packed_mask();
+        let mut extra_masks = Vec::new();
+        if !raster.extra_frames.is_empty() {
+            extra_masks.push((raster.width, raster.height, packed0.clone()));
+            for (fw, fh, fa, fs) in &raster.extra_frames {
+                let n = fa.len().min(fs.len());
+                let mut packed = Vec::with_capacity(n * 2);
+                for i in 0..n {
+                    packed.push(fa[i]);
+                    packed.push(fs[i]);
+                }
+                extra_masks.push((*fw, *fh, packed));
+            }
+        }
+        let rgba_tip = raster.rgba.as_ref().map(|px| (raster.width, raster.height, px.clone()));
+        Some(ResolvedBrushTip {
+            custom_mask: (raster.width, raster.height, packed0),
+            rgba_tip,
+            extra_masks,
+            frame_selection_mode: raster.frame_selection_mode,
+        })
+    }
+
+    fn resolve_active_custom_brush_mask(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+        self.resolve_active_brush_tip().map(|tip| tip.custom_mask)
+    }
+
+    fn resolve_active_masked_brush_mask(&mut self) -> Option<(u32, u32, Vec<u8>)> {
+        let sel = self.brush_library.selected_id();
+        let shape_id_owned = {
+            let preset = self.brush_library.presets().iter().find(|p| p.id == sel)?;
+            if !preset.masked_brush_enabled {
+                return None;
+            }
+            let shape_id = preset.masked_brush_shape_id.as_deref()?;
+            if matches!(shape_id, "" | "circle" | "triangle" | "square" | "star") {
+                return None;
+            }
+            shape_id.to_string()
+        };
+        let raster = self
+            .brush_library
+            .shape_library_mut()
+            .load_raster(&shape_id_owned, Some(128))
+            .ok()?;
         Some((raster.width, raster.height, raster.packed_mask()))
+    }
+
+    fn resolve_active_pattern_raster(&self) -> Option<(u32, u32, Vec<u8>)> {
+        let sel = self.brush_library.selected_id();
+        let preset = self.brush_library.presets().iter().find(|p| p.id == sel)?;
+        if !preset.pattern_enabled {
+            return None;
+        }
+        let pid = preset.pattern_id.as_deref().unwrap_or("paper_fine");
+        let raster = self
+            .pattern_library
+            .get_raster(pid)
+            .or_else(|| self.pattern_library.get_raster("paper_fine"))?;
+        Some((raster.width, raster.height, raster.gray.clone()))
+    }
+
+    fn import_mrb_bytes_with_pack(
+        &mut self,
+        bytes: &[u8],
+        pack_tag: Option<(&str, &str)>,
+    ) -> Result<BrushPreset, String> {
+        if let Some((pack_id, pack_name)) = pack_tag {
+            let mut pkg = BrushPackageCodec::decode(bytes).map_err(|e| e.to_string())?;
+            pkg.preset.pack_id = Some(pack_id.to_string());
+            pkg.preset.pack_name = Some(pack_name.to_string());
+            let tagged_bytes = BrushPackageCodec::encode_with_masked_shape(
+                &pkg.preset,
+                pkg.shape_bytes.as_deref(),
+                pkg.shape_file_name.as_deref(),
+                pkg.shape_type,
+                pkg.masked_shape_bytes.as_deref(),
+                pkg.masked_shape_file_name.as_deref(),
+                pkg.masked_shape_type,
+                pkg.localizations.as_ref(),
+                pkg.localization_file_name.as_deref(),
+                true,
+            )
+            .map_err(|e| e.to_string())?;
+            return self
+                .brush_library
+                .import_mrb_bytes(&tagged_bytes)
+                .map_err(|e| e.to_string());
+        }
+        self.brush_library
+            .import_mrb_bytes(bytes)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn import_kpp_bytes_into_library(
+        &mut self,
+        bytes: &[u8],
+        file_name: Option<&str>,
+        extra_resources: Option<&PresetExternalResources>,
+    ) -> Result<(BrushPreset, Vec<String>), String> {
+        self.import_kpp_bytes_into_library_with_pack(bytes, file_name, extra_resources, None)
+    }
+
+    fn import_kpp_bytes_into_library_with_pack(
+        &mut self,
+        bytes: &[u8],
+        file_name: Option<&str>,
+        extra_resources: Option<&PresetExternalResources>,
+        pack_tag: Option<(&str, &str)>,
+    ) -> Result<(BrushPreset, Vec<String>), String> {
+        let mut used_ids: std::collections::HashSet<String> = self
+            .brush_library
+            .presets()
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+        let mut used_names: std::collections::HashSet<String> = self
+            .brush_library
+            .presets()
+            .iter()
+            .map(|p| p.name.clone())
+            .collect();
+        let res = convert_kpp_bytes_to_mrb_with_resources(
+            bytes,
+            file_name,
+            extra_resources,
+            &mut used_ids,
+            &mut used_names,
+        )?;
+        let mut preset = self.import_mrb_bytes_with_pack(&res.package_bytes, pack_tag)?;
+        if let Some((pat_name, pat_bytes)) = res.embedded_pattern_png {
+            if let Ok(pat_def) = self
+                .pattern_library
+                .import_pattern_bytes(&pat_name, &pat_bytes)
+            {
+                preset.pattern_id = Some(pat_def.id);
+                if let Ok(updated) = self.brush_library.save_preset(preset.clone()) {
+                    preset = updated;
+                }
+            }
+        }
+        Ok((preset, res.warnings))
+    }
+
+    pub fn import_myb_bytes_into_library(
+        &mut self,
+        bytes: &[u8],
+        file_name: Option<&str>,
+    ) -> Result<BrushPreset, String> {
+        self.import_myb_bytes_into_library_with_pack(bytes, file_name, None)
+    }
+
+    fn import_myb_bytes_into_library_with_pack(
+        &mut self,
+        bytes: &[u8],
+        file_name: Option<&str>,
+        pack_tag: Option<(&str, &str)>,
+    ) -> Result<BrushPreset, String> {
+        let mut used_ids: std::collections::HashSet<String> = self
+            .brush_library
+            .presets()
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+        let mut used_names: std::collections::HashSet<String> = self
+            .brush_library
+            .presets()
+            .iter()
+            .map(|p| p.name.clone())
+            .collect();
+        let res = convert_myb_bytes_to_mrb(bytes, file_name, &mut used_ids, &mut used_names)?;
+        self.import_mrb_bytes_with_pack(&res.package_bytes, pack_tag)
+    }
+
+    pub fn import_kpp_bundle_bytes_into_library(
+        &mut self,
+        bytes: &[u8],
+        bundle_name: Option<&str>,
+        extra_resources: Option<&PresetExternalResources>,
+    ) -> Result<(Vec<BrushPreset>, usize, Vec<String>), String> {
+        self.import_kpp_bundle_bytes_into_library_with_pack(
+            bytes,
+            bundle_name,
+            extra_resources,
+            None,
+        )
+    }
+
+    fn import_kpp_bundle_bytes_into_library_with_pack(
+        &mut self,
+        bytes: &[u8],
+        bundle_name: Option<&str>,
+        extra_resources: Option<&PresetExternalResources>,
+        pack_tag: Option<(&str, &str)>,
+    ) -> Result<(Vec<BrushPreset>, usize, Vec<String>), String> {
+        let mut used_ids: std::collections::HashSet<String> = self
+            .brush_library
+            .presets()
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+        let mut used_names: std::collections::HashSet<String> = self
+            .brush_library
+            .presets()
+            .iter()
+            .map(|p| p.name.clone())
+            .collect();
+        let res = import_kpp_bundle_bytes(
+            bytes,
+            bundle_name,
+            extra_resources,
+            &mut used_ids,
+            &mut used_names,
+        )?;
+        let mut patterns_imported = 0usize;
+        let mut pattern_name_map: HashMap<String, String> = HashMap::new();
+        for (pat_name, pat_bytes) in &res.patterns {
+            if let Ok(pat_def) = self
+                .pattern_library
+                .import_pattern_bytes(pat_name, pat_bytes)
+            {
+                patterns_imported += 1;
+                pattern_name_map.insert(pat_name.to_ascii_lowercase(), pat_def.id.clone());
+                if let Some(stem) = Path::new(pat_name).file_stem().and_then(|s| s.to_str()) {
+                    pattern_name_map.insert(stem.to_ascii_lowercase(), pat_def.id);
+                }
+            }
+        }
+        let mut imported = Vec::with_capacity(res.presets.len());
+        for item in res.presets {
+            let Ok(mut preset) = self.import_mrb_bytes_with_pack(&item.package_bytes, pack_tag)
+            else {
+                continue;
+            };
+            if let Some((pat_name, pat_bytes)) = item.embedded_pattern_png {
+                let lower = pat_name.to_ascii_lowercase();
+                let stem = Path::new(&pat_name)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
+                let resolved_pid = pattern_name_map
+                    .get(&lower)
+                    .or_else(|| pattern_name_map.get(&stem))
+                    .cloned()
+                    .or_else(|| {
+                        self.pattern_library
+                            .import_pattern_bytes(&pat_name, &pat_bytes)
+                            .ok()
+                            .map(|d| {
+                                patterns_imported += 1;
+                                pattern_name_map.insert(lower, d.id.clone());
+                                if !stem.is_empty() {
+                                    pattern_name_map.insert(stem, d.id.clone());
+                                }
+                                d.id
+                            })
+                    });
+                if let Some(pid) = resolved_pid {
+                    preset.pattern_id = Some(pid);
+                    if let Ok(updated) = self.brush_library.save_preset(preset.clone()) {
+                        preset = updated;
+                    }
+                }
+            }
+            imported.push(preset);
+        }
+        Ok((imported, patterns_imported, res.warnings))
+    }
+
+    pub fn import_pending_plugin_brushes(
+        &mut self,
+        pending: Vec<PendingBrushPackageImport>,
+    ) -> usize {
+        if pending.is_empty() {
+            return 0;
+        }
+        let mut total_imported = 0usize;
+        let mut any_patterns = false;
+        let mut last_imported_id: Option<String> = None;
+        let mut last_pack_title = String::new();
+
+        for pkg in pending {
+            let pack_tag = Some((pkg.plugin_id.as_str(), pkg.title.as_str()));
+            // Replace any previously mounted presets from this same pack id before importing.
+            let stale_ids: Vec<String> = self
+                .brush_library
+                .presets()
+                .iter()
+                .filter(|p| {
+                    p.pack_id.as_deref() == Some(pkg.plugin_id.as_str())
+                        && !self.brush_library.is_built_in(&p.id)
+                })
+                .map(|p| p.id.clone())
+                .collect();
+            for stale_id in stale_ids {
+                let _ = self.brush_library.remove_preset(&stale_id);
+            }
+
+            last_pack_title = pkg.title.clone();
+            let mut resources = PresetExternalResources::new();
+            for (name, data) in &pkg.external_brushes {
+                resources.insert_brush(name, data.clone());
+            }
+            for (name, data) in &pkg.external_patterns {
+                resources.insert_pattern(name, data.clone());
+                if self.pattern_library.import_pattern_bytes(name, data).is_ok() {
+                    any_patterns = true;
+                }
+            }
+            #[cfg(not(target_family = "wasm"))]
+            resources.merge_from(env_external_brush_resources());
+
+            for (rel_path, data) in &pkg.brush_files {
+                let lower = rel_path.to_ascii_lowercase();
+                let fname = rel_path.rsplit(['/', '\\']).next().unwrap_or(rel_path);
+                if lower.ends_with(".mrb") {
+                    if let Ok(preset) = self.import_mrb_bytes_with_pack(data, pack_tag) {
+                        last_imported_id = Some(preset.id);
+                        total_imported += 1;
+                    }
+                } else if lower.ends_with(".kpp") {
+                    if let Ok((preset, _)) = self.import_kpp_bytes_into_library_with_pack(
+                        data,
+                        Some(fname),
+                        Some(&resources),
+                        pack_tag,
+                    ) {
+                        if preset.pattern_enabled {
+                            any_patterns = true;
+                        }
+                        last_imported_id = Some(preset.id);
+                        total_imported += 1;
+                    }
+                } else if lower.ends_with(".bundle") {
+                    if let Ok((presets, pat_cnt, _)) = self
+                        .import_kpp_bundle_bytes_into_library_with_pack(
+                            data,
+                            Some(fname),
+                            Some(&resources),
+                            pack_tag,
+                        )
+                    {
+                        if pat_cnt > 0 {
+                            any_patterns = true;
+                        }
+                        if let Some(last) = presets.last() {
+                            last_imported_id = Some(last.id.clone());
+                        }
+                        total_imported += presets.len();
+                    }
+                } else if lower.ends_with(".myb") {
+                    if let Ok(preset) = self.import_myb_bytes_into_library_with_pack(
+                        data,
+                        Some(fname),
+                        pack_tag,
+                    ) {
+                        last_imported_id = Some(preset.id);
+                        total_imported += 1;
+                    }
+                }
+            }
+        }
+
+        if any_patterns {
+            self.refresh_brush_pattern_previews();
+        }
+        if let Some(sel_id) = last_imported_id {
+            self.brush_library.select_preset(&sel_id);
+            let preset = self.active_brush_preset();
+            self.prefs.pen_antialias_level = preset.antialias_level.clamp(0, 9) as u8;
+            self.sync_brush_editor_draft_from_id(&sel_id);
+            self.save_brush_library_state_wasm_if_needed();
+            self.status_notice = format!(
+                "已从笔刷包「{}」导入 {} 个笔刷",
+                last_pack_title, total_imported
+            );
+        }
+        total_imported
+    }
+
+    /// Synchronize `brush_library` with installed & enabled brush pack plugins:
+    /// - Removes presets belonging to disabled or uninstalled `pack_id`s (preserving built-in & user brushes).
+    /// - Imports pending newly-installed brush packs and mounts any enabled brush pack whose presets
+    ///   are not yet present in `brush_library` (skipping already-mounted enabled packs for fast startup).
+    /// Returns the number of newly mounted presets.
+    pub fn sync_brush_pack_plugins(&mut self) -> usize {
+        let pending = self.plugins.take_pending_brush_imports();
+        let pending_ids: std::collections::HashSet<String> =
+            pending.iter().map(|p| p.plugin_id.clone()).collect();
+
+        let installed_packs = self.plugins.installed_brush_packs();
+        let enabled_pack_ids: std::collections::HashSet<String> = installed_packs
+            .iter()
+            .filter(|p| p.enabled)
+            .map(|p| p.plugin_id.clone())
+            .collect();
+
+        // 1. Remove presets belonging to disabled, uninstalled, or re-installed packs.
+        let remove_ids: Vec<String> = self
+            .brush_library
+            .presets()
+            .iter()
+            .filter(|p| {
+                !self.brush_library.is_built_in(&p.id)
+                    && p.pack_id.as_deref().is_some_and(|pid| {
+                        !enabled_pack_ids.contains(pid) || pending_ids.contains(pid)
+                    })
+            })
+            .map(|p| p.id.clone())
+            .collect();
+
+        let mut removed_any = false;
+        for id in remove_ids {
+            if self.brush_library.remove_preset(&id).unwrap_or(false) {
+                removed_any = true;
+            }
+        }
+
+        // 2. Collect brush packs to mount: newly-installed enabled packs + any enabled pack
+        //    not yet mounted in `brush_library` (skip already-mounted enabled packs for instant boot).
+        let mut to_import: Vec<PendingBrushPackageImport> = Vec::new();
+        for pkg in pending {
+            if enabled_pack_ids.contains(&pkg.plugin_id) {
+                to_import.push(pkg);
+            }
+        }
+
+        let mounted_pack_ids: std::collections::HashSet<String> = self
+            .brush_library
+            .presets()
+            .iter()
+            .filter_map(|p| p.pack_id.clone())
+            .collect();
+
+        for pack in &installed_packs {
+            if !pack.enabled || pending_ids.contains(&pack.plugin_id) {
+                continue;
+            }
+            if mounted_pack_ids.contains(&pack.plugin_id) {
+                continue;
+            }
+            if let Some(import_payload) = self.plugins.load_brush_package_import(&pack.plugin_id) {
+                to_import.push(import_payload);
+            }
+        }
+
+        let imported = self.import_pending_plugin_brushes(to_import);
+        if removed_any && imported == 0 {
+            let sel_id = self.brush_library.selected_id().to_string();
+            let preset = self.active_brush_preset();
+            self.prefs.pen_antialias_level = preset.antialias_level.clamp(0, 9) as u8;
+            self.sync_brush_editor_draft_from_id(&sel_id);
+            self.save_brush_library_state_wasm_if_needed();
+        }
+        imported
+    }
+
+    pub fn drain_and_import_pending_plugin_brushes(&mut self) -> usize {
+        self.sync_brush_pack_plugins()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upload_brush_to_plugin_repo(
+        &mut self,
+        id: String,
+        name: String,
+        author: String,
+        version: String,
+        description: String,
+        source_path: String,
+        use_selected_brush: bool,
+        repo_or_output_dir: String,
+    ) -> Result<(), CommandError> {
+        self.plugins.brush_upload_busy = true;
+        self.plugins.brush_upload_error.clear();
+        self.plugins.brush_upload_status = "正在打包笔刷资源…".to_string();
+        self.plugins.brush_upload_output_path.clear();
+
+        let result = self.upload_brush_to_plugin_repo_inner(
+            id,
+            name,
+            author,
+            version,
+            description,
+            source_path,
+            use_selected_brush,
+            repo_or_output_dir,
+        );
+        self.plugins.brush_upload_busy = false;
+        match result {
+            Ok((status, out_path)) => {
+                self.plugins.brush_upload_status = status.clone();
+                self.plugins.brush_upload_output_path = out_path;
+                self.plugins.brush_upload_error.clear();
+                self.status_notice = status;
+                Ok(())
+            }
+            Err(err) => {
+                self.plugins.brush_upload_error = err.clone();
+                self.plugins.brush_upload_status.clear();
+                self.status_notice = format!("上传笔刷包失败: {err}");
+                Err(CommandError::new("brush_upload_failed", err))
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn upload_brush_to_plugin_repo_inner(
+        &mut self,
+        id: String,
+        name: String,
+        author: String,
+        version: String,
+        description: String,
+        source_path: String,
+        use_selected_brush: bool,
+        repo_or_output_dir: String,
+    ) -> Result<(String, String), String> {
+        let selected_preset = self.active_brush_preset();
+        let trimmed_source = source_path.trim();
+        let source_stem = if !trimmed_source.is_empty() {
+            let disp = file_io::display_name(trimmed_source);
+            Path::new(&disp)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        } else {
+            String::new()
+        };
+
+        let resolved_name = if !name.trim().is_empty() {
+            name.trim().to_string()
+        } else if use_selected_brush {
+            selected_preset.name.clone()
+        } else if !source_stem.is_empty() {
+            source_stem.clone()
+        } else {
+            "Custom Brush Pack".to_string()
+        };
+
+        let raw_id = if !id.trim().is_empty() {
+            id.trim().to_string()
+        } else if !resolved_name.trim().is_empty() {
+            resolved_name.clone()
+        } else if use_selected_brush {
+            selected_preset.id.clone()
+        } else {
+            "custom_brush_pack".to_string()
+        };
+        let clean_id = sanitize_brush_pack_id(&raw_id);
+        if !is_valid_plugin_id(&clean_id) {
+            return Err(format!("笔刷包 ID 非法: {clean_id}"));
+        }
+
+        let resolved_version = if version.trim().is_empty() {
+            "1.0.0".to_string()
+        } else {
+            version.trim().to_string()
+        };
+        let resolved_author = if author.trim().is_empty() {
+            "MisaRin User".to_string()
+        } else {
+            author.trim().to_string()
+        };
+        let resolved_desc = description.trim().to_string();
+
+        let mut pack_files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        let mut has_mrb = false;
+        let mut has_kpp = false;
+        let mut brush_count = 0u32;
+        let mut first_kpp_bytes: Option<Vec<u8>> = None;
+
+        if use_selected_brush {
+            let shape_id = selected_preset.resolved_shape_id();
+            let (shape_bytes, shape_file_name, shape_type) =
+                if let Some(def) = self.brush_library.shape_library().resolve(&shape_id) {
+                    let bytes = self.brush_library.shape_library().load_shape_bytes(&def.id).ok();
+                    let file_name = def
+                        .file_path
+                        .as_ref()
+                        .and_then(|p| p.file_name())
+                        .and_then(|n| n.to_str())
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| format!("{}.{}", def.id, def.file_type.as_str()));
+                    (bytes, Some(file_name), Some(def.file_type))
+                } else {
+                    (None, None, None)
+                };
+            let (masked_bytes, masked_file_name, masked_type) =
+                if let Some(ref m_id) = selected_preset.masked_brush_shape_id {
+                    if let Some(def) = self.brush_library.shape_library().resolve(m_id) {
+                        let bytes = self
+                            .brush_library
+                            .shape_library()
+                            .load_shape_bytes(&def.id)
+                            .ok();
+                        let file_name = def
+                            .file_path
+                            .as_ref()
+                            .and_then(|p| p.file_name())
+                            .and_then(|n| n.to_str())
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| format!("{}.{}", def.id, def.file_type.as_str()));
+                        (bytes, Some(file_name), Some(def.file_type))
+                    } else {
+                        (None, None, None)
+                    }
+                } else {
+                    (None, None, None)
+                };
+            let mrb_bytes = BrushPackageCodec::encode_with_masked_shape(
+                &selected_preset,
+                shape_bytes.as_deref(),
+                shape_file_name.as_deref(),
+                shape_type,
+                masked_bytes.as_deref(),
+                masked_file_name.as_deref(),
+                masked_type,
+                None,
+                None,
+                true,
+            )
+            .map_err(|e| format!("导出当前笔刷失败: {e}"))?;
+            let fname = format!("{}.mrb", sanitize_brush_pack_id(&selected_preset.id));
+            pack_files.insert(fname, mrb_bytes);
+            has_mrb = true;
+            brush_count = brush_count.saturating_add(1);
+        }
+
+        if !trimmed_source.is_empty() {
+            #[cfg(not(target_family = "wasm"))]
+            let resolved_src = if file_io::is_url_target(trimmed_source) {
+                bern::files::file_path(trimmed_source)
+                    .ok_or_else(|| "无法解析源笔刷文件路径".to_string())?
+            } else {
+                PathBuf::from(trimmed_source)
+            };
+
+            #[cfg(not(target_family = "wasm"))]
+            {
+                if resolved_src.is_file() {
+                    let fname = resolved_src
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .ok_or_else(|| "源笔刷文件名无效".to_string())?
+                        .to_string();
+                    let lower = fname.to_ascii_lowercase();
+                    let bytes = std::fs::read(&resolved_src)
+                        .map_err(|e| format!("读取源笔刷文件失败: {e}"))?;
+                    if lower.ends_with(".mrb") {
+                        has_mrb = true;
+                        brush_count = brush_count.saturating_add(1);
+                        pack_files.insert(fname, bytes);
+                    } else if lower.ends_with(".kpp") {
+                        has_kpp = true;
+                        brush_count = brush_count.saturating_add(1);
+                        if first_kpp_bytes.is_none() && bytes.starts_with(b"\x89PNG") {
+                            first_kpp_bytes = Some(bytes.clone());
+                        }
+                        // Include companion brushes/ and patterns/ from sibling directory when present (capped safely).
+                        if let Some(parent) = resolved_src.parent() {
+                            collect_companion_brush_resources(parent, &bytes, &mut pack_files);
+                        }
+                        pack_files.insert(fname, bytes);
+                    } else if lower.ends_with(".bundle") {
+                        has_kpp = true;
+                        let cnt = count_brushes_in_bundle_zip(&bytes).max(1);
+                        brush_count = brush_count.saturating_add(cnt);
+                        if first_kpp_bytes.is_none() {
+                            first_kpp_bytes = extract_first_kpp_from_bundle_zip(&bytes);
+                        }
+                        pack_files.insert(fname, bytes);
+                    } else if lower.ends_with(".myb") {
+                        has_kpp = true;
+                        brush_count = brush_count.saturating_add(1);
+                        pack_files.insert(fname, bytes);
+                    } else {
+                        return Err(format!(
+                            "不支持的笔刷文件类型: {fname}（仅支持 .mrb/.kpp/.bundle/.myb）"
+                        ));
+                    }
+                } else if resolved_src.is_dir() {
+                    let mut dir_entries = Vec::new();
+                    collect_upload_dir_files(&resolved_src, &resolved_src, &mut dir_entries);
+                    for (rel, bytes) in dir_entries {
+                        let lower = rel.to_ascii_lowercase();
+                        if lower.ends_with(".mrb") {
+                            has_mrb = true;
+                            brush_count = brush_count.saturating_add(1);
+                            pack_files.insert(rel, bytes);
+                        } else if lower.ends_with(".kpp") {
+                            has_kpp = true;
+                            brush_count = brush_count.saturating_add(1);
+                            if first_kpp_bytes.is_none() && bytes.starts_with(b"\x89PNG") {
+                                first_kpp_bytes = Some(bytes.clone());
+                            }
+                            pack_files.insert(rel, bytes);
+                        } else if lower.ends_with(".bundle") {
+                            has_kpp = true;
+                            brush_count =
+                                brush_count.saturating_add(count_brushes_in_bundle_zip(&bytes).max(1));
+                            if first_kpp_bytes.is_none() {
+                                first_kpp_bytes = extract_first_kpp_from_bundle_zip(&bytes);
+                            }
+                            pack_files.insert(rel, bytes);
+                        } else if lower.ends_with(".myb") {
+                            has_kpp = true;
+                            brush_count = brush_count.saturating_add(1);
+                            pack_files.insert(rel, bytes);
+                        } else if (lower.starts_with("brushes/") || lower.starts_with("tips/"))
+                            && (lower.ends_with(".gbr")
+                                || lower.ends_with(".gih")
+                                || lower.ends_with(".png")
+                                || lower.ends_with(".svg"))
+                        {
+                            pack_files.insert(rel, bytes);
+                        } else if lower.starts_with("patterns/")
+                            && (lower.ends_with(".pat")
+                                || lower.ends_with(".png")
+                                || lower.ends_with(".jpg")
+                                || lower.ends_with(".jpeg")
+                                || lower.ends_with(".bmp")
+                                || lower.ends_with(".webp"))
+                        {
+                            pack_files.insert(rel, bytes);
+                        }
+                    }
+                } else {
+                    return Err(format!("源笔刷路径不存在: {}", resolved_src.display()));
+                }
+            }
+            #[cfg(target_family = "wasm")]
+            {
+                let fname = file_io::display_name(trimmed_source);
+                let lower = fname.to_ascii_lowercase();
+                let bytes = file_io::read_bytes(trimmed_source)
+                    .map_err(|e| format!("读取源笔刷文件失败: {e}"))?;
+                if lower.ends_with(".mrb") {
+                    has_mrb = true;
+                    brush_count = brush_count.saturating_add(1);
+                } else if lower.ends_with(".kpp") {
+                    has_kpp = true;
+                    brush_count = brush_count.saturating_add(1);
+                    if first_kpp_bytes.is_none() && bytes.starts_with(b"\x89PNG") {
+                        first_kpp_bytes = Some(bytes.clone());
+                    }
+                } else if lower.ends_with(".bundle") {
+                    has_kpp = true;
+                    brush_count =
+                        brush_count.saturating_add(count_brushes_in_bundle_zip(&bytes).max(1));
+                    if first_kpp_bytes.is_none() {
+                        first_kpp_bytes = extract_first_kpp_from_bundle_zip(&bytes);
+                    }
+                } else if lower.ends_with(".myb") {
+                    has_kpp = true;
+                    brush_count = brush_count.saturating_add(1);
+                } else {
+                    return Err(format!("不支持的笔刷文件类型: {fname}"));
+                }
+                pack_files.insert(fname, bytes);
+            }
+        }
+
+        if brush_count == 0 {
+            return Err("未提供可打包的笔刷（请勾选当前笔刷或选择 .mrb/.kpp/.bundle/.myb 路径）".to_string());
+        }
+
+        let brush_format = match (has_mrb, has_kpp) {
+            (true, true) => "mixed",
+            (false, true) => "kpp",
+            _ => "mrb",
+        }
+        .to_string();
+
+        // Generate icon.png (prefer embedded .kpp thumbnail PNG; fallback to rendered stroke preview).
+        let icon_png = if let Some(kpp_png) = first_kpp_bytes {
+            kpp_png
+        } else {
+            let rgba = crate::brush_preview::render_brush_stroke_preview_rgba(
+                &selected_preset,
+                self.brush_library.shape_library_mut(),
+                &self.pattern_library,
+                128,
+                128,
+                0xFF2B_59C3,
+            );
+            encode_png_rgba(&rgba, 128, 128)
+                .map_err(|e| format!("编码笔刷图标 PNG 失败: {e}"))?
+        };
+
+        let pack_json_val = json!({
+            "schema_version": 1,
+            "id": clean_id,
+            "name": resolved_name,
+            "title": resolved_name,
+            "description": resolved_desc,
+            "version": resolved_version,
+            "author": resolved_author,
+            "kind": "brush_pack",
+            "category": "brush",
+            "brush_format": brush_format,
+            "brush_count": brush_count,
+            "minHostVersion": "0.7.0",
+            "icon": "icon.png",
+        });
+        let pack_json_bytes = serde_json::to_vec_pretty(&pack_json_val)
+            .map_err(|e| format!("序列化 pack.json 失败: {e}"))?;
+
+        pack_files.insert("pack.json".to_string(), pack_json_bytes.clone());
+        pack_files.insert("icon.png".to_string(), icon_png.clone());
+
+        // Build deterministic `.msr` ZIP archive.
+        let msr_bytes = {
+            use std::io::Write;
+            let mut cursor = std::io::Cursor::new(Vec::new());
+            {
+                let mut zw = zip::ZipWriter::new(&mut cursor);
+                let opts = zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Deflated)
+                    .last_modified_time(zip::DateTime::default());
+                for (rel_path, data) in &pack_files {
+                    zw.start_file(rel_path, opts)
+                        .map_err(|e| format!("写入 .msr ZIP 条目失败 ({rel_path}): {e}"))?;
+                    zw.write_all(data)
+                        .map_err(|e| format!("写入 .msr ZIP 数据失败 ({rel_path}): {e}"))?;
+                }
+                zw.finish()
+                    .map_err(|e| format!("完成 .msr ZIP 打包失败: {e}"))?;
+            }
+            cursor.into_inner()
+        };
+
+        let sha256 = sha256_hex(&msr_bytes);
+        let size = msr_bytes.len() as u64;
+        let msr_filename = format!("{clean_id}-{resolved_version}.msr");
+
+        let plugins_entry = json!({
+            "id": clean_id,
+            "title": resolved_name,
+            "name": resolved_name,
+            "description": resolved_desc,
+            "version": resolved_version,
+            "author": resolved_author,
+            "kind": "brush_pack",
+            "category": "brush",
+            "brush_format": brush_format,
+            "brush_count": brush_count,
+            "minHostVersion": "0.7.0",
+            "icon": "icon.png",
+            "permissions": [],
+            "package": format!("dist/{msr_filename}"),
+            "path": format!("brushes/{clean_id}"),
+            "sha256": sha256,
+            "size": size,
+        });
+
+        let target_raw = repo_or_output_dir.trim();
+        let env_upload_url = std::env::var("MISARIN_PLUGIN_UPLOAD_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let http_target: Option<String> =
+            if target_raw.starts_with("http://") || target_raw.starts_with("https://") {
+                Some(target_raw.to_string())
+            } else if target_raw.is_empty() {
+                env_upload_url
+            } else {
+                None
+            };
+
+        if let Some(url) = http_target {
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let payload = json!({
+                    "id": clean_id,
+                    "name": resolved_name,
+                    "author": resolved_author,
+                    "version": resolved_version,
+                    "description": resolved_desc,
+                    "kind": "brush_pack",
+                    "category": "brush",
+                    "brush_format": brush_format,
+                    "brush_count": brush_count,
+                    "sha256": sha256,
+                    "size": size,
+                    "package_filename": msr_filename,
+                    "package_base64": encode_base64_standard(&msr_bytes),
+                    "pack_json": pack_json_val,
+                    "plugins_entry": plugins_entry,
+                });
+                let resp = crate::plugin_store::post_brush_pack_upload(&url, &payload)?;
+                let msg = if resp.trim().is_empty() {
+                    format!(
+                        "已上传笔刷包「{}」({} 个笔刷) 至 {}",
+                        resolved_name, brush_count, url
+                    )
+                } else {
+                    format!("已上传笔刷包「{}」: {}", resolved_name, resp.trim())
+                };
+                return Ok((msg, url));
+            }
+            #[cfg(target_family = "wasm")]
+            {
+                let _ = url;
+                return Err("Web 端暂不支持直接 HTTP 上传笔刷包，请使用桌面端".to_string());
+            }
+        }
+
+        #[cfg(target_family = "wasm")]
+        {
+            return Err("Web 端暂不支持写入本地插件仓库目录".to_string());
+        }
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let target_dir = if target_raw.is_empty() {
+                self.user_data_dir.join("brush_uploads").join(&clean_id)
+            } else if file_io::is_url_target(target_raw) {
+                bern::files::file_path(target_raw)
+                    .ok_or_else(|| "无法解析目标目录路径".to_string())?
+            } else {
+                PathBuf::from(target_raw)
+            };
+
+            let is_plugin_repo =
+                target_dir.join("plugins.json").is_file() || target_dir.join("tools/pack.py").is_file();
+
+            if is_plugin_repo {
+                let brush_dir = target_dir.join("brushes").join(&clean_id);
+                if brush_dir.exists() {
+                    std::fs::remove_dir_all(&brush_dir)
+                        .map_err(|e| format!("清理旧仓库笔刷目录失败: {e}"))?;
+                }
+                for (rel_path, data) in &pack_files {
+                    let out_file = brush_dir.join(rel_path);
+                    if let Some(parent) = out_file.parent() {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|e| format!("创建仓库子目录失败: {e}"))?;
+                    }
+                    std::fs::write(&out_file, data)
+                        .map_err(|e| format!("写入仓库笔刷文件失败: {e}"))?;
+                }
+
+                let dist_dir = target_dir.join("dist");
+                std::fs::create_dir_all(&dist_dir)
+                    .map_err(|e| format!("创建 dist 目录失败: {e}"))?;
+                let msr_path = dist_dir.join(&msr_filename);
+                std::fs::write(&msr_path, &msr_bytes)
+                    .map_err(|e| format!("写入 dist/.msr 失败: {e}"))?;
+
+                // Atomically update root `plugins.json`.
+                let index_path = target_dir.join("plugins.json");
+                let mut root_val: Value = if index_path.is_file() {
+                    let txt = std::fs::read_to_string(&index_path)
+                        .map_err(|e| format!("读取 plugins.json 失败: {e}"))?;
+                    serde_json::from_str(&txt)
+                        .map_err(|e| format!("解析 plugins.json 失败: {e}"))?
+                } else {
+                    json!({ "version": 1, "plugins": [] })
+                };
+                if root_val.get("plugins").and_then(|v| v.as_array()).is_none() {
+                    if let Some(obj) = root_val.as_object_mut() {
+                        obj.insert("plugins".to_string(), Value::Array(Vec::new()));
+                    } else {
+                        root_val = json!({ "version": 1, "plugins": [] });
+                    }
+                }
+                if let Some(arr) = root_val.get_mut("plugins").and_then(|v| v.as_array_mut()) {
+                    if let Some(existing) = arr
+                        .iter_mut()
+                        .find(|item| item.get("id").and_then(|v| v.as_str()) == Some(clean_id.as_str()))
+                    {
+                        *existing = plugins_entry;
+                    } else {
+                        arr.push(plugins_entry);
+                    }
+                }
+                let updated_index = serde_json::to_vec_pretty(&root_val)
+                    .map_err(|e| format!("序列化 plugins.json 失败: {e}"))?;
+                let tmp_index =
+                    target_dir.join(format!(".plugins.json.tmp.{}", std::process::id()));
+                std::fs::write(&tmp_index, &updated_index)
+                    .map_err(|e| format!("写入临时 plugins.json 失败: {e}"))?;
+                std::fs::rename(&tmp_index, &index_path)
+                    .map_err(|e| format!("原子替换 plugins.json 失败: {e}"))?;
+
+                let out_str = msr_path.to_string_lossy().into_owned();
+                let msg = format!(
+                    "已写入插件仓库并更新 plugins.json：{}（{} 个笔刷，{}）",
+                    resolved_name,
+                    brush_count,
+                    crate::plugin_store::format_size_label(size)
+                );
+                Ok((msg, out_str))
+            } else {
+                std::fs::create_dir_all(&target_dir)
+                    .map_err(|e| format!("创建输出目录失败: {e}"))?;
+                let brush_dir = target_dir.join("brushes").join(&clean_id);
+                if brush_dir.exists() {
+                    let _ = std::fs::remove_dir_all(&brush_dir);
+                }
+                for (rel_path, data) in &pack_files {
+                    let out_file = brush_dir.join(rel_path);
+                    if let Some(parent) = out_file.parent() {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|e| format!("创建输出子目录失败: {e}"))?;
+                    }
+                    std::fs::write(&out_file, data)
+                        .map_err(|e| format!("写入输出笔刷文件失败: {e}"))?;
+                }
+                let msr_path = target_dir.join(&msr_filename);
+                std::fs::write(&msr_path, &msr_bytes)
+                    .map_err(|e| format!("写入 .msr 笔刷包失败: {e}"))?;
+                let entry_bytes = serde_json::to_vec_pretty(&plugins_entry)
+                    .map_err(|e| format!("序列化 plugins_entry.json 失败: {e}"))?;
+                std::fs::write(target_dir.join("plugins_entry.json"), &entry_bytes)
+                    .map_err(|e| format!("写入 plugins_entry.json 失败: {e}"))?;
+
+                let out_str = msr_path.to_string_lossy().into_owned();
+                let msg = format!(
+                    "已生成笔刷发布包：{}（{} 个笔刷，{}）",
+                    resolved_name,
+                    brush_count,
+                    crate::plugin_store::format_size_label(size)
+                );
+                Ok((msg, out_str))
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -12421,6 +14278,22 @@ impl CoreState {
                 tip_preview_url: self
                     .brush_tip_preview_urls
                     .get(&s.id)
+                    .cloned()
+                    .unwrap_or_else(mem_images::blank_placeholder),
+            })
+            .collect();
+
+        let brush_patterns: Vec<BrushPatternInfo> = self
+            .pattern_library
+            .definitions()
+            .iter()
+            .map(|d| BrushPatternInfo {
+                id: d.id.clone(),
+                name: self.pattern_library.display_name_for(&d.id, locale),
+                is_builtin: d.is_builtin,
+                preview_url: self
+                    .brush_pattern_preview_urls
+                    .get(&d.id)
                     .cloned()
                     .unwrap_or_else(mem_images::blank_placeholder),
             })
@@ -12696,6 +14569,7 @@ impl CoreState {
         let active_layer_opacity_pct = active_layer.map(|l| l.opacity_pct).unwrap_or(100);
         let active_layer_clipping_mask = active_layer.map(|l| l.clipping_mask).unwrap_or(false);
         let active_layer_locked = active_layer.map(|l| l.locked).unwrap_or(false);
+        let active_layer_alpha_lock = active_layer.map(|l| l.alpha_lock).unwrap_or(false);
         let active_layer_is_text = active_layer.map(|l| l.is_text).unwrap_or(false);
 
         State {
@@ -12817,7 +14691,9 @@ impl CoreState {
             selected_brush_name,
             selected_brush_preview_url,
             brush_editor_draft: self.brush_editor_draft.clone(),
+            brush_editor_curve_channel: self.brush_editor_curve_channel.clone(),
             brush_shapes,
+            brush_patterns,
             layers,
             selected_layer_id: doc.selected_layer_id.clone(),
             has_active_layer,
@@ -12828,6 +14704,7 @@ impl CoreState {
             active_layer_opacity_pct,
             active_layer_clipping_mask,
             active_layer_locked,
+            active_layer_alpha_lock,
             active_layer_is_text,
             selection: doc.selection_state(),
             free_transform: doc.free_transform_view(),
@@ -12850,6 +14727,7 @@ impl CoreState {
                 navigator_thumbnail_url: doc.navigator_thumbnail_url.clone(),
             },
             perspective: doc.perspective_state(),
+            symmetry: self.symmetry.clone(),
             color: ColorState {
                 primary_argb: (prim & 0x00FF_FFFF) as i64,
                 primary_hex: argb_to_hex(prim),
@@ -12939,7 +14817,416 @@ impl CoreState {
                 .plugins
                 .build_protocol_state(&self.floating_cards, &self.plugin_modal),
             bedrock_actions: self.bedrock_actions_state.clone(),
+            anime_pose: self.anime_pose_state.clone(),
         }
+    }
+
+    // =========================================================================
+    // Anime Pose & Lighting 3D Reference Plugin Host Methods
+    // =========================================================================
+
+    pub fn open_anime_pose_floating_card(&mut self) -> Result<String, String> {
+        if !self.anime_pose_host.is_loaded() {
+            let anime_vfs = self.plugins.plugin_assets_vfs(ANIME_POSE_PLUGIN_ID);
+            self.anime_pose_host = AnimePoseHost::load_with_plugin_assets(
+                self.plugins
+                    .plugin_assets_dir(ANIME_POSE_PLUGIN_ID)
+                    .as_deref(),
+                anime_vfs.as_deref(),
+            );
+            self.anime_pose_state.model_loaded = self.anime_pose_host.is_loaded();
+        if let Some(err) = self.anime_pose_host.last_error() {
+            self.anime_pose_state.bake_status = err.to_string();
+        } else if self.anime_pose_host.is_loaded() {
+            self.anime_pose_state.bake_status.clear();
+        }
+        }
+        if !self.anime_pose_host.is_loaded() {
+            return Err(self
+                .anime_pose_host
+                .last_error()
+                .unwrap_or("未加载二次元人偶模型")
+                .to_string());
+        }
+
+        let seq = self.next_card_seq;
+        self.next_card_seq = self.next_card_seq.wrapping_add(1);
+        let card_id = format!("anime_pose_card_{seq}");
+        let viewport_id = format!("anime_pose:card:{card_id}");
+        let cascade = (self.floating_cards.len() % 8) as f64 * 28.0;
+        let z = self.next_card_z_order;
+        self.next_card_z_order += 1;
+
+        let mut scene = AnimePoseCardScene::default();
+        scene.card_id = card_id.clone();
+        scene.pose_id = self.anime_pose_state.pose_id.clone();
+        scene.camera_preset = self.anime_pose_state.camera_preset.clone();
+        scene.yaw_deg = self.anime_pose_state.yaw_deg;
+        scene.pitch_deg = self.anime_pose_state.pitch_deg;
+        scene.zoom = self.anime_pose_state.zoom;
+        scene.base_distance = self.anime_pose_studio_base_distance;
+        scene.target_y = self.anime_pose_studio_target_y;
+        scene.fov_deg = self.anime_pose_state.fov_deg;
+        self.anime_pose_scenes.insert(card_id.clone(), scene);
+
+        let actions = vec![
+            FloatingCardActionState {
+                id: "studio".to_string(),
+                label: "工作台".to_string(),
+                icon: "sliders".to_string(),
+                active: false,
+                enabled: true,
+            },
+            FloatingCardActionState {
+                id: "next_pose".to_string(),
+                label: "切姿势".to_string(),
+                icon: "person".to_string(),
+                active: false,
+                enabled: true,
+            },
+            FloatingCardActionState {
+                id: "reset_camera".to_string(),
+                label: "复位".to_string(),
+                icon: "refresh".to_string(),
+                active: false,
+                enabled: true,
+            },
+            FloatingCardActionState {
+                id: "bake".to_string(),
+                label: "烘焙".to_string(),
+                icon: "layers".to_string(),
+                active: false,
+                enabled: true,
+            },
+            FloatingCardActionState {
+                id: "close".to_string(),
+                label: "关闭".to_string(),
+                icon: "close".to_string(),
+                active: false,
+                enabled: true,
+            },
+        ];
+
+        self.floating_cards.push(FloatingCardState {
+            id: card_id.clone(),
+            plugin_id: ANIME_POSE_PLUGIN_ID.to_string(),
+            title: "二次元人偶参考".to_string(),
+            subtitle: self.anime_pose_state.pose_label.clone(),
+            x: 32.0 + cascade,
+            y: 32.0 + cascade,
+            width: 360.0,
+            height: 430.0,
+            z_order: z,
+            viewport_id,
+            viewport_revision: 0,
+            viewport_url: mem_images::blank_placeholder(),
+            show_zoom_slider: true,
+            zoom: self.anime_pose_state.zoom,
+            zoom_min: 0.4,
+            zoom_max: 4.0,
+            show_six_view_labels: false,
+            actions,
+        });
+
+        self.anime_pose_state.active_card_id = card_id.clone();
+        self.render_anime_pose_card_now(&card_id);
+        Ok(card_id)
+    }
+
+    pub fn open_anime_pose_studio_modal(&mut self, card_id: Option<&str>) -> Result<(), String> {
+        if !self.anime_pose_host.is_loaded() {
+            let anime_vfs = self.plugins.plugin_assets_vfs(ANIME_POSE_PLUGIN_ID);
+            self.anime_pose_host = AnimePoseHost::load_with_plugin_assets(
+                self.plugins
+                    .plugin_assets_dir(ANIME_POSE_PLUGIN_ID)
+                    .as_deref(),
+                anime_vfs.as_deref(),
+            );
+            self.anime_pose_state.model_loaded = self.anime_pose_host.is_loaded();
+        if let Some(err) = self.anime_pose_host.last_error() {
+            self.anime_pose_state.bake_status = err.to_string();
+        } else if self.anime_pose_host.is_loaded() {
+            self.anime_pose_state.bake_status.clear();
+        }
+        }
+        if let Some(cid) = card_id {
+            if let Some(scene) = self.anime_pose_scenes.get(cid).cloned() {
+                self.anime_pose_state.active_card_id = cid.to_string();
+                self.anime_pose_state.pose_id = scene.pose_id.clone();
+                self.anime_pose_state.pose_label = misa_rin_creative::find_builtin_pose(&scene.pose_id)
+                    .label_zh
+                    .to_string();
+                self.anime_pose_state.camera_preset = scene.camera_preset;
+                self.anime_pose_state.yaw_deg = scene.yaw_deg;
+                self.anime_pose_state.pitch_deg = scene.pitch_deg;
+                self.anime_pose_state.zoom = scene.zoom;
+                self.anime_pose_state.fov_deg = scene.fov_deg;
+                self.anime_pose_studio_base_distance = scene.base_distance;
+                self.anime_pose_studio_target_y = scene.target_y;
+            }
+        }
+        self.active_dialog = DialogKind::AnimePoseStudio;
+        self.render_anime_pose_studio_now();
+        Ok(())
+    }
+
+    pub fn anime_pose_set_pose(&mut self, pose_id: &str) {
+        let pose = misa_rin_creative::find_builtin_pose(pose_id);
+        self.anime_pose_state.pose_id = pose.id.to_string();
+        self.anime_pose_state.pose_label = pose.label_zh.to_string();
+        let active_cid = self.anime_pose_state.active_card_id.clone();
+        if let Some(scene) = self.anime_pose_scenes.get_mut(&active_cid) {
+            scene.pose_id = pose.id.to_string();
+            if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == active_cid) {
+                card.subtitle = pose.label_zh.to_string();
+            }
+        }
+        self.render_anime_pose_studio_and_cards();
+    }
+
+    pub fn anime_pose_card_next_pose(&mut self, card_id: &str) {
+        let poses = misa_rin_creative::BUILTIN_ANIME_POSES;
+        let cur_id = self
+            .anime_pose_scenes
+            .get(card_id)
+            .map(|s| s.pose_id.clone())
+            .unwrap_or_else(|| self.anime_pose_state.pose_id.clone());
+        let cur_idx = poses.iter().position(|p| p.id == cur_id).unwrap_or(0);
+        let next_pose = &poses[(cur_idx + 1) % poses.len()];
+        if let Some(scene) = self.anime_pose_scenes.get_mut(card_id) {
+            scene.pose_id = next_pose.id.to_string();
+        }
+        if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) {
+            card.subtitle = next_pose.label_zh.to_string();
+        }
+        self.anime_pose_state.active_card_id = card_id.to_string();
+        self.anime_pose_state.pose_id = next_pose.id.to_string();
+        self.anime_pose_state.pose_label = next_pose.label_zh.to_string();
+        self.render_anime_pose_card_now(card_id);
+        if self.active_dialog == DialogKind::AnimePoseStudio {
+            self.render_anime_pose_studio_now();
+        }
+    }
+
+    pub fn anime_pose_card_reset_camera(&mut self, card_id: &str) {
+        let preset = self
+            .anime_pose_scenes
+            .get(card_id)
+            .map(|s| s.camera_preset.clone())
+            .unwrap_or(AnimePoseCameraPreset::FrontFull);
+        let (yaw, pitch, dist, ty, fov) = to_creative_camera_preset(&preset).default_camera();
+        if let Some(scene) = self.anime_pose_scenes.get_mut(card_id) {
+            scene.yaw_deg = yaw as f64;
+            scene.pitch_deg = pitch as f64;
+            scene.zoom = 1.0;
+            scene.base_distance = dist as f64;
+            scene.target_y = ty as f64;
+            scene.fov_deg = fov as f64;
+        }
+        if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) {
+            card.zoom = 1.0;
+        }
+        self.render_anime_pose_card_now(card_id);
+    }
+
+    pub fn anime_pose_set_camera_preset(&mut self, preset: AnimePoseCameraPreset) {
+        let (yaw, pitch, dist, ty, fov) = to_creative_camera_preset(&preset).default_camera();
+        self.anime_pose_state.camera_preset = preset.clone();
+        self.anime_pose_state.yaw_deg = yaw as f64;
+        self.anime_pose_state.pitch_deg = pitch as f64;
+        self.anime_pose_state.zoom = 1.0;
+        self.anime_pose_state.fov_deg = fov as f64;
+        self.anime_pose_studio_base_distance = dist as f64;
+        self.anime_pose_studio_target_y = ty as f64;
+
+        let active_cid = self.anime_pose_state.active_card_id.clone();
+        if let Some(scene) = self.anime_pose_scenes.get_mut(&active_cid) {
+            scene.camera_preset = preset;
+            scene.yaw_deg = yaw as f64;
+            scene.pitch_deg = pitch as f64;
+            scene.zoom = 1.0;
+            scene.base_distance = dist as f64;
+            scene.target_y = ty as f64;
+            scene.fov_deg = fov as f64;
+            if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == active_cid) {
+                card.zoom = 1.0;
+            }
+        }
+        self.render_anime_pose_studio_and_cards();
+    }
+
+    pub fn anime_pose_set_lighting_preset(&mut self, preset: AnimePoseLightingPreset) {
+        self.anime_pose_state.lighting_preset = preset.clone();
+        match preset {
+            AnimePoseLightingPreset::Sun => {
+                self.anime_pose_state.sun_time_label =
+                    format_sun_time_label(self.anime_pose_state.sun_time_hours);
+            }
+            AnimePoseLightingPreset::Studio => {
+                self.anime_pose_state.light_azimuth_deg = 36.0;
+                self.anime_pose_state.light_elevation_deg = 26.0;
+                self.anime_pose_state.rim_strength = 0.42;
+                self.anime_pose_state.ambient_strength = 0.55;
+            }
+            AnimePoseLightingPreset::Backlight => {
+                self.anime_pose_state.light_azimuth_deg = 0.0;
+                self.anime_pose_state.light_elevation_deg = 22.0;
+                self.anime_pose_state.rim_strength = 0.85;
+                self.anime_pose_state.ambient_strength = 0.48;
+            }
+            AnimePoseLightingPreset::TopDrama => {
+                self.anime_pose_state.light_azimuth_deg = 12.0;
+                self.anime_pose_state.light_elevation_deg = 72.0;
+                self.anime_pose_state.rim_strength = 0.36;
+                self.anime_pose_state.ambient_strength = 0.35;
+            }
+            AnimePoseLightingPreset::Moonlight => {
+                self.anime_pose_state.light_azimuth_deg = -42.0;
+                self.anime_pose_state.light_elevation_deg = 38.0;
+                self.anime_pose_state.rim_strength = 0.65;
+                self.anime_pose_state.ambient_strength = 0.32;
+            }
+            AnimePoseLightingPreset::NeonDual => {
+                self.anime_pose_state.light_azimuth_deg = 48.0;
+                self.anime_pose_state.light_elevation_deg = 16.0;
+                self.anime_pose_state.rim_strength = 0.78;
+                self.anime_pose_state.ambient_strength = 0.40;
+            }
+        }
+        self.render_anime_pose_studio_and_cards();
+    }
+
+    pub fn render_anime_pose_studio_now(&mut self) {
+        if !self.anime_pose_host.is_loaded() {
+            return;
+        }
+        let w = self.anime_pose_studio_viewport_w.clamp(128, 1200);
+        let h = self.anime_pose_studio_viewport_h.clamp(128, 1200);
+        let params = render_params_from_state(
+            &self.anime_pose_state,
+            self.anime_pose_studio_base_distance,
+            self.anime_pose_studio_target_y,
+            false,
+            false,
+        );
+        if let Some(rgba) = self.anime_pose_host.render_rgba(&params, w, h) {
+            self.anime_pose_state.studio_viewport_url =
+                mem_images::put_rgba("vp3d/anime_pose_studio", &rgba, w, h);
+            let rev = crate::native_bridge::publish_viewport3d_rgba(
+                ANIME_POSE_STUDIO_VIEWPORT_ID,
+                w,
+                h,
+                rgba,
+            );
+            self.anime_pose_state.studio_viewport_revision = rev as i64;
+        }
+    }
+
+    pub fn render_anime_pose_card_now(&mut self, card_id: &str) {
+        if !self.anime_pose_host.is_loaded() {
+            return;
+        }
+        let Some(scene) = self.anime_pose_scenes.get(card_id).cloned() else {
+            return;
+        };
+        let w = scene.viewport_width.clamp(128, 960);
+        let h = scene.viewport_height.clamp(128, 960);
+        let params = render_params_for_card(&self.anime_pose_state, &scene);
+        let vp_id = format!("anime_pose:card:{card_id}");
+        if let Some(rgba) = self.anime_pose_host.render_rgba(&params, w, h) {
+            let slot = format!("vp3d/{vp_id}");
+            let fallback = mem_images::put_rgba(&slot, &rgba, w, h);
+            let rev = crate::native_bridge::publish_viewport3d_rgba(&vp_id, w, h, rgba);
+            if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) {
+                card.viewport_revision = rev as i64;
+                card.viewport_url = fallback;
+            }
+        }
+    }
+
+    pub fn render_anime_pose_studio_and_cards(&mut self) {
+        if self.active_dialog == DialogKind::AnimePoseStudio {
+            self.render_anime_pose_studio_now();
+        }
+        let cids: Vec<String> = self.anime_pose_scenes.keys().cloned().collect();
+        for cid in cids {
+            self.render_anime_pose_card_now(&cid);
+        }
+    }
+
+    fn resolve_anime_pose_bake_dimensions(&self) -> (u32, u32) {
+        match self.anime_pose_state.bake_resolution {
+            AnimePoseBakeResolution::Canvas => {
+                let doc = self.active_doc();
+                let w = doc.width.clamp(256, 2048);
+                let h = doc.height.clamp(256, 2048);
+                (w, h)
+            }
+            AnimePoseBakeResolution::Hd1080 => (1080, 1080),
+            AnimePoseBakeResolution::Uhd2k => (2048, 2048),
+        }
+    }
+
+    pub fn anime_pose_bake_insert_to_canvas(&mut self) -> Result<(), String> {
+        if !self.anime_pose_host.is_loaded() {
+            return Err("未加载二次元人偶模型，无法烘焙".to_string());
+        }
+        let (bw, bh) = self.resolve_anime_pose_bake_dimensions();
+        let params = render_params_from_state(
+            &self.anime_pose_state,
+            self.anime_pose_studio_base_distance,
+            self.anime_pose_studio_target_y,
+            self.anime_pose_state.bake_transparent_bg,
+            true,
+        );
+        let rgba = self
+            .anime_pose_host
+            .render_rgba(&params, bw, bh)
+            .ok_or_else(|| "二次元人偶渲染失败".to_string())?;
+
+        let limit = self.prefs.history_limit;
+        let pose_label = self.anime_pose_state.pose_label.clone();
+        let layer_name = format!("二次元人偶 · {pose_label}");
+        {
+            let doc = self.active_doc_mut();
+            doc.push_undo(limit as usize);
+            let layer = make_layer_from_rgba(layer_name, &rgba, bw, bh, doc.width, doc.height);
+            let new_id = layer.id.clone();
+            doc.layers.push(layer);
+            doc.selected_layer_id = new_id;
+            doc.mark_changed(true);
+        }
+        self.schedule_thumbnail_refresh();
+        crate::native_bridge::bump_pixel_revision();
+        crate::native_bridge::bump_revision();
+        self.anime_pose_state.bake_status = format!("已烘焙至画布图层 ({bw}×{bh})");
+        Ok(())
+    }
+
+    pub fn anime_pose_export_png(&mut self, path: &str) -> Result<(), String> {
+        if !self.anime_pose_host.is_loaded() {
+            return Err("未加载二次元人偶模型，无法导出".to_string());
+        }
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err("导出路径不能为空".to_string());
+        }
+        let (bw, bh) = self.resolve_anime_pose_bake_dimensions();
+        let params = render_params_from_state(
+            &self.anime_pose_state,
+            self.anime_pose_studio_base_distance,
+            self.anime_pose_studio_target_y,
+            self.anime_pose_state.bake_transparent_bg,
+            true,
+        );
+        let rgba = self
+            .anime_pose_host
+            .render_rgba(&params, bw, bh)
+            .ok_or_else(|| "二次元人偶渲染失败".to_string())?;
+        let png = encode_png_rgba(&rgba, bw, bh).map_err(|e| e.to_string())?;
+        file_io::write_bytes(trimmed, &png).map_err(|e| e.message)?;
+        self.anime_pose_state.bake_status = format!("已导出 PNG ({bw}×{bh})");
+        Ok(())
     }
 }
 
@@ -13247,6 +15534,253 @@ pub fn parse_plugin_modal_fields_json(raw: &str) -> Vec<PluginModalFieldState> {
         .collect()
 }
 
+pub struct ResolvedBrushTip {
+    pub custom_mask: (u32, u32, Vec<u8>),
+    pub rgba_tip: Option<(u32, u32, Vec<u32>)>,
+    pub extra_masks: Vec<(u32, u32, Vec<u8>)>,
+    pub frame_selection_mode: u32,
+}
+
+fn encode_base64_standard(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn scan_external_brush_dir_resources(dir: &Path, resources: &mut PresetExternalResources) {
+    let brushes_dir = dir.join("brushes");
+    if let Ok(entries) = std::fs::read_dir(&brushes_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                if let (Some(name), Ok(bytes)) = (
+                    p.file_name().and_then(|n| n.to_str()),
+                    std::fs::read(&p),
+                ) {
+                    let lower = name.to_ascii_lowercase();
+                    if lower.ends_with(".gbr")
+                        || lower.ends_with(".gih")
+                        || lower.ends_with(".png")
+                        || lower.ends_with(".svg")
+                    {
+                        resources.insert_brush(name, bytes);
+                    }
+                }
+            }
+        }
+    }
+    let patterns_dir = dir.join("patterns");
+    if let Ok(entries) = std::fs::read_dir(&patterns_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                if let (Some(name), Ok(bytes)) = (
+                    p.file_name().and_then(|n| n.to_str()),
+                    std::fs::read(&p),
+                ) {
+                    let lower = name.to_ascii_lowercase();
+                    if lower.ends_with(".pat")
+                        || lower.ends_with(".png")
+                        || lower.ends_with(".jpg")
+                        || lower.ends_with(".jpeg")
+                        || lower.ends_with(".bmp")
+                        || lower.ends_with(".webp")
+                    {
+                        resources.insert_pattern(name, bytes);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn scan_external_bundle_resources(bundle_path: &Path, resources: &mut PresetExternalResources) {
+    use std::io::Read;
+    let Ok(bytes) = std::fs::read(bundle_path) else {
+        return;
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(&bytes)) else {
+        return;
+    };
+    for i in 0..archive.len() {
+        let Ok(mut entry) = archive.by_index(i) else {
+            continue;
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let name = entry.name().replace('\\', "/");
+        let lower = name.to_ascii_lowercase();
+        let is_brush = lower.starts_with("brushes/")
+            && (lower.ends_with(".gbr")
+                || lower.ends_with(".gih")
+                || lower.ends_with(".png")
+                || lower.ends_with(".svg"));
+        let is_pat = lower.starts_with("patterns/")
+            && (lower.ends_with(".pat")
+                || lower.ends_with(".png")
+                || lower.ends_with(".jpg")
+                || lower.ends_with(".jpeg")
+                || lower.ends_with(".bmp")
+                || lower.ends_with(".webp"));
+        if !is_brush && !is_pat {
+            continue;
+        }
+        let mut data = Vec::new();
+        if entry.read_to_end(&mut data).is_ok() {
+            if is_brush {
+                resources.insert_brush(&name, data);
+            } else {
+                resources.insert_pattern(&name, data);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub fn env_external_brush_resources() -> &'static PresetExternalResources {
+    static ENV_BRUSH_RES: OnceLock<PresetExternalResources> = OnceLock::new();
+    ENV_BRUSH_RES.get_or_init(|| {
+        let mut res = PresetExternalResources::new();
+        if let Ok(raw_root) = std::env::var("MISARIN_EXTERNAL_BRUSH_PACKS_DIR") {
+            let trimmed = raw_root.trim();
+            if !trimmed.is_empty() {
+                let root = Path::new(trimmed);
+                if root.is_dir() {
+                    scan_external_brush_dir_resources(root, &mut res);
+                    let bundles_dir = root.join("bundles");
+                    if let Ok(entries) = std::fs::read_dir(&bundles_dir) {
+                        let mut paths: Vec<PathBuf> = entries
+                            .flatten()
+                            .map(|e| e.path())
+                            .filter(|p| {
+                                p.is_file()
+                                    && p.extension()
+                                        .and_then(|e| e.to_str())
+                                        .is_some_and(|e| e.eq_ignore_ascii_case("bundle"))
+                            })
+                            .collect();
+                        paths.sort();
+                        for bp in paths {
+                            scan_external_bundle_resources(&bp, &mut res);
+                        }
+                    }
+                }
+            }
+        }
+        res
+    })
+}
+
+/// Collect external brush tips (`brushes/`) and patterns (`patterns/`) around `source_path`
+/// (same directory, parent directory, and optional `MISARIN_EXTERNAL_BRUSH_PACKS_DIR`).
+pub fn collect_external_brush_resources_for_path(
+    source_path: Option<&Path>,
+) -> PresetExternalResources {
+    let mut res = PresetExternalResources::new();
+    #[cfg(not(target_family = "wasm"))]
+    {
+        if let Some(p) = source_path {
+            let base_dir = if p.is_dir() { p } else { p.parent().unwrap_or(p) };
+            scan_external_brush_dir_resources(base_dir, &mut res);
+            if let Some(parent) = base_dir.parent() {
+                scan_external_brush_dir_resources(parent, &mut res);
+            }
+        }
+        res.merge_from(env_external_brush_resources());
+    }
+    #[cfg(target_family = "wasm")]
+    let _ = source_path;
+    res
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn collect_upload_dir_files(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            collect_upload_dir_files(root, &path, out);
+        } else if path.is_file() {
+            if let (Ok(rel), Ok(bytes)) = (path.strip_prefix(root), std::fs::read(&path)) {
+                out.push((rel.to_string_lossy().replace('\\', "/"), bytes));
+            }
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn collect_companion_brush_resources(
+    parent_dir: &Path,
+    kpp_bytes: &[u8],
+    pack_files: &mut BTreeMap<String, Vec<u8>>,
+) {
+    let mut dirs_to_check = vec![parent_dir.to_path_buf()];
+    if let Some(gp) = parent_dir.parent() {
+        dirs_to_check.push(gp.to_path_buf());
+    }
+    let kpp_text = String::from_utf8_lossy(kpp_bytes);
+    for base in dirs_to_check {
+        for (sub, exts) in [
+            ("brushes", &[".gbr", ".gih", ".png", ".svg"][..]),
+            ("patterns", &[".pat", ".png", ".jpg", ".jpeg", ".bmp", ".webp"][..]),
+        ] {
+            let dir = base.join(sub);
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            let files: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file())
+                .collect();
+            let include_all = files.len() <= 16;
+            for p in files {
+                let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let lower = name.to_ascii_lowercase();
+                if !exts.iter().any(|e| lower.ends_with(e)) {
+                    continue;
+                }
+                let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                if !include_all && !kpp_text.contains(name) && (stem.is_empty() || !kpp_text.contains(stem)) {
+                    continue;
+                }
+                let key = format!("{sub}/{name}");
+                if !pack_files.contains_key(&key) {
+                    if let Ok(data) = std::fs::read(&p) {
+                        pack_files.insert(key, data);
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn brush_shape_to_proto(s: BrushShape) -> BrushShapeKind {
     match s {
         BrushShape::Circle => BrushShapeKind::Circle,
@@ -13324,9 +15858,55 @@ pub fn brush_preset_to_info(p: &BrushPreset, is_builtin: bool) -> BrushPresetInf
         ratio_curve: p.ratio_curve.clone(),
         ratio_sensor: p.ratio_sensor.clone(),
         curve_combine_mode: p.curve_combine_mode as i64,
+        blend_mode: blend_from_rin(p.blend_mode),
+        masked_brush_enabled: p.masked_brush_enabled,
+        masked_brush_shape: p.masked_brush_shape as i64,
+        masked_brush_shape_id: p.masked_brush_shape_id.clone().unwrap_or_default(),
+        masked_brush_size_scale: p.masked_brush_size_scale,
+        masked_brush_hardness: p.masked_brush_hardness,
+        masked_brush_ratio: p.masked_brush_ratio,
+        masked_brush_rotation: p.masked_brush_rotation,
+        masked_brush_rotation_jitter: p.masked_brush_rotation_jitter,
+        masked_brush_scatter: p.masked_brush_scatter,
+        masked_brush_blend_mode: p.masked_brush_blend_mode as i64,
+        masked_brush_opacity: p.masked_brush_opacity,
+        pattern_enabled: p.pattern_enabled,
+        pattern_id: p.pattern_id.clone().unwrap_or_default(),
+        pattern_scale: p.pattern_scale,
+        pattern_strength: p.pattern_strength,
+        pattern_mode: p.pattern_mode as i64,
+        pattern_invert: p.pattern_invert,
+        spacing_dynamics_enabled: p.spacing_dynamics_enabled,
+        spacing_curve: p.spacing_curve.clone(),
+        spacing_sensor: p.spacing_sensor.clone(),
+        scatter_dynamics_enabled: p.scatter_dynamics_enabled,
+        scatter_curve: p.scatter_curve.clone(),
+        scatter_sensor: p.scatter_sensor.clone(),
+        color_dynamics_enabled: p.color_dynamics_enabled,
+        hue_jitter: p.hue_jitter,
+        saturation_jitter: p.saturation_jitter,
+        value_jitter: p.value_jitter,
+        hue_dynamics_enabled: p.hue_dynamics_enabled,
+        hue_curve: p.hue_curve.clone(),
+        hue_sensor: p.hue_sensor.clone(),
+        saturation_dynamics_enabled: p.saturation_dynamics_enabled,
+        saturation_curve: p.saturation_curve.clone(),
+        saturation_sensor: p.saturation_sensor.clone(),
+        value_dynamics_enabled: p.value_dynamics_enabled,
+        value_curve: p.value_curve.clone(),
+        value_sensor: p.value_sensor.clone(),
         preview_url: mem_images::blank_placeholder(),
         active_preview_url: mem_images::blank_placeholder(),
         is_modified: false,
+        is_eraser: p.is_eraser,
+        smudge_enabled: p.smudge_enabled,
+        smudge_rate: p.smudge_rate,
+        color_rate: p.color_rate,
+        smudge_dulling: p.smudge_dulling,
+        smudge_overlay: p.smudge_overlay,
+        source_engine: p.source_engine.clone().unwrap_or_default(),
+        pack_id: p.pack_id.clone().unwrap_or_default(),
+        pack_name: p.pack_name.clone().unwrap_or_default(),
     }
 }
 
@@ -13458,13 +16038,154 @@ pub fn brush_preset_from_info(info: &BrushPresetInfo) -> BrushPreset {
         ratio_curve: info.ratio_curve.clone(),
         ratio_sensor: info.ratio_sensor.clone(),
         curve_combine_mode: info.curve_combine_mode.clamp(0, 4) as u32,
+        blend_mode: blend_to_rin(info.blend_mode.clone()),
+        masked_brush_enabled: info.masked_brush_enabled,
+        masked_brush_shape: BrushShape::from_u8(info.masked_brush_shape.clamp(0, 3) as u8),
+        masked_brush_shape_id: if info.masked_brush_shape_id.trim().is_empty() {
+            None
+        } else {
+            Some(info.masked_brush_shape_id.clone())
+        },
+        masked_brush_size_scale: info.masked_brush_size_scale,
+        masked_brush_hardness: info.masked_brush_hardness,
+        masked_brush_ratio: info.masked_brush_ratio,
+        masked_brush_rotation: info.masked_brush_rotation,
+        masked_brush_rotation_jitter: info.masked_brush_rotation_jitter,
+        masked_brush_scatter: info.masked_brush_scatter,
+        masked_brush_blend_mode: info.masked_brush_blend_mode.clamp(0, 3) as u32,
+        masked_brush_opacity: info.masked_brush_opacity,
+        pattern_enabled: info.pattern_enabled,
+        pattern_id: if info.pattern_id.trim().is_empty() {
+            None
+        } else {
+            Some(info.pattern_id.clone())
+        },
+        pattern_scale: info.pattern_scale,
+        pattern_strength: info.pattern_strength,
+        pattern_mode: info.pattern_mode.clamp(0, 2) as u32,
+        pattern_invert: info.pattern_invert,
+        spacing_dynamics_enabled: info.spacing_dynamics_enabled,
+        spacing_curve: info.spacing_curve.clone(),
+        spacing_sensor: info.spacing_sensor.clone(),
+        scatter_dynamics_enabled: info.scatter_dynamics_enabled,
+        scatter_curve: info.scatter_curve.clone(),
+        scatter_sensor: info.scatter_sensor.clone(),
+        color_dynamics_enabled: info.color_dynamics_enabled,
+        hue_jitter: info.hue_jitter,
+        saturation_jitter: info.saturation_jitter,
+        value_jitter: info.value_jitter,
+        hue_dynamics_enabled: info.hue_dynamics_enabled,
+        hue_curve: info.hue_curve.clone(),
+        hue_sensor: info.hue_sensor.clone(),
+        saturation_dynamics_enabled: info.saturation_dynamics_enabled,
+        saturation_curve: info.saturation_curve.clone(),
+        saturation_sensor: info.saturation_sensor.clone(),
+        value_dynamics_enabled: info.value_dynamics_enabled,
+        value_curve: info.value_curve.clone(),
+        value_sensor: info.value_sensor.clone(),
+        is_eraser: info.is_eraser,
+        smudge_enabled: info.smudge_enabled,
+        smudge_rate: info.smudge_rate,
+        color_rate: info.color_rate,
+        smudge_dulling: info.smudge_dulling,
+        smudge_overlay: info.smudge_overlay,
+        source_engine: if info.source_engine.trim().is_empty() {
+            None
+        } else {
+            Some(info.source_engine.trim().to_string())
+        },
+        pack_id: if info.pack_id.trim().is_empty() {
+            None
+        } else {
+            Some(info.pack_id.trim().to_string())
+        },
+        pack_name: if info.pack_name.trim().is_empty() {
+            None
+        } else {
+            Some(info.pack_name.trim().to_string())
+        },
     }
     .sanitized()
 }
 
-/// Construct a single evaluated `KritaDab` at `(x, y)` using all 6 Krita sensor options.
+/// Map simulated mouse radius ratio into a smooth dynamics pressure `[0.35, 1.0]` so that
+/// mouse strokes with `TaperEnds` / `Auto` reach `0.85–1.0` across the stroke body without
+/// doubly attenuating concave opacity curves (such as soft airbrush erasers).
+#[inline]
+fn simulated_mouse_dynamics_pressure(radius: f32, base_radius: f64) -> f64 {
+    if base_radius > 1e-4 {
+        let r_ratio = ((radius as f64) / base_radius).clamp(0.0, 1.0);
+        (0.35 + 0.65 * r_ratio.powf(0.45)).clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
+/// Evaluate per-dab HSV color jitter when `color_dynamics_enabled` and any jitter or HSV
+/// sensor channel is active; returns `None` (zero allocation) otherwise.
+#[inline]
+fn eval_dab_color_if_enabled(
+    session: &ActiveStrokeSession,
+    info: &StrokeSampleInfo,
+    params: BrushDrawParams,
+    base_color_argb: u32,
+) -> Option<u32> {
+    if !params.color_dynamics_enabled {
+        return None;
+    }
+    let dyn_k = &session.brush_dynamics;
+    let has_hsv = params.hue_jitter > 1e-6
+        || params.saturation_jitter > 1e-6
+        || params.value_jitter > 1e-6
+        || dyn_k.hue.enabled
+        || dyn_k.saturation.enabled
+        || dyn_k.value.enabled;
+    if !has_hsv {
+        return None;
+    }
+    let h_amp = if params.hue_jitter > 1e-6 {
+        params.hue_jitter as f64
+    } else if dyn_k.hue.enabled {
+        1.0
+    } else {
+        0.0
+    };
+    let s_amp = if params.saturation_jitter > 1e-6 {
+        params.saturation_jitter as f64
+    } else if dyn_k.saturation.enabled {
+        1.0
+    } else {
+        0.0
+    };
+    let v_amp = if params.value_jitter > 1e-6 {
+        params.value_jitter as f64
+    } else if dyn_k.value.enabled {
+        1.0
+    } else {
+        0.0
+    };
+    let info_h = StrokeSampleInfo {
+        fuzzy_dab: pixel_rand01(session.seed, session.dab_index, 0x517C_C1B7) as f64,
+        ..*info
+    };
+    let info_s = StrokeSampleInfo {
+        fuzzy_dab: pixel_rand01(session.seed, session.dab_index, 0x6C62_272E) as f64,
+        ..*info
+    };
+    let info_v = StrokeSampleInfo {
+        fuzzy_dab: pixel_rand01(session.seed, session.dab_index, 0x94D0_49BB) as f64,
+        ..*info
+    };
+    let dh = (dyn_k.eval_hue_delta(&info_h, h_amp) * 180.0) as f32;
+    let ds = dyn_k.eval_saturation_delta(&info_s, s_amp) as f32;
+    let dv = dyn_k.eval_value_delta(&info_v, v_amp) as f32;
+    Some(apply_hsv_jitter(base_color_argb, dh, ds, dv))
+}
+
+/// Construct a single evaluated `BrushDab` (and optional per-dab HSV jitter color) at `(x, y)`
+/// using all 11 dynamics sensor channels including Barrel Rotation, Scatter dynamics, and HSV jitter.
 #[allow(clippy::too_many_arguments)]
-fn make_krita_dab_for_session(
+fn make_brush_dab_for_session(
     session: &mut ActiveStrokeSession,
     x: f32,
     y: f32,
@@ -13473,52 +16194,67 @@ fn make_krita_dab_for_session(
     speed: f64,
     tilt_x: f64,
     tilt_y: f64,
+    barrel_rotation_deg: f64,
     drawing_angle_rad: f64,
     canvas_rot_deg: f64,
     params: BrushDrawParams,
-) -> KritaDab {
+    base_color_argb: u32,
+) -> (BrushDab, Option<u32>) {
     session.seed = session.seed.wrapping_add(1);
-    session.krita_dab_index = session.krita_dab_index.wrapping_add(1);
-    let fuzzy_dab = krita_pixel_rand01(session.seed, session.krita_dab_index, 0x9E37_79B1) as f64;
-    let info = KritaPaintInfo {
+    session.dab_index = session.dab_index.wrapping_add(1);
+    let fuzzy_dab = pixel_rand01(session.seed, session.dab_index, 0x9E37_79B1) as f64;
+    let info = StrokeSampleInfo {
         pressure: pressure.clamp(0.0, 1.0),
         drawing_speed: speed.clamp(0.0, 1.0),
         x_tilt_deg: (tilt_x * 90.0).clamp(-60.0, 60.0),
         y_tilt_deg: (tilt_y * 90.0).clamp(-60.0, 60.0),
         drawing_angle_rad,
+        barrel_rotation_deg: if barrel_rotation_deg.is_finite() {
+            barrel_rotation_deg
+        } else {
+            0.0
+        },
         stroke_distance_px: session.stroke_distance_px,
-        dab_index: session.krita_dab_index,
+        dab_index: session.dab_index,
         fuzzy_dab,
-        fuzzy_stroke: session.krita_fuzzy_stroke,
+        fuzzy_stroke: session.fuzzy_stroke,
         canvas_rotation_deg: canvas_rot_deg,
-        ..KritaPaintInfo::default()
+        ..StrokeSampleInfo::default()
     };
-    let dab_opacity = session.krita_dynamics.eval_opacity(&info, 1.0) as f32;
-    let dab_flow = session.krita_dynamics.eval_flow(&info, params.flow) as f32;
-    let dab_softness = session.krita_dynamics.eval_softness(&info) as f32;
-    let dab_ratio = session.krita_dynamics.eval_ratio(&info, params.ratio as f64) as f32;
-    let mut rot_rad = if session.krita_dynamics.rotation.enabled {
-        session.krita_dynamics.eval_rotation_rad(&info) as f32
+    let dab_opacity = session.brush_dynamics.eval_opacity(&info, 1.0) as f32;
+    let dab_flow = session.brush_dynamics.eval_flow(&info, params.flow) as f32;
+    let dab_softness = session.brush_dynamics.eval_softness(&info) as f32;
+    let dab_ratio = session.brush_dynamics.eval_ratio(&info, params.ratio as f64) as f32;
+    let mut rot_rad = if session.brush_dynamics.rotation.enabled {
+        session.brush_dynamics.eval_rotation_rad(&info) as f32
     } else if params.smooth_rotation {
         drawing_angle_rad as f32
     } else {
         0.0f32
     };
     if params.random_rotation && params.rotation_jitter > 0.0001 {
-        let r_rand = krita_pixel_rand01(session.seed, session.krita_dab_index, 0x7F4A_7C15);
+        let r_rand = pixel_rand01(session.seed, session.dab_index, 0x7F4A_7C15);
         rot_rad += (r_rand - 0.5) * std::f32::consts::TAU * params.rotation_jitter;
     }
     let (mut sx, mut sy) = (x, y);
-    if params.scatter > 0.0001 {
-        let scatter_r = (diameter * 0.5) * params.scatter * 2.0;
-        let a_rand = krita_pixel_rand01(session.seed, session.krita_dab_index, 0x3C6E_F372)
+    let eff_scatter = if session.brush_dynamics.scatter.enabled {
+        session
+            .brush_dynamics
+            .eval_scatter(&info, params.scatter as f64) as f32
+    } else {
+        params.scatter
+    };
+    if eff_scatter > 0.0001 {
+        let scatter_r = (diameter * 0.5) * eff_scatter * 2.0;
+        let a_rand = pixel_rand01(session.seed, session.dab_index, 0x3C6E_F372)
             * std::f32::consts::TAU;
-        let d_rand = krita_pixel_rand01(session.seed, session.krita_dab_index, 0xBB67_AE85).sqrt()
+        let d_rand = pixel_rand01(session.seed, session.dab_index, 0xBB67_AE85).sqrt()
             * scatter_r;
         sx += a_rand.cos() * d_rand;
         sy += a_rand.sin() * d_rand;
     }
-    KritaDab {
+    let dab_color = eval_dab_color_if_enabled(session, &info, params, base_color_argb);
+    let dab = BrushDab {
         x: sx,
         y: sy,
         diameter: diameter.max(0.04),
@@ -13534,13 +16270,15 @@ fn make_krita_dab_for_session(
         density: params.density,
         randomness: params.randomness,
         seed: session.seed,
-    }
+    };
+    (dab, dab_color)
 }
 
-/// Walk exact arc-length residual spacing along `(ax, ay) -> (bx, by)` using Krita's
-/// `krita_directional_spacing` (Auto Spacing or Manual Spacing) and push evaluated `KritaDab`s.
+/// Walk exact arc-length residual spacing along `(ax, ay) -> (bx, by)` using
+/// `directional_spacing` (Auto Spacing or Manual Spacing + dynamic Spacing channel)
+/// and push evaluated `BrushDab`s (plus optional HSV colors).
 #[allow(clippy::too_many_arguments)]
-fn sample_krita_dabs_along_chord(
+fn sample_brush_dabs_along_chord(
     session: &mut ActiveStrokeSession,
     ax: f32,
     ay: f32,
@@ -13556,8 +16294,11 @@ fn sample_krita_dabs_along_chord(
     tx1: f64,
     ty0: f64,
     ty1: f64,
+    br0: f64,
+    br1: f64,
     canvas_rot_deg: f64,
     params: BrushDrawParams,
+    base_color_argb: u32,
     residual: &mut f32,
 ) {
     let dx = bx - ax;
@@ -13578,32 +16319,54 @@ fn sample_krita_dabs_along_chord(
     while traveled < dist && guard < 4096 {
         guard += 1;
         let t_cur = (traveled / dist).clamp(0.0, 1.0) as f64;
+        let cur_info = StrokeSampleInfo {
+            pressure: (p0 + (p1 - p0) * t_cur).clamp(0.0, 1.0),
+            drawing_speed: (spd0 + (spd1 - spd0) * t_cur).clamp(0.0, 1.0),
+            x_tilt_deg: ((tx0 + (tx1 - tx0) * t_cur) * 90.0).clamp(-60.0, 60.0),
+            y_tilt_deg: ((ty0 + (ty1 - ty0) * t_cur) * 90.0).clamp(-60.0, 60.0),
+            drawing_angle_rad: angle,
+            barrel_rotation_deg: br0 + (br1 - br0) * t_cur,
+            stroke_distance_px: session.stroke_distance_px,
+            dab_index: session.dab_index,
+            fuzzy_dab: 0.5,
+            fuzzy_stroke: session.fuzzy_stroke,
+            canvas_rotation_deg: canvas_rot_deg,
+            ..StrokeSampleInfo::default()
+        };
         let d_cur = if session.uses_device_pressure {
-            let cur_info = KritaPaintInfo {
-                pressure: (p0 + (p1 - p0) * t_cur).clamp(0.0, 1.0),
-                drawing_speed: (spd0 + (spd1 - spd0) * t_cur).clamp(0.0, 1.0),
-                x_tilt_deg: ((tx0 + (tx1 - tx0) * t_cur) * 90.0).clamp(-60.0, 60.0),
-                y_tilt_deg: ((ty0 + (ty1 - ty0) * t_cur) * 90.0).clamp(-60.0, 60.0),
-                drawing_angle_rad: angle,
-                stroke_distance_px: session.stroke_distance_px,
-                dab_index: session.krita_dab_index,
-                fuzzy_dab: 0.5,
-                fuzzy_stroke: session.krita_fuzzy_stroke,
-                canvas_rotation_deg: canvas_rot_deg,
-                ..KritaPaintInfo::default()
-            };
-            (base_diam * session.krita_dynamics.eval_size(&cur_info) as f32).max(0.04)
+            (base_diam * session.brush_dynamics.eval_size(&cur_info) as f32).max(0.04)
         } else {
             ((r0 + (r1 - r0) * (t_cur as f32)).max(0.02)) * 2.0
         };
-        let step = krita_directional_spacing(
+        let (eff_manual_spacing, eff_extra_scale) = if session.brush_dynamics.spacing.enabled {
+            if params.use_auto_spacing {
+                (
+                    params.spacing,
+                    session
+                        .brush_dynamics
+                        .eval_spacing(&cur_info, 1.0)
+                        .clamp(0.02, 2.5) as f32,
+                )
+            } else {
+                (
+                    session
+                        .brush_dynamics
+                        .eval_spacing(&cur_info, params.spacing as f64)
+                        .clamp(0.02, 2.5) as f32,
+                    1.0,
+                )
+            }
+        } else {
+            (params.spacing, 1.0)
+        };
+        let step = directional_spacing(
             d_cur,
             d_cur * params.ratio,
             params.use_auto_spacing,
             params.auto_spacing_coeff,
-            params.spacing,
+            eff_manual_spacing,
             params.isotropic_spacing,
-            1.0,
+            eff_extra_scale,
             dx,
             dy,
             (angle as f32).sin(),
@@ -13625,25 +16388,27 @@ fn sample_krita_dabs_along_chord(
         let sp = spd0 + (spd1 - spd0) * t;
         let tx = tx0 + (tx1 - tx0) * t;
         let ty = ty0 + (ty1 - ty0) * t;
+        let br = br0 + (br1 - br0) * t;
         let dab_diam = if session.uses_device_pressure {
-            let dab_info = KritaPaintInfo {
+            let dab_info = StrokeSampleInfo {
                 pressure: pr.clamp(0.0, 1.0),
                 drawing_speed: sp.clamp(0.0, 1.0),
                 x_tilt_deg: (tx * 90.0).clamp(-60.0, 60.0),
                 y_tilt_deg: (ty * 90.0).clamp(-60.0, 60.0),
                 drawing_angle_rad: angle,
+                barrel_rotation_deg: br,
                 stroke_distance_px: session.stroke_distance_px,
-                dab_index: session.krita_dab_index,
+                dab_index: session.dab_index,
                 fuzzy_dab: 0.5,
-                fuzzy_stroke: session.krita_fuzzy_stroke,
+                fuzzy_stroke: session.fuzzy_stroke,
                 canvas_rotation_deg: canvas_rot_deg,
-                ..KritaPaintInfo::default()
+                ..StrokeSampleInfo::default()
             };
-            (base_diam * session.krita_dynamics.eval_size(&dab_info) as f32).max(0.04)
+            (base_diam * session.brush_dynamics.eval_size(&dab_info) as f32).max(0.04)
         } else {
             ((r0 + (r1 - r0) * tf).max(0.02)) * 2.0
         };
-        let dab = make_krita_dab_for_session(
+        let (dab, dab_col) = make_brush_dab_for_session(
             session,
             px,
             py,
@@ -13652,11 +16417,16 @@ fn sample_krita_dabs_along_chord(
             sp,
             tx,
             ty,
+            br,
             angle,
             canvas_rot_deg,
             params,
+            base_color_argb,
         );
-        session.krita_scratch_dabs.push(dab);
+        session.scratch_dabs.push(dab);
+        if let Some(col) = dab_col {
+            session.scratch_colors.push(col);
+        }
     }
     *residual = carry;
 }

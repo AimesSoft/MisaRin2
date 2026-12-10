@@ -7,7 +7,12 @@ pub mod blend;
 pub mod brush_library;
 pub mod color_range;
 pub mod export;
+pub mod gbr;
+pub mod kpp;
+pub mod kpp_bundle;
+pub mod myb;
 pub mod palette;
+pub mod pattern_library;
 pub mod preferences;
 pub mod project_store;
 mod psd_adjustments;
@@ -26,6 +31,16 @@ pub use actions::{
     ActionSet, ActionSetFile, ActionStep, ActionStepKind, LayerTargetRef, RecordedStrokePoint,
 };
 pub use atn::{parse_atn_bytes, parse_atn_file};
+pub use gbr::{decode_gbr, decode_gih, GbrFrame, GihBrush, GihSelectionMode};
+pub use kpp::{
+    convert_kpp_bytes_to_mrb, convert_kpp_bytes_to_mrb_with_resources, KppImportResult,
+    PresetExternalResources,
+};
+pub use kpp_bundle::{import_kpp_bundle_bytes, KppBundleImportResult};
+pub use myb::convert_myb_bytes_to_mrb;
+pub use pattern_library::{
+    decode_pat_to_gray, BrushPatternDefinition, BrushPatternLibrary, BrushPatternRaster,
+};
 pub use psd_import::{import_psd, PsdDocument, PsdLayer};
 
 use thiserror::Error;

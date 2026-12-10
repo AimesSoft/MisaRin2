@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "anime-pose-3d",
+  "name": "二次元人偶与打光参考",
+  "title": "二次元人偶与打光参考",
+  "description": "六头身二次元 3D 参考人偶：多机位摄影角、太阳时间等预设打光环境、内置固定模特姿势与一键烘焙到画布图层。",
+  "version": "1.0.0",
+  "author": "MisaRin",
+  "category": "3d",
+  "minHostVersion": "0.5.0",
+  "icon": "icon.svg",
+  "main": "main.js",
+  "entry": "main.js",
+  "default_enabled": true,
+  "permissions": [
+    "host3d.anime_pose",
+    "canvas.insert_layer",
+    "ui.floating_card",
+    "ui.modal",
+    "file.save"
+  ],
+  "menus": [
+    {
+      "id": "open_studio",
+      "label": "打开人偶与打光工作台",
+      "menu": "reference",
+      "submenu": "二次元人偶参考"
+    },
+    {
+      "id": "open_floating_card",
+      "label": "悬浮人偶参考卡片",
+      "menu": "reference",
+      "submenu": "二次元人偶参考"
+    }
+  ]
+}

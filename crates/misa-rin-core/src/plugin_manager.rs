@@ -81,6 +81,12 @@ pub struct PluginManifest {
     pub author: String,
     #[serde(default)]
     pub category: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub brush_format: String,
+    #[serde(default)]
+    pub brush_count: u32,
     #[serde(default, alias = "minHostVersion")]
     pub min_host_version: Option<String>,
     #[serde(default)]
@@ -100,6 +106,32 @@ pub struct PluginManifest {
 }
 
 impl PluginManifest {
+    pub fn is_brush_package(&self) -> bool {
+        let k = self.kind.trim().to_ascii_lowercase();
+        if matches!(
+            k.as_str(),
+            "brush_pack" | "brush_mrb" | "brush_kpp" | "brush_bundle" | "brush_myb"
+        ) {
+            return true;
+        }
+        self.category.trim().eq_ignore_ascii_case("brush")
+            && self.main.trim().is_empty()
+            && self.entry.trim().is_empty()
+    }
+
+    pub fn resolved_kind(&self) -> &str {
+        let trimmed = self.kind.trim();
+        if trimmed.is_empty() {
+            if self.is_brush_package() {
+                "brush_pack"
+            } else {
+                "plugin"
+            }
+        } else {
+            trimmed
+        }
+    }
+
     fn normalize(&mut self) {
         if self.title.trim().is_empty() {
             if !self.name.trim().is_empty() {
@@ -111,7 +143,15 @@ impl PluginManifest {
         if self.name.trim().is_empty() {
             self.name = self.title.clone();
         }
-        if self.entry.trim().is_empty() {
+        let brush_pkg = self.is_brush_package();
+        if brush_pkg {
+            if self.kind.trim().is_empty() {
+                self.kind = "brush_pack".to_string();
+            }
+            if self.entry.trim().is_empty() && !self.main.trim().is_empty() {
+                self.entry = self.main.trim().to_string();
+            }
+        } else if self.entry.trim().is_empty() {
             if !self.main.trim().is_empty() {
                 self.entry = self.main.trim().to_string();
             } else {
@@ -324,6 +364,27 @@ pub fn build_plugin_cli_policy(plugin_id: &str, permissions: &[String]) -> bern:
                     "misarin.cube3d_import_material_json",
                 ]);
             }
+            "host3d.anime_pose" => {
+                policy = policy.allow_many([
+                    "misarin.host3d_open_anime_pose_card",
+                    "misarin.host3d_open_anime_pose_studio",
+                    "misarin.host3d_anime_pose_card_open_studio",
+                    "misarin.host3d_anime_pose_card_next_pose",
+                    "misarin.host3d_anime_pose_card_reset_camera",
+                    "misarin.host3d_anime_pose_set_pose",
+                    "misarin.host3d_anime_pose_set_camera_preset",
+                    "misarin.host3d_anime_pose_set_lighting_preset",
+                    "misarin.host3d_anime_pose_set_render_mode",
+                    "misarin.host3d_anime_pose_set_studio_params",
+                    "misarin.host3d_anime_pose_set_display_flags",
+                    "misarin.host3d_anime_pose_set_bake_options",
+                    "misarin.host3d_anime_pose_bake_insert_to_canvas",
+                    "misarin.host3d_anime_pose_export_png",
+                    "misarin.host3d_viewport_orbit",
+                    "misarin.host3d_viewport_zoom",
+                    "misarin.host3d_viewport_reset",
+                ]);
+            }
             "ui.floating_card" => {
                 policy = policy.allow_many([
                     "misarin.plugin_open_floating_card",
@@ -349,6 +410,7 @@ pub fn build_plugin_cli_policy(plugin_id: &str, permissions: &[String]) -> bern:
             "canvas.insert_layer" => {
                 policy = policy.allow_many([
                     "misarin.host3d_bedrock_bake_insert_to_canvas",
+                    "misarin.host3d_anime_pose_bake_insert_to_canvas",
                     "misarin.cube3d_insert_to_canvas_layer",
                     "misarin.add_layer",
                     "misarin.import_clipboard_image",
@@ -357,6 +419,7 @@ pub fn build_plugin_cli_policy(plugin_id: &str, permissions: &[String]) -> bern:
             "file.pick" | "file.save" => {
                 policy = policy.allow_many([
                     "misarin.import_bedrock_model_json",
+                    "misarin.host3d_anime_pose_export_png",
                     "misarin.export_bedrock_bake_png",
                     "misarin.cube3d_export_file",
                     "misarin.cube3d_export_workspace_json",
@@ -395,9 +458,29 @@ pub fn default_plugin_modal_state() -> PluginModalState {
     }
 }
 
+/// Metadata summary of an installed brush pack plugin managed by `PluginManager`.
+#[derive(Clone, Debug)]
+pub struct InstalledBrushPackInfo {
+    pub plugin_id: String,
+    pub title: String,
+    pub enabled: bool,
+}
+
+/// Extracted brush payload from an installed brush pack or single brush file,
+/// ready for `CoreState` to import into `brush_library` & `pattern_library`.
+#[derive(Clone, Debug)]
+pub struct PendingBrushPackageImport {
+    pub plugin_id: String,
+    pub title: String,
+    pub brush_files: Vec<(String, Vec<u8>)>,
+    pub external_brushes: Vec<(String, Vec<u8>)>,
+    pub external_patterns: Vec<(String, Vec<u8>)>,
+}
+
 pub struct PluginPollResult {
     pub state_changed: bool,
     pub installed_plugins_changed: bool,
+    pub pending_brush_imports: Vec<PendingBrushPackageImport>,
 }
 
 pub struct PluginManager {
@@ -409,8 +492,13 @@ pub struct PluginManager {
     #[cfg(target_family = "wasm")]
     wasm_packages: BTreeMap<String, Vec<u8>>,
     pending_evals: Vec<PendingPluginEval>,
+    pending_brush_imports: Vec<PendingBrushPackageImport>,
     pub store: PluginStoreClient,
     pub last_notice: String,
+    pub brush_upload_busy: bool,
+    pub brush_upload_status: String,
+    pub brush_upload_error: String,
+    pub brush_upload_output_path: String,
 }
 
 impl PluginManager {
@@ -431,12 +519,21 @@ impl PluginManager {
             #[cfg(target_family = "wasm")]
             wasm_packages: BTreeMap::new(),
             pending_evals: Vec::new(),
+            pending_brush_imports: Vec::new(),
             store: PluginStoreClient::new(),
             last_notice: String::new(),
+            brush_upload_busy: false,
+            brush_upload_status: String::new(),
+            brush_upload_error: String::new(),
+            brush_upload_output_path: String::new(),
         };
         mgr.refresh();
         mgr.store.start_restore_persisted();
         mgr
+    }
+
+    pub fn take_pending_brush_imports(&mut self) -> Vec<PendingBrushPackageImport> {
+        std::mem::take(&mut self.pending_brush_imports)
     }
 
     pub fn refresh_store(&mut self) {
@@ -488,6 +585,54 @@ impl PluginManager {
 
     pub fn has_plugin(&self, plugin_id: &str) -> bool {
         self.plugins.iter().any(|p| p.manifest.id == plugin_id)
+    }
+
+    /// Return all installed brush pack plugins with their display title and enabled state.
+    pub fn installed_brush_packs(&self) -> Vec<InstalledBrushPackInfo> {
+        self.plugins
+            .iter()
+            .filter(|p| p.manifest.is_brush_package())
+            .map(|p| InstalledBrushPackInfo {
+                plugin_id: p.manifest.id.clone(),
+                title: p.manifest.title.clone(),
+                enabled: p.enabled,
+            })
+            .collect()
+    }
+
+    /// Scan an installed brush pack plugin (from its extracted directory on desktop or
+    /// stored `.msr` ZIP bytes on WASM) and build a `PendingBrushPackageImport` ready to
+    /// mount into `BrushLibrary`.
+    pub fn load_brush_package_import(&self, plugin_id: &str) -> Option<PendingBrushPackageImport> {
+        let plugin = self
+            .plugins
+            .iter()
+            .find(|p| p.manifest.id == plugin_id && p.manifest.is_brush_package())?;
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let root = plugin.root_dir.as_ref()?;
+            if !root.is_dir() {
+                return None;
+            }
+            let mut files = Vec::new();
+            collect_dir_files_recursive(root, root, &mut files);
+            let (pending, _, _) =
+                extract_brush_import_from_files(&plugin.manifest.id, &plugin.manifest.title, &files);
+            (!pending.brush_files.is_empty()).then_some(pending)
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let bytes = self.wasm_packages.get(plugin_id)?;
+            let (_, extracted_files) =
+                load_plugin_and_files_from_zip_bytes(bytes, None, &self.persisted).ok()?;
+            let (pending, _, _) = extract_brush_import_from_files(
+                &plugin.manifest.id,
+                &plugin.manifest.title,
+                &extracted_files,
+            );
+            (!pending.brush_files.is_empty()).then_some(pending)
+        }
     }
 
     /// Rescan bundled and user plugin directories, rasterizing icons into `mem_images`.
@@ -588,7 +733,8 @@ impl PluginManager {
         Ok(was_enabled && !enabled)
     }
 
-    /// Install an external plugin from a local directory (containing `plugin.json`) or `.msr`/`.zip`/`.mrplugin` archive.
+    /// Install an external plugin or brush pack from a local directory (containing `pack.json`/`plugin.json`),
+    /// a `.msr`/`.zip`/`.mrplugin` archive, or a single `.mrb`/`.kpp`/`.bundle`/`.myb` brush file.
     pub fn install_from_path(&mut self, raw_path: &str) -> Result<String, String> {
         #[cfg(target_family = "wasm")]
         {
@@ -596,9 +742,10 @@ impl PluginManager {
             if trimmed.is_empty() {
                 return Err("插件路径为空".to_string());
             }
+            let file_name = file_io::display_name(trimmed);
             let bytes = file_io::read_bytes(trimmed)
                 .map_err(|e| format!("读取本地插件包失败: {e}"))?;
-            return self.install_from_zip_bytes(&bytes, None);
+            return self.install_from_package_bytes(&bytes, Some(&file_name), None);
         }
         #[cfg(not(target_family = "wasm"))]
         {
@@ -621,38 +768,46 @@ impl PluginManager {
                 let mut manifest: PluginManifest = serde_json::from_str(&manifest_text)
                     .map_err(|e| format!("解析插件清单失败: {e}"))?;
                 manifest.normalize();
-                if !is_valid_plugin_id(&manifest.id) {
-                    return Err(format!("插件 id 非法: {}", manifest.id));
-                }
-                if let Some(ref min_ver) = manifest.min_host_version {
-                    if !host_meets_min_version(env!("CARGO_PKG_VERSION"), min_ver) {
-                        return Err(format!(
-                            "插件 {} 需要 MisaRin2 v{} 及以上版本",
-                            manifest.title, min_ver
-                        ));
-                    }
-                }
+                validate_plugin_manifest(&manifest, None)?;
                 let dest_dir = self.user_plugins_dir.join(&manifest.id);
                 if dest_dir.exists() {
                     std::fs::remove_dir_all(&dest_dir)
                         .map_err(|e| format!("清理旧插件目录失败: {e}"))?;
                 }
                 copy_dir_recursive(&resolved, &dest_dir)?;
+                if manifest.is_brush_package() {
+                    let mut collected = Vec::new();
+                    collect_dir_files_recursive(&dest_dir, &dest_dir, &mut collected);
+                    let (pending, _, _) =
+                        extract_brush_import_from_files(&manifest.id, &manifest.title, &collected);
+                    if !pending.brush_files.is_empty() {
+                        self.pending_brush_imports.push(pending);
+                    }
+                }
                 self.persisted
                     .enabled
                     .insert(manifest.id.clone(), manifest.default_enabled);
                 save_persisted_state(&self.state_file_path, &self.persisted);
                 let title = manifest.title.clone();
                 let id = manifest.id.clone();
+                let is_brush = manifest.is_brush_package();
                 self.refresh();
-                self.last_notice = format!("已安装插件: {title}");
+                self.last_notice = if is_brush {
+                    format!("已安装笔刷包: {title}")
+                } else {
+                    format!("已安装插件: {title}")
+                };
                 return Ok(id);
             }
 
             if resolved.is_file() {
+                let file_name = resolved
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(ToString::to_string);
                 let bytes = std::fs::read(&resolved)
-                    .map_err(|e| format!("读取插件压缩包失败: {e}"))?;
-                let id = self.install_from_zip_bytes(&bytes, None)?;
+                    .map_err(|e| format!("读取插件安装包失败: {e}"))?;
+                let id = self.install_from_package_bytes(&bytes, file_name.as_deref(), None)?;
                 return Ok(id);
             }
 
@@ -665,18 +820,51 @@ impl PluginManager {
         bytes: &[u8],
         expected_store: Option<&StoreListing>,
     ) -> Result<String, String> {
+        let hint_name = expected_store.map(|s| s.package.as_str());
+        self.install_from_package_bytes(bytes, hint_name, expected_store)
+    }
+
+    pub fn install_from_package_bytes(
+        &mut self,
+        bytes: &[u8],
+        source_file_name: Option<&str>,
+        expected_store: Option<&StoreListing>,
+    ) -> Result<String, String> {
+        // Check whether `bytes` is a single-file brush (.mrb / .kpp / .bundle / .myb) without pack.json/plugin.json.
+        if let Some(single_ext) = detect_single_brush_payload(bytes, source_file_name, expected_store) {
+            return self.install_single_brush_bytes(
+                bytes,
+                single_ext,
+                source_file_name,
+                expected_store,
+            );
+        }
+
         #[cfg(target_family = "wasm")]
         {
-            let plugin = load_plugin_from_zip_bytes(bytes, expected_store, &self.persisted)?;
+            let (plugin, extracted_files) =
+                load_plugin_and_files_from_zip_bytes(bytes, expected_store, &self.persisted)?;
             let id = plugin.manifest.id.clone();
             let title = plugin.manifest.title.clone();
             let default_enabled = plugin.manifest.default_enabled;
+            let is_brush = plugin.manifest.is_brush_package()
+                || expected_store.is_some_and(StoreListing::is_brush_package);
+            if is_brush {
+                let (pending, _, _) = extract_brush_import_from_files(&id, &title, &extracted_files);
+                if !pending.brush_files.is_empty() {
+                    self.pending_brush_imports.push(pending);
+                }
+            }
             self.wasm_packages.insert(id.clone(), bytes.to_vec());
             crate::web_plugin_bridge::idb_put_plugin(&id, bytes);
             self.persisted.enabled.insert(id.clone(), default_enabled);
             save_persisted_state(&self.state_file_path, &self.persisted);
             self.refresh();
-            self.last_notice = format!("已安装插件: {title}");
+            self.last_notice = if is_brush {
+                format!("已安装笔刷包: {title}")
+            } else {
+                format!("已安装插件: {title}")
+            };
             return Ok(id);
         }
 
@@ -755,6 +943,9 @@ impl PluginManager {
             manifest.normalize();
             validate_plugin_manifest(&manifest, expected_store)?;
 
+            let is_brush = manifest.is_brush_package()
+                || expected_store.is_some_and(StoreListing::is_brush_package);
+
             std::fs::create_dir_all(&self.user_plugins_dir)
                 .map_err(|e| format!("创建用户插件目录失败: {e}"))?;
             let dest_dir = self.user_plugins_dir.join(&manifest.id);
@@ -765,6 +956,7 @@ impl PluginManager {
             std::fs::create_dir_all(&staging_dir)
                 .map_err(|e| format!("创建插件解压临时目录失败: {e}"))?;
 
+            let mut extracted_files: Vec<(String, Vec<u8>)> = Vec::new();
             for (i, rel, is_dir) in entry_paths {
                 let stripped = if let Some(ref prefix) = strip_prefix {
                     match rel.strip_prefix(prefix) {
@@ -793,8 +985,24 @@ impl PluginManager {
                     entry
                         .read_to_end(&mut buf)
                         .map_err(|e| format!("读取插件文件失败: {e}"))?;
+                    if is_brush {
+                        let key = stripped
+                            .to_string_lossy()
+                            .replace('\\', "/")
+                            .trim_start_matches("./")
+                            .to_string();
+                        extracted_files.push((key, buf.clone()));
+                    }
                     std::fs::write(&out_path, buf)
                         .map_err(|e| format!("写入插件文件失败: {e}"))?;
+                }
+            }
+
+            if is_brush {
+                let (pending, _, _) =
+                    extract_brush_import_from_files(&manifest.id, &manifest.title, &extracted_files);
+                if !pending.brush_files.is_empty() {
+                    self.pending_brush_imports.push(pending);
                 }
             }
 
@@ -812,9 +1020,145 @@ impl PluginManager {
             let title = manifest.title.clone();
             let id = manifest.id.clone();
             self.refresh();
-            self.last_notice = format!("已安装插件: {title}");
+            self.last_notice = if is_brush {
+                format!("已安装笔刷包: {title}")
+            } else {
+                format!("已安装插件: {title}")
+            };
             Ok(id)
         }
+    }
+
+    fn install_single_brush_bytes(
+        &mut self,
+        bytes: &[u8],
+        ext: &str,
+        source_file_name: Option<&str>,
+        expected_store: Option<&StoreListing>,
+    ) -> Result<String, String> {
+        let base_file_name = source_file_name
+            .and_then(|s| s.rsplit(['/', '\\']).next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("brush.{ext}"));
+        let stem = Path::new(&base_file_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("brush");
+
+        let id = expected_store
+            .map(|s| s.id.trim().to_string())
+            .filter(|s| is_valid_plugin_id(s))
+            .unwrap_or_else(|| sanitize_brush_pack_id(stem));
+        let title = expected_store
+            .map(|s| s.display_title().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| stem.to_string());
+        let version = expected_store
+            .map(|s| s.version.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "1.0.0".to_string());
+        let author = expected_store
+            .map(|s| s.author.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "MisaRin User".to_string());
+        let description = expected_store
+            .map(|s| s.description.clone())
+            .unwrap_or_default();
+
+        let brush_format = if ext == "mrb" {
+            "mrb".to_string()
+        } else {
+            "kpp".to_string()
+        };
+        let brush_count = if ext == "bundle" {
+            count_brushes_in_bundle_zip(bytes).max(1)
+        } else {
+            1
+        };
+
+        let icon_bytes: Option<Vec<u8>> = if ext == "kpp" && bytes.starts_with(b"\x89PNG") {
+            Some(bytes.to_vec())
+        } else if ext == "bundle" {
+            extract_first_kpp_from_bundle_zip(bytes)
+        } else {
+            None
+        };
+
+        let pack_json = serde_json::json!({
+            "schema_version": 1,
+            "id": id,
+            "name": title,
+            "title": title,
+            "description": description,
+            "version": version,
+            "author": author,
+            "kind": "brush_pack",
+            "category": "brush",
+            "brush_format": brush_format,
+            "brush_count": brush_count,
+            "minHostVersion": "0.7.0",
+            "icon": icon_bytes.as_ref().map(|_| "icon.png"),
+        });
+        let pack_json_bytes = serde_json::to_vec_pretty(&pack_json)
+            .map_err(|e| format!("序列化笔刷包清单失败: {e}"))?;
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            std::fs::create_dir_all(&self.user_plugins_dir)
+                .map_err(|e| format!("创建用户插件目录失败: {e}"))?;
+            let dest_dir = self.user_plugins_dir.join(&id);
+            if dest_dir.exists() {
+                std::fs::remove_dir_all(&dest_dir)
+                    .map_err(|e| format!("清理旧笔刷包目录失败: {e}"))?;
+            }
+            std::fs::create_dir_all(&dest_dir)
+                .map_err(|e| format!("创建笔刷包目录失败: {e}"))?;
+            std::fs::write(dest_dir.join("pack.json"), &pack_json_bytes)
+                .map_err(|e| format!("写入笔刷包清单失败: {e}"))?;
+            std::fs::write(dest_dir.join(&base_file_name), bytes)
+                .map_err(|e| format!("写入笔刷文件失败: {e}"))?;
+            if let Some(ref png) = icon_bytes {
+                let _ = std::fs::write(dest_dir.join("icon.png"), png);
+            }
+        }
+
+        #[cfg(target_family = "wasm")]
+        {
+            use std::io::Write;
+            let mut cursor = std::io::Cursor::new(Vec::new());
+            {
+                let mut zw = zip::ZipWriter::new(&mut cursor);
+                let opts = zip::write::SimpleFileOptions::default();
+                let _ = zw.start_file("pack.json", opts);
+                let _ = zw.write_all(&pack_json_bytes);
+                let _ = zw.start_file(&base_file_name, opts);
+                let _ = zw.write_all(bytes);
+                if let Some(ref png) = icon_bytes {
+                    let _ = zw.start_file("icon.png", opts);
+                    let _ = zw.write_all(png);
+                }
+                let _ = zw.finish();
+            }
+            let wrapped = cursor.into_inner();
+            self.wasm_packages.insert(id.clone(), wrapped.clone());
+            crate::web_plugin_bridge::idb_put_plugin(&id, &wrapped);
+        }
+
+        self.pending_brush_imports.push(PendingBrushPackageImport {
+            plugin_id: id.clone(),
+            title: title.clone(),
+            brush_files: vec![(base_file_name, bytes.to_vec())],
+            external_brushes: Vec::new(),
+            external_patterns: Vec::new(),
+        });
+
+        self.persisted.enabled.insert(id.clone(), true);
+        save_persisted_state(&self.state_file_path, &self.persisted);
+        self.refresh();
+        self.last_notice = format!("已安装笔刷包: {title}");
+        Ok(id)
     }
 
     /// Uninstall a `PluginSource::User` plugin by id.
@@ -1013,9 +1357,15 @@ impl PluginManager {
             }
         }
 
+        let pending_brush_imports = self.take_pending_brush_imports();
+        if !pending_brush_imports.is_empty() {
+            state_changed = true;
+        }
+
         PluginPollResult {
             state_changed,
             installed_plugins_changed,
+            pending_brush_imports,
         }
     }
 
@@ -1101,6 +1451,9 @@ impl PluginManager {
                 menus,
                 has_error: p.has_error,
                 error_message: p.error_message.clone(),
+                kind: p.manifest.resolved_kind().to_string(),
+                brush_format: p.manifest.brush_format.clone(),
+                brush_count: p.manifest.brush_count as i64,
             });
         }
 
@@ -1154,6 +1507,9 @@ impl PluginManager {
                     update_available,
                     installing,
                     error_message,
+                    kind: listing.resolved_kind().to_string(),
+                    brush_format: listing.brush_format.clone(),
+                    brush_count: listing.brush_count as i64,
                 }
             })
             .collect();
@@ -1188,6 +1544,10 @@ impl PluginManager {
             store_loading: self.store.loading,
             store_loaded: self.store.loaded,
             store_error: self.store.error.clone(),
+            brush_upload_busy: self.brush_upload_busy,
+            brush_upload_status: self.brush_upload_status.clone(),
+            brush_upload_error: self.brush_upload_error.clone(),
+            brush_upload_output_path: self.brush_upload_output_path.clone(),
         }
     }
 }
@@ -1318,17 +1678,24 @@ fn scan_plugin_dir(
             })
             .unwrap_or_else(mem_images::blank_placeholder);
 
-        let (entry_source, has_error, error_message) = match safe_join(&dir, &manifest.entry) {
-            Some(entry_path) if entry_path.is_file() => match std::fs::read_to_string(&entry_path) {
-                Ok(src) => (src, false, String::new()),
-                Err(e) => (String::new(), true, format!("读取插件脚本失败: {e}")),
-            },
-            _ => (
-                String::new(),
-                true,
-                format!("插件入口文件不存在: {}", manifest.entry),
-            ),
-        };
+        let (entry_source, has_error, error_message) =
+            if manifest.is_brush_package() && manifest.entry.trim().is_empty() {
+                (String::new(), false, String::new())
+            } else {
+                match safe_join(&dir, &manifest.entry) {
+                    Some(entry_path) if entry_path.is_file() => {
+                        match std::fs::read_to_string(&entry_path) {
+                            Ok(src) => (src, false, String::new()),
+                            Err(e) => (String::new(), true, format!("读取插件脚本失败: {e}")),
+                        }
+                    }
+                    _ => (
+                        String::new(),
+                        true,
+                        format!("插件入口文件不存在: {}", manifest.entry),
+                    ),
+                }
+            };
 
         out.push(LoadedPlugin {
             manifest,
@@ -1400,6 +1767,15 @@ fn load_plugin_from_zip_bytes(
     expected_store: Option<&StoreListing>,
     persisted: &PersistedPluginsState,
 ) -> Result<LoadedPlugin, String> {
+    load_plugin_and_files_from_zip_bytes(bytes, expected_store, persisted).map(|(p, _)| p)
+}
+
+#[cfg(any(target_family = "wasm", test))]
+fn load_plugin_and_files_from_zip_bytes(
+    bytes: &[u8],
+    expected_store: Option<&StoreListing>,
+    persisted: &PersistedPluginsState,
+) -> Result<(LoadedPlugin, Vec<(String, Vec<u8>)>), String> {
     use std::io::{Cursor, Read};
 
     const MAX_FILES: usize = 2048;
@@ -1522,23 +1898,28 @@ fn load_plugin_from_zip_bytes(
         })
         .unwrap_or_else(mem_images::blank_placeholder);
 
-    let entry_key = sanitize_archive_rel_path(&manifest.entry)
-        .ok()
-        .map(|p| p.to_string_lossy().replace('\\', "/"));
-    let (entry_source, has_error, error_message) = match entry_key
-        .as_deref()
-        .and_then(|k| files.get(k))
-    {
-        Some(raw) => match String::from_utf8(raw.clone()) {
-            Ok(src) => (src, false, String::new()),
-            Err(e) => (String::new(), true, format!("解码插件脚本 UTF-8 失败: {e}")),
-        },
-        None => (
-            String::new(),
-            true,
-            format!("插件入口文件不存在: {}", manifest.entry),
-        ),
-    };
+    let (entry_source, has_error, error_message) =
+        if manifest.is_brush_package() && manifest.entry.trim().is_empty() {
+            (String::new(), false, String::new())
+        } else {
+            let entry_key = sanitize_archive_rel_path(&manifest.entry)
+                .ok()
+                .map(|p| p.to_string_lossy().replace('\\', "/"));
+            match entry_key.as_deref().and_then(|k| files.get(k)) {
+                Some(raw) => match String::from_utf8(raw.clone()) {
+                    Ok(src) => (src, false, String::new()),
+                    Err(e) => (String::new(), true, format!("解码插件脚本 UTF-8 失败: {e}")),
+                },
+                None => (
+                    String::new(),
+                    true,
+                    format!("插件入口文件不存在: {}", manifest.entry),
+                ),
+            }
+        };
+
+    let extracted_files: Vec<(String, Vec<u8>)> =
+        files.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
 
     let mut assets_map: HashMap<String, Vec<u8>> = HashMap::new();
     for (k, v) in files {
@@ -1554,18 +1935,258 @@ fn load_plugin_from_zip_bytes(
         Some(Arc::new(assets_map))
     };
 
-    Ok(LoadedPlugin {
-        manifest,
-        source: PluginSource::User,
-        root_dir: None,
-        assets_vfs,
-        entry_source,
-        icon_url,
-        enabled,
-        has_error,
-        error_message,
-        runtime: Mutex::new(None),
-    })
+    Ok((
+        LoadedPlugin {
+            manifest,
+            source: PluginSource::User,
+            root_dir: None,
+            assets_vfs,
+            entry_source,
+            icon_url,
+            enabled,
+            has_error,
+            error_message,
+            runtime: Mutex::new(None),
+        },
+        extracted_files,
+    ))
+}
+
+pub fn sanitize_brush_pack_id(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_sep = false;
+    for ch in raw.trim().chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_lowercase() || lower.is_ascii_digit() {
+            out.push(lower);
+            prev_sep = false;
+        } else if (lower == '-' || lower == '_') && !prev_sep && !out.is_empty() {
+            out.push(lower);
+            prev_sep = true;
+        } else if (lower.is_whitespace() || lower == '.') && !prev_sep && !out.is_empty() {
+            out.push('_');
+            prev_sep = true;
+        }
+    }
+    let trimmed = out.trim_matches(|c| c == '_' || c == '-').to_string();
+    if trimmed.is_empty() {
+        "brush_pack".to_string()
+    } else if trimmed.len() > 64 {
+        trimmed[..64].trim_matches(|c| c == '_' || c == '-').to_string()
+    } else {
+        trimmed
+    }
+}
+
+pub fn count_brushes_in_bundle_zip(bytes: &[u8]) -> u32 {
+    let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else {
+        return 0;
+    };
+    let mut count = 0u32;
+    for i in 0..archive.len() {
+        if let Ok(entry) = archive.by_index(i) {
+            if entry.is_dir() {
+                continue;
+            }
+            let lower = entry.name().replace('\\', "/").to_ascii_lowercase();
+            if lower.ends_with(".kpp") || lower.ends_with(".myb") {
+                count = count.saturating_add(1);
+            }
+        }
+    }
+    count
+}
+
+pub fn extract_first_kpp_from_bundle_zip(bytes: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
+    let mut kpp_names: Vec<(String, usize)> = Vec::new();
+    for i in 0..archive.len() {
+        if let Ok(entry) = archive.by_index(i) {
+            if !entry.is_dir() {
+                let name = entry.name().replace('\\', "/");
+                if name.to_ascii_lowercase().ends_with(".kpp") {
+                    kpp_names.push((name, i));
+                }
+            }
+        }
+    }
+    kpp_names.sort_by(|a, b| a.0.cmp(&b.0));
+    let idx = kpp_names.first()?.1;
+    let mut entry = archive.by_index(idx).ok()?;
+    let mut buf = Vec::new();
+    entry.read_to_end(&mut buf).ok()?;
+    buf.starts_with(b"\x89PNG").then_some(buf)
+}
+
+fn zip_has_plugin_manifest(bytes: &[u8]) -> bool {
+    let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else {
+        return false;
+    };
+    for i in 0..archive.len() {
+        if let Ok(entry) = archive.by_index(i) {
+            if entry.is_dir() {
+                continue;
+            }
+            let Ok(rel) = sanitize_archive_rel_path(entry.name()) else {
+                continue;
+            };
+            let comps: Vec<_> = rel.components().collect();
+            if comps.len() <= 2 {
+                let fname = rel.file_name().and_then(|s| s.to_str());
+                if fname == Some("pack.json") || fname == Some("plugin.json") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn detect_single_brush_payload(
+    bytes: &[u8],
+    source_file_name: Option<&str>,
+    expected_store: Option<&StoreListing>,
+) -> Option<&'static str> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let ext_hint = source_file_name
+        .and_then(|s| s.rsplit('.').next())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let kind_hint = expected_store
+        .map(|s| s.kind.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let trimmed_bom = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        &bytes[3..]
+    } else {
+        bytes
+    };
+
+    if trimmed_bom.starts_with(b"MRB-TEXT") {
+        return Some("mrb");
+    }
+    if bytes.len() >= 8 && &bytes[..4] == b"\x89PNG" {
+        if ext_hint == "kpp" || kind_hint == "brush_kpp" || expected_store.is_some_and(StoreListing::is_brush_package) {
+            return Some("kpp");
+        }
+        return Some("kpp");
+    }
+    if bytes.len() >= 4 && &bytes[..2] == b"PK" {
+        if zip_has_plugin_manifest(bytes) {
+            return None;
+        }
+        if ext_hint == "bundle" || kind_hint == "brush_bundle" || count_brushes_in_bundle_zip(bytes) > 0 {
+            return Some("bundle");
+        }
+        if ext_hint == "mrb" || kind_hint == "brush_mrb" {
+            return Some("mrb");
+        }
+        if misa_rin_formats::brush_library::BrushPackageCodec::decode(bytes).is_ok() {
+            return Some("mrb");
+        }
+        return None;
+    }
+    let first_non_ws = trimmed_bom.iter().copied().find(|b| !b.is_ascii_whitespace());
+    if first_non_ws == Some(b'{') && (ext_hint == "myb" || kind_hint == "brush_myb") {
+        return Some("myb");
+    }
+    None
+}
+
+fn extract_brush_import_from_files(
+    plugin_id: &str,
+    title: &str,
+    files: &[(String, Vec<u8>)],
+) -> (PendingBrushPackageImport, String, u32) {
+    let mut brush_files = Vec::new();
+    let mut external_brushes = Vec::new();
+    let mut external_patterns = Vec::new();
+    let mut has_mrb = false;
+    let mut has_kpp = false;
+    let mut brush_count = 0u32;
+
+    let mut sorted: Vec<&(String, Vec<u8>)> = files.iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+
+    for (path, data) in sorted {
+        let norm = path.replace('\\', "/");
+        let lower = norm.to_ascii_lowercase();
+        if lower.starts_with("brushes/") || lower.starts_with("tips/") {
+            if lower.ends_with(".gbr")
+                || lower.ends_with(".gih")
+                || lower.ends_with(".png")
+                || lower.ends_with(".svg")
+            {
+                external_brushes.push((norm, data.clone()));
+                continue;
+            }
+        }
+        if lower.starts_with("patterns/") {
+            if lower.ends_with(".pat")
+                || lower.ends_with(".png")
+                || lower.ends_with(".jpg")
+                || lower.ends_with(".jpeg")
+                || lower.ends_with(".bmp")
+                || lower.ends_with(".webp")
+            {
+                external_patterns.push((norm, data.clone()));
+                continue;
+            }
+        }
+        if lower.ends_with(".mrb") {
+            has_mrb = true;
+            brush_count = brush_count.saturating_add(1);
+            brush_files.push((norm, data.clone()));
+        } else if lower.ends_with(".kpp") || lower.ends_with(".myb") {
+            has_kpp = true;
+            brush_count = brush_count.saturating_add(1);
+            brush_files.push((norm, data.clone()));
+        } else if lower.ends_with(".bundle") {
+            has_kpp = true;
+            brush_count = brush_count.saturating_add(count_brushes_in_bundle_zip(data).max(1));
+            brush_files.push((norm, data.clone()));
+        }
+    }
+
+    let brush_format = match (has_mrb, has_kpp) {
+        (true, true) => "mixed",
+        (false, true) => "kpp",
+        _ => "mrb",
+    }
+    .to_string();
+
+    (
+        PendingBrushPackageImport {
+            plugin_id: plugin_id.to_string(),
+            title: title.to_string(),
+            brush_files,
+            external_brushes,
+            external_patterns,
+        },
+        brush_format,
+        brush_count,
+    )
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn collect_dir_files_recursive(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            collect_dir_files_recursive(root, &path, out);
+        } else if path.is_file() {
+            if let (Ok(rel), Ok(bytes)) = (path.strip_prefix(root), std::fs::read(&path)) {
+                out.push((rel.to_string_lossy().replace('\\', "/"), bytes));
+            }
+        }
+    }
 }
 
 fn sanitize_archive_rel_path(raw: &str) -> Result<PathBuf, String> {

@@ -2358,6 +2358,17 @@ impl BrushLibrary {
                 };
                 let mut preset = BrushPreset::from_json_value(map);
                 preset.id = id.clone();
+                // Auto-heal stale shape IDs (e.g. legacy "circle_2" from an older WASM cache)
+                // when the referenced shape no longer exists in the shape library.
+                if let Some(ref sid) = preset.shape_id {
+                    if self.shape_library.resolve(sid).is_none() {
+                        preset.shape_id = self
+                            .base_presets
+                            .get(id)
+                            .and_then(|b| b.shape_id.clone())
+                            .or_else(|| Some(preset.shape.as_id().to_string()));
+                    }
+                }
                 if let Some(idx) = self.presets.iter().position(|p| p.id == *id) {
                     self.presets[idx] = preset.clone();
                     if self.base_presets.get(id).is_some_and(|b| b.is_same_as(&preset)) {
@@ -2882,7 +2893,9 @@ fn encode_alpha_mask_png(mask: &[u8], width: u32, height: u32) -> Result<Vec<u8>
 
 fn shape_bytes_equal(a: &[u8], b: &[u8], file_type: BrushShapeFileType) -> bool {
     if file_type == BrushShapeFileType::Svg {
-        normalize_line_endings(a) == normalize_line_endings(b)
+        let na = normalize_line_endings(a);
+        let nb = normalize_line_endings(b);
+        na.trim_ascii() == nb.trim_ascii()
     } else {
         a == b
     }

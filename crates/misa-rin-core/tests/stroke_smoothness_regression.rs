@@ -1852,3 +1852,189 @@ fn test_krita_pixel_brush_exact_1to1_parity() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_light_pressure_pencil_and_custom_mask_never_dash() {
+    use misa_rin_engine::cpu_brush::{
+        FlatKritaWashStore, KritaDab, cpu_brush_draw_krita_dabs_buildup,
+        cpu_brush_draw_krita_dabs_wash,
+    };
+
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("light_pressure_no_dash");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine
+        .new_canvas_with_options("轻压铅笔与自定义蒙版防虚线".into(), 200, 140, 0xFFFF_FFFFu32 as i64)
+        .unwrap();
+    engine.select_brush("pencil".into()).unwrap();
+    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine.set_pen_size(30.5).unwrap();
+    engine.set_pen_antialias_level(1).unwrap();
+    engine.select_tool(CanvasTool::Pen).unwrap();
+
+    // 1. Light Apple Pencil diagonal stroke with 30.5px pencil at p=0.04 (diameter ~ 1.22px)
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        g.prefs.stroke_stabilizer_strength = 0.0;
+        g.prefs.streamline_strength = 0.0;
+        g.prefs.stylus_pressure_enabled = true;
+        g.prefs.stylus_pressure_curve = 1.0;
+
+        let _ = g.handle_pointer_event(POINTER_DOWN, 20.0, 20.0, 0.04, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0);
+        for i in 1..=60 {
+            let t = i as f64 / 60.0;
+            let _ = g.handle_pointer_event(
+                POINTER_MOVE,
+                20.0 + t * 140.0,
+                20.0 + t * 80.0,
+                0.04,
+                0.0,
+                0.0,
+                DEVICE_STYLUS,
+                0,
+                100.0 + i as f64 * 8.0,
+            );
+        }
+        let _ = g.handle_pointer_event(POINTER_UP, 160.0, 100.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 600.0);
+
+        let doc = g.active_doc();
+        let w = doc.width as usize;
+        let h = doc.height as usize;
+        let layer = doc.selected_layer().unwrap();
+        let mut empty_cols = 0usize;
+        let mut aa_gray_pixels = 0usize;
+        for x in 30..150 {
+            let mut col_max_a = 0u32;
+            for y in 0..h {
+                let a = (layer.pixels[y * w + x] >> 24) & 0xff;
+                if a > col_max_a {
+                    col_max_a = a;
+                }
+                if (8..=245).contains(&a) {
+                    aa_gray_pixels += 1;
+                }
+            }
+            if col_max_a < 10 {
+                empty_cols += 1;
+            }
+        }
+        assert_eq!(
+            empty_cols, 0,
+            "30.5px 铅笔轻压斜线不应出现任何断裂空列(虚线): empty_cols={empty_cols}"
+        );
+        assert!(
+            aa_gray_pixels >= 100,
+            "30.5px 铅笔标准抗锯齿应产生平滑灰度过渡，不得退化成纯黑二值点: aa_gray_pixels={aa_gray_pixels}"
+        );
+    }
+
+    // 2. Direct test of hard 128x128 custom mask at subpixel diameter (0.85px) in BOTH Wash and BuildUp modes
+    let mask_dim = 128u32;
+    let mut packed_mask = vec![0u8; (mask_dim * mask_dim * 2) as usize];
+    for y in 0..mask_dim {
+        for x in 0..mask_dim {
+            let dx = x as f32 + 0.5 - 64.0;
+            let dy = y as f32 + 0.5 - 64.0;
+            let inside = if (dx * dx + dy * dy).sqrt() <= 57.6 { 255u8 } else { 0u8 };
+            let idx = ((y * mask_dim + x) * 2) as usize;
+            packed_mask[idx] = inside;
+            packed_mask[idx + 1] = inside;
+        }
+    }
+    let mut dabs = Vec::new();
+    for i in 0..=160 {
+        let t = i as f32 / 160.0;
+        dabs.push(KritaDab {
+            x: 15.0 + t * 80.0,
+            y: 15.0 + t * 48.0,
+            diameter: 0.85,
+            ratio: 1.0,
+            hfade: 1.0,
+            vfade: 1.0,
+            softness: 1.0,
+            spikes: 2,
+            rot_sin: 0.0,
+            rot_cos: 1.0,
+            opacity: 1.0,
+            flow: 1.0,
+            randomness: 0.0,
+            density: 1.0,
+            seed: i as u32,
+        });
+    }
+
+    for mode in ["wash", "buildup"] {
+        let mut pixels = vec![0x0000_0000u32; 120 * 80];
+        if mode == "wash" {
+            let mut wash = FlatKritaWashStore::from_pixels(&pixels, 120, 80);
+            assert!(cpu_brush_draw_krita_dabs_wash(
+                &mut pixels,
+                120,
+                80,
+                &dabs,
+                0xFF00_0000,
+                1.0,
+                0,
+                1,
+                false,
+                true,
+                Some((mask_dim, mask_dim, &packed_mask)),
+                None,
+                false,
+                12.0,
+                0.5,
+                45.0,
+                0.0,
+                0,
+                &mut wash,
+            ));
+        } else {
+            assert!(cpu_brush_draw_krita_dabs_buildup(
+                &mut pixels,
+                120,
+                80,
+                &dabs,
+                0xFF00_0000,
+                1.0,
+                0,
+                1,
+                false,
+                Some((mask_dim, mask_dim, &packed_mask)),
+                None,
+                false,
+                12.0,
+                0.5,
+                45.0,
+                0.0,
+                0,
+            ));
+        }
+        let mut empty_cols = 0usize;
+        let mut aa_gray = 0usize;
+        for x in 20..90 {
+            let mut max_a = 0u32;
+            for y in 0..80 {
+                let a = (pixels[y * 120 + x] >> 24) & 0xff;
+                max_a = max_a.max(a);
+                if (8..=245).contains(&a) {
+                    aa_gray += 1;
+                }
+            }
+            if max_a < 10 {
+                empty_cols += 1;
+            }
+        }
+        assert_eq!(
+            empty_cols, 0,
+            "[{mode}] 自定义蒙版亚像素 (0.85px) 斜线不应断裂成虚线: empty_cols={empty_cols}"
+        );
+        assert!(
+            aa_gray >= 60,
+            "[{mode}] 自定义蒙版亚像素 (0.85px) 应有 6x6 超采样平滑灰度抗锯齿: aa_gray={aa_gray}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+

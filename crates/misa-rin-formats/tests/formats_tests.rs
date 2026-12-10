@@ -1455,3 +1455,94 @@ fn cel_rgb_builtin_palette_and_v1_migration() {
     );
 }
 
+#[test]
+fn builtin_brushes_never_duplicate_analytical_shapes_and_heal_stale_cache() {
+    let assets = workspace_assets_dir();
+    let user_root = temp_test_dir("brush_no_circle_2");
+
+    // 1. Embedded/WASM-style load (`user_root_dir = None` -> `register_embedded_shape` path)
+    let mut embedded_lib = BrushLibrary::load(
+        &assets.join("brushes"),
+        &assets.join("brush_shapes"),
+        None,
+    )
+    .unwrap();
+    // 2. Native load (`user_root_dir = Some(...)`)
+    let native_lib = BrushLibrary::load(
+        &assets.join("brushes"),
+        &assets.join("brush_shapes"),
+        Some(&user_root),
+    )
+    .unwrap();
+
+    let expected_shapes = [
+        ("pencil", "circle"),
+        ("pen", "circle"),
+        ("cel", "circle"),
+        ("foam", "circle"),
+        ("screentone", "circle"),
+        ("pixel", "square"),
+        ("square", "square"),
+        ("triangle", "triangle"),
+        ("star", "star"),
+    ];
+
+    for (label, lib) in [("embedded", &embedded_lib), ("native", &native_lib)] {
+        for shape in lib.shape_library().shapes() {
+            assert!(
+                !shape.id.ends_with("_2"),
+                "[{label}] 内置笔刷加载不应产生重复形状 ID: {}",
+                shape.id
+            );
+        }
+        for (brush_id, expected_shape) in expected_shapes {
+            let preset = lib
+                .presets()
+                .iter()
+                .find(|p| p.id == brush_id)
+                .unwrap_or_else(|| panic!("[{label}] missing built-in brush {brush_id}"));
+            assert_eq!(
+                preset.resolved_shape_id(),
+                expected_shape,
+                "[{label}] brush '{brush_id}' shape_id drifted to {:?} (would bypass KritaCircleMask!)",
+                preset.shape_id
+            );
+        }
+    }
+
+    // 3. Stale persisted WASM/disk override containing `"shapeId": "circle_2"` must auto-heal to `"circle"`.
+    let mut stale_pencil = embedded_lib
+        .presets()
+        .iter()
+        .find(|p| p.id == "pencil")
+        .unwrap()
+        .to_json_map();
+    stale_pencil.insert(
+        "shapeId".to_string(),
+        serde_json::Value::String("circle_2".to_string()),
+    );
+    let stale_state = serde_json::json!({
+        "version": 1,
+        "selectedId": "pencil",
+        "overrides": {
+            "pencil": stale_pencil,
+        }
+    });
+    embedded_lib
+        .apply_state_json(&serde_json::to_vec(&stale_state).unwrap())
+        .unwrap();
+    let healed = embedded_lib
+        .presets()
+        .iter()
+        .find(|p| p.id == "pencil")
+        .unwrap();
+    assert_eq!(
+        healed.resolved_shape_id(),
+        "circle",
+        "旧缓存中的 circle_2 应自动修复回 circle"
+    );
+
+    let _ = fs::remove_dir_all(&user_root);
+}
+
+

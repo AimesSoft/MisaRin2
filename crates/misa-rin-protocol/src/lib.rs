@@ -874,6 +874,49 @@ pub mod misarin {
         pub screentone_rotation: f64,
         pub screentone_softness: f64,
         pub screentone_shape: BrushShapeKind,
+        pub ratio: f64,
+        pub hfade: f64,
+        pub vfade: f64,
+        pub spikes: i64,
+        pub density: f64,
+        pub randomness: f64,
+        pub use_auto_spacing: bool,
+        pub auto_spacing_coeff: f64,
+        pub isotropic_spacing: bool,
+        pub paint_mode: i64,
+        pub creamy_alpha_darken: bool,
+        pub opacity: f64,
+        pub size_dynamics_enabled: bool,
+        #[content]
+        pub size_curve: String,
+        #[content]
+        pub size_sensor: String,
+        pub opacity_dynamics_enabled: bool,
+        #[content]
+        pub opacity_curve: String,
+        #[content]
+        pub opacity_sensor: String,
+        pub flow_dynamics_enabled: bool,
+        #[content]
+        pub flow_curve: String,
+        #[content]
+        pub flow_sensor: String,
+        pub softness_dynamics_enabled: bool,
+        #[content]
+        pub softness_curve: String,
+        #[content]
+        pub softness_sensor: String,
+        pub rotation_dynamics_enabled: bool,
+        #[content]
+        pub rotation_curve: String,
+        #[content]
+        pub rotation_sensor: String,
+        pub ratio_dynamics_enabled: bool,
+        #[content]
+        pub ratio_curve: String,
+        #[content]
+        pub ratio_sensor: String,
+        pub curve_combine_mode: i64,
         pub preview_url: MediaSource,
         pub active_preview_url: MediaSource,
         pub is_modified: bool,
@@ -2076,6 +2119,33 @@ pub mod misarin {
             screentone_dot_size: f64,
             screentone_rotation: f64,
             screentone_softness: f64,
+        ) -> Result<(), CommandError>;
+        /// Set Krita tip geometry, auto-spacing, and painting mode attributes on the brush draft.
+        #[idempotent]
+        fn set_brush_draft_krita_tip(
+            &mut self,
+            ratio: f64,
+            hfade: f64,
+            vfade: f64,
+            spikes: i64,
+            density: f64,
+            randomness: f64,
+            use_auto_spacing: bool,
+            auto_spacing_coeff: f64,
+            isotropic_spacing: bool,
+            paint_mode: i64,
+            creamy_alpha_darken: bool,
+            opacity: f64,
+        ) -> Result<(), CommandError>;
+        /// Set a Krita dynamic sensor channel (`size`, `opacity`, `flow`, `softness`, `rotation`, `ratio`) on the brush draft.
+        #[idempotent]
+        fn set_brush_draft_krita_channel(
+            &mut self,
+            channel: String,
+            enabled: bool,
+            curve: String,
+            sensor: String,
+            combine_mode: i64,
         ) -> Result<(), CommandError>;
         /// Save the brush editor draft back into the brush library.
         fn save_brush_draft(&mut self) -> Result<(), CommandError>;

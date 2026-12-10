@@ -8,8 +8,10 @@
 use std::f32::consts::PI;
 
 use misa_rin_engine::cpu_brush::{
-    StampPoint, cpu_brush_draw_points, cpu_brush_sample_segment_points_with_residual,
+    cpu_brush_draw_krita_dabs_buildup, cpu_brush_draw_krita_dabs_wash, cpu_brush_draw_points,
+    cpu_brush_sample_segment_points_with_residual, FlatKritaWashStore, KritaDab, StampPoint,
 };
+use misa_rin_engine::krita_brush::{KritaPaintInfo, KritaPaintMode};
 use misa_rin_formats::brush_library::{BrushPreset, BrushShape, BrushShapeLibrary};
 
 #[inline]
@@ -61,6 +63,34 @@ pub fn brush_preview_hash(
     fnv1a_f64(&mut h, preset.screentone_rotation);
     fnv1a_f64(&mut h, preset.screentone_softness);
     fnv1a_update(&mut h, &[preset.screentone_shape as u8]);
+    // Krita Pixel Brush 1:1 fields
+    fnv1a_f64(&mut h, preset.ratio);
+    fnv1a_f64(&mut h, preset.hfade);
+    fnv1a_f64(&mut h, preset.vfade);
+    fnv1a_update(&mut h, &preset.spikes.to_le_bytes());
+    fnv1a_f64(&mut h, preset.density);
+    fnv1a_f64(&mut h, preset.randomness);
+    fnv1a_update(&mut h, &[u8::from(preset.use_auto_spacing)]);
+    fnv1a_f64(&mut h, preset.auto_spacing_coeff);
+    fnv1a_update(&mut h, &[u8::from(preset.isotropic_spacing)]);
+    fnv1a_update(&mut h, &preset.paint_mode.to_le_bytes());
+    fnv1a_update(&mut h, &[u8::from(preset.creamy_alpha_darken)]);
+    fnv1a_f64(&mut h, preset.opacity);
+    for (enabled, curve, sensor) in [
+        (preset.size_dynamics_enabled, &preset.size_curve, &preset.size_sensor),
+        (preset.opacity_dynamics_enabled, &preset.opacity_curve, &preset.opacity_sensor),
+        (preset.flow_dynamics_enabled, &preset.flow_curve, &preset.flow_sensor),
+        (preset.softness_dynamics_enabled, &preset.softness_curve, &preset.softness_sensor),
+        (preset.rotation_dynamics_enabled, &preset.rotation_curve, &preset.rotation_sensor),
+        (preset.ratio_dynamics_enabled, &preset.ratio_curve, &preset.ratio_sensor),
+    ] {
+        fnv1a_update(&mut h, &[u8::from(enabled)]);
+        fnv1a_update(&mut h, curve.as_bytes());
+        fnv1a_update(&mut h, &[0xfe]);
+        fnv1a_update(&mut h, sensor.as_bytes());
+        fnv1a_update(&mut h, &[0xff]);
+    }
+    fnv1a_update(&mut h, &preset.curve_combine_mode.to_le_bytes());
     h
 }
 
@@ -199,28 +229,114 @@ pub fn render_brush_stroke_preview_rgba(
         .as_ref()
         .map(|(cw, ch, buf)| (*cw, *ch, buf.as_slice()));
 
-    let use_wash = !sanitized.snap_to_pixel && sanitized.flow >= 0.99 && aa > 0;
     let mut pixels = vec![0u32; (width as usize).saturating_mul(height as usize)];
-    cpu_brush_draw_points(
-        &mut pixels,
-        width,
-        height,
-        &stamps,
-        effective_color,
-        brush_shape,
-        aa,
-        softness,
-        false,
-        !use_wash,
-        cm_ref,
-        None,
-        sanitized.screentone_enabled,
-        sanitized.screentone_spacing as f32,
-        sanitized.screentone_dot_size as f32,
-        sanitized.screentone_rotation as f32,
-        sanitized.screentone_softness as f32,
-        sanitized.screentone_shape as u32,
-    );
+    if !sanitized.snap_to_pixel && !(sanitized.hollow_enabled && sanitized.hollow_ratio > 0.0001) {
+        let dyn_k = sanitized.build_krita_dynamics();
+        let dabs: Vec<KritaDab> = stamps
+            .iter()
+            .enumerate()
+            .map(|(idx, s)| {
+                let p = if base_radius > 1e-4 {
+                    ((s.radius / base_radius) as f64).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let info = KritaPaintInfo {
+                    pressure: p,
+                    dab_index: idx as u32,
+                    ..KritaPaintInfo::default()
+                };
+                let size_mult = if dyn_k.size.enabled {
+                    dyn_k.eval_size(&info)
+                } else {
+                    p
+                };
+                KritaDab {
+                    x: s.x,
+                    y: s.y,
+                    diameter: ((base_radius as f64 * size_mult).max(0.25) * 2.0) as f32,
+                    ratio: dyn_k.eval_ratio(&info, sanitized.ratio) as f32,
+                    hfade: sanitized.hfade as f32,
+                    vfade: sanitized.vfade as f32,
+                    softness: dyn_k.eval_softness(&info) as f32,
+                    spikes: sanitized.spikes,
+                    opacity: dyn_k.eval_opacity(&info, 1.0) as f32,
+                    flow: dyn_k.eval_flow(&info, sanitized.flow) as f32,
+                    rot_sin: s.rot_sin,
+                    rot_cos: s.rot_cos,
+                    density: sanitized.density as f32,
+                    randomness: sanitized.randomness as f32,
+                    seed: idx as u32,
+                }
+            })
+            .collect();
+        if KritaPaintMode::from_u32(sanitized.paint_mode) == KritaPaintMode::Wash {
+            let mut flat = FlatKritaWashStore::from_pixels(&pixels, width, height);
+            cpu_brush_draw_krita_dabs_wash(
+                &mut pixels,
+                width,
+                height,
+                &dabs,
+                stroke_color_argb,
+                sanitized.opacity as f32,
+                brush_shape,
+                aa,
+                false,
+                sanitized.creamy_alpha_darken,
+                cm_ref,
+                None,
+                sanitized.screentone_enabled,
+                sanitized.screentone_spacing as f32,
+                sanitized.screentone_dot_size as f32,
+                sanitized.screentone_rotation as f32,
+                sanitized.screentone_softness as f32,
+                sanitized.screentone_shape as u32,
+                &mut flat,
+            );
+        } else {
+            cpu_brush_draw_krita_dabs_buildup(
+                &mut pixels,
+                width,
+                height,
+                &dabs,
+                stroke_color_argb,
+                sanitized.opacity as f32,
+                brush_shape,
+                aa,
+                false,
+                cm_ref,
+                None,
+                sanitized.screentone_enabled,
+                sanitized.screentone_spacing as f32,
+                sanitized.screentone_dot_size as f32,
+                sanitized.screentone_rotation as f32,
+                sanitized.screentone_softness as f32,
+                sanitized.screentone_shape as u32,
+            );
+        }
+    } else {
+        let use_wash = !sanitized.snap_to_pixel && sanitized.flow >= 0.99 && aa > 0;
+        cpu_brush_draw_points(
+            &mut pixels,
+            width,
+            height,
+            &stamps,
+            effective_color,
+            brush_shape,
+            aa,
+            softness,
+            false,
+            !use_wash,
+            cm_ref,
+            None,
+            sanitized.screentone_enabled,
+            sanitized.screentone_spacing as f32,
+            sanitized.screentone_dot_size as f32,
+            sanitized.screentone_rotation as f32,
+            sanitized.screentone_softness as f32,
+            sanitized.screentone_shape as u32,
+        );
+    }
 
     if sanitized.hollow_enabled && sanitized.hollow_ratio > 0.0001 {
         let ratio = sanitized.hollow_ratio.clamp(0.0, 0.98) as f32;

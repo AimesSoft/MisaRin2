@@ -670,6 +670,9 @@ fn brush_mrb_text_zip_and_abr_conversion_roundtrip() {
         screentone_rotation: 30.0,
         screentone_softness: 0.2,
         screentone_shape: BrushShape::Square,
+        hfade: 0.9,
+        vfade: 0.9,
+        ..BrushPreset::default()
     };
 
     let mut loc_entries = BTreeMap::new();

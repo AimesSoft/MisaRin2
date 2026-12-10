@@ -26,7 +26,10 @@ use misa_rin_creative::{gpu_pathtracer::gpu_safe_batch_spp, GpuPathTracerContext
 use misa_rin_creative::{GpuPathTraceScenePacket, ProgressiveBakeSession};
 use misa_rin_engine::{
     api::cpu_brush::cpu_brush_apply_streamline_samples,
-    cpu_brush::{cpu_brush_sample_segment_points_with_residual, StampPoint},
+    cpu_brush::{cpu_brush_sample_segment_points_with_residual, KritaDab, StampPoint},
+    krita_brush::{
+        krita_directional_spacing, krita_pixel_rand01, KritaPaintInfo, KritaSpeedSmoother,
+    },
 };
 use misa_rin_formats::{
     blend::{argb_to_rgba, rgba_to_argb},
@@ -2333,6 +2336,10 @@ struct CubicSmoothSample {
     pos: Point2,
     radius: f32,
     timestamp_ms: f64,
+    pressure: f64,
+    speed: f64,
+    tilt_x: f64,
+    tilt_y: f64,
 }
 
 /// Per-stroke interactive smoothing & timestamp continuity state owned by `CoreState`.
@@ -2381,6 +2388,10 @@ impl ActiveStrokeSmootherState {
             pos,
             radius,
             timestamp_ms: self.effective_ts_ms,
+            pressure: 1.0,
+            speed: 0.0,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
         });
         self.smooth_prev_tangent = Point2::ZERO;
         self.smooth_prev_r_slope = 0.0;
@@ -7495,6 +7506,8 @@ impl CoreState {
                 Point2::new(x, y),
                 mapped_pressure,
                 raw_p,
+                tilt_x,
+                tilt_y,
                 uses_device_pressure,
                 device_type,
                 modifiers,
@@ -7509,6 +7522,8 @@ impl CoreState {
                 Point2::new(x, y),
                 mapped_pressure,
                 raw_p,
+                tilt_x,
+                tilt_y,
                 uses_device_pressure,
                 modifiers,
                 timestamp_ms,
@@ -7694,6 +7709,12 @@ impl CoreState {
             default_spray_settings(self.prefs.spray_stroke_width),
             (timestamp_ms.to_bits() ^ 0x517C_C1B7_2722_0A95).max(1),
         );
+        let krita_dynamics = self.effective_brush_preset().build_krita_dynamics();
+        let fuzzy_stroke = krita_pixel_rand01(
+            (timestamp_ms.to_bits() & 0xFFFF_FFFF) as u32,
+            (timestamp_ms.to_bits() >> 32) as u32,
+            0xA5A5_1357,
+        ) as f64;
         ActiveStrokeSession {
             layer_id,
             is_erase,
@@ -7722,6 +7743,17 @@ impl CoreState {
             pre_stroke_pixels,
             scratch_stamp_points: Vec::new(),
             hollow_stamp_points: Vec::new(),
+            krita_dynamics,
+            krita_speed_smoother: KritaSpeedSmoother::new(),
+            krita_scratch_dabs: Vec::new(),
+            last_tilt_x: 0.0,
+            last_tilt_y: 0.0,
+            last_mapped_pressure: 1.0,
+            last_drawing_speed: 0.0,
+            last_drawing_angle: 0.0,
+            stroke_distance_px: 0.0,
+            krita_dab_index: 0,
+            krita_fuzzy_stroke: fuzzy_stroke,
             stabilizer,
             spray_engine,
             spray_active: false,
@@ -7865,6 +7897,87 @@ impl CoreState {
                 params,
                 session.custom_mask.as_ref(),
                 false,
+            );
+        } else if !params.snap_to_pixel {
+            let canvas_rot = self.active_doc().view_rotation_deg;
+            session.krita_scratch_dabs.clear();
+            session.stroke_distance_px = 0.0;
+            session.krita_dab_index = 0;
+            let uses_device_pressure = session.uses_device_pressure;
+            let base_radius = session.base_radius;
+            let p_est = |r: f32| -> f64 {
+                if uses_device_pressure && base_radius > 1e-4 {
+                    ((r as f64) / base_radius).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                }
+            };
+            let start_dab = make_krita_dab_for_session(
+                session,
+                x0,
+                y0,
+                r0 * 2.0,
+                p_est(r0),
+                0.0,
+                session.last_tilt_x,
+                session.last_tilt_y,
+                0.0,
+                canvas_rot,
+                params,
+            );
+            session.krita_scratch_dabs.push(start_dab);
+            let mut k_residual = 0.0f32;
+            for i in 1..count {
+                let ax = samples[(i - 1) * 3];
+                let ay = samples[(i - 1) * 3 + 1];
+                let ar = samples[(i - 1) * 3 + 2].max(min_r_floor);
+                let bx = samples[i * 3];
+                let by = samples[i * 3 + 1];
+                let br = samples[i * 3 + 2].max(min_r_floor);
+                sample_krita_dabs_along_chord(
+                    session,
+                    ax,
+                    ay,
+                    bx,
+                    by,
+                    ar,
+                    br,
+                    p_est(ar),
+                    p_est(br),
+                    0.0,
+                    0.0,
+                    session.last_tilt_x,
+                    session.last_tilt_x,
+                    session.last_tilt_y,
+                    session.last_tilt_y,
+                    canvas_rot,
+                    params,
+                    &mut k_residual,
+                );
+            }
+            if need_end_stamp {
+                let end_dab = make_krita_dab_for_session(
+                    session,
+                    end_x,
+                    end_y,
+                    end_r * 2.0,
+                    p_est(end_r),
+                    0.0,
+                    session.last_tilt_x,
+                    session.last_tilt_y,
+                    session.last_drawing_angle,
+                    canvas_rot,
+                    params,
+                );
+                session.krita_scratch_dabs.push(end_dab);
+            }
+            self.active_doc_mut().draw_krita_dabs(
+                &session.layer_id,
+                &session.krita_scratch_dabs,
+                session.stroke_color_argb,
+                params,
+                session.is_erase,
+                session.custom_mask.as_ref(),
             );
         } else {
             self.active_doc_mut().draw_brush_stamp_params(
@@ -8017,6 +8130,8 @@ impl CoreState {
         pos: Point2,
         pressure: f64,
         raw_pressure: f64,
+        tilt_x: f64,
+        tilt_y: f64,
         uses_device_pressure: bool,
         device_type: u32,
         modifiers: u32,
@@ -9241,8 +9356,18 @@ impl CoreState {
                     1.0,
                     false,
                 );
+                let init_krita_dynamics = self.effective_brush_preset().build_krita_dynamics();
+                let init_paint_info = KritaPaintInfo {
+                    pressure: pressure.clamp(0.0, 1.0),
+                    drawing_speed: 0.0,
+                    x_tilt_deg: (tilt_x * 90.0).clamp(-60.0, 60.0),
+                    y_tilt_deg: (tilt_y * 90.0).clamp(-60.0, 60.0),
+                    canvas_rotation_deg: self.active_doc().view_rotation_deg,
+                    ..KritaPaintInfo::default()
+                };
                 let start_r = if uses_device_pressure {
-                    (base_radius * pressure.clamp(0.0, 1.0)).max(0.02) as f32
+                    let size_mult = init_krita_dynamics.eval_size(&init_paint_info);
+                    (base_radius * size_mult).max(0.02) as f32
                 } else if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
                     && (self.prefs.simulate_pen_pressure || sharp_enabled)
                 {
@@ -9284,6 +9409,19 @@ impl CoreState {
                 session.tile_undo_active = tile_undo_started;
                 session.streamline_recording = streamline_recording;
                 session.taper_ends_recording = taper_ends_recording;
+                session.last_tilt_x = tilt_x;
+                session.last_tilt_y = tilt_y;
+                session.last_mapped_pressure = if uses_device_pressure {
+                    pressure.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let init_zoom = self.active_doc().view_zoom;
+                session.last_drawing_speed = session.krita_speed_smoother.next_speed(
+                    pos.x * init_zoom,
+                    pos.y * init_zoom,
+                    timestamp_ms,
+                );
 
                 match tool {
                     CanvasTool::Pen | CanvasTool::Eraser => {
@@ -9294,6 +9432,12 @@ impl CoreState {
                             !params.snap_to_pixel,
                             device_type == DEVICE_MOUSE,
                         );
+                        if let Some(prev) = self.stroke_smoother.smooth_previous.as_mut() {
+                            prev.pressure = session.last_mapped_pressure;
+                            prev.speed = session.last_drawing_speed;
+                            prev.tilt_x = tilt_x;
+                            prev.tilt_y = tilt_y;
+                        }
                         if session.streamline_recording {
                             session
                                 .streamline_samples
@@ -9378,6 +9522,8 @@ impl CoreState {
         pos: Point2,
         pressure: f64,
         raw_pressure: f64,
+        tilt_x: f64,
+        tilt_y: f64,
         uses_device_pressure: bool,
         modifiers: u32,
         timestamp_ms: f64,
@@ -9546,13 +9692,27 @@ impl CoreState {
                                 );
                             }
                         }
-                        let upgraded_r = (session.base_radius * init_p).max(0.02) as f32;
+                        let upgrade_info = KritaPaintInfo {
+                            pressure: init_p,
+                            drawing_speed: session.last_drawing_speed,
+                            x_tilt_deg: (tilt_x * 90.0).clamp(-60.0, 60.0),
+                            y_tilt_deg: (tilt_y * 90.0).clamp(-60.0, 60.0),
+                            canvas_rotation_deg: self.active_doc().view_rotation_deg,
+                            ..KritaPaintInfo::default()
+                        };
+                        let upgraded_r = (session.base_radius
+                            * session.krita_dynamics.eval_size(&upgrade_info))
+                        .max(0.02) as f32;
                         session.last_radius = upgraded_r;
                         session.prev_control_radius = upgraded_r;
+                        session.last_mapped_pressure = init_p;
                         session.start_raw_pressure = raw_pressure;
                         session.pending_start_stamp = true;
                         session.stroke_residual = 0.0;
                         if let Some(prev) = self.stroke_smoother.smooth_previous.as_mut() {
+                            prev.pressure = init_p;
+                            prev.tilt_x = tilt_x;
+                            prev.tilt_y = tilt_y;
                             prev.radius = upgraded_r;
                         }
                         if session.streamline_recording && session.streamline_samples.len() >= 3 {
@@ -9614,7 +9774,22 @@ impl CoreState {
                 self.stroke_smoother.effective_ts_ms += dt;
                 let sample_ts = self.stroke_smoother.effective_ts_ms;
 
-                let target_r = if session.uses_device_pressure {
+                let view_zoom = self.active_doc().view_zoom;
+                let canvas_rot = self.active_doc().view_rotation_deg;
+                let cur_speed = session.krita_speed_smoother.next_speed(
+                    target.x * view_zoom,
+                    target.y * view_zoom,
+                    sample_ts,
+                );
+                let move_dx = target.x - session.prev_control_point.x;
+                let move_dy = target.y - session.prev_control_point.y;
+                let cur_angle = if move_dx * move_dx + move_dy * move_dy > 1e-6 {
+                    move_dy.atan2(move_dx)
+                } else {
+                    session.last_drawing_angle
+                };
+
+                let (target_r, sample_pressure) = if session.uses_device_pressure {
                     let effective_p = if self.prefs.stroke_stabilizer_strength > 0.0001 {
                         // Stabilizer already smoothed position & pressure in lockstep.
                         session.smoothed_stylus_pressure = Some(stab_pressure);
@@ -9661,9 +9836,26 @@ impl CoreState {
                         session.smoothed_stylus_pressure = Some(filtered_p);
                         filtered_p
                     };
-                    (session.base_radius * effective_p.clamp(0.0, 1.0)).max(0.02) as f32
+                    let info = KritaPaintInfo {
+                        pressure: effective_p.clamp(0.0, 1.0),
+                        drawing_speed: cur_speed,
+                        x_tilt_deg: (tilt_x * 90.0).clamp(-60.0, 60.0),
+                        y_tilt_deg: (tilt_y * 90.0).clamp(-60.0, 60.0),
+                        drawing_angle_rad: cur_angle,
+                        stroke_distance_px: session.stroke_distance_px,
+                        dab_index: session.krita_dab_index,
+                        fuzzy_dab: 0.5,
+                        fuzzy_stroke: session.krita_fuzzy_stroke,
+                        canvas_rotation_deg: canvas_rot,
+                        ..KritaPaintInfo::default()
+                    };
+                    let size_mult = session.krita_dynamics.eval_size(&info);
+                    (
+                        (session.base_radius * size_mult).max(0.02) as f32,
+                        effective_p.clamp(0.0, 1.0),
+                    )
                 } else if self.prefs.simulate_pen_pressure || session.sharp_peak_enabled {
-                    session
+                    let r = session
                         .pressure_simulator
                         .sample_next_radius(
                             session.prev_control_point,
@@ -9673,10 +9865,21 @@ impl CoreState {
                             None,
                         )
                         .unwrap_or(session.base_radius)
-                        .max(0.5) as f32
+                        .max(0.5) as f32;
+                    let sim_p = if session.base_radius > 1e-4 {
+                        ((r as f64) / session.base_radius).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    (r, sim_p)
                 } else {
-                    session.base_radius.max(0.5) as f32
+                    (session.base_radius.max(0.5) as f32, 1.0)
                 };
+                session.last_tilt_x = tilt_x;
+                session.last_tilt_y = tilt_y;
+                session.last_mapped_pressure = sample_pressure;
+                session.last_drawing_speed = cur_speed;
+                session.last_drawing_angle = cur_angle;
 
                 // Resolve deferred stylus start dab once real movement / pressure arrives.
                 if session.pending_start_stamp {
@@ -9718,6 +9921,16 @@ impl CoreState {
                     session.prev_control_radius = resolved_start_r;
                     if let Some(prev) = self.stroke_smoother.smooth_previous.as_mut() {
                         prev.radius = resolved_start_r;
+                        prev.pressure = if session.start_raw_pressure <= 0.001 {
+                            0.0
+                        } else if is_w3c_placeholder_half {
+                            (sample_pressure * 0.5).clamp(0.0, 1.0)
+                        } else {
+                            sample_pressure
+                        };
+                        prev.speed = cur_speed;
+                        prev.tilt_x = tilt_x;
+                        prev.tilt_y = tilt_y;
                     }
                     if session.streamline_recording && session.streamline_samples.len() >= 3 {
                         session.streamline_samples[2] = resolved_start_r;
@@ -9814,6 +10027,10 @@ impl CoreState {
                         pos: target,
                         radius: target_r,
                         timestamp_ms: sample_ts,
+                        pressure: sample_pressure,
+                        speed: cur_speed,
+                        tilt_x,
+                        tilt_y,
                     };
                     self.feed_cubic_sample(&mut session, current, params)
                 }
@@ -10486,8 +10703,27 @@ impl CoreState {
                     }
                 }
 
+                let end_pressure = if session.uses_device_pressure {
+                    pressure.clamp(0.0, 1.0)
+                } else {
+                    session.last_mapped_pressure
+                };
                 let end_r = if session.uses_device_pressure {
-                    (session.base_radius * pressure.clamp(0.0, 1.0)).max(0.02) as f32
+                    let end_info = KritaPaintInfo {
+                        pressure: end_pressure,
+                        drawing_speed: session.last_drawing_speed,
+                        x_tilt_deg: (session.last_tilt_x * 90.0).clamp(-60.0, 60.0),
+                        y_tilt_deg: (session.last_tilt_y * 90.0).clamp(-60.0, 60.0),
+                        drawing_angle_rad: session.last_drawing_angle,
+                        stroke_distance_px: session.stroke_distance_px,
+                        dab_index: session.krita_dab_index,
+                        fuzzy_dab: 0.5,
+                        fuzzy_stroke: session.krita_fuzzy_stroke,
+                        canvas_rotation_deg: self.active_doc().view_rotation_deg,
+                        ..KritaPaintInfo::default()
+                    };
+                    (session.base_radius * session.krita_dynamics.eval_size(&end_info))
+                        .max(0.02) as f32
                 } else {
                     session.prev_control_radius.max(0.5)
                 };
@@ -10550,6 +10786,10 @@ impl CoreState {
                                 pos: pending_pt,
                                 radius: end_r,
                                 timestamp_ms: self.stroke_smoother.effective_ts_ms,
+                                pressure: session.last_mapped_pressure,
+                                speed: session.last_drawing_speed,
+                                tilt_x: session.last_tilt_x,
+                                tilt_y: session.last_tilt_y,
                             };
                             let _ = self.feed_cubic_sample(&mut session, sample, params);
                             if session.streamline_recording {
@@ -10574,8 +10814,13 @@ impl CoreState {
                             pos: end_pt,
                             radius: end_r,
                             timestamp_ms: self.stroke_smoother.effective_ts_ms,
+                            pressure: end_pressure,
+                            speed: session.last_drawing_speed,
+                            tilt_x: session.last_tilt_x,
+                            tilt_y: session.last_tilt_y,
                         };
                         let _ = self.feed_cubic_sample(&mut session, sample, params);
+                        session.last_mapped_pressure = end_pressure;
                         if session.streamline_recording {
                             session.streamline_samples.extend_from_slice(&[
                                 end_pt.x as f32,
@@ -11060,6 +11305,29 @@ impl CoreState {
                 session.custom_mask.as_ref(),
                 false,
             );
+        } else if !params.snap_to_pixel {
+            let canvas_rot = self.active_doc().view_rotation_deg;
+            let dab = make_krita_dab_for_session(
+                session,
+                session.anchor_point.x as f32,
+                session.anchor_point.y as f32,
+                r * 2.0,
+                session.last_mapped_pressure,
+                session.last_drawing_speed,
+                session.last_tilt_x,
+                session.last_tilt_y,
+                session.last_drawing_angle,
+                canvas_rot,
+                params,
+            );
+            self.active_doc_mut().draw_krita_dabs(
+                &session.layer_id,
+                &[dab],
+                session.stroke_color_argb,
+                params,
+                session.is_erase,
+                session.custom_mask.as_ref(),
+            );
         } else {
             self.active_doc_mut().draw_brush_stamp_params(
                 &session.layer_id,
@@ -11094,12 +11362,65 @@ impl CoreState {
         } else {
             1usize
         };
+        let min_r = if session.uses_device_pressure { 0.02 } else { 0.25 };
+        if !params.is_hollow_active(session.is_erase) && !params.snap_to_pixel {
+            let canvas_rot = self.active_doc().view_rotation_deg;
+            session.krita_scratch_dabs.clear();
+            let mut residual = session.stroke_residual as f32;
+            let mut cur_pt = p0;
+            let mut cur_r = r0.max(min_r);
+            for step_idx in 1..=subdivs {
+                let t = step_idx as f64 / subdivs as f64;
+                let next_pt = p0.lerp(p1, t);
+                let next_r = (r0 + (r1 - r0) * t as f32).max(min_r);
+                sample_krita_dabs_along_chord(
+                    session,
+                    cur_pt.x as f32,
+                    cur_pt.y as f32,
+                    next_pt.x as f32,
+                    next_pt.y as f32,
+                    cur_r,
+                    next_r,
+                    session.last_mapped_pressure,
+                    session.last_mapped_pressure,
+                    session.last_drawing_speed,
+                    session.last_drawing_speed,
+                    session.last_tilt_x,
+                    session.last_tilt_x,
+                    session.last_tilt_y,
+                    session.last_tilt_y,
+                    canvas_rot,
+                    params,
+                    &mut residual,
+                );
+                cur_pt = next_pt;
+                cur_r = next_r;
+                if session.taper_ends_recording {
+                    session.taper_path_samples.extend_from_slice(&[
+                        next_pt.x as f32,
+                        next_pt.y as f32,
+                        next_r,
+                    ]);
+                }
+            }
+            session.stroke_residual = residual as f64;
+            if session.krita_scratch_dabs.is_empty() {
+                return false;
+            }
+            return self.active_doc_mut().draw_krita_dabs(
+                &session.layer_id,
+                &session.krita_scratch_dabs,
+                session.stroke_color_argb,
+                params,
+                session.is_erase,
+                session.custom_mask.as_ref(),
+            );
+        }
         session.scratch_stamp_points.clear();
         let cm_dims = session.custom_mask.as_ref().map(|(w, h, _)| (*w, *h));
         let mut residual = session.stroke_residual as f32;
         let mut cur_pt = p0;
         let mut cur_r = r0;
-        let min_r = if session.uses_device_pressure { 0.02 } else { 0.25 };
         for step_idx in 1..=subdivs {
             let t = step_idx as f64 / subdivs as f64;
             let next_pt = p0.lerp(p1, t);
@@ -11189,7 +11510,19 @@ impl CoreState {
             return false;
         }
         let max_r = p0.radius.abs().max(p1.radius.abs()).max(0.5);
-        let approx_step = (max_r * 2.0 * params.spacing.clamp(0.02, 2.5)).max(0.35);
+        let approx_step = krita_directional_spacing(
+            max_r * 2.0,
+            max_r * 2.0 * params.ratio,
+            params.use_auto_spacing,
+            params.auto_spacing_coeff,
+            params.spacing,
+            params.isotropic_spacing,
+            1.0,
+            1.0,
+            0.0,
+            0.0,
+            1.0,
+        );
         // Always tessellate the cubic Bezier into smooth sub-chords (min 4) and walk
         // exact arc-length spacing with `session.stroke_residual` (never degenerates to `steps = 1`).
         let chord_target = (approx_step * 0.5).clamp(0.5, 2.0) as f64;
@@ -11199,6 +11532,78 @@ impl CoreState {
         let (m0, m1) =
             clamp_monotone_hermite_slopes(p0.radius, p1.radius, seg_len_f32, r_slope0, r_slope1);
         let min_r = if session.uses_device_pressure { 0.02 } else { 0.25 };
+
+        if !params.is_hollow_active(session.is_erase) && !params.snap_to_pixel {
+            let canvas_rot = self.active_doc().view_rotation_deg;
+            session.krita_scratch_dabs.clear();
+            let mut residual = session.stroke_residual as f32;
+            let mut cur_pt = p0.pos;
+            let mut cur_r = p0.radius.max(min_r);
+            let mut prev_t = 0.0f64;
+            for i in 1..=subdivs {
+                let t = i as f64 / subdivs as f64;
+                let next_pt = cubic_bezier_point(p0.pos, c1, c2, p1.pos, t);
+                let next_r = eval_cubic_hermite_radius(
+                    p0.radius,
+                    p1.radius,
+                    m0,
+                    m1,
+                    seg_len_f32,
+                    t as f32,
+                )
+                .max(min_r);
+                let pr0 = p0.pressure + (p1.pressure - p0.pressure) * prev_t;
+                let pr1 = p0.pressure + (p1.pressure - p0.pressure) * t;
+                let sp0 = p0.speed + (p1.speed - p0.speed) * prev_t;
+                let sp1 = p0.speed + (p1.speed - p0.speed) * t;
+                let tx0 = p0.tilt_x + (p1.tilt_x - p0.tilt_x) * prev_t;
+                let tx1 = p0.tilt_x + (p1.tilt_x - p0.tilt_x) * t;
+                let ty0 = p0.tilt_y + (p1.tilt_y - p0.tilt_y) * prev_t;
+                let ty1 = p0.tilt_y + (p1.tilt_y - p0.tilt_y) * t;
+                sample_krita_dabs_along_chord(
+                    session,
+                    cur_pt.x as f32,
+                    cur_pt.y as f32,
+                    next_pt.x as f32,
+                    next_pt.y as f32,
+                    cur_r,
+                    next_r,
+                    pr0,
+                    pr1,
+                    sp0,
+                    sp1,
+                    tx0,
+                    tx1,
+                    ty0,
+                    ty1,
+                    canvas_rot,
+                    params,
+                    &mut residual,
+                );
+                cur_pt = next_pt;
+                cur_r = next_r;
+                prev_t = t;
+                if session.taper_ends_recording {
+                    session.taper_path_samples.extend_from_slice(&[
+                        next_pt.x as f32,
+                        next_pt.y as f32,
+                        next_r,
+                    ]);
+                }
+            }
+            session.stroke_residual = residual as f64;
+            if session.krita_scratch_dabs.is_empty() {
+                return false;
+            }
+            return self.active_doc_mut().draw_krita_dabs(
+                &session.layer_id,
+                &session.krita_scratch_dabs,
+                session.stroke_color_argb,
+                params,
+                session.is_erase,
+                session.custom_mask.as_ref(),
+            );
+        }
 
         session.scratch_stamp_points.clear();
         let cm_dims = session.custom_mask.as_ref().map(|(w, h, _)| (*w, *h));
@@ -11378,8 +11783,20 @@ impl CoreState {
         params: BrushDrawParams,
     ) {
         let min_r = if session.uses_device_pressure { 0.02 } else { 0.5 };
-        let step = (session.last_radius.abs().max(min_r) * 2.0 * params.spacing.clamp(0.02, 2.5))
-            .max(0.25) as f64;
+        let r = session.last_radius.abs().max(min_r);
+        let step = krita_directional_spacing(
+            r * 2.0,
+            r * 2.0 * params.ratio,
+            params.use_auto_spacing,
+            params.auto_spacing_coeff,
+            params.spacing,
+            params.isotropic_spacing,
+            1.0,
+            1.0,
+            0.0,
+            0.0,
+            1.0,
+        ) as f64;
         let close_thresh = (step * 0.25).min(0.5);
         if session.stroke_residual >= close_thresh {
             session.seed = session.seed.wrapping_add(1);
@@ -11387,7 +11804,7 @@ impl CoreState {
                 session.hollow_stamp_points.push(StampPoint {
                     x: session.last_point.x as f32,
                     y: session.last_point.y as f32,
-                    radius: session.last_radius.max(0.25),
+                    radius: r,
                     alpha: 1.0,
                     rot_sin: 0.0,
                     rot_cos: 1.0,
@@ -11400,12 +11817,35 @@ impl CoreState {
                     session.custom_mask.as_ref(),
                     true,
                 );
+            } else if !params.snap_to_pixel {
+                let canvas_rot = self.active_doc().view_rotation_deg;
+                let dab = make_krita_dab_for_session(
+                    session,
+                    session.last_point.x as f32,
+                    session.last_point.y as f32,
+                    r * 2.0,
+                    session.last_mapped_pressure,
+                    session.last_drawing_speed,
+                    session.last_tilt_x,
+                    session.last_tilt_y,
+                    session.last_drawing_angle,
+                    canvas_rot,
+                    params,
+                );
+                self.active_doc_mut().draw_krita_dabs(
+                    &session.layer_id,
+                    &[dab],
+                    session.stroke_color_argb,
+                    params,
+                    session.is_erase,
+                    session.custom_mask.as_ref(),
+                );
             } else {
                 self.active_doc_mut().draw_brush_stamp_params(
                     &session.layer_id,
                     session.last_point.x as f32,
                     session.last_point.y as f32,
-                    session.last_radius.max(0.25),
+                    r,
                     session.stroke_color_argb,
                     params,
                     session.is_erase,
@@ -12853,6 +13293,37 @@ pub fn brush_preset_to_info(p: &BrushPreset, is_builtin: bool) -> BrushPresetInf
         screentone_rotation: p.screentone_rotation,
         screentone_softness: p.screentone_softness,
         screentone_shape: brush_shape_to_proto(p.screentone_shape),
+        ratio: p.ratio,
+        hfade: p.hfade,
+        vfade: p.vfade,
+        spikes: p.spikes as i64,
+        density: p.density,
+        randomness: p.randomness,
+        use_auto_spacing: p.use_auto_spacing,
+        auto_spacing_coeff: p.auto_spacing_coeff,
+        isotropic_spacing: p.isotropic_spacing,
+        paint_mode: p.paint_mode as i64,
+        creamy_alpha_darken: p.creamy_alpha_darken,
+        opacity: p.opacity,
+        size_dynamics_enabled: p.size_dynamics_enabled,
+        size_curve: p.size_curve.clone(),
+        size_sensor: p.size_sensor.clone(),
+        opacity_dynamics_enabled: p.opacity_dynamics_enabled,
+        opacity_curve: p.opacity_curve.clone(),
+        opacity_sensor: p.opacity_sensor.clone(),
+        flow_dynamics_enabled: p.flow_dynamics_enabled,
+        flow_curve: p.flow_curve.clone(),
+        flow_sensor: p.flow_sensor.clone(),
+        softness_dynamics_enabled: p.softness_dynamics_enabled,
+        softness_curve: p.softness_curve.clone(),
+        softness_sensor: p.softness_sensor.clone(),
+        rotation_dynamics_enabled: p.rotation_dynamics_enabled,
+        rotation_curve: p.rotation_curve.clone(),
+        rotation_sensor: p.rotation_sensor.clone(),
+        ratio_dynamics_enabled: p.ratio_dynamics_enabled,
+        ratio_curve: p.ratio_curve.clone(),
+        ratio_sensor: p.ratio_sensor.clone(),
+        curve_combine_mode: p.curve_combine_mode as i64,
         preview_url: mem_images::blank_placeholder(),
         active_preview_url: mem_images::blank_placeholder(),
         is_modified: false,
@@ -12956,8 +13427,238 @@ pub fn brush_preset_from_info(info: &BrushPresetInfo) -> BrushPreset {
         screentone_rotation: info.screentone_rotation,
         screentone_softness: info.screentone_softness,
         screentone_shape: brush_shape_from_proto(info.screentone_shape.clone()),
+        ratio: info.ratio,
+        hfade: info.hfade,
+        vfade: info.vfade,
+        spikes: info.spikes.clamp(2, 20) as u32,
+        density: info.density,
+        randomness: info.randomness,
+        use_auto_spacing: info.use_auto_spacing,
+        auto_spacing_coeff: info.auto_spacing_coeff,
+        isotropic_spacing: info.isotropic_spacing,
+        paint_mode: info.paint_mode.clamp(0, 1) as u32,
+        creamy_alpha_darken: info.creamy_alpha_darken,
+        opacity: info.opacity,
+        size_dynamics_enabled: info.size_dynamics_enabled,
+        size_curve: info.size_curve.clone(),
+        size_sensor: info.size_sensor.clone(),
+        opacity_dynamics_enabled: info.opacity_dynamics_enabled,
+        opacity_curve: info.opacity_curve.clone(),
+        opacity_sensor: info.opacity_sensor.clone(),
+        flow_dynamics_enabled: info.flow_dynamics_enabled,
+        flow_curve: info.flow_curve.clone(),
+        flow_sensor: info.flow_sensor.clone(),
+        softness_dynamics_enabled: info.softness_dynamics_enabled,
+        softness_curve: info.softness_curve.clone(),
+        softness_sensor: info.softness_sensor.clone(),
+        rotation_dynamics_enabled: info.rotation_dynamics_enabled,
+        rotation_curve: info.rotation_curve.clone(),
+        rotation_sensor: info.rotation_sensor.clone(),
+        ratio_dynamics_enabled: info.ratio_dynamics_enabled,
+        ratio_curve: info.ratio_curve.clone(),
+        ratio_sensor: info.ratio_sensor.clone(),
+        curve_combine_mode: info.curve_combine_mode.clamp(0, 4) as u32,
     }
     .sanitized()
+}
+
+/// Construct a single evaluated `KritaDab` at `(x, y)` using all 6 Krita sensor options.
+#[allow(clippy::too_many_arguments)]
+fn make_krita_dab_for_session(
+    session: &mut ActiveStrokeSession,
+    x: f32,
+    y: f32,
+    diameter: f32,
+    pressure: f64,
+    speed: f64,
+    tilt_x: f64,
+    tilt_y: f64,
+    drawing_angle_rad: f64,
+    canvas_rot_deg: f64,
+    params: BrushDrawParams,
+) -> KritaDab {
+    session.seed = session.seed.wrapping_add(1);
+    session.krita_dab_index = session.krita_dab_index.wrapping_add(1);
+    let fuzzy_dab = krita_pixel_rand01(session.seed, session.krita_dab_index, 0x9E37_79B1) as f64;
+    let info = KritaPaintInfo {
+        pressure: pressure.clamp(0.0, 1.0),
+        drawing_speed: speed.clamp(0.0, 1.0),
+        x_tilt_deg: (tilt_x * 90.0).clamp(-60.0, 60.0),
+        y_tilt_deg: (tilt_y * 90.0).clamp(-60.0, 60.0),
+        drawing_angle_rad,
+        stroke_distance_px: session.stroke_distance_px,
+        dab_index: session.krita_dab_index,
+        fuzzy_dab,
+        fuzzy_stroke: session.krita_fuzzy_stroke,
+        canvas_rotation_deg: canvas_rot_deg,
+        ..KritaPaintInfo::default()
+    };
+    let dab_opacity = session.krita_dynamics.eval_opacity(&info, 1.0) as f32;
+    let dab_flow = session.krita_dynamics.eval_flow(&info, params.flow) as f32;
+    let dab_softness = session.krita_dynamics.eval_softness(&info) as f32;
+    let dab_ratio = session.krita_dynamics.eval_ratio(&info, params.ratio as f64) as f32;
+    let mut rot_rad = if session.krita_dynamics.rotation.enabled {
+        session.krita_dynamics.eval_rotation_rad(&info) as f32
+    } else if params.smooth_rotation {
+        drawing_angle_rad as f32
+    } else {
+        0.0f32
+    };
+    if params.random_rotation && params.rotation_jitter > 0.0001 {
+        let r_rand = krita_pixel_rand01(session.seed, session.krita_dab_index, 0x7F4A_7C15);
+        rot_rad += (r_rand - 0.5) * std::f32::consts::TAU * params.rotation_jitter;
+    }
+    let (mut sx, mut sy) = (x, y);
+    if params.scatter > 0.0001 {
+        let scatter_r = (diameter * 0.5) * params.scatter * 2.0;
+        let a_rand = krita_pixel_rand01(session.seed, session.krita_dab_index, 0x3C6E_F372)
+            * std::f32::consts::TAU;
+        let d_rand = krita_pixel_rand01(session.seed, session.krita_dab_index, 0xBB67_AE85).sqrt()
+            * scatter_r;
+        sx += a_rand.cos() * d_rand;
+        sy += a_rand.sin() * d_rand;
+    }
+    KritaDab {
+        x: sx,
+        y: sy,
+        diameter: diameter.max(0.04),
+        ratio: dab_ratio,
+        hfade: params.hfade,
+        vfade: params.vfade,
+        softness: dab_softness,
+        spikes: params.spikes,
+        opacity: dab_opacity,
+        flow: dab_flow,
+        rot_sin: rot_rad.sin(),
+        rot_cos: rot_rad.cos(),
+        density: params.density,
+        randomness: params.randomness,
+        seed: session.seed,
+    }
+}
+
+/// Walk exact arc-length residual spacing along `(ax, ay) -> (bx, by)` using Krita's
+/// `krita_directional_spacing` (Auto Spacing or Manual Spacing) and push evaluated `KritaDab`s.
+#[allow(clippy::too_many_arguments)]
+fn sample_krita_dabs_along_chord(
+    session: &mut ActiveStrokeSession,
+    ax: f32,
+    ay: f32,
+    bx: f32,
+    by: f32,
+    r0: f32,
+    r1: f32,
+    p0: f64,
+    p1: f64,
+    spd0: f64,
+    spd1: f64,
+    tx0: f64,
+    tx1: f64,
+    ty0: f64,
+    ty1: f64,
+    canvas_rot_deg: f64,
+    params: BrushDrawParams,
+    residual: &mut f32,
+) {
+    let dx = bx - ax;
+    let dy = by - ay;
+    let dist = (dx * dx + dy * dy).sqrt();
+    if !dist.is_finite() || dist <= 1.0e-5 {
+        return;
+    }
+    let angle = (dy as f64).atan2(dx as f64);
+    let mut carry = if residual.is_finite() && *residual >= 0.0 {
+        *residual
+    } else {
+        0.0
+    };
+    let mut traveled = 0.0f32;
+    let mut guard = 0u32;
+    let base_diam = (session.base_radius * 2.0) as f32;
+    while traveled < dist && guard < 4096 {
+        guard += 1;
+        let t_cur = (traveled / dist).clamp(0.0, 1.0) as f64;
+        let d_cur = if session.uses_device_pressure {
+            let cur_info = KritaPaintInfo {
+                pressure: (p0 + (p1 - p0) * t_cur).clamp(0.0, 1.0),
+                drawing_speed: (spd0 + (spd1 - spd0) * t_cur).clamp(0.0, 1.0),
+                x_tilt_deg: ((tx0 + (tx1 - tx0) * t_cur) * 90.0).clamp(-60.0, 60.0),
+                y_tilt_deg: ((ty0 + (ty1 - ty0) * t_cur) * 90.0).clamp(-60.0, 60.0),
+                drawing_angle_rad: angle,
+                stroke_distance_px: session.stroke_distance_px,
+                dab_index: session.krita_dab_index,
+                fuzzy_dab: 0.5,
+                fuzzy_stroke: session.krita_fuzzy_stroke,
+                canvas_rotation_deg: canvas_rot_deg,
+                ..KritaPaintInfo::default()
+            };
+            (base_diam * session.krita_dynamics.eval_size(&cur_info) as f32).max(0.04)
+        } else {
+            ((r0 + (r1 - r0) * (t_cur as f32)).max(0.02)) * 2.0
+        };
+        let step = krita_directional_spacing(
+            d_cur,
+            d_cur * params.ratio,
+            params.use_auto_spacing,
+            params.auto_spacing_coeff,
+            params.spacing,
+            params.isotropic_spacing,
+            1.0,
+            dx,
+            dy,
+            (angle as f32).sin(),
+            (angle as f32).cos(),
+        );
+        let need = (step - carry).max(0.0);
+        if traveled + need > dist {
+            carry += dist - traveled;
+            break;
+        }
+        traveled += need;
+        carry = 0.0;
+        session.stroke_distance_px += need as f64;
+        let t = (traveled / dist).clamp(0.0, 1.0) as f64;
+        let tf = t as f32;
+        let px = ax + dx * tf;
+        let py = ay + dy * tf;
+        let pr = p0 + (p1 - p0) * t;
+        let sp = spd0 + (spd1 - spd0) * t;
+        let tx = tx0 + (tx1 - tx0) * t;
+        let ty = ty0 + (ty1 - ty0) * t;
+        let dab_diam = if session.uses_device_pressure {
+            let dab_info = KritaPaintInfo {
+                pressure: pr.clamp(0.0, 1.0),
+                drawing_speed: sp.clamp(0.0, 1.0),
+                x_tilt_deg: (tx * 90.0).clamp(-60.0, 60.0),
+                y_tilt_deg: (ty * 90.0).clamp(-60.0, 60.0),
+                drawing_angle_rad: angle,
+                stroke_distance_px: session.stroke_distance_px,
+                dab_index: session.krita_dab_index,
+                fuzzy_dab: 0.5,
+                fuzzy_stroke: session.krita_fuzzy_stroke,
+                canvas_rotation_deg: canvas_rot_deg,
+                ..KritaPaintInfo::default()
+            };
+            (base_diam * session.krita_dynamics.eval_size(&dab_info) as f32).max(0.04)
+        } else {
+            ((r0 + (r1 - r0) * tf).max(0.02)) * 2.0
+        };
+        let dab = make_krita_dab_for_session(
+            session,
+            px,
+            py,
+            dab_diam,
+            pr,
+            sp,
+            tx,
+            ty,
+            angle,
+            canvas_rot_deg,
+            params,
+        );
+        session.krita_scratch_dabs.push(dab);
+    }
+    *residual = carry;
 }
 
 pub fn slider_range_from_pref(r: PenStrokeSliderRange) -> StrokeSliderRange {

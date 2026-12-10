@@ -43,15 +43,17 @@ use misa_rin_engine::{
         selection_path::selection_path_vertices_from_mask,
     },
     cpu_brush::{
-        cpu_brush_draw_points, cpu_brush_draw_points_wash, cpu_brush_draw_spray,
-        cpu_brush_draw_stamp, cpu_brush_draw_stamp_segment, cpu_brush_fill_polygon,
-        cpu_brush_sample_segment_points_with_residual, cpu_brush_single_stamp_point, StampPoint,
-        WashTileStore,
+        cpu_brush_draw_krita_dabs_buildup, cpu_brush_draw_krita_dabs_wash, cpu_brush_draw_points,
+        cpu_brush_draw_points_wash, cpu_brush_draw_spray, cpu_brush_draw_stamp,
+        cpu_brush_draw_stamp_segment, cpu_brush_fill_polygon,
+        cpu_brush_sample_segment_points_with_residual, cpu_brush_single_stamp_point,
+        FlatKritaWashStore, KritaDab, KritaWashTileStore, StampPoint, WashTileStore,
     },
+    krita_brush::{KritaPaintMode, KritaSpeedSmoother},
 };
 use misa_rin_formats::{
     blend::{argb_to_rgba, blend_argb, build_layer_argb, rgba_to_argb},
-    brush_library::BrushPreset,
+    brush_library::{BrushPreset, KritaBrushDynamics},
     color_range::{count_layer_colors, reduce_color_range},
     export::{resize_rgba, ResampleFilter},
     rin::{
@@ -296,6 +298,18 @@ pub struct BrushDrawParams {
     pub screentone_rotation: f32,
     pub screentone_softness: f32,
     pub screentone_shape: u32,
+    pub ratio: f32,
+    pub hfade: f32,
+    pub vfade: f32,
+    pub spikes: u32,
+    pub density: f32,
+    pub randomness: f32,
+    pub use_auto_spacing: bool,
+    pub auto_spacing_coeff: f32,
+    pub isotropic_spacing: bool,
+    pub paint_mode: KritaPaintMode,
+    pub creamy_alpha_darken: bool,
+    pub opacity: f32,
 }
 
 impl BrushDrawParams {
@@ -327,6 +341,18 @@ impl BrushDrawParams {
             screentone_rotation: preset.screentone_rotation as f32,
             screentone_softness: preset.screentone_softness as f32,
             screentone_shape: preset.screentone_shape as u32,
+            ratio: preset.ratio.clamp(0.01, 1.0) as f32,
+            hfade: preset.hfade.clamp(0.0, 1.0) as f32,
+            vfade: preset.vfade.clamp(0.0, 1.0) as f32,
+            spikes: preset.spikes.clamp(2, 20),
+            density: preset.density.clamp(0.0, 1.0) as f32,
+            randomness: preset.randomness.clamp(0.0, 1.0) as f32,
+            use_auto_spacing: preset.use_auto_spacing,
+            auto_spacing_coeff: preset.auto_spacing_coeff.clamp(0.05, 5.0) as f32,
+            isotropic_spacing: preset.isotropic_spacing,
+            paint_mode: KritaPaintMode::from_u32(preset.paint_mode),
+            creamy_alpha_darken: preset.creamy_alpha_darken,
+            opacity: preset.opacity.clamp(0.0, 1.0) as f32,
         }
     }
 
@@ -342,7 +368,7 @@ impl BrushDrawParams {
 
     #[inline]
     pub fn use_wash_mode(&self) -> bool {
-        !self.snap_to_pixel && self.flow >= 0.99 && self.antialias_level > 0
+        !self.snap_to_pixel && self.paint_mode == KritaPaintMode::Wash
     }
 }
 
@@ -450,8 +476,12 @@ pub struct StrokeTileRecorder {
     recorded_bits: Vec<u64>,
     /// Flat lookup `[ty * tiles_x + tx] -> index in `tiles` / `wash_coverage``, or `u32::MAX`.
     tile_indices: Vec<u32>,
-    /// Lazily populated per-tile max coverage (`0..=255`) for Krita-style Wash painting mode.
+    /// Lazily populated per-tile max coverage (`0..=255`) for legacy Wash mode.
     wash_coverage: Vec<Vec<u8>>,
+    /// Lazily populated 16-bit temporary stroke-layer alpha (`0..=65535`) for Krita `ALPHA_DARKEN` Wash mode.
+    wash_alpha16: Vec<Vec<u16>>,
+    /// Running Krita `averageOpacity` across incremental dabs of this stroke.
+    wash_average_opacity: f32,
     pub before_content_bbox: Option<(u32, u32, u32, u32)>,
     pub before_content_bbox_dirty: bool,
     pub before_overflow: Option<LayerOverflowBuffer>,
@@ -479,6 +509,8 @@ impl StrokeTileRecorder {
             recorded_bits: vec![0u64; words],
             tile_indices: vec![u32::MAX; total_tiles],
             wash_coverage: Vec::new(),
+            wash_alpha16: Vec::new(),
+            wash_average_opacity: 0.0,
             before_content_bbox,
             before_content_bbox_dirty,
             before_overflow,
@@ -522,10 +554,59 @@ impl StrokeTileRecorder {
         }
     }
 
+    fn ensure_wash_alpha16_tiles(&mut self) {
+        if self.wash_alpha16.len() < self.tiles.len() {
+            self.wash_alpha16
+                .reserve(self.tiles.len() - self.wash_alpha16.len());
+            for tile in &self.tiles[self.wash_alpha16.len()..] {
+                self.wash_alpha16.push(vec![0u16; tile.pixels.len()]);
+            }
+        }
+    }
+
     fn clear_wash_tiles(&mut self) {
         for cov in &mut self.wash_coverage {
             cov.fill(0);
         }
+        for a16 in &mut self.wash_alpha16 {
+            a16.fill(0);
+        }
+        self.wash_average_opacity = 0.0;
+    }
+}
+
+impl KritaWashTileStore for StrokeTileRecorder {
+    #[inline]
+    fn tile_size(&self) -> u32 {
+        UNDO_TILE_SIZE
+    }
+
+    #[inline]
+    fn average_opacity_mut(&mut self) -> &mut f32 {
+        &mut self.wash_average_opacity
+    }
+
+    #[inline]
+    fn tile_row_alpha16_mut(&mut self, tx: u32, ty: u32, ly: usize) -> Option<(&[u32], &mut [u16])> {
+        let grid_idx = (ty as usize)
+            .saturating_mul(self.tiles_x as usize)
+            .saturating_add(tx as usize);
+        let slot = *self.tile_indices.get(grid_idx)?;
+        if slot == u32::MAX {
+            return None;
+        }
+        let slot_u = slot as usize;
+        let tile = self.tiles.get(slot_u)?;
+        let a16 = self.wash_alpha16.get_mut(slot_u)?;
+        let tw = tile.w as usize;
+        let row_off = ly.saturating_mul(tw);
+        if row_off + tw > tile.pixels.len() || row_off + tw > a16.len() {
+            return None;
+        }
+        Some((
+            &tile.pixels[row_off..row_off + tw],
+            &mut a16[row_off..row_off + tw],
+        ))
     }
 }
 
@@ -787,6 +868,17 @@ pub struct ActiveStrokeSession {
     pub pre_stroke_pixels: Option<Arc<Vec<u32>>>,
     pub scratch_stamp_points: Vec<StampPoint>,
     pub hollow_stamp_points: Vec<StampPoint>,
+    pub krita_dynamics: KritaBrushDynamics,
+    pub krita_speed_smoother: KritaSpeedSmoother,
+    pub krita_scratch_dabs: Vec<KritaDab>,
+    pub last_tilt_x: f64,
+    pub last_tilt_y: f64,
+    pub last_mapped_pressure: f64,
+    pub last_drawing_speed: f64,
+    pub last_drawing_angle: f64,
+    pub stroke_distance_px: f64,
+    pub krita_dab_index: u32,
+    pub krita_fuzzy_stroke: f64,
     pub stabilizer: StrokeStabilizer,
     pub spray_engine: KritaSprayEngine,
     pub spray_active: bool,
@@ -3514,6 +3606,146 @@ impl LiveDocument {
         self.layers[idx].overflow = None;
         self.layers[idx].thumb_dirty = true;
         if !erase && (effective_color >> 24) != 0 {
+            self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
+        }
+        self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);
+        ok
+    }
+
+    /// Rasterize a batch of exact Krita dabs using 16-bit `KoCompositeOpAlphaDarken` Wash mode
+    /// (when `params.paint_mode == Wash && !params.snap_to_pixel`) or BuildUp mode.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_krita_dabs(
+        &mut self,
+        layer_id: &str,
+        dabs: &[KritaDab],
+        color_argb: u32,
+        params: BrushDrawParams,
+        erase: bool,
+        custom_mask: Option<&(u32, u32, Vec<u8>)>,
+    ) -> bool {
+        if dabs.is_empty() {
+            return false;
+        }
+        let Some(idx) = self.layer_index(layer_id) else {
+            return false;
+        };
+        if self.layers[idx].locked {
+            return false;
+        }
+        let w = self.width;
+        let h = self.height;
+        let softness = params.softness();
+
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for d in dabs {
+            if !d.x.is_finite() || !d.y.is_finite() || !d.diameter.is_finite() || d.diameter <= 0.0 {
+                continue;
+            }
+            let r = (d.diameter * 0.5).max(0.5);
+            let edge = 3.5f32.max(r * softness);
+            let pad = r + edge + 2.0;
+            min_x = min_x.min(d.x - pad);
+            min_y = min_y.min(d.y - pad);
+            max_x = max_x.max(d.x + pad);
+            max_y = max_y.max(d.y + pad);
+        }
+        if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
+            return false;
+        }
+        let rx0 = min_x.floor() as i32;
+        let ry0 = min_y.floor() as i32;
+        let rx1 = max_x.ceil() as i32 + 1;
+        let ry1 = max_y.ceil() as i32 + 1;
+        self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
+
+        let cm = custom_mask.map(|(cw, ch, d)| (*cw, *ch, d.as_slice()));
+        let sel = self.selection_mask.as_deref().map(|m| m.as_slice());
+        let use_wash = params.use_wash_mode();
+
+        let ok = if use_wash {
+            if self
+                .tile_undo_recorder
+                .as_ref()
+                .is_some_and(|rec| rec.layer_id == layer_id && rec.width == w && rec.height == h)
+            {
+                let rec = self.tile_undo_recorder.as_mut().unwrap();
+                rec.ensure_wash_alpha16_tiles();
+                let pixels = self.layers[idx].pixels_mut_raw();
+                cpu_brush_draw_krita_dabs_wash(
+                    pixels,
+                    w,
+                    h,
+                    dabs,
+                    color_argb,
+                    params.opacity,
+                    params.shape,
+                    params.antialias_level,
+                    erase,
+                    params.creamy_alpha_darken,
+                    cm,
+                    sel,
+                    params.screentone_enabled,
+                    params.screentone_spacing,
+                    params.screentone_dot_size,
+                    params.screentone_rotation,
+                    params.screentone_softness,
+                    params.screentone_shape,
+                    rec,
+                )
+            } else {
+                let pixels = self.layers[idx].pixels_mut_raw();
+                let mut flat = FlatKritaWashStore::from_pixels(pixels, w, h);
+                cpu_brush_draw_krita_dabs_wash(
+                    pixels,
+                    w,
+                    h,
+                    dabs,
+                    color_argb,
+                    params.opacity,
+                    params.shape,
+                    params.antialias_level,
+                    erase,
+                    params.creamy_alpha_darken,
+                    cm,
+                    sel,
+                    params.screentone_enabled,
+                    params.screentone_spacing,
+                    params.screentone_dot_size,
+                    params.screentone_rotation,
+                    params.screentone_softness,
+                    params.screentone_shape,
+                    &mut flat,
+                )
+            }
+        } else {
+            let pixels = self.layers[idx].pixels_mut_raw();
+            cpu_brush_draw_krita_dabs_buildup(
+                pixels,
+                w,
+                h,
+                dabs,
+                color_argb,
+                params.opacity,
+                params.shape,
+                params.antialias_level,
+                erase,
+                cm,
+                sel,
+                params.screentone_enabled,
+                params.screentone_spacing,
+                params.screentone_dot_size,
+                params.screentone_rotation,
+                params.screentone_softness,
+                params.screentone_shape,
+            )
+        };
+        self.layers[idx].overflow = None;
+        self.layers[idx].thumb_dirty = true;
+        if !erase && (color_argb >> 24) != 0 && params.opacity > 0.0 {
             self.layers[idx].expand_content_bbox(rx0, ry0, rx1, ry1, w, h);
         }
         self.mark_layer_changed_rect(layer_id, rx0, ry0, rx1, ry1, true);

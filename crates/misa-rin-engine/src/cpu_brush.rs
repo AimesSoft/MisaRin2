@@ -2461,6 +2461,551 @@ pub fn cpu_brush_sample_segment_points(
     }
 }
 
+use crate::krita_brush::{
+    krita_alpha_darken_wash_alpha, krita_apply_randomness_and_density,
+    krita_update_average_opacity, KritaCircleMask,
+};
+
+/// Single evaluated Krita dab ready for exact `KisCircleMaskGenerator` / `KoCompositeOpAlphaDarken`
+/// rasterization (1:1 port of Krita's `KisDabRenderingJob`).
+#[derive(Clone, Copy, Debug)]
+pub struct KritaDab {
+    pub x: f32,
+    pub y: f32,
+    pub diameter: f32,
+    pub ratio: f32,
+    pub hfade: f32,
+    pub vfade: f32,
+    pub softness: f32,
+    pub spikes: u32,
+    pub opacity: f32,
+    pub flow: f32,
+    pub rot_sin: f32,
+    pub rot_cos: f32,
+    pub density: f32,
+    pub randomness: f32,
+    pub seed: u32,
+}
+
+impl KritaDab {
+    #[inline]
+    pub fn simple_circle(x: f32, y: f32, diameter: f32) -> Self {
+        Self {
+            x,
+            y,
+            diameter,
+            ratio: 1.0,
+            hfade: 1.0,
+            vfade: 1.0,
+            softness: 1.0,
+            spikes: 2,
+            opacity: 1.0,
+            flow: 1.0,
+            rot_sin: 0.0,
+            rot_cos: 1.0,
+            density: 1.0,
+            randomness: 0.0,
+            seed: 0,
+        }
+    }
+}
+
+/// 16-bit internal temporary stroke-layer backing for Krita's `KoCompositeOpAlphaDarken` Wash mode
+/// (`PaintWash`). Stores per-pixel 16-bit (`0..=65535`) temporary stroke alpha plus the running
+/// `averageOpacity` state across incremental dabs.
+pub trait KritaWashTileStore {
+    fn tile_size(&self) -> u32;
+    fn average_opacity_mut(&mut self) -> &mut f32;
+    /// Return `(before_row_argb, temp_stroke_alpha_u16_row)` for tile `(tx, ty)` at local row `ly`.
+    fn tile_row_alpha16_mut(&mut self, tx: u32, ty: u32, ly: usize) -> Option<(&[u32], &mut [u16])>;
+}
+
+/// Lightweight single-buffer `KritaWashTileStore` for one-shot rendering (e.g. brush previews
+/// or callers without an active `StrokeTileRecorder`).
+pub struct FlatKritaWashStore {
+    width: usize,
+    height: usize,
+    before: Vec<u32>,
+    alpha16: Vec<u16>,
+    average_opacity: f32,
+}
+
+impl FlatKritaWashStore {
+    pub fn from_pixels(pixels: &[u32], width: u32, height: u32) -> Self {
+        let len = (width as usize).saturating_mul(height as usize);
+        let mut before = vec![0u32; len];
+        let copy_len = len.min(pixels.len());
+        before[..copy_len].copy_from_slice(&pixels[..copy_len]);
+        Self {
+            width: width as usize,
+            height: height as usize,
+            before,
+            alpha16: vec![0u16; len],
+            average_opacity: 0.0,
+        }
+    }
+}
+
+impl KritaWashTileStore for FlatKritaWashStore {
+    #[inline]
+    fn tile_size(&self) -> u32 {
+        self.width.max(self.height).max(1) as u32
+    }
+
+    #[inline]
+    fn average_opacity_mut(&mut self) -> &mut f32 {
+        &mut self.average_opacity
+    }
+
+    #[inline]
+    fn tile_row_alpha16_mut(&mut self, tx: u32, ty: u32, ly: usize) -> Option<(&[u32], &mut [u16])> {
+        if tx != 0 || ty != 0 || ly >= self.height {
+            return None;
+        }
+        let off = ly * self.width;
+        Some((
+            &self.before[off..off + self.width],
+            &mut self.alpha16[off..off + self.width],
+        ))
+    }
+}
+
+/// Rasterize Krita dabs in exact 16-bit Wash mode (`KoCompositeOpAlphaDarken` Creamy or Hard).
+#[allow(clippy::too_many_arguments)]
+pub fn cpu_brush_draw_krita_dabs_wash(
+    pixels: &mut [u32],
+    width: u32,
+    height: u32,
+    dabs: &[KritaDab],
+    color_argb: u32,
+    stroke_opacity: f32,
+    brush_shape: u32,
+    antialias_level: u32,
+    erase: bool,
+    creamy_alpha_darken: bool,
+    custom_mask: Option<(u32, u32, &[u8])>,
+    selection: Option<&[u8]>,
+    screentone_enabled: bool,
+    screentone_spacing: f32,
+    screentone_dot_size: f32,
+    screentone_rotation: f32,
+    screentone_softness: f32,
+    screentone_shape: u32,
+    wash: &mut dyn KritaWashTileStore,
+) -> bool {
+    if dabs.is_empty() || width == 0 || height == 0 {
+        return false;
+    }
+    let pixel_count = (width as usize).saturating_mul(height as usize);
+    if pixel_count == 0 || pixels.len() < pixel_count {
+        return false;
+    }
+    let color_a = unpack_a(color_argb);
+    let final_stroke_opacity = (color_a * stroke_opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    if final_stroke_opacity <= 0.0 {
+        return true;
+    }
+    let sr = (color_argb >> 16) & 0xff;
+    let sg = (color_argb >> 8) & 0xff;
+    let sb = color_argb & 0xff;
+    let selection = selection.filter(|s| s.len() >= pixel_count);
+    let custom_mask_view = custom_mask.and_then(|(cw, ch, data)| {
+        custom_mask_view_from_params(cw, ch, data.as_ptr(), data.len())
+    });
+    let screentone = screentone_settings_from_params(
+        u8::from(screentone_enabled),
+        screentone_spacing,
+        screentone_dot_size,
+        screentone_rotation,
+        screentone_softness,
+        screentone_shape,
+    );
+    let aa_level = antialias_level.min(9);
+    let aa_edges = aa_level > 0;
+    let use_screentone = screentone.enabled;
+    let is_krita_circle = brush_shape == 0 && custom_mask_view.is_none() && !use_screentone;
+    let custom_mask_ref = custom_mask_view.as_ref();
+    let tile_size = wash.tile_size().max(1);
+    let w_usize = width as usize;
+    let w_i32 = width as i32;
+    let h_i32 = height as i32;
+    let general_samples = if custom_mask_ref.is_some() && !use_screentone {
+        1u32
+    } else {
+        antialias_samples_per_axis(aa_level).min(MAX_GENERAL_SUPERSAMPLE_AXIS)
+    };
+    let inv_gen_samples = 1.0 / (general_samples as f32);
+    let total_gen_samples = (general_samples * general_samples) as f32;
+
+    for dab in dabs {
+        if !dab.x.is_finite()
+            || !dab.y.is_finite()
+            || !dab.diameter.is_finite()
+            || dab.diameter <= 0.0
+        {
+            continue;
+        }
+        let dab_op = dab.opacity.clamp(0.0, 1.0);
+        let dab_flow = dab.flow.clamp(0.0, 1.0);
+        if dab_op <= 0.0 || dab_flow <= 0.0 {
+            continue;
+        }
+        let avg_op = {
+            let avg = wash.average_opacity_mut();
+            *avg = krita_update_average_opacity(*avg, dab_op);
+            *avg
+        };
+        let radius = dab.diameter * 0.5;
+        let bound = if is_krita_circle {
+            radius + 2.0
+        } else {
+            let soft = (1.0 - dab.hfade.min(dab.vfade)).clamp(0.0, 1.0);
+            radius + antialias_feather(aa_level).max(radius * soft) + 2.0
+        };
+        let min_x = (dab.x - bound).floor().max(0.0) as i32;
+        let max_x = (dab.x + bound).ceil().min((w_i32 - 1) as f32) as i32;
+        let min_y = (dab.y - bound).floor().max(0.0) as i32;
+        let max_y = (dab.y + bound).ceil().min((h_i32 - 1) as f32) as i32;
+        if min_x > max_x || min_y > max_y {
+            continue;
+        }
+
+        let circle_mask = if is_krita_circle {
+            Some(KritaCircleMask::new(
+                dab.diameter,
+                dab.ratio,
+                dab.hfade,
+                dab.vfade,
+                dab.softness,
+                dab.spikes,
+                aa_edges,
+            ))
+        } else {
+            None
+        };
+        let soft_legacy = (1.0 - dab.hfade.min(dab.vfade) * dab.softness).clamp(0.0, 1.0);
+        let max_reachable_a = if creamy_alpha_darken {
+            dab_op.max(avg_op)
+        } else {
+            1.0
+        };
+        let max_reachable_u16 = (max_reachable_a * 65535.0 + 0.5) as u16;
+        let has_rand_or_density = dab.randomness > 1e-6 || dab.density < 1.0 - 1e-6;
+
+        for y in (min_y as usize)..=(max_y as usize) {
+            let py = (y as f32) + 0.5;
+            let dy = py - dab.y;
+            let row_px = &mut pixels[y * w_usize..(y + 1) * w_usize];
+            let row_sel = selection.map(|s| &s[y * w_usize..(y + 1) * w_usize]);
+
+            let ty = (y as u32) / tile_size;
+            let ly = ((y as u32) - ty * tile_size) as usize;
+            let tx_start = (min_x as u32) / tile_size;
+            let tx_end = (max_x as u32) / tile_size;
+
+            for tx in tx_start..=tx_end {
+                let Some((before_row, alpha16_row)) = wash.tile_row_alpha16_mut(tx, ty, ly) else {
+                    continue;
+                };
+                let tile_x0 = (tx * tile_size) as i32;
+                let span_x0 = min_x.max(tile_x0);
+                let span_x1 = max_x.min(tile_x0 + before_row.len() as i32 - 1);
+                for x in span_x0..=span_x1 {
+                    let xi = x as usize;
+                    if let Some(sel) = row_sel {
+                        if sel[xi] == 0 {
+                            continue;
+                        }
+                    }
+                    let lx = (x - tile_x0) as usize;
+                    let old_a16 = alpha16_row[lx];
+                    if creamy_alpha_darken && old_a16 >= max_reachable_u16 && max_reachable_u16 > 0 {
+                        continue;
+                    }
+                    let px = (x as f32) + 0.5;
+                    let dx = px - dab.x;
+
+                    let mut cov = if let Some(ref mask) = circle_mask {
+                        mask.pixel_coverage(dx, dy, dab.rot_sin, dab.rot_cos)
+                    } else if general_samples == 1 {
+                        let c = if let Some(cm) = custom_mask_ref {
+                            let (rx, ry) = rotate_to_brush_space(dx, dy, dab.rot_sin, dab.rot_cos);
+                            let ry_scaled = if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
+                            custom_mask_alpha(rx, ry_scaled, radius, soft_legacy, cm)
+                        } else {
+                            let dist = shape_distance_to_point(
+                                px,
+                                py,
+                                dab.x,
+                                dab.y,
+                                radius,
+                                dab.rot_sin,
+                                dab.rot_cos,
+                                brush_shape,
+                            );
+                            brush_alpha(dist, radius, soft_legacy, aa_level)
+                        };
+                        if use_screentone {
+                            c * screentone_mask_at(px, py, screentone, aa_level)
+                        } else {
+                            c
+                        }
+                    } else {
+                        let mut acc = 0.0f32;
+                        for sy in 0..general_samples {
+                            let oy = (sy as f32 + 0.5) * inv_gen_samples - 0.5;
+                            let sample_y = py + oy;
+                            for sx in 0..general_samples {
+                                let ox = (sx as f32 + 0.5) * inv_gen_samples - 0.5;
+                                let sample_x = px + ox;
+                                let mut c = if let Some(cm) = custom_mask_ref {
+                                    let (rx, ry) = rotate_to_brush_space(
+                                        sample_x - dab.x,
+                                        sample_y - dab.y,
+                                        dab.rot_sin,
+                                        dab.rot_cos,
+                                    );
+                                    let ry_scaled =
+                                        if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
+                                    custom_mask_alpha(rx, ry_scaled, radius, soft_legacy, cm)
+                                } else {
+                                    let dist = shape_distance_to_point(
+                                        sample_x,
+                                        sample_y,
+                                        dab.x,
+                                        dab.y,
+                                        radius,
+                                        dab.rot_sin,
+                                        dab.rot_cos,
+                                        brush_shape,
+                                    );
+                                    brush_alpha(dist, radius, soft_legacy, aa_level)
+                                };
+                                if use_screentone {
+                                    c *= screentone_mask_at(sample_x, sample_y, screentone, aa_level);
+                                }
+                                acc += c;
+                            }
+                        }
+                        (acc / total_gen_samples).clamp(0.0, 1.0)
+                    };
+
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                    if has_rand_or_density {
+                        cov = krita_apply_randomness_and_density(
+                            cov,
+                            dab.randomness,
+                            dab.density,
+                            x as u32,
+                            y as u32,
+                            dab.seed,
+                        );
+                        if cov <= 0.0 {
+                            continue;
+                        }
+                    }
+
+                    let dst_a = (old_a16 as f32) * (1.0 / 65535.0);
+                    let new_a = krita_alpha_darken_wash_alpha(
+                        dst_a,
+                        cov,
+                        dab_op,
+                        dab_flow,
+                        avg_op,
+                        creamy_alpha_darken,
+                    );
+                    let new_a16 = (new_a * 65535.0 + 0.5).clamp(0.0, 65535.0) as u16;
+                    if new_a16 == old_a16 {
+                        continue;
+                    }
+                    alpha16_row[lx] = new_a16;
+                    let paint_a = ((new_a * final_stroke_opacity).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+                    if paint_a == 0 {
+                        continue;
+                    }
+                    let pre = before_row[lx];
+                    row_px[xi] = if erase {
+                        blend_erase_u8(pre, paint_a)
+                    } else {
+                        blend_paint_u8(pre, sr, sg, sb, paint_a)
+                    };
+                }
+            }
+        }
+    }
+
+    true
+}
+
+/// Rasterize Krita dabs in BuildUp mode (`PaintIncremental`: each dab composites directly onto destination).
+#[allow(clippy::too_many_arguments)]
+pub fn cpu_brush_draw_krita_dabs_buildup(
+    pixels: &mut [u32],
+    width: u32,
+    height: u32,
+    dabs: &[KritaDab],
+    color_argb: u32,
+    stroke_opacity: f32,
+    brush_shape: u32,
+    antialias_level: u32,
+    erase: bool,
+    custom_mask: Option<(u32, u32, &[u8])>,
+    selection: Option<&[u8]>,
+    screentone_enabled: bool,
+    screentone_spacing: f32,
+    screentone_dot_size: f32,
+    screentone_rotation: f32,
+    screentone_softness: f32,
+    screentone_shape: u32,
+) -> bool {
+    if dabs.is_empty() || width == 0 || height == 0 {
+        return false;
+    }
+    let pixel_count = (width as usize).saturating_mul(height as usize);
+    if pixel_count == 0 || pixels.len() < pixel_count {
+        return false;
+    }
+    let color_a = unpack_a(color_argb);
+    let final_stroke_opacity = (color_a * stroke_opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    if final_stroke_opacity <= 0.0 {
+        return true;
+    }
+    let sr = (color_argb >> 16) & 0xff;
+    let sg = (color_argb >> 8) & 0xff;
+    let sb = color_argb & 0xff;
+    let selection = selection.filter(|s| s.len() >= pixel_count);
+    let custom_mask_view = custom_mask.and_then(|(cw, ch, data)| {
+        custom_mask_view_from_params(cw, ch, data.as_ptr(), data.len())
+    });
+    let screentone = screentone_settings_from_params(
+        u8::from(screentone_enabled),
+        screentone_spacing,
+        screentone_dot_size,
+        screentone_rotation,
+        screentone_softness,
+        screentone_shape,
+    );
+    let aa_level = antialias_level.min(9);
+    let aa_edges = aa_level > 0;
+    let use_screentone = screentone.enabled;
+    let is_krita_circle = brush_shape == 0 && custom_mask_view.is_none() && !use_screentone;
+    let custom_mask_ref = custom_mask_view.as_ref();
+    let w_usize = width as usize;
+    let w_i32 = width as i32;
+    let h_i32 = height as i32;
+
+    for dab in dabs {
+        if !dab.x.is_finite()
+            || !dab.y.is_finite()
+            || !dab.diameter.is_finite()
+            || dab.diameter <= 0.0
+        {
+            continue;
+        }
+        let dab_alpha = (dab.opacity.clamp(0.0, 1.0) * dab.flow.clamp(0.0, 1.0) * final_stroke_opacity)
+            .clamp(0.0, 1.0);
+        if dab_alpha <= 0.0 {
+            continue;
+        }
+        let radius = dab.diameter * 0.5;
+        let bound = radius + 2.5;
+        let min_x = (dab.x - bound).floor().max(0.0) as i32;
+        let max_x = (dab.x + bound).ceil().min((w_i32 - 1) as f32) as i32;
+        let min_y = (dab.y - bound).floor().max(0.0) as i32;
+        let max_y = (dab.y + bound).ceil().min((h_i32 - 1) as f32) as i32;
+        if min_x > max_x || min_y > max_y {
+            continue;
+        }
+        let circle_mask = if is_krita_circle {
+            Some(KritaCircleMask::new(
+                dab.diameter,
+                dab.ratio,
+                dab.hfade,
+                dab.vfade,
+                dab.softness,
+                dab.spikes,
+                aa_edges,
+            ))
+        } else {
+            None
+        };
+        let soft_legacy = (1.0 - dab.hfade.min(dab.vfade) * dab.softness).clamp(0.0, 1.0);
+        let has_rand_or_density = dab.randomness > 1e-6 || dab.density < 1.0 - 1e-6;
+
+        for y in (min_y as usize)..=(max_y as usize) {
+            let py = (y as f32) + 0.5;
+            let dy = py - dab.y;
+            let row_px = &mut pixels[y * w_usize..(y + 1) * w_usize];
+            let row_sel = selection.map(|s| &s[y * w_usize..(y + 1) * w_usize]);
+            for x in min_x..=max_x {
+                let xi = x as usize;
+                if let Some(sel) = row_sel {
+                    if sel[xi] == 0 {
+                        continue;
+                    }
+                }
+                let px = (x as f32) + 0.5;
+                let dx = px - dab.x;
+                let mut cov = if let Some(ref mask) = circle_mask {
+                    mask.pixel_coverage(dx, dy, dab.rot_sin, dab.rot_cos)
+                } else {
+                    let c = if let Some(cm) = custom_mask_ref {
+                        let (rx, ry) = rotate_to_brush_space(dx, dy, dab.rot_sin, dab.rot_cos);
+                        let ry_scaled = if dab.ratio > 1e-4 { ry / dab.ratio } else { ry };
+                        custom_mask_alpha(rx, ry_scaled, radius, soft_legacy, cm)
+                    } else {
+                        let dist = shape_distance_to_point(
+                            px,
+                            py,
+                            dab.x,
+                            dab.y,
+                            radius,
+                            dab.rot_sin,
+                            dab.rot_cos,
+                            brush_shape,
+                        );
+                        brush_alpha(dist, radius, soft_legacy, aa_level)
+                    };
+                    if use_screentone {
+                        c * screentone_mask_at(px, py, screentone, aa_level)
+                    } else {
+                        c
+                    }
+                };
+                if cov <= 0.0 {
+                    continue;
+                }
+                if has_rand_or_density {
+                    cov = krita_apply_randomness_and_density(
+                        cov,
+                        dab.randomness,
+                        dab.density,
+                        x as u32,
+                        y as u32,
+                        dab.seed,
+                    );
+                    if cov <= 0.0 {
+                        continue;
+                    }
+                }
+                let paint_a = ((cov * dab_alpha).clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
+                if paint_a == 0 {
+                    continue;
+                }
+                let dst = row_px[xi];
+                row_px[xi] = if erase {
+                    blend_erase_u8(dst, paint_a)
+                } else {
+                    blend_paint_u8(dst, sr, sg, sb, paint_a)
+                };
+            }
+        }
+    }
+    true
+}
+
 /// Sparse tile storage for Krita-style Wash painting mode (`max` coverage per stroke
 /// composited once over the pre-stroke layer snapshot, preventing overlapping-dab AA
 /// edge crushing and subpixel hairline darkening).

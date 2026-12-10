@@ -1967,8 +1967,15 @@ impl misarin::Commands for MisaRinEngine {
             }
             d.author = author;
             d.version = version;
+            let prev_hard = d.hardness;
             d.spacing = spacing.clamp(0.02, 2.5);
             d.hardness = hardness.clamp(0.0, 1.0);
+            if (d.hfade - prev_hard).abs() < 1e-4 {
+                d.hfade = d.hardness;
+            }
+            if (d.vfade - prev_hard).abs() < 1e-4 {
+                d.vfade = d.hardness;
+            }
             d.flow = flow.clamp(0.01, 1.0);
             d.scatter = scatter.clamp(0.0, 1.0);
             d.antialias_level = antialias_level.clamp(0, 9);
@@ -2030,6 +2037,108 @@ impl misarin::Commands for MisaRinEngine {
             d.screentone_dot_size = screentone_dot_size.clamp(0.05, 1.0);
             d.screentone_rotation = screentone_rotation.clamp(-180.0, 180.0);
             d.screentone_softness = screentone_softness.clamp(0.0, 1.0);
+            core.refresh_brush_previews();
+            Ok(())
+        })
+    }
+
+    fn set_brush_draft_krita_tip(
+        &mut self,
+        ratio: f64,
+        hfade: f64,
+        vfade: f64,
+        spikes: i64,
+        density: f64,
+        randomness: f64,
+        use_auto_spacing: bool,
+        auto_spacing_coeff: f64,
+        isotropic_spacing: bool,
+        paint_mode: i64,
+        creamy_alpha_darken: bool,
+        opacity: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let d = &mut core.brush_editor_draft;
+            d.ratio = ratio.clamp(0.01, 1.0);
+            d.hfade = hfade.clamp(0.0, 1.0);
+            d.vfade = vfade.clamp(0.0, 1.0);
+            d.hardness = (d.hfade + d.vfade) * 0.5;
+            d.spikes = spikes.clamp(2, 20);
+            d.density = density.clamp(0.0, 1.0);
+            d.randomness = randomness.clamp(0.0, 1.0);
+            d.use_auto_spacing = use_auto_spacing;
+            d.auto_spacing_coeff = auto_spacing_coeff.clamp(0.05, 5.0);
+            d.isotropic_spacing = isotropic_spacing;
+            d.paint_mode = paint_mode.clamp(0, 1);
+            d.creamy_alpha_darken = creamy_alpha_darken;
+            d.opacity = opacity.clamp(0.0, 1.0);
+            core.refresh_brush_previews();
+            Ok(())
+        })
+    }
+
+    fn set_brush_draft_krita_channel(
+        &mut self,
+        channel: String,
+        enabled: bool,
+        curve: String,
+        sensor: String,
+        combine_mode: i64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let d = &mut core.brush_editor_draft;
+            let c = if curve.trim().is_empty() {
+                "0,0;1,1;".to_string()
+            } else {
+                curve.trim().to_string()
+            };
+            let s = sensor.trim().to_string();
+            d.curve_combine_mode = combine_mode.clamp(0, 4);
+            match channel.as_str() {
+                "size" => {
+                    d.size_dynamics_enabled = enabled;
+                    d.size_curve = c;
+                    if !s.is_empty() {
+                        d.size_sensor = s;
+                    }
+                }
+                "opacity" => {
+                    d.opacity_dynamics_enabled = enabled;
+                    d.opacity_curve = c;
+                    if !s.is_empty() {
+                        d.opacity_sensor = s;
+                    }
+                }
+                "flow" => {
+                    d.flow_dynamics_enabled = enabled;
+                    d.flow_curve = c;
+                    if !s.is_empty() {
+                        d.flow_sensor = s;
+                    }
+                }
+                "softness" => {
+                    d.softness_dynamics_enabled = enabled;
+                    d.softness_curve = c;
+                    if !s.is_empty() {
+                        d.softness_sensor = s;
+                    }
+                }
+                "rotation" => {
+                    d.rotation_dynamics_enabled = enabled;
+                    d.rotation_curve = c;
+                    if !s.is_empty() {
+                        d.rotation_sensor = s;
+                    }
+                }
+                "ratio" => {
+                    d.ratio_dynamics_enabled = enabled;
+                    d.ratio_curve = c;
+                    if !s.is_empty() {
+                        d.ratio_sensor = s;
+                    }
+                }
+                _ => {}
+            }
             core.refresh_brush_previews();
             Ok(())
         })

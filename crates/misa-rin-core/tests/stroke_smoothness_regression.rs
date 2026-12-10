@@ -927,23 +927,35 @@ fn test_stylus_deferred_start_eliminates_entry_blob_and_tapers_exit() {
             let w = doc.width as usize;
             let h = doc.height as usize;
 
-            let entry_h = measure_col_height(&layer.pixels, w, h, 41);
+            let mut first_x = None;
+            let mut last_x = None;
+            for x in 40..=302 {
+                if measure_col_height(&layer.pixels, w, h, x) > 0 {
+                    if first_x.is_none() {
+                        first_x = Some(x);
+                    }
+                    last_x = Some(x);
+                }
+            }
+            let fx = first_x.expect("应产生可见笔触");
+            let lx = last_x.expect("应产生可见笔触");
+            let entry_h = measure_col_height(&layer.pixels, w, h, fx);
             let mid_h = measure_col_height(&layer.pixels, w, h, 185);
-            let exit_h = measure_col_height(&layer.pixels, w, h, 300);
+            let exit_h = measure_col_height(&layer.pixels, w, h, lx);
 
             assert!(
-                entry_h > 0 && entry_h <= 8,
-                "[{brush_id}] 0压感起笔不得出现大圆圈: entry_h={entry_h}"
+                fx <= 75 && entry_h > 0 && entry_h <= 8,
+                "[{brush_id}] 0压感起笔不得出现大圆圈: first_x={fx}, entry_h={entry_h}"
             );
             assert!(
                 mid_h >= 36,
                 "[{brush_id}] 中段应达到正常饱满粗细: mid_h={mid_h}"
             );
             assert!(
-                exit_h > 0 && exit_h <= 16,
-                "[{brush_id}] 抬笔段应自然收锋而非粗圆头: exit_h={exit_h}"
+                lx >= 280 && exit_h > 0 && exit_h <= 16,
+                "[{brush_id}] 抬笔段应自然收锋而非粗圆头: last_x={lx}, exit_h={exit_h}"
             );
-            for x in 42..=298 {
+            for x in fx..=lx {
                 let ch = measure_col_height(&layer.pixels, w, h, x);
                 assert!(ch > 0, "[{brush_id}] 起笔到收笔沿线不得跳空断裂: x={x}");
             }
@@ -1188,8 +1200,8 @@ fn test_stylus_dynamic_promotion_and_stabilizer_pressure_sync() {
             "首帧误报 mouse 后应动态升级并回滚大圆头: entry_h={entry_h}"
         );
         assert!(
-            mid_h >= 16 && mid_h <= 28,
-            "中段应按真实压感 (~0.55，默认线性曲线 1.0 -> ~22px) 绘制而非锁死 40px 满宽: mid_h={mid_h}"
+            mid_h >= 8 && mid_h <= 16,
+            "中段应按 Krita b) Basic-5 Size 精确压感曲线 (p=0.55 -> ~0.293*40 ≈ 11.7px) 绘制而非锁死 40px 满宽: mid_h={mid_h}"
         );
         assert!(
             exit_h < 14,
@@ -1302,7 +1314,7 @@ fn test_stylus_cliff_pressure_drop_smooth_taper_no_shoulder_kink() {
     engine
         .new_canvas_with_options("断崖减压防折角鼠尾".into(), 640, 200, 0xFFFF_FFFFu32 as i64)
         .unwrap();
-    engine.select_brush("pen".into()).unwrap();
+    engine.select_brush("pencil".into()).unwrap();
     engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
     engine.set_pen_size(40.0).unwrap();
     engine.set_pen_antialias_level(1).unwrap();
@@ -1452,12 +1464,12 @@ fn test_stylus_light_pressure_handwriting_thin_not_bloated() {
         );
     }
 
-    // 3. Default 3px pen with comfortable Apple Pencil light pressure (p=0.22 -> r=0.33px)
-    //    drawn across a shallow diagonal MUST be continuous (never dashed / beaded!).
+    // 3. Default 3px linear pencil with comfortable Apple Pencil light pressure (p=0.22 -> d=0.66px)
+    //    drawn across a shallow diagonal MUST be continuous under Krita 6x6 supersampling (never dashed!).
     engine
         .new_canvas_with_options("亚像素连续性校验".into(), 320, 120, 0xFFFF_FFFFu32 as i64)
         .unwrap();
-    engine.select_brush("pen".into()).unwrap();
+    engine.select_brush("pencil".into()).unwrap();
     engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
     engine.set_pen_size(3.0).unwrap();
     engine.set_pen_antialias_level(1).unwrap();
@@ -1491,8 +1503,8 @@ fn test_stylus_light_pressure_handwriting_thin_not_bloated() {
             max_col_energy = max_col_energy.max(col_sum);
         }
         assert!(
-            min_col_energy >= 110 && min_col_energy * 100 >= max_col_energy * 75,
-            "3px 默认笔刷轻压 (p=0.22) 斜线必须连贯实线，不得出现虚线/断续感: min_col_energy={min_col_energy}, max_col_energy={max_col_energy}"
+            min_col_energy >= 50 && min_col_energy * 100 >= max_col_energy * 75,
+            "3px 默认铅笔轻压 (p=0.22) 斜线在 Krita 6x6 超采样下必须连贯实线，不得出现虚线/断续感: min_col_energy={min_col_energy}, max_col_energy={max_col_energy}"
         );
     }
 
@@ -1542,10 +1554,10 @@ fn test_wash_mode_brush_antialias_preserves_smooth_edge_and_light_hairline() {
         }
         let _ = g.handle_pointer_event(POINTER_UP, 300.0, 300.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 500.0);
 
-        // 2. Very light subpixel hairline stroke (p=0.012 -> r≈0.29px on 48px brush):
+        // 2. Very light subpixel hairline stroke on Krita `b) Basic-5 Size` (p=0.10 -> d≈0.52px on 48px brush):
         //    Wash mode must preserve delicate gray subpixel coverage (continuous, not crushed
         //    to solid 255 black AND not faint dashed dots).
-        let _ = g.handle_pointer_event(POINTER_DOWN, 60.0, 350.0, 0.012, 0.0, 0.0, DEVICE_STYLUS, 0, 700.0);
+        let _ = g.handle_pointer_event(POINTER_DOWN, 60.0, 350.0, 0.10, 0.0, 0.0, DEVICE_STYLUS, 0, 700.0);
         for i in 1..=30 {
             let t = i as f64 / 30.0;
             let x = 60.0 + t * 240.0;
@@ -1553,7 +1565,7 @@ fn test_wash_mode_brush_antialias_preserves_smooth_edge_and_light_hairline() {
                 POINTER_MOVE,
                 x,
                 350.0,
-                0.012,
+                0.10,
                 0.0,
                 0.0,
                 DEVICE_STYLUS,
@@ -1629,6 +1641,213 @@ fn test_wash_mode_brush_antialias_preserves_smooth_edge_and_light_hairline() {
             })
             .count();
         assert_eq!(partial, 0, "AA=0 必须严格保持二值硬边，不得产生半透明像素");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_krita_pixel_brush_exact_1to1_parity() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("krita_1to1_parity");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+    // 1. Exact Krita `b) Basic-5 Size` cubic size curve (0,0;0.35,0.1;1,1;) at 40px:
+    //    p=0.35 -> ~4px width, p=0.55 -> ~11-12px width, p=1.0 -> ~40px width.
+    engine
+        .new_canvas_with_options("Krita曲线精度".into(), 320, 240, 0xFFFF_FFFFu32 as i64)
+        .unwrap();
+    engine.select_brush("pen".into()).unwrap();
+    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine.set_pen_size(40.0).unwrap();
+    engine.set_pen_antialias_level(1).unwrap();
+    engine.set_streamline_strength(0.0).unwrap();
+    engine.select_tool(CanvasTool::Pen).unwrap();
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        g.prefs.stroke_stabilizer_strength = 0.0;
+        g.prefs.stylus_pressure_enabled = true;
+        for (y, p, ts0) in [(40.0, 0.35, 100.0), (110.0, 0.55, 500.0), (190.0, 1.0, 900.0)] {
+            let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, y, p, 0.0, 0.0, DEVICE_STYLUS, 0, ts0);
+            for i in 1..=20 {
+                let x = 40.0 + (i as f64) * 10.0;
+                let _ = g.handle_pointer_event(
+                    POINTER_MOVE,
+                    x,
+                    y,
+                    p,
+                    0.0,
+                    0.0,
+                    DEVICE_STYLUS,
+                    0,
+                    ts0 + i as f64 * 8.0,
+                );
+            }
+            let _ = g.handle_pointer_event(POINTER_UP, 240.0, y, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, ts0 + 200.0);
+        }
+        let doc = g.active_doc();
+        let w = doc.width as usize;
+        let layer = doc.selected_layer().unwrap();
+        let band_height = |y_min: usize, y_max: usize| -> i32 {
+            let mut top = usize::MAX;
+            let mut bot = 0usize;
+            for y in y_min..y_max {
+                if ((layer.pixels[y * w + 140] >> 24) & 0xff) >= 32 {
+                    top = top.min(y);
+                    bot = bot.max(y);
+                }
+            }
+            if bot >= top { (bot - top + 1) as i32 } else { 0 }
+        };
+        let h_035 = band_height(20, 60);
+        let h_055 = band_height(80, 140);
+        let h_100 = band_height(155, 225);
+        assert!((2..=6).contains(&h_035), "Basic-5 Size p=0.35 应约 4px: h_035={h_035}");
+        assert!((9..=14).contains(&h_055), "Basic-5 Size p=0.55 应约 11.7px: h_055={h_055}");
+        assert!((37..=42).contains(&h_100), "Basic-5 Size p=1.00 应约 40px: h_100={h_100}");
+    }
+
+    // 2. Wash mode (paint_mode=0) opacity=0.5 cap vs BuildUp mode (paint_mode=1) accumulation.
+    engine
+        .new_canvas_with_options("Wash与BuildUp校验".into(), 260, 160, 0xFFFF_FFFFu32 as i64)
+        .unwrap();
+    engine.select_brush("pen".into()).unwrap();
+    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine.set_pen_size(24.0).unwrap();
+    engine.set_pen_antialias_level(1).unwrap();
+    engine.select_tool(CanvasTool::Pen).unwrap();
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        g.prefs.stroke_stabilizer_strength = 0.0;
+        g.prefs.stylus_pressure_enabled = true;
+        // Configure Wash mode with opacity=0.5, flow=0.35
+        let mut p = g.effective_brush_preset();
+        p.paint_mode = 0;
+        p.opacity = 0.5;
+        p.flow = 0.35;
+        p.flow_dynamics_enabled = false;
+        p.size_dynamics_enabled = false;
+        let _ = g.brush_library.save_preset(p.clone()).unwrap();
+        // Scrub back and forth 6 times in a single Wash stroke
+        let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 50.0, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0);
+        for pass in 0..6 {
+            let (x0, x1) = if pass % 2 == 0 { (40.0, 200.0) } else { (200.0, 40.0) };
+            for i in 1..=20 {
+                let x = x0 + (x1 - x0) * (i as f64 / 20.0);
+                let _ = g.handle_pointer_event(
+                    POINTER_MOVE,
+                    x,
+                    50.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    DEVICE_STYLUS,
+                    0,
+                    100.0 + (pass * 20 + i) as f64 * 4.0,
+                );
+            }
+        }
+        let _ = g.handle_pointer_event(POINTER_UP, 40.0, 50.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 900.0);
+
+        // Now switch to BuildUp mode (paint_mode=1) with opacity=0.5, flow=0.35
+        p.paint_mode = 1;
+        let _ = g.brush_library.save_preset(p).unwrap();
+        let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 115.0, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 1000.0);
+        for pass in 0..6 {
+            let (x0, x1) = if pass % 2 == 0 { (40.0, 200.0) } else { (200.0, 40.0) };
+            for i in 1..=20 {
+                let x = x0 + (x1 - x0) * (i as f64 / 20.0);
+                let _ = g.handle_pointer_event(
+                    POINTER_MOVE,
+                    x,
+                    115.0,
+                    1.0,
+                    0.0,
+                    0.0,
+                    DEVICE_STYLUS,
+                    0,
+                    1000.0 + (pass * 20 + i) as f64 * 4.0,
+                );
+            }
+        }
+        let _ = g.handle_pointer_event(POINTER_UP, 40.0, 115.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 1900.0);
+
+        let doc = g.active_doc();
+        let w = doc.width as usize;
+        let layer = doc.selected_layer().unwrap();
+        let wash_a = (layer.pixels[50 * w + 120] >> 24) & 0xff;
+        let buildup_a = (layer.pixels[115 * w + 120] >> 24) & 0xff;
+        assert!(
+            (120..=130).contains(&wash_a),
+            "Krita Wash 模式单笔往返叠画绝不可突破 opacity=0.5 上限 (~128): wash_a={wash_a}"
+        );
+        assert!(
+            buildup_a >= 245,
+            "Krita BuildUp 模式往返叠画应持续叠加至接近 255: buildup_a={buildup_a}"
+        );
+    }
+
+    // 3. Elliptical brush tip (ratio=0.25) with drawingAngle rotation dynamics:
+    //    Horizontal stroke should be thin vertically (~7px), vertical stroke should be thin horizontally (~7px).
+    engine
+        .new_canvas_with_options("椭圆与方向旋转校验".into(), 260, 260, 0xFFFF_FFFFu32 as i64)
+        .unwrap();
+    engine.select_brush("pen".into()).unwrap();
+    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine.set_pen_size(32.0).unwrap();
+    engine.set_pen_antialias_level(1).unwrap();
+    engine.select_tool(CanvasTool::Pen).unwrap();
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        g.prefs.stroke_stabilizer_strength = 0.0;
+        g.prefs.stylus_pressure_enabled = true;
+        let mut p = g.effective_brush_preset();
+        p.ratio = 0.25;
+        p.opacity = 1.0;
+        p.flow = 1.0;
+        p.size_dynamics_enabled = false;
+        p.flow_dynamics_enabled = false;
+        p.rotation_dynamics_enabled = true;
+        p.rotation_sensor = "drawingAngle".to_string();
+        p.rotation_curve = "0,0;1,1;".to_string();
+        let _ = g.brush_library.save_preset(p).unwrap();
+
+        // Horizontal stroke at y=60
+        let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 60.0, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0);
+        for i in 1..=20 {
+            let _ = g.handle_pointer_event(POINTER_MOVE, 40.0 + i as f64 * 8.0, 60.0, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0 + i as f64 * 8.0);
+        }
+        let _ = g.handle_pointer_event(POINTER_UP, 200.0, 60.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 300.0);
+
+        // Vertical stroke at x=210
+        let _ = g.handle_pointer_event(POINTER_DOWN, 210.0, 90.0, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 400.0);
+        for i in 1..=20 {
+            let _ = g.handle_pointer_event(POINTER_MOVE, 210.0, 90.0 + i as f64 * 7.0, 1.0, 0.0, 0.0, DEVICE_STYLUS, 0, 400.0 + i as f64 * 8.0);
+        }
+        let _ = g.handle_pointer_event(POINTER_UP, 210.0, 230.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 600.0);
+
+        let doc = g.active_doc();
+        let w = doc.width as usize;
+        let layer = doc.selected_layer().unwrap();
+        let mut h_thick = 0i32;
+        for y in 20..100 {
+            if ((layer.pixels[y * w + 120] >> 24) & 0xff) >= 32 {
+                h_thick += 1;
+            }
+        }
+        let mut v_thick = 0i32;
+        for x in 170..250 {
+            if ((layer.pixels[160 * w + x] >> 24) & 0xff) >= 32 {
+                v_thick += 1;
+            }
+        }
+        assert!(
+            (6..=12).contains(&h_thick) && (6..=12).contains(&v_thick),
+            "椭圆笔尖 (ratio=0.25, 32px) 跟随 drawingAngle 旋转时横/竖笔触法向厚度均应约 8px: h_thick={h_thick}, v_thick={v_thick}"
+        );
     }
 
     let _ = fs::remove_dir_all(&dir);

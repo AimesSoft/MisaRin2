@@ -11,6 +11,10 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use image::ImageEncoder;
 use serde::{Deserialize, Serialize};
+use misa_rin_engine::krita_brush::{
+    KisCubicCurve, KritaCurveMode, KritaCurveOption, KritaPaintInfo, KritaSensorConfig,
+    KritaSensorId,
+};
 use serde_json::Value;
 
 use crate::{FormatError, Result};
@@ -153,6 +157,147 @@ pub struct BrushPreset {
     pub screentone_rotation: f64,
     pub screentone_softness: f64,
     pub screentone_shape: BrushShape,
+    // ---- Krita Pixel Brush (`KisBrushOp`) 1:1 parity fields ----
+    /// Aspect ratio (`KisMaskGenerator::ratio`, `0.01..=1.0`, default `1.0`).
+    pub ratio: f64,
+    /// Horizontal fade / hardness (`KisCircleMaskGenerator::hfade`, `0.0..=1.0`).
+    pub hfade: f64,
+    /// Vertical fade / hardness (`KisCircleMaskGenerator::vfade`, `0.0..=1.0`).
+    pub vfade: f64,
+    /// Circle mask spikes (`2..=20`, default `2` = smooth circle/ellipse).
+    pub spikes: u32,
+    /// Dab pixel density (`0.0..=1.0`, default `1.0`).
+    pub density: f64,
+    /// Dab pixel alpha randomness (`0.0..=1.0`, default `0.0`).
+    pub randomness: f64,
+    /// Krita Auto Spacing toggle (`useAutoSpacing`, `calcAutoSpacing(v, c)`).
+    pub use_auto_spacing: bool,
+    /// Krita Auto Spacing coefficient (`autoSpacingCoeff`, default `0.8`).
+    pub auto_spacing_coeff: f64,
+    /// Krita Isotropic Spacing toggle (`isotropicSpacing`, default `false`).
+    pub isotropic_spacing: bool,
+    /// Krita Painting Mode (`0 = Wash`, `1 = BuildUp`, default `0`).
+    pub paint_mode: u32,
+    /// Krita Creamy vs Hard `KoCompositeOpAlphaDarken` (`true` = Creamy default).
+    pub creamy_alpha_darken: bool,
+    /// Base brush opacity (`0.0..=1.0`, default `1.0`, independent from `flow`).
+    pub opacity: f64,
+    /// Per-brush Size sensor option (`KisSizeOption`).
+    pub size_dynamics_enabled: bool,
+    pub size_curve: String,
+    pub size_sensor: String,
+    /// Per-brush Opacity sensor option (`KisOpacityOption`).
+    pub opacity_dynamics_enabled: bool,
+    pub opacity_curve: String,
+    pub opacity_sensor: String,
+    /// Per-brush Flow sensor option (`KisFlowOption`).
+    pub flow_dynamics_enabled: bool,
+    pub flow_curve: String,
+    pub flow_sensor: String,
+    /// Per-brush Softness sensor option (`KisSoftnessOption`, range `[0.1, 1.0]`).
+    pub softness_dynamics_enabled: bool,
+    pub softness_curve: String,
+    pub softness_sensor: String,
+    /// Per-brush Rotation sensor option (`KisRotationOption`).
+    pub rotation_dynamics_enabled: bool,
+    pub rotation_curve: String,
+    pub rotation_sensor: String,
+    /// Per-brush Aspect Ratio sensor option (`KisRatioOption`).
+    pub ratio_dynamics_enabled: bool,
+    pub ratio_curve: String,
+    pub ratio_sensor: String,
+    /// Multi-sensor combine mode (`0=Multiply, 1=Add, 2=Max, 3=Min, 4=Difference`).
+    pub curve_combine_mode: u32,
+}
+
+/// Compiled Krita 6-channel brush dynamics (zero per-dab string parsing).
+#[derive(Debug, Clone)]
+pub struct KritaBrushDynamics {
+    pub size: KritaCurveOption,
+    pub opacity: KritaCurveOption,
+    pub flow: KritaCurveOption,
+    pub softness: KritaCurveOption,
+    pub rotation: KritaCurveOption,
+    pub ratio: KritaCurveOption,
+}
+
+impl KritaBrushDynamics {
+    #[inline]
+    pub fn eval_size(&self, info: &KritaPaintInfo) -> f64 {
+        self.size.compute_size_like_value(info, 0.0, 1.0, true)
+    }
+
+    #[inline]
+    pub fn eval_opacity(&self, info: &KritaPaintInfo, base_opacity: f64) -> f64 {
+        if !self.opacity.enabled {
+            return base_opacity.clamp(0.0, 1.0);
+        }
+        (base_opacity * self.opacity.compute_size_like_value(info, 0.0, 1.0, false)).clamp(0.0, 1.0)
+    }
+
+    #[inline]
+    pub fn eval_flow(&self, info: &KritaPaintInfo, base_flow: f64) -> f64 {
+        if !self.flow.enabled {
+            return base_flow.clamp(0.0, 1.0);
+        }
+        (base_flow * self.flow.compute_size_like_value(info, 0.0, 1.0, false)).clamp(0.0, 1.0)
+    }
+
+    #[inline]
+    pub fn eval_softness(&self, info: &KritaPaintInfo) -> f64 {
+        self.softness.compute_size_like_value(info, 0.1, 1.0, true)
+    }
+
+    #[inline]
+    pub fn eval_rotation_rad(&self, info: &KritaPaintInfo) -> f64 {
+        self.rotation.compute_rotation_rad(info)
+    }
+
+    #[inline]
+    pub fn eval_ratio(&self, info: &KritaPaintInfo, base_ratio: f64) -> f64 {
+        if !self.ratio.enabled {
+            return base_ratio.clamp(0.01, 1.0);
+        }
+        (base_ratio * self.ratio.compute_size_like_value(info, 0.01, 1.0, false)).clamp(0.01, 1.0)
+    }
+}
+
+fn build_krita_option(
+    enabled: bool,
+    strength_value: f64,
+    curve_str: &str,
+    sensor_list: &str,
+    combine_mode: u32,
+) -> KritaCurveOption {
+    if !enabled {
+        return KritaCurveOption::disabled(strength_value);
+    }
+    let curve = KisCubicCurve::parse_krita_str(curve_str);
+    let mut sensors = Vec::new();
+    for part in sensor_list.split(',') {
+        let p = part.trim();
+        if p.is_empty() {
+            continue;
+        }
+        if let Some(id) = KritaSensorId::from_str_id(p) {
+            sensors.push(KritaSensorConfig {
+                sensor: id,
+                enabled: true,
+                curve: curve.clone(),
+                param: 0.0,
+            });
+        }
+    }
+    if sensors.is_empty() {
+        sensors.push(KritaSensorConfig::pressure(curve));
+    }
+    KritaCurveOption {
+        enabled: true,
+        use_curve: true,
+        strength_value: strength_value.clamp(0.0, 1.0),
+        curve_mode: KritaCurveMode::from_u32(combine_mode),
+        sensors,
+    }
 }
 
 impl Default for BrushPreset {
@@ -183,6 +328,37 @@ impl Default for BrushPreset {
             screentone_rotation: 45.0,
             screentone_softness: 0.0,
             screentone_shape: BrushShape::Circle,
+            ratio: 1.0,
+            hfade: 0.8,
+            vfade: 0.8,
+            spikes: 2,
+            density: 1.0,
+            randomness: 0.0,
+            use_auto_spacing: false,
+            auto_spacing_coeff: 0.8,
+            isotropic_spacing: false,
+            paint_mode: 0,
+            creamy_alpha_darken: true,
+            opacity: 1.0,
+            size_dynamics_enabled: true,
+            size_curve: "0,0;1,1;".to_string(),
+            size_sensor: "pressure".to_string(),
+            opacity_dynamics_enabled: false,
+            opacity_curve: "0,0;1,1;".to_string(),
+            opacity_sensor: "pressure".to_string(),
+            flow_dynamics_enabled: false,
+            flow_curve: "0,0;1,1;".to_string(),
+            flow_sensor: "pressure".to_string(),
+            softness_dynamics_enabled: false,
+            softness_curve: "0,0;1,1;".to_string(),
+            softness_sensor: "pressure".to_string(),
+            rotation_dynamics_enabled: false,
+            rotation_curve: "0,0;1,1;".to_string(),
+            rotation_sensor: "drawingAngle".to_string(),
+            ratio_dynamics_enabled: false,
+            ratio_curve: "0,0;1,1;".to_string(),
+            ratio_sensor: "pressure".to_string(),
+            curve_combine_mode: 0,
         }
     }
 }
@@ -259,6 +435,65 @@ impl BrushPreset {
             .shape_id
             .clone()
             .or_else(|| Some(self.shape.as_id().to_string()));
+        let ratio = if self.ratio.is_finite() {
+            self.ratio
+        } else {
+            1.0
+        }
+        .clamp(0.01, 1.0);
+        let hfade = if self.hfade.is_finite() {
+            self.hfade
+        } else {
+            hardness
+        }
+        .clamp(0.0, 1.0);
+        let vfade = if self.vfade.is_finite() {
+            self.vfade
+        } else {
+            hardness
+        }
+        .clamp(0.0, 1.0);
+        let spikes = self.spikes.clamp(2, 20);
+        let density = if self.density.is_finite() {
+            self.density
+        } else {
+            1.0
+        }
+        .clamp(0.0, 1.0);
+        let randomness = if self.randomness.is_finite() {
+            self.randomness
+        } else {
+            0.0
+        }
+        .clamp(0.0, 1.0);
+        let auto_spacing_coeff = if self.auto_spacing_coeff.is_finite() {
+            self.auto_spacing_coeff
+        } else {
+            0.8
+        }
+        .clamp(0.05, 5.0);
+        let opacity = if self.opacity.is_finite() {
+            self.opacity
+        } else {
+            1.0
+        }
+        .clamp(0.0, 1.0);
+        let norm_curve = |s: &str| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                "0,0;1,1;".to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let norm_sensor = |s: &str, fallback: &str| {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                fallback.to_string()
+            } else {
+                trimmed.to_string()
+            }
+        };
 
         Self {
             id: self.id.clone(),
@@ -286,6 +521,86 @@ impl BrushPreset {
             screentone_rotation,
             screentone_softness,
             screentone_shape: self.screentone_shape,
+            ratio,
+            hfade,
+            vfade,
+            spikes,
+            density,
+            randomness,
+            use_auto_spacing: self.use_auto_spacing,
+            auto_spacing_coeff,
+            isotropic_spacing: self.isotropic_spacing,
+            paint_mode: self.paint_mode.min(1),
+            creamy_alpha_darken: self.creamy_alpha_darken,
+            opacity,
+            size_dynamics_enabled: self.size_dynamics_enabled,
+            size_curve: norm_curve(&self.size_curve),
+            size_sensor: norm_sensor(&self.size_sensor, "pressure"),
+            opacity_dynamics_enabled: self.opacity_dynamics_enabled,
+            opacity_curve: norm_curve(&self.opacity_curve),
+            opacity_sensor: norm_sensor(&self.opacity_sensor, "pressure"),
+            flow_dynamics_enabled: self.flow_dynamics_enabled,
+            flow_curve: norm_curve(&self.flow_curve),
+            flow_sensor: norm_sensor(&self.flow_sensor, "pressure"),
+            softness_dynamics_enabled: self.softness_dynamics_enabled,
+            softness_curve: norm_curve(&self.softness_curve),
+            softness_sensor: norm_sensor(&self.softness_sensor, "pressure"),
+            rotation_dynamics_enabled: self.rotation_dynamics_enabled,
+            rotation_curve: norm_curve(&self.rotation_curve),
+            rotation_sensor: norm_sensor(&self.rotation_sensor, "drawingAngle"),
+            ratio_dynamics_enabled: self.ratio_dynamics_enabled,
+            ratio_curve: norm_curve(&self.ratio_curve),
+            ratio_sensor: norm_sensor(&self.ratio_sensor, "pressure"),
+            curve_combine_mode: self.curve_combine_mode.min(4),
+        }
+    }
+
+    /// Compile this preset's Krita 6-channel dynamic sensor options into cached 256-sample LUTs.
+    pub fn build_krita_dynamics(&self) -> KritaBrushDynamics {
+        let s = self.sanitized();
+        KritaBrushDynamics {
+            size: build_krita_option(
+                s.size_dynamics_enabled,
+                1.0,
+                &s.size_curve,
+                &s.size_sensor,
+                s.curve_combine_mode,
+            ),
+            opacity: build_krita_option(
+                s.opacity_dynamics_enabled,
+                s.opacity,
+                &s.opacity_curve,
+                &s.opacity_sensor,
+                s.curve_combine_mode,
+            ),
+            flow: build_krita_option(
+                s.flow_dynamics_enabled,
+                s.flow,
+                &s.flow_curve,
+                &s.flow_sensor,
+                s.curve_combine_mode,
+            ),
+            softness: build_krita_option(
+                s.softness_dynamics_enabled,
+                1.0,
+                &s.softness_curve,
+                &s.softness_sensor,
+                s.curve_combine_mode,
+            ),
+            rotation: build_krita_option(
+                s.rotation_dynamics_enabled,
+                1.0,
+                &s.rotation_curve,
+                &s.rotation_sensor,
+                s.curve_combine_mode,
+            ),
+            ratio: build_krita_option(
+                s.ratio_dynamics_enabled,
+                s.ratio,
+                &s.ratio_curve,
+                &s.ratio_sensor,
+                s.curve_combine_mode,
+            ),
         }
     }
 
@@ -315,6 +630,7 @@ impl BrushPreset {
             .unwrap_or(0)
             .clamp(0, 3) as u8;
 
+        let hardness = json.get("hardness").and_then(Value::as_f64).unwrap_or(0.8);
         let preset = Self {
             id: json
                 .get("id")
@@ -337,7 +653,7 @@ impl BrushPreset {
                 .and_then(Value::as_str)
                 .map(ToString::to_string),
             spacing: json.get("spacing").and_then(Value::as_f64).unwrap_or(0.15),
-            hardness: json.get("hardness").and_then(Value::as_f64).unwrap_or(0.8),
+            hardness,
             flow: json.get("flow").and_then(Value::as_f64).unwrap_or(1.0),
             scatter: json.get("scatter").and_then(Value::as_f64).unwrap_or(0.0),
             random_rotation: json
@@ -397,6 +713,118 @@ impl BrushPreset {
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0),
             screentone_shape: BrushShape::from_u8(screentone_shape_index),
+            ratio: json.get("ratio").and_then(Value::as_f64).unwrap_or(1.0),
+            hfade: json.get("hfade").and_then(Value::as_f64).unwrap_or(hardness),
+            vfade: json.get("vfade").and_then(Value::as_f64).unwrap_or(hardness),
+            spikes: json.get("spikes").and_then(Value::as_u64).unwrap_or(2) as u32,
+            density: json.get("density").and_then(Value::as_f64).unwrap_or(1.0),
+            randomness: json.get("randomness").and_then(Value::as_f64).unwrap_or(0.0),
+            use_auto_spacing: json
+                .get("useAutoSpacing")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            auto_spacing_coeff: json
+                .get("autoSpacingCoeff")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.8),
+            isotropic_spacing: json
+                .get("isotropicSpacing")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            paint_mode: json.get("paintMode").and_then(Value::as_u64).unwrap_or(0) as u32,
+            creamy_alpha_darken: json
+                .get("creamyAlphaDarken")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            opacity: json.get("opacity").and_then(Value::as_f64).unwrap_or(1.0),
+            size_dynamics_enabled: json
+                .get("sizeDynamicsEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            size_curve: json
+                .get("sizeCurve")
+                .and_then(Value::as_str)
+                .unwrap_or("0,0;1,1;")
+                .to_string(),
+            size_sensor: json
+                .get("sizeSensor")
+                .and_then(Value::as_str)
+                .unwrap_or("pressure")
+                .to_string(),
+            opacity_dynamics_enabled: json
+                .get("opacityDynamicsEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            opacity_curve: json
+                .get("opacityCurve")
+                .and_then(Value::as_str)
+                .unwrap_or("0,0;1,1;")
+                .to_string(),
+            opacity_sensor: json
+                .get("opacitySensor")
+                .and_then(Value::as_str)
+                .unwrap_or("pressure")
+                .to_string(),
+            flow_dynamics_enabled: json
+                .get("flowDynamicsEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            flow_curve: json
+                .get("flowCurve")
+                .and_then(Value::as_str)
+                .unwrap_or("0,0;1,1;")
+                .to_string(),
+            flow_sensor: json
+                .get("flowSensor")
+                .and_then(Value::as_str)
+                .unwrap_or("pressure")
+                .to_string(),
+            softness_dynamics_enabled: json
+                .get("softnessDynamicsEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            softness_curve: json
+                .get("softnessCurve")
+                .and_then(Value::as_str)
+                .unwrap_or("0,0;1,1;")
+                .to_string(),
+            softness_sensor: json
+                .get("softnessSensor")
+                .and_then(Value::as_str)
+                .unwrap_or("pressure")
+                .to_string(),
+            rotation_dynamics_enabled: json
+                .get("rotationDynamicsEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            rotation_curve: json
+                .get("rotationCurve")
+                .and_then(Value::as_str)
+                .unwrap_or("0,0;1,1;")
+                .to_string(),
+            rotation_sensor: json
+                .get("rotationSensor")
+                .and_then(Value::as_str)
+                .unwrap_or("drawingAngle")
+                .to_string(),
+            ratio_dynamics_enabled: json
+                .get("ratioDynamicsEnabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            ratio_curve: json
+                .get("ratioCurve")
+                .and_then(Value::as_str)
+                .unwrap_or("0,0;1,1;")
+                .to_string(),
+            ratio_sensor: json
+                .get("ratioSensor")
+                .and_then(Value::as_str)
+                .unwrap_or("pressure")
+                .to_string(),
+            curve_combine_mode: json
+                .get("curveCombineMode")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32,
         };
         preset.sanitized()
     }
@@ -467,6 +895,88 @@ impl BrushPreset {
             "screentoneShape".into(),
             Value::from(self.screentone_shape as u8),
         );
+        map.insert("ratio".into(), Value::from(self.ratio));
+        map.insert("hfade".into(), Value::from(self.hfade));
+        map.insert("vfade".into(), Value::from(self.vfade));
+        map.insert("spikes".into(), Value::from(self.spikes));
+        map.insert("density".into(), Value::from(self.density));
+        map.insert("randomness".into(), Value::from(self.randomness));
+        map.insert("useAutoSpacing".into(), Value::from(self.use_auto_spacing));
+        map.insert(
+            "autoSpacingCoeff".into(),
+            Value::from(self.auto_spacing_coeff),
+        );
+        map.insert(
+            "isotropicSpacing".into(),
+            Value::from(self.isotropic_spacing),
+        );
+        map.insert("paintMode".into(), Value::from(self.paint_mode));
+        map.insert(
+            "creamyAlphaDarken".into(),
+            Value::from(self.creamy_alpha_darken),
+        );
+        map.insert("opacity".into(), Value::from(self.opacity));
+        map.insert(
+            "sizeDynamicsEnabled".into(),
+            Value::from(self.size_dynamics_enabled),
+        );
+        map.insert("sizeCurve".into(), Value::String(self.size_curve.clone()));
+        map.insert("sizeSensor".into(), Value::String(self.size_sensor.clone()));
+        map.insert(
+            "opacityDynamicsEnabled".into(),
+            Value::from(self.opacity_dynamics_enabled),
+        );
+        map.insert(
+            "opacityCurve".into(),
+            Value::String(self.opacity_curve.clone()),
+        );
+        map.insert(
+            "opacitySensor".into(),
+            Value::String(self.opacity_sensor.clone()),
+        );
+        map.insert(
+            "flowDynamicsEnabled".into(),
+            Value::from(self.flow_dynamics_enabled),
+        );
+        map.insert("flowCurve".into(), Value::String(self.flow_curve.clone()));
+        map.insert("flowSensor".into(), Value::String(self.flow_sensor.clone()));
+        map.insert(
+            "softnessDynamicsEnabled".into(),
+            Value::from(self.softness_dynamics_enabled),
+        );
+        map.insert(
+            "softnessCurve".into(),
+            Value::String(self.softness_curve.clone()),
+        );
+        map.insert(
+            "softnessSensor".into(),
+            Value::String(self.softness_sensor.clone()),
+        );
+        map.insert(
+            "rotationDynamicsEnabled".into(),
+            Value::from(self.rotation_dynamics_enabled),
+        );
+        map.insert(
+            "rotationCurve".into(),
+            Value::String(self.rotation_curve.clone()),
+        );
+        map.insert(
+            "rotationSensor".into(),
+            Value::String(self.rotation_sensor.clone()),
+        );
+        map.insert(
+            "ratioDynamicsEnabled".into(),
+            Value::from(self.ratio_dynamics_enabled),
+        );
+        map.insert("ratioCurve".into(), Value::String(self.ratio_curve.clone()));
+        map.insert(
+            "ratioSensor".into(),
+            Value::String(self.ratio_sensor.clone()),
+        );
+        map.insert(
+            "curveCombineMode".into(),
+            Value::from(self.curve_combine_mode),
+        );
         map
     }
 
@@ -494,6 +1004,37 @@ impl BrushPreset {
             && a.screentone_rotation == b.screentone_rotation
             && a.screentone_softness == b.screentone_softness
             && a.screentone_shape == b.screentone_shape
+            && a.ratio == b.ratio
+            && a.hfade == b.hfade
+            && a.vfade == b.vfade
+            && a.spikes == b.spikes
+            && a.density == b.density
+            && a.randomness == b.randomness
+            && a.use_auto_spacing == b.use_auto_spacing
+            && a.auto_spacing_coeff == b.auto_spacing_coeff
+            && a.isotropic_spacing == b.isotropic_spacing
+            && a.paint_mode == b.paint_mode
+            && a.creamy_alpha_darken == b.creamy_alpha_darken
+            && a.opacity == b.opacity
+            && a.size_dynamics_enabled == b.size_dynamics_enabled
+            && a.size_curve == b.size_curve
+            && a.size_sensor == b.size_sensor
+            && a.opacity_dynamics_enabled == b.opacity_dynamics_enabled
+            && a.opacity_curve == b.opacity_curve
+            && a.opacity_sensor == b.opacity_sensor
+            && a.flow_dynamics_enabled == b.flow_dynamics_enabled
+            && a.flow_curve == b.flow_curve
+            && a.flow_sensor == b.flow_sensor
+            && a.softness_dynamics_enabled == b.softness_dynamics_enabled
+            && a.softness_curve == b.softness_curve
+            && a.softness_sensor == b.softness_sensor
+            && a.rotation_dynamics_enabled == b.rotation_dynamics_enabled
+            && a.rotation_curve == b.rotation_curve
+            && a.rotation_sensor == b.rotation_sensor
+            && a.ratio_dynamics_enabled == b.ratio_dynamics_enabled
+            && a.ratio_curve == b.ratio_curve
+            && a.ratio_sensor == b.ratio_sensor
+            && a.curve_combine_mode == b.curve_combine_mode
             && a.author == b.author
             && a.version == b.version
     }
@@ -2102,23 +2643,11 @@ impl BrushLibrary {
             version: Some("1.0.0".to_string()),
             spacing: 0.12,
             hardness: 1.0,
-            flow: 1.0,
-            scatter: 0.0,
-            random_rotation: false,
-            smooth_rotation: false,
-            rotation_jitter: 1.0,
-            antialias_level: 1,
-            hollow_enabled: false,
-            hollow_ratio: 0.0,
-            hollow_erase_occluded_parts: false,
-            auto_sharp_taper: false,
-            snap_to_pixel: false,
-            screentone_enabled: false,
-            screentone_spacing: 10.0,
-            screentone_dot_size: 0.6,
-            screentone_rotation: 45.0,
-            screentone_softness: 0.0,
-            screentone_shape: BrushShape::Circle,
+            hfade: 1.0,
+            vfade: 1.0,
+            use_auto_spacing: true,
+            auto_spacing_coeff: 0.8,
+            ..BrushPreset::default()
         };
         let created = self.save_preset(preset)?;
         self.select_preset(&created.id);
@@ -2283,23 +2812,12 @@ pub fn convert_abr_bytes_to_mrb(
             version: Some(format!("ABR {}.{}", abr_data.version, abr_data.subversion)),
             spacing,
             hardness: 1.0,
-            flow: 1.0,
-            scatter: 0.0,
-            random_rotation: false,
-            smooth_rotation: false,
+            hfade: 1.0,
+            vfade: 1.0,
             rotation_jitter: 0.0,
             antialias_level,
-            hollow_enabled: false,
             hollow_ratio: 0.7,
-            hollow_erase_occluded_parts: false,
-            auto_sharp_taper: false,
-            snap_to_pixel: false,
-            screentone_enabled: false,
-            screentone_spacing: 10.0,
-            screentone_dot_size: 0.6,
-            screentone_rotation: 45.0,
-            screentone_softness: 0.0,
-            screentone_shape: BrushShape::Circle,
+            ..BrushPreset::default()
         }
         .sanitized();
 

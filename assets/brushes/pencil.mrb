@@ -1,6 +1,6 @@
 MRB-TEXT 1
 [brush.json]
-length:538
+length:1375
 {
   "formatVersion": 1,
   "id": "pencil",
@@ -24,6 +24,37 @@ length:538
   "hollowEraseOccludedParts": false,
   "autoSharpTaper": false,
   "snapToPixel": false,
+  "ratio": 1.0,
+  "hfade": 0.65,
+  "vfade": 0.65,
+  "spikes": 2,
+  "density": 1.0,
+  "randomness": 0.0,
+  "useAutoSpacing": true,
+  "autoSpacingCoeff": 0.8,
+  "isotropicSpacing": false,
+  "paintMode": 0,
+  "creamyAlphaDarken": true,
+  "opacity": 1.0,
+  "sizeDynamicsEnabled": true,
+  "sizeCurve": "0,0;1,1;",
+  "sizeSensor": "pressure",
+  "opacityDynamicsEnabled": false,
+  "opacityCurve": "0,0;1,1;",
+  "opacitySensor": "pressure",
+  "flowDynamicsEnabled": false,
+  "flowCurve": "0,0;1,1;",
+  "flowSensor": "pressure",
+  "softnessDynamicsEnabled": false,
+  "softnessCurve": "0,0;1,1;",
+  "softnessSensor": "pressure",
+  "rotationDynamicsEnabled": false,
+  "rotationCurve": "0,0;1,1;",
+  "rotationSensor": "drawingAngle",
+  "ratioDynamicsEnabled": false,
+  "ratioCurve": "0,0;1,1;",
+  "ratioSensor": "pressure",
+  "curveCombineMode": 0,
   "langFile": "brush_lang.txt"
 }
 [brush_lang.txt]
@@ -35,8 +66,7 @@ pencil|zh|铅笔
 pencil|zh_CN|铅笔
 pencil|zh_TW|鉛筆
 [circle.svg]
-length:118
+length:117
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
   <circle cx="50" cy="50" r="45" fill="black"/>
 </svg>
-

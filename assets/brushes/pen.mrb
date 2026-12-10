@@ -1,6 +1,6 @@
 MRB-TEXT 1
 [brush.json]
-length:530
+length:1410
 {
   "formatVersion": 1,
   "id": "pen",
@@ -11,8 +11,8 @@ length:530
   "shapeId": "circle",
   "shapeFile": "circle.svg",
   "shapeType": "svg",
-  "spacing": 0.08,
-  "hardness": 0.9,
+  "spacing": 0.1,
+  "hardness": 1.0,
   "flow": 1.0,
   "scatter": 0.0,
   "randomRotation": false,
@@ -24,6 +24,37 @@ length:530
   "hollowEraseOccludedParts": false,
   "autoSharpTaper": true,
   "snapToPixel": false,
+  "ratio": 1.0,
+  "hfade": 1.0,
+  "vfade": 1.0,
+  "spikes": 2,
+  "density": 1.0,
+  "randomness": 0.0,
+  "useAutoSpacing": true,
+  "autoSpacingCoeff": 0.8,
+  "isotropicSpacing": false,
+  "paintMode": 0,
+  "creamyAlphaDarken": true,
+  "opacity": 1.0,
+  "sizeDynamicsEnabled": true,
+  "sizeCurve": "0,0;0.35,0.1;1,1;",
+  "sizeSensor": "pressure",
+  "opacityDynamicsEnabled": false,
+  "opacityCurve": "0,0;1,1;",
+  "opacitySensor": "pressure",
+  "flowDynamicsEnabled": true,
+  "flowCurve": "0,0;0.0361991,0.266332;0.0678731,0.994975;1,1;",
+  "flowSensor": "pressure",
+  "softnessDynamicsEnabled": false,
+  "softnessCurve": "0,0;1,1;",
+  "softnessSensor": "pressure",
+  "rotationDynamicsEnabled": false,
+  "rotationCurve": "0,0;1,1;",
+  "rotationSensor": "drawingAngle",
+  "ratioDynamicsEnabled": false,
+  "ratioCurve": "0,0;1,1;",
+  "ratioSensor": "pressure",
+  "curveCombineMode": 0,
   "langFile": "brush_lang.txt"
 }
 [brush_lang.txt]
@@ -35,8 +66,7 @@ pen|zh|钢笔
 pen|zh_CN|钢笔
 pen|zh_TW|鋼筆
 [circle.svg]
-length:118
+length:117
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
   <circle cx="50" cy="50" r="45" fill="black"/>
 </svg>
-

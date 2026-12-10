@@ -2593,6 +2593,362 @@ pub fn brush_studio_modal(app: misarin::Client, #[session] draft: StudioDraft) -
                                         )
                                     }
 
+                                    Section(title: tr! { "zh-Hans" => "Krita 笔尖与混合", "zh-Hant" => "Krita 筆尖與混合", "en" => "Krita Tip & Blending", "ja" => "Krita ブラシ先と合成", "ko" => "Krita 브러시 팁 및 혼합" }) {
+                                        Switch(
+                                            id: be_auto_sp,
+                                            label: tr! { "zh-Hans" => "自动间距 (Auto Spacing)", "zh-Hant" => "自動間距 (Auto Spacing)", "en" => "Auto Spacing", "ja" => "自動間隔", "ko" => "자동 간격" },
+                                            checked: app.brush_editor_draft.use_auto_spacing,
+                                        ) => app.set_brush_draft_krita_tip(
+                                            app.brush_editor_draft.ratio,
+                                            app.brush_editor_draft.hfade,
+                                            app.brush_editor_draft.vfade,
+                                            app.brush_editor_draft.spikes,
+                                            app.brush_editor_draft.density,
+                                            app.brush_editor_draft.randomness,
+                                            app.brush_editor_draft.use_auto_spacing,
+                                            app.brush_editor_draft.auto_spacing_coeff,
+                                            app.brush_editor_draft.isotropic_spacing,
+                                            app.brush_editor_draft.paint_mode,
+                                            app.brush_editor_draft.creamy_alpha_darken,
+                                            app.brush_editor_draft.opacity,
+                                        )
+                                        if app.brush_editor_draft.use_auto_spacing {
+                                            Slider(
+                                                id: be_auto_sp_c,
+                                                label: tr! { "zh-Hans" => "自动间距系数", "zh-Hant" => "自動間距係數", "en" => "Auto Spacing Coeff", "ja" => "自動間隔係数", "ko" => "자동 간격 계수" },
+                                                current: app.brush_editor_draft.auto_spacing_coeff,
+                                                continuous: true,
+                                                min: 0.1,
+                                                max: 3.0,
+                                                step: 0.05,
+                                            ) => app.set_brush_draft_krita_tip(
+                                                app.brush_editor_draft.ratio,
+                                                app.brush_editor_draft.hfade,
+                                                app.brush_editor_draft.vfade,
+                                                app.brush_editor_draft.spikes,
+                                                app.brush_editor_draft.density,
+                                                app.brush_editor_draft.randomness,
+                                                app.brush_editor_draft.use_auto_spacing,
+                                                app.brush_editor_draft.auto_spacing_coeff,
+                                                app.brush_editor_draft.isotropic_spacing,
+                                                app.brush_editor_draft.paint_mode,
+                                                app.brush_editor_draft.creamy_alpha_darken,
+                                                app.brush_editor_draft.opacity,
+                                            )
+                                        }
+                                        Row(gap: 6, align: center) {
+                                            Button(
+                                                id: be_mode_wash,
+                                                label: tr! { "zh-Hans" => "冲洗 (Wash)", "zh-Hant" => "沖洗 (Wash)", "en" => "Wash", "ja" => "ウォッシュ", "ko" => "워시" },
+                                                prominence: standard,
+                                            ) => app.set_brush_draft_krita_tip(
+                                                app.brush_editor_draft.ratio,
+                                                app.brush_editor_draft.hfade,
+                                                app.brush_editor_draft.vfade,
+                                                app.brush_editor_draft.spikes,
+                                                app.brush_editor_draft.density,
+                                                app.brush_editor_draft.randomness,
+                                                app.brush_editor_draft.use_auto_spacing,
+                                                app.brush_editor_draft.auto_spacing_coeff,
+                                                app.brush_editor_draft.isotropic_spacing,
+                                                0,
+                                                app.brush_editor_draft.creamy_alpha_darken,
+                                                app.brush_editor_draft.opacity,
+                                            )
+                                            Button(
+                                                id: be_mode_build,
+                                                label: tr! { "zh-Hans" => "叠加 (Build Up)", "zh-Hant" => "疊加 (Build Up)", "en" => "Build Up", "ja" => "ビルドアップ", "ko" => "빌드업" },
+                                                prominence: standard,
+                                            ) => app.set_brush_draft_krita_tip(
+                                                app.brush_editor_draft.ratio,
+                                                app.brush_editor_draft.hfade,
+                                                app.brush_editor_draft.vfade,
+                                                app.brush_editor_draft.spikes,
+                                                app.brush_editor_draft.density,
+                                                app.brush_editor_draft.randomness,
+                                                app.brush_editor_draft.use_auto_spacing,
+                                                app.brush_editor_draft.auto_spacing_coeff,
+                                                app.brush_editor_draft.isotropic_spacing,
+                                                1,
+                                                app.brush_editor_draft.creamy_alpha_darken,
+                                                app.brush_editor_draft.opacity,
+                                            )
+                                        }
+                                        Slider(
+                                            id: be_k_opacity,
+                                            label: tr! { "zh-Hans" => "不透明度", "zh-Hant" => "不透明度", "en" => "Opacity", "ja" => "不透明度", "ko" => "불투명도" },
+                                            current: app.brush_editor_draft.opacity,
+                                            continuous: true,
+                                            min: 0.01,
+                                            max: 1.0,
+                                            step: 0.01,
+                                        ) => app.set_brush_draft_krita_tip(
+                                            app.brush_editor_draft.ratio,
+                                            app.brush_editor_draft.hfade,
+                                            app.brush_editor_draft.vfade,
+                                            app.brush_editor_draft.spikes,
+                                            app.brush_editor_draft.density,
+                                            app.brush_editor_draft.randomness,
+                                            app.brush_editor_draft.use_auto_spacing,
+                                            app.brush_editor_draft.auto_spacing_coeff,
+                                            app.brush_editor_draft.isotropic_spacing,
+                                            app.brush_editor_draft.paint_mode,
+                                            app.brush_editor_draft.creamy_alpha_darken,
+                                            app.brush_editor_draft.opacity,
+                                        )
+                                        Slider(
+                                            id: be_k_ratio,
+                                            label: tr! { "zh-Hans" => "宽高比 (Ratio)", "zh-Hant" => "寬高比 (Ratio)", "en" => "Aspect Ratio", "ja" => "比率", "ko" => "비율" },
+                                            current: app.brush_editor_draft.ratio,
+                                            continuous: true,
+                                            min: 0.05,
+                                            max: 1.0,
+                                            step: 0.01,
+                                        ) => app.set_brush_draft_krita_tip(
+                                            app.brush_editor_draft.ratio,
+                                            app.brush_editor_draft.hfade,
+                                            app.brush_editor_draft.vfade,
+                                            app.brush_editor_draft.spikes,
+                                            app.brush_editor_draft.density,
+                                            app.brush_editor_draft.randomness,
+                                            app.brush_editor_draft.use_auto_spacing,
+                                            app.brush_editor_draft.auto_spacing_coeff,
+                                            app.brush_editor_draft.isotropic_spacing,
+                                            app.brush_editor_draft.paint_mode,
+                                            app.brush_editor_draft.creamy_alpha_darken,
+                                            app.brush_editor_draft.opacity,
+                                        )
+                                        Slider(
+                                            id: be_k_hfade,
+                                            label: tr! { "zh-Hans" => "水平硬度", "zh-Hant" => "水平硬度", "en" => "Horizontal Fade", "ja" => "水平フェード", "ko" => "가로 페이드" },
+                                            current: app.brush_editor_draft.hfade,
+                                            continuous: true,
+                                            min: 0.0,
+                                            max: 1.0,
+                                            step: 0.01,
+                                        ) => app.set_brush_draft_krita_tip(
+                                            app.brush_editor_draft.ratio,
+                                            app.brush_editor_draft.hfade,
+                                            app.brush_editor_draft.vfade,
+                                            app.brush_editor_draft.spikes,
+                                            app.brush_editor_draft.density,
+                                            app.brush_editor_draft.randomness,
+                                            app.brush_editor_draft.use_auto_spacing,
+                                            app.brush_editor_draft.auto_spacing_coeff,
+                                            app.brush_editor_draft.isotropic_spacing,
+                                            app.brush_editor_draft.paint_mode,
+                                            app.brush_editor_draft.creamy_alpha_darken,
+                                            app.brush_editor_draft.opacity,
+                                        )
+                                        Slider(
+                                            id: be_k_vfade,
+                                            label: tr! { "zh-Hans" => "垂直硬度", "zh-Hant" => "垂直硬度", "en" => "Vertical Fade", "ja" => "垂直フェード", "ko" => "세로 페이드" },
+                                            current: app.brush_editor_draft.vfade,
+                                            continuous: true,
+                                            min: 0.0,
+                                            max: 1.0,
+                                            step: 0.01,
+                                        ) => app.set_brush_draft_krita_tip(
+                                            app.brush_editor_draft.ratio,
+                                            app.brush_editor_draft.hfade,
+                                            app.brush_editor_draft.vfade,
+                                            app.brush_editor_draft.spikes,
+                                            app.brush_editor_draft.density,
+                                            app.brush_editor_draft.randomness,
+                                            app.brush_editor_draft.use_auto_spacing,
+                                            app.brush_editor_draft.auto_spacing_coeff,
+                                            app.brush_editor_draft.isotropic_spacing,
+                                            app.brush_editor_draft.paint_mode,
+                                            app.brush_editor_draft.creamy_alpha_darken,
+                                            app.brush_editor_draft.opacity,
+                                        )
+                                        Slider(
+                                            id: be_k_spikes,
+                                            label: tr! { "zh-Hans" => "尖峰数", "zh-Hant" => "尖峰數", "en" => "Spikes", "ja" => "スパイク", "ko" => "스파이크" },
+                                            current: app.brush_editor_draft.spikes,
+                                            continuous: true,
+                                            min: 2,
+                                            max: 20,
+                                            step: 1,
+                                        ) => app.set_brush_draft_krita_tip(
+                                            app.brush_editor_draft.ratio,
+                                            app.brush_editor_draft.hfade,
+                                            app.brush_editor_draft.vfade,
+                                            app.brush_editor_draft.spikes,
+                                            app.brush_editor_draft.density,
+                                            app.brush_editor_draft.randomness,
+                                            app.brush_editor_draft.use_auto_spacing,
+                                            app.brush_editor_draft.auto_spacing_coeff,
+                                            app.brush_editor_draft.isotropic_spacing,
+                                            app.brush_editor_draft.paint_mode,
+                                            app.brush_editor_draft.creamy_alpha_darken,
+                                            app.brush_editor_draft.opacity,
+                                        )
+                                        Slider(
+                                            id: be_k_density,
+                                            label: tr! { "zh-Hans" => "密度", "zh-Hant" => "密度", "en" => "Density", "ja" => "密度", "ko" => "밀도" },
+                                            current: app.brush_editor_draft.density,
+                                            continuous: true,
+                                            min: 0.05,
+                                            max: 1.0,
+                                            step: 0.01,
+                                        ) => app.set_brush_draft_krita_tip(
+                                            app.brush_editor_draft.ratio,
+                                            app.brush_editor_draft.hfade,
+                                            app.brush_editor_draft.vfade,
+                                            app.brush_editor_draft.spikes,
+                                            app.brush_editor_draft.density,
+                                            app.brush_editor_draft.randomness,
+                                            app.brush_editor_draft.use_auto_spacing,
+                                            app.brush_editor_draft.auto_spacing_coeff,
+                                            app.brush_editor_draft.isotropic_spacing,
+                                            app.brush_editor_draft.paint_mode,
+                                            app.brush_editor_draft.creamy_alpha_darken,
+                                            app.brush_editor_draft.opacity,
+                                        )
+                                        Slider(
+                                            id: be_k_rand,
+                                            label: tr! { "zh-Hans" => "随机度", "zh-Hant" => "隨機度", "en" => "Randomness", "ja" => "ランダム性", "ko" => "무작위성" },
+                                            current: app.brush_editor_draft.randomness,
+                                            continuous: true,
+                                            min: 0.0,
+                                            max: 1.0,
+                                            step: 0.01,
+                                        ) => app.set_brush_draft_krita_tip(
+                                            app.brush_editor_draft.ratio,
+                                            app.brush_editor_draft.hfade,
+                                            app.brush_editor_draft.vfade,
+                                            app.brush_editor_draft.spikes,
+                                            app.brush_editor_draft.density,
+                                            app.brush_editor_draft.randomness,
+                                            app.brush_editor_draft.use_auto_spacing,
+                                            app.brush_editor_draft.auto_spacing_coeff,
+                                            app.brush_editor_draft.isotropic_spacing,
+                                            app.brush_editor_draft.paint_mode,
+                                            app.brush_editor_draft.creamy_alpha_darken,
+                                            app.brush_editor_draft.opacity,
+                                        )
+                                    }
+
+                                    Section(title: tr! { "zh-Hans" => "Krita 传感器曲线", "zh-Hant" => "Krita 感測器曲線", "en" => "Krita Sensor Curves", "ja" => "Krita センサーカーブ", "ko" => "Krita 센서 커브" }) {
+                                        Switch(
+                                            id: be_dyn_size,
+                                            label: tr! { "zh-Hans" => "尺寸动态 (Size)", "zh-Hant" => "尺寸動態 (Size)", "en" => "Size Dynamics", "ja" => "サイズ動的制御", "ko" => "크기 다이나믹" },
+                                            checked: app.brush_editor_draft.size_dynamics_enabled,
+                                        ) => app.set_brush_draft_krita_channel(
+                                            "size",
+                                            app.brush_editor_draft.size_dynamics_enabled,
+                                            app.brush_editor_draft.size_curve,
+                                            app.brush_editor_draft.size_sensor,
+                                            app.brush_editor_draft.curve_combine_mode,
+                                        )
+                                        if app.brush_editor_draft.size_dynamics_enabled {
+                                            TextInput(
+                                                id: be_dyn_size_c,
+                                                label: tr! { "zh-Hans" => "Size 曲线", "zh-Hant" => "Size 曲線", "en" => "Size Curve", "ja" => "Size カーブ", "ko" => "Size 커브" },
+                                                current: app.brush_editor_draft.size_curve,
+                                            ) => app.set_brush_draft_krita_channel(
+                                                "size",
+                                                app.brush_editor_draft.size_dynamics_enabled,
+                                                app.brush_editor_draft.size_curve,
+                                                app.brush_editor_draft.size_sensor,
+                                                app.brush_editor_draft.curve_combine_mode,
+                                            )
+                                            TextInput(
+                                                id: be_dyn_size_s,
+                                                label: tr! { "zh-Hans" => "Size 传感器", "zh-Hant" => "Size 感測器", "en" => "Size Sensor", "ja" => "Size センサー", "ko" => "Size 센서" },
+                                                current: app.brush_editor_draft.size_sensor,
+                                            ) => app.set_brush_draft_krita_channel(
+                                                "size",
+                                                app.brush_editor_draft.size_dynamics_enabled,
+                                                app.brush_editor_draft.size_curve,
+                                                app.brush_editor_draft.size_sensor,
+                                                app.brush_editor_draft.curve_combine_mode,
+                                            )
+                                        }
+                                        Switch(
+                                            id: be_dyn_flow,
+                                            label: tr! { "zh-Hans" => "流量动态 (Flow)", "zh-Hant" => "流量動態 (Flow)", "en" => "Flow Dynamics", "ja" => "流量動的制御", "ko" => "흐름 다이나믹" },
+                                            checked: app.brush_editor_draft.flow_dynamics_enabled,
+                                        ) => app.set_brush_draft_krita_channel(
+                                            "flow",
+                                            app.brush_editor_draft.flow_dynamics_enabled,
+                                            app.brush_editor_draft.flow_curve,
+                                            app.brush_editor_draft.flow_sensor,
+                                            app.brush_editor_draft.curve_combine_mode,
+                                        )
+                                        if app.brush_editor_draft.flow_dynamics_enabled {
+                                            TextInput(
+                                                id: be_dyn_flow_c,
+                                                label: tr! { "zh-Hans" => "Flow 曲线", "zh-Hant" => "Flow 曲線", "en" => "Flow Curve", "ja" => "Flow カーブ", "ko" => "Flow 커브" },
+                                                current: app.brush_editor_draft.flow_curve,
+                                            ) => app.set_brush_draft_krita_channel(
+                                                "flow",
+                                                app.brush_editor_draft.flow_dynamics_enabled,
+                                                app.brush_editor_draft.flow_curve,
+                                                app.brush_editor_draft.flow_sensor,
+                                                app.brush_editor_draft.curve_combine_mode,
+                                            )
+                                        }
+                                        Switch(
+                                            id: be_dyn_op,
+                                            label: tr! { "zh-Hans" => "不透明度动态 (Opacity)", "zh-Hant" => "不透明度動態 (Opacity)", "en" => "Opacity Dynamics", "ja" => "不透明度動的制御", "ko" => "불투명도 다이나믹" },
+                                            checked: app.brush_editor_draft.opacity_dynamics_enabled,
+                                        ) => app.set_brush_draft_krita_channel(
+                                            "opacity",
+                                            app.brush_editor_draft.opacity_dynamics_enabled,
+                                            app.brush_editor_draft.opacity_curve,
+                                            app.brush_editor_draft.opacity_sensor,
+                                            app.brush_editor_draft.curve_combine_mode,
+                                        )
+                                        if app.brush_editor_draft.opacity_dynamics_enabled {
+                                            TextInput(
+                                                id: be_dyn_op_c,
+                                                label: tr! { "zh-Hans" => "Opacity 曲线", "zh-Hant" => "Opacity 曲線", "en" => "Opacity Curve", "ja" => "Opacity カーブ", "ko" => "Opacity 커브" },
+                                                current: app.brush_editor_draft.opacity_curve,
+                                            ) => app.set_brush_draft_krita_channel(
+                                                "opacity",
+                                                app.brush_editor_draft.opacity_dynamics_enabled,
+                                                app.brush_editor_draft.opacity_curve,
+                                                app.brush_editor_draft.opacity_sensor,
+                                                app.brush_editor_draft.curve_combine_mode,
+                                            )
+                                        }
+                                        Switch(
+                                            id: be_dyn_soft,
+                                            label: tr! { "zh-Hans" => "柔度动态 (Softness)", "zh-Hant" => "柔度動態 (Softness)", "en" => "Softness Dynamics", "ja" => "柔らかさ動的制御", "ko" => "부드러움 다이나믹" },
+                                            checked: app.brush_editor_draft.softness_dynamics_enabled,
+                                        ) => app.set_brush_draft_krita_channel(
+                                            "softness",
+                                            app.brush_editor_draft.softness_dynamics_enabled,
+                                            app.brush_editor_draft.softness_curve,
+                                            app.brush_editor_draft.softness_sensor,
+                                            app.brush_editor_draft.curve_combine_mode,
+                                        )
+                                        Switch(
+                                            id: be_dyn_rot,
+                                            label: tr! { "zh-Hans" => "旋转动态 (Rotation)", "zh-Hant" => "旋轉動態 (Rotation)", "en" => "Rotation Dynamics", "ja" => "回転動的制御", "ko" => "회전 다이나믹" },
+                                            checked: app.brush_editor_draft.rotation_dynamics_enabled,
+                                        ) => app.set_brush_draft_krita_channel(
+                                            "rotation",
+                                            app.brush_editor_draft.rotation_dynamics_enabled,
+                                            app.brush_editor_draft.rotation_curve,
+                                            app.brush_editor_draft.rotation_sensor,
+                                            app.brush_editor_draft.curve_combine_mode,
+                                        )
+                                        Switch(
+                                            id: be_dyn_ratio,
+                                            label: tr! { "zh-Hans" => "宽高比动态 (Ratio)", "zh-Hant" => "寬高比動態 (Ratio)", "en" => "Ratio Dynamics", "ja" => "比率動的制御", "ko" => "비율 다이나믹" },
+                                            checked: app.brush_editor_draft.ratio_dynamics_enabled,
+                                        ) => app.set_brush_draft_krita_channel(
+                                            "ratio",
+                                            app.brush_editor_draft.ratio_dynamics_enabled,
+                                            app.brush_editor_draft.ratio_curve,
+                                            app.brush_editor_draft.ratio_sensor,
+                                            app.brush_editor_draft.curve_combine_mode,
+                                        )
+                                    }
+
                                     Section(title: tr! { "zh-Hans" => "中空描边", "zh-Hant" => "中空描邊", "en" => "Hollow Stroke", "ja" => "中抜き線", "ko" => "속빈 선" }) {
                                         Switch(
                                             id: be_hollow,

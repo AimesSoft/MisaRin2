@@ -1195,7 +1195,16 @@ impl CircleStamp {
         }
         match self.aa_mode {
             1 => {
-                let area = projected_pixel_coverage(dx, dy, self.radius);
+                // Exact box-filtered swept-ribbon coverage for subpixel strokes (r <= 0.6px):
+                // Unlike an isolated disk area (pi * r^2), which drops by 2.5x–4x and strobes
+                // into dashed dots across pixel boundaries under Wash `max` compositing,
+                // `min(0.5, dist + r) - max(-0.5, dist - r)` integrates the continuous 2r-wide
+                // stroke across the 1px filter kernel, preserving 100% energy conservation
+                // across pixel centers and boundaries with seamless continuity into 6x6 AA.
+                let dist = dist_sq.sqrt();
+                let area = (HALF_PIXEL.min(dist + self.radius)
+                    - (-HALF_PIXEL).max(dist - self.radius))
+                .clamp(0.0, 1.0);
                 if self.soft > EPS {
                     area * (1.0 - self.soft * 0.30).clamp(0.2, 1.0)
                 } else {

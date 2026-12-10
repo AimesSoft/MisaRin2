@@ -278,7 +278,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   const container = document.createElement("div");
   container.tabIndex = 0;
   container.style.cssText =
-    "position:relative;width:100%;height:100%;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;outline:none;";
+    "position:relative;width:100%;height:100%;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;outline:none;";
 
   // Layer 1: Primary WebGL 2 canvas (falls back to 2D Canvas if WebGL 2 is unavailable)
   let glCanvas = document.createElement("canvas");
@@ -2459,11 +2459,23 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
   function pointerDeviceInfo(e, fallbackType = null) {
     const pType = e.pointerType || fallbackType || "mouse";
+    const mozSrc = typeof e.mozInputSource === "number" ? e.mozInputSource : 0;
+    const hasRealFloatPressure =
+      Number.isFinite(e.pressure) &&
+      e.pressure > 0.0005 &&
+      e.pressure < 0.9995 &&
+      Math.abs(e.pressure - 0.5) > 0.002;
+    const hasTilt =
+      (Number.isFinite(e.tiltX) && e.tiltX !== 0) ||
+      (Number.isFinite(e.tiltY) && e.tiltY !== 0);
     const treatAsPen =
       pType === "pen" ||
+      mozSrc === 2 || // MouseEvent.MOZ_SOURCE_PEN (Firefox Linux GTK fallback)
+      mozSrc === 4 || // MouseEvent.MOZ_SOURCE_ERASER
+      (pType !== "touch" && (hasRealFloatPressure || hasTilt)) ||
       (fallbackType === "pen" && (pType === "mouse" || pType === ""));
     if (treatAsPen) {
-      const isEraser = (e.buttons & 32) !== 0 || e.button === 5;
+      const isEraser = (e.buttons & 32) !== 0 || e.button === 5 || mozSrc === 4;
       const dev = isEraser ? DEVICE_STYLUS_ERASER : DEVICE_STYLUS;
       const rawP = Number.isFinite(e.pressure) ? e.pressure : 1.0;
       const pressure = state.stylusPressureEnabled

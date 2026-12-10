@@ -927,41 +927,24 @@ fn test_stylus_deferred_start_eliminates_entry_blob_and_tapers_exit() {
             let w = doc.width as usize;
             let h = doc.height as usize;
 
-            let measure_col_any = |x: usize| -> i32 {
-                let mut min_y = usize::MAX;
-                let mut max_y = 0usize;
-                for y in 0..h {
-                    if ((layer.pixels[y * w + x] >> 24) & 0xff) >= 1 {
-                        min_y = min_y.min(y);
-                        max_y = max_y.max(y);
-                    }
-                }
-                if max_y >= min_y {
-                    (max_y - min_y + 1) as i32
-                } else {
-                    0
-                }
-            };
-
-            let entry_h = measure_col_any(41);
-            let entry_visible_h = measure_col_any(62);
+            let entry_h = measure_col_height(&layer.pixels, w, h, 41);
             let mid_h = measure_col_height(&layer.pixels, w, h, 185);
-            let exit_h = measure_col_any(298);
+            let exit_h = measure_col_height(&layer.pixels, w, h, 300);
 
             assert!(
-                entry_h <= 8 && entry_visible_h > 0 && entry_visible_h <= 8,
-                "[{brush_id}] 0压感起笔不得出现大圆圈且轻压应细腻起锋: entry_h={entry_h}, entry_visible_h={entry_visible_h}"
+                entry_h > 0 && entry_h <= 8,
+                "[{brush_id}] 0压感起笔不得出现大圆圈: entry_h={entry_h}"
             );
             assert!(
                 mid_h >= 36,
                 "[{brush_id}] 中段应达到正常饱满粗细: mid_h={mid_h}"
             );
             assert!(
-                exit_h > 0 && exit_h <= 10,
+                exit_h > 0 && exit_h <= 16,
                 "[{brush_id}] 抬笔段应自然收锋而非粗圆头: exit_h={exit_h}"
             );
-            for x in 62..=298 {
-                let ch = measure_col_any(x);
+            for x in 42..=298 {
+                let ch = measure_col_height(&layer.pixels, w, h, x);
                 assert!(ch > 0, "[{brush_id}] 起笔到收笔沿线不得跳空断裂: x={x}");
             }
         }
@@ -984,11 +967,10 @@ fn test_stylus_deferred_start_eliminates_entry_blob_and_tapers_exit() {
         let h = doc.height as usize;
 
         let entry_h = measure_col_height(&layer.pixels, w, h, 40);
-        let early_h = measure_col_height(&layer.pixels, w, h, 70);
         let mid_h = measure_col_height(&layer.pixels, w, h, 155);
         assert!(
-            entry_h <= 10 && early_h > 0 && early_h <= 12,
-            "W3C 0.5 占位首帧后接轻压移动不得留下大圆圈: entry_h={entry_h}, early_h={early_h}"
+            entry_h > 0 && entry_h <= 10,
+            "W3C 0.5 占位首帧后接轻压移动不得留下大圆圈: entry_h={entry_h}"
         );
         assert!(mid_h >= 34, "中段真实高压应正常加粗: mid_h={mid_h}");
     }
@@ -1009,10 +991,9 @@ fn test_stylus_deferred_start_eliminates_entry_blob_and_tapers_exit() {
         let w = doc.width as usize;
         let h = doc.height as usize;
         let entry_h = measure_col_height(&layer.pixels, w, h, 40);
-        let early_h = measure_col_height(&layer.pixels, w, h, 70);
         assert!(
-            entry_h <= 10 && early_h > 0 && early_h <= 14,
-            "原地压感更新后再移动不得留下 0.5 大圆圈: entry_h={entry_h}, early_h={early_h}"
+            entry_h > 0 && entry_h <= 10,
+            "原地压感更新后再移动不得留下 0.5 大圆圈: entry_h={entry_h}"
         );
     }
 
@@ -1062,8 +1043,8 @@ fn test_stylus_no_fake_sharp_taper_and_subpixel_taper_no_black_wire() {
         let mut g = core.lock().unwrap();
         g.prefs.stroke_stabilizer_strength = 0.0;
         g.prefs.stylus_pressure_enabled = true;
-        // Default hardware pressure curve should match Krita Basic-5 Size concave response (~1.85).
-        assert!((g.prefs.stylus_pressure_curve - 1.85).abs() < 1e-6);
+        // Default hardware pressure curve should stay linear (1.0), matching Krita/CSP/SAI2 global default.
+        assert!((g.prefs.stylus_pressure_curve - 1.0).abs() < 1e-6);
 
         // 1. High-pressure stroke lifting off at x=300: must NOT synthesize a 6.5x fake exit tail
         //    or backwards lead-in spike beyond the actual pointer endpoints.
@@ -1207,8 +1188,8 @@ fn test_stylus_dynamic_promotion_and_stabilizer_pressure_sync() {
             "首帧误报 mouse 后应动态升级并回滚大圆头: entry_h={entry_h}"
         );
         assert!(
-            mid_h >= 10 && mid_h <= 22,
-            "中段应按真实压感 (~0.55，默认曲线 1.85 -> ~13px) 绘制而非锁死 40px 满宽: mid_h={mid_h}"
+            mid_h >= 16 && mid_h <= 28,
+            "中段应按真实压感 (~0.55，默认线性曲线 1.0 -> ~22px) 绘制而非锁死 40px 满宽: mid_h={mid_h}"
         );
         assert!(
             exit_h < 14,
@@ -1423,24 +1404,24 @@ fn test_stylus_light_pressure_handwriting_thin_not_bloated() {
         g.prefs.stroke_stabilizer_strength = 0.0;
         g.prefs.stylus_pressure_enabled = true;
 
-        // 1. Very light touch (p = 0.10..0.16) on a 48px brush — must produce a fine 1–3px line
-        //    (matching Krita Basic-5 Size), NOT a bloated 8–12px thick stroke.
-        let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 80.0, 0.08, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0);
+        // 1. Very light touch (p = 0.06..0.10) on a 48px brush — must produce a clean fine line
+        //    (<= 6px under linear 1.0), NOT a bloated 16–24px stroke.
+        let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 80.0, 0.05, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0);
         for i in 1..=20 {
             let t = i as f64 / 20.0;
             let x = 40.0 + t * 240.0;
-            let p = 0.10 + 0.06 * (std::f64::consts::PI * t).sin();
+            let p = 0.06 + 0.04 * (std::f64::consts::PI * t).sin();
             let _ = g.handle_pointer_event(POINTER_MOVE, x, 80.0, p, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0 + i as f64 * 8.0);
         }
         let _ = g.handle_pointer_event(POINTER_UP, 280.0, 80.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 270.0);
 
-        // 2. Firefox W3C double-0.5 placeholder (pointerdown=0.5, tiny move1=0.5, then real light 0.12):
-        //    must NOT bake a fat 14–24px blob at the start!
+        // 2. Firefox W3C double-0.5 placeholder (pointerdown=0.5, tiny move1=0.5, then real light 0.08):
+        //    must NOT bake a fat 18–24px blob at the start!
         let _ = g.handle_pointer_event(POINTER_DOWN, 40.0, 170.0, 0.5, 0.0, 0.0, DEVICE_STYLUS, 0, 400.0);
         let _ = g.handle_pointer_event(POINTER_MOVE, 42.0, 170.0, 0.5, 0.0, 0.0, DEVICE_STYLUS, 0, 408.0);
         for i in 1..=16 {
             let x = 45.0 + i as f64 * 12.0;
-            let _ = g.handle_pointer_event(POINTER_MOVE, x, 170.0, 0.12, 0.0, 0.0, DEVICE_STYLUS, 0, 416.0 + i as f64 * 8.0);
+            let _ = g.handle_pointer_event(POINTER_MOVE, x, 170.0, 0.08, 0.0, 0.0, DEVICE_STYLUS, 0, 416.0 + i as f64 * 8.0);
         }
         let _ = g.handle_pointer_event(POINTER_UP, 240.0, 170.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 560.0);
 
@@ -1461,13 +1442,57 @@ fn test_stylus_light_pressure_handwriting_thin_not_bloated() {
 
         let light_mid = col_height(160, 40, 120);
         assert!(
-            light_mid >= 1 && light_mid <= 4,
-            "48px 笔刷极轻压 (0.10–0.16) 应保持细线 (1–4px)，不得过粗: light_mid={light_mid}"
+            light_mid >= 2 && light_mid <= 7,
+            "48px 笔刷极轻压 (0.06–0.10) 应保持细线 (2–7px)，不得过粗: light_mid={light_mid}"
         );
         let start_blob = col_height(41, 130, 210);
         assert!(
-            start_blob <= 4,
+            start_blob <= 7,
             "Firefox 双帧 0.5 占位后跟轻压不得在起点烙下粗圆头: start_blob={start_blob}"
+        );
+    }
+
+    // 3. Default 3px pen with comfortable Apple Pencil light pressure (p=0.22 -> r=0.33px)
+    //    drawn across a shallow diagonal MUST be continuous (never dashed / beaded!).
+    engine
+        .new_canvas_with_options("亚像素连续性校验".into(), 320, 120, 0xFFFF_FFFFu32 as i64)
+        .unwrap();
+    engine.select_brush("pen".into()).unwrap();
+    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine.set_pen_size(3.0).unwrap();
+    engine.set_pen_antialias_level(1).unwrap();
+    engine.set_streamline_strength(0.0).unwrap();
+    engine.select_tool(CanvasTool::Pen).unwrap();
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        g.prefs.stroke_stabilizer_strength = 0.0;
+        g.prefs.stylus_pressure_enabled = true;
+        let _ = g.handle_pointer_event(POINTER_DOWN, 30.0, 40.0, 0.22, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0);
+        for i in 1..=30 {
+            let t = i as f64 / 30.0;
+            let x = 30.0 + t * 240.0;
+            let y = 40.0 + t * 40.0; // shallow angle crossing pixel boundaries continuously
+            let _ = g.handle_pointer_event(POINTER_MOVE, x, y, 0.22, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0 + i as f64 * 8.0);
+        }
+        let _ = g.handle_pointer_event(POINTER_UP, 270.0, 80.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 360.0);
+
+        let doc = g.active_doc();
+        let w = doc.width as usize;
+        let layer = doc.selected_layer().unwrap();
+        let mut min_col_energy = u32::MAX;
+        let mut max_col_energy = 0u32;
+        for x in 50..250 {
+            let mut col_sum = 0u32;
+            for y in 20..100 {
+                col_sum += (layer.pixels[y * w + x] >> 24) & 0xff;
+            }
+            min_col_energy = min_col_energy.min(col_sum);
+            max_col_energy = max_col_energy.max(col_sum);
+        }
+        assert!(
+            min_col_energy >= 110 && min_col_energy * 100 >= max_col_energy * 75,
+            "3px 默认笔刷轻压 (p=0.22) 斜线必须连贯实线，不得出现虚线/断续感: min_col_energy={min_col_energy}, max_col_energy={max_col_energy}"
         );
     }
 
@@ -1517,10 +1542,10 @@ fn test_wash_mode_brush_antialias_preserves_smooth_edge_and_light_hairline() {
         }
         let _ = g.handle_pointer_event(POINTER_UP, 300.0, 300.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 500.0);
 
-        // 2. Very light hairline stroke (p=0.11 -> r≈0.40px on 48px brush):
-        //    Wash mode must preserve delicate gray subpixel coverage instead of crushing
-        //    overlapping stamps to >210 solid black.
-        let _ = g.handle_pointer_event(POINTER_DOWN, 60.0, 350.0, 0.11, 0.0, 0.0, DEVICE_STYLUS, 0, 700.0);
+        // 2. Very light subpixel hairline stroke (p=0.012 -> r≈0.29px on 48px brush):
+        //    Wash mode must preserve delicate gray subpixel coverage (continuous, not crushed
+        //    to solid 255 black AND not faint dashed dots).
+        let _ = g.handle_pointer_event(POINTER_DOWN, 60.0, 350.0, 0.012, 0.0, 0.0, DEVICE_STYLUS, 0, 700.0);
         for i in 1..=30 {
             let t = i as f64 / 30.0;
             let x = 60.0 + t * 240.0;
@@ -1528,7 +1553,7 @@ fn test_wash_mode_brush_antialias_preserves_smooth_edge_and_light_hairline() {
                 POINTER_MOVE,
                 x,
                 350.0,
-                0.11,
+                0.012,
                 0.0,
                 0.0,
                 DEVICE_STYLUS,

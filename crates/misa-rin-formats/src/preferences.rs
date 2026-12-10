@@ -475,7 +475,7 @@ impl Default for AppPreferences {
             pen_pressure_profile: StrokePressureProfile::Auto,
             pen_antialias_level: 1,
             stylus_pressure_enabled: true,
-            stylus_pressure_curve: 1.85,
+            stylus_pressure_curve: 1.0,
             auto_sharp_peak_enabled: false,
             pen_stroke_slider_range: PenStrokeSliderRange::Compact,
             spray_stroke_slider_range: PenStrokeSliderRange::Huge,

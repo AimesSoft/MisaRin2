@@ -2457,6 +2457,22 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     return { cx, cy, dist, angle };
   }
 
+  const isIPadOS =
+    typeof navigator !== "undefined" &&
+    (/iPad|iPhone|iPod/.test(navigator.userAgent || "") ||
+      (navigator.platform === "MacIntel" && (navigator.maxTouchPoints || 0) > 1));
+
+  // iPadOS Safari/WebKit exposes raw linear Apple Pencil `UITouch.force / maximumPossibleForce (~4.17)`,
+  // where light sketching outputs ~0.02–0.08, normal drawing sits at ~0.12–0.25, and 0.50 already
+  // exceeds typical desktop Wacom max force (~350 gf). Apply Stevens'-law ergonomic normalization
+  // (0.50 -> 1.0, gamma 0.55) on iPadOS only so Apple Pencil matches desktop Wacom/Krita feel;
+  // desktop Wacom/Huion tablets remain 100% raw unmodified pressure.
+  function normalizeHardwarePenPressure(rawP) {
+    const p = clamp(rawP, 0, 1);
+    if (!isIPadOS || p <= 0) return p;
+    return Math.pow(Math.min(1.0, p / 0.5), 0.55);
+  }
+
   function pointerDeviceInfo(e, fallbackType = null) {
     const pType = e.pointerType || fallbackType || "mouse";
     const mozSrc = typeof e.mozInputSource === "number" ? e.mozInputSource : 0;
@@ -2477,18 +2493,18 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     if (treatAsPen) {
       const isEraser = (e.buttons & 32) !== 0 || e.button === 5 || mozSrc === 4;
       const dev = isEraser ? DEVICE_STYLUS_ERASER : DEVICE_STYLUS;
-      const rawP = Number.isFinite(e.pressure) ? e.pressure : 1.0;
+      const rawP = Number.isFinite(e.pressure) ? clamp(e.pressure, 0, 1) : 1.0;
       const pressure = state.stylusPressureEnabled
-        ? clamp(rawP, 0, 1)
+        ? normalizeHardwarePenPressure(rawP)
         : 1.0;
       const tiltX = clamp((Number(e.tiltX) || 0) / 90, -1, 1);
       const tiltY = clamp((Number(e.tiltY) || 0) / 90, -1, 1);
-      return { dev, isEraser, pressure, tiltX, tiltY };
+      return { dev, isEraser, pressure, rawPressure: rawP, tiltX, tiltY };
     }
     if (pType === "touch") {
-      return { dev: DEVICE_TOUCH, isEraser: false, pressure: 1.0, tiltX: 0, tiltY: 0 };
+      return { dev: DEVICE_TOUCH, isEraser: false, pressure: 1.0, rawPressure: 1.0, tiltX: 0, tiltY: 0 };
     }
-    return { dev: DEVICE_MOUSE, isEraser: false, pressure: 1.0, tiltX: 0, tiltY: 0 };
+    return { dev: DEVICE_MOUSE, isEraser: false, pressure: 1.0, rawPressure: 1.0, tiltX: 0, tiltY: 0 };
   }
 
   const onContextMenu = (e) => {
@@ -2590,12 +2606,12 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     }
     state.textMultiClickActive = false;
 
-    const { dev, isEraser, pressure, tiltX, tiltY } = pointerDeviceInfo(e);
+    const { dev, isEraser, pressure, rawPressure, tiltX, tiltY } = pointerDeviceInfo(e);
     state.activeStylusDev = dev;
     state.lastPenPressure =
       (dev === DEVICE_STYLUS || dev === DEVICE_STYLUS_ERASER) &&
-      Math.abs(pressure - 0.5) > 0.002 &&
-      pressure > 0.0005
+      (isIPadOS || Math.abs(rawPressure - 0.5) > 0.002) &&
+      rawPressure > 0.0005
         ? pressure
         : null;
     let mods = eventModifiers(e, bridge);
@@ -2754,18 +2770,21 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
         state.activeStylusDev = parentInfo.dev;
       }
       // Firefox on Linux can report fallback W3C 0.5 (or 0.0) pressure on coalesced
-      // events while the outer pointermove event holds the real pen pressure.
+      // events, and iPadOS Safari can report 0.0 pressure on coalesced sub-events
+      // (including single-element coalesced lists) while the outer event holds real force.
       const parentHasRealNonHalf =
         parentIsPen &&
         state.stylusPressureEnabled &&
-        Math.abs(parentInfo.pressure - 0.5) > 0.005;
+        (isIPadOS
+          ? parentInfo.rawPressure > 0.0005
+          : Math.abs(parentInfo.rawPressure - 0.5) > 0.005);
       let coalescedPressurePoisoned = false;
-      if (parentHasRealNonHalf && list.length > 1) {
+      if (parentHasRealNonHalf && list.length >= 1) {
         for (let i = 0; i < list.length; i++) {
-          const cp = Number.isFinite(list[i].pressure) ? list[i].pressure : 0.5;
+          const cp = Number.isFinite(list[i].pressure) ? list[i].pressure : 0.0;
           if (
-            Math.abs(cp - 0.5) < 0.002 ||
-            (parentInfo.pressure > 0.005 && cp <= 0.0001)
+            (!isIPadOS && Math.abs(cp - 0.5) < 0.002) ||
+            (parentInfo.rawPressure > 0.0005 && cp <= 0.0001)
           ) {
             coalescedPressurePoisoned = true;
             break;
@@ -2790,6 +2809,13 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
             0,
             1
           );
+        } else if (
+          parentIsPen &&
+          state.stylusPressureEnabled &&
+          info.rawPressure <= 0.0001 &&
+          parentInfo.rawPressure > 0.0005
+        ) {
+          pressure = parentInfo.pressure;
         }
         const tiltX = Number.isFinite(ev.tiltX) && ev.tiltX !== 0 ? info.tiltX : parentInfo.tiltX;
         const tiltY = Number.isFinite(ev.tiltY) && ev.tiltY !== 0 ? info.tiltY : parentInfo.tiltY;
@@ -2802,7 +2828,11 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
         bridge.pointerEvent(POINTER_MOVE, cx, cy, pressure, tiltX, tiltY, dev, mods, ts);
       }
       if (parentIsPen && state.stylusPressureEnabled) {
-        if (Math.abs(parentInfo.pressure - 0.5) > 0.002 || state.lastPenPressure !== null) {
+        if (
+          (isIPadOS && parentInfo.rawPressure > 0.0005) ||
+          (!isIPadOS && Math.abs(parentInfo.rawPressure - 0.5) > 0.002) ||
+          state.lastPenPressure !== null
+        ) {
           state.lastPenPressure = parentInfo.pressure;
         }
       }

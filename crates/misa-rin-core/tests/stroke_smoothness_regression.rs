@@ -2038,3 +2038,89 @@ fn test_light_pressure_pencil_and_custom_mask_never_dash() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn test_ipad_calibrated_pressure_and_legacy_185_curve_migration() {
+    use misa_rin_core::core_state::migrate_legacy_wasm_stylus_curve;
+
+    // 1. Legacy 1.85 persisted default resets to 1.0, while intentional curves stay untouched.
+    assert!((migrate_legacy_wasm_stylus_curve(1.85) - 1.0).abs() < 1e-6);
+    assert!((migrate_legacy_wasm_stylus_curve(1.0) - 1.0).abs() < 1e-6);
+    assert!((migrate_legacy_wasm_stylus_curve(0.65) - 0.65).abs() < 1e-6);
+    assert!((migrate_legacy_wasm_stylus_curve(2.2) - 2.2).abs() < 1e-6);
+
+    // 2. Simulate iPadOS Safari Apple Pencil normalized pressures:
+    //    raw 0.04 (very light) -> (0.04/0.50)^0.55 ≈ 0.249
+    //    raw 0.18 (normal)     -> (0.18/0.50)^0.55 ≈ 0.570
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("ipad_calibrated_pressure");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine
+        .new_canvas_with_options("iPad压感校准回归".into(), 220, 160, 0xFFFF_FFFFu32 as i64)
+        .unwrap();
+    engine.select_brush("pen".into()).unwrap();
+    engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+    engine.set_pen_size(24.0).unwrap();
+    engine.set_pen_antialias_level(1).unwrap();
+    engine.select_tool(CanvasTool::Pen).unwrap();
+
+    let norm_ipad = |raw: f64| (raw / 0.50).min(1.0).powf(0.55);
+
+    {
+        let core = engine.shared_core();
+        let mut g = core.lock().unwrap();
+        g.prefs.stroke_stabilizer_strength = 0.0;
+        g.prefs.streamline_strength = 0.0;
+        g.prefs.stylus_pressure_enabled = true;
+        g.prefs.stylus_pressure_curve = 1.0;
+
+        // Very light stroke (y=40, raw=0.04)
+        let p_light = norm_ipad(0.04);
+        let _ = g.handle_pointer_event(POINTER_DOWN, 20.0, 40.0, p_light, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0);
+        for i in 1..=40 {
+            let t = i as f64 / 40.0;
+            let _ = g.handle_pointer_event(POINTER_MOVE, 20.0 + t * 160.0, 40.0, p_light, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0 + i as f64 * 8.0);
+        }
+        let _ = g.handle_pointer_event(POINTER_UP, 180.0, 40.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 440.0);
+
+        // Normal stroke (y=100, raw=0.18)
+        let p_normal = norm_ipad(0.18);
+        let _ = g.handle_pointer_event(POINTER_DOWN, 20.0, 100.0, p_normal, 0.0, 0.0, DEVICE_STYLUS, 0, 600.0);
+        for i in 1..=40 {
+            let t = i as f64 / 40.0;
+            let _ = g.handle_pointer_event(POINTER_MOVE, 20.0 + t * 160.0, 100.0, p_normal, 0.0, 0.0, DEVICE_STYLUS, 0, 600.0 + i as f64 * 8.0);
+        }
+        let _ = g.handle_pointer_event(POINTER_UP, 180.0, 100.0, 0.0, 0.0, 0.0, DEVICE_STYLUS, 0, 940.0);
+
+        let doc = g.active_doc();
+        let w = doc.width as usize;
+        let layer = doc.selected_layer().unwrap();
+
+        let mut light_visible_cols = 0usize;
+        let mut normal_thickness = 0usize;
+        for x in 40..160 {
+            let mut max_a_light = 0u32;
+            for y in 30..50 {
+                max_a_light = max_a_light.max((layer.pixels[y * w + x] >> 24) & 0xff);
+            }
+            if max_a_light >= 50 {
+                light_visible_cols += 1;
+            }
+        }
+        for y in 80..120 {
+            if ((layer.pixels[y * w + 100] >> 24) & 0xff) >= 32 {
+                normal_thickness += 1;
+            }
+        }
+        assert_eq!(
+            light_visible_cols, 120,
+            "iPad 轻画 (raw=0.04) 经硬件压感校准后应在每列都清晰出线: light_visible_cols={light_visible_cols}"
+        );
+        assert!(
+            normal_thickness >= 6 && normal_thickness <= 12,
+            "iPad 正常画 (raw=0.18, 24px 钢笔) 应清晰画出适中线宽而非几乎无迹: normal_thickness={normal_thickness}"
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+

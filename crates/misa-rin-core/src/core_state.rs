@@ -256,6 +256,19 @@ pub fn flush_preferences_for_path(path: &Path) {
     }
 }
 
+/// One-time migration for browser `localStorage` preferences that persisted the
+/// temporary `1.85` default curve from an earlier pre-Krita-parity build.
+pub fn migrate_legacy_wasm_stylus_curve(curve: f64) -> f64 {
+    if (curve - 1.85).abs() <= 0.06 {
+        1.0
+    } else {
+        curve
+    }
+}
+
+#[cfg(target_family = "wasm")]
+const WASM_STYLUS_CURVE_MIGRATION_KEY: &str = "prefs_migrated_krita_curve_v1";
+
 #[cfg(target_family = "wasm")]
 const WASM_PREFERENCES_STORAGE_KEY: &str = "app_preferences.rinconfig";
 
@@ -2844,12 +2857,25 @@ impl CoreState {
         #[cfg(target_family = "wasm")]
         let (prefs, appearance_tuning) = {
             let store = bern::storage::Store::host();
-            let prefs = store
+            let mut prefs = store
                 .read(WASM_PREFERENCES_STORAGE_KEY)
                 .ok()
                 .flatten()
                 .map(|bytes| AppPreferences::decode(&bytes))
                 .unwrap_or_default();
+            if store
+                .read(WASM_STYLUS_CURVE_MIGRATION_KEY)
+                .ok()
+                .flatten()
+                .is_none()
+            {
+                let migrated = migrate_legacy_wasm_stylus_curve(prefs.stylus_pressure_curve);
+                if (migrated - prefs.stylus_pressure_curve).abs() > 1e-6 {
+                    prefs.stylus_pressure_curve = migrated;
+                    let _ = store.write(WASM_PREFERENCES_STORAGE_KEY, &prefs.encode());
+                }
+                let _ = store.write(WASM_STYLUS_CURVE_MIGRATION_KEY, b"1");
+            }
             let appearance_tuning = store
                 .read(WASM_APPEARANCE_TUNING_STORAGE_KEY)
                 .ok()

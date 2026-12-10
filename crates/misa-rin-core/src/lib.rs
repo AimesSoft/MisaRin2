@@ -3,6 +3,7 @@
 //! and in-process `NativeView` C ABI bridge (`native_bridge`).
 
 pub mod actions;
+pub mod anime_pose_host;
 pub mod bedrock_host;
 pub mod brush_preview;
 pub mod clock;

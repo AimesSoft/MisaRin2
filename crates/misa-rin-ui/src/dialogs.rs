@@ -6,6 +6,7 @@
 //! and Floating Palette Manager.
 
 use crate::actions_dialogs::*;
+use crate::anime_pose_ui::*;
 use crate::AppWindows;
 use crate::dialogs_3d::*;
 use crate::dialogs_project::*;
@@ -52,6 +53,7 @@ pub fn dialog_host(app: misarin::Client) -> impl View {
             DialogKind::PluginManager => { plugin_manager_modal(app: app) }
             DialogKind::PluginModal => { plugin_generic_modal(app: app) }
             DialogKind::BedrockActions => { bedrock_actions_modal(app: app) }
+            DialogKind::AnimePoseStudio => { anime_pose_studio_modal(app: app) }
         }
     }
 }

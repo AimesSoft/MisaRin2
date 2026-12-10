@@ -1,5 +1,6 @@
 //! MisaRin2 笔触动力学、工具几何、横竖排漫画文本排版、3D 艺术字几何引擎与 Bedrock 3D 参考模型渲染烘焙引擎。
 
+pub mod anime_pose;
 pub mod bedrock_model;
 pub mod bedrock_pathtracer;
 pub mod bedrock_renderer;
@@ -9,6 +10,11 @@ pub mod gpu_pathtracer;
 pub mod stroke_dynamics;
 pub mod text_engine;
 
+pub use anime_pose::{
+    find_builtin_pose, render_anime_pose_rgba, resolve_anime_lighting, AnimeBuiltinPose,
+    AnimeCameraPreset, AnimeLightingPreset, AnimeModelMeta, AnimePoseAsset, AnimePoseError,
+    AnimePoseRenderParams, AnimeRenderMode, ResolvedAnimeLighting, BUILTIN_ANIME_POSES,
+};
 pub use bedrock_model::{
     build_bedrock_mesh_for_pose, build_bedrock_model_mesh, BedrockAnimatedVec3, BedrockAnimation,
     BedrockAnimationLibrary, BedrockBone, BedrockBoneAnimation, BedrockBonePose, BedrockCube,

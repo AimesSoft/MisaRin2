@@ -324,6 +324,27 @@ pub fn build_plugin_cli_policy(plugin_id: &str, permissions: &[String]) -> bern:
                     "misarin.cube3d_import_material_json",
                 ]);
             }
+            "host3d.anime_pose" => {
+                policy = policy.allow_many([
+                    "misarin.host3d_open_anime_pose_card",
+                    "misarin.host3d_open_anime_pose_studio",
+                    "misarin.host3d_anime_pose_card_open_studio",
+                    "misarin.host3d_anime_pose_card_next_pose",
+                    "misarin.host3d_anime_pose_card_reset_camera",
+                    "misarin.host3d_anime_pose_set_pose",
+                    "misarin.host3d_anime_pose_set_camera_preset",
+                    "misarin.host3d_anime_pose_set_lighting_preset",
+                    "misarin.host3d_anime_pose_set_render_mode",
+                    "misarin.host3d_anime_pose_set_studio_params",
+                    "misarin.host3d_anime_pose_set_display_flags",
+                    "misarin.host3d_anime_pose_set_bake_options",
+                    "misarin.host3d_anime_pose_bake_insert_to_canvas",
+                    "misarin.host3d_anime_pose_export_png",
+                    "misarin.host3d_viewport_orbit",
+                    "misarin.host3d_viewport_zoom",
+                    "misarin.host3d_viewport_reset",
+                ]);
+            }
             "ui.floating_card" => {
                 policy = policy.allow_many([
                     "misarin.plugin_open_floating_card",
@@ -349,6 +370,7 @@ pub fn build_plugin_cli_policy(plugin_id: &str, permissions: &[String]) -> bern:
             "canvas.insert_layer" => {
                 policy = policy.allow_many([
                     "misarin.host3d_bedrock_bake_insert_to_canvas",
+                    "misarin.host3d_anime_pose_bake_insert_to_canvas",
                     "misarin.cube3d_insert_to_canvas_layer",
                     "misarin.add_layer",
                     "misarin.import_clipboard_image",
@@ -357,6 +379,7 @@ pub fn build_plugin_cli_policy(plugin_id: &str, permissions: &[String]) -> bern:
             "file.pick" | "file.save" => {
                 policy = policy.allow_many([
                     "misarin.import_bedrock_model_json",
+                    "misarin.host3d_anime_pose_export_png",
                     "misarin.export_bedrock_bake_png",
                     "misarin.cube3d_export_file",
                     "misarin.cube3d_export_workspace_json",

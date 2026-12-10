@@ -31,7 +31,8 @@ use misa_rin_formats::{
     sai2::{export_sai2_bytes, import_sai2_bytes},
 };
 use misa_rin_protocol::misarin::{
-    self, ActionLabelColor, ActionPlaybackMode, AppLocale, AppThemeMode, BakeAtmosphere,
+    self, ActionLabelColor, ActionPlaybackMode, AnimePoseBakeResolution, AnimePoseCameraPreset,
+    AnimePoseLightingPreset, AnimePoseRenderMode, AppLocale, AppThemeMode, BakeAtmosphere,
     BakeGroundMaterial, BakePreset, BakeQuality, BakeResolution, BatchDestinationKind,
     BatchSourceKind, BedrockBakeState, BedrockModelKind, BedrockViewMode, BitmapExportFormat,
     BlendMode, BrushPresetInfo, BrushShapeKind, CanvasAnchor, CanvasFilterMode, CanvasTool, ColorPickerMode,
@@ -7859,6 +7860,184 @@ impl misarin::Commands for MisaRinEngine {
             Ok(())
         })
     }
+
+    fn host3d_open_anime_pose_card(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.open_anime_pose_floating_card()
+                .map(|_| ())
+                .map_err(|e| CommandError::new("anime_pose_open_failed", e))
+        })
+    }
+
+    fn host3d_open_anime_pose_studio(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.open_anime_pose_studio_modal(None)
+                .map_err(|e| CommandError::new("anime_pose_studio_failed", e))
+        })
+    }
+
+    fn host3d_anime_pose_card_open_studio(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.open_anime_pose_studio_modal(Some(&card_id))
+                .map_err(|e| CommandError::new("anime_pose_studio_failed", e))
+        })
+    }
+
+    fn host3d_anime_pose_card_next_pose(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_card_next_pose(&card_id);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_card_reset_camera(&mut self, card_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_card_reset_camera(&card_id);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_pose(&mut self, pose_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_set_pose(&pose_id);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_camera_preset(
+        &mut self,
+        preset: AnimePoseCameraPreset,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_set_camera_preset(preset);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_lighting_preset(
+        &mut self,
+        preset: AnimePoseLightingPreset,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_set_lighting_preset(preset);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_render_mode(
+        &mut self,
+        mode: AnimePoseRenderMode,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_state.render_mode = mode;
+            core.render_anime_pose_studio_and_cards();
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_studio_params(
+        &mut self,
+        sun_time_hours: f64,
+        sun_azimuth_offset_deg: f64,
+        light_azimuth_deg: f64,
+        light_elevation_deg: f64,
+        follow_camera_light: bool,
+        ambient_strength: f64,
+        rim_strength: f64,
+        cel_threshold: f64,
+        fov_deg: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let st = &mut core.anime_pose_state;
+            if sun_time_hours.is_finite() {
+                st.sun_time_hours = sun_time_hours.clamp(5.0, 20.0);
+                st.sun_time_label = crate::anime_pose_host::format_sun_time_label(st.sun_time_hours);
+            }
+            if sun_azimuth_offset_deg.is_finite() {
+                st.sun_azimuth_offset_deg = sun_azimuth_offset_deg.clamp(-180.0, 180.0);
+            }
+            if light_azimuth_deg.is_finite() {
+                st.light_azimuth_deg = light_azimuth_deg.clamp(-180.0, 180.0);
+            }
+            if light_elevation_deg.is_finite() {
+                st.light_elevation_deg = light_elevation_deg.clamp(-45.0, 86.0);
+            }
+            st.follow_camera_light = follow_camera_light;
+            if ambient_strength.is_finite() {
+                st.ambient_strength = ambient_strength.clamp(0.0, 1.0);
+            }
+            if rim_strength.is_finite() {
+                st.rim_strength = rim_strength.clamp(0.0, 1.4);
+            }
+            if cel_threshold.is_finite() {
+                st.cel_threshold = cel_threshold.clamp(-0.5, 0.5);
+            }
+            if fov_deg.is_finite() {
+                st.fov_deg = fov_deg.clamp(18.0, 80.0);
+            }
+            let active_cid = st.active_card_id.clone();
+            let fov_val = st.fov_deg;
+            if let Some(scene) = core.anime_pose_scenes.get_mut(&active_cid) {
+                scene.fov_deg = fov_val;
+            }
+            core.render_anime_pose_studio_and_cards();
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_display_flags(
+        &mut self,
+        anime_correct_enabled: bool,
+        anime_correct_strength: f64,
+        show_outline: bool,
+        outline_width: f64,
+        show_face_guides: bool,
+        show_body_guides: bool,
+        show_texture: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let st = &mut core.anime_pose_state;
+            st.anime_correct_enabled = anime_correct_enabled;
+            if anime_correct_strength.is_finite() {
+                st.anime_correct_strength = anime_correct_strength.clamp(0.0, 1.5);
+            }
+            st.show_outline = show_outline;
+            if outline_width.is_finite() {
+                st.outline_width = outline_width.clamp(0.0, 4.0);
+            }
+            st.show_face_guides = show_face_guides;
+            st.show_body_guides = show_body_guides;
+            st.show_texture = show_texture;
+            core.render_anime_pose_studio_and_cards();
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_bake_options(
+        &mut self,
+        transparent_bg: bool,
+        resolution: AnimePoseBakeResolution,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_state.bake_transparent_bg = transparent_bg;
+            core.anime_pose_state.bake_resolution = resolution;
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_bake_insert_to_canvas(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.anime_pose_bake_insert_to_canvas()
+                .map_err(|e| CommandError::new("anime_pose_bake_failed", e))
+        })
+    }
+
+    fn host3d_anime_pose_export_png(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_export_png(&path)
+                .map_err(|e| CommandError::new("anime_pose_export_failed", e))
+        })
+    }
 }
 
 /// Install an in-process `bern::script::CliDispatcher` backed directly by this engine's `CoreState`.
@@ -8127,6 +8306,126 @@ fn dispatch_plugin_cli_on_core(
             core.schedule_cube3d_render();
             Ok(json!({ "ok": true }))
         }
+        "misarin.host3d_open_anime_pose_card" => core
+            .open_anime_pose_floating_card()
+            .map(|card_id| json!({ "ok": true, "card_id": card_id })),
+        "misarin.host3d_open_anime_pose_studio" => core
+            .open_anime_pose_studio_modal(None)
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_anime_pose_card_open_studio" => {
+            let cid = str_param("card_id");
+            core.open_anime_pose_studio_modal(if cid.is_empty() { None } else { Some(cid.as_str()) })
+                .map(|()| json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_card_next_pose" => {
+            let cid = str_param("card_id");
+            core.anime_pose_card_next_pose(&cid);
+            Ok(json!({ "ok": true, "pose_id": core.anime_pose_state.pose_id }))
+        }
+        "misarin.host3d_anime_pose_card_reset_camera" => {
+            let cid = str_param("card_id");
+            core.anime_pose_card_reset_camera(&cid);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_set_pose" => {
+            core.anime_pose_set_pose(&str_param("pose_id"));
+            Ok(json!({ "ok": true, "pose_id": core.anime_pose_state.pose_id }))
+        }
+        "misarin.host3d_anime_pose_set_camera_preset" => {
+            let preset = match str_param("preset").to_ascii_lowercase().as_str() {
+                "face_front" | "facefront" => AnimePoseCameraPreset::FaceFront,
+                "face_34" | "face34" => AnimePoseCameraPreset::Face34,
+                "face_profile" | "faceprofile" => AnimePoseCameraPreset::FaceProfile,
+                "low_angle" | "lowangle" => AnimePoseCameraPreset::LowAngle,
+                "high_angle" | "highangle" => AnimePoseCameraPreset::HighAngle,
+                "wide_action" | "wideaction" => AnimePoseCameraPreset::WideAction,
+                _ => AnimePoseCameraPreset::FrontFull,
+            };
+            core.anime_pose_set_camera_preset(preset);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_set_lighting_preset" => {
+            let preset = match str_param("preset").to_ascii_lowercase().as_str() {
+                "studio" => AnimePoseLightingPreset::Studio,
+                "backlight" | "rim" => AnimePoseLightingPreset::Backlight,
+                "top_drama" | "topdrama" | "top" => AnimePoseLightingPreset::TopDrama,
+                "moonlight" | "night" => AnimePoseLightingPreset::Moonlight,
+                "neon_dual" | "neondual" | "neon" => AnimePoseLightingPreset::NeonDual,
+                _ => AnimePoseLightingPreset::Sun,
+            };
+            core.anime_pose_set_lighting_preset(preset);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_set_render_mode" => {
+            let mode = match str_param("mode").to_ascii_lowercase().as_str() {
+                "sketch" => AnimePoseRenderMode::Sketch,
+                "sculpt" => AnimePoseRenderMode::Sculpt,
+                _ => AnimePoseRenderMode::Cel,
+            };
+            core.anime_pose_state.render_mode = mode;
+            core.render_anime_pose_studio_and_cards();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_set_studio_params" => {
+            let cur = core.anime_pose_state.clone();
+            let sun_h = f64_param("sun_time_hours", cur.sun_time_hours).clamp(5.0, 20.0);
+            core.anime_pose_state.sun_time_hours = sun_h;
+            core.anime_pose_state.sun_time_label = crate::anime_pose_host::format_sun_time_label(sun_h);
+            core.anime_pose_state.sun_azimuth_offset_deg =
+                f64_param("sun_azimuth_offset_deg", cur.sun_azimuth_offset_deg).clamp(-180.0, 180.0);
+            core.anime_pose_state.light_azimuth_deg =
+                f64_param("light_azimuth_deg", cur.light_azimuth_deg).clamp(-180.0, 180.0);
+            core.anime_pose_state.light_elevation_deg =
+                f64_param("light_elevation_deg", cur.light_elevation_deg).clamp(-45.0, 86.0);
+            core.anime_pose_state.follow_camera_light = params
+                .get("follow_camera_light")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(cur.follow_camera_light);
+            core.anime_pose_state.ambient_strength =
+                f64_param("ambient_strength", cur.ambient_strength).clamp(0.0, 1.0);
+            core.anime_pose_state.rim_strength =
+                f64_param("rim_strength", cur.rim_strength).clamp(0.0, 1.4);
+            core.anime_pose_state.cel_threshold =
+                f64_param("cel_threshold", cur.cel_threshold).clamp(-0.5, 0.5);
+            core.anime_pose_state.fov_deg = f64_param("fov_deg", cur.fov_deg).clamp(18.0, 80.0);
+            core.render_anime_pose_studio_and_cards();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_set_display_flags" => {
+            let cur = core.anime_pose_state.clone();
+            let bool_p = |k: &str, d: bool| params.get(k).and_then(|v| v.as_bool()).unwrap_or(d);
+            core.anime_pose_state.anime_correct_enabled = bool_p("anime_correct_enabled", cur.anime_correct_enabled);
+            core.anime_pose_state.anime_correct_strength =
+                f64_param("anime_correct_strength", cur.anime_correct_strength).clamp(0.0, 1.5);
+            core.anime_pose_state.show_outline = bool_p("show_outline", cur.show_outline);
+            core.anime_pose_state.outline_width = f64_param("outline_width", cur.outline_width).clamp(0.0, 4.0);
+            core.anime_pose_state.show_face_guides = bool_p("show_face_guides", cur.show_face_guides);
+            core.anime_pose_state.show_body_guides = bool_p("show_body_guides", cur.show_body_guides);
+            core.anime_pose_state.show_texture = bool_p("show_texture", cur.show_texture);
+            core.render_anime_pose_studio_and_cards();
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_set_bake_options" => {
+            let cur = core.anime_pose_state.clone();
+            core.anime_pose_state.bake_transparent_bg = params
+                .get("transparent_bg")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(cur.bake_transparent_bg);
+            if let Some(res) = params.get("resolution").and_then(|v| v.as_str()) {
+                core.anime_pose_state.bake_resolution = match res.to_ascii_lowercase().as_str() {
+                    "hd1080" | "1080" => AnimePoseBakeResolution::Hd1080,
+                    "uhd2k" | "2k" | "2048" => AnimePoseBakeResolution::Uhd2k,
+                    _ => AnimePoseBakeResolution::Canvas,
+                };
+            }
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_bake_insert_to_canvas" => core
+            .anime_pose_bake_insert_to_canvas()
+            .map(|()| json!({ "ok": true })),
+        "misarin.host3d_anime_pose_export_png" => core
+            .anime_pose_export_png(&str_param("path"))
+            .map(|()| json!({ "ok": true })),
         "misarin.cube3d_set_output_size" => {
             core.cube3d_state.output_width = i64_param("width", 1600).clamp(64, 4096);
             core.cube3d_state.output_height = i64_param("height", 900).clamp(64, 4096);

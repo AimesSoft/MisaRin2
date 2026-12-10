@@ -98,6 +98,17 @@ pub enum BedrockBakeTab {
     ModelExport,
 }
 
+/// Right-hand inspector tab inside the Anime Pose & Lighting studio modal.
+#[bern::value]
+pub enum AnimePoseTab {
+    #[label(tr! { "zh-Hans" => "姿势与镜头", "zh-Hant" => "姿勢與鏡頭", "en" => "Pose & Camera", "ja" => "ポーズ・カメラ", "ko" => "포즈/카메라" })]
+    PoseCamera,
+    #[label(tr! { "zh-Hans" => "打光环境", "zh-Hant" => "打光環境", "en" => "Lighting", "ja" => "ライティング", "ko" => "조명 환경" })]
+    Lighting,
+    #[label(tr! { "zh-Hans" => "烘焙输出", "zh-Hant" => "烘焙輸出", "en" => "Bake", "ja" => "ベイク出力", "ko" => "베이크 출력" })]
+    Bake,
+}
+
 /// Active tab inside the Plugin Manager modal.
 #[bern::value]
 pub enum PluginManagerTab {
@@ -381,6 +392,8 @@ pub struct StudioDraft {
     pub batch_suffix: String,
     pub batch_stop_on_error: bool,
     pub pixel_image_refresh_tick: i64,
+    pub anime_pose_tab: AnimePoseTab,
+    pub export_anime_pose_path: String,
 }
 
 /// Dedicated per-window session state for the floating Reference Image utility window.

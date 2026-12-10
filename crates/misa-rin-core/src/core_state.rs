@@ -54,6 +54,7 @@ use misa_rin_formats::{
 #[cfg(not(target_family = "wasm"))]
 use misa_rin_formats::rin::ProjectSummary;
 use misa_rin_protocol::misarin::{
+    AnimePoseBakeResolution, AnimePoseCameraPreset, AnimePoseLightingPreset, AnimePoseState,
     AppLocale, AppThemeMode, BakeAtmosphere, BakeGroundMaterial, BakePreset, BakeQuality,
     BakeResolution, BedrockActionsModalState, BedrockBakeState, BedrockModelKind, BedrockState,
     BedrockViewMode, BitmapExportFormat, BrushPresetInfo, BrushShapeInfo, BrushShapeKind,
@@ -69,6 +70,11 @@ use misa_rin_protocol::misarin::{
 use serde_json::{json, Value};
 
 use crate::{
+    anime_pose_host::{
+        default_anime_pose_state, format_sun_time_label, render_params_for_card,
+        render_params_from_state, to_creative_camera_preset, AnimePoseCardScene, AnimePoseHost,
+        ANIME_POSE_PLUGIN_ID, ANIME_POSE_STUDIO_VIEWPORT_ID,
+    },
     bedrock_host::{default_bedrock_bake_state, resolve_bake_dimensions, BedrockHost},
     clock::MonotonicInstant,
     cube3d_host::{default_cube_object, get_face_slot, Cube3dHost},
@@ -2686,6 +2692,7 @@ pub struct CoreState {
     pub text_engine: TextEngine,
     pub system_font_paths: HashMap<String, PathBuf>,
     pub bedrock_host: BedrockHost,
+    pub anime_pose_host: AnimePoseHost,
     pub cube3d_host: Cube3dHost,
 
     pub documents: Vec<LiveDocument>,
@@ -2732,6 +2739,7 @@ pub struct CoreState {
     /// Monotonic revision bumped whenever system or Cube 3D font lists change.
     pub fonts_revision: u64,
     pub bedrock_state: BedrockState,
+    pub anime_pose_state: AnimePoseState,
     /// Document id & revision captured in the latest `bedrock_state.preview_url`.
     pub bedrock_preview_doc_id: String,
     pub bedrock_preview_doc_revision: u64,
@@ -2796,6 +2804,11 @@ pub struct CoreState {
     pub next_card_seq: u64,
     /// Multi-instance Bedrock 3D floating card scenes keyed by `card_id`.
     pub bedrock_scenes: HashMap<String, BedrockCardScene>,
+    pub anime_pose_scenes: HashMap<String, AnimePoseCardScene>,
+    pub anime_pose_studio_base_distance: f64,
+    pub anime_pose_studio_target_y: f64,
+    pub anime_pose_studio_viewport_w: u32,
+    pub anime_pose_studio_viewport_h: u32,
     /// Bedrock pose/animation picker modal state & independent preview camera.
     pub bedrock_actions_state: BedrockActionsModalState,
     pub bedrock_actions_yaw_deg: f64,
@@ -2936,6 +2949,14 @@ impl CoreState {
             plugins.plugin_assets_vfs("cube-3d-text"),
             true,
         );
+        let anime_pose_vfs = plugins.plugin_assets_vfs(ANIME_POSE_PLUGIN_ID);
+        let anime_pose_host = AnimePoseHost::load_with_plugin_assets(
+            plugins.plugin_assets_dir(ANIME_POSE_PLUGIN_ID).as_deref(),
+            anime_pose_vfs.as_deref(),
+        );
+        let mut anime_pose_state = default_anime_pose_state();
+        anime_pose_state.model_loaded = anime_pose_host.is_loaded();
+        anime_pose_state.studio_viewport_url = mem_images::blank_placeholder();
 
         let default_w = u32::from(prefs.new_canvas_width).clamp(1, 16000);
         let default_h = u32::from(prefs.new_canvas_height).clamp(1, 16000);
@@ -3118,6 +3139,7 @@ impl CoreState {
             text_engine,
             system_font_paths,
             bedrock_host,
+            anime_pose_host,
             cube3d_host,
             documents: vec![doc],
             active_doc_index: 0,
@@ -3156,6 +3178,7 @@ impl CoreState {
             cached_cube3d_font_items,
             fonts_revision: 1,
             bedrock_state,
+            anime_pose_state,
             bedrock_preview_doc_id: String::new(),
             bedrock_preview_doc_revision: 0,
             bedrock_preview_gen: 0,
@@ -3200,6 +3223,11 @@ impl CoreState {
             next_card_z_order: 1,
             next_card_seq: 1,
             bedrock_scenes: HashMap::new(),
+            anime_pose_scenes: HashMap::new(),
+            anime_pose_studio_base_distance: 2.52,
+            anime_pose_studio_target_y: 0.86,
+            anime_pose_studio_viewport_w: 560,
+            anime_pose_studio_viewport_h: 520,
             bedrock_actions_state,
             bedrock_actions_yaw_deg: 25.0,
             bedrock_actions_pitch_deg: 12.0,
@@ -5630,6 +5658,19 @@ impl CoreState {
             self.plugins.plugin_assets_vfs("cube-3d-text"),
             true,
         );
+        let anime_vfs = self.plugins.plugin_assets_vfs(ANIME_POSE_PLUGIN_ID);
+        self.anime_pose_host = AnimePoseHost::load_with_plugin_assets(
+            self.plugins
+                .plugin_assets_dir(ANIME_POSE_PLUGIN_ID)
+                .as_deref(),
+            anime_vfs.as_deref(),
+        );
+        self.anime_pose_state.model_loaded = self.anime_pose_host.is_loaded();
+        if let Some(err) = self.anime_pose_host.last_error() {
+            self.anime_pose_state.bake_status = err.to_string();
+        } else if self.anime_pose_host.is_loaded() {
+            self.anime_pose_state.bake_status.clear();
+        }
         self.sync_cube3d_fonts();
         self.cube3d_state.material_presets = self.cube3d_host.material_preset_names();
         if !had_presets {
@@ -6694,6 +6735,11 @@ impl CoreState {
             scene.zoom = clamped;
             self.schedule_bedrock_card_render(card_id);
         }
+        if let Some(scene) = self.anime_pose_scenes.get_mut(card_id) {
+            scene.zoom = clamped;
+            let cid = card_id.to_string();
+            self.render_anime_pose_card_now(&cid);
+        }
         true
     }
 
@@ -6703,6 +6749,10 @@ impl CoreState {
         };
         let removed = self.floating_cards.remove(pos);
         self.bedrock_scenes.remove(card_id);
+        self.anime_pose_scenes.remove(card_id);
+        if self.anime_pose_state.active_card_id == card_id {
+            self.anime_pose_state.active_card_id.clear();
+        }
         if !removed.viewport_id.is_empty() {
             crate::native_bridge::remove_viewport3d(&removed.viewport_id);
             mem_images::remove_slot(&format!("vp3d/{}", removed.viewport_id));
@@ -6740,6 +6790,9 @@ impl CoreState {
                 DialogKind::BedrockActions | DialogKind::BedrockBake
             )
         {
+            self.active_dialog = DialogKind::None;
+        }
+        if plugin_id == ANIME_POSE_PLUGIN_ID && self.active_dialog == DialogKind::AnimePoseStudio {
             self.active_dialog = DialogKind::None;
         }
         if plugin_id == "cube-3d-text" && self.active_dialog == DialogKind::Cube3dText {
@@ -6871,6 +6924,24 @@ impl CoreState {
             self.schedule_bedrock_camera_render();
             return true;
         }
+        if vp == ANIME_POSE_STUDIO_VIEWPORT_ID {
+            self.anime_pose_state.yaw_deg =
+                (self.anime_pose_state.yaw_deg - dyaw_deg + 180.0).rem_euclid(360.0) - 180.0;
+            self.anime_pose_state.pitch_deg =
+                (self.anime_pose_state.pitch_deg - dpitch_deg).clamp(-76.0, 76.0);
+            self.render_anime_pose_studio_now();
+            return true;
+        }
+        if let Some(card_id) = vp.strip_prefix("anime_pose:card:") {
+            let Some(scene) = self.anime_pose_scenes.get_mut(card_id) else {
+                return false;
+            };
+            scene.yaw_deg = (scene.yaw_deg - dyaw_deg + 180.0).rem_euclid(360.0) - 180.0;
+            scene.pitch_deg = (scene.pitch_deg - dpitch_deg).clamp(-76.0, 76.0);
+            let cid = card_id.to_string();
+            self.render_anime_pose_card_now(&cid);
+            return true;
+        }
         if let Some(card_id) = vp.strip_prefix("bedrock:card:") {
             let Some(scene) = self.bedrock_scenes.get_mut(card_id) else {
                 return false;
@@ -6910,6 +6981,24 @@ impl CoreState {
         if vp == "bedrock:preview" {
             self.bedrock_state.zoom = (self.bedrock_state.zoom * factor).clamp(0.35, 6.0);
             self.schedule_bedrock_camera_render();
+            return true;
+        }
+        if vp == ANIME_POSE_STUDIO_VIEWPORT_ID {
+            self.anime_pose_state.zoom = (self.anime_pose_state.zoom * factor).clamp(0.4, 4.0);
+            self.render_anime_pose_studio_now();
+            return true;
+        }
+        if let Some(card_id) = vp.strip_prefix("anime_pose:card:") {
+            let Some(scene) = self.anime_pose_scenes.get_mut(card_id) else {
+                return false;
+            };
+            let next_zoom = (scene.zoom * factor).clamp(0.4, 4.0);
+            scene.zoom = next_zoom;
+            if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) {
+                card.zoom = next_zoom;
+            }
+            let cid = card_id.to_string();
+            self.render_anime_pose_card_now(&cid);
             return true;
         }
         if let Some(card_id) = vp.strip_prefix("bedrock:card:") {
@@ -6956,6 +7045,16 @@ impl CoreState {
             self.bedrock_state.pitch_deg = 12.0;
             self.bedrock_state.zoom = 1.0;
             self.schedule_bedrock_camera_render();
+            return true;
+        }
+        if vp == ANIME_POSE_STUDIO_VIEWPORT_ID {
+            let preset = self.anime_pose_state.camera_preset.clone();
+            self.anime_pose_set_camera_preset(preset);
+            return true;
+        }
+        if let Some(card_id) = vp.strip_prefix("anime_pose:card:") {
+            let cid = card_id.to_string();
+            self.anime_pose_card_reset_camera(&cid);
             return true;
         }
         if let Some(card_id) = vp.strip_prefix("bedrock:card:") {
@@ -7008,6 +7107,30 @@ impl CoreState {
             if self.active_dialog == DialogKind::BedrockActions {
                 self.schedule_bedrock_actions_render();
             }
+            return true;
+        }
+        if vp == ANIME_POSE_STUDIO_VIEWPORT_ID {
+            if self.anime_pose_studio_viewport_w == w && self.anime_pose_studio_viewport_h == h {
+                return false;
+            }
+            self.anime_pose_studio_viewport_w = w;
+            self.anime_pose_studio_viewport_h = h;
+            if self.active_dialog == DialogKind::AnimePoseStudio {
+                self.render_anime_pose_studio_now();
+            }
+            return true;
+        }
+        if let Some(card_id) = vp.strip_prefix("anime_pose:card:") {
+            let Some(scene) = self.anime_pose_scenes.get_mut(card_id) else {
+                return false;
+            };
+            if scene.viewport_width == w && scene.viewport_height == h {
+                return false;
+            }
+            scene.viewport_width = w;
+            scene.viewport_height = h;
+            let cid = card_id.to_string();
+            self.render_anime_pose_card_now(&cid);
             return true;
         }
         if let Some(card_id) = vp.strip_prefix("bedrock:card:") {
@@ -12970,7 +13093,416 @@ impl CoreState {
                 .plugins
                 .build_protocol_state(&self.floating_cards, &self.plugin_modal),
             bedrock_actions: self.bedrock_actions_state.clone(),
+            anime_pose: self.anime_pose_state.clone(),
         }
+    }
+
+    // =========================================================================
+    // Anime Pose & Lighting 3D Reference Plugin Host Methods
+    // =========================================================================
+
+    pub fn open_anime_pose_floating_card(&mut self) -> Result<String, String> {
+        if !self.anime_pose_host.is_loaded() {
+            let anime_vfs = self.plugins.plugin_assets_vfs(ANIME_POSE_PLUGIN_ID);
+            self.anime_pose_host = AnimePoseHost::load_with_plugin_assets(
+                self.plugins
+                    .plugin_assets_dir(ANIME_POSE_PLUGIN_ID)
+                    .as_deref(),
+                anime_vfs.as_deref(),
+            );
+            self.anime_pose_state.model_loaded = self.anime_pose_host.is_loaded();
+        if let Some(err) = self.anime_pose_host.last_error() {
+            self.anime_pose_state.bake_status = err.to_string();
+        } else if self.anime_pose_host.is_loaded() {
+            self.anime_pose_state.bake_status.clear();
+        }
+        }
+        if !self.anime_pose_host.is_loaded() {
+            return Err(self
+                .anime_pose_host
+                .last_error()
+                .unwrap_or("未加载二次元人偶模型")
+                .to_string());
+        }
+
+        let seq = self.next_card_seq;
+        self.next_card_seq = self.next_card_seq.wrapping_add(1);
+        let card_id = format!("anime_pose_card_{seq}");
+        let viewport_id = format!("anime_pose:card:{card_id}");
+        let cascade = (self.floating_cards.len() % 8) as f64 * 28.0;
+        let z = self.next_card_z_order;
+        self.next_card_z_order += 1;
+
+        let mut scene = AnimePoseCardScene::default();
+        scene.card_id = card_id.clone();
+        scene.pose_id = self.anime_pose_state.pose_id.clone();
+        scene.camera_preset = self.anime_pose_state.camera_preset.clone();
+        scene.yaw_deg = self.anime_pose_state.yaw_deg;
+        scene.pitch_deg = self.anime_pose_state.pitch_deg;
+        scene.zoom = self.anime_pose_state.zoom;
+        scene.base_distance = self.anime_pose_studio_base_distance;
+        scene.target_y = self.anime_pose_studio_target_y;
+        scene.fov_deg = self.anime_pose_state.fov_deg;
+        self.anime_pose_scenes.insert(card_id.clone(), scene);
+
+        let actions = vec![
+            FloatingCardActionState {
+                id: "studio".to_string(),
+                label: "工作台".to_string(),
+                icon: "sliders".to_string(),
+                active: false,
+                enabled: true,
+            },
+            FloatingCardActionState {
+                id: "next_pose".to_string(),
+                label: "切姿势".to_string(),
+                icon: "person".to_string(),
+                active: false,
+                enabled: true,
+            },
+            FloatingCardActionState {
+                id: "reset_camera".to_string(),
+                label: "复位".to_string(),
+                icon: "refresh".to_string(),
+                active: false,
+                enabled: true,
+            },
+            FloatingCardActionState {
+                id: "bake".to_string(),
+                label: "烘焙".to_string(),
+                icon: "layers".to_string(),
+                active: false,
+                enabled: true,
+            },
+            FloatingCardActionState {
+                id: "close".to_string(),
+                label: "关闭".to_string(),
+                icon: "close".to_string(),
+                active: false,
+                enabled: true,
+            },
+        ];
+
+        self.floating_cards.push(FloatingCardState {
+            id: card_id.clone(),
+            plugin_id: ANIME_POSE_PLUGIN_ID.to_string(),
+            title: "二次元人偶参考".to_string(),
+            subtitle: self.anime_pose_state.pose_label.clone(),
+            x: 32.0 + cascade,
+            y: 32.0 + cascade,
+            width: 360.0,
+            height: 430.0,
+            z_order: z,
+            viewport_id,
+            viewport_revision: 0,
+            viewport_url: mem_images::blank_placeholder(),
+            show_zoom_slider: true,
+            zoom: self.anime_pose_state.zoom,
+            zoom_min: 0.4,
+            zoom_max: 4.0,
+            show_six_view_labels: false,
+            actions,
+        });
+
+        self.anime_pose_state.active_card_id = card_id.clone();
+        self.render_anime_pose_card_now(&card_id);
+        Ok(card_id)
+    }
+
+    pub fn open_anime_pose_studio_modal(&mut self, card_id: Option<&str>) -> Result<(), String> {
+        if !self.anime_pose_host.is_loaded() {
+            let anime_vfs = self.plugins.plugin_assets_vfs(ANIME_POSE_PLUGIN_ID);
+            self.anime_pose_host = AnimePoseHost::load_with_plugin_assets(
+                self.plugins
+                    .plugin_assets_dir(ANIME_POSE_PLUGIN_ID)
+                    .as_deref(),
+                anime_vfs.as_deref(),
+            );
+            self.anime_pose_state.model_loaded = self.anime_pose_host.is_loaded();
+        if let Some(err) = self.anime_pose_host.last_error() {
+            self.anime_pose_state.bake_status = err.to_string();
+        } else if self.anime_pose_host.is_loaded() {
+            self.anime_pose_state.bake_status.clear();
+        }
+        }
+        if let Some(cid) = card_id {
+            if let Some(scene) = self.anime_pose_scenes.get(cid).cloned() {
+                self.anime_pose_state.active_card_id = cid.to_string();
+                self.anime_pose_state.pose_id = scene.pose_id.clone();
+                self.anime_pose_state.pose_label = misa_rin_creative::find_builtin_pose(&scene.pose_id)
+                    .label_zh
+                    .to_string();
+                self.anime_pose_state.camera_preset = scene.camera_preset;
+                self.anime_pose_state.yaw_deg = scene.yaw_deg;
+                self.anime_pose_state.pitch_deg = scene.pitch_deg;
+                self.anime_pose_state.zoom = scene.zoom;
+                self.anime_pose_state.fov_deg = scene.fov_deg;
+                self.anime_pose_studio_base_distance = scene.base_distance;
+                self.anime_pose_studio_target_y = scene.target_y;
+            }
+        }
+        self.active_dialog = DialogKind::AnimePoseStudio;
+        self.render_anime_pose_studio_now();
+        Ok(())
+    }
+
+    pub fn anime_pose_set_pose(&mut self, pose_id: &str) {
+        let pose = misa_rin_creative::find_builtin_pose(pose_id);
+        self.anime_pose_state.pose_id = pose.id.to_string();
+        self.anime_pose_state.pose_label = pose.label_zh.to_string();
+        let active_cid = self.anime_pose_state.active_card_id.clone();
+        if let Some(scene) = self.anime_pose_scenes.get_mut(&active_cid) {
+            scene.pose_id = pose.id.to_string();
+            if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == active_cid) {
+                card.subtitle = pose.label_zh.to_string();
+            }
+        }
+        self.render_anime_pose_studio_and_cards();
+    }
+
+    pub fn anime_pose_card_next_pose(&mut self, card_id: &str) {
+        let poses = misa_rin_creative::BUILTIN_ANIME_POSES;
+        let cur_id = self
+            .anime_pose_scenes
+            .get(card_id)
+            .map(|s| s.pose_id.clone())
+            .unwrap_or_else(|| self.anime_pose_state.pose_id.clone());
+        let cur_idx = poses.iter().position(|p| p.id == cur_id).unwrap_or(0);
+        let next_pose = &poses[(cur_idx + 1) % poses.len()];
+        if let Some(scene) = self.anime_pose_scenes.get_mut(card_id) {
+            scene.pose_id = next_pose.id.to_string();
+        }
+        if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) {
+            card.subtitle = next_pose.label_zh.to_string();
+        }
+        self.anime_pose_state.active_card_id = card_id.to_string();
+        self.anime_pose_state.pose_id = next_pose.id.to_string();
+        self.anime_pose_state.pose_label = next_pose.label_zh.to_string();
+        self.render_anime_pose_card_now(card_id);
+        if self.active_dialog == DialogKind::AnimePoseStudio {
+            self.render_anime_pose_studio_now();
+        }
+    }
+
+    pub fn anime_pose_card_reset_camera(&mut self, card_id: &str) {
+        let preset = self
+            .anime_pose_scenes
+            .get(card_id)
+            .map(|s| s.camera_preset.clone())
+            .unwrap_or(AnimePoseCameraPreset::FrontFull);
+        let (yaw, pitch, dist, ty, fov) = to_creative_camera_preset(&preset).default_camera();
+        if let Some(scene) = self.anime_pose_scenes.get_mut(card_id) {
+            scene.yaw_deg = yaw as f64;
+            scene.pitch_deg = pitch as f64;
+            scene.zoom = 1.0;
+            scene.base_distance = dist as f64;
+            scene.target_y = ty as f64;
+            scene.fov_deg = fov as f64;
+        }
+        if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) {
+            card.zoom = 1.0;
+        }
+        self.render_anime_pose_card_now(card_id);
+    }
+
+    pub fn anime_pose_set_camera_preset(&mut self, preset: AnimePoseCameraPreset) {
+        let (yaw, pitch, dist, ty, fov) = to_creative_camera_preset(&preset).default_camera();
+        self.anime_pose_state.camera_preset = preset.clone();
+        self.anime_pose_state.yaw_deg = yaw as f64;
+        self.anime_pose_state.pitch_deg = pitch as f64;
+        self.anime_pose_state.zoom = 1.0;
+        self.anime_pose_state.fov_deg = fov as f64;
+        self.anime_pose_studio_base_distance = dist as f64;
+        self.anime_pose_studio_target_y = ty as f64;
+
+        let active_cid = self.anime_pose_state.active_card_id.clone();
+        if let Some(scene) = self.anime_pose_scenes.get_mut(&active_cid) {
+            scene.camera_preset = preset;
+            scene.yaw_deg = yaw as f64;
+            scene.pitch_deg = pitch as f64;
+            scene.zoom = 1.0;
+            scene.base_distance = dist as f64;
+            scene.target_y = ty as f64;
+            scene.fov_deg = fov as f64;
+            if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == active_cid) {
+                card.zoom = 1.0;
+            }
+        }
+        self.render_anime_pose_studio_and_cards();
+    }
+
+    pub fn anime_pose_set_lighting_preset(&mut self, preset: AnimePoseLightingPreset) {
+        self.anime_pose_state.lighting_preset = preset.clone();
+        match preset {
+            AnimePoseLightingPreset::Sun => {
+                self.anime_pose_state.sun_time_label =
+                    format_sun_time_label(self.anime_pose_state.sun_time_hours);
+            }
+            AnimePoseLightingPreset::Studio => {
+                self.anime_pose_state.light_azimuth_deg = 36.0;
+                self.anime_pose_state.light_elevation_deg = 26.0;
+                self.anime_pose_state.rim_strength = 0.42;
+                self.anime_pose_state.ambient_strength = 0.55;
+            }
+            AnimePoseLightingPreset::Backlight => {
+                self.anime_pose_state.light_azimuth_deg = 0.0;
+                self.anime_pose_state.light_elevation_deg = 22.0;
+                self.anime_pose_state.rim_strength = 0.85;
+                self.anime_pose_state.ambient_strength = 0.48;
+            }
+            AnimePoseLightingPreset::TopDrama => {
+                self.anime_pose_state.light_azimuth_deg = 12.0;
+                self.anime_pose_state.light_elevation_deg = 72.0;
+                self.anime_pose_state.rim_strength = 0.36;
+                self.anime_pose_state.ambient_strength = 0.35;
+            }
+            AnimePoseLightingPreset::Moonlight => {
+                self.anime_pose_state.light_azimuth_deg = -42.0;
+                self.anime_pose_state.light_elevation_deg = 38.0;
+                self.anime_pose_state.rim_strength = 0.65;
+                self.anime_pose_state.ambient_strength = 0.32;
+            }
+            AnimePoseLightingPreset::NeonDual => {
+                self.anime_pose_state.light_azimuth_deg = 48.0;
+                self.anime_pose_state.light_elevation_deg = 16.0;
+                self.anime_pose_state.rim_strength = 0.78;
+                self.anime_pose_state.ambient_strength = 0.40;
+            }
+        }
+        self.render_anime_pose_studio_and_cards();
+    }
+
+    pub fn render_anime_pose_studio_now(&mut self) {
+        if !self.anime_pose_host.is_loaded() {
+            return;
+        }
+        let w = self.anime_pose_studio_viewport_w.clamp(128, 1200);
+        let h = self.anime_pose_studio_viewport_h.clamp(128, 1200);
+        let params = render_params_from_state(
+            &self.anime_pose_state,
+            self.anime_pose_studio_base_distance,
+            self.anime_pose_studio_target_y,
+            false,
+            false,
+        );
+        if let Some(rgba) = self.anime_pose_host.render_rgba(&params, w, h) {
+            self.anime_pose_state.studio_viewport_url =
+                mem_images::put_rgba("vp3d/anime_pose_studio", &rgba, w, h);
+            let rev = crate::native_bridge::publish_viewport3d_rgba(
+                ANIME_POSE_STUDIO_VIEWPORT_ID,
+                w,
+                h,
+                rgba,
+            );
+            self.anime_pose_state.studio_viewport_revision = rev as i64;
+        }
+    }
+
+    pub fn render_anime_pose_card_now(&mut self, card_id: &str) {
+        if !self.anime_pose_host.is_loaded() {
+            return;
+        }
+        let Some(scene) = self.anime_pose_scenes.get(card_id).cloned() else {
+            return;
+        };
+        let w = scene.viewport_width.clamp(128, 960);
+        let h = scene.viewport_height.clamp(128, 960);
+        let params = render_params_for_card(&self.anime_pose_state, &scene);
+        let vp_id = format!("anime_pose:card:{card_id}");
+        if let Some(rgba) = self.anime_pose_host.render_rgba(&params, w, h) {
+            let slot = format!("vp3d/{vp_id}");
+            let fallback = mem_images::put_rgba(&slot, &rgba, w, h);
+            let rev = crate::native_bridge::publish_viewport3d_rgba(&vp_id, w, h, rgba);
+            if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) {
+                card.viewport_revision = rev as i64;
+                card.viewport_url = fallback;
+            }
+        }
+    }
+
+    pub fn render_anime_pose_studio_and_cards(&mut self) {
+        if self.active_dialog == DialogKind::AnimePoseStudio {
+            self.render_anime_pose_studio_now();
+        }
+        let cids: Vec<String> = self.anime_pose_scenes.keys().cloned().collect();
+        for cid in cids {
+            self.render_anime_pose_card_now(&cid);
+        }
+    }
+
+    fn resolve_anime_pose_bake_dimensions(&self) -> (u32, u32) {
+        match self.anime_pose_state.bake_resolution {
+            AnimePoseBakeResolution::Canvas => {
+                let doc = self.active_doc();
+                let w = doc.width.clamp(256, 2048);
+                let h = doc.height.clamp(256, 2048);
+                (w, h)
+            }
+            AnimePoseBakeResolution::Hd1080 => (1080, 1080),
+            AnimePoseBakeResolution::Uhd2k => (2048, 2048),
+        }
+    }
+
+    pub fn anime_pose_bake_insert_to_canvas(&mut self) -> Result<(), String> {
+        if !self.anime_pose_host.is_loaded() {
+            return Err("未加载二次元人偶模型，无法烘焙".to_string());
+        }
+        let (bw, bh) = self.resolve_anime_pose_bake_dimensions();
+        let params = render_params_from_state(
+            &self.anime_pose_state,
+            self.anime_pose_studio_base_distance,
+            self.anime_pose_studio_target_y,
+            self.anime_pose_state.bake_transparent_bg,
+            true,
+        );
+        let rgba = self
+            .anime_pose_host
+            .render_rgba(&params, bw, bh)
+            .ok_or_else(|| "二次元人偶渲染失败".to_string())?;
+
+        let limit = self.prefs.history_limit;
+        let pose_label = self.anime_pose_state.pose_label.clone();
+        let layer_name = format!("二次元人偶 · {pose_label}");
+        {
+            let doc = self.active_doc_mut();
+            doc.push_undo(limit as usize);
+            let layer = make_layer_from_rgba(layer_name, &rgba, bw, bh, doc.width, doc.height);
+            let new_id = layer.id.clone();
+            doc.layers.push(layer);
+            doc.selected_layer_id = new_id;
+            doc.mark_changed(true);
+        }
+        self.schedule_thumbnail_refresh();
+        crate::native_bridge::bump_pixel_revision();
+        crate::native_bridge::bump_revision();
+        self.anime_pose_state.bake_status = format!("已烘焙至画布图层 ({bw}×{bh})");
+        Ok(())
+    }
+
+    pub fn anime_pose_export_png(&mut self, path: &str) -> Result<(), String> {
+        if !self.anime_pose_host.is_loaded() {
+            return Err("未加载二次元人偶模型，无法导出".to_string());
+        }
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Err("导出路径不能为空".to_string());
+        }
+        let (bw, bh) = self.resolve_anime_pose_bake_dimensions();
+        let params = render_params_from_state(
+            &self.anime_pose_state,
+            self.anime_pose_studio_base_distance,
+            self.anime_pose_studio_target_y,
+            self.anime_pose_state.bake_transparent_bg,
+            true,
+        );
+        let rgba = self
+            .anime_pose_host
+            .render_rgba(&params, bw, bh)
+            .ok_or_else(|| "二次元人偶渲染失败".to_string())?;
+        let png = encode_png_rgba(&rgba, bw, bh).map_err(|e| e.to_string())?;
+        file_io::write_bytes(trimmed, &png).map_err(|e| e.message)?;
+        self.anime_pose_state.bake_status = format!("已导出 PNG ({bw}×{bh})");
+        Ok(())
     }
 }
 

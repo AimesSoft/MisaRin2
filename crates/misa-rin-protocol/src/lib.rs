@@ -634,6 +634,66 @@ pub mod misarin {
         PluginModal,
         #[label(tr! { "zh-Hans" => "切换动作", "zh-Hant" => "切換動作", "en" => "Bedrock Actions", "ja" => "アクション切替", "ko" => "동작 전환" })]
         BedrockActions,
+        #[label(tr! { "zh-Hans" => "二次元人偶与打光参考", "zh-Hant" => "二次元人偶與打光參考", "en" => "Anime Pose & Lighting", "ja" => "アニメポーズ＆ライティング", "ko" => "애니 포즈 및 조명" })]
+        AnimePoseStudio,
+    }
+
+    /// Anime 3D reference model render mode.
+    #[value]
+    pub enum AnimePoseRenderMode {
+        #[label(tr! { "zh-Hans" => "赛璐珞", "zh-Hant" => "賽璐珞", "en" => "Cel", "ja" => "セル", "ko" => "셀" })]
+        Cel,
+        #[label(tr! { "zh-Hans" => "起稿线稿", "zh-Hant" => "起稿線稿", "en" => "Sketch", "ja" => "下描き", "ko" => "스케치" })]
+        Sketch,
+        #[label(tr! { "zh-Hans" => "素描体积", "zh-Hant" => "素描體積", "en" => "Sculpt", "ja" => "立体灰模", "ko" => "조소" })]
+        Sculpt,
+    }
+
+    /// Anime 3D reference model lighting environment preset.
+    #[value]
+    pub enum AnimePoseLightingPreset {
+        #[label(tr! { "zh-Hans" => "太阳自然光", "zh-Hant" => "太陽自然光", "en" => "Sun", "ja" => "太陽光", "ko" => "태양광" })]
+        Sun,
+        #[label(tr! { "zh-Hans" => "棚拍柔光", "zh-Hant" => "棚拍柔光", "en" => "Studio", "ja" => "スタジオ", "ko" => "스튜디오" })]
+        Studio,
+        #[label(tr! { "zh-Hans" => "动漫逆光", "zh-Hant" => "動漫逆光", "en" => "Backlight", "ja" => "逆光", "ko" => "역광" })]
+        Backlight,
+        #[label(tr! { "zh-Hans" => "戏剧顶光", "zh-Hant" => "戲劇頂光", "en" => "Top Drama", "ja" => "トップライト", "ko" => "탑 라이트" })]
+        TopDrama,
+        #[label(tr! { "zh-Hans" => "月夜冷光", "zh-Hant" => "月夜冷光", "en" => "Moonlight", "ja" => "月明かり", "ko" => "달빛" })]
+        Moonlight,
+        #[label(tr! { "zh-Hans" => "双色霓虹", "zh-Hant" => "雙色霓虹", "en" => "Neon Dual", "ja" => "ネオン二色", "ko" => "네온 듀얼" })]
+        NeonDual,
+    }
+
+    /// Anime 3D reference model camera angle preset.
+    #[value]
+    pub enum AnimePoseCameraPreset {
+        #[label(tr! { "zh-Hans" => "正面全身", "zh-Hant" => "正面全身", "en" => "Full Front", "ja" => "正面全身", "ko" => "정면 전신" })]
+        FrontFull,
+        #[label(tr! { "zh-Hans" => "正面特写", "zh-Hant" => "正面特寫", "en" => "Face Front", "ja" => "正面アップ", "ko" => "정면 클로즈업" })]
+        FaceFront,
+        #[label(tr! { "zh-Hans" => "3/4 侧脸", "zh-Hant" => "3/4 側臉", "en" => "3/4 Face", "ja" => "斜め顔", "ko" => "3/4 측면" })]
+        Face34,
+        #[label(tr! { "zh-Hans" => "90° 侧颜", "zh-Hant" => "90° 側顏", "en" => "Profile", "ja" => "横顔", "ko" => "옆모습" })]
+        FaceProfile,
+        #[label(tr! { "zh-Hans" => "大仰视", "zh-Hant" => "大仰視", "en" => "Low Angle", "ja" => "煽り", "ko" => "로우 앵글" })]
+        LowAngle,
+        #[label(tr! { "zh-Hans" => "大俯视", "zh-Hant" => "大俯視", "en" => "High Angle", "ja" => "俯瞰", "ko" => "하이 앵글" })]
+        HighAngle,
+        #[label(tr! { "zh-Hans" => "广角冲击", "zh-Hant" => "廣角衝擊", "en" => "Wide Action", "ja" => "広角パース", "ko" => "광각 액션" })]
+        WideAction,
+    }
+
+    /// Anime 3D bake output resolution preset.
+    #[value]
+    pub enum AnimePoseBakeResolution {
+        #[label(tr! { "zh-Hans" => "适配画布", "zh-Hant" => "適配畫布", "en" => "Match Canvas", "ja" => "キャンバス基準", "ko" => "캔버스 맞춤" })]
+        Canvas,
+        #[label(tr! { "zh-Hans" => "1080 × 1080", "zh-Hant" => "1080 × 1080", "en" => "1080 × 1080", "ja" => "1080 × 1080", "ko" => "1080 × 1080" })]
+        Hd1080,
+        #[label(tr! { "zh-Hans" => "2048 × 2048", "zh-Hant" => "2048 × 2048", "en" => "2048 × 2048", "ja" => "2048 × 2048", "ko" => "2048 × 2048" })]
+        Uhd2k,
     }
 
     /// Origin of an external plugin package.
@@ -1263,6 +1323,59 @@ pub mod misarin {
         pub bake: BedrockBakeState,
     }
 
+    /// Built-in fixed pose entry for the Anime Pose 3D plugin.
+    #[value]
+    pub struct AnimePosePresetInfo {
+        #[content]
+        pub id: String,
+        #[content]
+        pub label: String,
+    }
+
+    /// Anime 3D reference model & lighting studio state.
+    #[value]
+    pub struct AnimePoseState {
+        pub model_loaded: bool,
+        #[content]
+        pub active_card_id: String,
+        #[content]
+        pub pose_id: String,
+        #[content]
+        pub pose_label: String,
+        pub poses: Vec<AnimePosePresetInfo>,
+        pub camera_preset: AnimePoseCameraPreset,
+        pub yaw_deg: f64,
+        pub pitch_deg: f64,
+        pub zoom: f64,
+        pub fov_deg: f64,
+        pub render_mode: AnimePoseRenderMode,
+        pub lighting_preset: AnimePoseLightingPreset,
+        pub sun_time_hours: f64,
+        #[content]
+        pub sun_time_label: String,
+        pub sun_azimuth_offset_deg: f64,
+        pub light_azimuth_deg: f64,
+        pub light_elevation_deg: f64,
+        pub follow_camera_light: bool,
+        pub ambient_strength: f64,
+        pub rim_strength: f64,
+        pub cel_threshold: f64,
+        pub anime_correct_enabled: bool,
+        pub anime_correct_strength: f64,
+        pub show_outline: bool,
+        pub outline_width: f64,
+        pub show_face_guides: bool,
+        pub show_body_guides: bool,
+        pub show_texture: bool,
+        pub bake_transparent_bg: bool,
+        pub bake_resolution: AnimePoseBakeResolution,
+        pub studio_viewport_revision: i64,
+        pub studio_viewport_url: MediaSource,
+        pub bake_busy: bool,
+        #[content]
+        pub bake_status: String,
+    }
+
     /// Cube 3D Text single material face slot.
     #[value]
     pub struct CubeMaterialSlotState {
@@ -1842,6 +1955,8 @@ pub mod misarin {
         pub plugins: PluginsState,
         /// Bedrock pose/animation picker modal state.
         pub bedrock_actions: BedrockActionsModalState,
+        /// Anime 3D reference model & lighting studio state.
+        pub anime_pose: AnimePoseState,
     }
 
     // =========================================================================
@@ -3238,6 +3353,73 @@ pub mod misarin {
         /// Set custom image texture file path on the currently active Cube 3D material face and switch mode to `Texture`.
         fn cube3d_set_active_face_texture_path(&mut self, path: String)
             -> Result<(), CommandError>;
+
+        // --- Anime Pose & Lighting 3D Reference Plugin Host Primitives ---
+        /// Open a floating 3D preview card for the Anime Pose reference model.
+        fn host3d_open_anime_pose_card(&mut self) -> Result<(), CommandError>;
+        /// Open the Anime Pose & Lighting reference studio modal (`DialogKind::AnimePoseStudio`).
+        fn host3d_open_anime_pose_studio(&mut self) -> Result<(), CommandError>;
+        /// Open the Anime Pose studio modal synchronized from a floating card.
+        fn host3d_anime_pose_card_open_studio(&mut self, card_id: String) -> Result<(), CommandError>;
+        /// Cycle to the next built-in pose on an Anime Pose floating card.
+        fn host3d_anime_pose_card_next_pose(&mut self, card_id: String) -> Result<(), CommandError>;
+        /// Reset camera of an Anime Pose floating card.
+        fn host3d_anime_pose_card_reset_camera(&mut self, card_id: String) -> Result<(), CommandError>;
+        /// Switch active built-in fixed pose (`stand_natural`, `hands_on_hips`, `look_back`, etc.).
+        fn host3d_anime_pose_set_pose(&mut self, pose_id: String) -> Result<(), CommandError>;
+        /// Switch camera to a built-in angle preset.
+        fn host3d_anime_pose_set_camera_preset(
+            &mut self,
+            preset: AnimePoseCameraPreset,
+        ) -> Result<(), CommandError>;
+        /// Switch active lighting preset (`Sun`, `Studio`, `Backlight`, `TopDrama`, `Moonlight`, `NeonDual`).
+        fn host3d_anime_pose_set_lighting_preset(
+            &mut self,
+            preset: AnimePoseLightingPreset,
+        ) -> Result<(), CommandError>;
+        /// Switch render mode (`Cel`, `Sketch`, `Sculpt`).
+        #[idempotent]
+        fn host3d_anime_pose_set_render_mode(
+            &mut self,
+            mode: AnimePoseRenderMode,
+        ) -> Result<(), CommandError>;
+        /// Update lighting & camera parameters (including Sun time of day, azimuth/elevation, ambient, rim, FOV).
+        #[idempotent]
+        fn host3d_anime_pose_set_studio_params(
+            &mut self,
+            sun_time_hours: f64,
+            sun_azimuth_offset_deg: f64,
+            light_azimuth_deg: f64,
+            light_elevation_deg: f64,
+            follow_camera_light: bool,
+            ambient_strength: f64,
+            rim_strength: f64,
+            cel_threshold: f64,
+            fov_deg: f64,
+        ) -> Result<(), CommandError>;
+        /// Update anime view-correction, outline, guide lines and texture flags.
+        #[idempotent]
+        fn host3d_anime_pose_set_display_flags(
+            &mut self,
+            anime_correct_enabled: bool,
+            anime_correct_strength: f64,
+            show_outline: bool,
+            outline_width: f64,
+            show_face_guides: bool,
+            show_body_guides: bool,
+            show_texture: bool,
+        ) -> Result<(), CommandError>;
+        /// Update bake options (transparent background & output resolution preset).
+        #[idempotent]
+        fn host3d_anime_pose_set_bake_options(
+            &mut self,
+            transparent_bg: bool,
+            resolution: AnimePoseBakeResolution,
+        ) -> Result<(), CommandError>;
+        /// Bake the current Anime Pose 3D view and insert it as a new layer on the active canvas.
+        fn host3d_anime_pose_bake_insert_to_canvas(&mut self) -> Result<(), CommandError>;
+        /// Export the baked Anime Pose 3D view to a PNG file path.
+        fn host3d_anime_pose_export_png(&mut self, path: String) -> Result<(), CommandError>;
     }
 
     #[queries]

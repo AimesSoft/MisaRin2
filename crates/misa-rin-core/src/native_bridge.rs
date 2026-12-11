@@ -961,22 +961,14 @@ pub fn overlay_snapshot() -> Option<OverlaySnapshot> {
         .iter()
         .map(|pt| (pt.position.x, pt.position.y))
         .collect();
-    let cursor_diameter = match guard.active_tool {
-        misa_rin_protocol::misarin::CanvasTool::Eraser => guard.prefs.eraser_stroke_width,
-        misa_rin_protocol::misarin::CanvasTool::Spray => guard.prefs.spray_stroke_width,
-        misa_rin_protocol::misarin::CanvasTool::Smudge => guard.prefs.smudge_stroke_width,
-        misa_rin_protocol::misarin::CanvasTool::Liquify => guard.prefs.liquify_stroke_width,
-        misa_rin_protocol::misarin::CanvasTool::SelectionPen => guard.selection_pen_size,
-        _ => guard.prefs.pen_stroke_width,
-    };
+    let (cursor_center, cursor_diameter, resizing) = guard.brush_cursor();
 
     Some(OverlaySnapshot {
         revision: current_revision(),
         canvas_width: doc.width,
         canvas_height: doc.height,
         active_tool: CoreState::active_tool_id(&guard.active_tool).to_string(),
-        cursor_kind: CoreState::cursor_kind_id(&guard.active_tool, doc.free_transform.is_some())
-            .to_string(),
+        cursor_kind: if resizing { "brush" } else { CoreState::cursor_kind_id(&guard.active_tool, doc.free_transform.is_some()) }.to_string(),
         zoom: doc.view_zoom,
         pan_x: doc.view_pan_x,
         pan_y: doc.view_pan_y,
@@ -985,8 +977,8 @@ pub fn overlay_snapshot() -> Option<OverlaySnapshot> {
         black_white_preview: doc.black_white_preview,
         mirror_preview: doc.mirror_preview,
         cursor_visible: guard.hover_active,
-        cursor_x: guard.hover_x,
-        cursor_y: guard.hover_y,
+        cursor_x: cursor_center.x,
+        cursor_y: cursor_center.y,
         cursor_diameter,
         selection_polygons: doc.selection_ant_polygons(),
         selection_fill_alpha: CoreState::selection_fill_alpha(&guard.active_tool),

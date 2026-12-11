@@ -607,6 +607,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     float currentCaretAlpha = 1.0f;
     float lastRenderedCaretAlpha = 1.0f;
     bool overlayCursorVisible = false;
+    bool brushResizing = false;
     double cursorCanvasX = 0.0;
     double cursorCanvasY = 0.0;
     double cursorDiameter = 8.0;
@@ -641,6 +642,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     static constexpr uint32_t kModCtrl = 4;
     static constexpr uint32_t kModMeta = 8;
     static constexpr uint32_t kModSpace = 16;
+    static constexpr uint32_t kModSecondary = 32;
 
     static constexpr uint32_t kGesturePinchPanRotate = 0;
 
@@ -2740,6 +2742,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         // Brush cursor metadata
         winrt::Windows::Data::Json::JsonObject cur{nullptr};
         if (TryGetObject(obj, L"cursor", cur)) {
+            brushResizing = cur.GetNamedBoolean(L"resizing", false);
             overlayCursorVisible = cur.GetNamedBoolean(L"visible", false);
             cursorCanvasX = cur.GetNamedNumber(L"x", cursorCanvasX);
             cursorCanvasY = cur.GetNamedNumber(L"y", cursorCanvasY);
@@ -3808,6 +3811,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         // 5. Tool-aware cursor overlay
         if (frameHoverValid && !frameNavOverlayHidden) {
             D2D1_POINT_2F center = D2D1::Point2F(static_cast<float>(frameHoverViewX), static_cast<float>(frameHoverViewY));
+            if (brushResizing) center = CanvasToView(cursorCanvasX, cursorCanvasY, vw, vh);
             if (cursorKind == L"brush") {
                 double screenDiam = (std::isfinite(cursorDiameter) && cursorDiameter > 0.0)
                     ? (cursorDiameter * zoom)
@@ -4455,7 +4459,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         }
         uint32_t mods = baseModifiers;
         if (pprops.IsRightButtonPressed()) {
-            mods |= kModAlt;
+            mods |= kModAlt | kModSecondary;
         }
         double nowMs = NowMs();
         double tsMs = rawTs > 0 ? (static_cast<double>(rawTs) / 1000.0) : nowMs;

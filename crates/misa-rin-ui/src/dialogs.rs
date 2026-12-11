@@ -1843,6 +1843,34 @@ pub fn preferences_modal(app: misarin::Client, #[session] draft: StudioDraft) ->
                                     }
                                 }
                             }
+                            PreferencesTab::Shortcuts => {
+                                Section(title: tr! { "zh-Hans" => "画布拖动", "zh-Hant" => "畫布拖曳", "en" => "Canvas Drag", "ja" => "キャンバスドラッグ", "ko" => "캔버스 드래그" }) {
+                                    Picker(id: pref_brush_drag, label: tr! { "zh-Hans" => "调节笔刷大小", "zh-Hant" => "調整筆刷大小", "en" => "Resize Brush", "ja" => "ブラシサイズ変更", "ko" => "브러시 크기 조절" }, selected: app.preferences.brush_drag) => app.set_brush_drag(app.preferences.brush_drag)
+                                }
+                                Section(title: tr! { "zh-Hans" => "命令快捷键", "zh-Hant" => "命令快捷鍵", "en" => "Command Shortcuts", "ja" => "コマンドのショートカット", "ko" => "명령 단축키" }) {
+                                    TextInput(id: pref_key_search, label: tr! { "zh-Hans" => "搜索命令或按键", "zh-Hant" => "搜尋命令或按鍵", "en" => "Find Command or Key", "ja" => "コマンド・キーを検索", "ko" => "명령 또는 키 검색" }, current: app.preferences.shortcut_query) => app.set_shortcut_query(app.preferences.shortcut_query)
+                                    if app.preferences.shortcut_conflict != "" {
+                                        Text(content: tr! { "zh-Hans" => "快捷键已占用　{v}", "zh-Hant" => "快捷鍵已佔用　{v}", "en" => "Shortcut in use　{v}", "ja" => "使用中のキー　{v}", "ko" => "이미 사용 중　{v}"; v: app.preferences.shortcut_conflict })
+                                    }
+                                    if app.preferences.can_reassign_shortcut {
+                                        Button(id: pref_key_reassign, label: tr! { "zh-Hans" => "改分配给当前命令", "zh-Hant" => "改指派給目前命令", "en" => "Reassign to This Command", "ja" => "このコマンドに再割り当て", "ko" => "이 명령에 다시 할당" }, variant: sharp_btn) => app.reassign_shortcut()
+                                    }
+                                    ForEach(items: app.preferences.shortcut_entries, key: id) |entry| {
+                                        Row(gap: 8, align: center) {
+                                            ShortcutInput(id: pref_key_entry, label: entry.label, current: entry.keys,
+                                            prompt: tr! { "zh-Hans" => "按下组合键…", "zh-Hant" => "按下組合鍵…", "en" => "Press shortcut…", "ja" => "キーを入力…", "ko" => "단축키 입력…" },
+                                            empty: tr! { "zh-Hans" => "未分配", "zh-Hant" => "未指派", "en" => "Unassigned", "ja" => "未割り当て", "ko" => "미할당" },
+                                            ) => app.set_shortcut(entry.id, entry.keys)
+                                            if entry.modified {
+                                                Button(id: pref_restore_key, label: tr! { "zh-Hans" => "还原", "zh-Hant" => "還原", "en" => "Restore", "ja" => "戻す", "ko" => "복원" }, variant: sharp_btn) => app.set_shortcut(entry.id, entry.default_keys)
+                                            }
+                                        }
+                                    }
+                                    Button(id: pref_keys_import, label: tr! { "zh-Hans" => "导入键位方案…", "zh-Hant" => "匯入按鍵配置…", "en" => "Import Keymap…", "ja" => "キー設定を読み込む…", "ko" => "키 설정 가져오기…" }, pick: draft.import_shortcut_profile, files: ".json", variant: sharp_btn) => draft.shortcut_import_trigger.add(1)
+                                    Button(id: pref_keys_export, label: tr! { "zh-Hans" => "导出键位方案…", "zh-Hant" => "匯出按鍵配置…", "en" => "Export Keymap…", "ja" => "キー設定を書き出す…", "ko" => "키 설정 내보내기…" }, save: draft.shortcut_profile_path, suggested_name: tr! { "zh-Hans" => "MisaRin2-keymap.json", "zh-Hant" => "MisaRin2-keymap.json", "en" => "MisaRin2-keymap.json", "ja" => "MisaRin2-keymap.json", "ko" => "MisaRin2-keymap.json" }, variant: sharp_btn) => app.export_shortcuts(draft.shortcut_profile_path)
+                                    Button(id: pref_keys_reset, label: tr! { "zh-Hans" => "恢复默认快捷键", "zh-Hant" => "恢復預設快捷鍵", "en" => "Restore Default Shortcuts", "ja" => "キー設定を初期化", "ko" => "기본 단축키 복원" }, variant: sharp_btn) => app.reset_shortcuts()
+                                }
+                            }
                             PreferencesTab::StorageDiagnostics => {
                                 Section(title: tr! { "zh-Hans" => "历史与自动保存", "zh-Hant" => "歷史與自動儲存", "en" => "History & Autosave", "ja" => "履歴と自動保存", "ko" => "기록 및 자동 저장" }) {
                                     Tooltip(

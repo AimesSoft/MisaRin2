@@ -6,7 +6,7 @@ use bern_gtk::{gio, glib};
 use bern_gtk::gtk::{self, cairo, gdk, prelude::*};
 use misa_rin_core::core_state::{
     DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_STYLUS_ERASER, DEVICE_TOUCH, GESTURE_PINCH_PAN_ROTATE,
-    MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT, MOD_SPACE, POINTER_CANCEL, POINTER_DOWN,
+    MOD_ALT, MOD_SECONDARY, MOD_CTRL, MOD_META, MOD_SHIFT, MOD_SPACE, POINTER_CANCEL, POINTER_DOWN,
     POINTER_HOVER, POINTER_MOVE, POINTER_UP,
 };
 use misa_rin_core::native_bridge;
@@ -440,6 +440,7 @@ struct OverlayData {
     black_white_preview: bool,
     mirror_preview: bool,
     cursor_visible: bool,
+    cursor_resizing: bool,
     cursor_x: f64,
     cursor_y: f64,
     cursor_diameter: f64,
@@ -856,6 +857,7 @@ impl OverlayData {
                 .and_then(|c| c.get("visible"))
                 .and_then(JsonVal::as_bool)
                 .unwrap_or(false),
+            cursor_resizing: cursor.and_then(|c| c.get("resizing")).and_then(JsonVal::as_bool).unwrap_or(false),
             cursor_x: cursor
                 .and_then(|c| c.get("x"))
                 .and_then(JsonVal::as_f64)
@@ -2609,7 +2611,7 @@ impl CanvasState {
             }
 
             // 3j. Tool-aware cursor overlay (uses local hover position so pure hover needs zero JSON sync)
-            let cursor_view_pos = self.hover_view_pos.or_else(|| {
+            let cursor_view_pos = self.hover_view_pos.filter(|_| !ov.cursor_resizing).or_else(|| {
                 if ov.cursor_visible {
                     Some(self.canvas_to_view(ov.cursor_x, ov.cursor_y, vw, vh))
                 } else {
@@ -2875,7 +2877,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
 
             let mut mods = mods_base;
             if btn == 3 {
-                mods |= MOD_ALT;
+                mods |= MOD_ALT | MOD_SECONDARY;
             }
             let (cx, cy) = st.view_to_canvas(x, y, area_c.width() as f64, area_c.height() as f64);
             st.hover_canvas_pos = Some((cx, cy));
@@ -2988,7 +2990,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             };
             let mut mods = st.current_modifiers();
             if st.stylus_button == 3 {
-                mods |= MOD_ALT;
+                mods |= MOD_ALT | MOD_SECONDARY;
             }
             let now_ts = st.now_ms();
             let cur_ev_time = g.current_event_time();
@@ -3163,7 +3165,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             };
             let mut mods = st.current_modifiers();
             if btn == 3 {
-                mods |= MOD_ALT;
+                mods |= MOD_ALT | MOD_SECONDARY;
             }
             let ts = st.now_ms();
             let up_p = if st.stylus_pressure_enabled {
@@ -3358,7 +3360,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             let dev = if is_touch { DEVICE_TOUCH } else { DEVICE_MOUSE };
             let mut mods = mods_base;
             if btn == 3 {
-                mods |= MOD_ALT;
+                mods |= MOD_ALT | MOD_SECONDARY;
             }
             let (cx, cy) = st.view_to_canvas(
                 start_x,
@@ -3458,7 +3460,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             let dev = if is_touch { DEVICE_TOUCH } else { DEVICE_MOUSE };
             let mut mods = st.current_modifiers();
             if g.current_button() == 3 {
-                mods |= MOD_ALT;
+                mods |= MOD_ALT | MOD_SECONDARY;
             }
             let (cx, cy) = st.view_to_canvas(x, y, area_c.width() as f64, area_c.height() as f64);
             st.hover_canvas_pos = Some((cx, cy));

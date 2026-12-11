@@ -942,3 +942,93 @@ fn test_topbar_protocol_fields_pos_commands_and_precision() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn brush_shortcuts_select_adjacent_sizes_and_retain_bindings() {
+    let _guard = BRIDGE_LOCK.lock().unwrap();
+    let dir = temp_test_dir("brush_shortcuts");
+    {
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        engine.select_tool(CanvasTool::Pen).unwrap();
+        engine.set_pen_size(8.5).unwrap();
+        engine.step_brush_preset(true).unwrap();
+        assert_eq!(engine.state().tools.pen_size, 12.0);
+        engine.step_brush_preset(false).unwrap();
+        assert_eq!(engine.state().tools.pen_size, 5.0);
+        engine.select_tool(CanvasTool::Eraser).unwrap();
+        engine.set_eraser_size(60.0).unwrap();
+        engine.step_brush_preset(true).unwrap();
+        assert_eq!(engine.state().tools.eraser_size, 120.0);
+        assert_eq!(engine.state().tools.pen_size, 5.0);
+        engine.set_eraser_size(4900.0).unwrap();
+        engine.step_brush_preset(true).unwrap();
+        engine.step_brush_preset(true).unwrap();
+        assert_eq!(engine.state().tools.eraser_size, 5000.0);
+        engine.set_eraser_size(1.5).unwrap();
+        engine.step_brush_preset(false).unwrap();
+        assert_eq!(engine.state().tools.eraser_size, 1.0);
+        engine.open_dialog(misarin::DialogKind::Preferences).unwrap();
+        engine.set_preferences_tab(misarin::PreferencesTab::Shortcuts).unwrap();
+        engine.set_shortcut_query("]".into()).unwrap();
+        assert_eq!(engine.state().preferences.shortcut_entries.len(), 1);
+        engine.set_shortcut("brush_larger".into(), "b".into()).unwrap();
+        assert!(!engine.state().preferences.shortcut_conflict.is_empty());
+        assert_eq!(engine.state().keymap.brush_larger, "]");
+        engine.reassign_shortcut().unwrap();
+        assert_eq!(engine.state().keymap.brush_larger, "b");
+        assert!(engine.state().keymap.tool_pen.is_empty());
+        engine.set_shortcut("brush_larger".into(), "Shift+9".into()).unwrap();
+        engine.set_brush_drag(misarin::BrushDragBinding::ShiftAlt).unwrap();
+    }
+    {
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        assert_eq!(engine.state().keymap.brush_larger, "shift+9");
+        assert_eq!(engine.state().preferences.brush_drag, misarin::BrushDragBinding::ShiftAlt);
+        let path = dir.join("brush-keymap.json").to_string_lossy().into_owned();
+        engine.export_shortcuts(path.clone()).unwrap();
+        engine.reset_shortcuts().unwrap();
+        assert_eq!(engine.state().keymap.brush_larger, "]");
+        engine.import_shortcuts(path.clone()).unwrap();
+        assert_eq!(engine.state().keymap.brush_larger, "shift+9");
+        fs::write(&path, r#"{"overrides":{"brush_larger":"e"},"drag":"disabled"}"#).unwrap();
+        assert!(engine.import_shortcuts(path).is_err());
+        assert_eq!(engine.state().keymap.brush_larger, "shift+9");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn brush_shortcuts_drag_captures_until_release_and_cancels_without_painting() {
+    use misa_rin_core::core_state::{CoreState, DEVICE_MOUSE, MOD_ALT, MOD_CTRL, MOD_META, MOD_SECONDARY, POINTER_CANCEL};
+    let _guard = BRIDGE_LOCK.lock().unwrap();
+    let dir = temp_test_dir("brush_resize_drag");
+    let mut core = CoreState::initialize(Some(dir.clone()));
+    core.active_tool = CanvasTool::Pen;
+    core.prefs.pen_stroke_width = 12.0;
+    let color = core.prefs.primary_color;
+    let revision = core.active_doc().pixel_revision;
+    let mods = MOD_ALT | if cfg!(target_vendor = "apple") { MOD_META } else { MOD_CTRL };
+    let pointer = |c: &mut CoreState, kind, x, flags| {
+        c.handle_pointer_event(kind, x, 48., 1., 0., 0., DEVICE_MOUSE, flags, 100.)
+    };
+    pointer(&mut core, POINTER_DOWN, 60., mods);
+    pointer(&mut core, POINTER_MOVE, 72., 0);
+    assert_eq!(core.prefs.pen_stroke_width, 36.);
+    let overlay: serde_json::Value = serde_json::from_str(&core.build_overlay_json()).unwrap();
+    assert_eq!(overlay["cursor"]["resizing"], true);
+    assert_eq!(overlay["cursor"]["x"], 54.);
+    pointer(&mut core, POINTER_UP, 56., 0);
+    assert_eq!(core.prefs.pen_stroke_width, 4.);
+    pointer(&mut core, POINTER_DOWN, 60., mods);
+    pointer(&mut core, POINTER_MOVE, 90., mods);
+    pointer(&mut core, POINTER_CANCEL, 0., 0);
+    assert_eq!(core.prefs.pen_stroke_width, 4.);
+    assert_eq!(core.prefs.primary_color, color);
+    assert_eq!(core.active_doc().pixel_revision, revision);
+    assert!(core.active_doc().active_stroke.is_none());
+    pointer(&mut core, POINTER_DOWN, 60., mods | MOD_SECONDARY);
+    let overlay: serde_json::Value = serde_json::from_str(&core.build_overlay_json()).unwrap();
+    assert_eq!(overlay["cursor"]["resizing"], false);
+    drop(core);
+    fs::remove_dir_all(dir).unwrap();
+}

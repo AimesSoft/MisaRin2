@@ -370,6 +370,7 @@ private enum BridgeModifiers {
     static let alt: UInt32 = 2
     static let ctrl: UInt32 = 4
     static let meta: UInt32 = 8
+    static let secondary: UInt32 = 32
     static let space: UInt32 = 16
 }
 
@@ -401,6 +402,7 @@ private struct CanvasOverlayPayload: Decodable, Sendable {
         let x: Double
         let y: Double
         let diameter: Double
+        let resizing: Bool?
         let kind: String?
     }
 
@@ -2274,7 +2276,7 @@ private final class CanvasCursorLayerController {
             let kind = ov.cursor_kind ?? ov.cursor.kind ?? "brush"
             if kind == "brush" || kind == "crosshair" || kind == "eyedropper" || kind == "bucket" || kind == "wand" {
                 let center: CGPoint?
-                if let hoverPt = renderer.hoverViewPoint {
+                if ov.cursor.resizing != true, let hoverPt = renderer.hoverViewPoint {
                     center = hoverPt
                 } else if ov.cursor.visible {
                     center = renderer.canvasToView(
@@ -4738,7 +4740,7 @@ private final class CanvasSurfaceRenderer {
             return
         }
         let center: CGPoint
-        if let hoverPt = hoverViewPoint {
+        if overlay.cursor.resizing != true, let hoverPt = hoverViewPoint {
             center = hoverPt
         } else if overlay.cursor.visible {
             center = canvasToView(
@@ -5085,6 +5087,11 @@ private final class MacCanvasSurfaceView: NSView {
             stopCaretBlinkTimer()
             detachScreenObserver()
             detachKeyMonitor()
+            if pointerDown {
+                _ = misarin_bridge_pointer_event(BridgePointerKind.cancel, 0, 0, 0, 0, 0,
+                    activeStrokeIsStylus ? BridgeDeviceType.stylus : BridgeDeviceType.mouse,
+                    0, ProcessInfo.processInfo.systemUptime * 1000.0)
+            }
             spacePressed = false
             middlePanning = false
             toolPanning = false
@@ -6032,7 +6039,7 @@ private final class MacCanvasSurfaceView: NSView {
         }
         let canvasPt = renderer.viewToCanvas(local, viewSize: bounds.size)
         // Right-click triggers temporary eyedropper via Alt modifier bit.
-        let mods = modifierMask(for: event) | BridgeModifiers.alt
+        let mods = modifierMask(for: event) | BridgeModifiers.alt | BridgeModifiers.secondary
         _ = misarin_bridge_pointer_event(
             BridgePointerKind.down,
             Double(canvasPt.x),
@@ -6056,7 +6063,7 @@ private final class MacCanvasSurfaceView: NSView {
             cursorController.sync(renderer: renderer, viewSize: bounds.size)
         }
         let canvasPt = renderer.viewToCanvas(local, viewSize: bounds.size)
-        let mods = modifierMask(for: event) | BridgeModifiers.alt
+        let mods = modifierMask(for: event) | BridgeModifiers.alt | BridgeModifiers.secondary
         _ = misarin_bridge_pointer_event(
             BridgePointerKind.move,
             Double(canvasPt.x),
@@ -6080,7 +6087,7 @@ private final class MacCanvasSurfaceView: NSView {
             cursorController.sync(renderer: renderer, viewSize: bounds.size)
         }
         let canvasPt = renderer.viewToCanvas(local, viewSize: bounds.size)
-        let mods = modifierMask(for: event) | BridgeModifiers.alt
+        let mods = modifierMask(for: event) | BridgeModifiers.alt | BridgeModifiers.secondary
         _ = misarin_bridge_pointer_event(
             BridgePointerKind.up,
             Double(canvasPt.x),
@@ -6139,6 +6146,7 @@ private final class MacCanvasSurfaceView: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
+        guard !pointerDown else { return }
         renderer.hoverViewPoint = nil
         lastHoverInTextBounds = false
         NSCursor.arrow.set()
@@ -7395,13 +7403,22 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         return 0.0
     }
 
-    private func dispatchTouchSample(_ touch: UITouch, kind: UInt32) {
+    private func dispatchTouchSample(_ touch: UITouch, kind: UInt32, event: UIEvent?) {
+        var modifiers: UInt32 = 0
+        if let flags = event?.modifierFlags {
+            if flags.contains(.command) { modifiers |= BridgeModifiers.meta }
+            if flags.contains(.control) { modifiers |= BridgeModifiers.ctrl }
+            if flags.contains(.alternate) { modifiers |= BridgeModifiers.alt }
+            if flags.contains(.shift) { modifiers |= BridgeModifiers.shift }
+        }
+        if event?.buttonMask.contains(.secondary) == true { modifiers |= BridgeModifiers.secondary | BridgeModifiers.alt }
         let loc = touch.preciseLocation(in: self)
         renderer.hoverViewPoint = (kind == BridgePointerKind.up || kind == BridgePointerKind.cancel)
             ? nil
             : ((loc.x >= CanvasSurfaceRenderer.rulerThickness && loc.y >= CanvasSurfaceRenderer.rulerThickness) ? loc : nil)
         let canvasPt = renderer.viewToCanvas(loc, viewSize: bounds.size)
-        let dev: UInt32 = (touch.type == .pencil) ? BridgeDeviceType.stylus : BridgeDeviceType.touch
+        let dev: UInt32 = touch.type == .pencil ? BridgeDeviceType.stylus
+            : (touch.type == .indirectPointer ? BridgeDeviceType.mouse : BridgeDeviceType.touch)
         let pressure = normalizedPressure(for: touch)
         let (tiltX, tiltY) = tiltComponents(for: touch)
         let barrelRotationDeg = barrelRotationDegrees(for: touch)
@@ -7419,7 +7436,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             tiltY,
             barrelRotationDeg,
             dev,
-            0,
+            modifiers,
             tsMs
         )
     }
@@ -7448,7 +7465,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         // Two or more finger touches -> cancel any accidental finger stroke / tool nav and begin multi-touch gesture.
         if activeTouchOrder.count >= 2 && !touches.contains(where: { $0.type == .pencil }) {
             if let stroke = activeStrokeTouch, stroke.type != .pencil {
-                dispatchTouchSample(stroke, kind: BridgePointerKind.cancel)
+                dispatchTouchSample(stroke, kind: BridgePointerKind.cancel, event: event)
                 activeStrokeTouch = nil
             }
             if activeToolTouch != nil {
@@ -7492,7 +7509,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             activeStrokeTouch = pencil
             let samples = event?.coalescedTouches(for: pencil) ?? [pencil]
             for (idx, sample) in samples.enumerated() {
-                dispatchTouchSample(sample, kind: idx == 0 ? BridgePointerKind.down : BridgePointerKind.move)
+                dispatchTouchSample(sample, kind: idx == 0 ? BridgePointerKind.down : BridgePointerKind.move, event: event)
             }
             if renderer.hasMetalBackend {
                 cursorController.sync(renderer: renderer, viewSize: bounds.size)
@@ -7520,7 +7537,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
                 }
                 return
             }
-            if renderer.touchDrawingEnabled || renderer.activeTool == "text" {
+            if finger.type == .indirectPointer || renderer.touchDrawingEnabled || renderer.activeTool == "text" {
                 if isCanvasTextEditingActive() && finger.tapCount >= 2 {
                     let canvasPt = renderer.viewToCanvas(fLoc, viewSize: bounds.size)
                     if misarin_bridge_text_pointer_click(
@@ -7534,7 +7551,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
                     return
                 }
                 activeStrokeTouch = finger
-                dispatchTouchSample(finger, kind: BridgePointerKind.down)
+                dispatchTouchSample(finger, kind: BridgePointerKind.down, event: event)
                 if renderer.hasMetalBackend {
                     cursorController.sync(renderer: renderer, viewSize: bounds.size)
                 }
@@ -7575,7 +7592,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         if let stroke = activeStrokeTouch, touches.contains(stroke) {
             let samples = event?.coalescedTouches(for: stroke) ?? [stroke]
             for sample in samples {
-                dispatchTouchSample(sample, kind: BridgePointerKind.move)
+                dispatchTouchSample(sample, kind: BridgePointerKind.move, event: event)
             }
             if renderer.hasMetalBackend {
                 cursorController.sync(renderer: renderer, viewSize: bounds.size)
@@ -7622,9 +7639,9 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         if let stroke = activeStrokeTouch, touches.contains(stroke) {
             let samples = event?.coalescedTouches(for: stroke) ?? [stroke]
             for sample in samples.dropLast() {
-                dispatchTouchSample(sample, kind: BridgePointerKind.move)
+                dispatchTouchSample(sample, kind: BridgePointerKind.move, event: event)
             }
-            dispatchTouchSample(samples.last ?? stroke, kind: BridgePointerKind.up)
+            dispatchTouchSample(samples.last ?? stroke, kind: BridgePointerKind.up, event: event)
             activeStrokeTouch = nil
             if renderer.hasMetalBackend {
                 cursorController.sync(renderer: renderer, viewSize: bounds.size)
@@ -7684,7 +7701,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             resumeDisplayLink()
         }
         if let stroke = activeStrokeTouch, touches.contains(stroke) {
-            dispatchTouchSample(stroke, kind: BridgePointerKind.cancel)
+            dispatchTouchSample(stroke, kind: BridgePointerKind.cancel, event: event)
             activeStrokeTouch = nil
             if renderer.hasMetalBackend {
                 cursorController.sync(renderer: renderer, viewSize: bounds.size)

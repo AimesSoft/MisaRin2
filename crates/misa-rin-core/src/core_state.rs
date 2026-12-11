@@ -138,6 +138,8 @@ pub const MOD_ALT: u32 = 2;
 pub const MOD_CTRL: u32 = 4;
 pub const MOD_META: u32 = 8;
 pub const MOD_SPACE: u32 = 16;
+pub const MOD_SECONDARY: u32 = 32;
+pub const MOD_APPLE_HOST: u32 = 64;
 
 pub const GESTURE_PINCH_PAN_ROTATE: u32 = 0;
 pub const GESTURE_TWO_FINGER_TAP_UNDO: u32 = 1;
@@ -2364,6 +2366,7 @@ fn downsample_rgba_max_side(src: &[u8], w: u32, h: u32, max_side: u32) -> (u32, 
     (dw, dh, out)
 }
 
+mod brush_resize;
 mod streamline;
 pub(crate) use streamline::LiveStreamline;
 
@@ -2719,6 +2722,11 @@ pub struct CoreState {
     pub active_doc_index: usize,
     pub clipboard: Option<ClipboardPixels>,
 
+    brush_resize: Option<brush_resize::BrushResize>,
+    pub(crate) shortcut_profile: crate::shortcuts::ShortcutProfile,
+    pub(crate) shortcut_offer: Option<(String, String)>,
+    pub(crate) shortcut_conflict: String,
+    pub(crate) shortcut_query: String,
     pub active_tool: CanvasTool,
     pub previous_non_eraser_tool: CanvasTool,
     pub shape_variant: ShapeVariant,
@@ -3162,6 +3170,11 @@ impl CoreState {
         };
         let mut core = Self {
             assets_dir,
+            shortcut_profile: crate::shortcuts::ShortcutProfile::load(&user_data_dir),
+            shortcut_offer: None,
+            shortcut_conflict: String::new(),
+            shortcut_query: String::new(),
+            brush_resize: None,
             user_data_dir,
             preferences_path,
             prefs,
@@ -7613,6 +7626,10 @@ impl CoreState {
             && !matches!(self.active_tool, CanvasTool::Hand | CanvasTool::Rotate)
         {
             return (false, false, false);
+        }
+
+        if let Some(result) = self.handle_brush_resize(kind, Point2::new(x, y), device_type, modifiers) {
+            return result;
         }
 
         // Log stylus diagnostics (capped at 64 entries) when stylus events arrive.
@@ -13051,15 +13068,9 @@ impl CoreState {
         };
 
         let active_tool_str = Self::active_tool_id(&self.active_tool);
-        let cursor_kind_str = Self::cursor_kind_id(&self.active_tool, doc.free_transform.is_some());
-
-        let cursor_diameter = match self.active_tool {
-            CanvasTool::Eraser => self.prefs.eraser_stroke_width,
-            CanvasTool::Spray => self.prefs.spray_stroke_width,
-            CanvasTool::Smudge => self.prefs.smudge_stroke_width,
-            CanvasTool::Liquify => self.prefs.liquify_stroke_width,
-            CanvasTool::SelectionPen => self.selection_pen_size,
-            _ => self.prefs.pen_stroke_width,
+        let (cursor_center, cursor_diameter, resizing) = self.brush_cursor();
+        let cursor_kind_str = if resizing { "brush" } else {
+            Self::cursor_kind_id(&self.active_tool, doc.free_transform.is_some())
         };
 
         let sym_mode_str = match self.symmetry.mode {
@@ -13111,8 +13122,9 @@ impl CoreState {
             },
             "cursor": {
                 "visible": self.hover_active,
-                "x": self.hover_x,
-                "y": self.hover_y,
+                "x": cursor_center.x,
+                "y": cursor_center.y,
+                "resizing": resizing,
                 "diameter": cursor_diameter,
                 "kind": cursor_kind_str,
             },
@@ -14778,7 +14790,15 @@ impl CoreState {
             export_options: self.export_options.clone(),
             recent_projects: self.recent_projects.clone(),
             autosave_projects: self.autosave_projects.clone(),
+            keymap: self.shortcut_profile.keys(),
             preferences: PreferencesState {
+                shortcut_entries: if self.active_dialog == DialogKind::Preferences && self.preferences_tab == PreferencesTab::Shortcuts {
+                    self.shortcut_profile.entries(locale, &self.shortcut_query)
+                } else { Vec::new() },
+                can_reassign_shortcut: self.shortcut_offer.is_some(),
+                shortcut_conflict: self.shortcut_conflict.clone(),
+                shortcut_query: self.shortcut_query.clone(),
+                brush_drag: self.shortcut_profile.drag.clone(),
                 active_tab: self.preferences_tab.clone(),
                 locale: locale_from_pref(self.prefs.locale_override),
                 theme: theme_from_pref(self.prefs.theme_mode),

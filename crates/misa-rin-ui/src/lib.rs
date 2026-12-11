@@ -693,7 +693,7 @@ pub fn app(
                     CommandItem(
                         id: mb_prefs,
                         label: tr! { "zh-Hans" => "偏好设置…", "zh-Hant" => "偏好設定…", "en" => "Preferences…", "ja" => "環境設定…", "ko" => "환경설정…" },
-                        shortcut: "cmd+,",
+                        shortcut: app.keymap.mb_prefs,
                     ) => app.open_dialog(DialogKind::Preferences)
                 }
 
@@ -702,12 +702,12 @@ pub fn app(
                     CommandItem(
                         id: mb_new,
                         label: tr! { "zh-Hans" => "新建画布…", "zh-Hant" => "新建畫布…", "en" => "New Canvas…", "ja" => "新規キャンバス…", "ko" => "새 캔버스…" },
-                        shortcut: "cmd+n",
+                        shortcut: app.keymap.mb_new,
                     ) => app.open_dialog(DialogKind::NewCanvas)
                     CommandItem(
                         id: mb_open,
                         label: tr! { "zh-Hans" => "打开文件…", "zh-Hant" => "開啟檔案…", "en" => "Open…", "ja" => "開く…", "ko" => "열기…" },
-                        shortcut: "cmd+o",
+                        shortcut: app.keymap.mb_open,
                         pick: draft.open_file,
                         files: ".rin .psd .sai2 picture .svg .gpl .ase .aseprite",
                     ) => draft.open_pick_trigger.add(1)
@@ -723,19 +723,19 @@ pub fn app(
                     CommandItem(
                         id: mb_save,
                         label: tr! { "zh-Hans" => "保存工程 (.rin)", "zh-Hant" => "儲存專案 (.rin)", "en" => "Save (.rin)", "ja" => "保存 (.rin)", "ko" => "저장 (.rin)" },
-                        shortcut: "cmd+s",
+                        shortcut: app.keymap.mb_save,
                     ) => app.save_project()
                     CommandItem(
                         id: mb_save_as,
                         label: tr! { "zh-Hans" => "另存为 (.rin)…", "zh-Hant" => "另存新檔 (.rin)…", "en" => "Save As (.rin)…", "ja" => "別名で保存 (.rin)…", "ko" => "다른 이름으로 저장 (.rin)…" },
-                        shortcut: "cmd+shift+s",
+                        shortcut: app.keymap.mb_save_as,
                         save: draft.save_project_path,
                         suggested_name: tr! { "zh-Hans" => "project.rin", "zh-Hant" => "project.rin", "en" => "project.rin", "ja" => "project.rin", "ko" => "project.rin" },
                     ) => app.save_project_as(draft.save_project_path)
                     CommandItem(
                         id: mb_export,
                         label: tr! { "zh-Hans" => "导出作品…", "zh-Hant" => "匯出作品…", "en" => "Export…", "ja" => "書き出し…", "ko" => "내보내기…" },
-                        shortcut: "cmd+e",
+                        shortcut: app.keymap.mb_export,
                     ) => app.open_dialog(DialogKind::Export)
                     CommandItem(
                         id: mb_export_psd,
@@ -760,7 +760,7 @@ pub fn app(
                     CommandItem(
                         id: mb_close_tab,
                         label: tr! { "zh-Hans" => "关闭当前标签", "zh-Hant" => "關閉目前分頁", "en" => "Close Tab", "ja" => "タブを閉じる", "ko" => "탭 닫기" },
-                        shortcut: "cmd+w",
+                        shortcut: app.keymap.mb_close_tab,
                     ) => app.close_tab(app.active_tab_id)
                     if app.plugins.has_menu_file {
                         Divider
@@ -793,19 +793,19 @@ pub fn app(
                     CommandItem(
                         id: mb_cut,
                         label: tr! { "zh-Hans" => "剪切", "zh-Hant" => "剪下", "en" => "Cut", "ja" => "切り取り", "ko" => "잘라내기" },
-                        shortcut: "cmd+x",
+                        shortcut: app.keymap.mb_cut,
                         enabled: !app.text_tool.session_active,
                     ) => app.cut_selection()
                     CommandItem(
                         id: mb_copy,
                         label: tr! { "zh-Hans" => "复制", "zh-Hant" => "複製", "en" => "Copy", "ja" => "コピー", "ko" => "복사" },
-                        shortcut: "cmd+c",
+                        shortcut: app.keymap.mb_copy,
                         enabled: !app.text_tool.session_active,
                     ) => app.copy_selection()
                     CommandItem(
                         id: mb_paste,
                         label: tr! { "zh-Hans" => "粘贴为新图层", "zh-Hant" => "貼上為新圖層", "en" => "Paste as New Layer", "ja" => "新規レイヤーに貼り付け", "ko" => "새 레이어로 붙여넣기" },
-                        shortcut: "cmd+v",
+                        shortcut: app.keymap.mb_paste,
                         enabled: !app.text_tool.session_active,
                     ) => app.paste_as_new_layer()
                     CommandItem(
@@ -817,7 +817,7 @@ pub fn app(
                     CommandItem(
                         id: mb_free_transform,
                         label: tr! { "zh-Hans" => "自由变换", "zh-Hant" => "自由變形", "en" => "Free Transform", "ja" => "自由変形", "ko" => "자유 변형" },
-                        shortcut: "cmd+t",
+                        shortcut: app.keymap.mb_free_transform,
                         enabled: !app.text_tool.session_active,
                     ) => app.begin_free_transform()
                     if app.plugins.has_menu_edit {
@@ -883,17 +883,17 @@ pub fn app(
                     CommandItem(
                         id: mb_add_layer,
                         label: tr! { "zh-Hans" => "新建图层", "zh-Hant" => "新建圖層", "en" => "New Layer", "ja" => "新規レイヤー", "ko" => "새 레이어" },
-                        shortcut: "cmd+shift+n",
+                        shortcut: app.keymap.mb_add_layer,
                     ) => app.add_layer()
                     CommandItem(
                         id: mb_dup_layer,
                         label: tr! { "zh-Hans" => "复制图层", "zh-Hant" => "複製圖層", "en" => "Duplicate Layer", "ja" => "レイヤー複製", "ko" => "레이어 복제" },
-                        shortcut: "cmd+j",
+                        shortcut: app.keymap.mb_dup_layer,
                     ) => app.duplicate_layer(app.selected_layer_id)
                     CommandItem(
                         id: mb_merge_down,
                         label: tr! { "zh-Hans" => "向下合并", "zh-Hant" => "向下合併", "en" => "Merge Down", "ja" => "下のレイヤーと結合", "ko" => "아래로 병합" },
-                        shortcut: "cmd+shift+e",
+                        shortcut: app.keymap.mb_merge_down,
                     ) => app.merge_layer_down(app.selected_layer_id)
                     CommandItem(
                         id: mb_rast_txt,
@@ -930,19 +930,19 @@ pub fn app(
                     CommandItem(
                         id: mb_sel_all,
                         label: tr! { "zh-Hans" => "全选", "zh-Hant" => "全選", "en" => "Select All", "ja" => "すべて選択", "ko" => "모두 선택" },
-                        shortcut: "cmd+a",
+                        shortcut: app.keymap.mb_sel_all,
                         enabled: !app.text_tool.session_active,
                     ) => app.select_all()
                     CommandItem(
                         id: mb_desel,
                         label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "選択を解除", "ko" => "선택 해제" },
-                        shortcut: "cmd+d",
+                        shortcut: app.keymap.mb_desel,
                         enabled: app.selection.has_selection && !app.text_tool.session_active,
                     ) => app.deselect()
                     CommandItem(
                         id: mb_inv_sel,
                         label: tr! { "zh-Hans" => "反选", "zh-Hant" => "反選", "en" => "Invert Selection", "ja" => "選択範囲を反転", "ko" => "선택 반전" },
-                        shortcut: "cmd+shift+i",
+                        shortcut: app.keymap.mb_inv_sel,
                         enabled: app.selection.has_selection && !app.text_tool.session_active,
                     ) => app.invert_selection()
                     if app.plugins.has_menu_select {
@@ -971,7 +971,7 @@ pub fn app(
                     CommandItem(id: mb_f_cr, label: tr! { "zh-Hans" => "色彩范围减色…", "zh-Hant" => "色彩範圍減色…", "en" => "Color Range…", "ja" => "減色…", "ko" => "색상 범위 축소…" }) => app.begin_filter(FilterKind::ColorRange)
                     CommandItem(id: mb_f_bw, label: tr! { "zh-Hans" => "黑白调整…", "zh-Hant" => "黑白調整…", "en" => "Black & White…", "ja" => "白黒調整…", "ko" => "흑백 조정…" }) => app.begin_filter(FilterKind::BlackWhite)
                     CommandItem(id: mb_f_bin, label: tr! { "zh-Hans" => "二值化…", "zh-Hant" => "二值化…", "en" => "Binarize…", "ja" => "二値化…", "ko" => "이진화…" }) => app.begin_filter(FilterKind::Binarize)
-                    CommandItem(id: mb_f_scan, label: tr! { "zh-Hans" => "提取线稿（扫描纸绘）…", "zh-Hant" => "擷取線稿（掃描紙繪）…", "en" => "Extract Line Art (Scan Paper)…", "ja" => "線画抽出（紙スキャン）…", "ko" => "선화 추출 (스캔 종이)…" }, shortcut: "cmd+alt+p") => app.begin_filter(FilterKind::ScanPaperDrawing)
+                    CommandItem(id: mb_f_scan, label: tr! { "zh-Hans" => "提取线稿（扫描纸绘）…", "zh-Hant" => "擷取線稿（掃描紙繪）…", "en" => "Extract Line Art (Scan Paper)…", "ja" => "線画抽出（紙スキャン）…", "ko" => "선화 추출 (스캔 종이)…" }, shortcut: app.keymap.mb_f_scan) => app.begin_filter(FilterKind::ScanPaperDrawing)
                     CommandItem(id: mb_f_inv, label: tr! { "zh-Hans" => "颜色反相", "zh-Hant" => "顏色反相", "en" => "Invert Colors", "ja" => "階調の反転", "ko" => "색상 반전" }) => app.apply_invert_immediately()
                     if app.plugins.has_menu_filter {
                         Divider
@@ -1062,12 +1062,12 @@ pub fn app(
                         CommandItem(
                             id: mb_ref_snap,
                             label: tr! { "zh-Hans" => "创建参考图像", "zh-Hant" => "建立參考圖像", "en" => "Create Reference Image", "ja" => "参照画像を作成", "ko" => "레퍼런스 이미지 만들기" },
-                            shortcut: "cmd+shift+r",
+                            shortcut: app.keymap.mb_ref_snap,
                         ) => app.add_reference_from_canvas()
                         CommandItem(
                             id: mb_ref_file,
                             label: tr! { "zh-Hans" => "导入参考图像…", "zh-Hant" => "匯入參考圖像…", "en" => "Import Reference Image…", "ja" => "参照画像を読み込み…", "ko" => "레퍼런스 이미지 가져오기…" },
-                            shortcut: "cmd+alt+r",
+                            shortcut: app.keymap.mb_ref_file,
                             pick: draft.ref_image_file,
                             files: "picture",
                         ) => draft.ref_pick_trigger.add(1)
@@ -1236,7 +1236,7 @@ pub fn app(
                     CommandItem(
                         id: mb_cmd_pal,
                         label: tr! { "zh-Hans" => "命令面板…", "zh-Hant" => "命令面板…", "en" => "Command Palette…", "ja" => "コマンドパレット…", "ko" => "명령 팔레트…" },
-                        shortcut: "cmd+k",
+                        shortcut: app.keymap.mb_cmd_pal,
                         enabled: !app.text_tool.session_active,
                     ) => draft.command_palette_open.toggle()
                     if app.plugins.has_menu_workspace {

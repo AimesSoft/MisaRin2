@@ -20,6 +20,8 @@ const MOD_ALT = 2;
 const MOD_CTRL = 4;
 const MOD_META = 8;
 const MOD_SPACE = 16;
+const MOD_SECONDARY = 32;
+const MOD_APPLE_HOST = 64;
 
 const GESTURE_PINCH_PAN_ROTATE = 0;
 const GESTURE_TWO_FINGER_TAP_UNDO = 1;
@@ -742,6 +744,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     let m = 0;
     if (e.shiftKey) m |= MOD_SHIFT;
     if (e.altKey) m |= MOD_ALT;
+    if (/Mac|iPhone|iPad|iPod/.test(navigator.platform)) m |= MOD_APPLE_HOST;
     if (e.ctrlKey) m |= MOD_CTRL;
     if (e.metaKey) m |= MOD_META;
     if (state.spacePressed && !isTextEditing(bridge)) m |= MOD_SPACE;
@@ -939,6 +942,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       compositorCache.leftVisible = false;
     }
 
+    if (ov?.cursor?.resizing) pos = canvasToView(ov.cursor.x, ov.cursor.y);
     let cursorMode = "none";
     let brushRad = 0;
     if (
@@ -2797,7 +2801,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     }
 
     if (isRightClick) {
-      mods |= MOD_ALT;
+      mods |= MOD_ALT | MOD_SECONDARY;
     }
 
     const [cx, cy] = viewToCanvas(vx, vy);
@@ -2990,7 +2994,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
             ? info.barrelRotationDeg
             : parentInfo.barrelRotationDeg;
         let mods = eventModifiers(ev, bridge);
-        if (state.activePointerButton === 2) mods |= MOD_ALT;
+        if (state.activePointerButton === 2) mods |= MOD_ALT | MOD_SECONDARY;
         const ts =
           list.length > 1
             ? baseTs - (list.length - 1 - i) * 0.5

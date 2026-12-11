@@ -108,6 +108,9 @@ pub fn studio_workspace(
             if let Some(src) = draft.cube3d_texture_file {
                 Watch(value: draft.cube3d_texture_pick_trigger) => app.cube3d_set_active_face_texture_path(src.url)
             }
+            if let Some(src) = draft.import_shortcut_profile {
+                Watch(value: draft.shortcut_import_trigger) => app.import_shortcuts(src.url)
+            }
             if let Some(src) = draft.import_actions_file {
                 Watch(value: draft.actions_import_pick_trigger) => app.import_actions_file(src.url)
             }
@@ -151,30 +154,32 @@ pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) 
     ui! {
         Stack {
             // Global single-key tool shortcuts (all 17 tools) + 3 view proof keys + colors + command palette
-            Shortcut(key: "v", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::LayerAdjust)
-            Shortcut(key: "b", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Pen)
-            Shortcut(key: "y", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::PerspectivePen)
-            Shortcut(key: "j", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Spray)
-            Shortcut(key: "u", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Smudge)
-            Shortcut(key: "l", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Liquify)
-            Shortcut(key: "p", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::CurvePen)
-            Shortcut(key: "r", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Shape)
-            Shortcut(key: "e", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Eraser)
-            Shortcut(key: "g", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Bucket)
-            Shortcut(key: "w", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::MagicWand)
-            Shortcut(key: "i", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Eyedropper)
-            Shortcut(key: "m", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Selection)
-            Shortcut(key: "s", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::SelectionPen)
-            Shortcut(key: "t", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Text)
-            Shortcut(key: "h", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Hand)
-            Shortcut(key: "o", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Rotate)
-            Shortcut(key: "q", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.toggle_pixel_grid()
-            Shortcut(key: "k", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.toggle_black_white_preview()
-            Shortcut(key: "f", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.toggle_mirror_preview()
-            Shortcut(key: "x", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.swap_primary_secondary_colors()
-            Shortcut(key: "d", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.reset_default_colors()
-            Shortcut(key: "cmd+d", enabled: app.selection.has_selection && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.deselect()
-            Shortcut(key: "cmd+k", enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => draft.command_palette_open.toggle()
+            Shortcut(key: app.keymap.brush_smaller, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active && !app.free_transform.active) => app.step_brush_preset(false)
+            Shortcut(key: app.keymap.brush_larger, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active && !app.free_transform.active) => app.step_brush_preset(true)
+            Shortcut(key: app.keymap.tool_layer_adjust, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::LayerAdjust)
+            Shortcut(key: app.keymap.tool_pen, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Pen)
+            Shortcut(key: app.keymap.tool_perspective_pen, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::PerspectivePen)
+            Shortcut(key: app.keymap.tool_spray, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Spray)
+            Shortcut(key: app.keymap.tool_smudge, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Smudge)
+            Shortcut(key: app.keymap.tool_liquify, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Liquify)
+            Shortcut(key: app.keymap.tool_curve_pen, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::CurvePen)
+            Shortcut(key: app.keymap.tool_shape, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Shape)
+            Shortcut(key: app.keymap.tool_eraser, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Eraser)
+            Shortcut(key: app.keymap.tool_bucket, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Bucket)
+            Shortcut(key: app.keymap.tool_magic_wand, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::MagicWand)
+            Shortcut(key: app.keymap.tool_eyedropper, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Eyedropper)
+            Shortcut(key: app.keymap.tool_selection, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Selection)
+            Shortcut(key: app.keymap.tool_selection_pen, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::SelectionPen)
+            Shortcut(key: app.keymap.tool_text, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Text)
+            Shortcut(key: app.keymap.tool_hand, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Hand)
+            Shortcut(key: app.keymap.tool_rotate, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Rotate)
+            Shortcut(key: app.keymap.pixel_grid, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.toggle_pixel_grid()
+            Shortcut(key: app.keymap.grayscale, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.toggle_black_white_preview()
+            Shortcut(key: app.keymap.mirror, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.toggle_mirror_preview()
+            Shortcut(key: app.keymap.swap_colors, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.swap_primary_secondary_colors()
+            Shortcut(key: app.keymap.reset_colors, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.reset_default_colors()
+            Shortcut(key: app.keymap.mb_desel, enabled: app.selection.has_selection && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => app.deselect()
+            Shortcut(key: app.keymap.mb_cmd_pal, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => draft.command_palette_open.toggle()
 
             Shortcut(key: "return", enabled: app.free_transform.active && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.apply_free_transform()
             Shortcut(key: "escape", enabled: app.active_dialog != DialogKind::None && app.active_dialog != DialogKind::Filter) => app.close_dialog()
@@ -341,7 +346,7 @@ pub fn tablet_workspace(
                                 "ja" => "コマンド検索パネル",
                                 "ko" => "명령 검색 패널"
                             },
-                            keys: "cmd+k",
+                            keys: app.keymap.mb_cmd_pal,
                             detail: tr! {
                                 "zh-Hans" => "快速检索并执行绘图工具、滤镜、图层与视图等各项命令。",
                                 "zh-Hant" => "快速檢索並執行繪圖工具、濾鏡、圖層與檢視等各項命令。",
@@ -550,7 +555,7 @@ pub fn phone_workspace(
                                 "ja" => "左右反転プレビュー",
                                 "ko" => "좌우 반전 미리보기"
                             },
-                            keys: "f",
+                            keys: app.keymap.mirror,
                             detail: tr! {
                                 "zh-Hans" => "左右翻转画布显示用于检查构图与人体比例，不改变实际像素。",
                                 "zh-Hant" => "左右翻轉畫布顯示用於檢查構圖與人體比例，不改變實際像素。",
@@ -577,7 +582,7 @@ pub fn phone_workspace(
                                 "ja" => "作品を書き出す",
                                 "ko" => "작품 내보내기"
                             },
-                            keys: "cmd+e",
+                            keys: app.keymap.mb_export,
                             detail: tr! {
                                 "zh-Hans" => "打开导出设置，将当前画布导出为 PNG、WebP 或矢量 SVG 成品图。",
                                 "zh-Hant" => "開啟匯出設定，將目前畫布匯出為 PNG、WebP 或向量 SVG 成品圖。",
@@ -604,7 +609,7 @@ pub fn phone_workspace(
                                 "ja" => "コマンド検索パネル",
                                 "ko" => "명령 검색 패널"
                             },
-                            keys: "cmd+k",
+                            keys: app.keymap.mb_cmd_pal,
                             detail: tr! {
                                 "zh-Hans" => "快速检索并执行绘图工具、滤镜、图层与视图等各项命令。",
                                 "zh-Hant" => "快速檢索並執行繪圖工具、濾鏡、圖層與檢視等各項命令。",

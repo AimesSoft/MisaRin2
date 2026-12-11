@@ -577,7 +577,7 @@ pub mod misarin {
         Nearest,
     }
 
-    /// Four preference dialog tabs.
+    /// Preference dialog sections.
     #[value]
     pub enum PreferencesTab {
         #[label(tr! { "zh-Hans" => "常规", "zh-Hant" => "一般", "en" => "General", "ja" => "一般", "ko" => "일반" })]
@@ -588,6 +588,8 @@ pub mod misarin {
         BrushStylus,
         #[label(tr! { "zh-Hans" => "存储与诊断", "zh-Hant" => "儲存與診斷", "en" => "Storage & Diagnostics", "ja" => "ストレージ・診断", "ko" => "저장소 및 진단" })]
         StorageDiagnostics,
+        #[label(tr! { "zh-Hans" => "快捷键", "zh-Hant" => "快捷鍵", "en" => "Shortcuts", "ja" => "ショートカット", "ko" => "단축키" })]
+        Shortcuts,
     }
 
     /// All 14 modal dialogs + filter & Bedrock bake dialog routes.
@@ -1592,10 +1594,134 @@ pub mod misarin {
         pub preview_url: MediaSource,
     }
 
+    #[value]
+    pub struct ShortcutKeys {
+        #[content]
+        pub tool_layer_adjust: String,
+        #[content]
+        pub tool_pen: String,
+        #[content]
+        pub tool_perspective_pen: String,
+        #[content]
+        pub tool_spray: String,
+        #[content]
+        pub tool_smudge: String,
+        #[content]
+        pub tool_liquify: String,
+        #[content]
+        pub tool_curve_pen: String,
+        #[content]
+        pub tool_shape: String,
+        #[content]
+        pub tool_eraser: String,
+        #[content]
+        pub tool_bucket: String,
+        #[content]
+        pub tool_magic_wand: String,
+        #[content]
+        pub tool_eyedropper: String,
+        #[content]
+        pub tool_selection: String,
+        #[content]
+        pub tool_selection_pen: String,
+        #[content]
+        pub tool_text: String,
+        #[content]
+        pub tool_hand: String,
+        #[content]
+        pub tool_rotate: String,
+        #[content]
+        pub brush_smaller: String,
+        #[content]
+        pub brush_larger: String,
+        #[content]
+        pub pixel_grid: String,
+        #[content]
+        pub grayscale: String,
+        #[content]
+        pub mirror: String,
+        #[content]
+        pub swap_colors: String,
+        #[content]
+        pub reset_colors: String,
+        #[content]
+        pub mb_prefs: String,
+        #[content]
+        pub mb_new: String,
+        #[content]
+        pub mb_open: String,
+        #[content]
+        pub mb_save: String,
+        #[content]
+        pub mb_save_as: String,
+        #[content]
+        pub mb_export: String,
+        #[content]
+        pub mb_close_tab: String,
+        #[content]
+        pub mb_cut: String,
+        #[content]
+        pub mb_copy: String,
+        #[content]
+        pub mb_paste: String,
+        #[content]
+        pub mb_free_transform: String,
+        #[content]
+        pub mb_add_layer: String,
+        #[content]
+        pub mb_dup_layer: String,
+        #[content]
+        pub mb_merge_down: String,
+        #[content]
+        pub mb_sel_all: String,
+        #[content]
+        pub mb_desel: String,
+        #[content]
+        pub mb_inv_sel: String,
+        #[content]
+        pub mb_f_scan: String,
+        #[content]
+        pub mb_ref_snap: String,
+        #[content]
+        pub mb_ref_file: String,
+        #[content]
+        pub mb_cmd_pal: String,
+    }
+
+    #[value]
+    pub struct ShortcutEntry {
+        #[content]
+        pub id: String,
+        #[content]
+        pub label: String,
+        #[content]
+        pub keys: String,
+        #[content]
+        pub default_keys: String,
+        pub modified: bool,
+    }
+
+    #[value]
+    pub enum BrushDragBinding {
+        #[label(tr! { "zh-Hans" => "⌘ + ⌥ (Mac) / Ctrl + Alt", "zh-Hant" => "⌘ + ⌥ (Mac) / Ctrl + Alt", "en" => "⌘ + ⌥ (Mac) / Ctrl + Alt", "ja" => "⌘ + ⌥ (Mac) / Ctrl + Alt", "ko" => "⌘ + ⌥ (Mac) / Ctrl + Alt" })]
+        PrimaryAlt,
+        #[label(tr! { "zh-Hans" => "Shift + Alt / Option", "zh-Hant" => "Shift + Alt / Option", "en" => "Shift + Alt / Option", "ja" => "Shift + Alt / Option", "ko" => "Shift + Alt / Option" })]
+        ShiftAlt,
+        #[label(tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Off", "ja" => "オフ", "ko" => "끄기" })]
+        Disabled,
+    }
+
     /// Persistent application preferences (v45).
     #[value]
     pub struct PreferencesState {
         pub active_tab: PreferencesTab,
+        pub shortcut_entries: Vec<ShortcutEntry>,
+        #[content]
+        pub shortcut_query: String,
+        #[content]
+        pub shortcut_conflict: String,
+        pub brush_drag: BrushDragBinding,
+        pub can_reassign_shortcut: bool,
         pub locale: AppLocale,
         pub theme: AppThemeMode,
         pub dark_tone: DarkThemeTone,
@@ -2074,6 +2200,7 @@ pub mod misarin {
         pub autosave_projects: Vec<ProjectRecordInfo>,
         /// v45 preferences & stylus diagnostics.
         pub preferences: PreferencesState,
+        pub keymap: ShortcutKeys,
         /// Photoshop-style Actions panel, recording, playback, scripting & batch state.
         pub actions: ActionsState,
         /// External plugins runtime, dynamic menus, floating cards & declarative plugin modal state.
@@ -2151,6 +2278,14 @@ pub mod misarin {
         #[idempotent]
         fn set_pen_size_pos(&mut self, pos: f64) -> Result<(), CommandError>;
         /// Increment or decrement pen diameter by `delta` px within the active slider range.
+        fn step_brush_preset(&mut self, larger: bool) -> Result<(), CommandError>;
+        fn set_shortcut_query(&mut self, query: String) -> Result<(), CommandError>;
+        fn set_shortcut(&mut self, id: String, keys: String) -> Result<(), CommandError>;
+        fn reassign_shortcut(&mut self) -> Result<(), CommandError>;
+        fn import_shortcuts(&mut self, path: String) -> Result<(), CommandError>;
+        fn export_shortcuts(&mut self, path: String) -> Result<(), CommandError>;
+        fn reset_shortcuts(&mut self) -> Result<(), CommandError>;
+        fn set_brush_drag(&mut self, gesture: BrushDragBinding) -> Result<(), CommandError>;
         fn step_pen_size(&mut self, delta: f64) -> Result<(), CommandError>;
         /// Cycle pen stroke slider range (Compact -> Medium -> Full -> Huge).
         fn cycle_pen_slider_range(&mut self) -> Result<(), CommandError>;

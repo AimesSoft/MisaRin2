@@ -271,6 +271,7 @@ pub struct StudioDraft {
     #[initial(0.3)]
     pub scrub_stabilizer: f64,
     pub scrub_stabilizer_active: bool,
+    #[initial(0.0)]
     #[initial(50.0)]
     pub scrub_eraser_size: f64,
     pub scrub_eraser_size_active: bool,
@@ -388,6 +389,9 @@ pub struct StudioDraft {
     pub action_set_name: String,
     pub action_name: String,
     pub action_target_set_id: String,
+    pub import_shortcut_profile: Option<MediaSource>,
+    pub shortcut_import_trigger: i64,
+    pub shortcut_profile_path: String,
     pub action_shortcut: String,
     pub action_color: ActionLabelColor,
     pub action_playback_mode: ActionPlaybackMode,

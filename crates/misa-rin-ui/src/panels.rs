@@ -659,7 +659,7 @@ pub fn color_wheel_section(
                 }
                 Tooltip(
                     content: tr! { "zh-Hans" => "交换前背景色", "zh-Hant" => "交換前背景色", "en" => "Swap Foreground & Background", "ja" => "描画色と背景色を切替", "ko" => "전경색과 배경색 전환" },
-                    keys: "x",
+                    keys: app.keymap.swap_colors,
                 ) {
                     IconButton(
                         id: cw_swap_inline,
@@ -1838,7 +1838,7 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                 "ja" => "新規レイヤー",
                                 "ko" => "새 레이어"
                             },
-                            keys: "cmd+shift+n",
+                            keys: app.keymap.mb_add_layer,
                             detail: tr! {
                                 "zh-Hans" => "在当前图层上方插入一个空白透明图层，用于分步绘制线稿或上色。",
                                 "zh-Hant" => "在目前圖層上方插入一個空白透明圖層，用於分步繪製線稿或上色。",
@@ -1865,7 +1865,7 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                 "ja" => "レイヤーを複製",
                                 "ko" => "레이어 복제"
                             },
-                            keys: "cmd+j",
+                            keys: app.keymap.mb_dup_layer,
                             detail: tr! {
                                 "zh-Hans" => "完整复制当前图层内容与混合设置，新副本会创建在原图层上方。",
                                 "zh-Hant" => "完整複製目前圖層內容與混合設定，新副本會建立在原圖層上方。",
@@ -1892,7 +1892,7 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                 "ja" => "下のレイヤーと結合",
                                 "ko" => "아래 레이어와 병합"
                             },
-                            keys: "cmd+shift+e",
+                            keys: app.keymap.mb_merge_down,
                             detail: tr! {
                                 "zh-Hans" => "将当前图层与紧邻的下方图层合并为一层，并保留合成后的像素结果。",
                                 "zh-Hant" => "將目前圖層與緊鄰的下方圖層合併為一層，並保留合成後的像素結果。",
@@ -2221,7 +2221,7 @@ pub fn reference_and_3d_panel(
                         "ja" => "キャンバススナップ",
                         "ko" => "캔버스 스냅샷"
                     },
-                    keys: "cmd+shift+r",
+                    keys: app.keymap.mb_ref_snap,
                 ) {
                     Button(
                         id: ref_snap_btn,
@@ -2239,7 +2239,7 @@ pub fn reference_and_3d_panel(
                         "ja" => "参照画像を読み込む",
                         "ko" => "레퍼런스 이미지 가져오기"
                     },
-                    keys: "cmd+alt+r",
+                    keys: app.keymap.mb_ref_file,
                 ) {
                     Button(
                         id: ref_import_btn,

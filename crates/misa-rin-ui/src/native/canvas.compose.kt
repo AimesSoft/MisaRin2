@@ -53,6 +53,11 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
+import androidx.compose.ui.input.pointer.isAltPressed
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.isMetaPressed
+import androidx.compose.ui.input.pointer.isShiftPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
@@ -415,6 +420,7 @@ private const val TEXT_ACTION_DECREASE_LINE_HEIGHT = 26
 private const val TEXT_ACTION_TOGGLE_STRIKETHROUGH = 27
 
 private const val MOD_SHIFT = 1
+private const val MOD_SECONDARY = 32
 private const val MOD_ALT = 2
 private const val MOD_CTRL = 4
 private const val MOD_CMD = 8
@@ -593,6 +599,7 @@ private data class OverlayState(
     val pixelGridVisible: Boolean = false,
     val mirrorPreview: Boolean = false,
     val cursorVisible: Boolean = false,
+    val cursorResizing: Boolean = false,
     val cursorX: Double = 0.0,
     val cursorY: Double = 0.0,
     val cursorDiameter: Double = 8.0,
@@ -1026,6 +1033,7 @@ private class CanvasSurfaceHolder {
             rotationDeg = view?.optDouble("rotation_deg", overlay.rotationDeg) ?: overlay.rotationDeg,
             pixelGridVisible = view?.optBoolean("pixel_grid_visible", false) ?: false,
             mirrorPreview = view?.optBoolean("mirror_preview", false) ?: false,
+            cursorResizing = cursor?.optBoolean("resizing", false) ?: false,
             cursorVisible = cursor?.optBoolean("visible", false) ?: false,
             cursorX = cursor?.optDouble("x", 0.0) ?: 0.0,
             cursorY = cursor?.optDouble("y", 0.0) ?: 0.0,
@@ -1825,6 +1833,13 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                 PointerType.Mouse -> DEV_MOUSE
                                 else -> DEV_TOUCH
                             }
+                            val held = event.keyboardModifiers
+                            var pointerMods = 0
+                            if (held.isAltPressed) pointerMods = pointerMods or MOD_ALT
+                            if (held.isCtrlPressed) pointerMods = pointerMods or MOD_CTRL
+                            if (held.isMetaPressed) pointerMods = pointerMods or MOD_CMD
+                            if (held.isShiftPressed) pointerMods = pointerMods or MOD_SHIFT
+                            if (event.buttons.isSecondaryPressed) pointerMods = pointerMods or MOD_ALT or MOD_SECONDARY
                             val activeTool = holder.overlay.activeTool
                             val isTextEditing = MisaRinCanvasBridge.textIsEditing()
                             val effectiveSpace = spacePressed && !isTextEditing
@@ -1923,7 +1938,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                         stylusAxes.tiltY,
                                         stylusAxes.barrelRotationDeg,
                                         dev,
-                                        0,
+                                        pointerMods,
                                         nowMs,
                                     )
                                 }
@@ -2066,7 +2081,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                             hAxes.tiltY,
                                             hAxes.barrelRotationDeg,
                                             activeStrokeDev,
-                                            0,
+                                            pointerMods,
                                             hist.uptimeMillis.toDouble(),
                                         )
                                     }
@@ -2091,7 +2106,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                         stylusAxes.tiltY,
                                         stylusAxes.barrelRotationDeg,
                                         activeStrokeDev,
-                                        0,
+                                        pointerMods,
                                         nowMs,
                                     )
                                 }
@@ -2119,7 +2134,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                         stylusAxes.tiltY,
                                         stylusAxes.barrelRotationDeg,
                                         dev,
-                                        0,
+                                        pointerMods,
                                         nowMs,
                                     )
                                 }
@@ -2129,6 +2144,10 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                             }
                         }
                     } finally {
+                        if (activeStrokeId != null && !viewPanning && !viewRotating && !multiClickHold) {
+                            MisaRinCanvasBridge.nativePointerEvent(PTR_CANCEL, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                activeStrokeDev, 0, System.nanoTime() / 1_000_000.0)
+                        }
                         sprayState.active = false
                     }
                 }
@@ -2842,7 +2861,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
             }
 
             // 9. Tool-aware cursor overlay (uses local hover position so pure hover skips JSON parsing)
-            val cursorCenter = hoverViewPos ?: if (ov.cursorVisible) {
+            val cursorCenter = hoverViewPos.takeUnless { ov.cursorResizing } ?: if (ov.cursorVisible) {
                 holder.canvasToView(ov.cursorX, ov.cursorY, size, rulerPx)
             } else {
                 null

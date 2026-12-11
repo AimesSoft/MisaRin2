@@ -193,15 +193,7 @@ impl OverlayFingerprint {
             | (u8::from(doc.black_white_preview) << 1)
             | (u8::from(doc.mirror_preview) << 2)
             | (u8::from(doc.tile_preview) << 3);
-        let cursor_diam_bits = match core.active_tool {
-            CanvasTool::Eraser => core.prefs.eraser_stroke_width,
-            CanvasTool::Spray => core.prefs.spray_stroke_width,
-            CanvasTool::Smudge => core.prefs.smudge_stroke_width,
-            CanvasTool::Liquify => core.prefs.liquify_stroke_width,
-            CanvasTool::SelectionPen => core.selection_pen_size,
-            _ => core.prefs.pen_stroke_width,
-        }
-        .to_bits();
+        let cursor_diam_bits = core.brush_cursor().1.to_bits();
         let persp_mode = match doc.perspective.mode {
             misa_rin_creative::PerspectiveGuideMode::Off => 0,
             misa_rin_creative::PerspectiveGuideMode::OnePoint => 1,
@@ -1458,6 +1450,47 @@ impl misarin::Commands for MisaRinEngine {
             core.prefs.pen_stroke_width = log_pos_to_size(pos, min, max);
             core.save_preferences_best_effort();
             Ok(())
+        })
+    }
+
+    fn step_brush_preset(&mut self, larger: bool) -> Result<(), CommandError> {
+        self.with_core(true, |core| { core.step_brush_preset(larger); Ok(()) })
+    }
+
+    fn set_shortcut_query(&mut self, query: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| { core.shortcut_query = query; Ok(()) })
+    }
+
+    fn set_shortcut(&mut self, id: String, keys: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| core.change_shortcut(&id, &keys, false))
+    }
+
+    fn reassign_shortcut(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if let Some((id, keys)) = core.shortcut_offer.take() {
+                core.change_shortcut(&id, &keys, true)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn import_shortcuts(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| core.import_shortcuts(&path))
+    }
+
+    fn export_shortcuts(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| core.export_shortcuts(&path))
+    }
+
+    fn reset_shortcuts(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| core.save_shortcut_profile(Default::default()))
+    }
+
+    fn set_brush_drag(&mut self, gesture: misa_rin_protocol::misarin::BrushDragBinding) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let mut profile = core.shortcut_profile.clone();
+            profile.drag = gesture;
+            core.save_shortcut_profile(profile)
         })
     }
 
@@ -6758,6 +6791,7 @@ impl misarin::Commands for MisaRinEngine {
 
     fn reset_preferences_to_default(&mut self) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            core.save_shortcut_profile(Default::default())?;
             core.prefs = AppPreferences::default();
             core.appearance_tuning = AppearanceTuning::default();
             core.refresh_runtime_palette_cache();
@@ -7271,6 +7305,7 @@ impl misarin::Commands for MisaRinEngine {
         start_recording: bool,
     ) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            core.validate_action_shortcut(&shortcut, "")?;
             core.actions
                 .create_action(&set_id, &name, &shortcut, color, start_recording)
                 .map(|_| ())
@@ -7290,6 +7325,7 @@ impl misarin::Commands for MisaRinEngine {
         color: ActionLabelColor,
     ) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            core.validate_action_shortcut(&shortcut, &action_id)?;
             core.actions
                 .update_action_options(&action_id, &name, &shortcut, color)
                 .map_err(CommandError::invalid_params)?;

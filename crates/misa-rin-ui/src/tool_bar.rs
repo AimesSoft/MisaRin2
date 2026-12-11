@@ -159,7 +159,7 @@ pub fn document_tab_items(app: misarin::Client, tab_height: f64) -> impl View {
                                     "ja" => "タブを閉じる",
                                     "ko" => "탭 닫기",
                                 },
-                                keys: "cmd+w",
+                                keys: app.keymap.mb_close_tab,
                                 detail: tr! {
                                     "zh-Hans" => "关闭当前画布文档，若有未保存修改将先提示确认。",
                                     "zh-Hant" => "關閉目前畫布文件，若有未儲存修改將先提示確認。",
@@ -292,7 +292,7 @@ pub fn document_tab_items(app: misarin::Client, tab_height: f64) -> impl View {
                     "ja" => "新規キャンバス",
                     "ko" => "새 캔버스",
                 },
-                keys: "cmd+n",
+                keys: app.keymap.mb_new,
                 detail: tr! {
                     "zh-Hans" => "打开新建画布设置，自定义尺寸、背景色与工作预设。",
                     "zh-Hant" => "開啟新建畫布設定，自訂尺寸、背景色與工作預設。",
@@ -398,7 +398,7 @@ pub fn document_global_actions(app: misarin::Client, bar_height: f64) -> impl Vi
                     "ja" => "プロジェクトを保存 (.rin)",
                     "ko" => "프로젝트 저장 (.rin)",
                 },
-                keys: "cmd+s",
+                keys: app.keymap.mb_save,
                 detail: tr! {
                     "zh-Hans" => "将当前画布与完整图层结构保存为 .rin 工程文件。",
                     "zh-Hant" => "將目前畫布與完整圖層結構儲存為 .rin 專案檔。",
@@ -424,7 +424,7 @@ pub fn document_global_actions(app: misarin::Client, bar_height: f64) -> impl Vi
                     "ja" => "作品を書き出す",
                     "ko" => "작품 내보내기",
                 },
-                keys: "cmd+e",
+                keys: app.keymap.mb_export,
                 detail: tr! {
                     "zh-Hans" => "打开导出设置，输出 PNG、WebP 位图或矢量 SVG 成品。",
                     "zh-Hant" => "開啟匯出設定，輸出 PNG、WebP 點陣圖或向量 SVG 成品。",
@@ -709,7 +709,7 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                                             "ja" => "自由変形",
                                             "ko" => "자유 변형",
                                         },
-                                        keys: "cmd+t",
+                                        keys: app.keymap.mb_free_transform,
                                         detail: tr! {
                                             "zh-Hans" => "进入自由变换模式，对当前图层或选区进行缩放、旋转与移动。",
                                             "zh-Hant" => "進入自由變形模式，對目前圖層或選區進行縮放、旋轉與移動。",
@@ -931,7 +931,7 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                                     "ja" => "左右反転表示",
                                     "ko" => "좌우 반전 보기",
                                 },
-                                keys: "f",
+                                keys: app.keymap.mirror,
                                 detail: tr! {
                                     "zh-Hans" => "左右翻转画布视图以检查构图与人体比例，不修改原图像素。",
                                     "zh-Hant" => "左右翻轉畫布檢視以檢查構圖與人體比例，不修改原圖像素。",
@@ -957,7 +957,7 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                                     "ja" => "左右反転表示",
                                     "ko" => "좌우 반전 보기",
                                 },
-                                keys: "f",
+                                keys: app.keymap.mirror,
                                 detail: tr! {
                                     "zh-Hans" => "左右翻转画布视图以检查构图与人体比例，不修改原图像素。",
                                     "zh-Hant" => "左右翻轉畫布檢視以檢查構圖與人體比例，不修改原圖像素。",
@@ -989,7 +989,7 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                                     "ja" => "ピクセルグリッド",
                                     "ko" => "픽셀 격자",
                                 },
-                                keys: "q",
+                                keys: app.keymap.pixel_grid,
                                 detail: tr! {
                                     "zh-Hans" => "放大画布时显示单像素辅助网格线，便于像素画绘制与精细对齐。",
                                     "zh-Hant" => "放大畫布時顯示單像素輔助網格線，便於像素畫繪製與精細對齊。",
@@ -1015,7 +1015,7 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                                     "ja" => "ピクセルグリッド",
                                     "ko" => "픽셀 격자",
                                 },
-                                keys: "q",
+                                keys: app.keymap.pixel_grid,
                                 detail: tr! {
                                     "zh-Hans" => "放大画布时显示单像素辅助网格线，便于像素画绘制与精细对齐。",
                                     "zh-Hant" => "放大畫布時顯示單像素輔助網格線，便於像素畫繪製與精細對齊。",
@@ -1047,7 +1047,7 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                                     "ja" => "白黒校正",
                                     "ko" => "흑백 교정",
                                 },
-                                keys: "k",
+                                keys: app.keymap.grayscale,
                                 detail: tr! {
                                     "zh-Hans" => "以灰度视图预览画面明暗对比与素描关系，不改变图层颜色。",
                                     "zh-Hant" => "以灰階檢視預覽畫面明暗對比與素描關係，不改變圖層顏色。",
@@ -1073,7 +1073,7 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                                     "ja" => "白黒校正",
                                     "ko" => "흑백 교정",
                                 },
-                                keys: "k",
+                                keys: app.keymap.grayscale,
                                 detail: tr! {
                                     "zh-Hans" => "以灰度视图预览画面明暗对比与素描关系，不改变图层颜色。",
                                     "zh-Hant" => "以灰階檢視預覽畫面明暗對比與素描關係，不改變圖層顏色。",
@@ -3184,7 +3184,7 @@ pub fn selection_options_inline(app: misarin::Client, #[session] draft: StudioDr
                         "ja" => "選択を解除",
                         "ko" => "선택 해제",
                     },
-                    keys: "cmd+d",
+                    keys: app.keymap.mb_desel,
                     detail: tr! {
                         "zh-Hans" => "清除当前画布上的全部选区范围，恢复全图自由编辑。",
                         "zh-Hant" => "清除目前畫布上的全部選區範圍，恢復全圖自由編輯。",
@@ -4684,7 +4684,7 @@ pub fn left_tool_rail(app: misarin::Client) -> impl View {
                                     "ja" => "描画色と背景色を切替",
                                     "ko" => "전경색/배경색 전환",
                                 },
-                                keys: "x",
+                                keys: app.keymap.swap_colors,
                                 detail: tr! {
                                     "zh-Hans" => "一键互换当前前景色与背景色，方便双色交替上色与修补。",
                                     "zh-Hant" => "一鍵互換目前前景色與背景色，方便雙色交替上色與修補。",
@@ -4713,7 +4713,7 @@ pub fn left_tool_rail(app: misarin::Client) -> impl View {
                                     "ja" => "初期色（黒/白）に戻す",
                                     "ko" => "기본 흑백 복원",
                                 },
-                                keys: "d",
+                                keys: app.keymap.reset_colors,
                                 detail: tr! {
                                     "zh-Hans" => "将前景色重置为纯黑、背景色重置为纯白，快速回到默认配色。",
                                     "zh-Hant" => "將前景色重設為純黑、背景色重設為純白，快速回到預設配色。",
@@ -4862,7 +4862,7 @@ pub fn tablet_tool_rail(app: misarin::Client) -> impl View {
                         "ja" => "描画色と背景色を切替",
                         "ko" => "전경색/배경색 전환",
                     },
-                    keys: "x",
+                    keys: app.keymap.swap_colors,
                     detail: tr! {
                         "zh-Hans" => "一键互换当前前景色与背景色，方便双色交替上色与修补。",
                         "zh-Hant" => "一鍵互換目前前景色與背景色，方便雙色交替上色與修補。",
@@ -4939,7 +4939,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                         "ja" => "レイヤー移動",
                                         "ko" => "레이어 이동",
                                     },
-                                    keys: "v",
+                                    keys: app.keymap.tool_layer_adjust,
                                     detail: tr! {
                                         "zh-Hans" => "拖拽移动当前图层内容，可开启裁剪超界或进入自由变换。",
                                         "zh-Hant" => "拖曳移動目前圖層內容，可開啟裁剪超界或進入自由變形。",
@@ -4958,7 +4958,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                         "ja" => "ペン",
                                         "ko" => "펜",
                                     },
-                                    keys: "b",
+                                    keys: app.keymap.tool_pen,
                                     detail: tr! {
                                         "zh-Hans" => "使用当前笔刷绘制连续笔触，支持压感、防抖与流线控制。",
                                         "zh-Hant" => "使用目前筆刷繪製連續筆觸，支援筆壓、防手震與流線控制。",
@@ -4977,7 +4977,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                         "ja" => "パースペン",
                                         "ko" => "투시 펜",
                                     },
-                                    keys: "y",
+                                    keys: app.keymap.tool_perspective_pen,
                                     detail: tr! {
                                         "zh-Hans" => "沿透视尺辅助线绘制直线，先预览再落笔，确保精准对齐消失点。",
                                         "zh-Hant" => "沿透視尺輔助線繪製直線，先預覽再落筆，確保精準對齊消失點。",
@@ -4996,7 +4996,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                         "ja" => "エアブラシ",
                                         "ko" => "에어브러시",
                                     },
-                                    keys: "j",
+                                    keys: app.keymap.tool_spray,
                                     detail: tr! {
                                         "zh-Hans" => "喷洒柔和雾状渐变或颗粒喷溅色点，适合大面积铺色与质感叠加。",
                                         "zh-Hant" => "噴灑柔和霧狀漸層或顆粒噴濺色點，適合大面積鋪色與質感疊加。",
@@ -5015,7 +5015,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                         "ja" => "指先",
                                         "ko" => "문지르기",
                                     },
-                                    keys: "u",
+                                    keys: app.keymap.tool_smudge,
                                     detail: tr! {
                                         "zh-Hans" => "沿笔触拖拽并柔化颜色，适合处理明暗交界与硬边自然过渡。",
                                         "zh-Hant" => "沿筆觸拖曳並柔化顏色，適合處理明暗交界與硬邊自然過渡。",
@@ -5034,7 +5034,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                         "ja" => "ゆがみ",
                                         "ko" => "유동화",
                                     },
-                                    keys: "l",
+                                    keys: app.keymap.tool_liquify,
                                     detail: tr! {
                                         "zh-Hans" => "推拉并融合局部彩色像素，适合微调轮廓形变与色彩过渡。",
                                         "zh-Hant" => "推拉並融合局部彩色像素，適合微調輪廓形變與色彩過渡。",
@@ -5053,7 +5053,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                         "ja" => "曲線ペン",
                                         "ko" => "곡선 펜",
                                     },
-                                    keys: "p",
+                                    keys: app.keymap.tool_curve_pen,
                                     detail: tr! {
                                         "zh-Hans" => "通过放置锚点绘制平滑可编辑的曲线路径，确认后按当前笔刷落笔。",
                                         "zh-Hant" => "透過放置錨點繪製平滑可編輯的曲線路徑，確認後按目前筆刷落筆。",
@@ -5072,7 +5072,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                         "ja" => "図形",
                                         "ko" => "도형",
                                     },
-                                    keys: "r",
+                                    keys: app.keymap.tool_shape,
                                     detail: tr! {
                                         "zh-Hans" => "绘制矩形、椭圆、三角形或直线段，可自由切换描边轮廓与实心填充。",
                                         "zh-Hant" => "繪製矩形、橢圓、三角形或直線段，可自由切換描邊輪廓與實心填滿。",
@@ -5091,7 +5091,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                         "ja" => "消しゴム",
                                         "ko" => "지우개",
                                     },
-                                    keys: "e",
+                                    keys: app.keymap.tool_eraser,
                                     detail: tr! {
                                         "zh-Hans" => "擦除当前图层像素内容，支持精密刻度与多档量程调节尺寸。",
                                         "zh-Hant" => "擦除目前圖層像素內容，支援精密刻度與多檔量程調節尺寸。",
@@ -5110,7 +5110,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                         "ja" => "塗りつぶし",
                                         "ko" => "채우기",
                                     },
-                                    keys: "g",
+                                    keys: app.keymap.tool_bucket,
                                     detail: tr! {
                                         "zh-Hans" => "在闭合区域内填充当前前景色，支持容差、闭合间隙与吞并色线。",
                                         "zh-Hant" => "在閉合區域內填充目前前景色，支援容差、閉合間隙與吞併色線。",
@@ -5129,7 +5129,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                         "ja" => "自動選択",
                                         "ko" => "자동 선택",
                                     },
-                                    keys: "w",
+                                    keys: app.keymap.tool_magic_wand,
                                     detail: tr! {
                                         "zh-Hans" => "根据点击位置的颜色相似度自动生成选区，可调节容差范围。",
                                         "zh-Hant" => "根據點擊位置的顏色相似度自動產生選區，可調節容差範圍。",
@@ -5148,7 +5148,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                         "ja" => "スポイト",
                                         "ko" => "스포이드",
                                     },
-                                    keys: "i",
+                                    keys: app.keymap.tool_eyedropper,
                                     detail: tr! {
                                         "zh-Hans" => "拾取画布任意位置的颜色并立即设置为当前前景色。",
                                         "zh-Hant" => "拾取畫布任意位置的顏色並立即設為目前前景色。",
@@ -5167,7 +5167,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                         "ja" => "選択範囲",
                                         "ko" => "선택 영역",
                                     },
-                                    keys: "m",
+                                    keys: app.keymap.tool_selection,
                                     detail: tr! {
                                         "zh-Hans" => "创建矩形、椭圆或多边形套索选区，用于局部绘制、移动或裁剪。",
                                         "zh-Hant" => "建立矩形、橢圓或多邊形套索選區，用於局部繪製、移動或裁剪。",
@@ -5186,7 +5186,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                         "ja" => "選択ペン",
                                         "ko" => "선택 펜",
                                     },
-                                    keys: "s",
+                                    keys: app.keymap.tool_selection_pen,
                                     detail: tr! {
                                         "zh-Hans" => "像画笔一样自由涂抹创建选区，可调节笔刷尺寸并与现有选区叠加。",
                                         "zh-Hant" => "像畫筆一樣自由塗抹建立選區，可調節筆刷尺寸並與現有選區疊加。",
@@ -5205,7 +5205,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                         "ja" => "テキスト",
                                         "ko" => "텍스트",
                                     },
-                                    keys: "t",
+                                    keys: app.keymap.tool_text,
                                     detail: tr! {
                                         "zh-Hans" => "在画布上插入可编辑文本并切换字体样式，支持打开 3D 艺术字工坊。",
                                         "zh-Hant" => "在畫布上插入可編輯文字並切換字體樣式，支援開啟 3D 藝術字工坊。",
@@ -5224,7 +5224,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                         "ja" => "手のひら",
                                         "ko" => "손바닥",
                                     },
-                                    keys: "h",
+                                    keys: app.keymap.tool_hand,
                                     detail: tr! {
                                         "zh-Hans" => "按住拖拽画布平移视图，快速浏览大尺寸画布的不同局部区域。",
                                         "zh-Hant" => "按住拖曳畫布平移檢視，快速瀏覽大尺寸畫布的不同局部區域。",
@@ -5243,7 +5243,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                         "ja" => "回転表示",
                                         "ko" => "화면 회전",
                                     },
-                                    keys: "o",
+                                    keys: app.keymap.tool_rotate,
                                     detail: tr! {
                                         "zh-Hans" => "自由旋转画布预览角度以配合顺手运笔方向，不会修改原图像素。",
                                         "zh-Hant" => "自由旋轉畫布預覽角度以配合順手運筆方向，不會修改原圖像素。",
@@ -5317,7 +5317,7 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                         "ja" => "レイヤー移動",
                         "ko" => "레이어 이동",
                     },
-                    keys: "v",
+                    keys: app.keymap.tool_layer_adjust,
                     detail: tr! {
                         "zh-Hans" => "拖拽移动当前图层内容，可开启裁剪超界或进入自由变换。",
                         "zh-Hant" => "拖曳移動目前圖層內容，可開啟裁剪超界或進入自由變形。",
@@ -5338,7 +5338,7 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                         "ja" => "ペン",
                         "ko" => "펜",
                     },
-                    keys: "b",
+                    keys: app.keymap.tool_pen,
                     detail: tr! {
                         "zh-Hans" => "使用当前笔刷绘制连续笔触，支持压感、防抖与流线控制。",
                         "zh-Hant" => "使用目前筆刷繪製連續筆觸，支援筆壓、防手震與流線控制。",
@@ -5359,7 +5359,7 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                         "ja" => "パースペン",
                         "ko" => "투시 펜",
                     },
-                    keys: "y",
+                    keys: app.keymap.tool_perspective_pen,
                     detail: tr! {
                         "zh-Hans" => "沿透视尺辅助线绘制直线，先预览再落笔，确保精准对齐消失点。",
                         "zh-Hant" => "沿透視尺輔助線繪製直線，先預覽再落筆，確保精準對齊消失點。",
@@ -5380,7 +5380,7 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                         "ja" => "エアブラシ",
                         "ko" => "에어브러시",
                     },
-                    keys: "j",
+                    keys: app.keymap.tool_spray,
                     detail: tr! {
                         "zh-Hans" => "喷洒柔和雾状渐变或颗粒喷溅色点，适合大面积铺色与质感叠加。",
                         "zh-Hant" => "噴灑柔和霧狀漸層或顆粒噴濺色點，適合大面積鋪色與質感疊加。",
@@ -5401,7 +5401,7 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                         "ja" => "指先",
                         "ko" => "문지르기",
                     },
-                    keys: "u",
+                    keys: app.keymap.tool_smudge,
                     detail: tr! {
                         "zh-Hans" => "沿笔触拖拽并柔化颜色，适合处理明暗交界与硬边自然过渡。",
                         "zh-Hant" => "沿筆觸拖曳並柔化顏色，適合處理明暗交界與硬邊自然過渡。",
@@ -5422,7 +5422,7 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                         "ja" => "ゆがみ",
                         "ko" => "유동화",
                     },
-                    keys: "l",
+                    keys: app.keymap.tool_liquify,
                     detail: tr! {
                         "zh-Hans" => "推拉并融合局部彩色像素，适合微调轮廓形变与色彩过渡。",
                         "zh-Hant" => "推拉並融合局部彩色像素，適合微調輪廓形變與色彩過渡。",
@@ -5443,7 +5443,7 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                         "ja" => "曲線ペン",
                         "ko" => "곡선 펜",
                     },
-                    keys: "p",
+                    keys: app.keymap.tool_curve_pen,
                     detail: tr! {
                         "zh-Hans" => "通过放置锚点绘制平滑可编辑的曲线路径，确认后按当前笔刷落笔。",
                         "zh-Hant" => "透過放置錨點繪製平滑可編輯的曲線路徑，確認後按目前筆刷落筆。",
@@ -5464,7 +5464,7 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                         "ja" => "図形",
                         "ko" => "도형",
                     },
-                    keys: "r",
+                    keys: app.keymap.tool_shape,
                     detail: tr! {
                         "zh-Hans" => "绘制矩形、椭圆、三角形或直线段，可自由切换描边轮廓与实心填充。",
                         "zh-Hant" => "繪製矩形、橢圓、三角形或直線段，可自由切換描邊輪廓與實心填滿。",
@@ -5485,7 +5485,7 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                         "ja" => "消しゴム",
                         "ko" => "지우개",
                     },
-                    keys: "e",
+                    keys: app.keymap.tool_eraser,
                     detail: tr! {
                         "zh-Hans" => "擦除当前图层像素内容，支持精密刻度与多档量程调节尺寸。",
                         "zh-Hant" => "擦除目前圖層像素內容，支援精密刻度與多檔量程調節尺寸。",
@@ -5506,7 +5506,7 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                         "ja" => "塗りつぶし",
                         "ko" => "채우기",
                     },
-                    keys: "g",
+                    keys: app.keymap.tool_bucket,
                     detail: tr! {
                         "zh-Hans" => "在闭合区域内填充当前前景色，支持容差、闭合间隙与吞并色线。",
                         "zh-Hant" => "在閉合區域內填充目前前景色，支援容差、閉合間隙與吞併色線。",
@@ -5527,7 +5527,7 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                         "ja" => "自動選択",
                         "ko" => "자동 선택",
                     },
-                    keys: "w",
+                    keys: app.keymap.tool_magic_wand,
                     detail: tr! {
                         "zh-Hans" => "根据点击位置的颜色相似度自动生成选区，可调节容差范围。",
                         "zh-Hant" => "根據點擊位置的顏色相似度自動產生選區，可調節容差範圍。",
@@ -5548,7 +5548,7 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                         "ja" => "スポイト",
                         "ko" => "스포이드",
                     },
-                    keys: "i",
+                    keys: app.keymap.tool_eyedropper,
                     detail: tr! {
                         "zh-Hans" => "拾取画布任意位置的颜色并立即设置为当前前景色。",
                         "zh-Hant" => "拾取畫布任意位置的顏色並立即設為目前前景色。",
@@ -5569,7 +5569,7 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                         "ja" => "選択範囲",
                         "ko" => "선택 영역",
                     },
-                    keys: "m",
+                    keys: app.keymap.tool_selection,
                     detail: tr! {
                         "zh-Hans" => "创建矩形、椭圆或多边形套索选区，用于局部绘制、移动或裁剪。",
                         "zh-Hant" => "建立矩形、橢圓或多邊形套索選區，用於局部繪製、移動或裁剪。",
@@ -5590,7 +5590,7 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                         "ja" => "選択ペン",
                         "ko" => "선택 펜",
                     },
-                    keys: "s",
+                    keys: app.keymap.tool_selection_pen,
                     detail: tr! {
                         "zh-Hans" => "像画笔一样自由涂抹创建选区，可调节笔刷尺寸并与现有选区叠加。",
                         "zh-Hant" => "像畫筆一樣自由塗抹建立選區，可調節筆刷尺寸並與現有選區疊加。",
@@ -5611,7 +5611,7 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                         "ja" => "テキスト",
                         "ko" => "텍스트",
                     },
-                    keys: "t",
+                    keys: app.keymap.tool_text,
                     detail: tr! {
                         "zh-Hans" => "在画布上插入可编辑文本并切换字体样式，支持打开 3D 艺术字工坊。",
                         "zh-Hant" => "在畫布上插入可編輯文字並切換字體樣式，支援開啟 3D 藝術字工坊。",
@@ -5632,7 +5632,7 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                         "ja" => "手のひら",
                         "ko" => "손바닥",
                     },
-                    keys: "h",
+                    keys: app.keymap.tool_hand,
                     detail: tr! {
                         "zh-Hans" => "按住拖拽画布平移视图，快速浏览大尺寸画布的不同局部区域。",
                         "zh-Hant" => "按住拖曳畫布平移檢視，快速瀏覽大尺寸畫布的不同局部區域。",
@@ -5653,7 +5653,7 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                         "ja" => "回転表示",
                         "ko" => "화면 회전",
                     },
-                    keys: "o",
+                    keys: app.keymap.tool_rotate,
                     detail: tr! {
                         "zh-Hans" => "自由旋转画布预览角度以配合顺手运笔方向，不会修改原图像素。",
                         "zh-Hant" => "自由旋轉畫布預覽角度以配合順手運筆方向，不會修改原圖像素。",
@@ -5682,7 +5682,7 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                         "ja" => "レイヤー移動",
                         "ko" => "레이어 이동",
                     },
-                    keys: "v",
+                    keys: app.keymap.tool_layer_adjust,
                     detail: tr! {
                         "zh-Hans" => "拖拽移动当前图层内容，可开启裁剪超界或进入自由变换。",
                         "zh-Hant" => "拖曳移動目前圖層內容，可開啟裁剪超界或進入自由變形。",
@@ -5703,7 +5703,7 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                         "ja" => "ペン",
                         "ko" => "펜",
                     },
-                    keys: "b",
+                    keys: app.keymap.tool_pen,
                     detail: tr! {
                         "zh-Hans" => "使用当前笔刷绘制连续笔触，支持压感、防抖与流线控制。",
                         "zh-Hant" => "使用目前筆刷繪製連續筆觸，支援筆壓、防手震與流線控制。",
@@ -5724,7 +5724,7 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                         "ja" => "パースペン",
                         "ko" => "투시 펜",
                     },
-                    keys: "y",
+                    keys: app.keymap.tool_perspective_pen,
                     detail: tr! {
                         "zh-Hans" => "沿透视尺辅助线绘制直线，先预览再落笔，确保精准对齐消失点。",
                         "zh-Hant" => "沿透視尺輔助線繪製直線，先預覽再落筆，確保精準對齊消失點。",
@@ -5745,7 +5745,7 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                         "ja" => "エアブラシ",
                         "ko" => "에어브러시",
                     },
-                    keys: "j",
+                    keys: app.keymap.tool_spray,
                     detail: tr! {
                         "zh-Hans" => "喷洒柔和雾状渐变或颗粒喷溅色点，适合大面积铺色与质感叠加。",
                         "zh-Hant" => "噴灑柔和霧狀漸層或顆粒噴濺色點，適合大面積鋪色與質感疊加。",
@@ -5766,7 +5766,7 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                         "ja" => "指先",
                         "ko" => "문지르기",
                     },
-                    keys: "u",
+                    keys: app.keymap.tool_smudge,
                     detail: tr! {
                         "zh-Hans" => "沿笔触拖拽并柔化颜色，适合处理明暗交界与硬边自然过渡。",
                         "zh-Hant" => "沿筆觸拖曳並柔化顏色，適合處理明暗交界與硬邊自然過渡。",
@@ -5787,7 +5787,7 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                         "ja" => "ゆがみ",
                         "ko" => "유동화",
                     },
-                    keys: "l",
+                    keys: app.keymap.tool_liquify,
                     detail: tr! {
                         "zh-Hans" => "推拉并融合局部彩色像素，适合微调轮廓形变与色彩过渡。",
                         "zh-Hant" => "推拉並融合局部彩色像素，適合微調輪廓形變與色彩過渡。",
@@ -5808,7 +5808,7 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                         "ja" => "曲線ペン",
                         "ko" => "곡선 펜",
                     },
-                    keys: "p",
+                    keys: app.keymap.tool_curve_pen,
                     detail: tr! {
                         "zh-Hans" => "通过放置锚点绘制平滑可编辑的曲线路径，确认后按当前笔刷落笔。",
                         "zh-Hant" => "透過放置錨點繪製平滑可編輯的曲線路徑，確認後按目前筆刷落筆。",
@@ -5829,7 +5829,7 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                         "ja" => "図形",
                         "ko" => "도형",
                     },
-                    keys: "r",
+                    keys: app.keymap.tool_shape,
                     detail: tr! {
                         "zh-Hans" => "绘制矩形、椭圆、三角形或直线段，可自由切换描边轮廓与实心填充。",
                         "zh-Hant" => "繪製矩形、橢圓、三角形或直線段，可自由切換描邊輪廓與實心填滿。",
@@ -5850,7 +5850,7 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                         "ja" => "消しゴム",
                         "ko" => "지우개",
                     },
-                    keys: "e",
+                    keys: app.keymap.tool_eraser,
                     detail: tr! {
                         "zh-Hans" => "擦除当前图层像素内容，支持精密刻度与多档量程调节尺寸。",
                         "zh-Hant" => "擦除目前圖層像素內容，支援精密刻度與多檔量程調節尺寸。",
@@ -5871,7 +5871,7 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                         "ja" => "塗りつぶし",
                         "ko" => "채우기",
                     },
-                    keys: "g",
+                    keys: app.keymap.tool_bucket,
                     detail: tr! {
                         "zh-Hans" => "在闭合区域内填充当前前景色，支持容差、闭合间隙与吞并色线。",
                         "zh-Hant" => "在閉合區域內填充目前前景色，支援容差、閉合間隙與吞併色線。",
@@ -5892,7 +5892,7 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                         "ja" => "自動選択",
                         "ko" => "자동 선택",
                     },
-                    keys: "w",
+                    keys: app.keymap.tool_magic_wand,
                     detail: tr! {
                         "zh-Hans" => "根据点击位置的颜色相似度自动生成选区，可调节容差范围。",
                         "zh-Hant" => "根據點擊位置的顏色相似度自動產生選區，可調節容差範圍。",
@@ -5913,7 +5913,7 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                         "ja" => "スポイト",
                         "ko" => "스포이드",
                     },
-                    keys: "i",
+                    keys: app.keymap.tool_eyedropper,
                     detail: tr! {
                         "zh-Hans" => "拾取画布任意位置的颜色并立即设置为当前前景色。",
                         "zh-Hant" => "拾取畫布任意位置的顏色並立即設為目前前景色。",
@@ -5934,7 +5934,7 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                         "ja" => "選択範囲",
                         "ko" => "선택 영역",
                     },
-                    keys: "m",
+                    keys: app.keymap.tool_selection,
                     detail: tr! {
                         "zh-Hans" => "创建矩形、椭圆或多边形套索选区，用于局部绘制、移动或裁剪。",
                         "zh-Hant" => "建立矩形、橢圓或多邊形套索選區，用於局部繪製、移動或裁剪。",
@@ -5955,7 +5955,7 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                         "ja" => "選択ペン",
                         "ko" => "선택 펜",
                     },
-                    keys: "s",
+                    keys: app.keymap.tool_selection_pen,
                     detail: tr! {
                         "zh-Hans" => "像画笔一样自由涂抹创建选区，可调节笔刷尺寸并与现有选区叠加。",
                         "zh-Hant" => "像畫筆一樣自由塗抹建立選區，可調節筆刷尺寸並與現有選區疊加。",
@@ -5976,7 +5976,7 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                         "ja" => "テキスト",
                         "ko" => "텍스트",
                     },
-                    keys: "t",
+                    keys: app.keymap.tool_text,
                     detail: tr! {
                         "zh-Hans" => "在画布上插入可编辑文本并切换字体样式，支持打开 3D 艺术字工坊。",
                         "zh-Hant" => "在畫布上插入可編輯文字並切換字體樣式，支援開啟 3D 藝術字工坊。",
@@ -5997,7 +5997,7 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                         "ja" => "手のひら",
                         "ko" => "손바닥",
                     },
-                    keys: "h",
+                    keys: app.keymap.tool_hand,
                     detail: tr! {
                         "zh-Hans" => "按住拖拽画布平移视图，快速浏览大尺寸画布的不同局部区域。",
                         "zh-Hant" => "按住拖曳畫布平移檢視，快速瀏覽大尺寸畫布的不同局部區域。",
@@ -6018,7 +6018,7 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                         "ja" => "回転表示",
                         "ko" => "화면 회전",
                     },
-                    keys: "o",
+                    keys: app.keymap.tool_rotate,
                     detail: tr! {
                         "zh-Hans" => "自由旋转画布预览角度以配合顺手运笔方向，不会修改原图像素。",
                         "zh-Hant" => "自由旋轉畫布預覽角度以配合順手運筆方向，不會修改原圖像素。",

@@ -1,0 +1,106 @@
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import kotlin.math.PI
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+private fun gray(byte: Int) = androidx.compose.ui.graphics.Color(byte, byte, byte)
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun NativeContent(props: Props, actions: Actions, theme: Theme) {
+    val on = props.penStreamline
+    val t = remember { Animatable(if (on) 1f else 0f) }
+    LaunchedEffect(on) {
+        t.animateTo(if (on) 1f else 0f, tween(115, easing = Easing { u ->
+            val v = 1f - u
+            1f - v * v * v
+        }))
+    }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val hovered by interaction.collectIsHoveredAsState()
+    var hintOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(hovered) {
+        if (hovered) { kotlinx.coroutines.delay(380); hintOpen = true } else { hintOpen = false }
+    }
+    val status = if (on) props.onText else props.offText
+    Box(Modifier.size(106.dp, 28.dp)
+        .hoverable(interaction)
+        .combinedClickable(interactionSource = interaction, indication = null, role = Role.Switch,
+            onLongClick = { hintOpen = true }, onClick = { actions.setPenStreamline(!on) })
+        .semantics(mergeDescendants = true) {
+            contentDescription = props.penStreamlineLabel
+            toggleableState = ToggleableState(on)
+        }) {
+        Canvas(Modifier.matchParentSize()) {
+            val k = 1.dp.toPx()
+            val radius = CornerRadius(1.5f * k)
+            val bounds = Size(105*k, 27*k)
+            drawRoundRect(gray(if (pressed) 57 else if (hovered) 48 else 40), Offset(k/2,k/2), bounds, radius)
+            drawRoundRect(gray(if (pressed) 236 else if (hovered) 140 else 86), Offset(k/2,k/2), bounds, radius, style = Stroke(k))
+            val progress = t.value.toDouble()
+            val path = Path()
+            for (edge in 0..1) for (i in 0..56) {
+                val u = (if (edge == 0) i else 56-i) / 56.0
+                val env = sin(PI*u)
+                val x = (39 + 38*u).toFloat()*k
+                val y = 14 - 3.9*sin(2*PI*u) + 2.55*(1-progress)*env*sin(9*PI*u)
+                val r = 0.5 + 1.1*env*(0.65 + 0.35*progress)
+                val yy = (if (edge == 0) y-r else y+r).toFloat()*k
+                if (edge == 0 && i == 0) path.moveTo(x,yy) else path.lineTo(x,yy)
+            }
+            path.close()
+            drawPath(path, gray((150 + 82*progress).roundToInt()))
+            drawRect(gray(82), Offset(82*k,5*k), Size(k,18*k))
+        }
+        BasicText(props.caption, Modifier.align(Alignment.CenterStart).offset(x=6.dp),
+            style=TextStyle(color=gray(188), fontSize=12.sp))
+        Box(Modifier.align(Alignment.CenterEnd).size(24.dp,28.dp), contentAlignment=Alignment.Center) {
+            BasicText(status, style=TextStyle(color=gray(if (on) 236 else 188), fontSize=12.sp))
+        }
+        if (hintOpen) {
+            val dy = with(androidx.compose.ui.platform.LocalDensity.current) { 35.dp.roundToPx() }
+            Popup(Alignment.TopStart, offset=IntOffset(0,dy), onDismissRequest={ hintOpen=false },
+                properties=PopupProperties(focusable=true)) {
+                Column(Modifier.sizeIn(maxWidth=242.dp).background(gray(41), RoundedCornerShape(4.dp)).padding(10.dp)) {
+                    BasicText(props.penStreamlineLabel, style=TextStyle(color=gray(238),fontSize=13.sp))
+                    BasicText(props.hint, style=TextStyle(color=gray(208),fontSize=12.sp))
+                }
+            }
+        }
+    }
+}

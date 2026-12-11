@@ -1,0 +1,293 @@
+//! Real-time streamline. A closed fitting window seals the corresponding ink;
+//! only the remaining Hermite spans and the predicted tip are drawn for a frame.
+use super::{
+    ActiveStrokeSession, BrushDrawParams, CoreState, CubicSmoothSample, LiveDocument,
+    MonotonicInstant, Point2,
+};
+use std::ops::Range;
+
+const WINDOW_MS: f64 = 44.0;
+const PREDICTION_LIFETIME_MS: f64 = 32.0;
+
+pub(crate) struct LiveStreamline {
+    points: Vec<CubicSmoothSample>,
+    fixed: usize,
+    zoom: f64,
+    arrival: MonotonicInstant,
+}
+
+impl LiveStreamline {
+    pub(super) fn new(zoom: f64) -> Self {
+        Self {
+            points: Vec::new(),
+            fixed: 0,
+            zoom: zoom.clamp(0.05, 64.0),
+            arrival: MonotonicInstant::now(),
+        }
+    }
+
+    fn fit(&self, i: usize) -> CubicSmoothSample {
+        let pts = &self.points;
+        let p = pts[i];
+        if i == 0 || i + 1 == pts.len() {
+            return p;
+        }
+        let first = pts.partition_point(|q| q.timestamp_ms <= p.timestamp_ms - WINDOW_MS);
+        let end = pts.partition_point(|q| q.timestamp_ms < p.timestamp_ms + WINDOW_MS);
+        let (mut sw, mut st, mut stt) = (0.0, 0.0, 0.0);
+        let (mut offset, mut slope) = (Point2::ZERO, Point2::ZERO);
+        for j in first..end {
+            let q = pts[j];
+            let t = (q.timestamp_ms - p.timestamp_ms) / WINDOW_MS;
+            let interval = (pts[(j + 1).min(pts.len() - 1)].timestamp_ms
+                - pts[j.saturating_sub(1)].timestamp_ms)
+                * 0.5;
+            let w = interval.clamp(0.05, WINDOW_MS) * (1.0 - t * t).powi(2);
+            let delta = q.pos.sub(p.pos);
+            sw += w;
+            st += w * t;
+            stt += w * t * t;
+            offset = offset.add(delta.scale(w));
+            slope = slope.add(delta.scale(w * t));
+        }
+        let det = sw * stt - st * st;
+        if det < 1e-8 {
+            return p;
+        }
+        let correction = offset.scale(stt).sub(slope.scale(st)).scale(1.0 / det);
+        let before = p.pos.sub(pts[first].pos);
+        let after = pts[end - 1].pos.sub(p.pos);
+        let gain = if before.length().min(after.length()) * self.zoom > 4.0 {
+            let alignment =
+                (before.x * after.x + before.y * after.y) / (before.length() * after.length());
+            ((alignment + 0.85) / 0.85).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let gain = gain.min(12.0 / (self.zoom * correction.length()).max(0.001));
+        CubicSmoothSample {
+            pos: p.pos.add(correction.scale(gain)),
+            ..p
+        }
+    }
+
+    fn stable_end(&self) -> usize {
+        let mut end = self.fixed;
+        let latest = self.points.last().unwrap().timestamp_ms;
+        while end + 3 < self.points.len() && self.points[end + 2].timestamp_ms + WINDOW_MS < latest
+        {
+            end += 1;
+        }
+        end
+    }
+
+    fn advance(&mut self, end: usize) {
+        self.fixed = end;
+        if end < 2 {
+            return;
+        }
+        // The first tangent needs knot end-1, and its first time weight needs
+        // one sample outside the left edge of that knot's fitting window.
+        let earliest = self.points[end - 1].timestamp_ms - WINDOW_MS;
+        let remove = self
+            .points
+            .partition_point(|p| p.timestamp_ms <= earliest)
+            .saturating_sub(1);
+        self.points.drain(..remove);
+        self.fixed -= remove;
+    }
+
+    fn prediction(&self, age_ms: f64) -> Option<CubicSmoothSample> {
+        if self.points.len() < 2 || age_ms >= PREDICTION_LIFETIME_MS {
+            return None;
+        }
+        let end = *self.points.last()?;
+        let from = self.points[..self.points.len() - 1]
+            .iter()
+            .rev()
+            .find(|p| end.timestamp_ms - p.timestamp_ms >= 10.0)
+            .unwrap_or(&self.points[0]);
+        let ms = end.timestamp_ms - from.timestamp_ms;
+        let delta = end.pos.sub(from.pos);
+        let length = delta.length() * self.zoom;
+        if !(1.0..=40.0).contains(&ms) || length < 0.3 || end.pressure <= 0.0 {
+            return None;
+        }
+        let fraction = (10.0 / ms).min(20.0 / length) * (1.0 - age_ms / PREDICTION_LIFETIME_MS);
+        Some(CubicSmoothSample {
+            pos: end.pos.add(delta.scale(fraction)),
+            ..end
+        })
+    }
+
+    fn tangent(&self, a: Point2, b: Point2, c: Point2) -> Point2 {
+        let u = b.sub(a);
+        let v = c.sub(b);
+        let unit = |p: Point2| {
+            if p.length() > 0.0 {
+                p.scale(1.0 / p.length())
+            } else {
+                Point2::ZERO
+            }
+        };
+        if u.length() * self.zoom < 0.001 {
+            return unit(v);
+        }
+        if v.length() * self.zoom < 0.001 {
+            return unit(u);
+        }
+        unit(u).add(unit(v)).scale(0.5)
+    }
+
+    fn draw(
+        &self,
+        core: &mut CoreState,
+        session: &mut ActiveStrokeSession,
+        range: Range<usize>,
+        params: BrushDrawParams,
+    ) {
+        if range.is_empty() {
+            return;
+        }
+        let last = self.points.len() - 1;
+        let mut a = self.fit(range.start.saturating_sub(1));
+        let mut b = self.fit(range.start);
+        let mut c = self.fit(range.start + 1);
+        for i in range {
+            let d = self.fit((i + 2).min(last));
+            let arm = b.pos.distance(c.pos) / 3.0;
+            let c1 = b.pos.add(self.tangent(a.pos, b.pos, c.pos).scale(arm));
+            let c2 = c.pos.sub(self.tangent(b.pos, c.pos, d.pos).scale(arm));
+            core.draw_cubic_controls(session, b, c, c1, c2, None, params);
+            (a, b, c) = (b, c, d);
+        }
+    }
+}
+
+impl CoreState {
+    pub(super) fn feed_streamline(
+        &mut self,
+        session: &mut ActiveStrokeSession,
+        sample: CubicSmoothSample,
+        params: BrushDrawParams,
+    ) {
+        let mut line = session.streamline.take().unwrap();
+        if line.points.is_empty() {
+            line.points
+                .push(self.stroke_smoother.smooth_previous.unwrap());
+        }
+        self.stroke_smoother.smooth_older = line.points.last().copied();
+        self.stroke_smoother.smooth_previous = Some(sample);
+        line.points.push(sample);
+        line.arrival = MonotonicInstant::now();
+        let end = line.stable_end();
+        line.draw(self, session, line.fixed..end, params);
+        line.advance(end);
+        session.last_point = sample.pos;
+        session.last_radius = sample.radius;
+        session.has_curve_control = true;
+        session.streamline = Some(line);
+        crate::native_bridge::bump_pixel_revision();
+    }
+
+    pub(super) fn finish_streamline(
+        &mut self,
+        session: &mut ActiveStrokeSession,
+        params: BrushDrawParams,
+    ) {
+        let line = session.streamline.take().unwrap();
+        if let Some(p) = line.points.last() {
+            line.draw(self, session, line.fixed..line.points.len() - 1, params);
+            session.last_point = p.pos;
+            session.last_radius = p.radius;
+        }
+        crate::native_bridge::bump_pixel_revision();
+    }
+
+    /// Pull the native presenter's dirty BGRA rectangle, including live streamline ink.
+    pub fn write_canvas_dirty_bgra(
+        &mut self,
+        output: Option<&mut [u8]>,
+        force_full: bool,
+    ) -> (i32, u32, u32, u32, u32, u32, u32) {
+        self.with_canvas_preview(|doc| doc.write_dirty_bgra_premul_into(output, force_full))
+    }
+
+    /// Present the revisable tail using the real brush and layer composition. The
+    /// temporary pixel and brush state exists only for the duration of this pull.
+    pub(crate) fn with_canvas_preview<R>(
+        &mut self,
+        present: impl FnOnce(&mut LiveDocument) -> R,
+    ) -> R {
+        let active = self
+            .active_doc()
+            .active_stroke
+            .as_ref()
+            .and_then(|s| s.streamline.as_ref())
+            .is_some_and(|line| line.points.len() >= 2);
+        if !active {
+            return present(self.active_doc_mut());
+        }
+        let mut session = self.active_doc_mut().active_stroke.take().unwrap();
+        let line = session.streamline.take().unwrap();
+        let params = self.effective_brush_draw_params();
+        let last = line.points.len() - 1;
+        let age = line.arrival.elapsed().as_secs_f64() * 1000.0;
+        let prediction = line.prediction(age);
+        let checkpoint = (
+            session.seed,
+            session.dab_index,
+            session.stroke_distance_px,
+            session.stroke_residual,
+            session.last_point,
+            session.last_radius,
+            session.hollow_stamp_points.len(),
+            session.taper_path_samples.len(),
+            session.smudge_state.clone(),
+        );
+        if !self
+            .active_doc_mut()
+            .begin_brush_preview(&session.layer_id, params.is_hollow_active(session.is_erase))
+        {
+            session.streamline = Some(line);
+            self.active_doc_mut().active_stroke = Some(session);
+            return present(self.active_doc_mut());
+        }
+        line.draw(self, &mut session, line.fixed..last, params);
+        if let Some(tip) = prediction {
+            let end = line.points[last];
+            let delta = tip.pos.sub(end.pos).scale(1.0 / 3.0);
+            self.draw_cubic_controls(
+                &mut session,
+                end,
+                tip,
+                end.pos.add(delta),
+                tip.pos.sub(delta),
+                None,
+                params,
+            );
+            session.last_point = tip.pos;
+            crate::native_bridge::request_prediction_frame();
+        }
+        self.flush_stroke_end_stamp(&mut session, params);
+        let frame = present(self.active_doc_mut());
+        self.active_doc_mut().end_brush_preview();
+        let (seed, index, distance, residual, point, radius, hollow_len, taper_len, smudge) =
+            checkpoint;
+        session.seed = seed;
+        session.dab_index = index;
+        session.stroke_distance_px = distance;
+        session.stroke_residual = residual;
+        session.last_point = point;
+        session.last_radius = radius;
+        session.hollow_stamp_points.truncate(hollow_len);
+        session.taper_path_samples.truncate(taper_len);
+        session.smudge_state = smudge;
+        session.streamline = Some(line);
+        self.active_doc_mut().active_stroke = Some(session);
+        frame
+    }
+}
+
+#[cfg(test)]
+mod tests;

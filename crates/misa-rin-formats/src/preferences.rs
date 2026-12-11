@@ -521,7 +521,7 @@ impl Default for AppPreferences {
             spray_stroke_slider_range: PenStrokeSliderRange::Huge,
             eraser_stroke_slider_range: PenStrokeSliderRange::Medium,
             stroke_stabilizer_strength: 0.0,
-            streamline_strength: 0.0,
+            streamline_strength: 1.0,
             brush_shape: BrushShape::Circle,
             brush_random_rotation_enabled: false,
             hollow_stroke_enabled: false,
@@ -622,7 +622,7 @@ impl AppPreferences {
         self.stroke_stabilizer_strength =
             round_ratio(clamp_finite(self.stroke_stabilizer_strength, 0.0, 0.0, 1.0));
         self.streamline_strength =
-            round_ratio(clamp_finite(self.streamline_strength, 0.0, 0.0, 1.0));
+            round_ratio(clamp_finite(self.streamline_strength, 1.0, 0.0, 1.0));
         self.hollow_stroke_ratio =
             round_ratio(clamp_finite(self.hollow_stroke_ratio, 0.7, 0.0, 1.0));
         self.pen_antialias_level = self.pen_antialias_level.min(9);

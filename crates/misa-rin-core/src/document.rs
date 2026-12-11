@@ -589,6 +589,20 @@ pub enum HistoryEntry {
     Perspective(PerspectiveDelta),
 }
 
+// A presentation-only fork of the active stroke recorder. Only tiles touched by
+// the revisable tail copy pixels and Wash state. The main recorder stays intact.
+struct BrushPreview {
+    base: StrokeTileRecorder,
+    restore: Vec<SavedTile>,
+    layer_index: usize,
+    content_bbox: Option<(u32, u32, u32, u32)>,
+    bbox_dirty: bool,
+    overflow: Option<LayerOverflowBuffer>,
+    thumb_dirty: bool,
+    pixel_gen: u64,
+    bounds: Option<(i32, i32, i32, i32)>,
+}
+
 /// Active per-stroke 64×64 tile recorder. Captures each modified tile's original pixels
 /// lazily before its first write, keeping `LiveLayer::pixels`'s `Arc::strong_count` at 1
 /// throughout the entire stroke so `POINTER_DOWN` / `POINTER_MOVE` never deep-copy the full layer.
@@ -993,8 +1007,7 @@ pub struct ActiveStrokeSession {
     pub start_raw_pressure: f64,
     pub smoothed_stylus_pressure: Option<f64>,
     pub sharp_peak_enabled: bool,
-    pub streamline_recording: bool,
-    pub streamline_samples: Vec<f32>,
+    pub(crate) streamline: Option<crate::core_state::LiveStreamline>,
     pub taper_ends_recording: bool,
     pub taper_path_samples: Vec<f32>,
     pub pre_stroke_pixels: Option<Arc<Vec<u32>>>,
@@ -1085,6 +1098,7 @@ pub struct LiveDocument {
     pub undo_stack: VecDeque<HistoryEntry>,
     pub redo_stack: Vec<HistoryEntry>,
     pub tile_undo_recorder: Option<StrokeTileRecorder>,
+    brush_preview: Option<BrushPreview>,
     /// Unique revision id of the document's current history node.
     pub history_revision: u64,
     /// History revision corresponding to the last saved/opened clean state.
@@ -1171,6 +1185,7 @@ impl LiveDocument {
             undo_stack: VecDeque::new(),
             redo_stack: Vec::new(),
             tile_undo_recorder: None,
+            brush_preview: None,
             history_revision: 0,
             saved_history_revision: Some(0),
             next_history_revision: 1,
@@ -1294,6 +1309,7 @@ impl LiveDocument {
             undo_stack: VecDeque::new(),
             redo_stack: Vec::new(),
             tile_undo_recorder: None,
+            brush_preview: None,
             history_revision: 0,
             saved_history_revision: Some(0),
             next_history_revision: 1,
@@ -1482,6 +1498,13 @@ impl LiveDocument {
         };
         self.dirty_rect = union(self.dirty_rect);
         self.present_dirty_rect = union(self.present_dirty_rect);
+        if let Some(preview) = self.brush_preview.as_mut() {
+            preview.bounds = Some(match preview.bounds {
+                Some((a, b, c, d)) => (a.min(x0), b.min(y0), c.max(x1), d.max(y1)),
+                None => (x0, y0, x1, y1),
+            });
+            return;
+        }
         self.pixel_revision = self.pixel_revision.saturating_add(1);
         crate::native_bridge::bump_pixel_revision();
     }
@@ -1490,6 +1513,9 @@ impl LiveDocument {
     /// while preserving the three-tier composite cache.
     pub fn mark_changed_rect(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, mark_dirty: bool) {
         self.mark_dirty_rect(x0, y0, x1, y1);
+        if self.brush_preview.is_some() {
+            return;
+        }
         self.revision = self.revision.saturating_add(1);
         self.updated_at_micros = now_micros();
         if mark_dirty {
@@ -1778,14 +1804,7 @@ impl LiveDocument {
     }
 
     /// Lazily snapshot any unrecorded 64×64 tiles overlapping `[x0, x1) × [y0, y1)` BEFORE pixel writes.
-    pub fn record_tile_undo_rect(
-        &mut self,
-        layer_id: &str,
-        x0: i32,
-        y0: i32,
-        x1: i32,
-        y1: i32,
-    ) {
+    pub fn record_tile_undo_rect(&mut self, layer_id: &str, x0: i32, y0: i32, x1: i32, y1: i32) {
         let Some(rec) = self.tile_undo_recorder.as_mut() else {
             return;
         };
@@ -1838,15 +1857,120 @@ impl LiveDocument {
                 }
                 let slot = rec.tiles.len() as u32;
                 rec.set_tile_slot(tx, ty, slot);
-                rec.tiles.push(SavedTile {
+                let current = SavedTile {
                     tx,
                     ty,
                     w: tw,
                     h: th,
                     pixels: tile_px,
-                });
+                };
+                if let Some(preview) = self.brush_preview.as_mut() {
+                    let base = &preview.base;
+                    let index = base.tile_indices[(ty * base.tiles_x + tx) as usize] as usize;
+                    // Wash uses the pre-stroke color plus accumulated coverage.
+                    // Seed both from the stable stroke wherever the two overlap.
+                    let original = base.tiles.get(index).unwrap_or(&current).clone();
+                    if !base.wash_coverage.is_empty() {
+                        rec.wash_coverage.push(
+                            base.wash_coverage
+                                .get(index)
+                                .cloned()
+                                .unwrap_or_else(|| vec![0; current.pixels.len()]),
+                        );
+                    }
+                    if !base.wash_alpha16.is_empty() {
+                        rec.wash_alpha16.push(
+                            base.wash_alpha16
+                                .get(index)
+                                .cloned()
+                                .unwrap_or_else(|| vec![0; current.pixels.len()]),
+                        );
+                    }
+                    preview.restore.push(current);
+                    rec.tiles.push(original);
+                } else {
+                    rec.tiles.push(current);
+                }
             }
         }
+    }
+
+    pub(crate) fn begin_brush_preview(&mut self, layer_id: &str, hollow: bool) -> bool {
+        let Some(idx) = self.layer_index(layer_id) else {
+            return false;
+        };
+        let Some(base) = self.tile_undo_recorder.take() else {
+            return false;
+        };
+        if base.layer_id != layer_id || (base.width, base.height) != (self.width, self.height) {
+            self.tile_undo_recorder = Some(base);
+            return false;
+        }
+        let layer = &self.layers[idx];
+        let mut temp = StrokeTileRecorder::new(
+            layer_id.to_owned(),
+            self.width,
+            self.height,
+            base.before_content_bbox,
+            base.before_content_bbox_dirty,
+            base.before_overflow.clone(),
+        );
+        temp.wash_average_opacity = base.wash_average_opacity;
+        // The hollow brush restores the complete pre-stroke footprint before
+        // its outer/inner passes. Prime that footprint in the fork as well.
+        let hollow_tiles: Vec<_> = if hollow {
+            base.tiles.iter().map(|t| (t.tx, t.ty)).collect()
+        } else {
+            Vec::new()
+        };
+        self.tile_undo_recorder = Some(temp);
+        self.brush_preview = Some(BrushPreview {
+            base,
+            restore: Vec::new(),
+            layer_index: idx,
+            content_bbox: layer.content_bbox,
+            bbox_dirty: layer.content_bbox_dirty,
+            overflow: layer.overflow.clone(),
+            thumb_dirty: layer.thumb_dirty,
+            pixel_gen: layer.pixel_gen,
+            bounds: None,
+        });
+        for (tx, ty) in hollow_tiles {
+            let x = (tx * UNDO_TILE_SIZE) as i32;
+            let y = (ty * UNDO_TILE_SIZE) as i32;
+            self.record_tile_undo_rect(layer_id, x, y, x + 1, y + 1);
+        }
+        true
+    }
+
+    pub(crate) fn end_brush_preview(&mut self) {
+        // The next composite/present must also erase the OLD tail, including
+        // on a reversal, cancel or release where the new dirty area is smaller.
+        if let Some((x0, y0, x1, y1)) = self.brush_preview.as_ref().and_then(|p| p.bounds) {
+            self.mark_dirty_rect(x0, y0, x1, y1);
+        }
+        let preview = self.brush_preview.take().unwrap();
+        let layer = &mut self.layers[preview.layer_index];
+        if !preview.restore.is_empty() {
+            let pixels = layer.pixels_mut_raw();
+            for tile in preview.restore {
+                let x = (tile.tx * UNDO_TILE_SIZE) as usize;
+                let y = (tile.ty * UNDO_TILE_SIZE) as usize;
+                for (row, src) in tile.pixels.chunks_exact(tile.w as usize).enumerate() {
+                    let offset = (y + row) * self.width as usize + x;
+                    pixels[offset..offset + src.len()].copy_from_slice(src);
+                }
+            }
+        }
+        layer.content_bbox = preview.content_bbox;
+        layer.content_bbox_dirty = preview.bbox_dirty;
+        layer.overflow = preview.overflow;
+        layer.thumb_dirty = preview.thumb_dirty;
+        layer.pixel_gen = preview.pixel_gen;
+        if layer.id != self.selected_layer_id {
+            self.invalidate_tier_cache();
+        }
+        self.tile_undo_recorder = Some(preview.base);
     }
 
     /// Restore the active stroke's backed-up tiles in-place WITHOUT closing `tile_undo_recorder`.

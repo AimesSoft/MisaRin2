@@ -1572,6 +1572,10 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn set_streamline_enabled(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.set_streamline_strength(if enabled { 1.0 } else { 0.0 })
+    }
+
     fn set_streamline_strength(&mut self, strength: f64) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.prefs.streamline_strength = round_ratio(strength);

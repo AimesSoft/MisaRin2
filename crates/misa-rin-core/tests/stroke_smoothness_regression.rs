@@ -1213,7 +1213,7 @@ fn test_stylus_dynamic_promotion_and_stabilizer_pressure_sync() {
 }
 
 #[test]
-fn test_streamline_rerasterize_tile_dirty_rect_zero_pixel_mismatch() {
+fn test_streamline_live_tail_dirty_rect_zero_pixel_mismatch() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("streamline_dirty_sync");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
@@ -1235,12 +1235,11 @@ fn test_streamline_rerasterize_tile_dirty_rect_zero_pixel_mismatch() {
                       force_full: bool| {
         let core = engine.shared_core();
         let mut g = core.lock().unwrap();
-        let doc = g.active_doc_mut();
         let (mut st, w, _, mut rx, mut ry, mut rw, mut rh) =
-            doc.write_dirty_bgra_premul_into(Some(scratch.as_mut_slice()), force_full);
+            g.write_canvas_dirty_bgra(Some(scratch.as_mut_slice()), force_full);
         if st < 0 {
             scratch.resize((-st) as usize, 0);
-            let res = doc.write_dirty_bgra_premul_into(Some(scratch.as_mut_slice()), force_full);
+            let res = g.write_canvas_dirty_bgra(Some(scratch.as_mut_slice()), force_full);
             st = res.0;
             rx = res.3;
             ry = res.4;
@@ -1261,7 +1260,7 @@ fn test_streamline_rerasterize_tile_dirty_rect_zero_pixel_mismatch() {
     sync_dirty(&mut engine, &mut presented, &mut scratch, true);
 
     // Draw a fast high-curvature zig-zag crossing multiple 64x64 tile boundaries so
-    // Streamline post-stroke re-rasterization moves the stroke far from live samples.
+    // Each frame must remove the old streamline tail and the extrapolated tip.
     let pts = [
         (40.0, 200.0, 0.1),
         (110.0, 70.0, 0.8),
@@ -1300,7 +1299,7 @@ fn test_streamline_rerasterize_tile_dirty_rect_zero_pixel_mismatch() {
         .count();
     assert_eq!(
         mismatch, 0,
-        "Streamline 重栅格化后增量脏区呈现必须与全量画布 0 像素误差，不得留下 Tile 竖直切边残片"
+        "流线抬笔后增量脏区呈现必须与全量画布 0 像素误差，不得留下 Tile 竖直切边残片"
     );
 
     let _ = fs::remove_dir_all(&dir);

@@ -271,9 +271,6 @@ pub struct StudioDraft {
     #[initial(0.3)]
     pub scrub_stabilizer: f64,
     pub scrub_stabilizer_active: bool,
-    #[initial(0.0)]
-    pub scrub_streamline: f64,
-    pub scrub_streamline_active: bool,
     #[initial(50.0)]
     pub scrub_eraser_size: f64,
     pub scrub_eraser_size_active: bool,

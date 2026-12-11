@@ -26,7 +26,6 @@ use misa_rin_creative::{gpu_pathtracer::gpu_safe_batch_spp, GpuPathTracerContext
 #[cfg(target_family = "wasm")]
 use misa_rin_creative::{GpuPathTraceScenePacket, ProgressiveBakeSession};
 use misa_rin_engine::{
-    api::cpu_brush::cpu_brush_apply_streamline_samples,
     brush_math::{
         apply_hsv_jitter, directional_spacing, pixel_rand01, StrokeSampleInfo, StrokeSpeedSmoother,
     },
@@ -2364,6 +2363,9 @@ fn downsample_rgba_max_side(src: &[u8], w: u32, h: u32, max_side: u32) -> (u32, 
     }
     (dw, dh, out)
 }
+
+mod streamline;
+pub(crate) use streamline::LiveStreamline;
 
 /// Sample point buffered by the 3-point cubic Bezier tangent smoother.
 #[derive(Clone, Copy, Debug)]
@@ -7868,6 +7870,7 @@ impl CoreState {
                 effective_tool,
                 Point2::new(x, y),
                 mapped_pressure,
+                timestamp_ms,
                 modifiers,
                 brush_params,
                 primary_color,
@@ -8076,8 +8079,7 @@ impl CoreState {
             start_raw_pressure: 1.0,
             smoothed_stylus_pressure: None,
             sharp_peak_enabled,
-            streamline_recording: false,
-            streamline_samples: Vec::new(),
+            streamline: None,
             taper_ends_recording: false,
             taper_path_samples: Vec::new(),
             pre_stroke_pixels,
@@ -8666,28 +8668,6 @@ impl CoreState {
             );
         }
         true
-    }
-
-    fn rerasterize_streamline_stroke(
-        &mut self,
-        session: &mut ActiveStrokeSession,
-        params: BrushDrawParams,
-    ) -> bool {
-        let strength = self.prefs.streamline_strength.clamp(0.0, 1.0) as f32;
-        if strength <= 0.0001 || session.streamline_samples.len() < 9 {
-            return false;
-        }
-        let mut res = cpu_brush_apply_streamline_samples(session.streamline_samples.clone(), strength);
-        if !res.ok || res.samples.len() < 6 || res.samples.len() % 3 != 0 {
-            return false;
-        }
-        if session.taper_ends_recording {
-            let _ = apply_taper_ends_exit_envelope(&mut res.samples, session.base_radius as f32);
-        }
-        let original = std::mem::take(&mut session.streamline_samples);
-        let ok = self.rerasterize_stroke_samples(session, &original, &res.samples, params);
-        session.streamline_samples = original;
-        ok
     }
 
     /// Continuous spray particle emission tick for `SprayMode::Splatter` while holding pointer still.
@@ -10059,8 +10039,8 @@ impl CoreState {
                     base_radius.max(0.5) as f32
                 };
 
-                let streamline_recording = matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
-                    && self.prefs.streamline_strength > 0.0001;
+                let streamline_enabled = matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
+                    && self.prefs.streamline_strength > 0.0;
 
                 // Start incremental 64×64 tile-delta undo instead of cloning the full 8–33MB layer!
                 let tile_undo_started = self.active_doc_mut().begin_tile_undo(&layer_id, history_limit);
@@ -10121,7 +10101,9 @@ impl CoreState {
                 session.masked_custom_mask = cached_masked_custom_mask;
                 session.pattern_raster = cached_pattern_raster;
                 session.tile_undo_active = tile_undo_started;
-                session.streamline_recording = streamline_recording;
+                if streamline_enabled {
+                    session.streamline = Some(LiveStreamline::new(self.active_doc().view_zoom));
+                }
                 session.taper_ends_recording = taper_ends_recording;
                 session.last_tilt_x = tilt_x;
                 session.last_tilt_y = tilt_y;
@@ -10157,11 +10139,6 @@ impl CoreState {
                             prev.tilt_x = tilt_x;
                             prev.tilt_y = tilt_y;
                             prev.barrel_rotation_deg = barrel_rotation_deg;
-                        }
-                        if session.streamline_recording {
-                            session
-                                .streamline_samples
-                                .extend_from_slice(&[pos.x as f32, pos.y as f32, start_r]);
                         }
                         if session.taper_ends_recording {
                             session
@@ -10389,6 +10366,8 @@ impl CoreState {
                 // at constant full-width mouse radius.
                 if !session.uses_device_pressure && uses_device_pressure {
                     session.uses_device_pressure = true;
+                    session.taper_ends_recording = false;
+                    session.taper_path_samples.clear();
                     session.sharp_peak_enabled = false;
                     session.waiting_for_first_move = false;
                     self.stroke_smoother.is_mouse = false;
@@ -10438,15 +10417,13 @@ impl CoreState {
                             prev.barrel_rotation_deg = barrel_rotation_deg;
                             prev.radius = upgraded_r;
                         }
-                        if session.streamline_recording && session.streamline_samples.len() >= 3 {
-                            session.streamline_samples[2] = upgraded_r;
-                        }
                     }
                 }
 
                 // Spatial stair-step suppression for raw mouse input when stabilizer == 0
                 // and brush is NOT snap_to_pixel (eliminates Windows 150% DPI 0.67px 90-degree stairs).
-                let use_mouse_stair_filter = self.stroke_smoother.cubic_enabled
+                let use_mouse_stair_filter = session.streamline.is_none()
+                    && self.stroke_smoother.cubic_enabled
                     && self.stroke_smoother.is_mouse
                     && self.prefs.stroke_stabilizer_strength <= 0.0001;
                 if use_mouse_stair_filter {
@@ -10621,10 +10598,9 @@ impl CoreState {
                             session.prev_control_radius = target_r;
                             if let Some(prev) = self.stroke_smoother.smooth_previous.as_mut() {
                                 prev.radius = target_r;
-                            }
-                            if session.streamline_recording && session.streamline_samples.len() >= 3
-                            {
-                                session.streamline_samples[2] = target_r;
+                                if session.streamline.is_some() {
+                                    prev.pressure = sample_pressure;
+                                }
                             }
                         }
                         self.active_doc_mut().active_stroke = Some(session);
@@ -10646,6 +10622,8 @@ impl CoreState {
                             0.0
                         } else if is_w3c_placeholder_half {
                             (sample_pressure * 0.5).clamp(0.0, 1.0)
+                        } else if session.streamline.is_some() {
+                            prev.pressure
                         } else {
                             sample_pressure
                         };
@@ -10653,9 +10631,6 @@ impl CoreState {
                         prev.tilt_x = tilt_x;
                         prev.tilt_y = tilt_y;
                         prev.barrel_rotation_deg = barrel_rotation_deg;
-                    }
-                    if session.streamline_recording && session.streamline_samples.len() >= 3 {
-                        session.streamline_samples[2] = resolved_start_r;
                     }
                     session.pending_start_stamp = false;
                     if resolved_start_r > 0.05 {
@@ -10695,12 +10670,6 @@ impl CoreState {
                                     session.seed,
                                     session.brush_assets(),
                                 );
-                                if session.streamline_recording {
-                                    session.streamline_samples.splice(
-                                        0..0,
-                                        [head_pt.x as f32, head_pt.y as f32, tip_r],
-                                    );
-                                }
                                 if session.taper_ends_recording {
                                     session.taper_path_samples.splice(
                                         0..0,
@@ -10712,15 +10681,7 @@ impl CoreState {
                     }
                 }
 
-                if session.streamline_recording
-                    && target.distance(session.prev_control_point) >= 0.15
-                {
-                    session
-                        .streamline_samples
-                        .extend_from_slice(&[target.x as f32, target.y as f32, target_r]);
-                }
-
-                if !self.stroke_smoother.cubic_enabled {
+                if !self.stroke_smoother.cubic_enabled && session.streamline.is_none() {
                     // Pixel-art (`snap_to_pixel`) brush: keep exact pixel grid with residual spacing,
                     // without cubic smoothing or subpixel blurring.
                     if target.distance(session.last_point) < 0.05 {
@@ -10756,7 +10717,7 @@ impl CoreState {
                         tilt_y,
                         barrel_rotation_deg,
                     };
-                    self.feed_cubic_sample(&mut session, current, params)
+                    self.feed_stroke_sample(&mut session, current, params)
                 }
             }
             CanvasTool::CurvePen => {
@@ -11278,6 +11239,7 @@ impl CoreState {
         tool: CanvasTool,
         pos: Point2,
         pressure: f64,
+        timestamp_ms: f64,
         modifiers: u32,
         params: BrushDrawParams,
         primary_color: u32,
@@ -11332,6 +11294,11 @@ impl CoreState {
         };
 
         if cancelled {
+            // A short, very light stroke can have a visible wet tail before
+            // its first undo tile exists. Invalidate that frame on cancel too.
+            if session.streamline.is_some() {
+                crate::native_bridge::bump_pixel_revision();
+            }
             self.stroke_smoother.reset();
             if tool == CanvasTool::Shape {
                 let doc = self.active_doc_mut();
@@ -11417,9 +11384,6 @@ impl CoreState {
                         if let Some(prev) = self.stroke_smoother.smooth_previous.as_mut() {
                             prev.radius = resolved_start_r;
                         }
-                        if session.streamline_recording && session.streamline_samples.len() >= 3 {
-                            session.streamline_samples[2] = resolved_start_r;
-                        }
                         session.pending_start_stamp = false;
                         if resolved_start_r > 0.05 {
                             self.commit_start_stamp_for_session(&mut session, resolved_start_r, params);
@@ -11472,7 +11436,7 @@ impl CoreState {
 
                 if stationary_tap_done {
                     // Single tap dot already stamped; no segment or exit tail to flush.
-                } else if !self.stroke_smoother.cubic_enabled {
+                } else if !self.stroke_smoother.cubic_enabled && session.streamline.is_none() {
                     // Pixel-art (`snap_to_pixel`) brush: finish straight segment and close tail.
                     if end_pt.distance(session.last_point) > 0.05 {
                         let start_pt = session.last_point;
@@ -11490,19 +11454,15 @@ impl CoreState {
                             seg_end_r,
                             params,
                         );
-                        if session.streamline_recording {
-                            session.streamline_samples.extend_from_slice(&[
-                                end_pt.x as f32,
-                                end_pt.y as f32,
-                                seg_end_r,
-                            ]);
-                        }
                         session.last_point = end_pt;
                         session.last_radius = seg_end_r;
                     }
                     self.flush_stroke_end_stamp(&mut session, params);
                 } else {
-                    let dt_fallback = if self.stroke_smoother.last_valid_dt_ms > 0.0 {
+                    let up_dt = timestamp_ms - session.last_timestamp_ms;
+                    let dt_fallback = if session.streamline.is_some() && up_dt.is_finite() && up_dt > 0.05 {
+                        up_dt.clamp(1.0, 140.0)
+                    } else if self.stroke_smoother.last_valid_dt_ms > 0.0 {
                         self.stroke_smoother.last_valid_dt_ms.max(1.0)
                     } else {
                         16.0
@@ -11534,14 +11494,7 @@ impl CoreState {
                                 tilt_y: session.last_tilt_y,
                                 barrel_rotation_deg: session.last_barrel_rotation_deg,
                             };
-                            let _ = self.feed_cubic_sample(&mut session, sample, params);
-                            if session.streamline_recording {
-                                session.streamline_samples.extend_from_slice(&[
-                                    pending_pt.x as f32,
-                                    pending_pt.y as f32,
-                                    end_r,
-                                ]);
-                            }
+                            let _ = self.feed_stroke_sample(&mut session, sample, params);
                         }
                     }
 
@@ -11563,19 +11516,16 @@ impl CoreState {
                             tilt_y: session.last_tilt_y,
                             barrel_rotation_deg: session.last_barrel_rotation_deg,
                         };
-                        let _ = self.feed_cubic_sample(&mut session, sample, params);
+                        let _ = self.feed_stroke_sample(&mut session, sample, params);
                         session.last_mapped_pressure = end_pressure;
-                        if session.streamline_recording {
-                            session.streamline_samples.extend_from_slice(&[
-                                end_pt.x as f32,
-                                end_pt.y as f32,
-                                end_r,
-                            ]);
-                        }
                     }
 
                     // Emit the final cubic segment (`older -> prev`) on stroke completion.
-                    let _ = self.finish_cubic_smoothing(&mut session, params);
+                    if session.streamline.is_some() {
+                        self.finish_streamline(&mut session, params);
+                    } else {
+                        let _ = self.finish_cubic_smoothing(&mut session, params);
+                    }
 
                     // Auto sharp peak exit taper along final stroke tangent (non-stylus only).
                     let mut drew_tail = false;
@@ -11613,11 +11563,6 @@ impl CoreState {
                             session.last_radius = r1;
                             self.flush_stroke_end_stamp(&mut session, params);
                             drew_tail = true;
-                            if session.streamline_recording {
-                                session
-                                    .streamline_samples
-                                    .extend_from_slice(&[end.x as f32, end.y as f32, r1]);
-                            }
                         }
                     }
                     if !drew_tail {
@@ -11625,11 +11570,8 @@ impl CoreState {
                     }
                 }
 
-                // Post-stroke Streamline smoothing and TaperEnds exit envelope re-rasterization.
-                if self.prefs.streamline_strength > 0.0001 && session.streamline_samples.len() >= 9
-                {
-                    let _ = self.rerasterize_streamline_stroke(&mut session, params);
-                } else if session.taper_ends_recording && session.taper_path_samples.len() >= 9 {
+                // The simulated mouse pressure profile can still apply its exit envelope.
+                if session.taper_ends_recording && session.taper_path_samples.len() >= 9 {
                     let original = std::mem::take(&mut session.taper_path_samples);
                     let mut tapered = original.clone();
                     if apply_taper_ends_exit_envelope(&mut tapered, session.base_radius as f32) {
@@ -12299,6 +12241,19 @@ impl CoreState {
         params: BrushDrawParams,
     ) -> bool {
         let (c1, c2) = bezier_controls_from_tangents(p0.pos, p1.pos, tangent1, tangent2);
+        self.draw_cubic_controls(session, p0, p1, c1, c2, Some((r_slope0, r_slope1)), params)
+    }
+
+    fn draw_cubic_controls(
+        &mut self,
+        session: &mut ActiveStrokeSession,
+        p0: CubicSmoothSample,
+        p1: CubicSmoothSample,
+        c1: Point2,
+        c2: Point2,
+        radius_slopes: Option<(f32, f32)>,
+        params: BrushDrawParams,
+    ) -> bool {
         let length = cubic_bezier_length_approx(p0.pos, c1, c2, p1.pos);
         if !length.is_finite() || length <= 1.0e-4 {
             return false;
@@ -12323,6 +12278,8 @@ impl CoreState {
         let subdivs = ((length / chord_target).ceil() as usize).clamp(4, 64);
 
         let seg_len_f32 = length as f32;
+        let linear_slope = (p1.radius - p0.radius) / seg_len_f32;
+        let (r_slope0, r_slope1) = radius_slopes.unwrap_or((linear_slope, linear_slope));
         let (m0, m1) =
             clamp_monotone_hermite_slopes(p0.radius, p1.radius, seg_len_f32, r_slope0, r_slope1);
         let min_r = if session.uses_device_pressure { 0.02 } else { 0.25 };
@@ -12470,12 +12427,16 @@ impl CoreState {
         self.commit_or_append_stroke_stamps(session, params)
     }
 
-    fn feed_cubic_sample(
+    fn feed_stroke_sample(
         &mut self,
         session: &mut ActiveStrokeSession,
         current: CubicSmoothSample,
         params: BrushDrawParams,
     ) -> bool {
+        if session.streamline.is_some() {
+            self.feed_streamline(session, current, params);
+            return true;
+        }
         let Some(prev) = self.stroke_smoother.smooth_previous else {
             self.stroke_smoother.smooth_previous = Some(current);
             return false;
@@ -14660,6 +14621,7 @@ impl CoreState {
                     global_eraser_mode: self.prefs.brush_tools_eraser_mode,
                     stabilizer_strength,
                     stabilizer_pct: ratio_to_pct(stabilizer_strength),
+                    streamline_enabled: self.prefs.streamline_strength > 0.0,
                     streamline_strength,
                     streamline_pct: ratio_to_pct(streamline_strength),
                     stylus_pressure_enabled: self.prefs.stylus_pressure_enabled,

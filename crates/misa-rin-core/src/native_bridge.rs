@@ -39,6 +39,8 @@ static ACTIVE_CORE: OnceLock<RwLock<Option<Arc<Mutex<CoreState>>>>> = OnceLock::
 static ACTIVE_WAKER: OnceLock<RwLock<Option<Waker>>> = OnceLock::new();
 static BRIDGE_REVISION: AtomicU64 = AtomicU64::new(1);
 static BRIDGE_PIXEL_REVISION: AtomicU64 = AtomicU64::new(1);
+// A displayed prediction requests one more frame until its 32 ms lifetime ends.
+static PREDICTION_FRAME_AT_MS: AtomicU64 = AtomicU64::new(0);
 static BRIDGE_OVERLAY_REVISION: AtomicU64 = AtomicU64::new(1);
 static BRIDGE_VIEWPORT_REVISION: AtomicU64 = AtomicU64::new(1);
 static REF_BRIDGE_REVISION: AtomicU64 = AtomicU64::new(1);
@@ -272,6 +274,23 @@ pub fn current_pixel_revision() -> u64 {
     BRIDGE_PIXEL_REVISION.load(Ordering::Acquire)
 }
 
+pub(crate) fn request_prediction_frame() {
+    PREDICTION_FRAME_AT_MS.store(monotonic_ms() + 4, Ordering::Release);
+}
+
+pub fn poll_pixel_revision() -> u64 {
+    let due = PREDICTION_FRAME_AT_MS.load(Ordering::Acquire);
+    if due != 0
+        && monotonic_ms() >= due
+        && PREDICTION_FRAME_AT_MS
+            .compare_exchange(due, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    {
+        return bump_pixel_revision();
+    }
+    current_pixel_revision()
+}
+
 /// Increment and return the monotonic overlay-state revision counter.
 pub fn bump_overlay_revision() -> u64 {
     BRIDGE_OVERLAY_REVISION.fetch_add(1, Ordering::AcqRel) + 1
@@ -463,7 +482,9 @@ pub fn render_composite_rgba_into(
     if out_buf.len() < required {
         return Err((w, h, rev, required));
     }
-    let written = doc.write_composite_rgba_into(&mut out_buf[..required], true);
+    let written = guard.with_canvas_preview(|doc| {
+        doc.write_composite_rgba_into(&mut out_buf[..required], true)
+    });
     Ok((w, h, rev, written))
 }
 
@@ -1294,7 +1315,7 @@ pub extern "C" fn misarin_bridge_render_composite_rgba(
 
     // SAFETY: `out_buf` is non-null and holds at least `buf_len >= required` writable bytes.
     let out_slice = unsafe { std::slice::from_raw_parts_mut(out_buf, required) };
-    let written = doc.write_composite_rgba_into(out_slice, true);
+    let written = guard.with_canvas_preview(|doc| doc.write_composite_rgba_into(out_slice, true));
     written.min(i32::MAX as usize) as i32
 }
 
@@ -1505,7 +1526,7 @@ pub extern "C" fn misarin_bridge_revision() -> u64 {
 /// viewport pan/zoom/rotate/hover).
 #[unsafe(no_mangle)]
 pub extern "C" fn misarin_bridge_pixel_revision() -> u64 {
-    current_pixel_revision()
+    poll_pixel_revision()
 }
 
 /// Atomic monotonically increasing overlay-state revision number (does NOT advance on
@@ -1604,14 +1625,13 @@ pub extern "C" fn misarin_bridge_pull_dirty_bgra_premul(
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
     let pixel_rev = current_pixel_revision();
-    let doc = guard.active_doc_mut();
     let out_slice = if out_buf.is_null() || buf_len == 0 {
         None
     } else {
         // SAFETY: caller provides a valid writable buffer of `buf_len` bytes.
         Some(unsafe { std::slice::from_raw_parts_mut(out_buf, buf_len) })
     };
-    let (status, w, h, x, y, rw, rh) = doc.write_dirty_bgra_premul_into(out_slice, false);
+    let (status, w, h, x, y, rw, rh) = guard.write_canvas_dirty_bgra(out_slice, false);
     if !out_w.is_null() {
         unsafe { *out_w = w; }
     }
@@ -3849,20 +3869,20 @@ pub mod wasm_bridge {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
             let pixel_rev = super::current_pixel_revision();
-            let doc = guard.active_doc_mut();
-
-            let (status, w, h, x, y, rw, rh) = DIRTY_RGBA_SCRATCH.with(|cell| {
-                let mut buf = cell.borrow_mut();
-                let res = doc.write_dirty_rgba_into(Some(buf.as_mut_slice()), force_full);
-                if res.0 < 0 {
-                    let required = (-res.0) as usize;
-                    if buf.len() < required {
-                        buf.resize(required, 0);
+            let (status, w, h, x, y, rw, rh) = guard.with_canvas_preview(|doc| {
+                DIRTY_RGBA_SCRATCH.with(|cell| {
+                    let mut buf = cell.borrow_mut();
+                    let res = doc.write_dirty_rgba_into(Some(buf.as_mut_slice()), force_full);
+                    if res.0 < 0 {
+                        let required = (-res.0) as usize;
+                        if buf.len() < required {
+                            buf.resize(required, 0);
+                        }
+                        doc.write_dirty_rgba_into(Some(&mut buf[..required]), force_full)
+                    } else {
+                        res
                     }
-                    doc.write_dirty_rgba_into(Some(&mut buf[..required]), force_full)
-                } else {
-                    res
-                }
+                })
             });
 
             let staged_len = if status == 1 || status == 2 {
@@ -3932,7 +3952,7 @@ pub mod wasm_bridge {
                 return Vec::new();
             }
             let mut buf = vec![0u8; required];
-            let written = doc.write_composite_rgba_into(&mut buf, true);
+            let written = guard.with_canvas_preview(|doc| doc.write_composite_rgba_into(&mut buf, true));
             buf.truncate(written);
             buf
         }
@@ -3970,7 +3990,7 @@ pub mod wasm_bridge {
 
         #[wasm_bindgen(js_name = "pixelRevision")]
         pub fn pixel_revision(&self) -> f64 {
-            super::current_pixel_revision() as f64
+            super::poll_pixel_revision() as f64
         }
 
         #[wasm_bindgen(js_name = "overlayRevision")]

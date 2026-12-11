@@ -1,0 +1,145 @@
+// C 版笔迹按钮。画布以逻辑像素绘制，按钮负责键盘、焦点和开关语义。
+export function mount({host, props, actions, effect, onCleanup}) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.setAttribute("role", "switch");
+  button.style.cssText = "display:block;position:relative;appearance:none;width:106px;height:28px;padding:0;margin:0;border:0;border-radius:2px;background:transparent;cursor:pointer;touch-action:manipulation;-webkit-touch-callout:none;user-select:none";
+  const canvas = document.createElement("canvas");
+  canvas.style.cssText = "display:block;width:100%;height:100%;pointer-events:none;-webkit-font-smoothing:auto";
+  button.append(canvas);
+  button.className = "misa-streamline";
+  const style = document.createElement("style");
+  const focusAndTouchStyle = ".misa-streamline:focus-visible{outline:2px solid #f0f0f0;outline-offset:3px}" +
+    "@media(pointer:coarse){.misa-streamline::before{content:'';position:absolute;inset:-8px 0}}";
+  style.textContent = focusAndTouchStyle;
+  host.append(style, button);
+
+  const tip = document.createElement("div");
+  tip.id = "streamline-tip-" + (++tipSequence);
+  tip.setAttribute("role", "tooltip");
+  tip.setAttribute("popover", "manual");
+  tip.style.cssText = "position:fixed;inset:auto;margin:0;z-index:10000;width:max-content;max-width:min(242px,calc(100vw - 24px));box-sizing:border-box;padding:9px 12px 10px;background:#292929;color:#eee;border:1px solid #646464;border-radius:4px;box-shadow:0 5px 16px #0005";
+  const title = document.createElement("strong"), hint = document.createElement("span");
+  title.style.cssText = "display:block;font-size:13px;line-height:1.4;font-weight:600;margin-bottom:3px";
+  hint.style.cssText = "display:block;font-size:12px;color:#d0d0d0;line-height:1.55";
+  tip.append(title, hint);
+  tip.hidden = true;
+  document.body.append(tip);
+  button.setAttribute("aria-describedby", tip.id);
+
+  const ctx = canvas.getContext("2d");
+  const motion = matchMedia("(prefers-reduced-motion: reduce)");
+  let checked, t = 0, frame = 0, caption, status;
+  function paint() {
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.round(106 * dpr), h = Math.round(28 * dpr);
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    ctx.setTransform(w/106, 0, 0, h/28, 0, 0);
+    ctx.clearRect(0, 0, 106, 28);
+    const pressed = button.matches(":active"), hovered = button.matches(":hover");
+    ctx.fillStyle = pressed ? "#393939" : hovered ? "#303030" : "#282828";
+    ctx.strokeStyle = pressed ? "#ececec" : hovered ? "#8c8c8c" : "#565656";
+    ctx.beginPath(); ctx.roundRect(.5, .5, 105, 27, 1.5); ctx.fill(); ctx.stroke();
+
+    ctx.beginPath();
+    for (let edge = 0; edge < 2; edge++) {
+      for (let i = 0; i <= 56; i++) {
+        const u = (edge ? 56-i : i)/56, env = Math.sin(Math.PI*u);
+        const x = 39+38*u;
+        const y = 14-3.9*Math.sin(2*Math.PI*u)+2.55*(1-t)*env*Math.sin(9*Math.PI*u);
+        const r = .5+1.1*env*(.65+.35*t);
+        if (!edge && i === 0) ctx.moveTo(x, y-r);
+        else ctx.lineTo(x, edge ? y+r : y-r);
+      }
+    }
+    ctx.closePath();
+    const v = Math.round(150+82*t);
+    ctx.fillStyle = `rgb(${v},${v},${v})`; ctx.fill();
+    ctx.fillStyle = "#525252"; ctx.fillRect(82, 5, 1, 18);
+    ctx.font = '12px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
+    ctx.textBaseline = "middle"; ctx.fillStyle = "#bcbcbc"; ctx.textAlign = "left";
+    ctx.fillText(caption, 6, 14);
+    ctx.textAlign = "center"; ctx.fillStyle = checked ? "#ececec" : "#bcbcbc";
+    ctx.fillText(status, 94, 14);
+  }
+  effect(() => {
+    const on = props.penStreamline();
+    const previous = checked;
+    checked = on;
+    caption = props.caption();
+    status = on ? props.onText() : props.offText();
+    title.textContent = props.penStreamlineLabel();
+    hint.textContent = props.hint();
+    button.setAttribute("aria-label", title.textContent);
+    button.setAttribute("aria-checked", String(on));
+    if (previous === on) { paint(); return; }
+    cancelAnimationFrame(frame);
+    const from = t, to = Number(on), start = performance.now();
+    function advance(now) {
+      const u = previous === undefined || motion.matches ? 1 : Math.max(0, Math.min(1, (now-start)/115));
+      t = from+(to-from)*(1-(1-u)**3);
+      paint();
+      if (u < 1) frame = requestAnimationFrame(advance);
+    }
+    advance(start);
+  });
+
+  const listeners = new AbortController();
+  const listen = (node, type, fn) => node.addEventListener(type, fn, {signal:listeners.signal});
+  let openTimer, closeTimer, holdTimer, held = false, downX, downY;
+  function hide() {
+    clearTimeout(openTimer); clearTimeout(closeTimer);
+    if (tip.matches(":popover-open")) tip.hidePopover();
+    tip.hidden = true;
+  }
+  function show(delay = 0) {
+    hide();
+    openTimer = setTimeout(() => {
+      if (!button.isConnected) return;
+      tip.hidden = false; tip.showPopover();
+      const b = button.getBoundingClientRect(), r = tip.getBoundingClientRect();
+      tip.style.left = Math.max(8, Math.min(b.left, innerWidth-r.width-8))+"px";
+      tip.style.top = Math.max(8, b.bottom+7+r.height < innerHeight-8 ? b.bottom+7 : b.top-r.height-7)+"px";
+    }, delay);
+  }
+  function leave() { clearTimeout(openTimer); closeTimer = setTimeout(hide, 120); }
+  listen(button, "click", e => {
+    if (held && e.detail !== 0) { held = false; return; }
+    actions.setPenStreamline(!checked);
+  });
+  // The canvas binds Space to panning at window scope. Keep activation keys on
+  // the focused button so its native Space/Enter click can complete.
+  for (const type of ["keydown", "keyup"]) listen(button, type, e => {
+    if (e.key === " " || e.key === "Enter") e.stopPropagation();
+  });
+  listen(button, "focus", () => { if (button.matches(":focus-visible")) show(); });
+  listen(button, "blur", leave);
+  listen(button, "pointerenter", e => { paint(); if (e.pointerType !== "touch") show(380); });
+  listen(button, "pointerleave", e => { paint(); clearTimeout(holdTimer); if (e.pointerType !== "touch" || !held) leave(); });
+  listen(button, "pointerdown", e => {
+    held = false; paint();
+    if (e.pointerType !== "touch") e.preventDefault(); // Preserve canvas focus for Space-to-pan.
+    if (e.pointerType === "touch") {
+      hide(); downX = e.clientX; downY = e.clientY;
+      holdTimer = setTimeout(() => { held = true; show(); }, 480);
+    }
+  });
+  listen(button, "pointermove", e => { if (Math.hypot(e.clientX-downX, e.clientY-downY) > 8) clearTimeout(holdTimer); });
+  for (const type of ["pointerup","pointercancel"]) listen(button, type, () => { clearTimeout(holdTimer); paint(); });
+  listen(button, "contextmenu", e => e.preventDefault());
+  listen(tip, "pointerenter", () => clearTimeout(closeTimer));
+  listen(tip, "pointerleave", hide);
+  listen(document, "keydown", e => { if (e.key === "Escape") hide(); });
+  listen(document, "pointerdown", e => { if (!button.contains(e.target) && !tip.contains(e.target)) hide(); });
+  listen(window, "scroll", hide);
+  listen(window, "resize", paint);
+  // A monitor change can change the backing scale without resizing the window.
+  const observer = new ResizeObserver(paint);
+  observer.observe(canvas, "devicePixelContentBoxSize" in ResizeObserverEntry.prototype
+    ? {box:"device-pixel-content-box"} : undefined);
+  onCleanup(() => {
+    clearTimeout(holdTimer); hide(); cancelAnimationFrame(frame);
+    listeners.abort(); observer.disconnect(); tip.remove();
+  });
+}
+let tipSequence = 0;

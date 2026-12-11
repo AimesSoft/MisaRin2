@@ -875,6 +875,7 @@ pub mod misarin {
         pub global_eraser_mode: bool,
         pub stabilizer_strength: f64,
         pub stabilizer_pct: i64,
+        pub streamline_enabled: bool,
         pub streamline_strength: f64,
         pub streamline_pct: i64,
         pub stylus_pressure_enabled: bool,
@@ -2178,7 +2179,10 @@ pub mod misarin {
         fn set_stabilizer_pct(&mut self, pct: f64) -> Result<(), CommandError>;
         /// Increment or decrement stabilizer strength by `delta` percentage points (also accepts `0..1` ratio deltas).
         fn step_stabilizer(&mut self, delta: f64) -> Result<(), CommandError>;
-        /// Set streamline smoothing strength (0.0–1.0).
+        /// Enable live stroke fitting and transient tip prediction.
+        #[idempotent]
+        fn set_streamline_enabled(&mut self, enabled: bool) -> Result<(), CommandError>;
+        /// Legacy strength setting. Any positive strength enables streamline.
         #[idempotent]
         fn set_streamline_strength(&mut self, strength: f64) -> Result<(), CommandError>;
         /// Set streamline smoothing strength from percentage (`0.0..=100.0`).

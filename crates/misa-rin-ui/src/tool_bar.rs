@@ -1532,6 +1532,40 @@ pub fn symmetry_popover(app: misarin::Client) -> impl View {
     }
 }
 
+/// C 版笔迹按钮。NativeBool 同时驱动工具栏、CLI 和持久化的画笔设置。
+#[component]
+pub fn streamline_switch(app: misarin::Client) -> impl View {
+    ui! {
+        Stack(width: 106, height: 28) {
+            NativeView(
+                id: streamline_button,
+                label: tr! { "zh-Hans" => "笔触流线", "zh-Hant" => "筆觸流線", "en" => "Stroke Streamline", "ja" => "ストロークの流線補正", "ko" => "획 스트림라인" },
+                gtk: "native/streamline_button.gtk.rs",
+                web: "native/streamline_button.web.js",
+                swiftui: "native/streamline_button.swiftui.swift",
+                winui3: "native/streamline_button.winui3.cpp",
+                compose: "native/streamline_button.compose.kt",
+            ) {
+                NativeBool(
+                    id: pen_streamline,
+                    label: tr! { "zh-Hans" => "笔触流线", "zh-Hant" => "筆觸流線", "en" => "Stroke Streamline", "ja" => "ストロークの流線補正", "ko" => "획 스트림라인" },
+                    checked: app.tools.streamline_enabled,
+                ) => app.set_streamline_enabled(app.tools.streamline_enabled)
+                NativeText(name: caption, content: tr! { "zh-Hans" => "流线", "zh-Hant" => "流線", "en" => "Flow", "ja" => "流線", "ko" => "유선" })
+                NativeText(name: on_text, content: tr! { "zh-Hans" => "开", "zh-Hant" => "開", "en" => "On", "ja" => "入", "ko" => "켬" })
+                NativeText(name: off_text, content: tr! { "zh-Hans" => "关", "zh-Hant" => "關", "en" => "Off", "ja" => "切", "ko" => "끔" })
+                NativeText(name: hint, content: tr! {
+                    "zh-Hans" => "实时平滑笔迹。运笔时预测笔尖位置，停笔时预测收回。",
+                    "zh-Hant" => "即時平滑筆跡。運筆時預測筆尖位置，停筆時收回預測。",
+                    "en" => "Smooths strokes in real time. Predicts the pen tip as you draw and retracts the prediction when you stop.",
+                    "ja" => "筆跡をリアルタイムで滑らかにします。描画中はペン先を予測し、止めると予測を引き戻します。",
+                    "ko" => "획을 실시간으로 부드럽게 합니다. 그리는 동안 펜 끝 위치를 예측하고 멈추면 예측을 거둡니다.",
+                })
+            }
+        }
+    }
+}
+
 /// Pen / PerspectivePen / CurvePen inline precision controls.
 #[component]
 pub fn pen_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
@@ -1546,9 +1580,7 @@ pub fn pen_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -
             if !draft.scrub_stabilizer_active {
                 Watch(value: app.tools.stabilizer_strength) => draft.scrub_stabilizer.set(app.tools.stabilizer_strength)
             }
-            if !draft.scrub_streamline_active {
-                Watch(value: app.tools.streamline_strength) => draft.scrub_streamline.set(app.tools.streamline_strength)
-            }
+
 
             Row(gap: 6, align: center) {
                 // 1. Pen Size precision scrub track + unified range/numeric popover trigger
@@ -1703,64 +1735,7 @@ pub fn pen_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -
                     }
                 }
 
-                // 3. Streamline precision scrub track (0..100%, wheel ±5%)
-                Stack(width: 106, height: 28) {
-                    if draft.scrub_streamline_active {
-                        Stack(variant: scrub_box_active, width: 106, height: 28) {}
-                    } else {
-                        Stack(variant: scrub_box, width: 106, height: 28) {}
-                    }
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "流线平滑",
-                            "zh-Hant" => "流線平滑",
-                            "en" => "Streamline",
-                            "ja" => "流線補正",
-                            "ko" => "스트림라인",
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "抬笔后对笔画路径进行平滑重算，左右拖拽或滚动滚轮精细调节。",
-                            "zh-Hant" => "抬筆後對筆畫路徑進行平滑重算，左右拖曳或滾動滾輪精細調節。",
-                            "en" => "Smooth and refine stroke paths after pen lift. Drag horizontally or scroll to adjust.",
-                            "ja" => "ペンを離した後に描線を滑らかに再計算します。左右ドラッグまたはホイールで調整できます。",
-                            "ko" => "펜을 뗀 뒤 획 경로를 매끄럽게 보정합니다. 좌우 드래그 또는 휠로 조절하세요.",
-                        },
-                    ) {
-                        Swipe(
-                            id: scrub_pen_stream,
-                            label: tr! { "zh-Hans" => "流线", "zh-Hant" => "流線", "en" => "Stream", "ja" => "流線", "ko" => "스트림" },
-                            value: draft.scrub_streamline,
-                            min: 0,
-                            max: 1,
-                            axis: horizontal,
-                            track: true,
-                            continuous: true,
-                            active: draft.scrub_streamline_active,
-                        ) {
-                            Stack(width: 106, height: 28) {
-                                WheelUp => app.step_streamline(5.0)
-                                WheelDown => app.step_streamline(-5.0)
-                                Column(gap: 0, width: 106, height: 26, align: center) {
-                                    Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
-                                        Text(
-                                            content: tr! { "zh-Hans" => "流线", "zh-Hant" => "流線", "en" => "Stream", "ja" => "流線", "ko" => "스트림" },
-                                            style: caption,
-                                            emphasis: secondary,
-                                            lines: 1,
-                                        )
-                                        Spacer
-                                        Text(
-                                            content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.tools.streamline_pct },
-                                            style: code,
-                                            lines: 1,
-                                        )
-                                    }
-                                    scrub_tick_track_int(pos: app.tools.streamline_pct)
-                                }
-                            }
-                        } => app.set_streamline_strength(draft.scrub_streamline)
-                    }
-                }
+                streamline_switch(app: app)
 
                 Divider
 

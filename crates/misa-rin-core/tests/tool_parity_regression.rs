@@ -282,6 +282,24 @@ fn test_hand_and_rotate_no_feedback_explosion_and_cursor_metadata() {
 }
 
 #[test]
+fn streamline_defaults_on_and_preserves_explicit_off_after_restart() {
+    let _bridge = TEST_BRIDGE_LOCK.lock().unwrap();
+    let dir = temp_dir("streamline-default");
+    {
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        assert!(engine.state().tools.streamline_enabled);
+        assert_eq!(engine.state().tools.streamline_strength, 1.0);
+        engine.set_streamline_enabled(false).unwrap();
+        assert!(!engine.state().tools.streamline_enabled);
+    }
+    let reloaded = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    assert!(!reloaded.state().tools.streamline_enabled);
+    assert_eq!(reloaded.state().tools.streamline_strength, 0.0);
+    drop(reloaded);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn test_pen_streamline_sharp_peak_shift_line_and_guards() {
     let _guard = TEST_BRIDGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("pen_feel");

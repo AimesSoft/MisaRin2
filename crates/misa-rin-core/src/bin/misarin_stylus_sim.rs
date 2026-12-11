@@ -184,14 +184,14 @@ mod native {
             presented_bgra.resize(w * h * 4, 0);
         }
         let (status, _, _, rx, ry, rw, rh) =
-            doc.write_dirty_bgra_premul_into(Some(dirty_scratch.as_mut_slice()), force_full);
+            g.write_canvas_dirty_bgra(Some(dirty_scratch.as_mut_slice()), force_full);
         let (status, rx, ry, rw, rh) = if status < 0 {
             let needed = (-status) as usize;
             if dirty_scratch.len() < needed {
                 dirty_scratch.resize(needed, 0);
             }
             let (s2, _, _, x2, y2, w2, h2) =
-                doc.write_dirty_bgra_premul_into(Some(dirty_scratch.as_mut_slice()), force_full);
+                g.write_canvas_dirty_bgra(Some(dirty_scratch.as_mut_slice()), force_full);
             (s2, x2, y2, w2, h2)
         } else {
             (status, rx, ry, rw, rh)
@@ -738,7 +738,7 @@ mod native {
         };
 
         let dirty_sync = || {
-            // Fast S-curve crossing many 64x64 tile boundaries with streamline=0.65 (triggers rerasterize_stroke_samples)
+            // Fast S-curve crossing many 64x64 tile boundaries with streamline=0.65
             let mut s_curve = Vec::new();
             let steps = 40usize;
             for i in 0..=steps {

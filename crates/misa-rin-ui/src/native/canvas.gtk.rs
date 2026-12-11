@@ -1586,7 +1586,7 @@ impl CanvasState {
     /// `read_viewport()` matrix strictly gated by revision counters.
     fn sync_from_bridge(&mut self, force: bool) -> bool {
         let rev = native_bridge::current_revision();
-        let pix_rev = native_bridge::current_pixel_revision();
+        let pix_rev = native_bridge::poll_pixel_revision();
         let ov_rev = native_bridge::current_overlay_revision();
         let vp_rev = native_bridge::current_viewport_revision();
         let cur_canvas_rgb = native_bridge::dark_canvas_bg_rgb();
@@ -1697,7 +1697,7 @@ impl CanvasState {
     /// Pull localized dirty rectangle as Premultiplied BGRA8 and write directly into the
     /// Cairo `ARgb32` surface with zero RGBA->BGRA swizzle and zero full-canvas copy.
     fn sync_canvas_pixels_if_dirty(&mut self) -> bool {
-        let pix_rev = native_bridge::current_pixel_revision();
+        let pix_rev = native_bridge::poll_pixel_revision();
         if self.surface.is_some() && pix_rev == self.last_pixel_rev {
             return false;
         }
@@ -4125,7 +4125,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             }
             let cap = gtk::EventControllerKey::new();
             cap.set_propagation_phase(gtk::PropagationPhase::Capture);
-            let is_text_focused = |w: &gtk::Widget| -> bool {
+            let focus_uses_space = |w: &gtk::Widget| -> bool {
                 let Some(root) = w.root() else {
                     return false;
                 };
@@ -4135,6 +4135,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 focused.is::<gtk::Editable>()
                     || focused.is::<gtk::TextView>()
                     || focused.is::<gtk::Text>()
+                    || focused.has_css_class("misa-streamline")
             };
             {
                 let st = state_map.clone();
@@ -4153,7 +4154,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                     {
                         return glib::Propagation::Proceed;
                     }
-                    if is_text_focused(&root_w_ref) {
+                    if focus_uses_space(&root_w_ref) {
                         return glib::Propagation::Proceed;
                     }
                     let mut s = st.borrow_mut();

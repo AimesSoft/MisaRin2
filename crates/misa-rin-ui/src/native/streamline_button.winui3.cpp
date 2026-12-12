@@ -105,8 +105,11 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     });
     root.PointerEntered([style](auto&&, auto&&) { style(true,false); });
     root.PointerExited([style](auto&&, auto&&) { style(false,false); });
-    input.AddHandler(xaml::UIElement::PointerPressedEvent(), xaml::Input::PointerEventHandler([style](auto&&, auto&&){ style(true,true); }), true);
-    input.AddHandler(xaml::UIElement::PointerReleasedEvent(), xaml::Input::PointerEventHandler([style](auto&&, auto&&){ style(true,false); }), true);
+    using PointerHandler = xaml::Input::PointerEventHandler;
+    input.AddHandler(xaml::UIElement::PointerPressedEvent(),
+        winrt::box_value(PointerHandler([style](auto&&, auto&&) { style(true, true); })), true);
+    input.AddHandler(xaml::UIElement::PointerReleasedEvent(),
+        winrt::box_value(PointerHandler([style](auto&&, auto&&) { style(true, false); })), true);
     root.Unloaded([ink](auto&&, auto&&) { ink->stop(); ink->t = ink->checked ? 1 : 0; ink->paint(); });
     auto tip = controls::ToolTip();
     controls::ToolTipService::SetToolTip(input,tip);

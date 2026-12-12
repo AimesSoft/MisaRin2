@@ -847,18 +847,25 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                         // 1b. Symmetry Painting Popover
                         Tooltip(
                             content: tr! {
-                                "zh-Hans" => "对称绘",
-                                "zh-Hant" => "對稱繪",
-                                "en" => "Symmetry",
+                                "zh-Hans" => "对称绘画",
+                                "zh-Hant" => "對稱繪畫",
+                                "en" => "Symmetry Painting",
                                 "ja" => "対称描画",
                                 "ko" => "대칭 그리기",
+                            },
+                            detail: tr! {
+                                "zh-Hans" => "点击选择对称模式，让每一笔沿对称轴镜像或绕中心重复绘制。",
+                                "zh-Hant" => "點選對稱模式，讓每一筆沿對稱軸鏡射或繞中心重複繪製。",
+                                "en" => "Choose a mode to mirror each stroke across an axis or repeat it around a center point.",
+                                "ja" => "モードを選ぶと、描いた線が軸を挟んで反転したり、中心の周りに繰り返し描かれたりします。",
+                                "ko" => "모드를 선택하면 각 획을 대칭축에 맞춰 반사하거나 중심점 주위에 반복해서 그립니다.",
                             },
                         ) {
                             Row(gap: 0, padding_x: 4, padding_y: 0, height: 26, align: center) {
                                 PopoverButton(
                                     id: view_sym_pop,
                                     icon: "assets/icons/mirror_h.svg",
-                                    label: tr! { "zh-Hans" => "对称绘", "zh-Hant" => "對稱繪", "en" => "Symmetry", "ja" => "対称", "ko" => "대칭" },
+                                    label: tr! { "zh-Hans" => "对称绘画", "zh-Hant" => "對稱繪畫", "en" => "Symmetry Painting", "ja" => "対称描画", "ko" => "대칭 그리기" },
                                     height: 24,
                                     prominence: plain,
                                     placement: below,

@@ -14696,6 +14696,7 @@ impl CoreState {
             brush_editor_curve_channel: self.brush_editor_curve_channel.clone(),
             brush_shapes,
             brush_patterns,
+            layer_count: layers.len() as i64,
             layers,
             selected_layer_id: doc.selected_layer_id.clone(),
             has_active_layer,

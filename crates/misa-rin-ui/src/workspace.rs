@@ -841,62 +841,70 @@ pub fn phone_workspace(
 
                 if draft.compact_sheet != CompactSheet::None {
                     BottomSheet(detents: both, drag_indicator: true) {
-                        Stack(variant: dock_panel) {
-                            Column(gap: 8, padding: 12) {
-                                Row(gap: 8, align: center) {
-                                    Text(
-                                        content: tr! { "zh-Hans" => "{s}", "zh-Hant" => "{s}", "en" => "{s}", "ja" => "{s}", "ko" => "{s}"; s: draft.compact_sheet },
-                                        style: headline,
-                                    )
-                                    Spacer
-                                    Tooltip(
-                                        content: tr! {
-                                            "zh-Hans" => "关闭面板",
-                                            "zh-Hant" => "關閉面板",
-                                            "en" => "Close Panel",
-                                            "ja" => "パネルを閉じる",
-                                            "ko" => "패널 닫기"
-                                        },
-                                        detail: tr! {
-                                            "zh-Hans" => "收起当前底部功能抽屉，返回全屏画布绘画视野。",
-                                            "zh-Hant" => "收合目前底部功能抽屜，返回全螢幕畫布繪畫視野。",
-                                            "en" => "Dismiss the active bottom sheet and return to the full canvas workspace.",
-                                            "ja" => "現在開いているボトムシートを閉じてキャンバス表示へ戻ります。",
-                                            "ko" => "현재 열린 하단 시트를 닫고 전체 캔버스 작업 화면으로 돌아갑니다."
-                                        },
-                                    ) {
-                                        IconButton(
-                                            id: ph_sheet_close,
-                                            icon: "xmark",
-                                            prominence: plain,
-                                            variant: sharp_tool,
-                                            label: tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Close", "ja" => "閉じる", "ko" => "닫기" },
-                                        ) => draft.compact_sheet.set(CompactSheet::None)
+                        Column(gap: 0) {
+                            Stack(variant: dock_panel) {
+                                Column(gap: 8, padding: 12) {
+                                    Row(gap: 8, align: center) {
+                                        Text(
+                                            content: tr! { "zh-Hans" => "{s}", "zh-Hant" => "{s}", "en" => "{s}", "ja" => "{s}", "ko" => "{s}"; s: draft.compact_sheet },
+                                            style: headline,
+                                        )
+                                        Spacer
+                                        Tooltip(
+                                            content: tr! {
+                                                "zh-Hans" => "关闭面板",
+                                                "zh-Hant" => "關閉面板",
+                                                "en" => "Close Panel",
+                                                "ja" => "パネルを閉じる",
+                                                "ko" => "패널 닫기"
+                                            },
+                                            detail: tr! {
+                                                "zh-Hans" => "收起当前底部功能抽屉，返回全屏画布绘画视野。",
+                                                "zh-Hant" => "收合目前底部功能抽屜，返回全螢幕畫布繪畫視野。",
+                                                "en" => "Dismiss the active bottom sheet and return to the full canvas workspace.",
+                                                "ja" => "現在開いているボトムシートを閉じてキャンバス表示へ戻ります。",
+                                                "ko" => "현재 열린 하단 시트를 닫고 전체 캔버스 작업 화면으로 돌아갑니다."
+                                            },
+                                        ) {
+                                            IconButton(
+                                                id: ph_sheet_close,
+                                                icon: "xmark",
+                                                prominence: plain,
+                                                variant: sharp_tool,
+                                                label: tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Close", "ja" => "閉じる", "ko" => "닫기" },
+                                            ) => draft.compact_sheet.set(CompactSheet::None)
+                                        }
                                     }
-                                }
-                                Divider
-                                ScrollView(indicators: hidden) {
-                                    Column(gap: 8) {
-                                        match draft.compact_sheet {
-                                            CompactSheet::None => {}
-                                            CompactSheet::ToolParams => {
-                                                tool_options_bar(app: app)
-                                                Divider
-                                                brush_quick_panel(app: app)
-                                            }
-                                            CompactSheet::Color => {
-                                                color_wheel_section(app: app, windows: windows)
-                                            }
-                                            CompactSheet::Layers => {
-                                                layers_panel(app: app)
-                                            }
-                                            CompactSheet::Canvas3d => {
-                                                navigator_section(app: app)
-                                                Divider
-                                                reference_and_3d_panel(app: app, windows: windows)
-                                            }
-                                            CompactSheet::Actions => {
-                                                actions_panel(app: app)
+                                    Divider
+                                    // The layer stack owns its vertical scroller. Give it a bounded
+                                    // viewport instead of nesting it in the sheet's content scroller.
+                                    if draft.compact_sheet == CompactSheet::Layers {
+                                        Column(gap: 0, height: 358) {
+                                            layers_panel(app: app)
+                                        }
+                                    } else {
+                                        ScrollView(indicators: hidden) {
+                                            Column(gap: 8) {
+                                                match draft.compact_sheet {
+                                                    CompactSheet::None => {}
+                                                    CompactSheet::ToolParams => {
+                                                        tool_options_bar(app: app)
+                                                        Divider
+                                                        brush_quick_panel(app: app)
+                                                    }
+                                                    CompactSheet::Color => {
+                                                        color_wheel_section(app: app, windows: windows)
+                                                    }
+                                                    CompactSheet::Layers => {}
+                                                    CompactSheet::Canvas3d => {
+                                                        navigator_section(app: app)
+                                                        Divider
+                                                        reference_and_3d_panel(app: app, windows: windows)
+                                                    }
+                                                    CompactSheet::Actions => {
+                                                        actions_panel(app: app)
+                                                    }
+                                                }
                                             }
                                         }
                                     }

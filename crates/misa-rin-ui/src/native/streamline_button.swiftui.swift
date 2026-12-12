@@ -73,10 +73,10 @@ struct StreamlineButtonNativeView: View {
         .onHover { hovered = $0 }
         .accessibilityLabel(Text(verbatim: props.penStreamlineLabel))
         .accessibilityValue(Text(verbatim: props.penStreamline ? props.onText : props.offText))
-        .accessibilityHint(Text(verbatim: props.hint))
         #if os(macOS)
-        .help(Text(verbatim: props.penStreamlineLabel + "\n" + props.hint))
+        .bernTooltip(props.penStreamlineLabel, detail: props.hint)
         #else
+        .accessibilityHint(Text(verbatim: props.hint))
         .simultaneousGesture(LongPressGesture(minimumDuration: 0.48, maximumDistance: 8).onEnded { _ in
             held = true
             showHint = true

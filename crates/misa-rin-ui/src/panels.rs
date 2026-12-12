@@ -4,8 +4,8 @@
 //!   - Resizable nested horizontal `SplitPane` (`right_dock_split`, default ratio `0.48`):
 //!   - Inner Column (`min_first: 184`, default ~216px): subtle `画室 | 参考 | 动作` switcher, defaulting to `画室`
 //!     with 3 straight-cut 1px-divided sections: Navigator (96px thumb) | True Native HSV Color Wheel (184px) + 8 Swatches | Frameless Quick Brushes
-//!   - Outer Column (`min_second: 196`, default ~234px): Permanent full Layers panel (27 blend modes, clip/lock/rename,
-//!     opacity slider, full-bleed frameless `Reorderable` list with 34×26 thumbnails & ContextMenu,
+//!   - Outer Column (`min_second: 196`, default ~234px): Permanent full Layers panel (27 blend modes, clip/lock,
+//!     opacity slider, full-width draggable list with 34×26 thumbnails & ContextMenu,
 //!     and fixed 30px bottom bare-icon CRUD bar)
 //! - iPad Collapsible Dock (`right_inspector_dock`): reuses the exact same panels in a 244px dock.
 
@@ -1411,8 +1411,8 @@ fn sync_layer_opacity_watch(opacity_pct: i64, #[session] draft: StudioDraft) -> 
 
 /// Full docked Layer Stack column (PC outer 236px permanent column & iPad Layers tab):
 /// - Top header (`图层`)
-/// - Blend mode (all 27 modes) + bare clip / lock / rename toggles + precision scrub opacity track
-/// - Independent scrollable full-bleed frameless `Reorderable` layer stack (34×26 thumbnails)
+/// - Blend mode (all 27 modes) + clip / alpha lock / lock toggles + precision scrub opacity track
+/// - Independent scrollable full-width draggable layer stack (34×26 thumbnails)
 /// - Fixed 28px bottom bare-icon CRUD bar (`+` / `复制` / `向下合并` / `填充` / `清空` / `栅格化` ... `🗑`)
 #[component]
 pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
@@ -1445,7 +1445,7 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                     }
                 }
 
-                // Active layer 3-row controls: (1) blend mode, (2) zero-snapback precision opacity scrub track, (3) protect/clip/lock/rename
+                // Active layer 3-row controls: (1) blend mode, (2) zero-snapback precision opacity scrub track, (3) clip/alpha lock/lock
                 if app.has_active_layer {
                     Stack {
                         if !draft.scrub_layer_opacity_active {
@@ -1661,6 +1661,13 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                             "ja" => "透明ピクセル保護を解除",
                                             "ko" => "투명 픽셀 잠금 해제"
                                         },
+                                        detail: tr! {
+                                            "zh-Hans" => "恢复对透明区域的绘制和擦除。",
+                                            "zh-Hant" => "恢復在透明區域繪製及擦除的功能。",
+                                            "en" => "Allow painting and erasing in transparent areas again.",
+                                            "ja" => "透明部分にも描画や消去ができるようにします。",
+                                            "ko" => "투명 영역에 다시 그리거나 지울 수 있습니다."
+                                        },
                                     ) {
                                         IconButton(
                                             id: active_layer_alpha_lock_on,
@@ -1679,6 +1686,13 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                             "en" => "Lock Transparent Pixels",
                                             "ja" => "透明ピクセルを保護",
                                             "ko" => "투명 픽셀 잠금"
+                                        },
+                                        detail: tr! {
+                                            "zh-Hans" => "保留每个像素的透明度，只修改已有内容的颜色。",
+                                            "zh-Hant" => "保留每個像素的透明度，只修改已有內容的顏色。",
+                                            "en" => "Preserve pixel opacity while recoloring existing marks.",
+                                            "ja" => "各ピクセルの透明度を保ったまま色を変更します。",
+                                            "ko" => "각 픽셀의 투명도를 유지하면서 기존 색상만 변경합니다."
                                         },
                                     ) {
                                         IconButton(
@@ -1746,58 +1760,7 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                                         ) => app.set_layer_locked(app.active_layer_id, true)
                                     }
                                 }
-                                Tooltip(
-                                    content: tr! {
-                                        "zh-Hans" => "重命名图层",
-                                        "zh-Hant" => "重新命名圖層",
-                                        "en" => "Rename Layer",
-                                        "ja" => "レイヤー名を変更",
-                                        "ko" => "레이어 이름 변경"
-                                    },
-                                    detail: tr! {
-                                        "zh-Hans" => "展开或收起名称输入框，为当前选中图层修改易于识别的名称。",
-                                        "zh-Hant" => "展開或收合名稱輸入框，為目前選中圖層修改易於辨識的名稱。",
-                                        "en" => "Toggle the inline name field to give the active layer a clear custom title.",
-                                        "ja" => "レイヤー名の入力欄を開閉し、分かりやすい名称へ変更します。",
-                                        "ko" => "이름 입력란을 열거나 닫아 현재 레이어에 알아보기 쉬운 이름을 지정합니다."
-                                    },
-                                ) {
-                                    IconButton(
-                                        id: layer_rename_toggle,
-                                        icon: "assets/icons/layer_rename.svg",
-                                        font_size: 14,
-                                        height: 26,
-                                        prominence: plain,
-                                        variant: sharp_tool,
-                                        label: tr! { "zh-Hans" => "重命名", "zh-Hant" => "重新命名", "en" => "Rename", "ja" => "名前変更", "ko" => "이름 변경" },
-                                    ) => draft.layer_rename_open.toggle()
-                                }
                                 Spacer
-                            }
-                            if draft.layer_rename_open {
-                                Tooltip(
-                                    content: tr! {
-                                        "zh-Hans" => "图层名称",
-                                        "zh-Hant" => "圖層名稱",
-                                        "en" => "Layer Name",
-                                        "ja" => "レイヤー名",
-                                        "ko" => "레이어 이름"
-                                    },
-                                    detail: tr! {
-                                        "zh-Hans" => "输入新的图层名称并确认，便于在复杂工程中区分各层用途。",
-                                        "zh-Hant" => "輸入新的圖層名稱並確認，便於在複雜專案中區分各層用途。",
-                                        "en" => "Enter a new name for this layer to keep complex multi-layer projects organized.",
-                                        "ja" => "新しいレイヤー名を入力して確定し、複雑な構成でも役割を把握しやすくします。",
-                                        "ko" => "새 레이어 이름을 입력해 복잡한 작업에서도 각 레이어 역할을 쉽게 구분합니다."
-                                    },
-                                ) {
-                                    TextInput(
-                                        id: active_layer_rename,
-                                        label: tr! { "zh-Hans" => "重命名图层", "zh-Hant" => "重新命名圖層", "en" => "Rename Layer", "ja" => "レイヤー名", "ko" => "레이어 이름" },
-                                        label_hidden: true,
-                                        current: app.active_layer_name,
-                                    ) => app.rename_layer(app.active_layer_id, app.active_layer_name)
-                                }
                             }
                         }
                     }
@@ -1805,24 +1768,21 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
 
                 Divider
 
-                // Independent scrollable full-bleed frameless Reorderable layer list
+                // The row owns both hit testing and reordering. No extra grip, inset or gap.
                 ScrollView(indicators: hidden) {
-                    Reorderable(
-                        id: layer_stack_list,
-                        label: tr! { "zh-Hans" => "图层列表", "zh-Hant" => "圖層清單", "en" => "Layer Stack", "ja" => "レイヤー一覧", "ko" => "레이어 목록" },
-                        items: app.layers,
-                        key: id,
-                        move_from: draft.layer_move_from,
-                        move_to: draft.layer_move_to,
-                        move_buttons: false,
-                    ) |layer| {
-                        Stack(variant: layer_row) {
-                            Canvas(opacity: if layer.id == app.selected_layer_id { 1.0 } else { 0.0 }) {
-                                Shape(kind: rounded, corner: 2, fill: fill.strong)
+                    Column(gap: 0) {
+                        ForEach(items: app.layers, key: id) |layer| {
+                            Stack(variant: layer_row, height: 44) {
+                                Canvas(opacity: if layer.id == app.selected_layer_id { 1.0 } else { 0.0 }) {
+                                    Shape(kind: rounded, corner: 2, fill: fill.strong)
+                                }
+                                Canvas(opacity: if draft.layer_move_to == layer.stack_index { 1.0 } else { 0.0 }) {
+                                    Shape(kind: rounded, corner: 2, stroke: accent, stroke_width: 2)
+                                }
+                                layer_row_content(app: app, layer: layer)
                             }
-                            layer_row_content(app: app, layer: layer)
                         }
-                    } => app.reorder_layer(draft.layer_move_from, draft.layer_move_to)
+                    }
                 }
 
                 Divider
@@ -2031,111 +1991,107 @@ pub fn layers_panel(app: misarin::Client) -> impl View {
     }
 }
 
-/// Single layer row interior: bare visibility icon button, full-body ContentButton wrapping
-/// the 34×26 thumbnail, name, blend mode / clip / lock / text badges and trailing spacer,
-/// plus a full-row context menu.
+/// The eye has its own space. Everything from the thumbnail through the trailing
+/// edge belongs to a single gesture surface, independent of the text's intrinsic width.
 #[component]
-pub fn layer_row_content(app: misarin::Client, layer: LayerSummary) -> impl View {
+pub fn layer_row_content(app: misarin::Client, layer: LayerSummary, #[session] draft: StudioDraft) -> impl View {
     ui! {
-        Row(gap: 6, padding_x: 6, padding_y: 4, align: center) {
-            if layer.visible {
-                Tooltip(
-                    content: tr! {
-                        "zh-Hans" => "隐藏图层",
-                        "zh-Hant" => "隱藏圖層",
-                        "en" => "Hide Layer",
-                        "ja" => "レイヤーを非表示",
-                        "ko" => "레이어 숨기기"
-                    },
-                    detail: tr! {
-                        "zh-Hans" => "暂时隐藏该图层的画面显示，不删除内容且随时可再次点亮。",
-                        "zh-Hant" => "暫時隱藏該圖層的畫面顯示，不刪除內容且隨時可再次點亮。",
-                        "en" => "Temporarily hide this layer on the canvas without deleting any pixels.",
-                        "ja" => "内容を削除せず、キャンバス上の表示だけを一時的にオフにします。",
-                        "ko" => "내용을 삭제하지 않고 캔버스에서 이 레이어 표시만 잠시 끕니다."
-                    },
-                ) {
-                    IconButton(
-                        id: layer_vis_on,
-                        icon: "assets/icons/eye.svg",
-                        font_size: 14,
-                        height: 24,
-                        prominence: plain,
-                        variant: sharp_tool,
-                        label: tr! { "zh-Hans" => "显示", "zh-Hant" => "顯示", "en" => "Visible", "ja" => "表示", "ko" => "표시" },
-                    ) => app.set_layer_visibility(layer.id, false)
-                }
-            } else {
-                Tooltip(
-                    content: tr! {
-                        "zh-Hans" => "显示图层",
-                        "zh-Hant" => "顯示圖層",
-                        "en" => "Show Layer",
-                        "ja" => "レイヤーを表示",
-                        "ko" => "레이어 표시"
-                    },
-                    detail: tr! {
-                        "zh-Hans" => "重新显示已隐藏的图层，使其像素内容参与画布合成与导出。",
-                        "zh-Hant" => "重新顯示已隱藏的圖層，使其像素內容參與畫布合成與匯出。",
-                        "en" => "Make this hidden layer visible again in canvas compositing and exports.",
-                        "ja" => "非表示のレイヤーを再表示し、キャンバス合成と書き出しに含めます。",
-                        "ko" => "숨겨진 레이어를 다시 표시하여 캔버스 합성과 내보내기에 포함합니다."
-                    },
-                ) {
-                    IconButton(
-                        id: layer_vis_off,
-                        icon: "assets/icons/eye_off.svg",
-                        font_size: 14,
-                        height: 24,
-                        prominence: plain,
-                        variant: layer_vis_off,
-                        label: tr! { "zh-Hans" => "已隐藏", "zh-Hant" => "已隱藏", "en" => "Hidden", "ja" => "非表示", "ko" => "숨김" },
-                    ) => app.set_layer_visibility(layer.id, true)
+        Row(gap: 0, height: 44, align: center) {
+            Stack(width: 32, height: 44) {
+                if layer.visible {
+                    Tooltip(
+                        content: tr! {
+                            "zh-Hans" => "隐藏图层",
+                            "zh-Hant" => "隱藏圖層",
+                            "en" => "Hide Layer",
+                            "ja" => "レイヤーを非表示",
+                            "ko" => "레이어 숨기기"
+                        },
+                        detail: tr! {
+                            "zh-Hans" => "暂时隐藏该图层的画面显示，不删除内容且随时可再次点亮。",
+                            "zh-Hant" => "暫時隱藏該圖層的畫面顯示，不刪除內容且隨時可再次點亮。",
+                            "en" => "Temporarily hide this layer on the canvas without deleting any pixels.",
+                            "ja" => "内容を削除せず、キャンバス上の表示だけを一時的にオフにします。",
+                            "ko" => "내용을 삭제하지 않고 캔버스에서 이 레이어 표시만 잠시 끕니다."
+                        },
+                    ) {
+                        IconButton(
+                            id: layer_vis_on,
+                            icon: "assets/icons/eye.svg",
+                            font_size: 14,
+                            height: 24,
+                            prominence: plain,
+                            variant: sharp_tool,
+                            label: tr! { "zh-Hans" => "显示", "zh-Hant" => "顯示", "en" => "Visible", "ja" => "表示", "ko" => "표시" },
+                        ) => app.set_layer_visibility(layer.id, false)
+                    }
+                } else {
+                    Tooltip(
+                        content: tr! {
+                            "zh-Hans" => "显示图层",
+                            "zh-Hant" => "顯示圖層",
+                            "en" => "Show Layer",
+                            "ja" => "レイヤーを表示",
+                            "ko" => "레이어 표시"
+                        },
+                        detail: tr! {
+                            "zh-Hans" => "重新显示已隐藏的图层，使其像素内容参与画布合成与导出。",
+                            "zh-Hant" => "重新顯示已隱藏的圖層，使其像素內容參與畫布合成與匯出。",
+                            "en" => "Make this hidden layer visible again in canvas compositing and exports.",
+                            "ja" => "非表示のレイヤーを再表示し、キャンバス合成と書き出しに含めます。",
+                            "ko" => "숨겨진 레이어를 다시 표시하여 캔버스 합성과 내보내기에 포함합니다."
+                        },
+                    ) {
+                        IconButton(
+                            id: layer_vis_off,
+                            icon: "assets/icons/eye_off.svg",
+                            font_size: 14,
+                            height: 24,
+                            prominence: plain,
+                            variant: layer_vis_off,
+                            label: tr! { "zh-Hans" => "已隐藏", "zh-Hant" => "已隱藏", "en" => "Hidden", "ja" => "非表示", "ko" => "숨김" },
+                        ) => app.set_layer_visibility(layer.id, true)
+                    }
                 }
             }
-
-            Stack(width: 34, height: 26) {
-                Button(
-                    id: layer_row_thumb_sel,
-                    label: layer.name,
-                    width: fill,
-                    height: 26,
-                    variant: layer_thumb_hit,
-                ) {
-                    Spacer
-                } => app.select_layer(layer.id)
-                pixel_image_view(
-                    source: layer.thumbnail_url,
-                    checker: true,
-                    checker_cell: 4,
-                )
-            }
-
-            Tooltip(
-                content: tr! {
-                    "zh-Hans" => "{name}",
-                    "zh-Hant" => "{name}",
-                    "en" => "{name}",
-                    "ja" => "{name}",
-                    "ko" => "{name}";
-                    name: layer.name
-                },
-                detail: tr! {
-                    "zh-Hans" => "点击切换为当前编辑图层；可上下拖动调整顺序或右键打开图层菜单。",
-                    "zh-Hant" => "點擊切換為目前編輯圖層；可上下拖曳調整順序或右鍵開啟圖層選單。",
-                    "en" => "Click to select as the active layer; drag to reorder or right-click for layer options.",
-                    "ja" => "クリックして編集対象に切り替え、ドラッグで並び替えや右クリックメニューを利用できます。",
-                    "ko" => "클릭하여 편집할 레이어로 선택하고, 드래그로 순서 변경이나 우클릭 메뉴를 사용할 수 있습니다."
-                },
-            ) {
-                Button(
-                    id: layer_row_sel,
-                    label: layer.name,
-                    width: fill,
-                    variant: layer_row_body,
-                ) {
+            Stack(height: 44) {
+                Row(gap: 6, padding_x: 4, height: 44, align: center) {
+                    Stack(width: 34, height: 26) {
+                        pixel_image_view(source: layer.thumbnail_url, checker: true, checker_cell: 4)
+                    }
                     layer_row_body(layer: layer)
-                } => app.select_layer(layer.id)
+                }
+                NativeView(
+                    id: layer_surface,
+                    label: layer.name,
+                    swiftui: "native/layer_surface.swiftui.swift",
+                    winui3: "native/layer_surface.winui3.cpp",
+                    compose: "native/layer_surface.compose.kt",
+                    gtk: "native/layer_surface.gtk.rs",
+                    web: "native/layer_surface.web.js",
+                ) {
+                    NativeValue(name: row_index, value: layer.stack_index)
+                    NativeValue(name: row_count, value: app.layer_count)
+                    NativeValue(name: selected, value: layer.id == app.selected_layer_id)
+                    NativeDraft(name: move_to, value: draft.layer_move_to)
+                    NativeDraft(name: rename_open, value: draft.layer_rename_open)
+                    NativeText(name: hint, content: tr! {
+                        "zh-Hans" => "单击选择，双击重命名，拖动调整图层顺序。",
+                        "zh-Hant" => "按一下選取，按兩下重新命名，拖曳調整圖層順序。",
+                        "en" => "Click to select, double-click to rename, drag to reorder.",
+                        "ja" => "クリックで選択、ダブルクリックで名前変更、ドラッグで並べ替え。",
+                        "ko" => "클릭하여 선택하고 두 번 클릭하여 이름을 바꾸거나 드래그하여 순서를 변경합니다."
+                    })
+                    NativeText(name: cancel_text, content: tr! { "zh-Hans" => "取消", "zh-Hant" => "取消", "en" => "Cancel", "ja" => "キャンセル", "ko" => "취소" })
+                    NativeText(name: save_text, content: tr! { "zh-Hans" => "保存", "zh-Hant" => "儲存", "en" => "Save", "ja" => "保存", "ko" => "저장" })
+                    NativeAction(id: select_row, label: layer.name) => app.select_layer(layer.id)
+                    NativeAction(id: reorder, label: tr! { "zh-Hans" => "调整图层顺序", "zh-Hant" => "調整圖層順序", "en" => "Reorder Layer", "ja" => "レイヤーを並べ替え", "ko" => "레이어 순서 변경" }) => app.reorder_layer(layer.stack_index, draft.layer_move_to)
+                    NativeInput(
+                        id: layer_name,
+                        label: tr! { "zh-Hans" => "重命名图层", "zh-Hant" => "重新命名圖層", "en" => "Rename Layer", "ja" => "レイヤー名を変更", "ko" => "레이어 이름 변경" },
+                        current: layer.name,
+                    ) => app.rename_layer(layer.id, layer.name)
+                }
             }
 
             ContextMenu {
@@ -2153,7 +2109,7 @@ pub fn layer_row_content(app: misarin::Client, layer: LayerSummary) -> impl View
     }
 }
 
-/// Clickable layer metadata body shown inside the full-width selection `ContentButton`.
+/// Non-interactive metadata underneath the row gesture surface.
 #[component]
 pub fn layer_row_body(layer: LayerSummary) -> impl View {
     ui! {

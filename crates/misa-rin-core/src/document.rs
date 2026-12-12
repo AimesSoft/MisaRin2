@@ -6802,7 +6802,9 @@ impl LiveDocument {
         self.layers
             .iter()
             .rev()
-            .map(|l| LayerSummary {
+            .enumerate()
+            .map(|(index, l)| LayerSummary {
+                stack_index: index as i64,
                 id: l.id.clone(),
                 name: l.name.clone(),
                 visible: l.visible,

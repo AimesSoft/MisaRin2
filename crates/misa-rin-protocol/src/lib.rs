@@ -1099,6 +1099,8 @@ pub mod misarin {
     /// Layer stack item shown in the layers panel.
     #[value]
     pub struct LayerSummary {
+        /// Zero-based row in the visible, top-to-bottom layer stack.
+        pub stack_index: i64,
         #[content]
         pub id: String,
         #[content]
@@ -2139,7 +2141,8 @@ pub mod misarin {
         pub brush_shapes: Vec<BrushShapeInfo>,
         /// Built-in (6) + custom brush paper pattern textures.
         pub brush_patterns: Vec<BrushPatternInfo>,
-        /// Active document layer stack (bottom to top).
+        pub layer_count: i64,
+        /// Active document layer stack (top to bottom).
         pub layers: Vec<LayerSummary>,
         #[content]
         pub selected_layer_id: String,

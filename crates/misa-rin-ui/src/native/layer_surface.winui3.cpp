@@ -1,0 +1,104 @@
+// Included in both WinUI 3 and XAML Islands native view namespaces.
+inline void edit_layer(controls::Grid const& anchor, Props const& props, Actions const& actions) {
+    controls::Flyout popup;
+    popup.Placement(controls::Primitives::FlyoutPlacementMode::Bottom);
+    controls::StackPanel panel, buttons;
+    panel.Width(220);
+    panel.Spacing(10);
+    controls::TextBox field;
+    field.Header(winrt::box_value(props.layer_name_label()));
+    field.Text(props.layer_name());
+    panel.Children().Append(field);
+    buttons.Orientation(controls::Orientation::Horizontal);
+    buttons.HorizontalAlignment(xaml::HorizontalAlignment::Right);
+    buttons.Spacing(6);
+    controls::Button cancel, save;
+    cancel.Content(winrt::box_value(props.cancel_text()));
+    save.Content(winrt::box_value(props.save_text()));
+    buttons.Children().Append(cancel);
+    buttons.Children().Append(save);
+    panel.Children().Append(buttons);
+    popup.Content(panel);
+    auto weak = winrt::make_weak(popup);
+    auto hasText = [](winrt::hstring const& value) {
+        return std::wstring_view(value).find_first_not_of(L" \t\r\n\u3000") != std::wstring_view::npos;
+    };
+    field.TextChanged([save, hasText](auto const& sender, auto&&) {
+        save.IsEnabled(hasText(sender.template as<controls::TextBox>().Text()));
+    });
+    auto commit = [weak, actions, input = winrt::make_weak(field), hasText]() {
+        if (auto text = input.get(); text && hasText(text.Text())) {
+            actions.set_layer_name(text.Text());
+            if (auto flyout = weak.get()) flyout.Hide();
+        }
+    };
+    cancel.Click([weak](auto&&, auto&&) { if (auto flyout = weak.get()) flyout.Hide(); });
+    save.Click([commit](auto&&, auto&&) { commit(); });
+    field.KeyDown([commit](auto&&, xaml::Input::KeyRoutedEventArgs const& event) {
+        if (event.Key() == winrt::Windows::System::VirtualKey::Enter) {
+            event.Handled(true);
+            commit();
+        }
+    });
+    popup.Opened([field, actions](auto&&, auto&&) {
+        actions.set_rename_open(true);
+        field.Focus(xaml::FocusState::Programmatic);
+        field.SelectAll();
+    });
+    popup.Closed([actions](auto&&, auto&&) { actions.set_rename_open(false); });
+    popup.ShowAt(anchor);
+}
+
+inline xaml::UIElement build(Props const& props, Actions const& actions, Theme const&) {
+    controls::Grid area;
+    area.Background(media::SolidColorBrush(winrt::Windows::UI::Color{0,0,0,0}));
+    area.HorizontalAlignment(xaml::HorizontalAlignment::Stretch);
+    area.VerticalAlignment(xaml::VerticalAlignment::Stretch);
+    auto hint = controls::ToolTip();
+    controls::ToolTipService::SetToolTip(area, hint);
+    Reactive::Run([props, area, hint]() {
+        xaml::Automation::AutomationProperties::SetName(area, props.layer_name());
+        hint.Content(winrt::box_value(props.layer_name() + L"\n" + props.hint()));
+    });
+
+    struct Drag { bool active = false; uint32_t id = 0; double startY = 0; };
+    auto drag = std::make_shared<Drag>();
+    area.PointerPressed([drag, props, actions](auto const& sender, xaml::Input::PointerRoutedEventArgs const& e) {
+        auto self = sender.template as<controls::Grid>();
+        auto pt = e.GetCurrentPoint(self);
+        if (!pt.Properties().IsLeftButtonPressed()) return;
+        drag->active = self.CapturePointer(e.Pointer());
+        drag->id = e.Pointer().PointerId();
+        drag->startY = pt.Position().Y;
+        if (!props.selected()) actions.select_row();
+    });
+    area.PointerMoved([drag, props, actions](auto const& sender, xaml::Input::PointerRoutedEventArgs const& e) {
+        if (!drag->active || drag->id != e.Pointer().PointerId()) return;
+        auto self = sender.template as<controls::Grid>();
+        double y = e.GetCurrentPoint(self).Position().Y;
+        auto offset = static_cast<int64_t>(std::floor(y / std::max(1.0, self.ActualHeight())));
+        auto row = props.row_index();
+        auto target = std::clamp<int64_t>(row + offset, 0, std::max<int64_t>(0, props.row_count() - 1));
+        actions.set_move_to(std::abs(y - drag->startY) < 4 || target == row ? -1 : target);
+    });
+    area.PointerReleased([drag, props, actions](auto const& sender, xaml::Input::PointerRoutedEventArgs const& e) {
+        if (!drag->active || drag->id != e.Pointer().PointerId()) return;
+        drag->active = false;
+        sender.template as<controls::Grid>().ReleasePointerCapture(e.Pointer());
+        if (props.move_to() >= 0) {
+            actions.reorder();
+            actions.set_move_to(-1);
+        }
+    });
+    auto clear = [drag, actions](auto&&, auto&&) {
+        if (drag->active) actions.set_move_to(-1);
+        drag->active = false;
+    };
+    area.PointerCanceled(clear);
+    area.PointerCaptureLost(clear);
+    area.DoubleTapped([props, actions](auto const& sender, xaml::Input::DoubleTappedRoutedEventArgs const& e) {
+        e.Handled(true);
+        edit_layer(sender.template as<controls::Grid>(), props, actions);
+    });
+    return area;
+}

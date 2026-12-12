@@ -189,14 +189,13 @@ pub struct StudioDraft {
     pub tablet_diag_open: bool,
     pub layer_rename_open: bool,
 
-    // --- Reorderable drag indices ---
-    pub layer_move_from: i64,
+    // A row is highlighted only while a drag has a valid destination.
+    #[initial(-1)]
     pub layer_move_to: i64,
     pub tab_move_from: i64,
     pub tab_move_to: i64,
 
-    // --- Layer rename & color hex / palette ---
-    pub layer_rename_text: String,
+    // --- Color hex / palette ---
     pub color_hex_input: String,
     #[initial(8.0)]
     pub palette_extract_count: f64,

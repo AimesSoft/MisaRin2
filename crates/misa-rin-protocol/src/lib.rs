@@ -783,6 +783,33 @@ pub mod misarin {
         Button,
     }
 
+    /// Block kind inside a plugin detail Markdown document (`README.md`).
+    #[value]
+    pub enum PluginDetailBlockKind {
+        #[label(tr! { "zh-Hans" => "一级标题", "zh-Hant" => "一級標題", "en" => "Heading 1", "ja" => "見出し1", "ko" => "제목 1" })]
+        Heading1,
+        #[label(tr! { "zh-Hans" => "二级标题", "zh-Hant" => "二級標題", "en" => "Heading 2", "ja" => "見出し2", "ko" => "제목 2" })]
+        Heading2,
+        #[label(tr! { "zh-Hans" => "三级标题", "zh-Hant" => "三級標題", "en" => "Heading 3", "ja" => "見出し3", "ko" => "제목 3" })]
+        Heading3,
+        #[label(tr! { "zh-Hans" => "段落", "zh-Hant" => "段落", "en" => "Paragraph", "ja" => "段落", "ko" => "문단" })]
+        Paragraph,
+        #[label(tr! { "zh-Hans" => "无序列表", "zh-Hant" => "無序清單", "en" => "Bullet", "ja" => "箇条書き", "ko" => "글머리 기호" })]
+        Bullet,
+        #[label(tr! { "zh-Hans" => "有序列表", "zh-Hant" => "有序清單", "en" => "Ordered", "ja" => "番号付き", "ko" => "번호 목록" })]
+        Ordered,
+        #[label(tr! { "zh-Hans" => "引用", "zh-Hant" => "引用", "en" => "Quote", "ja" => "引用", "ko" => "인용" })]
+        Quote,
+        #[label(tr! { "zh-Hans" => "代码块", "zh-Hant" => "程式碼區塊", "en" => "Code", "ja" => "コード", "ko" => "코드" })]
+        Code,
+        #[label(tr! { "zh-Hans" => "图片", "zh-Hant" => "圖片", "en" => "Image", "ja" => "画像", "ko" => "이미지" })]
+        Image,
+        #[label(tr! { "zh-Hans" => "链接", "zh-Hant" => "連結", "en" => "Link", "ja" => "リンク", "ko" => "링크" })]
+        Link,
+        #[label(tr! { "zh-Hans" => "分隔线", "zh-Hant" => "分隔線", "en" => "Divider", "ja" => "区切り線", "ko" => "구분선" })]
+        Divider,
+    }
+
     /// Photoshop-style color tag for an action (shown in Button Mode and options).
     #[value]
     pub enum ActionLabelColor {
@@ -2017,6 +2044,12 @@ pub mod misarin {
         #[content]
         pub brush_format: String,
         pub brush_count: i64,
+        #[content]
+        pub license: String,
+        #[content]
+        pub min_host_version: String,
+        #[content]
+        pub repository_url: String,
     }
 
     /// Header action button inside a floating plugin card.
@@ -2131,6 +2164,117 @@ pub mod misarin {
         #[content]
         pub brush_format: String,
         pub brush_count: i64,
+        #[content]
+        pub license: String,
+        #[content]
+        pub min_host_version: String,
+        #[content]
+        pub repository_url: String,
+        pub permissions: Vec<String>,
+    }
+
+    /// Single screenshot or animated GIF entry in the plugin detail gallery.
+    #[value]
+    pub struct PluginDetailMediaState {
+        #[content]
+        pub id: String,
+        #[content]
+        pub caption: String,
+        pub index: i64,
+        pub is_gif: bool,
+        pub loading: bool,
+        pub failed: bool,
+        pub frame_count: i64,
+        pub image_url: MediaSource,
+    }
+
+    /// Single parsed Markdown block rendered inside the plugin detail window.
+    #[value]
+    pub struct PluginDetailBlockState {
+        #[content]
+        pub id: String,
+        pub kind: PluginDetailBlockKind,
+        #[content]
+        pub text: String,
+        #[content]
+        pub meta: String,
+        #[content]
+        pub link_url: String,
+        pub image_url: MediaSource,
+        pub is_gif: bool,
+        pub image_loading: bool,
+    }
+
+    /// Full plugin/brush-pack detail snapshot displayed in the dedicated `plugin_detail_window`.
+    #[value]
+    pub struct PluginDetailState {
+        #[content]
+        pub plugin_id: String,
+        #[content]
+        pub title: String,
+        #[content]
+        pub version: String,
+        #[content]
+        pub installed_version: String,
+        #[content]
+        pub author: String,
+        #[content]
+        pub description: String,
+        #[content]
+        pub kind: String,
+        #[content]
+        pub category: String,
+        #[content]
+        pub brush_format: String,
+        pub brush_count: i64,
+        #[content]
+        pub license: String,
+        #[content]
+        pub min_host_version: String,
+        #[content]
+        pub size_label: String,
+        pub size_bytes: i64,
+        #[content]
+        pub sha256: String,
+        pub platforms: Vec<NamedOption>,
+        pub has_platforms: bool,
+        pub permissions: Vec<NamedOption>,
+        pub has_permissions: bool,
+        #[content]
+        pub repository_url: String,
+        #[content]
+        pub homepage_url: String,
+        #[content]
+        pub readme_path: String,
+        pub installed: bool,
+        pub enabled: bool,
+        pub installing: bool,
+        pub update_available: bool,
+        pub source: PluginSource,
+        pub has_store_entry: bool,
+        #[content]
+        pub error_message: String,
+        pub menus: Vec<PluginMenuEntryState>,
+        pub has_menus: bool,
+        pub icon_url: MediaSource,
+        pub loading_readme: bool,
+        #[content]
+        pub readme_error: String,
+        pub has_readme_blocks: bool,
+        pub blocks: Vec<PluginDetailBlockState>,
+        pub media: Vec<PluginDetailMediaState>,
+        pub has_media: bool,
+        pub has_multiple_media: bool,
+        pub selected_media_index: i64,
+        pub selected_media_url: MediaSource,
+        #[content]
+        pub selected_media_caption: String,
+        pub selected_media_is_gif: bool,
+        pub selected_media_loading: bool,
+        pub selected_media_failed: bool,
+        pub selected_media_frame_count: i64,
+        pub gif_playing: bool,
+        pub has_playing_gif: bool,
     }
 
     /// External plugins registry, online store catalog, dynamic menus, floating cards & active generic modal.
@@ -2170,6 +2314,8 @@ pub mod misarin {
         pub brush_upload_error: String,
         #[content]
         pub brush_upload_output_path: String,
+        pub detail_open_revision: i64,
+        pub detail: PluginDetailState,
     }
 
     // =========================================================================
@@ -3630,6 +3776,20 @@ pub mod misarin {
         fn install_plugin_from_path(&mut self, path: String) -> Result<(), CommandError>;
         /// Uninstall a user-installed external plugin by id (bundled plugins cannot be uninstalled).
         fn uninstall_plugin(&mut self, plugin_id: String) -> Result<(), CommandError>;
+        /// Open the dedicated plugin detail window for an installed or store plugin and fetch its README/media.
+        fn open_plugin_detail(&mut self, plugin_id: String) -> Result<(), CommandError>;
+        /// Reload the currently open plugin detail README and media assets.
+        fn refresh_plugin_detail(&mut self) -> Result<(), CommandError>;
+        /// Select a screenshot or GIF preview in the plugin detail media gallery.
+        #[idempotent]
+        fn select_plugin_detail_media(&mut self, index: i64) -> Result<(), CommandError>;
+        /// Pause or resume animated GIF playback in the plugin detail window.
+        fn toggle_plugin_detail_gif_playing(&mut self) -> Result<(), CommandError>;
+        /// Advance animated GIF timers inside the plugin detail window by `dt_ms` milliseconds.
+        #[idempotent]
+        fn plugin_detail_tick_gif(&mut self, dt_ms: i64) -> Result<(), CommandError>;
+        /// Open an `https://` URL (such as a plugin's GitHub repository or link) in the system browser.
+        fn open_external_url(&mut self, url: String) -> Result<(), CommandError>;
         /// Package and upload (or export) a MisaRin2 or external `.kpp`/`.bundle` brush pack to a plugin repository, upload endpoint, or output directory.
         #[allow(clippy::too_many_arguments)]
         fn upload_brush_to_plugin_repo(

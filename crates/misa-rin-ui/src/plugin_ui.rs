@@ -526,92 +526,125 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                                                                 bold: true,
                                                                 lines: 1,
                                                             )
-                                                            Text(
-                                                                content: tr! {
-                                                                    "zh-Hans" => "v{ver} · {author}",
-                                                                    "zh-Hant" => "v{ver} · {author}",
-                                                                    "en" => "v{ver} · {author}",
-                                                                    "ja" => "v{ver} · {author}",
-                                                                    "ko" => "v{ver} · {author}";
-                                                                    ver: p.version,
-                                                                    author: p.author
-                                                                },
-                                                                style: code,
-                                                                emphasis: secondary,
-                                                                lines: 1,
-                                                            )
                                                             if p.source == PluginSource::Bundled {
-                                                                Badge(
-                                                                    content: tr! {
-                                                                        "zh-Hans" => "预装",
-                                                                        "zh-Hant" => "預裝",
-                                                                        "en" => "Bundled",
-                                                                        "ja" => "標準",
-                                                                        "ko" => "기본"
-                                                                    },
-                                                                )
+                                                                Stack(variant: sharp_tag) {
+                                                                    Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                        Text(
+                                                                            content: tr! {
+                                                                                "zh-Hans" => "预装",
+                                                                                "zh-Hant" => "預裝",
+                                                                                "en" => "Bundled",
+                                                                                "ja" => "標準",
+                                                                                "ko" => "기본"
+                                                                            },
+                                                                            style: caption2,
+                                                                            emphasis: secondary,
+                                                                            lines: 1,
+                                                                        )
+                                                                    }
+                                                                }
                                                             }
                                                             if p.kind != "plugin" {
                                                                 if p.brush_format == "mrb" {
-                                                                    Badge(
-                                                                        content: tr! {
-                                                                            "zh-Hans" => "MisaRin 笔刷",
-                                                                            "zh-Hant" => "MisaRin 筆刷",
-                                                                            "en" => "MisaRin Brushes",
-                                                                            "ja" => "MisaRin ブラシ",
-                                                                            "ko" => "MisaRin 브러시"
-                                                                        },
-                                                                        tone: accent,
-                                                                    )
+                                                                    Stack(variant: sharp_tag_accent) {
+                                                                        Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                            Text(
+                                                                                content: tr! {
+                                                                                    "zh-Hans" => "MisaRin 笔刷",
+                                                                                    "zh-Hant" => "MisaRin 筆刷",
+                                                                                    "en" => "MisaRin Brushes",
+                                                                                    "ja" => "MisaRin ブラシ",
+                                                                                    "ko" => "MisaRin 브러시"
+                                                                                },
+                                                                                style: caption2,
+                                                                                lines: 1,
+                                                                            )
+                                                                        }
+                                                                    }
                                                                 } else if p.brush_format == "mixed" {
-                                                                    Badge(
-                                                                        content: tr! {
-                                                                            "zh-Hans" => "混合笔刷",
-                                                                            "zh-Hant" => "混合筆刷",
-                                                                            "en" => "Mixed Brushes",
-                                                                            "ja" => "混合ブラシ",
-                                                                            "ko" => "혼합 브러시"
-                                                                        },
-                                                                        tone: accent,
-                                                                    )
+                                                                    Stack(variant: sharp_tag_accent) {
+                                                                        Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                            Text(
+                                                                                content: tr! {
+                                                                                    "zh-Hans" => "混合笔刷",
+                                                                                    "zh-Hant" => "混合筆刷",
+                                                                                    "en" => "Mixed Brushes",
+                                                                                    "ja" => "混合ブラシ",
+                                                                                    "ko" => "혼합 브러시"
+                                                                                },
+                                                                                style: caption2,
+                                                                                lines: 1,
+                                                                            )
+                                                                        }
+                                                                    }
                                                                 } else if p.brush_format != "" {
-                                                                    Badge(
-                                                                        content: tr! {
-                                                                            "zh-Hans" => "KPP 笔刷包",
-                                                                            "zh-Hant" => "KPP 筆刷包",
-                                                                            "en" => "KPP Brushes",
-                                                                            "ja" => "KPP ブラシ",
-                                                                            "ko" => "KPP 브러시"
-                                                                        },
-                                                                        tone: accent,
-                                                                    )
+                                                                    Stack(variant: sharp_tag_accent) {
+                                                                        Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                            Text(
+                                                                                content: tr! {
+                                                                                    "zh-Hans" => "KPP 笔刷包",
+                                                                                    "zh-Hant" => "KPP 筆刷包",
+                                                                                    "en" => "KPP Brushes",
+                                                                                    "ja" => "KPP ブラシ",
+                                                                                    "ko" => "KPP 브러시"
+                                                                                },
+                                                                                style: caption2,
+                                                                                lines: 1,
+                                                                            )
+                                                                        }
+                                                                    }
                                                                 } else if p.kind != "" {
-                                                                    Badge(
-                                                                        content: tr! {
-                                                                            "zh-Hans" => "笔刷包",
-                                                                            "zh-Hant" => "筆刷包",
-                                                                            "en" => "Brush Pack",
-                                                                            "ja" => "ブラシパック",
-                                                                            "ko" => "브러시 팩"
-                                                                        },
-                                                                        tone: accent,
-                                                                    )
+                                                                    Stack(variant: sharp_tag_accent) {
+                                                                        Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                            Text(
+                                                                                content: tr! {
+                                                                                    "zh-Hans" => "笔刷包",
+                                                                                    "zh-Hant" => "筆刷包",
+                                                                                    "en" => "Brush Pack",
+                                                                                    "ja" => "ブラシパック",
+                                                                                    "ko" => "브러시 팩"
+                                                                                },
+                                                                                style: caption2,
+                                                                                lines: 1,
+                                                                            )
+                                                                        }
+                                                                    }
                                                                 }
                                                                 if p.brush_count > 0 {
-                                                                    Badge(
-                                                                        content: tr! {
-                                                                            "zh-Hans" => "{n} 支",
-                                                                            "zh-Hant" => "{n} 支",
-                                                                            "en" => "{n} brushes",
-                                                                            "ja" => "{n} 本",
-                                                                            "ko" => "{n}개";
-                                                                            n: p.brush_count
-                                                                        },
-                                                                        tone: neutral,
-                                                                    )
+                                                                    Stack(variant: sharp_tag) {
+                                                                        Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                            Text(
+                                                                                content: tr! {
+                                                                                    "zh-Hans" => "{n} 支",
+                                                                                    "zh-Hant" => "{n} 支",
+                                                                                    "en" => "{n} brushes",
+                                                                                    "ja" => "{n} 本",
+                                                                                    "ko" => "{n}개";
+                                                                                    n: p.brush_count
+                                                                                },
+                                                                                style: caption2,
+                                                                                emphasis: secondary,
+                                                                                lines: 1,
+                                                                            )
+                                                                        }
+                                                                    }
                                                                 }
                                                             }
                                                         }
+                                                        Text(
+                                                            content: tr! {
+                                                                "zh-Hans" => "v{ver} · {author}",
+                                                                "zh-Hant" => "v{ver} · {author}",
+                                                                "en" => "v{ver} · {author}",
+                                                                "ja" => "v{ver} · {author}",
+                                                                "ko" => "v{ver} · {author}";
+                                                                ver: p.version,
+                                                                author: p.author
+                                                            },
+                                                            style: caption2,
+                                                            emphasis: secondary,
+                                                            lines: 1,
+                                                        )
                                                         if p.description != "" {
                                                             Text(
                                                                 content: p.description,
@@ -631,6 +664,31 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                                                     }
                                                     Spacer
                                                     Row(gap: 8, align: center) {
+                                                        Tooltip(
+                                                            content: tr! {
+                                                                "zh-Hans" => "了解详情",
+                                                                "zh-Hant" => "了解詳情",
+                                                                "en" => "Details",
+                                                                "ja" => "詳細",
+                                                                "ko" => "자세히"
+                                                            },
+                                                        ) {
+                                                            IconButton(
+                                                                id: pm_installed_detail,
+                                                                icon: "assets/icons/info.svg",
+                                                                font_size: 14,
+                                                                height: 26,
+                                                                prominence: plain,
+                                                                variant: sharp_tool,
+                                                                label: tr! {
+                                                                    "zh-Hans" => "了解详情",
+                                                                    "zh-Hant" => "了解詳情",
+                                                                    "en" => "Details",
+                                                                    "ja" => "詳細",
+                                                                    "ko" => "자세히"
+                                                                },
+                                                            ) => app.open_plugin_detail(p.id)
+                                                        }
                                                         Switch(
                                                             id: pm_toggle,
                                                             label: p.title,
@@ -867,82 +925,108 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                                                                     bold: true,
                                                                     lines: 1,
                                                                 )
-                                                                Text(
-                                                                    content: tr! {
-                                                                        "zh-Hans" => "v{ver} · {author} · {size}",
-                                                                        "zh-Hant" => "v{ver} · {author} · {size}",
-                                                                        "en" => "v{ver} · {author} · {size}",
-                                                                        "ja" => "v{ver} · {author} · {size}",
-                                                                        "ko" => "v{ver} · {author} · {size}";
-                                                                        ver: item.version,
-                                                                        author: item.author,
-                                                                        size: item.size_label
-                                                                    },
-                                                                    style: code,
-                                                                    emphasis: secondary,
-                                                                    lines: 1,
-                                                                )
                                                                 if item.kind != "plugin" {
                                                                     if item.brush_format == "mrb" {
-                                                                        Badge(
-                                                                            content: tr! {
-                                                                                "zh-Hans" => "MisaRin 笔刷",
-                                                                                "zh-Hant" => "MisaRin 筆刷",
-                                                                                "en" => "MisaRin Brushes",
-                                                                                "ja" => "MisaRin ブラシ",
-                                                                                "ko" => "MisaRin 브러시"
-                                                                            },
-                                                                            tone: accent,
-                                                                        )
+                                                                        Stack(variant: sharp_tag_accent) {
+                                                                            Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                                Text(
+                                                                                    content: tr! {
+                                                                                        "zh-Hans" => "MisaRin 笔刷",
+                                                                                        "zh-Hant" => "MisaRin 筆刷",
+                                                                                        "en" => "MisaRin Brushes",
+                                                                                        "ja" => "MisaRin ブラシ",
+                                                                                        "ko" => "MisaRin 브러시"
+                                                                                    },
+                                                                                    style: caption2,
+                                                                                    lines: 1,
+                                                                                )
+                                                                            }
+                                                                        }
                                                                     } else if item.brush_format == "mixed" {
-                                                                        Badge(
-                                                                            content: tr! {
-                                                                                "zh-Hans" => "混合笔刷",
-                                                                                "zh-Hant" => "混合筆刷",
-                                                                                "en" => "Mixed Brushes",
-                                                                                "ja" => "混合ブラシ",
-                                                                                "ko" => "혼합 브러시"
-                                                                            },
-                                                                            tone: accent,
-                                                                        )
+                                                                        Stack(variant: sharp_tag_accent) {
+                                                                            Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                                Text(
+                                                                                    content: tr! {
+                                                                                        "zh-Hans" => "混合笔刷",
+                                                                                        "zh-Hant" => "混合筆刷",
+                                                                                        "en" => "Mixed Brushes",
+                                                                                        "ja" => "混合ブラシ",
+                                                                                        "ko" => "혼합 브러시"
+                                                                                    },
+                                                                                    style: caption2,
+                                                                                    lines: 1,
+                                                                                )
+                                                                            }
+                                                                        }
                                                                     } else if item.brush_format != "" {
-                                                                        Badge(
-                                                                            content: tr! {
-                                                                                "zh-Hans" => "KPP 笔刷包",
-                                                                                "zh-Hant" => "KPP 筆刷包",
-                                                                                "en" => "KPP Brushes",
-                                                                                "ja" => "KPP ブラシ",
-                                                                                "ko" => "KPP 브러시"
-                                                                            },
-                                                                            tone: accent,
-                                                                        )
+                                                                        Stack(variant: sharp_tag_accent) {
+                                                                            Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                                Text(
+                                                                                    content: tr! {
+                                                                                        "zh-Hans" => "KPP 笔刷包",
+                                                                                        "zh-Hant" => "KPP 筆刷包",
+                                                                                        "en" => "KPP Brushes",
+                                                                                        "ja" => "KPP ブラシ",
+                                                                                        "ko" => "KPP 브러시"
+                                                                                    },
+                                                                                    style: caption2,
+                                                                                    lines: 1,
+                                                                                )
+                                                                            }
+                                                                        }
                                                                     } else if item.kind != "" {
-                                                                        Badge(
-                                                                            content: tr! {
-                                                                                "zh-Hans" => "笔刷包",
-                                                                                "zh-Hant" => "筆刷包",
-                                                                                "en" => "Brush Pack",
-                                                                                "ja" => "ブラシパック",
-                                                                                "ko" => "브러시 팩"
-                                                                            },
-                                                                            tone: accent,
-                                                                        )
+                                                                        Stack(variant: sharp_tag_accent) {
+                                                                            Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                                Text(
+                                                                                    content: tr! {
+                                                                                        "zh-Hans" => "笔刷包",
+                                                                                        "zh-Hant" => "筆刷包",
+                                                                                        "en" => "Brush Pack",
+                                                                                        "ja" => "ブラシパック",
+                                                                                        "ko" => "브러시 팩"
+                                                                                    },
+                                                                                    style: caption2,
+                                                                                    lines: 1,
+                                                                                )
+                                                                            }
+                                                                        }
                                                                     }
                                                                     if item.brush_count > 0 {
-                                                                        Badge(
-                                                                            content: tr! {
-                                                                                "zh-Hans" => "{n} 支",
-                                                                                "zh-Hant" => "{n} 支",
-                                                                                "en" => "{n} brushes",
-                                                                                "ja" => "{n} 本",
-                                                                                "ko" => "{n}개";
-                                                                                n: item.brush_count
-                                                                            },
-                                                                            tone: neutral,
-                                                                        )
+                                                                        Stack(variant: sharp_tag) {
+                                                                            Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                                Text(
+                                                                                    content: tr! {
+                                                                                        "zh-Hans" => "{n} 支",
+                                                                                        "zh-Hant" => "{n} 支",
+                                                                                        "en" => "{n} brushes",
+                                                                                        "ja" => "{n} 本",
+                                                                                        "ko" => "{n}개";
+                                                                                        n: item.brush_count
+                                                                                    },
+                                                                                    style: caption2,
+                                                                                    emphasis: secondary,
+                                                                                    lines: 1,
+                                                                                )
+                                                                            }
+                                                                        }
                                                                     }
                                                                 }
                                                             }
+                                                            Text(
+                                                                content: tr! {
+                                                                    "zh-Hans" => "v{ver} · {author} · {size}",
+                                                                    "zh-Hant" => "v{ver} · {author} · {size}",
+                                                                    "en" => "v{ver} · {author} · {size}",
+                                                                    "ja" => "v{ver} · {author} · {size}",
+                                                                    "ko" => "v{ver} · {author} · {size}";
+                                                                    ver: item.version,
+                                                                    author: item.author,
+                                                                    size: item.size_label
+                                                                },
+                                                                style: caption2,
+                                                                emphasis: secondary,
+                                                                lines: 1,
+                                                            )
                                                             if item.description != "" {
                                                                 Text(
                                                                     content: item.description,
@@ -961,53 +1045,87 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                                                             }
                                                         }
                                                         Spacer
-                                                        if item.installing {
-                                                            Button(
-                                                                id: pm_store_installing,
-                                                                label: tr! {
-                                                                    "zh-Hans" => "安装中…",
-                                                                    "zh-Hant" => "安裝中…",
-                                                                    "en" => "Installing…",
-                                                                    "ja" => "インストール中…",
-                                                                    "ko" => "설치 중…"
-                                                                },
-                                                                enabled: false,
-                                                                variant: sharp_btn,
-                                                            ) => app.refresh_plugin_store()
-                                                        } else if item.update_available {
-                                                            Button(
-                                                                id: pm_store_update,
-                                                                label: tr! {
-                                                                    "zh-Hans" => "更新",
-                                                                    "zh-Hant" => "更新",
-                                                                    "en" => "Update",
-                                                                    "ja" => "更新",
-                                                                    "ko" => "업데이트"
-                                                                },
-                                                                variant: sharp_primary,
-                                                            ) => app.install_store_plugin(item.id)
-                                                        } else if item.installed {
-                                                            Badge(
+                                                        Row(gap: 6, align: center) {
+                                                            Tooltip(
                                                                 content: tr! {
-                                                                    "zh-Hans" => "已安装",
-                                                                    "zh-Hant" => "已安裝",
-                                                                    "en" => "Installed",
-                                                                    "ja" => "導入済み",
-                                                                    "ko" => "설치됨"
+                                                                    "zh-Hans" => "了解详情",
+                                                                    "zh-Hant" => "了解詳情",
+                                                                    "en" => "Details",
+                                                                    "ja" => "詳細",
+                                                                    "ko" => "자세히"
                                                                 },
-                                                            )
-                                                        } else {
-                                                            Button(
-                                                                id: pm_store_install,
-                                                                label: tr! {
-                                                                    "zh-Hans" => "安装",
-                                                                    "zh-Hant" => "安裝",
-                                                                    "en" => "Install",
-                                                                    "ja" => "インストール",
-                                                                    "ko" => "설치"
-                                                                },
-                                                                variant: sharp_primary,
-                                                            ) => app.install_store_plugin(item.id)
+                                                            ) {
+                                                                IconButton(
+                                                                    id: pm_store_detail,
+                                                                    icon: "assets/icons/info.svg",
+                                                                    font_size: 14,
+                                                                    height: 26,
+                                                                    prominence: plain,
+                                                                    variant: sharp_tool,
+                                                                    label: tr! {
+                                                                        "zh-Hans" => "了解详情",
+                                                                        "zh-Hant" => "了解詳情",
+                                                                        "en" => "Details",
+                                                                        "ja" => "詳細",
+                                                                        "ko" => "자세히"
+                                                                    },
+                                                                ) => app.open_plugin_detail(item.id)
+                                                            }
+                                                            if item.installing {
+                                                                Button(
+                                                                    id: pm_store_installing,
+                                                                    label: tr! {
+                                                                        "zh-Hans" => "安装中…",
+                                                                        "zh-Hant" => "安裝中…",
+                                                                        "en" => "Installing…",
+                                                                        "ja" => "インストール中…",
+                                                                        "ko" => "설치 중…"
+                                                                    },
+                                                                    enabled: false,
+                                                                    variant: sharp_btn,
+                                                                ) => app.refresh_plugin_store()
+                                                            } else if item.update_available {
+                                                                Button(
+                                                                    id: pm_store_update,
+                                                                    label: tr! {
+                                                                        "zh-Hans" => "更新",
+                                                                        "zh-Hant" => "更新",
+                                                                        "en" => "Update",
+                                                                        "ja" => "更新",
+                                                                        "ko" => "업데이트"
+                                                                    },
+                                                                    variant: sharp_primary,
+                                                                ) => app.install_store_plugin(item.id)
+                                                            } else if item.installed {
+                                                                Stack(variant: sharp_tag_success) {
+                                                                    Row(padding_x: 7, padding_y: 3, align: center) {
+                                                                        Text(
+                                                                            content: tr! {
+                                                                                "zh-Hans" => "已安装",
+                                                                                "zh-Hant" => "已安裝",
+                                                                                "en" => "Installed",
+                                                                                "ja" => "導入済み",
+                                                                                "ko" => "설치됨"
+                                                                            },
+                                                                            style: caption2,
+                                                                            color: status.success,
+                                                                            lines: 1,
+                                                                        )
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                Button(
+                                                                    id: pm_store_install,
+                                                                    label: tr! {
+                                                                        "zh-Hans" => "安装",
+                                                                        "zh-Hant" => "安裝",
+                                                                        "en" => "Install",
+                                                                        "ja" => "インストール",
+                                                                        "ko" => "설치"
+                                                                    },
+                                                                    variant: sharp_primary,
+                                                                ) => app.install_store_plugin(item.id)
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1074,7 +1192,16 @@ pub fn plugin_manager_modal(app: misarin::Client, #[session] draft: StudioDraft)
                                     }
                                     Spacer
                                     if draft.brush_upload_use_selected && app.selected_brush_name != "" {
-                                        Badge(content: app.selected_brush_name, tone: neutral)
+                                        Stack(variant: sharp_tag) {
+                                            Row(padding_x: 6, padding_y: 2, align: center) {
+                                                Text(
+                                                    content: app.selected_brush_name,
+                                                    style: caption2,
+                                                    emphasis: secondary,
+                                                    lines: 1,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 
@@ -1634,14 +1761,26 @@ pub fn bedrock_actions_modal(app: misarin::Client) -> impl View {
                                                             variant: layer_name_active,
                                                         ) => app.host3d_bedrock_actions_select(anim.name)
                                                         if anim.is_dynamic {
-                                                            Badge(
-                                                                content: tr! { "zh-Hans" => "动画", "zh-Hant" => "動畫", "en" => "Anim", "ja" => "動", "ko" => "애니" },
-                                                                tone: accent,
-                                                            )
+                                                            Stack(variant: sharp_tag_accent) {
+                                                                Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                    Text(
+                                                                        content: tr! { "zh-Hans" => "动画", "zh-Hant" => "動畫", "en" => "Anim", "ja" => "動", "ko" => "애니" },
+                                                                        style: caption2,
+                                                                        lines: 1,
+                                                                    )
+                                                                }
+                                                            }
                                                         } else {
-                                                            Badge(
-                                                                content: tr! { "zh-Hans" => "姿势", "zh-Hant" => "姿勢", "en" => "Pose", "ja" => "姿", "ko" => "포즈" },
-                                                            )
+                                                            Stack(variant: sharp_tag) {
+                                                                Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                    Text(
+                                                                        content: tr! { "zh-Hans" => "姿势", "zh-Hant" => "姿勢", "en" => "Pose", "ja" => "姿", "ko" => "포즈" },
+                                                                        style: caption2,
+                                                                        emphasis: secondary,
+                                                                        lines: 1,
+                                                                    )
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1656,14 +1795,26 @@ pub fn bedrock_actions_modal(app: misarin::Client) -> impl View {
                                                             variant: layer_name_idle,
                                                         ) => app.host3d_bedrock_actions_select(anim.name)
                                                         if anim.is_dynamic {
-                                                            Badge(
-                                                                content: tr! { "zh-Hans" => "动画", "zh-Hant" => "動畫", "en" => "Anim", "ja" => "動", "ko" => "애니" },
-                                                                tone: accent,
-                                                            )
+                                                            Stack(variant: sharp_tag_accent) {
+                                                                Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                    Text(
+                                                                        content: tr! { "zh-Hans" => "动画", "zh-Hant" => "動畫", "en" => "Anim", "ja" => "動", "ko" => "애니" },
+                                                                        style: caption2,
+                                                                        lines: 1,
+                                                                    )
+                                                                }
+                                                            }
                                                         } else {
-                                                            Badge(
-                                                                content: tr! { "zh-Hans" => "姿势", "zh-Hant" => "姿勢", "en" => "Pose", "ja" => "姿", "ko" => "포즈" },
-                                                            )
+                                                            Stack(variant: sharp_tag) {
+                                                                Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                    Text(
+                                                                        content: tr! { "zh-Hans" => "姿势", "zh-Hant" => "姿勢", "en" => "Pose", "ja" => "姿", "ko" => "포즈" },
+                                                                        style: caption2,
+                                                                        emphasis: secondary,
+                                                                        lines: 1,
+                                                                    )
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }

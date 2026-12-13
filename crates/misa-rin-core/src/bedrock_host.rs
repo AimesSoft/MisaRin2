@@ -27,64 +27,22 @@ use serde_json::Value;
 
 const PLUGIN_BEDROCK_ASSETS_REL: &str = "plugins/minecraft-bedrock-3d/assets";
 
-/// MisaRin1 内置 42 组姿势/动画中文显示名与排序表（28 静态姿势 + 14 动态动画）。
-/// 对齐原版 `lib/app/widgets/painting_board_reference_model.dart` (`_kReferenceModelActionSeeds`)。
-const BUILTIN_ACTION_DISPLAY_NAMES: &[(&str, &str, u32)] = &[
-    // 28 组静态姿势 (order 0..=27)
-    ("animation.dfsteve_armor.default_pose", "站立", 0),
-    ("animation.dfsteve_armor.kawaii", "坐", 1),
-    ("animation.dfsteve_armor.solemn_pose", "肃立", 2),
-    ("animation.dfsteve_armor.brandish_pose", "挥舞", 3),
-    ("animation.dfsteve_armor.honor_pose", "荣耀", 4),
-    ("animation.dfsteve_armor.entertain_pose", "拥抱", 5),
-    ("animation.dfsteve_armor.salute_pose", "欢迎", 6),
-    ("animation.dfsteve_armor.zombie_pose", "僵尸", 7),
-    ("animation.dfsteve_armor.cancan_a_pose", "康康舞a", 8),
-    ("animation.dfsteve_armor.cancan_b_pose", "康康舞b", 9),
-    ("animation.dfsteve_armor.hero_pose", "英雄", 10),
-    ("animation.dfsteve_armor.athena_pose", "雅典娜", 11),
-    ("animation.dfsteve_armor.wiggle", "立正", 12),
-    ("animation.dfsteve_armor.riposte_pose", "耍酷", 13),
-    ("animation.dfsteve_armor.qitao_pose", "卖萌", 14),
-    ("animation.dfsteve_armor.hello_pose", "打招呼", 15),
-    ("animation.dfsteve_armor.jojo_pose", "JOJO立", 16),
-    ("animation.dfsteve_armor.dontstop_pose", "不要停下来", 17),
-    ("animation.dfsteve_armor.bata_pose", "异议！！", 18),
-    ("animation.dfsteve_armor.sneak_pose", "潜行", 19),
-    ("animation.dfsteve_armor.sleep_pose", "睡觉", 20),
-    ("animation.dfsteve_armor.sleep2_pose", "侧躺", 21),
-    ("animation.dfsteve_armor.houbunjump_pose", "芳文跳", 22),
-    ("animation.dfsteve_armor.yee_pose", "四脚着地", 23),
-    ("animation.dfsteve_armor.run_pose", "奔跑", 24),
-    ("animation.dfsteve_armor.saber_pose", "拔剑", 25),
-    ("animation.dfsteve_armor.dame", "拦截", 26),
-    ("animation.dfsteve_armor.down", "后仰撑地", 27),
-    // 14 组动态动画 (order 100..=113)
-    ("animation.dfsteve_armor.move", "奔跑", 100),
-    ("animation.dfsteve_armor.stop", "立正", 101),
-    ("animation.armor.swim", "游泳", 102),
-    ("animation.armor.shoot", "射击", 103),
-    ("animation.dfsteve_armor.anime_sneak", "潜行", 104),
-    ("animation.dfsteve_armor.anime_eat", "吃东西", 105),
-    ("animation.dfsteve_armor.anime_omedetou", "鼓掌", 106),
-    ("animation.dfsteve_armor.anime_agree", "点头", 107),
-    ("animation.dfsteve_armor.anime_disagree", "摇头", 108),
-    ("animation.dfsteve_armor.anime_loop", "大风车", 109),
-    ("animation.dfsteve_armor.anime_hunbunjump", "芳文跳", 110),
-    ("animation.dfsteve_armor.anime_nani", "上下转", 111),
-    ("animation.dfsteve_armor.anime_nani2", "左右转", 112),
-    ("animation.dfsteve_armor.anime_head", "分头行动", 113),
-];
-
 /// 解析动作友好显示名与排序权重：
-/// - 命中内置 42 组映射表直接返回对应的 MisaRin1 中文短名与排序号；
+/// - 命中内置 42 组映射表直接返回对应的 5 语短名与排序号；
 /// - 未命中的外部自定义动画自动剥离 `animation.<namespace>.`（或 `animation.`）前缀并美化下划线。
 pub fn resolve_bedrock_animation_display_name(raw_id: &str) -> (String, u32) {
+    resolve_bedrock_animation_display_name_localized(raw_id, "zh-Hans")
+}
+
+pub fn resolve_bedrock_animation_display_name_localized(
+    raw_id: &str,
+    locale_tag: &str,
+) -> (String, u32) {
     let trimmed = raw_id.trim();
-    for &(id, label, order) in BUILTIN_ACTION_DISPLAY_NAMES {
-        if trimmed == id {
-            return (label.to_string(), order);
-        }
+    if let Some((label, order)) =
+        crate::i18n::bedrock_builtin_animation_name(trimmed, locale_tag)
+    {
+        return (label.to_string(), order);
     }
     let stripped = if let Some(rest) = trimmed.strip_prefix("animation.") {
         if let Some((_, after_ns)) = rest.split_once('.') {
@@ -329,6 +287,22 @@ impl BedrockHost {
 
     pub fn animation_infos(&self) -> &[BedrockAnimationInfo] {
         self.animation_infos.as_slice()
+    }
+
+    pub fn animation_infos_localized(&self, locale_tag: &str) -> Vec<BedrockAnimationInfo> {
+        self.animation_infos
+            .iter()
+            .map(|info| {
+                let (display_name, _) =
+                    resolve_bedrock_animation_display_name_localized(&info.name, locale_tag);
+                BedrockAnimationInfo {
+                    name: info.name.clone(),
+                    display_name,
+                    is_dynamic: info.is_dynamic,
+                    length_sec: info.length_sec,
+                }
+            })
+            .collect()
     }
 
     /// 默认无动作（标准默认姿态），不默认选中 `athena_pose`。

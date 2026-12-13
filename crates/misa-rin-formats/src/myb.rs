@@ -12,7 +12,8 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::brush_library::{
-    sanitize_file_id, unique_id, unique_name, BrushPackageCodec, BrushPreset, BrushShape,
+    clean_imported_brush_name, sanitize_file_id, unique_id, unique_name, BrushPackageCodec,
+    BrushPreset, BrushShape,
 };
 use crate::kpp::KppImportResult;
 
@@ -155,7 +156,8 @@ pub fn convert_myb_bytes_to_mrb(
     let base_id = sanitize_file_id(raw_name, "mypaint_brush");
     let preset_id = unique_id(&base_id, used_ids);
     used_ids.insert(preset_id.clone());
-    let preset_name = unique_name(raw_name, used_names);
+    let cleaned_name = clean_imported_brush_name(raw_name);
+    let preset_name = unique_name(&cleaned_name, used_names);
     used_names.insert(preset_name.clone());
 
     let mut preset = BrushPreset {
@@ -440,7 +442,8 @@ mod tests {
         .expect("convert myb");
 
         let p = &res.preset;
-        assert_eq!(p.name, "Wet_Chisel_(mypaint)");
+        assert_eq!(p.id, "Wet_Chisel__mypaint_");
+        assert_eq!(p.name, "Wet Chisel");
         assert_eq!(p.source_engine.as_deref(), Some("mypaint"));
         assert!(p.size_dynamics_enabled);
         assert!(p.opacity_dynamics_enabled);

@@ -658,10 +658,7 @@ impl misarin::Engine for MisaRinEngine {
             let cur_ui_lang = bern::platform::ui_language();
             if cur_ui_lang != guard.last_ui_language {
                 guard.last_ui_language = cur_ui_lang;
-                let active_id = guard.brush_library.selected_id().to_string();
-                if !guard.brush_editor_draft.is_modified {
-                    guard.sync_brush_editor_draft_from_id(&active_id);
-                }
+                guard.refresh_for_locale_change();
                 changed = true;
             }
 
@@ -674,6 +671,7 @@ impl misarin::Engine for MisaRinEngine {
 
             let plugin_poll = guard.plugins.poll_background_work();
             if plugin_poll.installed_plugins_changed {
+                guard.sync_pack_brush_localizations();
                 guard.reload_3d_plugin_hosts();
             }
             if !plugin_poll.pending_brush_imports.is_empty() {
@@ -810,13 +808,13 @@ impl misarin::Commands for MisaRinEngine {
     // =========================================================================
 
     fn new_canvas(&mut self, width: i64, height: i64) -> Result<(), CommandError> {
-        let bg = {
+        let (bg, title) = {
             let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            g.prefs.new_canvas_background_color as i64
-        };
-        let title = {
-            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            format!("未命名画布 {}", g.documents.len() + 1)
+            let locale = g.effective_locale_tag();
+            (
+                g.prefs.new_canvas_background_color as i64,
+                crate::i18n::untitled_canvas_title(locale, g.documents.len() + 1),
+            )
         };
         self.new_canvas_with_options(title, width, height, bg)
     }
@@ -835,19 +833,27 @@ impl misarin::Commands for MisaRinEngine {
         }
         self.with_core(true, |core| {
             let _ = core.commit_text_session();
+            let locale = core.effective_locale_tag();
             let name = if title.trim().is_empty() {
-                format!("未命名画布 {}", core.documents.len() + 1)
+                crate::i18n::untitled_canvas_title(locale, core.documents.len() + 1)
             } else {
                 title
             };
-            let doc = LiveDocument::new(name.clone(), width as u32, height as u32, background_argb as u32);
+            let doc = LiveDocument::new_localized(
+                name.clone(),
+                width as u32,
+                height as u32,
+                background_argb as u32,
+                locale,
+            );
             core.documents.push(doc);
             core.active_doc_index = core.documents.len() - 1;
             core.reset_symmetry_axis_to_active_doc();
             core.export_options.width = width;
             core.export_options.height = height;
             core.active_dialog = DialogKind::None;
-            core.status_notice = format!("已新建画布 {width}×{height}");
+            core.status_notice =
+                crate::i18n::notice_new_canvas_created(locale, width as u32, height as u32);
             core.actions.record_command(
                 "misarin.new_canvas_with_options",
                 json!({
@@ -903,10 +909,17 @@ impl misarin::Commands for MisaRinEngine {
             core.freeze_reference_cards_for_doc(&tab_id);
             core.invalidate_filter_jobs();
             if core.documents.len() == 1 {
+                let locale = core.effective_locale_tag();
                 let w = u32::from(core.prefs.new_canvas_width).clamp(1, 16000);
                 let h = u32::from(core.prefs.new_canvas_height).clamp(1, 16000);
                 let bg = core.prefs.new_canvas_background_color;
-                core.documents[0] = LiveDocument::new("未命名画布 1", w, h, bg);
+                core.documents[0] = LiveDocument::new_localized(
+                    crate::i18n::untitled_canvas_title(locale, 1),
+                    w,
+                    h,
+                    bg,
+                    locale,
+                );
                 core.active_doc_index = 0;
                 return Ok(());
             }
@@ -2654,13 +2667,14 @@ impl misarin::Commands for MisaRinEngine {
     fn add_layer(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
             let limit = core.prefs.history_limit as usize;
+            let locale = core.effective_locale_tag();
             let doc = core.active_doc_mut();
             doc.push_undo(limit);
             let insert_at = doc
                 .selected_layer_index()
                 .map(|i| i + 1)
                 .unwrap_or(doc.layers.len());
-            let name = format!("图层 {}", doc.layers.len() + 1);
+            let name = crate::i18n::default_layer_name(locale, doc.layers.len() + 1);
             let layer = LiveLayer::blank(name, doc.width, doc.height);
             let new_id = layer.id.clone();
             doc.layers.insert(insert_at, layer);
@@ -2687,10 +2701,14 @@ impl misarin::Commands for MisaRinEngine {
             if core.text_tool.editing_layer_id.as_deref() == Some(layer_id.as_str()) {
                 core.cancel_text_session();
             }
+            let locale = core.effective_locale_tag();
             let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
             if doc.layers.len() <= 1 {
-                return Err(CommandError::new("cannot_delete_layer", "至少需要保留一个图层"));
+                return Err(CommandError::new(
+                    "cannot_delete_layer",
+                    crate::i18n::err_keep_at_least_one_layer(locale),
+                ));
             }
             let Some(idx) = doc.layer_index(&layer_id) else {
                 return Err(CommandError::new("not_found", "未找到图层"));
@@ -2720,6 +2738,7 @@ impl misarin::Commands for MisaRinEngine {
     fn duplicate_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
         self.with_core(true, |core| {
             let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
+            let locale = core.effective_locale_tag();
             let limit = core.prefs.history_limit as usize;
             let doc = core.active_doc_mut();
             let Some(idx) = doc.layer_index(&layer_id) else {
@@ -2728,7 +2747,7 @@ impl misarin::Commands for MisaRinEngine {
             doc.push_undo(limit);
             let mut copy = doc.layers[idx].clone();
             copy.id = misa_rin_formats::rin::generate_layer_id();
-            copy.name = format!("{} 副本", copy.name);
+            copy.name = crate::i18n::layer_copy_name(locale, &copy.name);
             copy.thumb_dirty = true;
             let copy_name = copy.name.clone();
             let new_id = copy.id.clone();
@@ -2753,15 +2772,22 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(true, |core| {
             let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
+            let locale = core.effective_locale_tag();
             let doc = core.active_doc_mut();
             let Some(idx) = doc.layer_index(&layer_id) else {
                 return Err(CommandError::new("not_found", "未找到图层"));
             };
             if idx == 0 {
-                return Err(CommandError::new("cannot_merge", "最底层无法向下合并"));
+                return Err(CommandError::new(
+                    "cannot_merge",
+                    crate::i18n::err_cannot_merge_bottom_layer(locale),
+                ));
             }
             if doc.layers[idx].locked || doc.layers[idx - 1].locked {
-                return Err(CommandError::new("layer_locked", "锁定图层无法合并"));
+                return Err(CommandError::new(
+                    "layer_locked",
+                    crate::i18n::notice_layer_locked(locale),
+                ));
             }
             doc.push_undo(limit);
             let upper = doc.layers.remove(idx);
@@ -3550,10 +3576,11 @@ impl misarin::Commands for MisaRinEngine {
                             height: decoded.height,
                             pixels: rgba_to_argb(&decoded.rgba),
                         });
+                        let locale = core.effective_locale_tag();
                         let doc = core.active_doc_mut();
                         doc.push_undo(limit);
                         let layer = make_layer_from_rgba(
-                            format!("粘贴图层 {}", doc.layers.len() + 1),
+                            crate::i18n::pasted_layer_name(locale, doc.layers.len() + 1),
                             &decoded.rgba,
                             decoded.width,
                             decoded.height,
@@ -3587,9 +3614,14 @@ impl misarin::Commands for MisaRinEngine {
             let Some(clip) = core.clipboard.clone() else {
                 return Err(CommandError::new("empty_clipboard", "剪贴板为空"));
             };
+            let locale = core.effective_locale_tag();
             let doc = core.active_doc_mut();
             doc.push_undo(limit);
-            let mut layer = LiveLayer::blank(format!("粘贴图层 {}", doc.layers.len() + 1), doc.width, doc.height);
+            let mut layer = LiveLayer::blank(
+                crate::i18n::pasted_layer_name(locale, doc.layers.len() + 1),
+                doc.width,
+                doc.height,
+            );
             let cw = doc.width as usize;
             let ch = doc.height as usize;
             let sw = clip.width as usize;
@@ -5325,6 +5357,7 @@ impl misarin::Commands for MisaRinEngine {
             // Backward-compatible direct creation/update path when no live session is active.
             let limit = core.prefs.history_limit as usize;
             let text_data = core.current_text_data();
+            let locale = core.effective_locale_tag();
             let target_id = if let Some(edit_id) = core.text_tool.editing_layer_id.clone() {
                 if core.active_doc().layer_index(&edit_id).is_some() {
                     core.active_doc_mut().push_undo(limit);
@@ -5332,7 +5365,11 @@ impl misarin::Commands for MisaRinEngine {
                 } else {
                     let doc = core.active_doc_mut();
                     doc.push_undo(limit);
-                    let layer = LiveLayer::blank("文本图层", doc.width, doc.height);
+                    let layer = LiveLayer::blank(
+                        crate::i18n::text_layer_default_name(locale),
+                        doc.width,
+                        doc.height,
+                    );
                     let id = layer.id.clone();
                     doc.layers.push(layer);
                     doc.selected_layer_id = id.clone();
@@ -5344,9 +5381,9 @@ impl misarin::Commands for MisaRinEngine {
                 doc.push_undo(limit);
                 let title_preview: String = text_data.text.chars().take(12).collect();
                 let name = if title_preview.trim().is_empty() {
-                    "文本图层".to_string()
+                    crate::i18n::text_layer_default_name(locale).to_string()
                 } else {
-                    format!("文本: {title_preview}")
+                    crate::i18n::text_layer_titled_name(locale, &title_preview)
                 };
                 let layer = LiveLayer::blank(name, doc.width, doc.height);
                 let id = layer.id.clone();
@@ -6745,12 +6782,7 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(false, |core| {
             core.prefs.locale_override = locale_to_pref(locale);
             core.save_preferences_best_effort();
-            let draft_id = core.brush_editor_draft.id.clone();
-            if !core.brush_editor_draft.is_modified {
-                core.sync_brush_editor_draft_from_id(&draft_id);
-            } else {
-                core.refresh_brush_previews();
-            }
+            core.refresh_for_locale_change();
             Ok(())
         })
     }
@@ -7859,6 +7891,81 @@ impl misarin::Commands for MisaRinEngine {
             core.status_notice = core.plugins.last_notice.clone();
             Ok(())
         })
+    }
+
+    fn open_plugin_detail(&mut self, plugin_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.plugins
+                .open_detail(&plugin_id)
+                .map_err(|e| CommandError::new("plugin_detail_open_failed", e))
+        })
+    }
+
+    fn refresh_plugin_detail(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.plugins.refresh_detail();
+            Ok(())
+        })
+    }
+
+    fn select_plugin_detail_media(&mut self, index: i64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let _ = core.plugins.select_detail_media(index);
+            Ok(())
+        })
+    }
+
+    fn toggle_plugin_detail_gif_playing(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let _ = core.plugins.toggle_detail_gif_playing();
+            Ok(())
+        })
+    }
+
+    fn plugin_detail_tick_gif(&mut self, dt_ms: i64) -> Result<(), CommandError> {
+        let advanced = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            let changed = guard.plugins.tick_detail_gif(dt_ms);
+            if changed {
+                self.state = guard.build_protocol_state_reusing(
+                    Some(&mut self.state),
+                    &mut self.synced_fonts_revision,
+                );
+            }
+            changed
+        };
+        if !advanced {
+            self.last_wake_quiet = true;
+        }
+        Ok(())
+    }
+
+    fn open_external_url(&mut self, url: String) -> Result<(), CommandError> {
+        let trimmed = url.trim();
+        if !trimmed.starts_with("https://") {
+            return Err(CommandError::new(
+                "invalid_external_url",
+                "仅允许打开 https:// 安全链接",
+            ));
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            if crate::web_plugin_bridge::open_external_url(trimmed) {
+                Ok(())
+            } else {
+                Err(CommandError::new(
+                    "open_external_url_failed",
+                    "无法在浏览器中打开链接",
+                ))
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            bern::platform::open_https(trimmed)
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

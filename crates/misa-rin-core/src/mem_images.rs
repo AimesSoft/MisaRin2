@@ -37,6 +37,7 @@ struct MemImageRegistry {
     by_url: HashMap<String, Vec<u8>>,
     by_url_rgba: HashMap<String, RawImage>,
     slot_recent_urls: HashMap<String, VecDeque<String>>,
+    group_urls: HashMap<String, Vec<String>>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -53,6 +54,7 @@ fn registry() -> &'static RwLock<MemImageRegistry> {
             by_url: HashMap::new(),
             by_url_rgba: HashMap::new(),
             slot_recent_urls: HashMap::new(),
+            group_urls: HashMap::new(),
         })
     })
 }
@@ -184,6 +186,66 @@ pub fn put_png(slot: &str, png_bytes: Vec<u8>) -> MediaSource {
     #[cfg(not(target_family = "wasm"))]
     {
         put_png_with_raw(slot, png_bytes, None)
+    }
+}
+
+/// Store pre-encoded PNG bytes under a named retention `group` (e.g. `"plugin_detail"`),
+/// bypassing per-slot 3-version LRU eviction so multi-frame GIF previews stay resident until
+/// [`clear_group`] is called.
+pub fn put_group_png(group: &str, slot: &str, png_bytes: Vec<u8>) -> MediaSource {
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = (group, slot);
+        let b64 = encode_base64(&png_bytes);
+        MediaSource::new(format!("data:image/png;base64,{b64}"))
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        ensure_registered();
+        let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let clean_group = group.trim_matches('/');
+        let clean_slot = slot.trim_matches('/');
+        let url = format!("{SCHEME}:/group/{clean_group}/{clean_slot}/v{seq}.png");
+
+        let mut guard = registry()
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.by_url.insert(url.clone(), png_bytes);
+        guard
+            .group_urls
+            .entry(clean_group.to_string())
+            .or_default()
+            .push(url.clone());
+        MediaSource::new(url)
+    }
+}
+
+/// On WASM targets, wrap raw GIF bytes directly as a `data:image/gif;base64,...` URI so the
+/// browser plays animated GIFs natively without frame ticks.
+#[cfg(target_family = "wasm")]
+pub fn put_group_gif_raw(gif_bytes: &[u8]) -> MediaSource {
+    let b64 = encode_base64(gif_bytes);
+    MediaSource::new(format!("data:image/gif;base64,{b64}"))
+}
+
+/// Evict every in-memory image previously registered under `group` via [`put_group_png`].
+pub fn clear_group(group: &str) {
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = group;
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let clean_group = group.trim_matches('/');
+        let mut guard = registry()
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if let Some(urls) = guard.group_urls.remove(clean_group) {
+            for url in urls {
+                guard.by_url.remove(&url);
+                guard.by_url_rgba.remove(&url);
+            }
+        }
     }
 }
 

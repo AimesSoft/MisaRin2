@@ -14,6 +14,7 @@ pub mod dialogs_project;
 pub mod menu;
 pub mod palette_window;
 pub mod panels;
+pub mod plugin_detail_window;
 pub mod plugin_ui;
 pub mod preferences_ui;
 pub mod reference_window;
@@ -22,6 +23,7 @@ pub mod tool_bar;
 pub mod workspace;
 
 use crate::palette_window::*;
+use crate::plugin_detail_window::*;
 use crate::reference_window::*;
 use crate::state::{DesktopInnerTab, StudioDraft};
 use crate::workspace::*;
@@ -596,6 +598,61 @@ style! {
         border: control.border,
         corner: 2,
     }
+    Stack.plugin_detail_hero {
+        background: surface.panel,
+        border: control.border,
+        corner: 6,
+    }
+    Stack.plugin_detail_stage {
+        background: surface.canvas,
+        border: control.border,
+        corner: 6,
+    }
+    Stack.plugin_detail_thumb {
+        background: surface.panel,
+        border: control.border,
+        corner: 4,
+    }
+    Stack.plugin_detail_thumb_active {
+        background: selection.background,
+        border: accent,
+        corner: 4,
+    }
+    Stack.plugin_detail_meta_card {
+        background: surface.panel,
+        border: control.border,
+        corner: 6,
+    }
+    Stack.plugin_detail_code_box {
+        background: surface.canvas,
+        border: control.border,
+        corner: 4,
+    }
+    Stack.plugin_detail_quote_box {
+        background: fill.subtle,
+        border: control.border,
+        corner: 4,
+    }
+    Stack.sharp_tag {
+        background: surface.canvas,
+        border: control.border,
+        corner: 2,
+    }
+    Stack.sharp_tag_accent {
+        background: fill.subtle,
+        border: control.border,
+        corner: 2,
+    }
+    Stack.sharp_tag_success {
+        background: color(light: "#E9F5EE", dark: "#1F2E25"),
+        border: color(light: "#4DA872", dark: "#38684B"),
+        corner: 2,
+    }
+    Stack.sharp_tag_warning {
+        background: color(light: "#FBF3E0", dark: "#2F281A"),
+        border: color(light: "#C9A227", dark: "#7D6424"),
+        corner: 2,
+    }
     IconButton.floating_card_close {
         foreground: icon.secondary,
         corner: 2,
@@ -828,6 +885,24 @@ pub fn app(
                 min_height: 240,
             ) {
                 palette_window_body(app: app)
+            }
+
+            Window(
+                id: plugin_detail_window,
+                title: tr! {
+                    "zh-Hans" => "插件详情",
+                    "zh-Hant" => "外掛詳情",
+                    "en" => "Plugin Details",
+                    "ja" => "プラグイン詳細",
+                    "ko" => "플러그인 상세"
+                },
+                initial: closed,
+                width: 900,
+                height: 700,
+                min_width: 620,
+                min_height: 480,
+            ) {
+                plugin_detail_window_body(app: app)
             }
 
             // Complete 11-group cross-platform native MenuBar:

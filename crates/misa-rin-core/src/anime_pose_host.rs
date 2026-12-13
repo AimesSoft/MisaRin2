@@ -160,44 +160,55 @@ impl AnimePoseHost {
 }
 
 pub fn format_sun_time_label(hours: f64) -> String {
-    let h_clamped = hours.clamp(5.0, 20.0);
-    let hh = h_clamped.floor() as u32;
-    let mm = (((h_clamped - hh as f64) * 60.0).round() as u32).min(59);
-    let period = if h_clamped < 7.5 {
-        "晨曦"
-    } else if h_clamped < 11.5 {
-        "上午"
-    } else if h_clamped < 14.5 {
-        "正午"
-    } else if h_clamped < 16.8 {
-        "午后"
-    } else if h_clamped < 19.0 {
-        "日落"
+    let locale = bern::platform::ui_language();
+    crate::i18n::format_sun_time_localized(hours, &locale)
+}
+
+pub fn format_sun_time_label_localized(hours: f64, locale_tag: &str) -> String {
+    crate::i18n::format_sun_time_localized(hours, locale_tag)
+}
+
+pub fn anime_pose_label_localized(pose_id: &str, locale_tag: &str) -> String {
+    if let Some(label) = crate::i18n::anime_pose_name(pose_id, locale_tag) {
+        return label.to_string();
+    }
+    let pose = find_builtin_pose(pose_id);
+    if crate::i18n::Locale::from_tag(locale_tag) == crate::i18n::Locale::En {
+        pose.label_en.to_string()
     } else {
-        "暮光"
-    };
-    format!("{hh:02}:{mm:02} · {period}")
+        pose.label_zh.to_string()
+    }
 }
 
 pub fn builtin_pose_infos() -> Vec<AnimePosePresetInfo> {
+    let locale = bern::platform::ui_language();
+    builtin_pose_infos_localized(&locale)
+}
+
+pub fn builtin_pose_infos_localized(locale_tag: &str) -> Vec<AnimePosePresetInfo> {
     BUILTIN_ANIME_POSES
         .iter()
         .map(|p| AnimePosePresetInfo {
             id: p.id.to_string(),
-            label: p.label_zh.to_string(),
+            label: anime_pose_label_localized(p.id, locale_tag),
         })
         .collect()
 }
 
 pub fn default_anime_pose_state() -> AnimePoseState {
+    let locale = bern::platform::ui_language();
+    default_anime_pose_state_localized(&locale)
+}
+
+pub fn default_anime_pose_state_localized(locale_tag: &str) -> AnimePoseState {
     let (yaw, pitch, _dist, _ty, fov) = AnimeCameraPreset::FrontFull.default_camera();
     let sun_h = 10.5;
     AnimePoseState {
         model_loaded: false,
         active_card_id: String::new(),
         pose_id: "stand_natural".to_string(),
-        pose_label: find_builtin_pose("stand_natural").label_zh.to_string(),
-        poses: builtin_pose_infos(),
+        pose_label: anime_pose_label_localized("stand_natural", locale_tag),
+        poses: builtin_pose_infos_localized(locale_tag),
         camera_preset: AnimePoseCameraPreset::FrontFull,
         yaw_deg: yaw as f64,
         pitch_deg: pitch as f64,
@@ -206,7 +217,7 @@ pub fn default_anime_pose_state() -> AnimePoseState {
         render_mode: AnimePoseRenderMode::Cel,
         lighting_preset: AnimePoseLightingPreset::Sun,
         sun_time_hours: sun_h,
-        sun_time_label: format_sun_time_label(sun_h),
+        sun_time_label: format_sun_time_label_localized(sun_h, locale_tag),
         sun_azimuth_offset_deg: 24.0,
         light_azimuth_deg: 38.0,
         light_elevation_deg: 28.0,

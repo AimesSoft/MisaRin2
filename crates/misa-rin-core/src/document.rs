@@ -1150,6 +1150,17 @@ pub struct LiveDocument {
 
 impl LiveDocument {
     pub fn new(title: impl Into<String>, width: u32, height: u32, background_color: u32) -> Self {
+        let locale = bern::platform::ui_language();
+        Self::new_localized(title, width, height, background_color, &locale)
+    }
+
+    pub fn new_localized(
+        title: impl Into<String>,
+        width: u32,
+        height: u32,
+        background_color: u32,
+        locale_tag: &str,
+    ) -> Self {
         let width = width.clamp(1, 16000);
         let height = height.clamp(1, 16000);
         // Promote 24-bit non-zero RGB colors (missing alpha byte) to opaque ARGB while
@@ -1160,8 +1171,13 @@ impl LiveDocument {
             background_color
         };
         let now = now_micros();
-        let bg = LiveLayer::filled("背景", width, height, background_color);
-        let top = LiveLayer::blank("图层 2", width, height);
+        let bg = LiveLayer::filled(
+            crate::i18n::default_background_layer_name(locale_tag),
+            width,
+            height,
+            background_color,
+        );
+        let top = LiveLayer::blank(crate::i18n::default_layer_name(locale_tag, 2), width, height);
         let selected_layer_id = top.id.clone();
 
         let mut doc = Self {
@@ -1228,6 +1244,11 @@ impl LiveDocument {
     }
 
     pub fn from_project_document(project: ProjectDocument) -> Self {
+        let locale = bern::platform::ui_language();
+        Self::from_project_document_localized(project, &locale)
+    }
+
+    pub fn from_project_document_localized(project: ProjectDocument, locale_tag: &str) -> Self {
         let width = (project.settings.width.round() as i64).clamp(1, 16000) as u32;
         let height = (project.settings.height.round() as i64).clamp(1, 16000) as u32;
         let mut layers = Vec::with_capacity(project.layers.len().max(1));
@@ -1259,7 +1280,7 @@ impl LiveDocument {
         }
         if layers.is_empty() {
             layers.push(LiveLayer::filled(
-                "背景",
+                crate::i18n::default_background_layer_name(locale_tag),
                 width,
                 height,
                 project.settings.background_color,

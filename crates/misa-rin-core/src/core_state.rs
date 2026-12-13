@@ -77,7 +77,7 @@ use serde_json::{json, Value};
 
 use crate::{
     anime_pose_host::{
-        default_anime_pose_state, format_sun_time_label, render_params_for_card,
+        format_sun_time_label, render_params_for_card,
         render_params_from_state, to_creative_camera_preset, AnimePoseCardScene, AnimePoseHost,
         ANIME_POSE_PLUGIN_ID, ANIME_POSE_STUDIO_VIEWPORT_ID,
     },
@@ -1972,11 +1972,17 @@ impl BedrockBakeAsyncWorker {
                                 .lock()
                                 .unwrap_or_else(|poison| poison.into_inner());
                             let limit = guard.prefs.history_limit as usize;
+                            let bake_layer_name =
+                                crate::i18n::bedrock_bake_layer_name(guard.effective_locale_tag());
+                            let bake_notice = crate::i18n::notice_inserted_to_layer(
+                                guard.effective_locale_tag(),
+                                bake_layer_name,
+                            );
                             {
                                 let doc = guard.active_doc_mut();
                                 doc.push_undo(limit);
                                 let layer = make_layer_from_rgba(
-                                    "Bedrock 3D 烘焙",
+                                    bake_layer_name,
                                     &rgba,
                                     bw,
                                     bh,
@@ -1997,7 +2003,7 @@ impl BedrockBakeAsyncWorker {
                                     mem_images::put_png("bedrock/bake_preview", png);
                             }
                             guard.schedule_thumbnail_refresh();
-                            guard.status_notice = "已将 Bedrock 烘焙图插入画布图层".to_string();
+                            guard.status_notice = bake_notice;
                             guard.bridge_mutated = true;
                         }
                         crate::native_bridge::bump_pixel_revision();
@@ -2998,13 +3004,28 @@ impl CoreState {
             plugins.plugin_assets_dir(ANIME_POSE_PLUGIN_ID).as_deref(),
             anime_pose_vfs.as_deref(),
         );
-        let mut anime_pose_state = default_anime_pose_state();
+        let init_locale: &'static str = match prefs.locale_override {
+            Some(LocaleOverride::ZhCn) => "zh-Hans",
+            Some(LocaleOverride::ZhTw) => "zh-Hant",
+            Some(LocaleOverride::En) => "en",
+            Some(LocaleOverride::Ja) => "ja",
+            Some(LocaleOverride::Ko) => "ko",
+            None => crate::i18n::Locale::from_tag(&bern::platform::ui_language()).tag(),
+        };
+        let mut anime_pose_state =
+            crate::anime_pose_host::default_anime_pose_state_localized(init_locale);
         anime_pose_state.model_loaded = anime_pose_host.is_loaded();
         anime_pose_state.studio_viewport_url = mem_images::blank_placeholder();
 
         let default_w = u32::from(prefs.new_canvas_width).clamp(1, 16000);
         let default_h = u32::from(prefs.new_canvas_height).clamp(1, 16000);
-        let doc = LiveDocument::new("未命名画布 1", default_w, default_h, prefs.new_canvas_background_color);
+        let doc = LiveDocument::new_localized(
+            crate::i18n::untitled_canvas_title(init_locale, 1),
+            default_w,
+            default_h,
+            prefs.new_canvas_background_color,
+            init_locale,
+        );
 
         let sel_id = brush_library.selected_id().to_string();
         let brush_editor_draft = brush_library
@@ -3015,7 +3036,7 @@ impl CoreState {
             .map(|p| brush_preset_to_info(p, brush_library.is_built_in(&p.id)))
             .unwrap_or_else(|| brush_preset_to_info(&BrushPreset::default(), true));
 
-        let bedrock_anim_infos = bedrock_host.animation_infos().to_vec();
+        let bedrock_anim_infos = bedrock_host.animation_infos_localized(init_locale);
         let bedrock_default_anim = bedrock_host.default_animation_name();
         let bedrock_state = BedrockState {
             model_kind: BedrockModelKind::Steve,
@@ -3309,6 +3330,8 @@ impl CoreState {
             cube3d_viewport_h: 360,
             bedrock_synced_doc: (String::new(), 0),
         };
+        let startup_locale = core.effective_locale_tag();
+        core.plugins.set_locale(startup_locale);
         core.sync_brush_pack_plugins();
         core.refresh_brush_previews();
         let active_id = core.brush_library.selected_id().to_string();
@@ -3579,11 +3602,84 @@ impl CoreState {
         !draft_preset.is_same_as(base_or_saved) || !draft_preset.is_same_as(saved)
     }
 
+    pub fn sync_pack_brush_localizations(&mut self) {
+        self.brush_library.clear_pack_localizations();
+        for (pack_id, table) in self.plugins.collect_pack_brush_localizations() {
+            self.brush_library.set_pack_localizations(&pack_id, table);
+        }
+    }
+
+    pub fn refresh_for_locale_change(&mut self) {
+        let locale = self.effective_locale_tag();
+        self.plugins.set_locale(locale);
+        self.sync_pack_brush_localizations();
+
+        let draft_id = self.brush_editor_draft.id.clone();
+        if !self.brush_editor_draft.is_modified {
+            self.sync_brush_editor_draft_from_id(&draft_id);
+        } else {
+            self.refresh_brush_previews();
+        }
+
+        self.bedrock_state.animations = self.bedrock_host.animation_infos_localized(locale);
+        self.rebuild_filtered_bedrock_animations();
+
+        self.anime_pose_state.poses = crate::anime_pose_host::builtin_pose_infos_localized(locale);
+        self.anime_pose_state.pose_label = crate::anime_pose_host::anime_pose_label_localized(
+            &self.anime_pose_state.pose_id,
+            locale,
+        );
+        self.anime_pose_state.sun_time_label =
+            crate::anime_pose_host::format_sun_time_label_localized(
+                self.anime_pose_state.sun_time_hours,
+                locale,
+            );
+
+        for card in &mut self.floating_cards {
+            for act in &mut card.actions {
+                act.label = crate::i18n::floating_card_action_label(&act.id, &act.label, locale);
+            }
+            if card.plugin_id == "minecraft-bedrock-3d" {
+                if let Some(scene) = self.bedrock_scenes.get(&card.id) {
+                    card.title = match scene.model_kind {
+                        BedrockModelKind::Steve => {
+                            crate::i18n::bedrock_model_title("steve", locale).to_string()
+                        }
+                        BedrockModelKind::Alex => {
+                            crate::i18n::bedrock_model_title("alex", locale).to_string()
+                        }
+                        BedrockModelKind::Cube => {
+                            crate::i18n::bedrock_model_title("cube", locale).to_string()
+                        }
+                        BedrockModelKind::Custom => scene.model_name.clone(),
+                    };
+                    card.subtitle = if scene.animation_name.trim().is_empty() {
+                        crate::i18n::bedrock_no_animation_label(locale).to_string()
+                    } else {
+                        crate::bedrock_host::resolve_bedrock_animation_display_name_localized(
+                            &scene.animation_name,
+                            locale,
+                        )
+                        .0
+                    };
+                }
+            } else if card.plugin_id == ANIME_POSE_PLUGIN_ID {
+                card.title = crate::i18n::anime_pose_card_title(locale).to_string();
+                card.subtitle = self.anime_pose_state.pose_label.clone();
+            }
+        }
+    }
+
     pub fn brush_preset_to_info_localized(&self, p: &BrushPreset) -> BrushPresetInfo {
         let locale = self.effective_locale_tag();
         let is_builtin = self.brush_library.is_built_in(&p.id);
         let mut info = brush_preset_to_info(p, is_builtin);
         info.name = self.brush_library.display_name_for(p, locale);
+        if let Some(pack_id) = p.pack_id.as_deref() {
+            if let Some(localized_pack) = self.plugins.localized_pack_title(pack_id, locale) {
+                info.pack_name = localized_pack;
+            }
+        }
         info.is_modified = self.brush_library.is_preset_modified(&p.id);
         if let Some(url) = self.brush_preview_urls.get(&p.id) {
             info.preview_url = url.clone();
@@ -3614,20 +3710,24 @@ impl CoreState {
         self.palette_cards
             .iter()
             .map(|card| {
-                if !card.is_builtin || locale == "zh-Hans" {
+                if !card.is_builtin {
                     return card.clone();
                 }
                 let mut cloned = card.clone();
-                cloned.name = localized_builtin_palette_name(&card.id, &card.name, locale);
-                if card.id == "builtin_cel_rgb" {
-                    for sw in &mut cloned.swatches {
-                        let s_name = match sw.argb as u32 {
-                            0xFFFF_0000 => localized_cel_swatch_name(0, locale),
-                            0xFF00_FF00 => localized_cel_swatch_name(1, locale),
-                            0xFF00_00FF => localized_cel_swatch_name(2, locale),
-                            _ => continue,
-                        };
-                        sw.name = s_name.to_string();
+                cloned.name =
+                    crate::i18n::builtin_palette_card_name(&card.id, &card.name, locale);
+                if matches!(
+                    card.id.as_str(),
+                    "builtin_basic" | "builtin_skin" | "builtin_cel_rgb"
+                ) {
+                    for (idx, sw) in cloned.swatches.iter_mut().enumerate() {
+                        let s_name = crate::i18n::builtin_palette_swatch_name(
+                            &card.id,
+                            idx,
+                            &sw.name,
+                            locale,
+                        );
+                        sw.name = s_name.clone();
                         sw.tooltip = format!("{s_name} · {}", sw.hex);
                     }
                 }
@@ -5050,6 +5150,7 @@ impl CoreState {
             ),
         };
 
+        let locale = self.effective_locale_tag();
         let target_id = if let Some(edit_id) = edit_id_opt {
             if self.documents[active_idx].layer_index(&edit_id).is_some() {
                 self.documents[active_idx].push_undo(limit);
@@ -5058,7 +5159,11 @@ impl CoreState {
                 let doc = &mut self.documents[active_idx];
                 doc.push_undo(limit);
                 let title_preview: String = td.text.chars().take(12).collect();
-                let name = format!("文本: {title_preview}");
+                let name = if title_preview.trim().is_empty() {
+                    crate::i18n::text_layer_default_name(locale).to_string()
+                } else {
+                    crate::i18n::text_layer_titled_name(locale, &title_preview)
+                };
                 let layer = LiveLayer::blank(name, doc.width, doc.height);
                 let id = layer.id.clone();
                 let insert_at = doc
@@ -5074,7 +5179,11 @@ impl CoreState {
             let doc = &mut self.documents[active_idx];
             doc.push_undo(limit);
             let title_preview: String = td.text.chars().take(12).collect();
-            let name = format!("文本: {title_preview}");
+            let name = if title_preview.trim().is_empty() {
+                crate::i18n::text_layer_default_name(locale).to_string()
+            } else {
+                crate::i18n::text_layer_titled_name(locale, &title_preview)
+            };
             let layer = LiveLayer::blank(name, doc.width, doc.height);
             let id = layer.id.clone();
             let insert_at = doc
@@ -6803,12 +6912,13 @@ impl CoreState {
         let z = self.next_card_z_order;
         self.next_card_z_order += 1;
 
+        let locale = self.effective_locale_tag();
         let view_mode = BedrockViewMode::Single;
-        let actions = build_bedrock_card_actions(&effective_kind, &view_mode);
+        let actions = build_bedrock_card_actions_localized(&effective_kind, &view_mode, locale);
         let title = match effective_kind {
-            BedrockModelKind::Steve => "Steve 模型".to_string(),
-            BedrockModelKind::Alex => "Alex 模型".to_string(),
-            BedrockModelKind::Cube => "方块模型".to_string(),
+            BedrockModelKind::Steve => crate::i18n::bedrock_model_title("steve", locale).to_string(),
+            BedrockModelKind::Alex => crate::i18n::bedrock_model_title("alex", locale).to_string(),
+            BedrockModelKind::Cube => crate::i18n::bedrock_model_title("cube", locale).to_string(),
             BedrockModelKind::Custom => model_name.clone(),
         };
 
@@ -6836,7 +6946,7 @@ impl CoreState {
             id: card_id.clone(),
             plugin_id: "minecraft-bedrock-3d".to_string(),
             title,
-            subtitle: "无动作".to_string(),
+            subtitle: crate::i18n::bedrock_no_animation_label(locale).to_string(),
             x: 28.0 + cascade,
             y: 28.0 + cascade,
             width: 420.0,
@@ -8654,7 +8764,9 @@ impl CoreState {
                     return false;
                 }
                 if is_text {
-                    self.status_notice = "当前为文本图层，请先栅格化图层后再填充".to_string();
+                    self.status_notice =
+                        crate::i18n::notice_text_layer_rasterize_required(self.effective_locale_tag())
+                            .to_string();
                     return true;
                 }
                 if !self.active_doc().is_point_inside_selection(pos) {
@@ -8764,7 +8876,9 @@ impl CoreState {
                     return false;
                 }
                 if is_text {
-                    self.status_notice = "当前为文本图层，请先栅格化图层后再绘制".to_string();
+                    self.status_notice =
+                        crate::i18n::notice_text_layer_rasterize_required(self.effective_locale_tag())
+                            .to_string();
                     return true;
                 }
                 if !self.active_doc().is_point_inside_selection(pos) {
@@ -8960,7 +9074,9 @@ impl CoreState {
                     return false;
                 }
                 if is_text {
-                    self.status_notice = "当前为文本图层，请先栅格化图层后再绘制".to_string();
+                    self.status_notice =
+                        crate::i18n::notice_text_layer_rasterize_required(self.effective_locale_tag())
+                            .to_string();
                     return true;
                 }
                 let current_anchor = self.active_doc().curve_pen_state.anchor;
@@ -9552,7 +9668,9 @@ impl CoreState {
                     return false;
                 }
                 if is_text {
-                    self.status_notice = "当前为文本图层，请先栅格化图层后再绘制".to_string();
+                    self.status_notice =
+                        crate::i18n::notice_text_layer_rasterize_required(self.effective_locale_tag())
+                            .to_string();
                     return true;
                 }
                 if !self.active_doc().is_point_inside_selection(pos) {
@@ -9609,7 +9727,9 @@ impl CoreState {
                     return false;
                 }
                 if is_text {
-                    self.status_notice = "当前为文本图层，请先栅格化图层后再绘制".to_string();
+                    self.status_notice =
+                        crate::i18n::notice_text_layer_rasterize_required(self.effective_locale_tag())
+                            .to_string();
                     return true;
                 }
                 if !self.active_doc().is_point_inside_selection(pos) {
@@ -13167,6 +13287,7 @@ impl CoreState {
     ///   are not yet present in `brush_library` (skipping already-mounted enabled packs for fast startup).
     /// Returns the number of newly mounted presets.
     pub fn sync_brush_pack_plugins(&mut self) -> usize {
+        self.sync_pack_brush_localizations();
         let pending = self.plugins.take_pending_brush_imports();
         let pending_ids: std::collections::HashSet<String> =
             pending.iter().map(|p| p.plugin_id.clone()).collect();
@@ -14572,38 +14693,39 @@ impl CoreState {
         scene.fov_deg = self.anime_pose_state.fov_deg;
         self.anime_pose_scenes.insert(card_id.clone(), scene);
 
+        let locale = self.effective_locale_tag();
         let actions = vec![
             FloatingCardActionState {
                 id: "studio".to_string(),
-                label: "工作台".to_string(),
+                label: crate::i18n::floating_card_action_label("studio", "Studio", locale),
                 icon: "sliders".to_string(),
                 active: false,
                 enabled: true,
             },
             FloatingCardActionState {
                 id: "next_pose".to_string(),
-                label: "切姿势".to_string(),
+                label: crate::i18n::floating_card_action_label("next_pose", "Next Pose", locale),
                 icon: "person".to_string(),
                 active: false,
                 enabled: true,
             },
             FloatingCardActionState {
                 id: "reset_camera".to_string(),
-                label: "复位".to_string(),
+                label: crate::i18n::floating_card_action_label("reset_camera", "Reset Camera", locale),
                 icon: "refresh".to_string(),
                 active: false,
                 enabled: true,
             },
             FloatingCardActionState {
                 id: "bake".to_string(),
-                label: "烘焙".to_string(),
+                label: crate::i18n::floating_card_action_label("bake", "Bake", locale),
                 icon: "layers".to_string(),
                 active: false,
                 enabled: true,
             },
             FloatingCardActionState {
                 id: "close".to_string(),
-                label: "关闭".to_string(),
+                label: crate::i18n::floating_card_action_label("close", "Close", locale),
                 icon: "close".to_string(),
                 active: false,
                 enabled: true,
@@ -14613,7 +14735,7 @@ impl CoreState {
         self.floating_cards.push(FloatingCardState {
             id: card_id.clone(),
             plugin_id: ANIME_POSE_PLUGIN_ID.to_string(),
-            title: "二次元人偶参考".to_string(),
+            title: crate::i18n::anime_pose_card_title(locale).to_string(),
             subtitle: self.anime_pose_state.pose_label.clone(),
             x: 32.0 + cascade,
             y: 32.0 + cascade,
@@ -14888,12 +15010,13 @@ impl CoreState {
             .ok_or_else(|| "二次元人偶渲染失败".to_string())?;
 
         let limit = self.prefs.history_limit;
+        let locale = self.effective_locale_tag();
         let pose_label = self.anime_pose_state.pose_label.clone();
-        let layer_name = format!("二次元人偶 · {pose_label}");
+        let layer_name = crate::i18n::anime_pose_layer_name(locale, &pose_label);
         {
             let doc = self.active_doc_mut();
             doc.push_undo(limit as usize);
-            let layer = make_layer_from_rgba(layer_name, &rgba, bw, bh, doc.width, doc.height);
+            let layer = make_layer_from_rgba(layer_name.clone(), &rgba, bw, bh, doc.width, doc.height);
             let new_id = layer.id.clone();
             doc.layers.push(layer);
             doc.selected_layer_id = new_id;
@@ -14902,7 +15025,7 @@ impl CoreState {
         self.schedule_thumbnail_refresh();
         crate::native_bridge::bump_pixel_revision();
         crate::native_bridge::bump_revision();
-        self.anime_pose_state.bake_status = format!("已烘焙至画布图层 ({bw}×{bh})");
+        self.anime_pose_state.bake_status = crate::i18n::notice_baked_to_layer(locale, &layer_name);
         Ok(())
     }
 
@@ -15077,12 +15200,21 @@ pub fn build_bedrock_card_actions(
     model_kind: &BedrockModelKind,
     view_mode: &BedrockViewMode,
 ) -> Vec<FloatingCardActionState> {
+    let locale = bern::platform::ui_language();
+    build_bedrock_card_actions_localized(model_kind, view_mode, &locale)
+}
+
+pub fn build_bedrock_card_actions_localized(
+    model_kind: &BedrockModelKind,
+    view_mode: &BedrockViewMode,
+    locale_tag: &str,
+) -> Vec<FloatingCardActionState> {
     let is_cube = *model_kind == BedrockModelKind::Cube;
     let mut actions = Vec::with_capacity(6);
     if !is_cube {
         actions.push(FloatingCardActionState {
             id: "actions".to_string(),
-            label: "动作".to_string(),
+            label: crate::i18n::floating_card_action_label("actions", "Actions", locale_tag),
             icon: "figure.walk".to_string(),
             active: false,
             enabled: true,
@@ -15090,35 +15222,39 @@ pub fn build_bedrock_card_actions(
     }
     actions.push(FloatingCardActionState {
         id: "refresh_texture".to_string(),
-        label: "刷新贴图".to_string(),
+        label: crate::i18n::floating_card_action_label(
+            "refresh_texture",
+            "Refresh Texture",
+            locale_tag,
+        ),
         icon: "arrow.clockwise".to_string(),
         active: false,
         enabled: true,
     });
     actions.push(FloatingCardActionState {
         id: "reset_camera".to_string(),
-        label: "重置视角".to_string(),
+        label: crate::i18n::floating_card_action_label("reset_camera", "Reset Camera", locale_tag),
         icon: "viewfinder".to_string(),
         active: false,
         enabled: true,
     });
     actions.push(FloatingCardActionState {
         id: "bake".to_string(),
-        label: "烘焙".to_string(),
+        label: crate::i18n::floating_card_action_label("bake", "Bake", locale_tag),
         icon: "camera".to_string(),
         active: false,
         enabled: true,
     });
     actions.push(FloatingCardActionState {
         id: "toggle_six_view".to_string(),
-        label: "六视图".to_string(),
+        label: crate::i18n::floating_card_action_label("toggle_six_view", "Six Views", locale_tag),
         icon: "square.grid.2x2".to_string(),
         active: *view_mode == BedrockViewMode::SixView,
         enabled: !is_cube,
     });
     actions.push(FloatingCardActionState {
         id: "close".to_string(),
-        label: "关闭".to_string(),
+        label: crate::i18n::floating_card_action_label("close", "Close", locale_tag),
         icon: "xmark".to_string(),
         active: false,
         enabled: true,
@@ -15601,64 +15737,6 @@ pub fn brush_preset_to_info(p: &BrushPreset, is_builtin: bool) -> BrushPresetInf
         source_engine: p.source_engine.clone().unwrap_or_default(),
         pack_id: p.pack_id.clone().unwrap_or_default(),
         pack_name: p.pack_name.clone().unwrap_or_default(),
-    }
-}
-
-fn localized_builtin_palette_name(id: &str, fallback: &str, locale: &str) -> String {
-    match id {
-        "builtin_cel_rgb" => match locale {
-            "zh-Hant" => "賽璐璐色線",
-            "en" => "Cel Color Lines",
-            "ja" => "アニメ色トレス",
-            "ko" => "셀 색상 선",
-            _ => "赛璐璐色线",
-        }
-        .to_string(),
-        "builtin_basic" => match locale {
-            "zh-Hant" => "基礎常用色",
-            "en" => "Basic Colors",
-            "ja" => "基本カラー",
-            "ko" => "기본 색상",
-            _ => "基础常用色",
-        }
-        .to_string(),
-        "builtin_skin" => match locale {
-            "zh-Hant" => "人物膚色",
-            "en" => "Skin Tones",
-            "ja" => "肌色",
-            "ko" => "피부톤",
-            _ => "人物肤色",
-        }
-        .to_string(),
-        "builtin_grayscale" => match locale {
-            "zh-Hant" => "灰階",
-            "en" => "Grayscale",
-            "ja" => "グレースケール",
-            "ko" => "그레이스케일",
-            _ => "灰度阶",
-        }
-        .to_string(),
-        _ => fallback.to_string(),
-    }
-}
-
-fn localized_cel_swatch_name(idx: usize, locale: &str) -> &'static str {
-    match (idx, locale) {
-        (0, "zh-Hant") => "紅線",
-        (0, "en") => "Red Line",
-        (0, "ja") => "赤トレース線",
-        (0, "ko") => "적색 선",
-        (0, _) => "红线",
-        (1, "zh-Hant") => "綠線",
-        (1, "en") => "Green Line",
-        (1, "ja") => "緑トレース線",
-        (1, "ko") => "녹색 선",
-        (1, _) => "绿线",
-        (2, "zh-Hant") => "藍線",
-        (2, "en") => "Blue Line",
-        (2, "ja") => "青トレース線",
-        (2, "ko") => "청색 선",
-        _ => "蓝线",
     }
 }
 

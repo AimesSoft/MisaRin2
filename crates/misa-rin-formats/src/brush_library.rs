@@ -1948,7 +1948,7 @@ fn normalize_locale(raw: &str) -> String {
     raw.replace('-', "_").trim().to_ascii_lowercase()
 }
 
-fn canonical_ui_locale(locale_tag: &str) -> &'static str {
+pub fn canonical_ui_locale(locale_tag: &str) -> &'static str {
     let norm = normalize_locale(locale_tag);
     if norm.starts_with("zh_hant")
         || norm.starts_with("zh_tw")
@@ -1967,6 +1967,366 @@ fn canonical_ui_locale(locale_tag: &str) -> &'static str {
     } else {
         "zh-Hans"
     }
+}
+
+fn strip_brush_extension(mut s: String) -> String {
+    loop {
+        let lower = s.to_ascii_lowercase();
+        let mut stripped = false;
+        for ext in [".kpp", ".myb", ".mrb", ".abr"] {
+            if lower.ends_with(ext) && s.len() > ext.len() {
+                s.truncate(s.len() - ext.len());
+                s = s.trim().to_string();
+                stripped = true;
+                break;
+            }
+        }
+        if !stripped {
+            break;
+        }
+    }
+    s
+}
+
+fn strip_krita_sort_prefix(s: &str) -> &str {
+    // 1. Standard Krita sorting prefix: `a)_`, `j)_`, `m)_`, `01)_`, `1)_`, `a) `, `01) `, etc.
+    if let Some(paren_idx) = s.find(')') {
+        if (1..=3).contains(&paren_idx)
+            && s[..paren_idx].bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            let rest = &s[paren_idx + 1..];
+            if rest.starts_with('_') || rest.starts_with(' ') || rest.starts_with('-') {
+                let after = rest.trim_start_matches(|c: char| c == '_' || c.is_whitespace() || c == '-');
+                if !after.is_empty() {
+                    return after;
+                }
+            }
+        }
+    }
+
+    // 2. Sanitized Krita sorting prefix where `)_` became `__`: e.g. `a__`, `j__`, `1__`, `01__`.
+    if let Some(dbl_idx) = s.find("__") {
+        let prefix = &s[..dbl_idx];
+        let is_single_alpha =
+            prefix.len() == 1 && prefix.bytes().all(|b| b.is_ascii_alphabetic());
+        let is_short_digits =
+            (1..=2).contains(&prefix.len()) && prefix.bytes().all(|b| b.is_ascii_digit());
+        if is_single_alpha || is_short_digits {
+            let after = s[dbl_idx + 2..].trim_start_matches('_');
+            if !after.is_empty() {
+                return after;
+            }
+        }
+    }
+
+    s
+}
+
+fn strip_mypaint_suffix(mut s: String) -> String {
+    const SUFFIXES: &[&str] = &[
+        "_(mypaint)",
+        " (mypaint)",
+        "-(mypaint)",
+        "(mypaint)",
+        "__mypaint_",
+        "_mypaint_",
+        "__mypaint",
+        "_mypaint",
+    ];
+    loop {
+        let lower = s.to_ascii_lowercase();
+        let mut matched = false;
+        for suffix in SUFFIXES {
+            if lower.ends_with(suffix) && s.len() > suffix.len() {
+                let candidate = s[..s.len() - suffix.len()]
+                    .trim_end_matches(|c: char| c == '_' || c.is_whitespace());
+                if !candidate.is_empty() {
+                    s = candidate.to_string();
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if !matched {
+            break;
+        }
+    }
+    s
+}
+
+fn normalize_brush_token(token: &str) -> String {
+    if token.contains('-') {
+        return token
+            .split('-')
+            .map(normalize_brush_word)
+            .collect::<Vec<_>>()
+            .join("-");
+    }
+    normalize_brush_word(token)
+}
+
+fn normalize_brush_word(word: &str) -> String {
+    if word.eq_ignore_ascii_case("waterc") {
+        "Watercolor".to_string()
+    } else if word.eq_ignore_ascii_case("fx") {
+        "FX".to_string()
+    } else if word.eq_ignore_ascii_case("rgba") {
+        "RGBA".to_string()
+    } else {
+        word.to_string()
+    }
+}
+
+/// 清洗外部导入笔刷（Krita `.kpp` / MyPaint `.myb` / `.mrb` / `.abr`）的原始名称，
+/// 去除排序前缀、MyPaint 尾缀、扩展名，规整下划线与空格，并规范化常见缩写。
+pub fn clean_imported_brush_name(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return raw.to_string();
+    }
+
+    let no_ext = strip_brush_extension(trimmed.to_string());
+    let no_prefix = strip_krita_sort_prefix(&no_ext).to_string();
+    let no_suffix = strip_mypaint_suffix(no_prefix);
+
+    let replaced = no_suffix.replace('_', " ");
+    let words: Vec<String> = replaced
+        .split_whitespace()
+        .map(normalize_brush_token)
+        .collect();
+    let cleaned = words.join(" ");
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        raw.to_string()
+    } else {
+        cleaned.to_string()
+    }
+}
+
+fn looks_like_raw_imported_brush_name(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with(".kpp")
+        || lower.ends_with(".myb")
+        || lower.ends_with(".mrb")
+        || lower.ends_with(".abr")
+    {
+        return true;
+    }
+    if lower.contains("_(mypaint)")
+        || lower.contains(" (mypaint)")
+        || lower.contains("(mypaint)")
+        || lower.contains("__mypaint")
+        || lower.contains("waterc_")
+        || trimmed.contains(")_")
+        || trimmed.contains("__")
+    {
+        return true;
+    }
+    if let Some(paren_idx) = trimmed.find(')') {
+        if (1..=3).contains(&paren_idx)
+            && trimmed[..paren_idx]
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric())
+        {
+            let rest = &trimmed[paren_idx + 1..];
+            if rest.starts_with('_') || rest.starts_with(' ') || rest.starts_with('-') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 笔刷包级 5 语本地化词表（`brush_lang.json`），支持多级键规范化匹配。
+#[derive(Clone, Debug, Default)]
+pub struct PackBrushLocalizationTable {
+    /// key: raw name or brush id -> canonical locale ("zh-Hans"|"zh-Hant"|"en"|"ja"|"ko") -> localized display name
+    entries: BTreeMap<String, BTreeMap<String, String>>,
+    /// Normalized alias keys (lowercase raw, sanitized file id, cleaned name) -> primary key in `entries`
+    alias_index: BTreeMap<String, String>,
+}
+
+impl PackBrushLocalizationTable {
+    /// 解析笔刷包 `brush_lang.json` 字节流：
+    /// `{ "schema_version": 1, "brushes": { "<raw_key>": { "zh-Hans": "...", ... } } }`
+    pub fn from_json_bytes(bytes: &[u8]) -> std::result::Result<Self, String> {
+        let trimmed_bytes = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            &bytes[3..]
+        } else {
+            bytes
+        };
+        let root: Value = serde_json::from_slice(trimmed_bytes)
+            .map_err(|e| format!("解析 brush_lang.json 失败: {e}"))?;
+        let obj = root
+            .as_object()
+            .ok_or_else(|| "brush_lang.json 根节点必须为 JSON 对象".to_string())?;
+        let brushes = obj
+            .get("brushes")
+            .and_then(Value::as_object)
+            .ok_or_else(|| "brush_lang.json 缺少 brushes 对象".to_string())?;
+
+        let mut table = Self::default();
+        for (raw_key, val) in brushes {
+            let key = raw_key.trim();
+            if key.is_empty() {
+                continue;
+            }
+            let Some(loc_obj) = val.as_object() else {
+                continue;
+            };
+            let mut loc_map: BTreeMap<String, String> = BTreeMap::new();
+            for (loc_raw, name_val) in loc_obj {
+                let Some(name_str) = name_val.as_str().map(str::trim).filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let canon_loc = canonical_ui_locale(loc_raw).to_string();
+                loc_map.insert(canon_loc, name_str.to_string());
+            }
+            if !loc_map.is_empty() {
+                table.insert_entry(key, loc_map);
+            }
+        }
+        Ok(table)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn insert_entry(&mut self, raw_key: &str, locales: BTreeMap<String, String>) {
+        let primary = raw_key.trim().to_string();
+        if primary.is_empty() {
+            return;
+        }
+        self.entries.insert(primary.clone(), locales);
+
+        // Build multi-level lookup aliases: raw lowercase, sanitized id, cleaned name, cleaned sanitized id.
+        let mut aliases = Vec::with_capacity(6);
+        aliases.push(primary.to_ascii_lowercase());
+        let sanitized = sanitize_file_id(&primary, "");
+        if !sanitized.is_empty() {
+            aliases.push(sanitized.clone());
+            aliases.push(sanitized.to_ascii_lowercase());
+        }
+        let cleaned = clean_imported_brush_name(&primary);
+        if !cleaned.is_empty() {
+            aliases.push(cleaned.clone());
+            aliases.push(cleaned.to_ascii_lowercase());
+            let cleaned_sanitized = sanitize_file_id(&cleaned, "");
+            if !cleaned_sanitized.is_empty() {
+                aliases.push(cleaned_sanitized.to_ascii_lowercase());
+            }
+        }
+        for alias in aliases {
+            if !alias.is_empty() && alias != primary {
+                self.alias_index
+                    .entry(alias)
+                    .or_insert_with(|| primary.clone());
+            }
+        }
+    }
+
+    fn lookup_locales(&self, query: &str) -> Option<&BTreeMap<String, String>> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if let Some(v) = self.entries.get(trimmed) {
+            return Some(v);
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(primary) = self.alias_index.get(&lower) {
+            if let Some(v) = self.entries.get(primary) {
+                return Some(v);
+            }
+        }
+        let sanitized = sanitize_file_id(trimmed, "");
+        if !sanitized.is_empty() {
+            if let Some(v) = self.entries.get(&sanitized) {
+                return Some(v);
+            }
+            if let Some(primary) = self
+                .alias_index
+                .get(&sanitized)
+                .or_else(|| self.alias_index.get(&sanitized.to_ascii_lowercase()))
+            {
+                if let Some(v) = self.entries.get(primary) {
+                    return Some(v);
+                }
+            }
+        }
+        let cleaned = clean_imported_brush_name(trimmed);
+        if !cleaned.is_empty() {
+            if let Some(v) = self.entries.get(&cleaned) {
+                return Some(v);
+            }
+            if let Some(primary) = self
+                .alias_index
+                .get(&cleaned)
+                .or_else(|| self.alias_index.get(&cleaned.to_ascii_lowercase()))
+            {
+                if let Some(v) = self.entries.get(primary) {
+                    return Some(v);
+                }
+            }
+            let cleaned_sanitized = sanitize_file_id(&cleaned, "").to_ascii_lowercase();
+            if let Some(primary) = self.alias_index.get(&cleaned_sanitized) {
+                if let Some(v) = self.entries.get(primary) {
+                    return Some(v);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn resolve(&self, key: &str, locale_tag: &str) -> Option<&str> {
+        let values = self.lookup_locales(key)?;
+        if values.is_empty() {
+            return None;
+        }
+        let loc = canonical_ui_locale(locale_tag);
+        let fallback_chain: &[&str] = match loc {
+            "zh-Hant" => &["zh-Hant", "zh-Hans", "en"],
+            "zh-Hans" => &["zh-Hans", "en"],
+            "ja" => &["ja", "en"],
+            "ko" => &["ko", "en"],
+            _ => &["en"],
+        };
+        for cand in fallback_chain {
+            if let Some(val) = values.get(*cand) {
+                let t = val.trim();
+                if !t.is_empty() {
+                    return Some(t);
+                }
+            }
+        }
+        values
+            .values()
+            .map(String::as_str)
+            .map(str::trim)
+            .find(|s| !s.is_empty())
+    }
+}
+
+fn is_builtin_default_name(preset_id: &str, name: &str) -> bool {
+    if name == preset_id {
+        return true;
+    }
+    for loc in ["zh-Hans", "zh-Hant", "en", "ja", "ko"] {
+        if builtin_brush_display_name(preset_id, loc) == Some(name) {
+            return true;
+        }
+    }
+    false
 }
 
 /// 内置默认笔刷的 5 语言本地化名称兜底映射（与原版 MisaRin `.mrb` + ARB 一致）。
@@ -3368,6 +3728,7 @@ pub struct BrushLibrary {
     overrides: BTreeMap<String, BrushPreset>,
     sources: HashMap<String, BrushSource>,
     localizations: HashMap<String, BrushLocalizationTable>,
+    pack_localizations: BTreeMap<String, PackBrushLocalizationTable>,
     selected_id: String,
     user_brushes_dir: Option<PathBuf>,
     library_meta_path: Option<PathBuf>,
@@ -3508,6 +3869,7 @@ impl BrushLibrary {
             overrides: BTreeMap::new(),
             sources,
             localizations,
+            pack_localizations: BTreeMap::new(),
             selected_id,
             user_brushes_dir,
             library_meta_path,
@@ -3675,21 +4037,53 @@ impl BrushLibrary {
         Ok(true)
     }
 
+    pub fn set_pack_localizations(&mut self, pack_id: &str, table: PackBrushLocalizationTable) {
+        let key = pack_id.trim();
+        if key.is_empty() {
+            return;
+        }
+        if table.is_empty() {
+            self.pack_localizations.remove(key);
+        } else {
+            self.pack_localizations.insert(key.to_string(), table);
+        }
+    }
+
+    pub fn clear_pack_localizations(&mut self) {
+        self.pack_localizations.clear();
+    }
+
     pub fn is_name_localized(&self, preset: &BrushPreset, locale_tag: &str) -> bool {
         if self.is_built_in(&preset.id)
-            && preset.name == preset.id
+            && is_builtin_default_name(&preset.id, &preset.name)
             && builtin_brush_display_name(&preset.id, locale_tag).is_some()
         {
             return true;
         }
         if let Some(table) = self.localizations.get(&preset.id) {
-            return table.resolve(&preset.name, locale_tag).is_some();
+            if table.resolve(&preset.name, locale_tag).is_some() {
+                return true;
+            }
+        }
+        if let Some(pack_id) = preset.pack_id.as_deref() {
+            if let Some(table) = self.pack_localizations.get(pack_id) {
+                if table.resolve(&preset.name, locale_tag).is_some()
+                    || table.resolve(&preset.id, locale_tag).is_some()
+                {
+                    return true;
+                }
+            }
+        }
+        if preset.pack_id.is_some() || looks_like_raw_imported_brush_name(&preset.name) {
+            if clean_imported_brush_name(&preset.name) != preset.name {
+                return true;
+            }
         }
         false
     }
 
     pub fn display_name_for(&self, preset: &BrushPreset, locale_tag: &str) -> String {
-        if self.is_built_in(&preset.id) && preset.name == preset.id {
+        if self.is_built_in(&preset.id) && is_builtin_default_name(&preset.id, &preset.name) {
             if let Some(name) = builtin_brush_display_name(&preset.id, locale_tag) {
                 return name.to_string();
             }
@@ -3698,6 +4092,19 @@ impl BrushLibrary {
             if let Some(resolved) = table.resolve(&preset.name, locale_tag) {
                 return resolved.to_string();
             }
+        }
+        if let Some(pack_id) = preset.pack_id.as_deref() {
+            if let Some(table) = self.pack_localizations.get(pack_id) {
+                if let Some(resolved) = table
+                    .resolve(&preset.name, locale_tag)
+                    .or_else(|| table.resolve(&preset.id, locale_tag))
+                {
+                    return resolved.to_string();
+                }
+            }
+        }
+        if preset.pack_id.is_some() || looks_like_raw_imported_brush_name(&preset.name) {
+            return clean_imported_brush_name(&preset.name);
         }
         preset.name.clone()
     }
@@ -4490,5 +4897,178 @@ mod tests {
             png_color_raster.rgba,
             Some(vec![0xC8FF_0000, 0x6400_00FF])
         );
+    }
+
+    #[test]
+    fn clean_imported_brush_name_handles_krita_mypaint_and_sanitized_ids() {
+        assert_eq!(clean_imported_brush_name("a)_Eraser_Circle"), "Eraser Circle");
+        assert_eq!(
+            clean_imported_brush_name("j)_WaterC_Basic_Lines-Dry"),
+            "Watercolor Basic Lines-Dry"
+        );
+        assert_eq!(
+            clean_imported_brush_name("m)_RGBA_01_Thick-dry"),
+            "RGBA 01 Thick-dry"
+        );
+        assert_eq!(
+            clean_imported_brush_name("c)_Pencil_1_Sketch_(mypaint)"),
+            "Pencil 1 Sketch"
+        );
+        assert_eq!(clean_imported_brush_name("a__Eraser_Circle"), "Eraser Circle");
+        assert_eq!(
+            clean_imported_brush_name("c__Pencil_1_Sketch__mypaint_"),
+            "Pencil 1 Sketch"
+        );
+        assert_eq!(
+            clean_imported_brush_name("01)_FX_Glow_Add.kpp"),
+            "FX Glow Add"
+        );
+        assert_eq!(
+            clean_imported_brush_name("1)_2B_Wet-Dry (mypaint).myb"),
+            "2B Wet-Dry"
+        );
+        assert_eq!(clean_imported_brush_name("   "), "   ");
+    }
+
+    #[test]
+    fn pack_brush_localization_table_matches_raw_sanitized_and_cleaned_keys_across_five_locales() {
+        let json = br#"{
+          "schema_version": 1,
+          "brushes": {
+            "a)_Eraser_Circle": {
+              "zh-Hans": "\u5706\u5f62\u6a61\u76ae\u64e6",
+              "zh-Hant": "\u5713\u5f62\u6a61\u76ae\u64e6",
+              "en": "Circle Eraser",
+              "ja": "\u5186\u5f62\u6d88\u3057\u30b4\u30e0",
+              "ko": "\uc6d0\ud615 \uc9c0\uc6b0\uac1c"
+            },
+            "c)_Pencil_1_Sketch_(mypaint)": {
+              "zh-Hans": "\u7d20\u63cf\u94c5\u7b14 1",
+              "en": "Sketch Pencil 1"
+            },
+            "j)_WaterC_Basic_Lines-Dry": {
+              "zh-Hans": "\u6c34\u5f69\u5e72\u7ebf",
+              "en": "Watercolor Dry Lines",
+              "ja": "\u6c34\u5f69\u30c9\u30e9\u30a4\u30e9\u30a4\u30f3"
+            }
+          }
+        }"#;
+        let table = PackBrushLocalizationTable::from_json_bytes(json).expect("parse pack lang");
+        assert_eq!(table.len(), 3);
+
+        // 5-locale exact match on raw key
+        assert_eq!(table.resolve("a)_Eraser_Circle", "zh-Hans"), Some("圆形橡皮擦"));
+        assert_eq!(table.resolve("a)_Eraser_Circle", "zh-Hant"), Some("圓形橡皮擦"));
+        assert_eq!(table.resolve("a)_Eraser_Circle", "en"), Some("Circle Eraser"));
+        assert_eq!(table.resolve("a)_Eraser_Circle", "ja"), Some("円形消しゴム"));
+        assert_eq!(table.resolve("a)_Eraser_Circle", "ko"), Some("원형 지우개"));
+
+        // Sanitized ID match (legacy installed .mrb on disk)
+        assert_eq!(table.resolve("a__Eraser_Circle", "zh-Hans"), Some("圆形橡皮擦"));
+        assert_eq!(table.resolve("a__Eraser_Circle", "en"), Some("Circle Eraser"));
+        assert_eq!(
+            table.resolve("c__Pencil_1_Sketch__mypaint_", "zh-Hans"),
+            Some("素描铅笔 1")
+        );
+        // Fallback chain: zh-Hant -> zh-Hans, ja/ko -> en
+        assert_eq!(
+            table.resolve("c__Pencil_1_Sketch__mypaint_", "zh-Hant"),
+            Some("素描铅笔 1")
+        );
+        assert_eq!(
+            table.resolve("c__Pencil_1_Sketch__mypaint_", "ja"),
+            Some("Sketch Pencil 1")
+        );
+        assert_eq!(
+            table.resolve("c__Pencil_1_Sketch__mypaint_", "ko"),
+            Some("Sketch Pencil 1")
+        );
+
+        // Cleaned key match (new kpp/myb import where preset.name is cleaned)
+        assert_eq!(
+            table.resolve("Watercolor Basic Lines-Dry", "ja"),
+            Some("水彩ドライライン")
+        );
+        assert_eq!(
+            table.resolve("Watercolor Basic Lines-Dry", "zh-Hans"),
+            Some("水彩干线")
+        );
+        assert_eq!(table.resolve("Eraser Circle", "ko"), Some("원형 지우개"));
+
+        // Integration with BrushLibrary::display_name_for + live locale switching
+        let temp_dir = std::env::temp_dir().join(format!(
+            "misarin_pack_loc_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        let mut lib = BrushLibrary::load(
+            Path::new("/nonexistent_builtin_brushes"),
+            Path::new("/nonexistent_builtin_shapes"),
+            Some(&temp_dir),
+        )
+        .expect("load fallback brush lib");
+        lib.set_pack_localizations("classic-collection-brushes", table);
+
+        // Legacy preset on disk with sanitized raw name/id
+        let legacy_preset = BrushPreset {
+            id: "a__Eraser_Circle".to_string(),
+            name: "a__Eraser_Circle".to_string(),
+            pack_id: Some("classic-collection-brushes".to_string()),
+            ..BrushPreset::default()
+        };
+        assert_eq!(lib.display_name_for(&legacy_preset, "zh-Hans"), "圆形橡皮擦");
+        assert_eq!(lib.display_name_for(&legacy_preset, "zh-Hant"), "圓形橡皮擦");
+        assert_eq!(lib.display_name_for(&legacy_preset, "en"), "Circle Eraser");
+        assert_eq!(lib.display_name_for(&legacy_preset, "ja"), "円形消しゴム");
+        assert_eq!(lib.display_name_for(&legacy_preset, "ko"), "원형 지우개");
+        assert!(lib.is_name_localized(&legacy_preset, "en"));
+
+        // Pack preset missing from table -> automatically cleaned instead of raw Krita ID
+        let unlisted_pack_preset = BrushPreset {
+            id: "m__RGBA_01_Thick-dry".to_string(),
+            name: "m)_RGBA_01_Thick-dry".to_string(),
+            pack_id: Some("classic-collection-brushes".to_string()),
+            ..BrushPreset::default()
+        };
+        assert_eq!(
+            lib.display_name_for(&unlisted_pack_preset, "en"),
+            "RGBA 01 Thick-dry"
+        );
+
+        // Standalone raw Krita/MyPaint brush (no pack_id) -> cleaned
+        let standalone_raw = BrushPreset {
+            id: "c__Pencil_1_Sketch__mypaint_".to_string(),
+            name: "c)_Pencil_1_Sketch_(mypaint)".to_string(),
+            pack_id: None,
+            ..BrushPreset::default()
+        };
+        assert_eq!(lib.display_name_for(&standalone_raw, "en"), "Pencil 1 Sketch");
+
+        // Builtin preset whose name was previously saved as localized default name still switches language
+        let mut builtin_saved_zh = BrushPreset {
+            id: "pencil".to_string(),
+            name: "铅笔".to_string(),
+            ..BrushPreset::default()
+        };
+        lib.sources.insert(
+            "pencil".to_string(),
+            BrushSource::BuiltIn(PathBuf::from("pencil.mrb")),
+        );
+        assert_eq!(lib.display_name_for(&builtin_saved_zh, "en"), "Pencil");
+        assert_eq!(lib.display_name_for(&builtin_saved_zh, "ja"), "鉛筆");
+        assert_eq!(lib.display_name_for(&builtin_saved_zh, "ko"), "연필");
+        // User-renamed builtin preset keeps custom name
+        builtin_saved_zh.name = "My Favorite Pencil".to_string();
+        assert_eq!(
+            lib.display_name_for(&builtin_saved_zh, "zh-Hans"),
+            "My Favorite Pencil"
+        );
+
+        lib.clear_pack_localizations();
+        assert_eq!(
+            lib.display_name_for(&legacy_preset, "zh-Hans"),
+            "Eraser Circle"
+        );
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

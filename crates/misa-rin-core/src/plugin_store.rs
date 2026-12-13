@@ -7,11 +7,11 @@
 //!   structure, and verify `.msr` SHA-256 + ZIP integrity before installation.
 //! - Uses lightweight `ureq` with OS native TLS (zero heavy rustls/aws-lc/tokio bloat).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use bern::media::MediaSource;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::mem_images;
 use crate::native_bridge;
@@ -50,6 +50,176 @@ fn default_index_version() -> u32 {
     1
 }
 
+/// Media entry (screenshot or animated GIF) declared in `pack.json` / `plugins.json`.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct PluginMediaManifest {
+    pub src: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub caption: String,
+    #[serde(default)]
+    pub alt: String,
+}
+
+impl PluginMediaManifest {
+    pub fn display_caption(&self) -> &str {
+        if !self.caption.trim().is_empty() {
+            self.caption.trim()
+        } else {
+            self.alt.trim()
+        }
+    }
+
+    pub fn looks_like_gif(&self) -> bool {
+        self.kind.trim().eq_ignore_ascii_case("gif")
+            || self.src.trim().to_ascii_lowercase().ends_with(".gif")
+    }
+}
+
+/// Localized metadata overrides for a specific UI locale (`zh-Hans`, `zh-Hant`, `en`, `ja`, `ko`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct LocalizedPluginMeta {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub readme: Option<String>,
+    #[serde(default)]
+    pub menus: BTreeMap<String, String>,
+    #[serde(default)]
+    pub media: BTreeMap<String, String>,
+}
+
+pub fn parse_plugin_locale(raw: &str) -> Option<&'static str> {
+    let norm = raw.replace('-', "_").trim().to_ascii_lowercase();
+    if norm.is_empty() {
+        return None;
+    }
+    if norm.starts_with("zh_hant")
+        || norm.starts_with("zh_tw")
+        || norm.starts_with("zh_hk")
+        || norm.starts_with("zh_mo")
+    {
+        Some("zh-Hant")
+    } else if norm == "zh" || norm.starts_with("zh_") {
+        Some("zh-Hans")
+    } else if norm == "ja" || norm.starts_with("ja_") {
+        Some("ja")
+    } else if norm == "ko" || norm.starts_with("ko_") {
+        Some("ko")
+    } else if norm == "en" || norm.starts_with("en_") {
+        Some("en")
+    } else {
+        None
+    }
+}
+
+pub fn canonical_plugin_locale(locale_tag: &str) -> &'static str {
+    parse_plugin_locale(locale_tag).unwrap_or("zh-Hans")
+}
+
+pub(crate) fn plugin_locale_fallback_chain(locale: &str) -> &'static [&'static str] {
+    match canonical_plugin_locale(locale) {
+        "zh-Hant" => &["zh-Hant", "zh-Hans"],
+        "zh-Hans" => &["zh-Hans"],
+        "ja" => &["ja", "en"],
+        "ko" => &["ko", "en"],
+        _ => &["en"],
+    }
+}
+
+fn find_meta_for_canonical<'a>(
+    i18n: &'a BTreeMap<String, LocalizedPluginMeta>,
+    canonical: &str,
+) -> Option<&'a LocalizedPluginMeta> {
+    if let Some(m) = i18n.get(canonical) {
+        return Some(m);
+    }
+    for (k, v) in i18n {
+        if parse_plugin_locale(k) == Some(canonical) {
+            return Some(v);
+        }
+    }
+    None
+}
+
+pub(crate) fn find_localized_meta<'a>(
+    i18n: &'a BTreeMap<String, LocalizedPluginMeta>,
+    locale: &str,
+) -> Option<&'a LocalizedPluginMeta> {
+    if i18n.is_empty() {
+        return None;
+    }
+    for cand in plugin_locale_fallback_chain(locale) {
+        if let Some(m) = find_meta_for_canonical(i18n, cand) {
+            return Some(m);
+        }
+    }
+    None
+}
+
+pub(crate) fn find_localized_field<'a, F>(
+    i18n: &'a BTreeMap<String, LocalizedPluginMeta>,
+    locale: &str,
+    extract: F,
+) -> Option<&'a str>
+where
+    F: Fn(&'a LocalizedPluginMeta) -> Option<&'a str>,
+{
+    if i18n.is_empty() {
+        return None;
+    }
+    for cand in plugin_locale_fallback_chain(locale) {
+        if let Some(meta) = find_meta_for_canonical(i18n, cand) {
+            if let Some(val) = extract(meta).map(str::trim).filter(|s| !s.is_empty()) {
+                return Some(val);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn lookup_media_caption_in_meta<'a>(
+    meta: &'a LocalizedPluginMeta,
+    src: &str,
+) -> Option<&'a str> {
+    let trimmed = src.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(v) = meta.media.get(trimmed) {
+        let t = v.trim();
+        if !t.is_empty() {
+            return Some(t);
+        }
+    }
+    let clean = trimmed.trim_start_matches("./");
+    if clean != trimmed {
+        if let Some(v) = meta.media.get(clean) {
+            let t = v.trim();
+            if !t.is_empty() {
+                return Some(t);
+            }
+        }
+    }
+    None
+}
+
+/// Menu declaration stored in `plugins.json` / `pack.json`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct StoreMenuManifest {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub submenu: Option<String>,
+    #[serde(default, alias = "target_menu", alias = "slot")]
+    pub menu: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct StoreListing {
     pub id: String,
@@ -73,9 +243,27 @@ pub struct StoreListing {
     #[serde(default, alias = "minHostVersion")]
     pub min_host_version: Option<String>,
     #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default, alias = "repo")]
+    pub repository: Option<String>,
+    #[serde(default)]
+    pub homepage: Option<String>,
+    #[serde(default)]
+    pub readme: Option<String>,
+    #[serde(default)]
+    pub media: Vec<PluginMediaManifest>,
+    #[serde(default)]
+    pub platforms: Vec<String>,
+    #[serde(default)]
     pub icon: Option<String>,
     #[serde(default)]
     pub permissions: Vec<String>,
+    #[serde(default)]
+    pub menus: Vec<StoreMenuManifest>,
+    #[serde(default)]
+    pub i18n: BTreeMap<String, LocalizedPluginMeta>,
+    #[serde(default)]
+    pub brush_i18n: Option<String>,
     #[serde(default)]
     pub package: String,
     #[serde(default)]
@@ -95,6 +283,73 @@ impl StoreListing {
         } else {
             self.id.trim()
         }
+    }
+
+    pub fn localized_meta(&self, locale: &str) -> Option<&LocalizedPluginMeta> {
+        find_localized_meta(&self.i18n, locale)
+    }
+
+    pub(crate) fn localized_i18n_title(&self, locale: &str) -> Option<&str> {
+        find_localized_field(&self.i18n, locale, |m| {
+            m.title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| m.name.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        })
+    }
+
+    pub(crate) fn localized_i18n_description(&self, locale: &str) -> Option<&str> {
+        find_localized_field(&self.i18n, locale, |m| m.description.as_deref())
+    }
+
+    pub(crate) fn localized_i18n_readme(&self, locale: &str) -> Option<&str> {
+        find_localized_field(&self.i18n, locale, |m| m.readme.as_deref())
+    }
+
+    pub(crate) fn localized_i18n_menu_label(&self, action_id: &str, locale: &str) -> Option<&str> {
+        find_localized_field(&self.i18n, locale, |m| {
+            m.menus.get(action_id).map(String::as_str)
+        })
+    }
+
+    pub(crate) fn localized_i18n_media_caption(&self, src: &str, locale: &str) -> Option<&str> {
+        find_localized_field(&self.i18n, locale, |m| lookup_media_caption_in_meta(m, src))
+    }
+
+    pub fn localized_title(&self, locale: &str) -> &str {
+        self.localized_i18n_title(locale)
+            .unwrap_or_else(|| self.display_title())
+    }
+
+    pub fn localized_description(&self, locale: &str) -> &str {
+        self.localized_i18n_description(locale)
+            .unwrap_or(self.description.as_str())
+    }
+
+    pub fn localized_readme(&self, locale: &str) -> Option<&str> {
+        self.localized_i18n_readme(locale)
+            .or_else(|| self.readme.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    }
+
+    pub fn localized_menu_label<'a>(
+        &'a self,
+        action_id: &str,
+        fallback: &'a str,
+        locale: &str,
+    ) -> &'a str {
+        self.localized_i18n_menu_label(action_id, locale)
+            .unwrap_or(fallback)
+    }
+
+    pub fn localized_media_caption<'a>(
+        &'a self,
+        src: &str,
+        fallback: &'a str,
+        locale: &str,
+    ) -> &'a str {
+        self.localized_i18n_media_caption(src, locale)
+            .unwrap_or(fallback)
     }
 
     pub fn resolved_kind(&self) -> &str {
@@ -538,9 +793,97 @@ pub fn resolved_index_url() -> String {
 pub fn base_url_from_index(index_url: &str) -> String {
     if let Some((base, _)) = index_url.rsplit_once('/') {
         format!("{base}/")
+    } else if let Some((base, _)) = index_url.rsplit_once('\\') {
+        format!("{base}/")
     } else {
         String::new()
     }
+}
+
+/// Derive a browsable GitHub `tree/<branch>/<plugin_path>` URL from a raw GitHub base URL
+/// (e.g. `https://raw.githubusercontent.com/AimesSoft/misarin2_plugin/main/`).
+pub fn derive_github_tree_url(base_url: &str, plugin_path: &str) -> Option<String> {
+    let rest = base_url.strip_prefix("https://raw.githubusercontent.com/")?;
+    let mut parts = rest.trim_matches('/').splitn(3, '/');
+    let owner = parts.next()?.trim();
+    let repo = parts.next()?.trim();
+    let branch = parts.next().unwrap_or("main").trim();
+    if owner.is_empty() || repo.is_empty() || branch.is_empty() {
+        return None;
+    }
+    let clean_path = plugin_path.trim().trim_matches('/');
+    if clean_path.is_empty() {
+        Some(format!("https://github.com/{owner}/{repo}"))
+    } else {
+        Some(format!("https://github.com/{owner}/{repo}/tree/{branch}/{clean_path}"))
+    }
+}
+
+/// Resolve an asset path relative to a plugin's directory inside the store repo (or an absolute `https://` URL).
+pub fn resolve_plugin_asset_url(base_url: &str, plugin_path: &str, rel_or_url: &str) -> Option<String> {
+    let trimmed = rel_or_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("https://") {
+        return Some(trimmed.to_string());
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with('/') || trimmed.contains("..") {
+        return None;
+    }
+    let clean_rel = trimmed.trim_start_matches("./");
+    if clean_rel.is_empty() {
+        return None;
+    }
+    let combined = if plugin_path.trim().is_empty() {
+        clean_rel.to_string()
+    } else {
+        format!("{}/{}", plugin_path.trim().trim_matches('/'), clean_rel)
+    };
+    resolve_relative_url(base_url, &combined)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn local_path_from_url_or_path(raw: &str) -> Option<std::path::PathBuf> {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("file://") {
+        return Some(std::path::PathBuf::from(rest));
+    }
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        return None;
+    }
+    let p = std::path::Path::new(trimmed);
+    if p.is_absolute() {
+        Some(p.to_path_buf())
+    } else {
+        None
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn read_local_bounded(path: &std::path::Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("无法读取本地文件 {}: {e}", path.display()))?;
+    if meta.len() as usize > max_bytes {
+        return Err(format!("文件超出上限 ({max_bytes} bytes)"));
+    }
+    std::fs::read(path).map_err(|e| format!("读取本地文件失败 {}: {e}", path.display()))
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn fetch_store_asset_bytes(
+    url: &str,
+    timeout_secs: u64,
+    max_bytes: usize,
+) -> Result<Vec<u8>, String> {
+    if let Some(local) = local_path_from_url_or_path(url) {
+        return read_local_bounded(&local, max_bytes);
+    }
+    fetch_with_fallback(url, timeout_secs, max_bytes, |bytes| {
+        if bytes.is_empty() {
+            return Err("响应内容为空".to_string());
+        }
+        Ok(())
+    })
 }
 
 pub fn resolve_relative_url(base_url: &str, rel: &str) -> Option<String> {
@@ -730,14 +1073,18 @@ fn fetch_index_and_icons(
     index_url: &str,
     base_url: &str,
 ) -> Result<(Vec<StoreListing>, Vec<StoreIconPayload>), String> {
-    let raw = fetch_with_fallback(index_url, 10, MAX_INDEX_BYTES, |bytes| {
-        let parsed: serde_json::Value =
-            serde_json::from_slice(bytes).map_err(|e| format!("索引 JSON 解析失败: {e}"))?;
-        if !parsed.get("plugins").is_some_and(|v| v.is_array()) {
-            return Err("索引缺少 plugins 数组".to_string());
-        }
-        Ok(())
-    })?;
+    let raw = if let Some(local) = local_path_from_url_or_path(index_url) {
+        read_local_bounded(&local, MAX_INDEX_BYTES)?
+    } else {
+        fetch_with_fallback(index_url, 10, MAX_INDEX_BYTES, |bytes| {
+            let parsed: serde_json::Value =
+                serde_json::from_slice(bytes).map_err(|e| format!("索引 JSON 解析失败: {e}"))?;
+            if !parsed.get("plugins").is_some_and(|v| v.is_array()) {
+                return Err("索引缺少 plugins 数组".to_string());
+            }
+            Ok(())
+        })?
+    };
 
     let index: StoreIndex =
         serde_json::from_slice(&raw).map_err(|e| format!("解析插件商店索引失败: {e}"))?;
@@ -755,12 +1102,17 @@ fn fetch_index_and_icons(
         let Some(icon_url) = resolve_relative_url(base_url, &rel) else {
             continue;
         };
-        if let Ok(bytes) = fetch_with_fallback(&icon_url, 8, MAX_ICON_BYTES, |b| {
-            if b.is_empty() {
-                return Err("图标为空".to_string());
-            }
-            Ok(())
-        }) {
+        let fetched = if let Some(local) = local_path_from_url_or_path(&icon_url) {
+            read_local_bounded(&local, MAX_ICON_BYTES)
+        } else {
+            fetch_with_fallback(&icon_url, 8, MAX_ICON_BYTES, |b| {
+                if b.is_empty() {
+                    return Err("图标为空".to_string());
+                }
+                Ok(())
+            })
+        };
+        if let Ok(bytes) = fetched {
             icons.push(StoreIconPayload {
                 plugin_id: item.id.clone(),
                 rel_name: icon_rel.clone(),
@@ -834,6 +1186,11 @@ pub fn validate_package_bytes(bytes: &[u8], listing: &StoreListing) -> Result<()
 
 #[cfg(not(target_family = "wasm"))]
 fn fetch_verified_package(package_url: &str, listing: &StoreListing) -> Result<Vec<u8>, String> {
+    if let Some(local) = local_path_from_url_or_path(package_url) {
+        let bytes = read_local_bounded(&local, MAX_PACKAGE_BYTES)?;
+        validate_package_bytes(&bytes, listing)?;
+        return Ok(bytes);
+    }
     fetch_with_fallback(package_url, 45, MAX_PACKAGE_BYTES, |bytes| {
         validate_package_bytes(bytes, listing)
     })
@@ -913,5 +1270,75 @@ mod tests {
         assert!(!host_meets_min_version("0.4.9", "0.5.0"));
         assert!(is_newer_version("1.1.0", "1.0.0"));
         assert!(!is_newer_version("1.0.0", "1.0.0"));
+    }
+
+    #[test]
+    fn store_listing_i18n_resolves_five_locales_and_fallback_chain() {
+        let json = serde_json::json!({
+            "id": "demo-pack",
+            "title": "默认标题",
+            "description": "默认说明",
+            "version": "1.0.0",
+            "readme": "README.md",
+            "brush_i18n": "brush_lang.json",
+            "menus": [{"id": "open", "label": "打开"}],
+            "media": [{"src": "media/demo.gif", "kind": "gif", "caption": "默认图注"}],
+            "i18n": {
+                "zh-Hans": {
+                    "title": "简体标题",
+                    "description": "简体说明",
+                    "readme": "README.md",
+                    "menus": {"open": "打开面板"},
+                    "media": {"media/demo.gif": "简体动图"}
+                },
+                "zh-Hant": {
+                    "title": "繁體標題"
+                },
+                "en": {
+                    "title": "English Title",
+                    "description": "English Desc",
+                    "readme": "README.en.md",
+                    "menus": {"open": "Open Panel"},
+                    "media": {"media/demo.gif": "English GIF"}
+                },
+                "ja": {
+                    "title": "日本語タイトル",
+                    "readme": "README.ja.md"
+                }
+            }
+        });
+        let listing: StoreListing = serde_json::from_value(json).expect("parse store listing");
+        assert_eq!(listing.brush_i18n.as_deref(), Some("brush_lang.json"));
+
+        // Exact matches
+        assert_eq!(listing.localized_title("zh-Hans"), "简体标题");
+        assert_eq!(listing.localized_title("zh_CN"), "简体标题");
+        assert_eq!(listing.localized_title("en-US"), "English Title");
+        assert_eq!(listing.localized_description("en"), "English Desc");
+        assert_eq!(listing.localized_readme("en"), Some("README.en.md"));
+        assert_eq!(listing.localized_menu_label("open", "打开", "en"), "Open Panel");
+        assert_eq!(
+            listing.localized_media_caption("media/demo.gif", "默认图注", "en"),
+            "English GIF"
+        );
+
+        // zh-Hant -> zh-Hans fallback for missing fields
+        assert_eq!(listing.localized_title("zh-TW"), "繁體標題");
+        assert_eq!(listing.localized_description("zh-Hant"), "简体说明");
+        assert_eq!(
+            listing.localized_menu_label("open", "打开", "zh-Hant"),
+            "打开面板"
+        );
+
+        // ja partial & ko missing -> fallback to en
+        assert_eq!(listing.localized_title("ja"), "日本語タイトル");
+        assert_eq!(listing.localized_readme("ja"), Some("README.ja.md"));
+        assert_eq!(listing.localized_description("ja"), "English Desc");
+        assert_eq!(listing.localized_title("ko"), "English Title");
+        assert_eq!(listing.localized_readme("ko"), Some("README.en.md"));
+        assert_eq!(
+            listing.localized_media_caption("media/demo.gif", "默认图注", "ko"),
+            "English GIF"
+        );
     }
 }

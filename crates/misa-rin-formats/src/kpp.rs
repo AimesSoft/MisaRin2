@@ -16,8 +16,8 @@ use base64::Engine as _;
 use flate2::read::ZlibDecoder;
 
 use crate::brush_library::{
-    sanitize_file_id, unique_id, unique_name, BrushPackageCodec, BrushPreset, BrushShape,
-    BrushShapeFileType,
+    clean_imported_brush_name, sanitize_file_id, unique_id, unique_name, BrushPackageCodec,
+    BrushPreset, BrushShape, BrushShapeFileType,
 };
 use crate::rin::CanvasLayerBlendMode;
 
@@ -215,7 +215,8 @@ pub fn convert_kpp_bytes_to_mrb_with_resources(
     let base_id = sanitize_file_id(raw_name, "kpp_brush");
     let preset_id = unique_id(&base_id, used_ids);
     used_ids.insert(preset_id.clone());
-    let preset_name = unique_name(raw_name, used_names);
+    let cleaned_name = clean_imported_brush_name(raw_name);
+    let preset_name = unique_name(&cleaned_name, used_names);
     used_names.insert(preset_name.clone());
 
     let params = collect_param_map(&root);
@@ -2462,5 +2463,23 @@ mod tests {
         assert_eq!(res_p.preset.antialias_level, 0);
         assert_eq!(res_p.preset.hfade, 1.0);
         assert_eq!(res_p.preset.vfade, 1.0);
+    }
+
+    #[test]
+    fn kpp_import_preserves_sanitized_id_and_cleans_display_name() {
+        let xml = r#"<Preset name="j)_WaterC_Basic_Lines-Dry" paintopid="paintbrush">
+  <param name="brush_definition"><![CDATA[<Brush type="auto_brush" spacing="0.1"><MaskGenerator id="default" type="circle" diameter="20" ratio="1" hfade="0.8" vfade="0.8"/></Brush>]]></param>
+</Preset>"#;
+        let mut used_ids = HashSet::new();
+        let mut used_names = HashSet::new();
+        let res = convert_kpp_bytes_to_mrb(
+            &build_kpp_png_with_text(xml, false),
+            Some("j)_WaterC_Basic_Lines-Dry.kpp"),
+            &mut used_ids,
+            &mut used_names,
+        )
+        .expect("parse waterc kpp");
+        assert_eq!(res.preset.id, "j__WaterC_Basic_Lines-Dry");
+        assert_eq!(res.preset.name, "Watercolor Basic Lines-Dry");
     }
 }

@@ -26,9 +26,11 @@ use misa_rin_protocol::misarin::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::plugin_detail::{resolve_repository_url, DetailFetchRequest, PluginDetailLoader};
 use crate::plugin_store::{
-    format_size_label, host_meets_min_version, is_newer_version, PluginStoreClient, StoreJobEvent,
-    StoreListing,
+    canonical_plugin_locale, find_localized_field, find_localized_meta, format_size_label,
+    host_meets_min_version, is_newer_version, lookup_media_caption_in_meta, LocalizedPluginMeta,
+    PluginMediaManifest, PluginStoreClient, StoreJobEvent, StoreListing,
 };
 use crate::{file_io, mem_images, native_bridge};
 
@@ -90,6 +92,16 @@ pub struct PluginManifest {
     #[serde(default, alias = "minHostVersion")]
     pub min_host_version: Option<String>,
     #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default, alias = "repo")]
+    pub repository: Option<String>,
+    #[serde(default)]
+    pub homepage: Option<String>,
+    #[serde(default)]
+    pub readme: Option<String>,
+    #[serde(default)]
+    pub media: Vec<PluginMediaManifest>,
+    #[serde(default)]
     pub platforms: Vec<String>,
     #[serde(default)]
     pub icon: Option<String>,
@@ -103,9 +115,89 @@ pub struct PluginManifest {
     pub permissions: Vec<String>,
     #[serde(default)]
     pub menus: Vec<PluginMenuManifest>,
+    #[serde(default)]
+    pub i18n: BTreeMap<String, LocalizedPluginMeta>,
+    #[serde(default)]
+    pub brush_i18n: Option<String>,
 }
 
 impl PluginManifest {
+    pub fn display_title(&self) -> &str {
+        if !self.title.trim().is_empty() {
+            self.title.trim()
+        } else if !self.name.trim().is_empty() {
+            self.name.trim()
+        } else {
+            self.id.trim()
+        }
+    }
+
+    pub fn localized_meta(&self, locale: &str) -> Option<&LocalizedPluginMeta> {
+        find_localized_meta(&self.i18n, locale)
+    }
+
+    pub(crate) fn localized_i18n_title(&self, locale: &str) -> Option<&str> {
+        find_localized_field(&self.i18n, locale, |m| {
+            m.title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| m.name.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+        })
+    }
+
+    pub(crate) fn localized_i18n_description(&self, locale: &str) -> Option<&str> {
+        find_localized_field(&self.i18n, locale, |m| m.description.as_deref())
+    }
+
+    pub(crate) fn localized_i18n_readme(&self, locale: &str) -> Option<&str> {
+        find_localized_field(&self.i18n, locale, |m| m.readme.as_deref())
+    }
+
+    pub(crate) fn localized_i18n_menu_label(&self, action_id: &str, locale: &str) -> Option<&str> {
+        find_localized_field(&self.i18n, locale, |m| {
+            m.menus.get(action_id).map(String::as_str)
+        })
+    }
+
+    pub(crate) fn localized_i18n_media_caption(&self, src: &str, locale: &str) -> Option<&str> {
+        find_localized_field(&self.i18n, locale, |m| lookup_media_caption_in_meta(m, src))
+    }
+
+    pub fn localized_title(&self, locale: &str) -> &str {
+        self.localized_i18n_title(locale)
+            .unwrap_or_else(|| self.display_title())
+    }
+
+    pub fn localized_description(&self, locale: &str) -> &str {
+        self.localized_i18n_description(locale)
+            .unwrap_or(self.description.as_str())
+    }
+
+    pub fn localized_readme(&self, locale: &str) -> Option<&str> {
+        self.localized_i18n_readme(locale)
+            .or_else(|| self.readme.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    }
+
+    pub fn localized_menu_label<'a>(
+        &'a self,
+        action_id: &str,
+        fallback: &'a str,
+        locale: &str,
+    ) -> &'a str {
+        self.localized_i18n_menu_label(action_id, locale)
+            .unwrap_or(fallback)
+    }
+
+    pub fn localized_media_caption<'a>(
+        &'a self,
+        src: &str,
+        fallback: &'a str,
+        locale: &str,
+    ) -> &'a str {
+        self.localized_i18n_media_caption(src, locale)
+            .unwrap_or(fallback)
+    }
     pub fn is_brush_package(&self) -> bool {
         let k = self.kind.trim().to_ascii_lowercase();
         if matches!(
@@ -204,6 +296,7 @@ struct LoadedPlugin {
     source: PluginSource,
     root_dir: Option<PathBuf>,
     assets_vfs: Option<Arc<HashMap<String, Vec<u8>>>>,
+    brush_lang_json: Option<Vec<u8>>,
     entry_source: String,
     icon_url: MediaSource,
     enabled: bool,
@@ -372,6 +465,8 @@ pub fn build_plugin_cli_policy(plugin_id: &str, permissions: &[String]) -> bern:
                     "misarin.host3d_anime_pose_card_next_pose",
                     "misarin.host3d_anime_pose_card_reset_camera",
                     "misarin.host3d_anime_pose_set_pose",
+                    "misarin.host3d_anime_pose_set_hand_preset",
+                    "misarin.host3d_anime_pose_set_hand_fingers",
                     "misarin.host3d_anime_pose_set_camera_preset",
                     "misarin.host3d_anime_pose_set_lighting_preset",
                     "misarin.host3d_anime_pose_set_render_mode",
@@ -493,7 +588,9 @@ pub struct PluginManager {
     wasm_packages: BTreeMap<String, Vec<u8>>,
     pending_evals: Vec<PendingPluginEval>,
     pending_brush_imports: Vec<PendingBrushPackageImport>,
+    locale: String,
     pub store: PluginStoreClient,
+    pub detail: PluginDetailLoader,
     pub last_notice: String,
     pub brush_upload_busy: bool,
     pub brush_upload_status: String,
@@ -520,7 +617,9 @@ impl PluginManager {
             wasm_packages: BTreeMap::new(),
             pending_evals: Vec::new(),
             pending_brush_imports: Vec::new(),
+            locale: "zh-Hans".to_string(),
             store: PluginStoreClient::new(),
+            detail: PluginDetailLoader::new(),
             last_notice: String::new(),
             brush_upload_busy: false,
             brush_upload_status: String::new(),
@@ -532,12 +631,210 @@ impl PluginManager {
         mgr
     }
 
+    pub fn locale(&self) -> &str {
+        &self.locale
+    }
+
+    /// Update active UI locale used by plugin manager, store items, and detail window.
+    /// If a plugin detail view is active, automatically reloads localized README and media captions.
+    pub fn set_locale(&mut self, locale_tag: &str) {
+        let canonical = canonical_plugin_locale(locale_tag);
+        if self.locale == canonical {
+            return;
+        }
+        self.locale = canonical.to_string();
+        if !self.detail.active_plugin_id.is_empty() {
+            let id = self.detail.active_plugin_id.clone();
+            let req = self.build_detail_fetch_request(&id);
+            self.detail.reload_with_request(req);
+        }
+    }
+
+    /// Resolve localized brush pack title by `pack_id` (checks installed plugins first, then store index).
+    pub fn localized_pack_title(&self, pack_id: &str, locale_tag: &str) -> Option<String> {
+        let trimmed = pack_id.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let installed = self.plugins.iter().find(|p| p.manifest.id == trimmed);
+        let listing = self.store.listings.iter().find(|l| l.id == trimmed);
+
+        if let Some(p) = installed {
+            if let Some(t) = p.manifest.localized_i18n_title(locale_tag) {
+                return Some(t.to_string());
+            }
+            if let Some(t) = listing.and_then(|l| l.localized_i18n_title(locale_tag)) {
+                return Some(t.to_string());
+            }
+            let fallback = p.manifest.display_title().trim();
+            if !fallback.is_empty() {
+                return Some(fallback.to_string());
+            }
+        }
+        if let Some(l) = listing {
+            let title = l.localized_title(locale_tag).trim();
+            if !title.is_empty() {
+                return Some(title.to_string());
+            }
+        }
+        None
+    }
+
+    /// Collect parsed pack-level 5-language brush localization tables (`brush_lang.json`)
+    /// from all installed plugins/brush packs.
+    pub fn collect_pack_brush_localizations(
+        &self,
+    ) -> Vec<(
+        String,
+        misa_rin_formats::brush_library::PackBrushLocalizationTable,
+    )> {
+        let mut out = Vec::new();
+        for p in &self.plugins {
+            if let Some(ref raw) = p.brush_lang_json {
+                if let Ok(table) =
+                    misa_rin_formats::brush_library::PackBrushLocalizationTable::from_json_bytes(
+                        raw,
+                    )
+                {
+                    if !table.is_empty() {
+                        out.push((p.manifest.id.clone(), table));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     pub fn take_pending_brush_imports(&mut self) -> Vec<PendingBrushPackageImport> {
         std::mem::take(&mut self.pending_brush_imports)
     }
 
     pub fn refresh_store(&mut self) {
         self.store.start_refresh();
+    }
+
+    fn build_detail_fetch_request(&self, plugin_id: &str) -> DetailFetchRequest {
+        let installed = self.plugins.iter().find(|p| p.manifest.id == plugin_id);
+        let listing = self.store.listings.iter().find(|l| l.id == plugin_id);
+        let locale = self.locale.as_str();
+
+        let plugin_path = listing
+            .map(|l| l.path.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_default();
+
+        let readme_rel = listing
+            .and_then(|l| l.localized_i18n_readme(locale))
+            .or_else(|| installed.and_then(|p| p.manifest.localized_i18n_readme(locale)))
+            .or_else(|| {
+                listing
+                    .and_then(|l| l.readme.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .or_else(|| {
+                installed
+                    .and_then(|p| p.manifest.readme.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("README.md")
+            .to_string();
+
+        let media = if let Some(l) = listing.filter(|l| !l.media.is_empty()) {
+            l.media
+                .iter()
+                .map(|m| {
+                    let mut cloned = m.clone();
+                    let fallback = m.display_caption();
+                    let cap = l
+                        .localized_i18n_media_caption(&m.src, locale)
+                        .or_else(|| {
+                            installed
+                                .and_then(|p| p.manifest.localized_i18n_media_caption(&m.src, locale))
+                        })
+                        .unwrap_or(fallback);
+                    cloned.caption = cap.to_string();
+                    cloned
+                })
+                .collect()
+        } else if let Some(p) = installed {
+            p.manifest
+                .media
+                .iter()
+                .map(|m| {
+                    let mut cloned = m.clone();
+                    let cap = p
+                        .manifest
+                        .localized_media_caption(&m.src, m.display_caption(), locale);
+                    cloned.caption = cap.to_string();
+                    cloned
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let local_dir = installed.and_then(|p| p.root_dir.clone());
+        let base_url = if listing.is_some() {
+            self.store.base_url.clone()
+        } else {
+            String::new()
+        };
+
+        DetailFetchRequest {
+            plugin_id: plugin_id.to_string(),
+            base_url,
+            plugin_path,
+            readme_rel,
+            local_dir,
+            media,
+        }
+    }
+
+    pub fn open_detail(&mut self, plugin_id: &str) -> Result<(), String> {
+        let trimmed = plugin_id.trim();
+        if trimmed.is_empty() {
+            return Err("插件 ID 不能为空".to_string());
+        }
+        let exists_installed = self.plugins.iter().any(|p| p.manifest.id == trimmed);
+        let exists_store = self.store.listings.iter().any(|l| l.id == trimmed);
+        if !exists_installed && !exists_store {
+            return Err(format!("未找到插件: {trimmed}"));
+        }
+        if !exists_store && !self.store.loaded && !self.store.loading {
+            self.store.start_refresh();
+        }
+        let req = self.build_detail_fetch_request(trimmed);
+        self.detail.open_plugin(req, false);
+        Ok(())
+    }
+
+    pub fn refresh_detail(&mut self) {
+        if self.detail.active_plugin_id.is_empty() {
+            return;
+        }
+        let id = self.detail.active_plugin_id.clone();
+        let req = self.build_detail_fetch_request(&id);
+        self.detail.open_plugin(req, true);
+    }
+
+    pub fn select_detail_media(&mut self, index: i64) -> bool {
+        if index < 0 {
+            return false;
+        }
+        self.detail.select_media(index as usize)
+    }
+
+    pub fn toggle_detail_gif_playing(&mut self) -> bool {
+        self.detail.toggle_gif_playing()
+    }
+
+    pub fn tick_detail_gif(&mut self, dt_ms: i64) -> bool {
+        if dt_ms <= 0 {
+            return false;
+        }
+        self.detail.tick_gif((dt_ms as u32).min(500))
     }
 
     pub fn install_store_plugin(&mut self, plugin_id: &str) -> Result<(), String> {
@@ -594,7 +891,9 @@ impl PluginManager {
             .filter(|p| p.manifest.is_brush_package())
             .map(|p| InstalledBrushPackInfo {
                 plugin_id: p.manifest.id.clone(),
-                title: p.manifest.title.clone(),
+                title: self
+                    .localized_pack_title(&p.manifest.id, &self.locale)
+                    .unwrap_or_else(|| p.manifest.localized_title(&self.locale).to_string()),
                 enabled: p.enabled,
             })
             .collect()
@@ -1086,7 +1385,7 @@ impl PluginManager {
             None
         };
 
-        let pack_json = serde_json::json!({
+        let mut pack_json = serde_json::json!({
             "schema_version": 1,
             "id": id,
             "name": title,
@@ -1101,6 +1400,11 @@ impl PluginManager {
             "minHostVersion": "0.7.0",
             "icon": icon_bytes.as_ref().map(|_| "icon.png"),
         });
+        if let Some(store_i18n) = expected_store.filter(|s| !s.i18n.is_empty()).map(|s| &s.i18n) {
+            if let Ok(val) = serde_json::to_value(store_i18n) {
+                pack_json["i18n"] = val;
+            }
+        }
         let pack_json_bytes = serde_json::to_vec_pretty(&pack_json)
             .map_err(|e| format!("序列化笔刷包清单失败: {e}"))?;
 
@@ -1314,6 +1618,17 @@ impl PluginManager {
                         );
                         self.store.icon_urls.insert(icon.plugin_id, url);
                     }
+                    if !self.detail.active_plugin_id.is_empty()
+                        && self
+                            .store
+                            .listings
+                            .iter()
+                            .any(|l| l.id == self.detail.active_plugin_id)
+                    {
+                        let id = self.detail.active_plugin_id.clone();
+                        let req = self.build_detail_fetch_request(&id);
+                        self.detail.open_plugin(req, true);
+                    }
                 }
                 StoreJobEvent::IndexFailed { error } => {
                     self.store.loading = false;
@@ -1355,6 +1670,10 @@ impl PluginManager {
                     self.last_notice = format!("下载插件失败: {error}");
                 }
             }
+        }
+
+        if self.detail.drain_events() {
+            state_changed = true;
         }
 
         let pending_brush_imports = self.take_pending_brush_imports();
@@ -1409,7 +1728,9 @@ impl PluginManager {
     }
 
     pub fn has_pending_evals(&self) -> bool {
-        !self.pending_evals.is_empty() || self.store.has_active_jobs()
+        !self.pending_evals.is_empty()
+            || self.store.has_active_jobs()
+            || self.detail.has_active_jobs()
     }
 
     /// Build the protocol `PluginsState` snapshot for UI consumption.
@@ -1420,28 +1741,57 @@ impl PluginManager {
     ) -> PluginsState {
         let mut items = Vec::with_capacity(self.plugins.len());
         let mut enabled_menus = Vec::new();
+        let locale = self.locale.as_str();
 
         for p in &self.plugins {
+            let store_match = self
+                .store
+                .listings
+                .iter()
+                .find(|l| l.id == p.manifest.id);
+
             let menus: Vec<PluginMenuEntryState> = p
                 .manifest
                 .menus
                 .iter()
-                .map(|m| PluginMenuEntryState {
-                    id: format!("{}:{}", p.manifest.id, m.id),
-                    plugin_id: p.manifest.id.clone(),
-                    action_id: m.id.clone(),
-                    label: m.label.clone(),
-                    submenu: m.submenu.clone().unwrap_or_default(),
-                    target_menu: normalize_target_menu(m.menu.as_deref()).to_string(),
+                .map(|m| {
+                    let label = p
+                        .manifest
+                        .localized_i18n_menu_label(&m.id, locale)
+                        .or_else(|| {
+                            store_match.and_then(|l| l.localized_i18n_menu_label(&m.id, locale))
+                        })
+                        .unwrap_or(m.label.as_str())
+                        .to_string();
+                    PluginMenuEntryState {
+                        id: format!("{}:{}", p.manifest.id, m.id),
+                        plugin_id: p.manifest.id.clone(),
+                        action_id: m.id.clone(),
+                        label,
+                        submenu: m.submenu.clone().unwrap_or_default(),
+                        target_menu: normalize_target_menu(m.menu.as_deref()).to_string(),
+                    }
                 })
                 .collect();
             if p.enabled {
                 enabled_menus.extend(menus.iter().cloned());
             }
+            let title = p
+                .manifest
+                .localized_i18n_title(locale)
+                .or_else(|| store_match.and_then(|l| l.localized_i18n_title(locale)))
+                .unwrap_or_else(|| p.manifest.display_title())
+                .to_string();
+            let description = p
+                .manifest
+                .localized_i18n_description(locale)
+                .or_else(|| store_match.and_then(|l| l.localized_i18n_description(locale)))
+                .unwrap_or(p.manifest.description.as_str())
+                .to_string();
             items.push(PluginInfoState {
                 id: p.manifest.id.clone(),
-                title: p.manifest.title.clone(),
-                description: p.manifest.description.clone(),
+                title,
+                description,
                 version: p.manifest.version.clone(),
                 author: p.manifest.author.clone(),
                 icon_url: p.icon_url.clone(),
@@ -1454,6 +1804,16 @@ impl PluginManager {
                 kind: p.manifest.resolved_kind().to_string(),
                 brush_format: p.manifest.brush_format.clone(),
                 brush_count: p.manifest.brush_count as i64,
+                license: p.manifest.license.clone().unwrap_or_default(),
+                min_host_version: p.manifest.min_host_version.clone().unwrap_or_default(),
+                repository_url: resolve_repository_url(
+                    p.manifest
+                        .repository
+                        .as_deref()
+                        .or_else(|| store_match.and_then(|l| l.repository.as_deref())),
+                    &self.store.base_url,
+                    store_match.map(|l| l.path.as_str()).unwrap_or(""),
+                ),
             });
         }
 
@@ -1494,8 +1854,8 @@ impl PluginManager {
 
                 PluginStoreItemState {
                     id: listing.id.clone(),
-                    title: listing.display_title().to_string(),
-                    description: listing.description.clone(),
+                    title: listing.localized_title(locale).to_string(),
+                    description: listing.localized_description(locale).to_string(),
                     version: listing.version.clone(),
                     author: listing.author.clone(),
                     category: listing.category.clone(),
@@ -1510,10 +1870,19 @@ impl PluginManager {
                     kind: listing.resolved_kind().to_string(),
                     brush_format: listing.brush_format.clone(),
                     brush_count: listing.brush_count as i64,
+                    license: listing.license.clone().unwrap_or_default(),
+                    min_host_version: listing.min_host_version.clone().unwrap_or_default(),
+                    repository_url: resolve_repository_url(
+                        listing.repository.as_deref(),
+                        &self.store.base_url,
+                        &listing.path,
+                    ),
+                    permissions: listing.permissions.clone(),
                 }
             })
             .collect();
 
+        let detail = self.build_detail_protocol_state();
         let has_slot = |slot: &str| enabled_menus.iter().any(|m| m.target_menu == slot);
         let has_installed_plugins = !items.is_empty();
         let has_store_items = !store_items.is_empty();
@@ -1548,7 +1917,184 @@ impl PluginManager {
             brush_upload_status: self.brush_upload_status.clone(),
             brush_upload_error: self.brush_upload_error.clone(),
             brush_upload_output_path: self.brush_upload_output_path.clone(),
+            detail_open_revision: self.detail.open_revision,
+            detail,
         }
+    }
+
+    fn build_detail_protocol_state(&self) -> misa_rin_protocol::misarin::PluginDetailState {
+        let active_id = self.detail.active_plugin_id.as_str();
+        let installed = self.plugins.iter().find(|p| p.manifest.id == active_id);
+        let listing = self.store.listings.iter().find(|l| l.id == active_id);
+        let locale = self.locale.as_str();
+
+        let title = listing
+            .and_then(|l| l.localized_i18n_title(locale))
+            .or_else(|| installed.and_then(|p| p.manifest.localized_i18n_title(locale)))
+            .or_else(|| listing.map(|l| l.display_title()))
+            .or_else(|| installed.map(|p| p.manifest.display_title()))
+            .unwrap_or_default()
+            .to_string();
+        let version = listing
+            .map(|l| l.version.clone())
+            .or_else(|| installed.map(|p| p.manifest.version.clone()))
+            .unwrap_or_default();
+        let installed_version = installed
+            .map(|p| p.manifest.version.clone())
+            .unwrap_or_default();
+        let author = listing
+            .map(|l| l.author.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| installed.map(|p| p.manifest.author.clone()))
+            .unwrap_or_default();
+        let description = listing
+            .and_then(|l| l.localized_i18n_description(locale))
+            .or_else(|| installed.and_then(|p| p.manifest.localized_i18n_description(locale)))
+            .or_else(|| {
+                listing
+                    .map(|l| l.description.as_str())
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| installed.map(|p| p.manifest.description.as_str()))
+            .unwrap_or_default()
+            .to_string();
+        let kind = listing
+            .map(|l| l.resolved_kind().to_string())
+            .or_else(|| installed.map(|p| p.manifest.resolved_kind().to_string()))
+            .unwrap_or_default();
+        let category = listing
+            .map(|l| l.category.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| installed.map(|p| p.manifest.category.clone()))
+            .unwrap_or_default();
+        let brush_format = listing
+            .map(|l| l.brush_format.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| installed.map(|p| p.manifest.brush_format.clone()))
+            .unwrap_or_default();
+        let brush_count = listing
+            .map(|l| l.brush_count as i64)
+            .filter(|&c| c > 0)
+            .or_else(|| installed.map(|p| p.manifest.brush_count as i64))
+            .unwrap_or(0);
+        let license = listing
+            .and_then(|l| l.license.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| installed.and_then(|p| p.manifest.license.clone()))
+            .unwrap_or_default();
+        let min_host_version = listing
+            .and_then(|l| l.min_host_version.clone())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| installed.and_then(|p| p.manifest.min_host_version.clone()))
+            .unwrap_or_default();
+        let size_bytes = listing.map(|l| l.size as i64).unwrap_or(0);
+        let sha256 = listing.map(|l| l.sha256.clone()).unwrap_or_default();
+        let platforms = listing
+            .map(|l| l.platforms.clone())
+            .filter(|v| !v.is_empty())
+            .or_else(|| installed.map(|p| p.manifest.platforms.clone()))
+            .unwrap_or_default();
+        let permissions = installed
+            .map(|p| p.manifest.permissions.clone())
+            .filter(|v| !v.is_empty())
+            .or_else(|| listing.map(|l| l.permissions.clone()))
+            .unwrap_or_default();
+        let repository_url = resolve_repository_url(
+            listing
+                .and_then(|l| l.repository.as_deref())
+                .or_else(|| installed.and_then(|p| p.manifest.repository.as_deref())),
+            &self.store.base_url,
+            listing.map(|l| l.path.as_str()).unwrap_or(""),
+        );
+        let homepage_url = listing
+            .and_then(|l| l.homepage.clone())
+            .or_else(|| installed.and_then(|p| p.manifest.homepage.clone()))
+            .filter(|s| s.trim().starts_with("https://"))
+            .unwrap_or_default();
+
+        let is_installed = installed.is_some();
+        let enabled = installed.is_some_and(|p| p.enabled);
+        let installing = self.store.installing_id.as_deref() == Some(active_id);
+        let update_available = is_installed
+            && listing.is_some_and(|l| is_newer_version(&l.version, &installed_version));
+        let source = installed
+            .map(|p| p.source.clone())
+            .unwrap_or(PluginSource::User);
+        let error_message = installed
+            .filter(|p| p.has_error)
+            .map(|p| p.error_message.clone())
+            .or_else(|| self.store.item_errors.get(active_id).cloned())
+            .unwrap_or_default();
+
+        let menus: Vec<PluginMenuEntryState> = if let Some(p) = installed {
+            p.manifest
+                .menus
+                .iter()
+                .map(|m| {
+                    let label = p
+                        .manifest
+                        .localized_i18n_menu_label(&m.id, locale)
+                        .or_else(|| listing.and_then(|l| l.localized_i18n_menu_label(&m.id, locale)))
+                        .unwrap_or(m.label.as_str())
+                        .to_string();
+                    PluginMenuEntryState {
+                        id: format!("{}:{}", p.manifest.id, m.id),
+                        plugin_id: p.manifest.id.clone(),
+                        action_id: m.id.clone(),
+                        label,
+                        submenu: m.submenu.clone().unwrap_or_default(),
+                        target_menu: normalize_target_menu(m.menu.as_deref()).to_string(),
+                    }
+                })
+                .collect()
+        } else if let Some(l) = listing {
+            l.menus
+                .iter()
+                .map(|m| PluginMenuEntryState {
+                    id: format!("{}:{}", l.id, m.id),
+                    plugin_id: l.id.clone(),
+                    action_id: m.id.clone(),
+                    label: l.localized_menu_label(&m.id, &m.label, locale).to_string(),
+                    submenu: m.submenu.clone().unwrap_or_default(),
+                    target_menu: normalize_target_menu(m.menu.as_deref()).to_string(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let icon_url = installed
+            .map(|p| p.icon_url.clone())
+            .unwrap_or_else(|| self.store.icon_url_for(active_id));
+
+        self.detail.build_state(
+            title,
+            version,
+            installed_version,
+            author,
+            description,
+            kind,
+            category,
+            brush_format,
+            brush_count,
+            license,
+            min_host_version,
+            size_bytes,
+            sha256,
+            platforms,
+            permissions,
+            repository_url,
+            homepage_url,
+            is_installed,
+            enabled,
+            installing,
+            update_available,
+            source,
+            listing.is_some(),
+            error_message,
+            menus,
+            icon_url,
+        )
     }
 }
 
@@ -1697,11 +2243,25 @@ fn scan_plugin_dir(
                 }
             };
 
+        let brush_lang_json = manifest
+            .brush_i18n
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|rel| safe_join(&dir, rel))
+            .filter(|p| p.is_file())
+            .or_else(|| {
+                let default_path = dir.join("brush_lang.json");
+                default_path.is_file().then_some(default_path)
+            })
+            .and_then(|p| std::fs::read(&p).ok());
+
         out.push(LoadedPlugin {
             manifest,
             source: source.clone(),
             root_dir: Some(dir),
             assets_vfs: None,
+            brush_lang_json,
             entry_source,
             icon_url,
             enabled,
@@ -1918,6 +2478,20 @@ fn load_plugin_and_files_from_zip_bytes(
             }
         };
 
+    let brush_lang_json = manifest
+        .brush_i18n
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|rel| {
+            let norm = sanitize_archive_rel_path(rel)
+                .ok()?
+                .to_string_lossy()
+                .replace('\\', "/");
+            files.get(&norm).cloned()
+        })
+        .or_else(|| files.get("brush_lang.json").cloned());
+
     let extracted_files: Vec<(String, Vec<u8>)> =
         files.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
 
@@ -1941,6 +2515,7 @@ fn load_plugin_and_files_from_zip_bytes(
             source: PluginSource::User,
             root_dir: None,
             assets_vfs,
+            brush_lang_json,
             entry_source,
             icon_url,
             enabled,
@@ -2276,5 +2851,153 @@ mod vfs_tests {
             false,
         );
         assert!(cube_host.available_fonts().iter().any(|f| f == "Demo_Font"));
+    }
+
+    #[test]
+    fn plugin_manager_locale_switch_and_pack_brush_localization_collection() {
+        let base = std::env::temp_dir().join(format!(
+            "misarin_plugin_mgr_i18n_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let pack_dir = base.join("plugins/demo-brush-pack");
+        std::fs::create_dir_all(&pack_dir).unwrap();
+        std::fs::write(
+            pack_dir.join("pack.json"),
+            r#"{
+              "schema_version": 1,
+              "id": "demo-brush-pack",
+              "title": "默认笔刷包",
+              "description": "默认描述",
+              "version": "1.0.0",
+              "kind": "brush_pack",
+              "category": "brush",
+              "readme": "README.md",
+              "brush_i18n": "brush_lang.json",
+              "media": [{"src": "media/demo.png", "kind": "image", "caption": "默认图注"}],
+              "menus": [{"id": "open", "label": "默认菜单", "menu": "plugins"}],
+              "i18n": {
+                "zh-Hans": {
+                  "title": "经典笔刷包",
+                  "description": "简体描述",
+                  "readme": "README.md",
+                  "menus": {"open": "打开笔刷包"},
+                  "media": {"media/demo.png": "简体预览"}
+                },
+                "en": {
+                  "title": "Classic Brush Pack",
+                  "description": "English description",
+                  "readme": "README.en.md",
+                  "menus": {"open": "Open Brush Pack"},
+                  "media": {"media/demo.png": "English preview"}
+                },
+                "ja": {
+                  "title": "クラシックブラシパック",
+                  "readme": "README.ja.md"
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pack_dir.join("brush_lang.json"),
+            r#"{
+              "schema_version": 1,
+              "brushes": {
+                "a)_Eraser_Circle": {
+                  "zh-Hans": "圆形橡皮擦",
+                  "en": "Circle Eraser",
+                  "ja": "円形消しゴム"
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(pack_dir.join("README.md"), "# 简体说明").unwrap();
+        std::fs::write(pack_dir.join("README.en.md"), "# English Readme").unwrap();
+
+        let mut mgr = PluginManager::initialize(&base);
+
+        // Verify brush_lang.json collection
+        let tables = mgr.collect_pack_brush_localizations();
+        assert_eq!(tables.len(), 1);
+        assert_eq!(tables[0].0, "demo-brush-pack");
+        assert_eq!(
+            tables[0].1.resolve("a__Eraser_Circle", "ja"),
+            Some("円形消しゴム")
+        );
+
+        // Verify localized_pack_title
+        assert_eq!(
+            mgr.localized_pack_title("demo-brush-pack", "zh-Hans").as_deref(),
+            Some("经典笔刷包")
+        );
+        assert_eq!(
+            mgr.localized_pack_title("demo-brush-pack", "en").as_deref(),
+            Some("Classic Brush Pack")
+        );
+        assert_eq!(
+            mgr.localized_pack_title("demo-brush-pack", "ja").as_deref(),
+            Some("クラシックブラシパック")
+        );
+
+        // Open detail in zh-Hans, verify protocol state
+        mgr.open_detail("demo-brush-pack").unwrap();
+        let rev_after_open = mgr.detail.open_revision;
+        let wait_readme = |m: &mut PluginManager| {
+            let start = std::time::Instant::now();
+            while start.elapsed() < std::time::Duration::from_secs(3) {
+                m.poll_background_work();
+                if !m.detail.has_active_jobs() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+        };
+        wait_readme(&mut mgr);
+
+        let modal = default_plugin_modal_state();
+        let state_zh = mgr.build_protocol_state(&[], &modal);
+        let item_zh = state_zh
+            .items
+            .iter()
+            .find(|i| i.id == "demo-brush-pack")
+            .unwrap();
+        assert_eq!(item_zh.title, "经典笔刷包");
+        assert_eq!(item_zh.description, "简体描述");
+        assert_eq!(item_zh.menus[0].label, "打开笔刷包");
+        assert_eq!(state_zh.detail.title, "经典笔刷包");
+        assert_eq!(state_zh.detail.selected_media_caption, "简体预览");
+        assert_eq!(state_zh.detail.blocks[0].text, "简体说明");
+
+        // Switch locale to English -> reloads README.en.md & media caption WITHOUT bumping open_revision
+        mgr.set_locale("en-US");
+        assert_eq!(mgr.detail.open_revision, rev_after_open);
+        wait_readme(&mut mgr);
+        let state_en = mgr.build_protocol_state(&[], &modal);
+        let item_en = state_en
+            .items
+            .iter()
+            .find(|i| i.id == "demo-brush-pack")
+            .unwrap();
+        assert_eq!(item_en.title, "Classic Brush Pack");
+        assert_eq!(item_en.description, "English description");
+        assert_eq!(item_en.menus[0].label, "Open Brush Pack");
+        assert_eq!(state_en.detail.title, "Classic Brush Pack");
+        assert_eq!(state_en.detail.selected_media_caption, "English preview");
+        assert_eq!(state_en.detail.readme_path, "README.en.md");
+        assert_eq!(state_en.detail.blocks[0].text, "English Readme");
+
+        // Switch locale to Japanese (README.ja.md does NOT exist) -> falls back to README.md without error!
+        mgr.set_locale("ja");
+        wait_readme(&mut mgr);
+        let state_ja = mgr.build_protocol_state(&[], &modal);
+        assert_eq!(state_ja.detail.title, "クラシックブラシパック");
+        assert_eq!(state_ja.detail.description, "English description");
+        assert_eq!(state_ja.detail.readme_path, "README.md");
+        assert!(state_ja.detail.readme_error.is_empty());
+        assert_eq!(state_ja.detail.blocks[0].text, "简体说明");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

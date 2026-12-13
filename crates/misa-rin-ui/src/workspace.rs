@@ -72,6 +72,9 @@ pub fn studio_workspace(
             if app.panels.palette_open_revision > 0 {
                 Watch(value: app.panels.palette_open_revision) => windows.palette_window.open()
             }
+            if app.plugins.detail_open_revision > 0 {
+                Watch(value: app.plugins.detail_open_revision) => windows.plugin_detail_window.open()
+            }
             if let Some(src) = draft.brush_import_file {
                 Watch(value: draft.brush_import_pick_trigger) => app.import_brush_file(src.url)
             }

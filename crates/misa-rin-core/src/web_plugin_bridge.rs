@@ -178,6 +178,16 @@ function idbLoadAll(callback) {
     .catch(() => callback([]));
 }
 
+function openExternalUrl(url) {
+  try {
+    if (typeof url === "string" && url.startsWith("https://") && typeof globalThis.open === "function") {
+      globalThis.open(url, "_blank", "noopener,noreferrer");
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
 const host = {
   sameOriginStoreBase,
   fetchFirstOk,
@@ -185,6 +195,7 @@ const host = {
   idbPut,
   idbDelete,
   idbLoadAll,
+  openExternalUrl,
 };
 globalThis[HOST_KEY] = host;
 return host;
@@ -332,4 +343,12 @@ where
     let args = Array::new();
     args.push(&cb);
     let _ = call_host_method("idbLoadAll", &args);
+}
+
+pub fn open_external_url(url: &str) -> bool {
+    let args = Array::new();
+    args.push(&JsValue::from_str(url));
+    call_host_method("openExternalUrl", &args)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
 }

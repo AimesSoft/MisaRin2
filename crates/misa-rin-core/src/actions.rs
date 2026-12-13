@@ -129,20 +129,12 @@ pub fn filter_kind_name(kind: &FilterKind) -> &'static str {
 }
 
 pub fn filter_kind_display_name(kind: &FilterKind) -> &'static str {
-    match kind {
-        FilterKind::EdgeSoftening => "边缘柔化",
-        FilterKind::LineNarrow => "线条收窄",
-        FilterKind::FillExpand => "填色扩展",
-        FilterKind::GaussianBlur => "高斯模糊",
-        FilterKind::LeakRemoval => "去除漏色",
-        FilterKind::HueSaturation => "色相 / 饱和度",
-        FilterKind::BrightnessContrast => "亮度 / 对比度",
-        FilterKind::ColorRange => "色彩范围减色",
-        FilterKind::BlackWhite => "黑白调整",
-        FilterKind::Binarize => "二值化",
-        FilterKind::ScanPaperDrawing => "提取线稿（扫描纸绘）",
-        FilterKind::Invert => "颜色反相",
-    }
+    let locale = bern::platform::ui_language();
+    crate::i18n::filter_kind_name(kind, &locale)
+}
+
+pub fn filter_kind_display_name_localized(kind: &FilterKind, locale_tag: &str) -> &'static str {
+    crate::i18n::filter_kind_name(kind, locale_tag)
 }
 
 pub fn parse_filter_kind(raw: &str) -> Option<FilterKind> {
@@ -1229,8 +1221,9 @@ impl ActionsRuntime {
 
     pub fn create_set(&mut self, name: &str) -> String {
         let trimmed = name.trim();
+        let locale = bern::platform::ui_language();
         let final_name = if trimmed.is_empty() {
-            format!("动作组 {}", self.library.sets.len() + 1)
+            crate::i18n::default_action_set_name(&locale, self.library.sets.len() + 1)
         } else {
             trimmed.to_string()
         };
@@ -1294,8 +1287,9 @@ impl ActionsRuntime {
             .position(|s| s.id == set_id)
             .ok_or_else(|| format!("未找到动作组: {set_id}"))?;
         let mut copy = self.library.sets[pos].clone();
+        let locale = bern::platform::ui_language();
         copy.id = next_action_uid("set");
-        copy.name = format!("{} 副本", copy.name);
+        copy.name = crate::i18n::layer_copy_name(&locale, &copy.name);
         for act in &mut copy.actions {
             act.id = next_action_uid("act");
             act.shortcut.clear();
@@ -1413,8 +1407,9 @@ impl ActionsRuntime {
         for set in &mut self.library.sets {
             if let Some(pos) = set.actions.iter().position(|a| a.id == action_id) {
                 let mut copy = set.actions[pos].clone();
+                let locale = bern::platform::ui_language();
                 copy.id = next_action_uid("act");
-                copy.name = format!("{} 副本", copy.name);
+                copy.name = crate::i18n::layer_copy_name(&locale, &copy.name);
                 copy.shortcut.clear();
                 for st in &mut copy.steps {
                     st.id = next_action_uid("stp");
@@ -3568,13 +3563,15 @@ pub fn execute_action_command(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
+            let locale = core.effective_locale_tag();
             let doc = core.active_doc_mut();
             doc.push_undo(limit);
             let insert_at = doc
                 .selected_layer_index()
                 .map(|i| i + 1)
                 .unwrap_or(doc.layers.len());
-            let name = custom_name.unwrap_or_else(|| format!("图层 {}", doc.layers.len() + 1));
+            let name = custom_name
+                .unwrap_or_else(|| crate::i18n::default_layer_name(locale, doc.layers.len() + 1));
             let layer = LiveLayer::blank(name, doc.width, doc.height);
             let new_id = layer.id.clone();
             doc.layers.insert(insert_at, layer);
@@ -3594,6 +3591,7 @@ pub fn execute_action_command(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string);
+            let locale = core.effective_locale_tag();
             let doc = core.active_doc_mut();
             let Some(idx) = doc.layer_index(&layer_id) else {
                 return CommandExecOutcome::Failed("未找到目标图层".to_string());
@@ -3601,7 +3599,8 @@ pub fn execute_action_command(
             doc.push_undo(limit);
             let mut copy = doc.layers[idx].clone();
             copy.id = misa_rin_formats::rin::generate_layer_id();
-            copy.name = custom_name.unwrap_or_else(|| format!("{} 副本", copy.name));
+            copy.name = custom_name
+                .unwrap_or_else(|| crate::i18n::layer_copy_name(locale, &copy.name));
             copy.thumb_dirty = true;
             let new_id = copy.id.clone();
             doc.layers.insert(idx + 1, copy);
@@ -3685,13 +3684,18 @@ pub fn execute_action_command(
             CommandExecOutcome::Completed
         }
         "misarin.flatten_layers" => {
+            let locale = core.effective_locale_tag();
             let doc = core.active_doc_mut();
             if doc.layers.len() <= 1 {
                 return CommandExecOutcome::Completed;
             }
             doc.push_undo(limit);
             let composited = doc.composite_argb();
-            let mut flat = LiveLayer::blank("合并图层", doc.width, doc.height);
+            let mut flat = LiveLayer::blank(
+                crate::i18n::merged_layer_name(locale),
+                doc.width,
+                doc.height,
+            );
             flat.set_pixels_arc(Arc::new(composited));
             flat.thumb_dirty = true;
             let new_id = flat.id.clone();
@@ -4139,14 +4143,23 @@ pub fn execute_action_command(
                 .get("background_argb")
                 .and_then(Value::as_i64)
                 .unwrap_or(core.prefs.new_canvas_background_color as i64);
+            let locale = core.effective_locale_tag();
             let title = params
                 .get("title")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string)
-                .unwrap_or_else(|| format!("未命名画布 {}", core.documents.len() + 1));
-            let doc = LiveDocument::new(title, width as u32, height as u32, bg as u32);
+                .unwrap_or_else(|| {
+                    crate::i18n::untitled_canvas_title(locale, core.documents.len() + 1)
+                });
+            let doc = LiveDocument::new_localized(
+                title,
+                width as u32,
+                height as u32,
+                bg as u32,
+                locale,
+            );
             core.documents.push(doc);
             core.active_doc_index = core.documents.len() - 1;
             core.export_options.width = width;
@@ -4242,10 +4255,14 @@ pub fn execute_action_command(
             let Some(clip) = core.clipboard.clone() else {
                 return CommandExecOutcome::Failed("剪贴板为空".to_string());
             };
+            let locale = core.effective_locale_tag();
             let doc = core.active_doc_mut();
             doc.push_undo(limit);
-            let mut layer =
-                LiveLayer::blank(format!("粘贴图层 {}", doc.layers.len() + 1), doc.width, doc.height);
+            let mut layer = LiveLayer::blank(
+                crate::i18n::pasted_layer_name(locale, doc.layers.len() + 1),
+                doc.width,
+                doc.height,
+            );
             let cw = doc.width as usize;
             let ch = doc.height as usize;
             let sw = clip.width as usize;

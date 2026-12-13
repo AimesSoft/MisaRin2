@@ -852,3 +852,144 @@ pub fn import_image_as_document(
     }
     Ok(doc)
 }
+
+/// 单帧解码后的预览图（已预编码为 PNG 字节流）。
+#[derive(Debug, Clone)]
+pub struct DecodedMediaFrame {
+    pub png_bytes: Vec<u8>,
+    pub delay_ms: u32,
+}
+
+/// 静态图或 GIF 动图的多帧预览解码结果。
+#[derive(Debug, Clone)]
+pub struct DecodedMedia {
+    pub width: u32,
+    pub height: u32,
+    pub is_gif: bool,
+    pub frames: Vec<DecodedMediaFrame>,
+}
+
+fn fit_preview_dimensions(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    if w == 0 || h == 0 {
+        return (1, 1);
+    }
+    let mw = max_w.max(1);
+    let mh = max_h.max(1);
+    if w <= mw && h <= mh {
+        return (w, h);
+    }
+    let scale = (mw as f64 / w as f64).min(mh as f64 / h as f64);
+    let nw = ((w as f64 * scale).round() as u32).clamp(1, mw);
+    let nh = ((h as f64 * scale).round() as u32).clamp(1, mh);
+    (nw, nh)
+}
+
+/// 解码静态图（PNG/JPEG/WebP/BMP/SVG）或 GIF 动图，输出适合插件详情窗口直接播放的 PNG 帧序列。
+pub fn decode_media_for_preview(
+    bytes: &[u8],
+    max_width: u32,
+    max_height: u32,
+    max_gif_frames: usize,
+) -> Result<DecodedMedia> {
+    use image::AnimationDecoder;
+
+    if bytes.is_empty() {
+        return Err(FormatError::InvalidData("媒体数据为空".into()));
+    }
+
+    let is_gif_magic = bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a");
+    if is_gif_magic {
+        let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes))
+            .map_err(|e| FormatError::InvalidData(format!("GIF 解码失败: {e}")))?;
+        let raw_frames = decoder
+            .into_frames()
+            .collect_frames()
+            .map_err(|e| FormatError::InvalidData(format!("GIF 帧解码失败: {e}")))?;
+        if raw_frames.is_empty() {
+            return Err(FormatError::InvalidData("GIF 不包含任何帧".into()));
+        }
+
+        let cap = max_gif_frames.max(1);
+        let total = raw_frames.len();
+        let stride = if total > cap {
+            total.div_ceil(cap)
+        } else {
+            1
+        };
+
+        let mut out_frames: Vec<DecodedMediaFrame> = Vec::with_capacity(total.min(cap));
+        let mut out_w = 0u32;
+        let mut out_h = 0u32;
+        let mut pending_delay: u32 = 0;
+
+        for (idx, frame) in raw_frames.into_iter().enumerate() {
+            let (numer, denom) = frame.delay().numer_denom_ms();
+            let raw_ms = if denom == 0 { 100 } else { numer / denom };
+            let frame_ms = if raw_ms == 0 { 100 } else { raw_ms.clamp(40, 10_000) };
+
+            if idx % stride == 0 {
+                let buf = frame.into_buffer();
+                let (w, h) = buf.dimensions();
+                let (tw, th) = fit_preview_dimensions(w, h, max_width, max_height);
+                out_w = tw;
+                out_h = th;
+                let rgba = if tw == w && th == h {
+                    buf.into_raw()
+                } else {
+                    resize_rgba(buf.as_raw(), w, h, tw, th, ResampleFilter::Bilinear)?
+                };
+                let png_bytes = encode_png_rgba(&rgba, tw, th)?;
+                if let Some(prev) = out_frames.last_mut() {
+                    if pending_delay > 0 {
+                        prev.delay_ms = prev.delay_ms.saturating_add(pending_delay).min(10_000);
+                        pending_delay = 0;
+                    }
+                }
+                out_frames.push(DecodedMediaFrame {
+                    png_bytes,
+                    delay_ms: frame_ms,
+                });
+            } else {
+                pending_delay = pending_delay.saturating_add(frame_ms);
+            }
+        }
+        if let Some(last) = out_frames.last_mut() {
+            if pending_delay > 0 {
+                last.delay_ms = last.delay_ms.saturating_add(pending_delay).min(10_000);
+            }
+        }
+
+        let animated = out_frames.len() > 1;
+        return Ok(DecodedMedia {
+            width: out_w,
+            height: out_h,
+            is_gif: animated,
+            frames: out_frames,
+        });
+    }
+
+    let decoded = decode_bitmap_or_svg(bytes, Some(max_width.max(max_height)))?;
+    let (tw, th) = fit_preview_dimensions(decoded.width, decoded.height, max_width, max_height);
+    let rgba = if tw == decoded.width && th == decoded.height {
+        decoded.rgba
+    } else {
+        resize_rgba(
+            &decoded.rgba,
+            decoded.width,
+            decoded.height,
+            tw,
+            th,
+            ResampleFilter::Bilinear,
+        )?
+    };
+    let png_bytes = encode_png_rgba(&rgba, tw, th)?;
+    Ok(DecodedMedia {
+        width: tw,
+        height: th,
+        is_gif: false,
+        frames: vec![DecodedMediaFrame {
+            png_bytes,
+            delay_ms: 0,
+        }],
+    })
+}

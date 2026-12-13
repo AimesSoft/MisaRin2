@@ -875,12 +875,25 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
         "插件应注册参考菜单项 open_floating_card"
     );
 
+    let wait_studio_frame_after = |eng: &mut MisaRinEngine, prev_rev: u64| {
+        let vp_studio = b"anime_pose:studio";
+        assert!(
+            wait_until(eng, Duration::from_secs(10), |_| {
+                misarin_bridge_viewport3d_revision(vp_studio.as_ptr(), vp_studio.len()) > prev_rev
+            }),
+            "等待 anime_pose:studio 异步渲染帧更新超时 (prev_rev={prev_rev})"
+        );
+        native_bridge::read_viewport3d_frame("anime_pose:studio").unwrap()
+    };
+
     // 2. Open AnimePoseStudio modal -> renders 3D viewport frame via zero-copy viewport_3d bridge
     engine.host3d_open_anime_pose_studio().unwrap();
     assert_eq!(engine.state().active_dialog, DialogKind::AnimePoseStudio);
     assert!(
-        engine.state().anime_pose.studio_viewport_revision > 0,
-        "打开人偶工作台后应立即渲染首帧 3D 视口"
+        wait_until(&mut engine, Duration::from_secs(10), |e| {
+            e.state().anime_pose.studio_viewport_revision > 0
+        }),
+        "打开人偶工作台后应异步渲染首帧 3D 视口"
     );
     let frame_initial = native_bridge::read_viewport3d_frame("anime_pose:studio").unwrap();
     let rev_initial = frame_initial.revision;
@@ -890,6 +903,9 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
         engine.state().anime_pose.hand_presets.len() >= 10,
         "应包含 10 套常用手势预设"
     );
+    let rev_before_pose = native_bridge::read_viewport3d_frame("anime_pose:studio")
+        .unwrap()
+        .revision;
     engine
         .host3d_anime_pose_set_pose("reach_camera".into())
         .unwrap();
@@ -897,7 +913,7 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
     assert_eq!(engine.state().anime_pose.left_hand.preset_id, "open");
     assert_eq!(engine.state().anime_pose.right_hand.preset_id, "relax");
 
-    let frame_open_hand = native_bridge::read_viewport3d_frame("anime_pose:studio").unwrap();
+    let frame_open_hand = wait_studio_frame_after(&mut engine, rev_before_pose);
     engine
         .host3d_anime_pose_set_hand_preset("left".into(), "peace".into())
         .unwrap();
@@ -906,7 +922,7 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
         engine.state().anime_pose.right_hand.preset_id, "relax",
         "单独切换左手手势不应覆盖右手"
     );
-    let frame_peace_hand = native_bridge::read_viewport3d_frame("anime_pose:studio").unwrap();
+    let frame_peace_hand = wait_studio_frame_after(&mut engine, frame_open_hand.revision);
     assert_ne!(
         *frame_open_hand.rgba, *frame_peace_hand.rgba,
         "切换左手手势为剪刀手后，3D 预览像素应实时变化"
@@ -936,15 +952,19 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
         .host3d_anime_pose_set_bust_preset("voluptuous".into())
         .unwrap();
     assert_eq!(engine.state().anime_pose.bust_preset, "voluptuous");
+    assert_eq!(engine.state().anime_pose.bust_gravity, 0.85);
+    let rev_before_firm = native_bridge::read_viewport3d_frame("anime_pose:studio")
+        .unwrap()
+        .revision;
     engine
         .host3d_anime_pose_set_bust_params(1.0, 0.0, 0.0)
         .unwrap();
-    let frame_bend_firm = native_bridge::read_viewport3d_frame("anime_pose:studio").unwrap();
+    let frame_bend_firm = wait_studio_frame_after(&mut engine, rev_before_firm);
     engine
         .host3d_anime_pose_set_bust_params(1.0, 1.0, 0.2)
         .unwrap();
     assert_eq!(engine.state().anime_pose.bust_preset, "custom");
-    let frame_bend_grav = native_bridge::read_viewport3d_frame("anime_pose:studio").unwrap();
+    let frame_bend_grav = wait_studio_frame_after(&mut engine, frame_bend_firm.revision);
     assert_ne!(
         *frame_bend_firm.rgba, *frame_bend_grav.rgba,
         "俯身前倾姿态下调整重力水球滑块后，3D 预览像素应实时变化"
@@ -954,7 +974,7 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
         .unwrap();
     assert_eq!(engine.state().anime_pose.pose_id, "stretch_back");
 
-    // 3.6 Verify waist_size body morph discovery, live preview diff, and reset
+    // 3.6 Verify waist_size body morph discovery, live preview diff, rapid non-blocking slider coalescing, and reset
     assert!(
         engine.state().anime_pose.has_extra_body_morphs
             && engine
@@ -968,14 +988,40 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
     engine
         .host3d_anime_pose_set_pose("stand_natural".into())
         .unwrap();
+    let rev_before_slim = native_bridge::read_viewport3d_frame("anime_pose:studio")
+        .unwrap()
+        .revision;
     engine
         .host3d_anime_pose_set_body_morph("waist_size".into(), -1.0)
         .unwrap();
-    let frame_waist_slim = native_bridge::read_viewport3d_frame("anime_pose:studio").unwrap();
+    let frame_waist_slim = wait_studio_frame_after(&mut engine, rev_before_slim);
+
+    // 连续高频拖拽 50 次（模拟 60Hz 连续滑块）：命令线程绝不应被 3D 软件光栅阻塞导致 350ms 回退
+    let drag_t0 = Instant::now();
+    for step_i in 0..50 {
+        let v = -1.0 + (step_i as f64) * 0.04;
+        engine
+            .host3d_anime_pose_set_body_morph("waist_size".into(), v)
+            .unwrap();
+    }
     engine
         .host3d_anime_pose_set_body_morph("waist_size".into(), 1.0)
         .unwrap();
-    let frame_waist_wide = native_bridge::read_viewport3d_frame("anime_pose:studio").unwrap();
+    let drag_elapsed = drag_t0.elapsed();
+    assert!(
+        drag_elapsed < Duration::from_millis(250),
+        "50 次连续滑块提交不应阻塞引擎命令线程，实际耗时: {drag_elapsed:?}"
+    );
+    let waist_now = engine
+        .state()
+        .anime_pose
+        .body_morphs
+        .iter()
+        .find(|m| m.id == "waist_size")
+        .unwrap()
+        .value;
+    assert_eq!(waist_now, 1.0);
+    let frame_waist_wide = wait_studio_frame_after(&mut engine, frame_waist_slim.revision);
     assert_ne!(
         *frame_waist_slim.rgba, *frame_waist_wide.rgba,
         "调节腰围滑块（-1.0 -> +1.0）后，3D 预览像素应实时变化"
@@ -1024,12 +1070,15 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
     engine
         .host3d_anime_pose_set_render_mode(AnimePoseRenderMode::Cel)
         .unwrap();
+    let rev_before_orbit = native_bridge::read_viewport3d_frame("anime_pose:studio")
+        .unwrap()
+        .revision;
     let vp_studio = b"anime_pose:studio";
     assert_eq!(
         misarin_bridge_viewport3d_orbit(vp_studio.as_ptr(), vp_studio.len(), 12.0, -5.0),
         1
     );
-    let frame_after = native_bridge::read_viewport3d_frame("anime_pose:studio").unwrap();
+    let frame_after = wait_studio_frame_after(&mut engine, rev_before_orbit);
     assert!(frame_after.revision > rev_initial);
     assert_ne!(
         *frame_initial.rgba, *frame_after.rgba,
@@ -1038,6 +1087,16 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
 
     // 4. Open floating reference card & cycle pose / reset camera
     engine.host3d_open_anime_pose_card().unwrap();
+    assert!(
+        wait_until(&mut engine, Duration::from_secs(10), |e| {
+            e.state()
+                .plugins
+                .floating_cards
+                .iter()
+                .any(|c| c.plugin_id == "anime-pose-3d" && c.viewport_revision > 0)
+        }),
+        "应异步打开带实时 3D 视口的二次元人偶悬浮参考卡"
+    );
     let card_id = engine
         .state()
         .plugins

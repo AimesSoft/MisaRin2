@@ -1284,6 +1284,227 @@ impl Cube3dAsyncWorker {
 }
 
 #[cfg(not(target_family = "wasm"))]
+struct AnimePoseRenderJob {
+    viewport_id: String,
+    card_id: Option<String>,
+    asset: Arc<misa_rin_creative::AnimePoseAsset>,
+    params: misa_rin_creative::AnimePoseRenderParams,
+    width: u32,
+    height: u32,
+    generation: u64,
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct AnimePoseWorkerState {
+    latest_studio: Option<AnimePoseRenderJob>,
+    latest_cards: HashMap<String, AnimePoseRenderJob>,
+    shutdown: bool,
+    core: Weak<Mutex<CoreState>>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct AnimePoseAsyncWorker {
+    state: Mutex<AnimePoseWorkerState>,
+    cv: Condvar,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl AnimePoseAsyncWorker {
+    fn new() -> Arc<Self> {
+        let worker = Arc::new(Self {
+            state: Mutex::new(AnimePoseWorkerState {
+                latest_studio: None,
+                latest_cards: HashMap::new(),
+                shutdown: false,
+                core: Weak::new(),
+            }),
+            cv: Condvar::new(),
+        });
+        let bg = Arc::clone(&worker);
+        let _ = std::thread::Builder::new()
+            .name("misarin-anime-pose".into())
+            .spawn(move || loop {
+                let (job, core_arc) = {
+                    let mut guard = bg
+                        .state
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    loop {
+                        if guard.shutdown {
+                            return;
+                        }
+                        if let Some(job) = guard.latest_studio.take() {
+                            break (job, guard.core.upgrade());
+                        }
+                        if let Some(first_key) = guard.latest_cards.keys().next().cloned() {
+                            if let Some(job) = guard.latest_cards.remove(&first_key) {
+                                break (job, guard.core.upgrade());
+                            }
+                        }
+                        guard = bg
+                            .cv
+                            .wait(guard)
+                            .unwrap_or_else(|poison| poison.into_inner());
+                    }
+                };
+                let Some(core_arc) = core_arc else {
+                    continue;
+                };
+                let rgba = misa_rin_creative::render_anime_pose_rgba(
+                    &job.asset,
+                    &job.params,
+                    job.width,
+                    job.height,
+                );
+                // 立即写入零拷贝原生 3D 视口缓冲区，不阻塞命令线程、也无需在每次拖拽帧做 PNG 编码。
+                let vp_rev = crate::native_bridge::publish_viewport3d_rgba(
+                    &job.viewport_id,
+                    job.width,
+                    job.height,
+                    rgba,
+                );
+                if let Some(card_id) = job.card_id {
+                    let need_init_ui = {
+                        let guard = core_arc
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        guard.anime_pose_card_gens.get(&card_id).copied() == Some(job.generation)
+                            && guard
+                                .floating_cards
+                                .iter()
+                                .find(|c| c.id == card_id)
+                                .is_some_and(|c| {
+                                    c.viewport_revision == 0
+                                        || mem_images::is_blank_placeholder(&c.viewport_url)
+                                })
+                    };
+                    if need_init_ui {
+                        let png = crate::native_bridge::read_viewport3d_frame(&job.viewport_id)
+                            .and_then(|frame| {
+                                encode_png_rgba(&frame.rgba, frame.width, frame.height).ok()
+                            });
+                        let mut should_wake = false;
+                        {
+                            let mut guard = core_arc
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner());
+                            if guard.anime_pose_card_gens.get(&card_id).copied()
+                                == Some(job.generation)
+                            {
+                                if let Some(card) =
+                                    guard.floating_cards.iter_mut().find(|c| c.id == card_id)
+                                {
+                                    card.viewport_revision = vp_rev as i64;
+                                    if let Some(png) = png {
+                                        let slot = format!("vp3d/{}", job.viewport_id);
+                                        card.viewport_url = mem_images::put_png(&slot, png);
+                                    }
+                                    guard.bridge_mutated = true;
+                                    should_wake = true;
+                                }
+                            }
+                        }
+                        if should_wake {
+                            crate::native_bridge::wake_ui();
+                        }
+                    }
+                } else {
+                    let need_init_ui = {
+                        let guard = core_arc
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        guard.anime_pose_studio_gen == job.generation
+                            && (guard.anime_pose_state.studio_viewport_revision == 0
+                                || mem_images::is_blank_placeholder(
+                                    &guard.anime_pose_state.studio_viewport_url,
+                                ))
+                    };
+                    if need_init_ui {
+                        let png = crate::native_bridge::read_viewport3d_frame(&job.viewport_id)
+                            .and_then(|frame| {
+                                encode_png_rgba(&frame.rgba, frame.width, frame.height).ok()
+                            });
+                        let mut should_wake = false;
+                        {
+                            let mut guard = core_arc
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner());
+                            if guard.anime_pose_studio_gen == job.generation {
+                                guard.anime_pose_state.studio_viewport_revision = vp_rev as i64;
+                                if let Some(png) = png {
+                                    guard.anime_pose_state.studio_viewport_url =
+                                        mem_images::put_png("vp3d/anime_pose_studio", png);
+                                }
+                                guard.bridge_mutated = true;
+                                should_wake = true;
+                            }
+                        }
+                        if should_wake {
+                            crate::native_bridge::wake_ui();
+                        }
+                    }
+                }
+            });
+        worker
+    }
+
+    fn attach_core(&self, core: Weak<Mutex<CoreState>>) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        guard.core = core;
+    }
+
+    fn enqueue_studio(&self, job: AnimePoseRenderJob) {
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.latest_studio = Some(job);
+        }
+        self.cv.notify_one();
+    }
+
+    fn enqueue_card(&self, card_id: String, job: AnimePoseRenderJob) {
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.latest_cards.insert(card_id, job);
+        }
+        self.cv.notify_one();
+    }
+
+    fn shutdown(&self) {
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.shutdown = true;
+        }
+        self.cv.notify_one();
+    }
+}
+
+#[cfg(target_family = "wasm")]
+pub(crate) struct AnimePoseAsyncWorker;
+
+#[cfg(target_family = "wasm")]
+impl AnimePoseAsyncWorker {
+    fn new() -> Arc<Self> {
+        Arc::new(Self)
+    }
+
+    fn attach_core(&self, _core: Weak<Mutex<CoreState>>) {}
+
+    fn shutdown(&self) {}
+}
+
+#[cfg(not(target_family = "wasm"))]
 enum BedrockBakeJobKind {
     Preview { max_side: u32 },
     ExportPng { output_path: String },
@@ -2831,6 +3052,9 @@ pub struct CoreState {
     #[cfg(target_family = "wasm")]
     pub(crate) wasm_bake_session: Option<WasmProgressiveBakeSession>,
     pub(crate) cube3d_worker: Arc<Cube3dAsyncWorker>,
+    pub(crate) anime_pose_worker: Arc<AnimePoseAsyncWorker>,
+    pub(crate) anime_pose_studio_gen: u64,
+    pub(crate) anime_pose_card_gens: HashMap<String, u64>,
     pub(crate) filter_generation: Arc<AtomicU64>,
     pub(crate) filter_worker: Arc<FilterAsyncWorker>,
     pub(crate) stroke_smoother: ActiveStrokeSmootherState,
@@ -2886,6 +3110,7 @@ impl Drop for CoreState {
         self.bedrock_worker.shutdown();
         self.bedrock_bake_worker.shutdown();
         self.cube3d_worker.shutdown();
+        self.anime_pose_worker.shutdown();
         self.filter_worker.shutdown();
     }
 }
@@ -3298,6 +3523,9 @@ impl CoreState {
             #[cfg(target_family = "wasm")]
             wasm_bake_session: None,
             cube3d_worker: Cube3dAsyncWorker::new(),
+            anime_pose_worker: AnimePoseAsyncWorker::new(),
+            anime_pose_studio_gen: 0,
+            anime_pose_card_gens: HashMap::new(),
             filter_generation,
             filter_worker,
             stroke_smoother: ActiveStrokeSmootherState::default(),
@@ -3891,6 +4119,7 @@ impl CoreState {
         self.bedrock_worker.attach_core(weak.clone());
         self.bedrock_bake_worker.attach_core(weak.clone());
         self.cube3d_worker.attach_core(weak.clone());
+        self.anime_pose_worker.attach_core(weak.clone());
         self.filter_worker.attach_core(weak);
     }
 
@@ -14858,13 +15087,13 @@ impl CoreState {
     ) {
         let hand_st = misa_rin_protocol::misarin::AnimeHandPoseState {
             preset_id: "custom".to_string(),
-            thumb_curl: thumb_curl.clamp(-0.25, 1.0),
-            index_curl: index_curl.clamp(-0.25, 1.0),
-            middle_curl: middle_curl.clamp(-0.25, 1.0),
-            ring_curl: ring_curl.clamp(-0.25, 1.0),
-            pinky_curl: pinky_curl.clamp(-0.25, 1.0),
-            spread: spread.clamp(-0.5, 1.0),
-            thumb_oppose: thumb_oppose.clamp(0.0, 1.0),
+            thumb_curl: crate::anime_pose_host::round_slider_2dp(thumb_curl.clamp(-0.25, 1.0)),
+            index_curl: crate::anime_pose_host::round_slider_2dp(index_curl.clamp(-0.25, 1.0)),
+            middle_curl: crate::anime_pose_host::round_slider_2dp(middle_curl.clamp(-0.25, 1.0)),
+            ring_curl: crate::anime_pose_host::round_slider_2dp(ring_curl.clamp(-0.25, 1.0)),
+            pinky_curl: crate::anime_pose_host::round_slider_2dp(pinky_curl.clamp(-0.25, 1.0)),
+            spread: crate::anime_pose_host::round_slider_2dp(spread.clamp(-0.5, 1.0)),
+            thumb_oppose: crate::anime_pose_host::round_slider_2dp(thumb_oppose.clamp(0.0, 1.0)),
         };
         match side.trim().to_ascii_lowercase().as_str() {
             "left" | "l" => self.anime_pose_state.left_hand = hand_st,
@@ -14880,9 +15109,12 @@ impl CoreState {
     pub fn anime_pose_set_bust_preset(&mut self, preset_id: &str) {
         let bp = misa_rin_creative::find_builtin_bust_preset(preset_id);
         self.anime_pose_state.bust_preset = bp.id.to_string();
-        self.anime_pose_state.bust_size = bp.bust_size as f64;
-        self.anime_pose_state.bust_gravity = bp.bust_gravity as f64;
-        self.anime_pose_state.bust_cleavage = bp.bust_cleavage as f64;
+        self.anime_pose_state.bust_size =
+            crate::anime_pose_host::round_slider_2dp(bp.bust_size as f64);
+        self.anime_pose_state.bust_gravity =
+            crate::anime_pose_host::round_slider_2dp(bp.bust_gravity as f64);
+        self.anime_pose_state.bust_cleavage =
+            crate::anime_pose_host::round_slider_2dp(bp.bust_cleavage as f64);
         self.render_anime_pose_studio_and_cards();
     }
 
@@ -14893,9 +15125,12 @@ impl CoreState {
         bust_cleavage: f64,
     ) {
         self.anime_pose_state.bust_preset = "custom".to_string();
-        self.anime_pose_state.bust_size = bust_size.clamp(-1.0, 1.0);
-        self.anime_pose_state.bust_gravity = bust_gravity.clamp(0.0, 1.0);
-        self.anime_pose_state.bust_cleavage = bust_cleavage.clamp(-1.0, 1.0);
+        self.anime_pose_state.bust_size =
+            crate::anime_pose_host::round_slider_2dp(bust_size.clamp(-1.0, 1.0));
+        self.anime_pose_state.bust_gravity =
+            crate::anime_pose_host::round_slider_2dp(bust_gravity.clamp(0.0, 1.0));
+        self.anime_pose_state.bust_cleavage =
+            crate::anime_pose_host::round_slider_2dp(bust_cleavage.clamp(-1.0, 1.0));
         self.render_anime_pose_studio_and_cards();
     }
 
@@ -14910,7 +15145,8 @@ impl CoreState {
             .iter_mut()
             .find(|m| m.id == key)
         {
-            slot.value = value.clamp(slot.min, slot.max);
+            slot.value =
+                crate::anime_pose_host::round_slider_2dp(value.clamp(slot.min, slot.max));
         } else {
             // 允许插件/CLI 直接驱动 GLB 中任意已加载的自定义体型 Morph 键
             self.anime_pose_state.body_morphs.push(
@@ -14919,7 +15155,7 @@ impl CoreState {
                     label: key.to_string(),
                     min: -1.0,
                     max: 1.0,
-                    value: value.clamp(-1.0, 1.0),
+                    value: crate::anime_pose_host::round_slider_2dp(value.clamp(-1.0, 1.0)),
                     default_value: 0.0,
                 },
             );
@@ -14931,11 +15167,14 @@ impl CoreState {
     pub fn anime_pose_reset_body_shape(&mut self) {
         let bp = misa_rin_creative::find_builtin_bust_preset("standard");
         self.anime_pose_state.bust_preset = bp.id.to_string();
-        self.anime_pose_state.bust_size = bp.bust_size as f64;
-        self.anime_pose_state.bust_gravity = bp.bust_gravity as f64;
-        self.anime_pose_state.bust_cleavage = bp.bust_cleavage as f64;
+        self.anime_pose_state.bust_size =
+            crate::anime_pose_host::round_slider_2dp(bp.bust_size as f64);
+        self.anime_pose_state.bust_gravity =
+            crate::anime_pose_host::round_slider_2dp(bp.bust_gravity as f64);
+        self.anime_pose_state.bust_cleavage =
+            crate::anime_pose_host::round_slider_2dp(bp.bust_cleavage as f64);
         for m in &mut self.anime_pose_state.body_morphs {
-            m.value = m.default_value;
+            m.value = crate::anime_pose_host::round_slider_2dp(m.default_value);
         }
         self.render_anime_pose_studio_and_cards();
     }
@@ -15082,12 +15321,24 @@ impl CoreState {
             );
             self.anime_pose_state.studio_viewport_revision = rev as i64;
         }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.anime_pose_worker.enqueue_studio(AnimePoseRenderJob {
+                viewport_id: ANIME_POSE_STUDIO_VIEWPORT_ID.to_string(),
+                card_id: None,
+                asset,
+                params,
+                width: w,
+                height: h,
+                generation: self.anime_pose_studio_gen,
+            });
+        }
     }
 
     pub fn render_anime_pose_card_now(&mut self, card_id: &str) {
-        if !self.anime_pose_host.is_loaded() {
+        let Some(asset) = self.anime_pose_host.asset() else {
             return;
-        }
+        };
         let Some(scene) = self.anime_pose_scenes.get(card_id).cloned() else {
             return;
         };
@@ -15103,6 +15354,21 @@ impl CoreState {
                 card.viewport_revision = rev as i64;
                 card.viewport_url = fallback;
             }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.anime_pose_worker.enqueue_card(
+                card_id.to_string(),
+                AnimePoseRenderJob {
+                    viewport_id: vp_id,
+                    card_id: Some(card_id.to_string()),
+                    asset,
+                    params,
+                    width: w,
+                    height: h,
+                    generation: card_gen,
+                },
+            );
         }
     }
 

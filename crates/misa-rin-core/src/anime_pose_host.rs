@@ -18,6 +18,13 @@ use misa_rin_protocol::misarin::{
 pub const ANIME_POSE_PLUGIN_ID: &str = "anime-pose-3d";
 pub const ANIME_POSE_STUDIO_VIEWPORT_ID: &str = "anime_pose:studio";
 
+/// 规范化滑块两位小数精度，消除 `f32 -> f64` 转换或步进累加产生的二进制尾差（如 `0.40000000000000013`）。
+#[inline]
+pub fn round_slider_2dp(v: f64) -> f64 {
+    let r = (v * 100.0).round() / 100.0;
+    if r == 0.0 { 0.0 } else { r }
+}
+
 #[derive(Debug, Clone)]
 pub struct AnimePoseCardScene {
     pub card_id: String,
@@ -182,10 +189,10 @@ impl AnimePoseHost {
                 } else {
                     sp.id.clone()
                 };
-                let min = sp.min as f64;
-                let max = sp.max as f64;
-                let def = (sp.default_value as f64).clamp(min, max);
-                let val = prev_vals.get(&sp.id).copied().unwrap_or(def).clamp(min, max);
+                let min = round_slider_2dp(sp.min as f64);
+                let max = round_slider_2dp(sp.max as f64);
+                let def = round_slider_2dp((sp.default_value as f64).clamp(min, max));
+                let val = round_slider_2dp(prev_vals.get(&sp.id).copied().unwrap_or(def).clamp(min, max));
                 AnimeBodyMorphSlider {
                     id: sp.id.clone(),
                     label,
@@ -291,13 +298,13 @@ pub fn hand_state_from_preset(preset_id: &str) -> AnimeHandPoseState {
     let hp = find_builtin_hand_pose(preset_id);
     AnimeHandPoseState {
         preset_id: hp.id.to_string(),
-        thumb_curl: hp.pose.finger_curls[0] as f64,
-        index_curl: hp.pose.finger_curls[1] as f64,
-        middle_curl: hp.pose.finger_curls[2] as f64,
-        ring_curl: hp.pose.finger_curls[3] as f64,
-        pinky_curl: hp.pose.finger_curls[4] as f64,
-        spread: hp.pose.spread as f64,
-        thumb_oppose: hp.pose.thumb_oppose as f64,
+        thumb_curl: round_slider_2dp(hp.pose.finger_curls[0] as f64),
+        index_curl: round_slider_2dp(hp.pose.finger_curls[1] as f64),
+        middle_curl: round_slider_2dp(hp.pose.finger_curls[2] as f64),
+        ring_curl: round_slider_2dp(hp.pose.finger_curls[3] as f64),
+        pinky_curl: round_slider_2dp(hp.pose.finger_curls[4] as f64),
+        spread: round_slider_2dp(hp.pose.spread as f64),
+        thumb_oppose: round_slider_2dp(hp.pose.thumb_oppose as f64),
     }
 }
 
@@ -337,9 +344,9 @@ pub fn default_anime_pose_state_localized(locale_tag: &str) -> AnimePoseState {
         right_hand: hand_state_from_preset(default_pose.default_right_hand),
         bust_presets: builtin_bust_preset_infos_localized(locale_tag),
         bust_preset: default_bust.id.to_string(),
-        bust_size: default_bust.bust_size as f64,
-        bust_gravity: default_bust.bust_gravity as f64,
-        bust_cleavage: default_bust.bust_cleavage as f64,
+        bust_size: round_slider_2dp(default_bust.bust_size as f64),
+        bust_gravity: round_slider_2dp(default_bust.bust_gravity as f64),
+        bust_cleavage: round_slider_2dp(default_bust.bust_cleavage as f64),
         has_extra_body_morphs: false,
         body_morphs: Vec::new(),
         camera_preset: AnimePoseCameraPreset::FrontFull,

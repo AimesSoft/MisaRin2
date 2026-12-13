@@ -1196,15 +1196,26 @@ pub fn brush_quick_panel(app: misarin::Client, #[session] draft: StudioDraft) ->
                                                     Row(gap: 4, align: center) {
                                                         Text(content: brush.name, style: caption, bold: true, lines: 1)
                                                         if brush.is_eraser {
-                                                            Badge(
-                                                                content: tr! { "zh-Hans" => "橡皮", "zh-Hant" => "橡皮", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" },
-                                                                tone: warning,
-                                                            )
+                                                            Stack(variant: sharp_tag_warning) {
+                                                                Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                    Text(
+                                                                        content: tr! { "zh-Hans" => "橡皮", "zh-Hant" => "橡皮", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" },
+                                                                        style: caption2,
+                                                                        color: status.warning,
+                                                                        lines: 1,
+                                                                    )
+                                                                }
+                                                            }
                                                         } else if brush.smudge_enabled {
-                                                            Badge(
-                                                                content: tr! { "zh-Hans" => "混色", "zh-Hant" => "混色", "en" => "Smudge", "ja" => "ぼかし", "ko" => "스머지" },
-                                                                tone: accent,
-                                                            )
+                                                            Stack(variant: sharp_tag_accent) {
+                                                                Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                    Text(
+                                                                        content: tr! { "zh-Hans" => "混色", "zh-Hant" => "混色", "en" => "Smudge", "ja" => "ぼかし", "ko" => "스머지" },
+                                                                        style: caption2,
+                                                                        lines: 1,
+                                                                    )
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                     if brush.pack_name != "" {
@@ -1256,15 +1267,26 @@ pub fn brush_quick_panel(app: misarin::Client, #[session] draft: StudioDraft) ->
                                                     Row(gap: 4, align: center) {
                                                         Text(content: brush.name, style: caption, emphasis: secondary, lines: 1)
                                                         if brush.is_eraser {
-                                                            Badge(
-                                                                content: tr! { "zh-Hans" => "橡皮", "zh-Hant" => "橡皮", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" },
-                                                                tone: warning,
-                                                            )
+                                                            Stack(variant: sharp_tag_warning) {
+                                                                Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                    Text(
+                                                                        content: tr! { "zh-Hans" => "橡皮", "zh-Hant" => "橡皮", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" },
+                                                                        style: caption2,
+                                                                        color: status.warning,
+                                                                        lines: 1,
+                                                                    )
+                                                                }
+                                                            }
                                                         } else if brush.smudge_enabled {
-                                                            Badge(
-                                                                content: tr! { "zh-Hans" => "混色", "zh-Hant" => "混色", "en" => "Smudge", "ja" => "ぼかし", "ko" => "스머지" },
-                                                                tone: accent,
-                                                            )
+                                                            Stack(variant: sharp_tag_accent) {
+                                                                Row(padding_x: 5, padding_y: 1, align: center) {
+                                                                    Text(
+                                                                        content: tr! { "zh-Hans" => "混色", "zh-Hant" => "混色", "en" => "Smudge", "ja" => "ぼかし", "ko" => "스머지" },
+                                                                        style: caption2,
+                                                                        lines: 1,
+                                                                    )
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                     if brush.pack_name != "" {
@@ -2134,16 +2156,52 @@ pub fn layer_row_body(layer: LayerSummary) -> impl View {
                         lines: 1,
                     )
                     if layer.clipping_mask {
-                        Badge(content: tr! { "zh-Hans" => "剪贴", "zh-Hant" => "剪裁", "en" => "Clip", "ja" => "クリップ", "ko" => "클립" }, tone: neutral)
+                        Stack(variant: sharp_tag) {
+                            Row(padding_x: 4, padding_y: 1, align: center) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "剪贴", "zh-Hant" => "剪裁", "en" => "Clip", "ja" => "クリップ", "ko" => "클립" },
+                                    style: caption2,
+                                    emphasis: secondary,
+                                    lines: 1,
+                                )
+                            }
+                        }
                     }
                     if layer.alpha_lock {
-                        Badge(content: tr! { "zh-Hans" => "锁透", "zh-Hant" => "鎖透", "en" => "Alpha", "ja" => "透明保護", "ko" => "투명 잠금" }, tone: neutral)
+                        Stack(variant: sharp_tag) {
+                            Row(padding_x: 4, padding_y: 1, align: center) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "锁透", "zh-Hant" => "鎖透", "en" => "Alpha", "ja" => "透明保護", "ko" => "투명 잠금" },
+                                    style: caption2,
+                                    emphasis: secondary,
+                                    lines: 1,
+                                )
+                            }
+                        }
                     }
                     if layer.locked {
-                        Badge(content: tr! { "zh-Hans" => "锁", "zh-Hant" => "鎖", "en" => "Lock", "ja" => "鍵", "ko" => "잠금" }, tone: neutral)
+                        Stack(variant: sharp_tag) {
+                            Row(padding_x: 4, padding_y: 1, align: center) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "锁", "zh-Hant" => "鎖", "en" => "Lock", "ja" => "鍵", "ko" => "잠금" },
+                                    style: caption2,
+                                    emphasis: secondary,
+                                    lines: 1,
+                                )
+                            }
+                        }
                     }
                     if layer.is_text {
-                        Badge(content: tr! { "zh-Hans" => "T", "zh-Hant" => "T", "en" => "T", "ja" => "T", "ko" => "T" }, tone: neutral)
+                        Stack(variant: sharp_tag) {
+                            Row(padding_x: 4, padding_y: 1, align: center) {
+                                Text(
+                                    content: tr! { "zh-Hans" => "T", "zh-Hant" => "T", "en" => "T", "ja" => "T", "ko" => "T" },
+                                    style: caption2,
+                                    emphasis: secondary,
+                                    lines: 1,
+                                )
+                            }
+                        }
                     }
                 }
             }

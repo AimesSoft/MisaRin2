@@ -653,6 +653,11 @@ style! {
         border: color(light: "#C9A227", dark: "#7D6424"),
         corner: 2,
     }
+    Stack.sharp_tag_error {
+        background: color(light: "#FEE2E2", dark: "#3D1B1B"),
+        border: color(light: "#DC2626", dark: "#993333"),
+        corner: 2,
+    }
     IconButton.floating_card_close {
         foreground: icon.secondary,
         corner: 2,

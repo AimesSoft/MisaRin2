@@ -936,43 +936,60 @@ pub fn bedrock_bake_modal(app: misarin::Client, #[session] draft: StudioDraft) -
                         )
                         if app.bedrock.bake.preset == BakePreset::Cycles {
                             if app.bedrock.bake.progressive_done {
-                                Badge(
-                                    content: tr! {
-                                        "zh-Hans" => "路径追踪 {cur} spp",
-                                        "zh-Hant" => "路徑追蹤 {cur} spp",
-                                        "en" => "Path Tracing {cur} spp",
-                                        "ja" => "パストレ {cur} spp",
-                                        "ko" => "패스 트레이싱 {cur} spp";
-                                        cur: app.bedrock.bake.current_samples
-                                    },
-                                    tone: success,
-                                )
+                                Stack(variant: sharp_tag_success) {
+                                    Row(padding_x: 6, padding_y: 2, align: center) {
+                                        Text(
+                                            content: tr! {
+                                                "zh-Hans" => "路径追踪 {cur} spp",
+                                                "zh-Hant" => "路徑追蹤 {cur} spp",
+                                                "en" => "Path Tracing {cur} spp",
+                                                "ja" => "パストレ {cur} spp",
+                                                "ko" => "패스 트레이싱 {cur} spp";
+                                                cur: app.bedrock.bake.current_samples
+                                            },
+                                            style: caption2,
+                                            color: status.success,
+                                            lines: 1,
+                                        )
+                                    }
+                                }
                             } else {
-                                Badge(
-                                    content: tr! {
-                                        "zh-Hans" => "收敛中 {cur}/{tgt} spp",
-                                        "zh-Hant" => "收斂中 {cur}/{tgt} spp",
-                                        "en" => "Converging {cur}/{tgt} spp",
-                                        "ja" => "収束中 {cur}/{tgt} spp",
-                                        "ko" => "수렴 중 {cur}/{tgt} spp";
-                                        cur: app.bedrock.bake.current_samples,
-                                        tgt: app.bedrock.bake.target_samples
-                                    },
-                                    tone: accent,
-                                )
+                                Stack(variant: sharp_tag_accent) {
+                                    Row(padding_x: 6, padding_y: 2, align: center) {
+                                        Text(
+                                            content: tr! {
+                                                "zh-Hans" => "收敛中 {cur}/{tgt} spp",
+                                                "zh-Hant" => "收斂中 {cur}/{tgt} spp",
+                                                "en" => "Converging {cur}/{tgt} spp",
+                                                "ja" => "収束中 {cur}/{tgt} spp",
+                                                "ko" => "수렴 중 {cur}/{tgt} spp";
+                                                cur: app.bedrock.bake.current_samples,
+                                                tgt: app.bedrock.bake.target_samples
+                                            },
+                                            style: caption2,
+                                            lines: 1,
+                                        )
+                                    }
+                                }
                             }
                         } else {
-                            Badge(
-                                content: tr! {
-                                    "zh-Hans" => "{p}",
-                                    "zh-Hant" => "{p}",
-                                    "en" => "{p}",
-                                    "ja" => "{p}",
-                                    "ko" => "{p}";
-                                    p: app.bedrock.bake.preset
-                                },
-                                tone: neutral,
-                            )
+                            Stack(variant: sharp_tag) {
+                                Row(padding_x: 6, padding_y: 2, align: center) {
+                                    Text(
+                                        content: tr! {
+                                            "zh-Hans" => "{p}",
+                                            "zh-Hant" => "{p}",
+                                            "en" => "{p}",
+                                            "ja" => "{p}",
+                                            "ko" => "{p}";
+                                            p: app.bedrock.bake.preset
+                                        },
+                                        style: caption2,
+                                        emphasis: secondary,
+                                        lines: 1,
+                                    )
+                                }
+                            }
                         }
                         Spacer
                         Row(gap: 2, align: center) {

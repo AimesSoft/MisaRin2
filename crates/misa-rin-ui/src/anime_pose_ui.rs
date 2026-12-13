@@ -31,17 +31,22 @@ pub fn anime_pose_studio_modal(app: misarin::Client, #[session] draft: StudioDra
                             style: headline,
                             lines: 1,
                         )
-                        Badge(
-                            content: tr! {
-                                "zh-Hans" => "{pose}",
-                                "zh-Hant" => "{pose}",
-                                "en" => "{pose}",
-                                "ja" => "{pose}",
-                                "ko" => "{pose}";
-                                pose: app.anime_pose.pose_label
-                            },
-                            tone: accent,
-                        )
+                        Stack(variant: sharp_tag_accent) {
+                            Row(padding_x: 6, padding_y: 2, align: center) {
+                                Text(
+                                    content: tr! {
+                                        "zh-Hans" => "{pose}",
+                                        "zh-Hant" => "{pose}",
+                                        "en" => "{pose}",
+                                        "ja" => "{pose}",
+                                        "ko" => "{pose}";
+                                        pose: app.anime_pose.pose_label
+                                    },
+                                    style: caption2,
+                                    lines: 1,
+                                )
+                            }
+                        }
                         Spacer
                         Button(
                             id: ap_open_card,
@@ -416,10 +421,15 @@ pub fn anime_pose_studio_modal(app: misarin::Client, #[session] draft: StudioDra
                                                     Row(align: center) {
                                                         Text(content: tr! { "zh-Hans" => "太阳时间", "zh-Hant" => "太陽時間", "en" => "Sun Time", "ja" => "太陽時刻", "ko" => "태양 시각" }, style: caption)
                                                         Spacer
-                                                        Badge(
-                                                            content: tr! { "zh-Hans" => "{t}", "zh-Hant" => "{t}", "en" => "{t}", "ja" => "{t}", "ko" => "{t}"; t: app.anime_pose.sun_time_label },
-                                                            tone: accent,
-                                                        )
+                                                        Stack(variant: sharp_tag_accent) {
+                                                            Row(padding_x: 6, padding_y: 2, align: center) {
+                                                                Text(
+                                                                    content: tr! { "zh-Hans" => "{t}", "zh-Hant" => "{t}", "en" => "{t}", "ja" => "{t}", "ko" => "{t}"; t: app.anime_pose.sun_time_label },
+                                                                    style: caption2,
+                                                                    lines: 1,
+                                                                )
+                                                            }
+                                                        }
                                                     }
                                                     Slider(
                                                         id: ap_sun_time_sl,
@@ -642,10 +652,16 @@ pub fn anime_pose_studio_modal(app: misarin::Client, #[session] draft: StudioDra
                                                 ) => app.host3d_anime_pose_set_bake_options(app.anime_pose.bake_transparent_bg, app.anime_pose.bake_resolution)
 
                                                 if app.anime_pose.bake_status != "" {
-                                                    Badge(
-                                                        content: tr! { "zh-Hans" => "{st}", "zh-Hant" => "{st}", "en" => "{st}", "ja" => "{st}", "ko" => "{st}"; st: app.anime_pose.bake_status },
-                                                        tone: success,
-                                                    )
+                                                    Stack(variant: sharp_tag_success) {
+                                                        Row(padding_x: 6, padding_y: 2, align: center) {
+                                                            Text(
+                                                                content: tr! { "zh-Hans" => "{st}", "zh-Hant" => "{st}", "en" => "{st}", "ja" => "{st}", "ko" => "{st}"; st: app.anime_pose.bake_status },
+                                                                style: caption2,
+                                                                color: status.success,
+                                                                lines: 1,
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }

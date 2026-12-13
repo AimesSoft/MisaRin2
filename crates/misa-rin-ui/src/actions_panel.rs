@@ -79,29 +79,40 @@ pub fn actions_panel_header(app: misarin::Client, #[session] draft: StudioDraft)
 
                 if app.actions.status == ActionExecutionStatus::Recording {
                     Stack(variant: action_rec_dot, width: 7, height: 7) {}
-                    Badge(
-                        content: tr! {
-                            "zh-Hans" => "{s}",
-                            "zh-Hant" => "{s}",
-                            "en" => "{s}",
-                            "ja" => "{s}",
-                            "ko" => "{s}";
-                            s: app.actions.status
-                        },
-                        tone: error,
-                    )
+                    Stack(variant: sharp_tag_error) {
+                        Row(padding_x: 5, padding_y: 1, align: center) {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "{s}",
+                                    "zh-Hant" => "{s}",
+                                    "en" => "{s}",
+                                    "ja" => "{s}",
+                                    "ko" => "{s}";
+                                    s: app.actions.status
+                                },
+                                style: caption2,
+                                color: status.error,
+                                lines: 1,
+                            )
+                        }
+                    }
                 } else if app.actions.status != ActionExecutionStatus::Idle {
-                    Badge(
-                        content: tr! {
-                            "zh-Hans" => "{s}",
-                            "zh-Hant" => "{s}",
-                            "en" => "{s}",
-                            "ja" => "{s}",
-                            "ko" => "{s}";
-                            s: app.actions.status
-                        },
-                        tone: accent,
-                    )
+                    Stack(variant: sharp_tag_accent) {
+                        Row(padding_x: 5, padding_y: 1, align: center) {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "{s}",
+                                    "zh-Hant" => "{s}",
+                                    "en" => "{s}",
+                                    "ja" => "{s}",
+                                    "ko" => "{s}";
+                                    s: app.actions.status
+                                },
+                                style: caption2,
+                                lines: 1,
+                            )
+                        }
+                    }
                 }
 
                 Spacer

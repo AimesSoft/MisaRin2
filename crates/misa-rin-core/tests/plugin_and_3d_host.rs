@@ -885,7 +885,77 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
     let frame_initial = native_bridge::read_viewport3d_frame("anime_pose:studio").unwrap();
     let rev_initial = frame_initial.revision;
 
-    // 3. Switch pose, camera angle preset, lighting preset (Sun + sunset time), orbit, and render mode
+    // 3. Switch pose, hand presets, per-finger flexible controls, camera preset, lighting preset, orbit, and render mode
+    assert!(
+        engine.state().anime_pose.hand_presets.len() >= 10,
+        "应包含 10 套常用手势预设"
+    );
+    engine
+        .host3d_anime_pose_set_pose("reach_camera".into())
+        .unwrap();
+    assert_eq!(engine.state().anime_pose.pose_id, "reach_camera");
+    assert_eq!(engine.state().anime_pose.left_hand.preset_id, "open");
+    assert_eq!(engine.state().anime_pose.right_hand.preset_id, "relax");
+
+    let frame_open_hand = native_bridge::read_viewport3d_frame("anime_pose:studio").unwrap();
+    engine
+        .host3d_anime_pose_set_hand_preset("left".into(), "peace".into())
+        .unwrap();
+    assert_eq!(engine.state().anime_pose.left_hand.preset_id, "peace");
+    assert_eq!(
+        engine.state().anime_pose.right_hand.preset_id, "relax",
+        "单独切换左手手势不应覆盖右手"
+    );
+    let frame_peace_hand = native_bridge::read_viewport3d_frame("anime_pose:studio").unwrap();
+    assert_ne!(
+        *frame_open_hand.rgba, *frame_peace_hand.rgba,
+        "切换左手手势为剪刀手后，3D 预览像素应实时变化"
+    );
+
+    engine
+        .host3d_anime_pose_set_hand_fingers("both".into(), 0.72, 0.95, 0.98, 0.98, 0.95, -0.2, 0.92)
+        .unwrap();
+    assert_eq!(engine.state().anime_pose.left_hand.preset_id, "custom");
+    assert_eq!(engine.state().anime_pose.right_hand.preset_id, "custom");
+    assert!((engine.state().anime_pose.left_hand.index_curl - 0.95).abs() < 1e-6);
+
+    // 3.5 Verify 10 poses (including bend_over & stretch_back), 5 bust presets, gravity/cleavage sliders, and reset
+    assert!(
+        engine.state().anime_pose.poses.len() >= 10,
+        "应包含 10 套固定姿势（含俯身前倾与后仰伸懒腰）"
+    );
+    assert!(
+        engine.state().anime_pose.bust_presets.len() >= 5,
+        "应包含 5 档胸围预设"
+    );
+    engine
+        .host3d_anime_pose_set_pose("bend_over".into())
+        .unwrap();
+    assert_eq!(engine.state().anime_pose.pose_id, "bend_over");
+    engine
+        .host3d_anime_pose_set_bust_preset("voluptuous".into())
+        .unwrap();
+    assert_eq!(engine.state().anime_pose.bust_preset, "voluptuous");
+    engine
+        .host3d_anime_pose_set_bust_params(1.0, 0.0, 0.0)
+        .unwrap();
+    let frame_bend_firm = native_bridge::read_viewport3d_frame("anime_pose:studio").unwrap();
+    engine
+        .host3d_anime_pose_set_bust_params(1.0, 1.0, 0.2)
+        .unwrap();
+    assert_eq!(engine.state().anime_pose.bust_preset, "custom");
+    let frame_bend_grav = native_bridge::read_viewport3d_frame("anime_pose:studio").unwrap();
+    assert_ne!(
+        *frame_bend_firm.rgba, *frame_bend_grav.rgba,
+        "俯身前倾姿态下调整重力水球滑块后，3D 预览像素应实时变化"
+    );
+    engine
+        .host3d_anime_pose_set_pose("stretch_back".into())
+        .unwrap();
+    assert_eq!(engine.state().anime_pose.pose_id, "stretch_back");
+    engine.host3d_anime_pose_reset_body_shape().unwrap();
+    assert_eq!(engine.state().anime_pose.bust_preset, "standard");
+
     engine
         .host3d_anime_pose_set_pose("look_back".into())
         .unwrap();

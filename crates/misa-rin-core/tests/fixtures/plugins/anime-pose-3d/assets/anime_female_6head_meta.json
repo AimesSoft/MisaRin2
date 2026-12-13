@@ -3,9 +3,10 @@
   "head_height_m": 0.2633,
   "head_ratio": 6.0,
   "head_radius": 0.1369,
-  "vertex_count": 22414,
-  "polygon_count": 22080,
+  "vertex_count": 31176,
+  "polygon_count": 40546,
   "subsurf_level": 1,
+  "thorax_added_vertices": 8762,
   "outline_encoding": "COLOR_0_FLOAT_LINEAR_SMOOTH_NORMAL_RGB_MASK_A",
   "head_local_offset_gltf": [
     0.0,
@@ -88,6 +89,39 @@
     "vd_eye_far_l",
     "vd_eye_far_r",
     "vd_mouth_shift_l",
-    "vd_mouth_shift_r"
+    "vd_mouth_shift_r",
+    "body_bust_small",
+    "body_bust_large",
+    "body_bust_gravity_down",
+    "body_bust_gravity_forward",
+    "body_bust_gravity_back",
+    "body_bust_gravity_side_l",
+    "body_bust_gravity_side_r",
+    "body_bust_gather",
+    "body_bust_spread"
+  ],
+  "body_morph_specs": [
+    {
+      "id": "bust_size",
+      "label_zh": "胸围",
+      "label_en": "Bust Size",
+      "category": "bust",
+      "min": -1.0,
+      "max": 1.0,
+      "default_value": 0.0,
+      "negative_morph": "body_bust_small",
+      "positive_morph": "body_bust_large"
+    },
+    {
+      "id": "bust_cleavage",
+      "label_zh": "聚拢 / 外扩",
+      "label_en": "Gather / Spread",
+      "category": "bust",
+      "min": -1.0,
+      "max": 1.0,
+      "default_value": 0.0,
+      "negative_morph": "body_bust_spread",
+      "positive_morph": "body_bust_gather"
+    }
   ]
 }

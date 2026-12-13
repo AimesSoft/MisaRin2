@@ -3625,6 +3625,12 @@ impl CoreState {
         self.rebuild_filtered_bedrock_animations();
 
         self.anime_pose_state.poses = crate::anime_pose_host::builtin_pose_infos_localized(locale);
+        self.anime_pose_state.hand_presets =
+            crate::anime_pose_host::builtin_hand_pose_infos_localized(locale);
+        self.anime_pose_state.bust_presets =
+            crate::anime_pose_host::builtin_bust_preset_infos_localized(locale);
+        self.anime_pose_host
+            .sync_body_morphs_to_state(&mut self.anime_pose_state, locale);
         self.anime_pose_state.pose_label = crate::anime_pose_host::anime_pose_label_localized(
             &self.anime_pose_state.pose_id,
             locale,
@@ -14659,6 +14665,9 @@ impl CoreState {
                 anime_vfs.as_deref(),
             );
             self.anime_pose_state.model_loaded = self.anime_pose_host.is_loaded();
+            let locale = self.effective_locale_tag().to_string();
+            self.anime_pose_host
+                .sync_body_morphs_to_state(&mut self.anime_pose_state, &locale);
         if let Some(err) = self.anime_pose_host.last_error() {
             self.anime_pose_state.bake_status = err.to_string();
         } else if self.anime_pose_host.is_loaded() {
@@ -14768,6 +14777,9 @@ impl CoreState {
                 anime_vfs.as_deref(),
             );
             self.anime_pose_state.model_loaded = self.anime_pose_host.is_loaded();
+            let locale = self.effective_locale_tag().to_string();
+            self.anime_pose_host
+                .sync_body_morphs_to_state(&mut self.anime_pose_state, &locale);
         if let Some(err) = self.anime_pose_host.last_error() {
             self.anime_pose_state.bake_status = err.to_string();
         } else if self.anime_pose_host.is_loaded() {
@@ -14797,14 +14809,129 @@ impl CoreState {
 
     pub fn anime_pose_set_pose(&mut self, pose_id: &str) {
         let pose = misa_rin_creative::find_builtin_pose(pose_id);
+        let locale = self.effective_locale_tag();
+        let label = crate::anime_pose_host::anime_pose_label_localized(pose.id, locale);
         self.anime_pose_state.pose_id = pose.id.to_string();
-        self.anime_pose_state.pose_label = pose.label_zh.to_string();
+        self.anime_pose_state.pose_label = label.clone();
+        self.anime_pose_state.left_hand =
+            crate::anime_pose_host::hand_state_from_preset(pose.default_left_hand);
+        self.anime_pose_state.right_hand =
+            crate::anime_pose_host::hand_state_from_preset(pose.default_right_hand);
         let active_cid = self.anime_pose_state.active_card_id.clone();
         if let Some(scene) = self.anime_pose_scenes.get_mut(&active_cid) {
             scene.pose_id = pose.id.to_string();
             if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == active_cid) {
-                card.subtitle = pose.label_zh.to_string();
+                card.subtitle = label;
             }
+        }
+        self.render_anime_pose_studio_and_cards();
+    }
+
+    pub fn anime_pose_set_hand_preset(&mut self, side: &str, preset_id: &str) {
+        let hand_st = crate::anime_pose_host::hand_state_from_preset(preset_id);
+        match side.trim().to_ascii_lowercase().as_str() {
+            "left" | "l" => self.anime_pose_state.left_hand = hand_st,
+            "right" | "r" => self.anime_pose_state.right_hand = hand_st,
+            _ => {
+                self.anime_pose_state.left_hand = hand_st.clone();
+                self.anime_pose_state.right_hand = hand_st;
+            }
+        }
+        self.render_anime_pose_studio_and_cards();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn anime_pose_set_hand_fingers(
+        &mut self,
+        side: &str,
+        thumb_curl: f64,
+        index_curl: f64,
+        middle_curl: f64,
+        ring_curl: f64,
+        pinky_curl: f64,
+        spread: f64,
+        thumb_oppose: f64,
+    ) {
+        let hand_st = misa_rin_protocol::misarin::AnimeHandPoseState {
+            preset_id: "custom".to_string(),
+            thumb_curl: thumb_curl.clamp(-0.25, 1.0),
+            index_curl: index_curl.clamp(-0.25, 1.0),
+            middle_curl: middle_curl.clamp(-0.25, 1.0),
+            ring_curl: ring_curl.clamp(-0.25, 1.0),
+            pinky_curl: pinky_curl.clamp(-0.25, 1.0),
+            spread: spread.clamp(-0.5, 1.0),
+            thumb_oppose: thumb_oppose.clamp(0.0, 1.0),
+        };
+        match side.trim().to_ascii_lowercase().as_str() {
+            "left" | "l" => self.anime_pose_state.left_hand = hand_st,
+            "right" | "r" => self.anime_pose_state.right_hand = hand_st,
+            _ => {
+                self.anime_pose_state.left_hand = hand_st.clone();
+                self.anime_pose_state.right_hand = hand_st;
+            }
+        }
+        self.render_anime_pose_studio_and_cards();
+    }
+
+    pub fn anime_pose_set_bust_preset(&mut self, preset_id: &str) {
+        let bp = misa_rin_creative::find_builtin_bust_preset(preset_id);
+        self.anime_pose_state.bust_preset = bp.id.to_string();
+        self.anime_pose_state.bust_size = bp.bust_size as f64;
+        self.anime_pose_state.bust_gravity = bp.bust_gravity as f64;
+        self.anime_pose_state.bust_cleavage = bp.bust_cleavage as f64;
+        self.render_anime_pose_studio_and_cards();
+    }
+
+    pub fn anime_pose_set_bust_params(
+        &mut self,
+        bust_size: f64,
+        bust_gravity: f64,
+        bust_cleavage: f64,
+    ) {
+        self.anime_pose_state.bust_preset = "custom".to_string();
+        self.anime_pose_state.bust_size = bust_size.clamp(-1.0, 1.0);
+        self.anime_pose_state.bust_gravity = bust_gravity.clamp(0.0, 1.0);
+        self.anime_pose_state.bust_cleavage = bust_cleavage.clamp(-1.0, 1.0);
+        self.render_anime_pose_studio_and_cards();
+    }
+
+    pub fn anime_pose_set_body_morph(&mut self, morph_id: &str, value: f64) {
+        let key = morph_id.trim();
+        if key.is_empty() {
+            return;
+        }
+        if let Some(slot) = self
+            .anime_pose_state
+            .body_morphs
+            .iter_mut()
+            .find(|m| m.id == key)
+        {
+            slot.value = value.clamp(slot.min, slot.max);
+        } else {
+            // 允许插件/CLI 直接驱动 GLB 中任意已加载的自定义体型 Morph 键
+            self.anime_pose_state.body_morphs.push(
+                misa_rin_protocol::misarin::AnimeBodyMorphSlider {
+                    id: key.to_string(),
+                    label: key.to_string(),
+                    min: -1.0,
+                    max: 1.0,
+                    value: value.clamp(-1.0, 1.0),
+                    default_value: 0.0,
+                },
+            );
+        }
+        self.anime_pose_state.has_extra_body_morphs = !self.anime_pose_state.body_morphs.is_empty();
+        self.render_anime_pose_studio_and_cards();
+    }
+
+    pub fn anime_pose_reset_body_shape(&mut self) {
+        let bp = misa_rin_creative::find_builtin_bust_preset("standard");
+        self.anime_pose_state.bust_preset = bp.id.to_string();
+        self.anime_pose_state.bust_size = bp.bust_size as f64;
+        self.anime_pose_state.bust_gravity = bp.bust_gravity as f64;
+        self.anime_pose_state.bust_cleavage = bp.bust_cleavage as f64;
+        for m in &mut self.anime_pose_state.body_morphs {
+            m.value = m.default_value;
         }
         self.render_anime_pose_studio_and_cards();
     }
@@ -14818,15 +14945,21 @@ impl CoreState {
             .unwrap_or_else(|| self.anime_pose_state.pose_id.clone());
         let cur_idx = poses.iter().position(|p| p.id == cur_id).unwrap_or(0);
         let next_pose = &poses[(cur_idx + 1) % poses.len()];
+        let locale = self.effective_locale_tag();
+        let label = crate::anime_pose_host::anime_pose_label_localized(next_pose.id, locale);
         if let Some(scene) = self.anime_pose_scenes.get_mut(card_id) {
             scene.pose_id = next_pose.id.to_string();
         }
         if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) {
-            card.subtitle = next_pose.label_zh.to_string();
+            card.subtitle = label.clone();
         }
         self.anime_pose_state.active_card_id = card_id.to_string();
         self.anime_pose_state.pose_id = next_pose.id.to_string();
-        self.anime_pose_state.pose_label = next_pose.label_zh.to_string();
+        self.anime_pose_state.pose_label = label;
+        self.anime_pose_state.left_hand =
+            crate::anime_pose_host::hand_state_from_preset(next_pose.default_left_hand);
+        self.anime_pose_state.right_hand =
+            crate::anime_pose_host::hand_state_from_preset(next_pose.default_right_hand);
         self.render_anime_pose_card_now(card_id);
         if self.active_dialog == DialogKind::AnimePoseStudio {
             self.render_anime_pose_studio_now();

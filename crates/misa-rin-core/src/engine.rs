@@ -8579,6 +8579,83 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn host3d_anime_pose_set_hand_preset(
+        &mut self,
+        side: String,
+        preset_id: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_set_hand_preset(&side, &preset_id);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_hand_fingers(
+        &mut self,
+        side: String,
+        thumb_curl: f64,
+        index_curl: f64,
+        middle_curl: f64,
+        ring_curl: f64,
+        pinky_curl: f64,
+        spread: f64,
+        thumb_oppose: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_set_hand_fingers(
+                &side,
+                thumb_curl,
+                index_curl,
+                middle_curl,
+                ring_curl,
+                pinky_curl,
+                spread,
+                thumb_oppose,
+            );
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_bust_preset(
+        &mut self,
+        preset_id: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_set_bust_preset(&preset_id);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_bust_params(
+        &mut self,
+        bust_size: f64,
+        bust_gravity: f64,
+        bust_cleavage: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_set_bust_params(bust_size, bust_gravity, bust_cleavage);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_set_body_morph(
+        &mut self,
+        morph_id: String,
+        value: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_set_body_morph(&morph_id, value);
+            Ok(())
+        })
+    }
+
+    fn host3d_anime_pose_reset_body_shape(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.anime_pose_reset_body_shape();
+            Ok(())
+        })
+    }
+
     fn host3d_anime_pose_set_camera_preset(
         &mut self,
         preset: AnimePoseCameraPreset,
@@ -9005,6 +9082,61 @@ fn dispatch_plugin_cli_on_core(
         "misarin.host3d_anime_pose_set_pose" => {
             core.anime_pose_set_pose(&str_param("pose_id"));
             Ok(json!({ "ok": true, "pose_id": core.anime_pose_state.pose_id }))
+        }
+        "misarin.host3d_anime_pose_set_hand_preset" => {
+            let side = str_param("side");
+            let side_s = if side.is_empty() { "both" } else { side.as_str() };
+            core.anime_pose_set_hand_preset(side_s, &str_param("preset_id"));
+            Ok(json!({
+                "ok": true,
+                "left_hand_preset": core.anime_pose_state.left_hand.preset_id,
+                "right_hand_preset": core.anime_pose_state.right_hand.preset_id,
+            }))
+        }
+        "misarin.host3d_anime_pose_set_hand_fingers" => {
+            let side = str_param("side");
+            let side_s = if side.is_empty() { "both" } else { side.as_str() };
+            let base = if side_s.eq_ignore_ascii_case("right") || side_s.eq_ignore_ascii_case("r") {
+                core.anime_pose_state.right_hand.clone()
+            } else {
+                core.anime_pose_state.left_hand.clone()
+            };
+            core.anime_pose_set_hand_fingers(
+                side_s,
+                f64_param("thumb_curl", base.thumb_curl),
+                f64_param("index_curl", base.index_curl),
+                f64_param("middle_curl", base.middle_curl),
+                f64_param("ring_curl", base.ring_curl),
+                f64_param("pinky_curl", base.pinky_curl),
+                f64_param("spread", base.spread),
+                f64_param("thumb_oppose", base.thumb_oppose),
+            );
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_set_bust_preset" => {
+            core.anime_pose_set_bust_preset(&str_param("preset_id"));
+            Ok(json!({
+                "ok": true,
+                "bust_preset": core.anime_pose_state.bust_preset,
+                "bust_size": core.anime_pose_state.bust_size,
+                "bust_gravity": core.anime_pose_state.bust_gravity,
+                "bust_cleavage": core.anime_pose_state.bust_cleavage,
+            }))
+        }
+        "misarin.host3d_anime_pose_set_bust_params" => {
+            let bs = f64_param("bust_size", core.anime_pose_state.bust_size);
+            let bg = f64_param("bust_gravity", core.anime_pose_state.bust_gravity);
+            let bc = f64_param("bust_cleavage", core.anime_pose_state.bust_cleavage);
+            core.anime_pose_set_bust_params(bs, bg, bc);
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_set_body_morph" => {
+            core.anime_pose_set_body_morph(&str_param("morph_id"), f64_param("value", 0.0));
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.host3d_anime_pose_reset_body_shape" => {
+            core.anime_pose_reset_body_shape();
+            Ok(json!({ "ok": true }))
         }
         "misarin.host3d_anime_pose_set_camera_preset" => {
             let preset = match str_param("preset").to_ascii_lowercase().as_str() {

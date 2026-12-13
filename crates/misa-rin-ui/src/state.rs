@@ -101,12 +101,27 @@ pub enum BedrockBakeTab {
 /// Right-hand inspector tab inside the Anime Pose & Lighting studio modal.
 #[bern::value]
 pub enum AnimePoseTab {
-    #[label(tr! { "zh-Hans" => "姿势与镜头", "zh-Hant" => "姿勢與鏡頭", "en" => "Pose & Camera", "ja" => "ポーズ・カメラ", "ko" => "포즈/카메라" })]
+    #[label(tr! { "zh-Hans" => "姿势", "zh-Hant" => "姿勢", "en" => "Pose", "ja" => "ポーズ", "ko" => "포즈" })]
     PoseCamera,
-    #[label(tr! { "zh-Hans" => "打光环境", "zh-Hant" => "打光環境", "en" => "Lighting", "ja" => "ライティング", "ko" => "조명 환경" })]
+    #[label(tr! { "zh-Hans" => "体型", "zh-Hant" => "體型", "en" => "Body", "ja" => "体型", "ko" => "체형" })]
+    Body,
+    #[label(tr! { "zh-Hans" => "手部", "zh-Hant" => "手部", "en" => "Hands", "ja" => "手・指", "ko" => "손/손가락" })]
+    Hands,
+    #[label(tr! { "zh-Hans" => "打光", "zh-Hant" => "打光", "en" => "Lighting", "ja" => "照明", "ko" => "조명" })]
     Lighting,
-    #[label(tr! { "zh-Hans" => "烘焙输出", "zh-Hant" => "烘焙輸出", "en" => "Bake", "ja" => "ベイク出力", "ko" => "베이크 출력" })]
+    #[label(tr! { "zh-Hans" => "烘焙", "zh-Hant" => "烘焙", "en" => "Bake", "ja" => "出力", "ko" => "베이크" })]
     Bake,
+}
+
+/// Target hand selection inside the Anime Pose Hands tab.
+#[bern::value]
+pub enum AnimePoseHandTarget {
+    #[label(tr! { "zh-Hans" => "同步双手", "zh-Hant" => "同步雙手", "en" => "Both", "ja" => "両手同期", "ko" => "양손 동기화" })]
+    Both,
+    #[label(tr! { "zh-Hans" => "左手", "zh-Hant" => "左手", "en" => "Left", "ja" => "左手", "ko" => "왼손" })]
+    Left,
+    #[label(tr! { "zh-Hans" => "右手", "zh-Hant" => "右手", "en" => "Right", "ja" => "右手", "ko" => "오른손" })]
+    Right,
 }
 
 /// Active tab inside the Plugin Manager modal.
@@ -413,6 +428,7 @@ pub struct StudioDraft {
     pub batch_stop_on_error: bool,
     pub pixel_image_refresh_tick: i64,
     pub anime_pose_tab: AnimePoseTab,
+    pub anime_pose_hand_target: AnimePoseHandTarget,
     pub export_anime_pose_path: String,
 
     // --- Preferences redesign (Direction 1) session drafts ---

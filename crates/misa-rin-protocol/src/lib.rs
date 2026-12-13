@@ -1509,6 +1509,33 @@ pub mod misarin {
         pub label: String,
     }
 
+    /// Per-hand articulated finger pose state (5 finger curls + spread + thumb opposition).
+    #[value]
+    pub struct AnimeHandPoseState {
+        #[content]
+        pub preset_id: String,
+        pub thumb_curl: f64,
+        pub index_curl: f64,
+        pub middle_curl: f64,
+        pub ring_curl: f64,
+        pub pinky_curl: f64,
+        pub spread: f64,
+        pub thumb_oppose: f64,
+    }
+
+    /// Generic extensible body morph slider exposed by the model GLB / meta.json.
+    #[value]
+    pub struct AnimeBodyMorphSlider {
+        #[content]
+        pub id: String,
+        #[content]
+        pub label: String,
+        pub min: f64,
+        pub max: f64,
+        pub value: f64,
+        pub default_value: f64,
+    }
+
     /// Anime 3D reference model & lighting studio state.
     #[value]
     pub struct AnimePoseState {
@@ -1520,6 +1547,17 @@ pub mod misarin {
         #[content]
         pub pose_label: String,
         pub poses: Vec<AnimePosePresetInfo>,
+        pub hand_presets: Vec<AnimePosePresetInfo>,
+        pub left_hand: AnimeHandPoseState,
+        pub right_hand: AnimeHandPoseState,
+        pub bust_presets: Vec<AnimePosePresetInfo>,
+        #[content]
+        pub bust_preset: String,
+        pub bust_size: f64,
+        pub bust_gravity: f64,
+        pub bust_cleavage: f64,
+        pub has_extra_body_morphs: bool,
+        pub body_morphs: Vec<AnimeBodyMorphSlider>,
         pub camera_preset: AnimePoseCameraPreset,
         pub yaw_deg: f64,
         pub pitch_deg: f64,
@@ -3975,6 +4013,47 @@ pub mod misarin {
         fn host3d_anime_pose_card_reset_camera(&mut self, card_id: String) -> Result<(), CommandError>;
         /// Switch active built-in fixed pose (`stand_natural`, `hands_on_hips`, `look_back`, etc.).
         fn host3d_anime_pose_set_pose(&mut self, pose_id: String) -> Result<(), CommandError>;
+        /// Apply a built-in hand gesture preset to `"left"`, `"right"`, or `"both"` hands.
+        #[idempotent]
+        fn host3d_anime_pose_set_hand_preset(
+            &mut self,
+            side: String,
+            preset_id: String,
+        ) -> Result<(), CommandError>;
+        /// Adjust articulated 5-finger curls, spread, and thumb opposition for `"left"`, `"right"`, or `"both"`.
+        #[idempotent]
+        fn host3d_anime_pose_set_hand_fingers(
+            &mut self,
+            side: String,
+            thumb_curl: f64,
+            index_curl: f64,
+            middle_curl: f64,
+            ring_curl: f64,
+            pinky_curl: f64,
+            spread: f64,
+            thumb_oppose: f64,
+        ) -> Result<(), CommandError>;
+        /// Apply a built-in bust preset (`flat`, `petite`, `standard`, `full`, `voluptuous`).
+        #[idempotent]
+        fn host3d_anime_pose_set_bust_preset(&mut self, preset_id: String) -> Result<(), CommandError>;
+        /// Adjust bust size (-1..1), gravity/support feel (0..1), and cleavage gather/spread (-1..1).
+        #[idempotent]
+        fn host3d_anime_pose_set_bust_params(
+            &mut self,
+            bust_size: f64,
+            bust_gravity: f64,
+            bust_cleavage: f64,
+        ) -> Result<(), CommandError>;
+        /// Adjust an extensible generic body morph slider by its morph id.
+        #[idempotent]
+        fn host3d_anime_pose_set_body_morph(
+            &mut self,
+            morph_id: String,
+            value: f64,
+        ) -> Result<(), CommandError>;
+        /// Reset bust and all extensible body morphs back to default neutral values.
+        #[idempotent]
+        fn host3d_anime_pose_reset_body_shape(&mut self) -> Result<(), CommandError>;
         /// Switch camera to a built-in angle preset.
         fn host3d_anime_pose_set_camera_preset(
             &mut self,

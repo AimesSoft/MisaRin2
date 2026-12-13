@@ -47,6 +47,23 @@ async function onModalAction(_modalId, actionId, payload) {
       return await bern.cli("misarin.host3d_anime_pose_set_pose", {
         pose_id: (payload && payload.pose_id) || "stand_natural",
       });
+    case "set_hand_preset":
+      return await bern.cli("misarin.host3d_anime_pose_set_hand_preset", {
+        side: (payload && payload.side) || "both",
+        preset_id: (payload && payload.preset_id) || "relax",
+      });
+    case "set_hand_fingers":
+      return await bern.cli("misarin.host3d_anime_pose_set_hand_fingers", payload || {});
+    case "set_bust_preset":
+      return await bern.cli("misarin.host3d_anime_pose_set_bust_preset", {
+        preset_id: (payload && payload.preset_id) || "standard",
+      });
+    case "set_bust_params":
+      return await bern.cli("misarin.host3d_anime_pose_set_bust_params", payload || {});
+    case "set_body_morph":
+      return await bern.cli("misarin.host3d_anime_pose_set_body_morph", payload || {});
+    case "reset_body_shape":
+      return await bern.cli("misarin.host3d_anime_pose_reset_body_shape", {});
     case "set_camera_preset":
       return await bern.cli("misarin.host3d_anime_pose_set_camera_preset", {
         preset: (payload && payload.preset) || "front_full",

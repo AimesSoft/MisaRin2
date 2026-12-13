@@ -461,7 +461,22 @@ pub fn anime_pose_name(pose_id: &str, locale_tag: &str) -> Option<&'static str> 
         "sit_cute" => loc.pick("坐姿托腮", "坐姿托腮", "Cute Sit", "頬杖座り", "턱 괴고 앉기"),
         "jump_dynamic" => loc.pick("轻盈跳跃", "輕盈跳躍", "Dynamic Jump", "軽やかジャンプ", "가벼운 점프"),
         "lean_forward" => loc.pick("俯身贴近", "俯身貼近", "Lean Forward", "前傾ポーズ", "앞으로 숙이기"),
+        "bend_over" => loc.pick("俯身前倾", "俯身前傾", "Deep Bend", "深い前屈", "깊게 숙이기"),
+        "stretch_back" => loc.pick("后仰伸懒腰", "後仰伸懶腰", "Back Stretch", "背伸び", "기지개 펴기"),
         "t_pose" => loc.pick("标准 A-Pose", "標準 A-Pose", "Standard A-Pose", "標準 Aポーズ", "표준 A-포즈"),
+        _ => return None,
+    };
+    Some(label)
+}
+
+pub fn anime_bust_preset_name(preset_id: &str, locale_tag: &str) -> Option<&'static str> {
+    let loc = Locale::from_tag(locale_tag);
+    let label = match preset_id.trim() {
+        "flat" => loc.pick("平胸", "平胸", "Flat", "フラット", "슬림"),
+        "petite" => loc.pick("纤细", "纖細", "Petite", "控えめ", "아담"),
+        "standard" => loc.pick("标准", "標準", "Standard", "標準", "표준"),
+        "full" => loc.pick("丰满", "豐滿", "Full", "豊満", "풍만"),
+        "voluptuous" => loc.pick("夸张巨乳", "誇張巨乳", "Voluptuous", "グラマー", "글래머"),
         _ => return None,
     };
     Some(label)

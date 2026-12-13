@@ -14,9 +14,12 @@ pub mod virtual_pressure;
 pub use virtual_pressure::VirtualPressure;
 
 pub use anime_pose::{
-    find_builtin_pose, render_anime_pose_rgba, resolve_anime_lighting, AnimeBuiltinPose,
-    AnimeCameraPreset, AnimeLightingPreset, AnimeModelMeta, AnimePoseAsset, AnimePoseError,
-    AnimePoseRenderParams, AnimeRenderMode, ResolvedAnimeLighting, BUILTIN_ANIME_POSES,
+    find_builtin_bust_preset, find_builtin_hand_pose, find_builtin_pose, render_anime_pose_rgba,
+    resolve_anime_lighting, AnimeBodyMorphSpec, AnimeBodyShapeParams, AnimeBuiltinBustPreset,
+    AnimeBuiltinHandPose, AnimeBuiltinPose, AnimeCameraPreset, AnimeHandPose, AnimeLightingPreset,
+    AnimeModelMeta, AnimePoseAsset, AnimePoseError, AnimePoseRenderParams, AnimeRenderMode,
+    ResolvedAnimeLighting, BUILTIN_ANIME_BUST_PRESETS, BUILTIN_ANIME_HAND_POSES,
+    BUILTIN_ANIME_POSES,
 };
 pub use bedrock_model::{
     build_bedrock_mesh_for_pose, build_bedrock_model_mesh, BedrockAnimatedVec3, BedrockAnimation,

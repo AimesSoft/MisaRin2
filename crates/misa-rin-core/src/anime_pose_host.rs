@@ -5,12 +5,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use misa_rin_creative::{
-    find_builtin_pose, render_anime_pose_rgba, AnimeCameraPreset, AnimeLightingPreset,
-    AnimePoseAsset, AnimePoseRenderParams, AnimeRenderMode, BUILTIN_ANIME_POSES,
+    find_builtin_bust_preset, find_builtin_hand_pose, find_builtin_pose, render_anime_pose_rgba,
+    AnimeBodyShapeParams, AnimeCameraPreset, AnimeHandPose, AnimeLightingPreset, AnimePoseAsset,
+    AnimePoseRenderParams, AnimeRenderMode, BUILTIN_ANIME_BUST_PRESETS, BUILTIN_ANIME_HAND_POSES,
+    BUILTIN_ANIME_POSES,
 };
 use misa_rin_protocol::misarin::{
-    AnimePoseBakeResolution, AnimePoseCameraPreset, AnimePoseLightingPreset, AnimePosePresetInfo,
-    AnimePoseRenderMode, AnimePoseState,
+    AnimeBodyMorphSlider, AnimeHandPoseState, AnimePoseBakeResolution, AnimePoseCameraPreset,
+    AnimePoseLightingPreset, AnimePosePresetInfo, AnimePoseRenderMode, AnimePoseState,
 };
 
 pub const ANIME_POSE_PLUGIN_ID: &str = "anime-pose-3d";
@@ -148,6 +150,51 @@ impl AnimePoseHost {
         self.last_error.as_deref()
     }
 
+    /// 将当前已加载 GLB 资产中的通用扩展体型 Morph 同步到状态列表（保留用户已调数值）
+    pub fn sync_body_morphs_to_state(&self, st: &mut AnimePoseState, locale_tag: &str) {
+        let Some(asset) = self.asset.as_ref() else {
+            return;
+        };
+        let is_en = crate::i18n::Locale::from_tag(locale_tag) == crate::i18n::Locale::En;
+        let prev_vals: HashMap<String, f64> = st
+            .body_morphs
+            .iter()
+            .map(|m| (m.id.clone(), m.value))
+            .collect();
+        st.body_morphs = asset
+            .extra_body_morph_specs()
+            .iter()
+            .map(|sp| {
+                let label = if is_en {
+                    if !sp.label_en.is_empty() {
+                        sp.label_en.clone()
+                    } else {
+                        sp.id.clone()
+                    }
+                } else if !sp.label_zh.is_empty() {
+                    sp.label_zh.clone()
+                } else if !sp.label_en.is_empty() {
+                    sp.label_en.clone()
+                } else {
+                    sp.id.clone()
+                };
+                let min = sp.min as f64;
+                let max = sp.max as f64;
+                let def = (sp.default_value as f64).clamp(min, max);
+                let val = prev_vals.get(&sp.id).copied().unwrap_or(def).clamp(min, max);
+                AnimeBodyMorphSlider {
+                    id: sp.id.clone(),
+                    label,
+                    min,
+                    max,
+                    value: val,
+                    default_value: def,
+                }
+            })
+            .collect();
+        st.has_extra_body_morphs = !st.body_morphs.is_empty();
+    }
+
     pub fn render_rgba(
         &self,
         params: &AnimePoseRenderParams,
@@ -195,6 +242,76 @@ pub fn builtin_pose_infos_localized(locale_tag: &str) -> Vec<AnimePosePresetInfo
         .collect()
 }
 
+pub fn anime_hand_pose_label_localized(preset_id: &str, locale_tag: &str) -> String {
+    let hp = find_builtin_hand_pose(preset_id);
+    if crate::i18n::Locale::from_tag(locale_tag) == crate::i18n::Locale::En {
+        hp.label_en.to_string()
+    } else {
+        hp.label_zh.to_string()
+    }
+}
+
+pub fn builtin_hand_pose_infos_localized(locale_tag: &str) -> Vec<AnimePosePresetInfo> {
+    BUILTIN_ANIME_HAND_POSES
+        .iter()
+        .map(|p| AnimePosePresetInfo {
+            id: p.id.to_string(),
+            label: anime_hand_pose_label_localized(p.id, locale_tag),
+        })
+        .collect()
+}
+
+pub fn anime_bust_preset_label_localized(preset_id: &str, locale_tag: &str) -> String {
+    if let Some(label) = crate::i18n::anime_bust_preset_name(preset_id, locale_tag) {
+        return label.to_string();
+    }
+    let bp = find_builtin_bust_preset(preset_id);
+    if crate::i18n::Locale::from_tag(locale_tag) == crate::i18n::Locale::En {
+        bp.label_en.to_string()
+    } else {
+        bp.label_zh.to_string()
+    }
+}
+
+pub fn builtin_bust_preset_infos_localized(locale_tag: &str) -> Vec<AnimePosePresetInfo> {
+    BUILTIN_ANIME_BUST_PRESETS
+        .iter()
+        .map(|p| AnimePosePresetInfo {
+            id: p.id.to_string(),
+            label: anime_bust_preset_label_localized(p.id, locale_tag),
+        })
+        .collect()
+}
+
+pub fn hand_state_from_preset(preset_id: &str) -> AnimeHandPoseState {
+    let hp = find_builtin_hand_pose(preset_id);
+    AnimeHandPoseState {
+        preset_id: hp.id.to_string(),
+        thumb_curl: hp.pose.finger_curls[0] as f64,
+        index_curl: hp.pose.finger_curls[1] as f64,
+        middle_curl: hp.pose.finger_curls[2] as f64,
+        ring_curl: hp.pose.finger_curls[3] as f64,
+        pinky_curl: hp.pose.finger_curls[4] as f64,
+        spread: hp.pose.spread as f64,
+        thumb_oppose: hp.pose.thumb_oppose as f64,
+    }
+}
+
+pub fn to_creative_hand_pose(st: &AnimeHandPoseState) -> AnimeHandPose {
+    AnimeHandPose::new(
+        [
+            st.thumb_curl as f32,
+            st.index_curl as f32,
+            st.middle_curl as f32,
+            st.ring_curl as f32,
+            st.pinky_curl as f32,
+        ],
+        st.spread as f32,
+        st.thumb_oppose as f32,
+    )
+    .clamped()
+}
+
 pub fn default_anime_pose_state() -> AnimePoseState {
     let locale = bern::platform::ui_language();
     default_anime_pose_state_localized(&locale)
@@ -203,12 +320,24 @@ pub fn default_anime_pose_state() -> AnimePoseState {
 pub fn default_anime_pose_state_localized(locale_tag: &str) -> AnimePoseState {
     let (yaw, pitch, _dist, _ty, fov) = AnimeCameraPreset::FrontFull.default_camera();
     let sun_h = 10.5;
+    let default_pose = find_builtin_pose("stand_natural");
+    let default_bust = find_builtin_bust_preset("standard");
     AnimePoseState {
         model_loaded: false,
         active_card_id: String::new(),
-        pose_id: "stand_natural".to_string(),
-        pose_label: anime_pose_label_localized("stand_natural", locale_tag),
+        pose_id: default_pose.id.to_string(),
+        pose_label: anime_pose_label_localized(default_pose.id, locale_tag),
         poses: builtin_pose_infos_localized(locale_tag),
+        hand_presets: builtin_hand_pose_infos_localized(locale_tag),
+        left_hand: hand_state_from_preset(default_pose.default_left_hand),
+        right_hand: hand_state_from_preset(default_pose.default_right_hand),
+        bust_presets: builtin_bust_preset_infos_localized(locale_tag),
+        bust_preset: default_bust.id.to_string(),
+        bust_size: default_bust.bust_size as f64,
+        bust_gravity: default_bust.bust_gravity as f64,
+        bust_cleavage: default_bust.bust_cleavage as f64,
+        has_extra_body_morphs: false,
+        body_morphs: Vec::new(),
         camera_preset: AnimePoseCameraPreset::FrontFull,
         yaw_deg: yaw as f64,
         pitch_deg: pitch as f64,
@@ -279,8 +408,23 @@ pub fn render_params_from_state(
     transparent_bg: bool,
     supersample_2x: bool,
 ) -> AnimePoseRenderParams {
+    let mut morph_overrides = HashMap::new();
+    for m in &st.body_morphs {
+        if m.value.abs() > 1e-4 {
+            morph_overrides.insert(m.id.clone(), m.value as f32);
+        }
+    }
+    let body_shape = AnimeBodyShapeParams {
+        bust_size: st.bust_size as f32,
+        bust_gravity: st.bust_gravity as f32,
+        bust_cleavage: st.bust_cleavage as f32,
+        morph_overrides,
+    };
     AnimePoseRenderParams {
         pose_id: st.pose_id.clone(),
+        left_hand: to_creative_hand_pose(&st.left_hand),
+        right_hand: to_creative_hand_pose(&st.right_hand),
+        body_shape,
         yaw_deg: st.yaw_deg as f32,
         pitch_deg: st.pitch_deg as f32,
         zoom: st.zoom as f32,

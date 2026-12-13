@@ -1186,7 +1186,7 @@ pub fn pref_row_plugins(app: misarin::Client) -> impl View {
                     "ja" => "プラグイン管理を開く",
                     "ko" => "플러그인 관리 열기"
                 },
-                icon: "assets/icons/sparkles.svg",
+                icon: "assets/icons/plugin.svg",
                 variant: sharp_btn,
             ) => app.open_dialog(DialogKind::PluginManager)
             Spacer

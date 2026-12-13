@@ -134,7 +134,7 @@ pub fn compact_main_menu(
             MenuItem(
                 id: tm_plugin_manager,
                 label: tr! { "zh-Hans" => "插件管理…", "zh-Hant" => "外掛管理…", "en" => "Plugin Manager…", "ja" => "プラグイン管理…", "ko" => "플러그인 관리…" },
-                icon: "assets/icons/sliders.svg",
+                icon: "assets/icons/plugin.svg",
             ) => app.open_dialog(DialogKind::PluginManager)
             MenuItem(
                 id: tm_brush_lib,

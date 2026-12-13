@@ -384,7 +384,7 @@ pub fn document_global_actions(app: misarin::Client, bar_height: f64) -> impl Vi
             Button(
                 id: doc_plugins,
                 label: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Plugins", "ja" => "プラグイン", "ko" => "플러그인" },
-                icon: "assets/icons/sparkles.svg",
+                icon: "assets/icons/plugin.svg",
                 height: 24,
                 prominence: plain,
                 variant: topbar_doc_action,
@@ -3783,7 +3783,7 @@ pub fn text_options_inline(app: misarin::Client, #[session] draft: StudioDraft) 
                             Button(
                                 id: txt_plg_action,
                                 label: item.label,
-                                icon: "assets/icons/sparkles.svg",
+                                icon: "assets/icons/plugin.svg",
                                 height: 26,
                                 variant: sharp_btn,
                             ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")

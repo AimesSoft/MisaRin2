@@ -275,7 +275,7 @@ pub fn floating_card_action_button(
             } else if act_active {
                 IconButton(
                     id: fc_btn_custom_on,
-                    icon: "assets/icons/sparkles.svg",
+                    icon: "assets/icons/plugin.svg",
                     font_size: 11,
                     height: 24,
                     enabled: act_enabled,
@@ -285,7 +285,7 @@ pub fn floating_card_action_button(
             } else {
                 IconButton(
                     id: fc_btn_custom_off,
-                    icon: "assets/icons/sparkles.svg",
+                    icon: "assets/icons/plugin.svg",
                     font_size: 11,
                     height: 24,
                     prominence: plain,

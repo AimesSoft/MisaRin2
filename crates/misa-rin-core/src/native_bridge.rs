@@ -58,9 +58,11 @@ static DARK_RULER_BG_RGB: AtomicU32 = AtomicU32::new(0x0032_3232);
 static BRIDGE_EPOCH: OnceLock<MonotonicInstant> = OnceLock::new();
 static GESTURE_UI_SYNC_NEEDED: AtomicBool = AtomicBool::new(false);
 mod frame_stats;
+mod process_stats;
 #[cfg(any(target_os = "linux", test))]
 pub mod gtk_input;
 pub use frame_stats::frame_tick;
+pub(crate) use process_stats::cpu_percent;
 
 // Pack both measurements so the status bar never mixes consecutive windows.
 static LIVE_PERF: AtomicU64 = AtomicU64::new(0);
@@ -189,6 +191,7 @@ pub fn register_core(core: Arc<Mutex<CoreState>>) {
     };
     sync_dark_palette_colors(dark_brightness);
     frame_stats::reset();
+    process_stats::reset();
     FRAME_REQUESTS.store(0, Ordering::Release);
     SIZE_READY.store(false, Ordering::Release);
     LIVE_PERF.store(0, Ordering::Release);

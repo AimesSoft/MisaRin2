@@ -9,6 +9,7 @@ use std::ops::Range;
 const WINDOW_MS: f64 = 44.0;
 const PREDICTION_LIFETIME_MS: f64 = 32.0;
 
+#[derive(Clone)]
 pub(crate) struct LiveStreamline {
     points: Vec<CubicSmoothSample>,
     fixed: usize,
@@ -23,6 +24,12 @@ impl LiveStreamline {
             fixed: 0,
             zoom: zoom.clamp(0.05, 64.0),
             arrival: MonotonicInstant::now(),
+        }
+    }
+
+    pub(super) fn update_contact(&mut self, sample: CubicSmoothSample) {
+        if let Some(last) = self.points.last_mut() {
+            *last = sample;
         }
     }
 
@@ -187,7 +194,9 @@ impl CoreState {
         session.last_radius = sample.radius;
         session.has_curve_control = true;
         session.streamline = Some(line);
-        crate::native_bridge::bump_pixel_revision();
+        if !self.active_doc().in_brush_preview() {
+            crate::native_bridge::bump_pixel_revision();
+        }
     }
 
     pub(super) fn finish_streamline(
@@ -219,21 +228,30 @@ impl CoreState {
         &mut self,
         present: impl FnOnce(&mut LiveDocument) -> R,
     ) -> R {
-        let active = self
-            .active_doc()
-            .active_stroke
-            .as_ref()
-            .and_then(|s| s.streamline.as_ref())
-            .is_some_and(|line| line.points.len() >= 2);
-        if !active {
+        let Some(stroke) = self.active_doc().active_stroke.as_ref() else {
+            return present(self.active_doc_mut());
+        };
+        let contacts = match &stroke.pressure_source {
+            super::PressureSource::Virtual(pen) => pen.preview(),
+            _ => Vec::new(),
+        };
+        if contacts.is_empty()
+            && !stroke
+                .streamline
+                .as_ref()
+                .is_some_and(|l| l.points.len() >= 2)
+        {
             return present(self.active_doc_mut());
         }
-        let mut session = self.active_doc_mut().active_stroke.take().unwrap();
-        let line = session.streamline.take().unwrap();
         let params = self.effective_brush_draw_params();
-        let last = line.points.len() - 1;
-        let age = line.arrival.elapsed().as_secs_f64() * 1000.0;
-        let prediction = line.prediction(age);
+        let mut session = self.active_doc_mut().active_stroke.take().unwrap();
+        if !self
+            .active_doc_mut()
+            .begin_brush_preview(&session.layer_id, params.is_hollow_active(session.is_erase))
+        {
+            self.active_doc_mut().active_stroke = Some(session);
+            return present(self.active_doc_mut());
+        }
         let checkpoint = (
             session.seed,
             session.dab_index,
@@ -242,38 +260,36 @@ impl CoreState {
             session.last_point,
             session.last_radius,
             session.hollow_stamp_points.len(),
-            session.taper_path_samples.len(),
             session.smudge_state.clone(),
         );
-        if !self
-            .active_doc_mut()
-            .begin_brush_preview(&session.layer_id, params.is_hollow_active(session.is_erase))
-        {
+        if contacts.is_empty() {
+            let line = session.streamline.take().unwrap();
+            let last = line.points.len() - 1;
+            let age = line.arrival.elapsed().as_secs_f64() * 1000.0;
+            line.draw(self, &mut session, line.fixed..last, params);
+            if let Some(tip) = line.prediction(age) {
+                let end = line.points[last];
+                let delta = tip.pos.sub(end.pos).scale(1.0 / 3.0);
+                self.draw_cubic_controls(
+                    &mut session,
+                    end,
+                    tip,
+                    end.pos.add(delta),
+                    tip.pos.sub(delta),
+                    None,
+                    params,
+                );
+                session.last_point = tip.pos;
+                crate::native_bridge::request_prediction_frame();
+            }
+            self.flush_stroke_end_stamp(&mut session, params, false);
             session.streamline = Some(line);
-            self.active_doc_mut().active_stroke = Some(session);
-            return present(self.active_doc_mut());
+        } else {
+            session = self.preview_pressure_contacts(session, contacts, params);
         }
-        line.draw(self, &mut session, line.fixed..last, params);
-        if let Some(tip) = prediction {
-            let end = line.points[last];
-            let delta = tip.pos.sub(end.pos).scale(1.0 / 3.0);
-            self.draw_cubic_controls(
-                &mut session,
-                end,
-                tip,
-                end.pos.add(delta),
-                tip.pos.sub(delta),
-                None,
-                params,
-            );
-            session.last_point = tip.pos;
-            crate::native_bridge::request_prediction_frame();
-        }
-        self.flush_stroke_end_stamp(&mut session, params);
         let frame = present(self.active_doc_mut());
         self.active_doc_mut().end_brush_preview();
-        let (seed, index, distance, residual, point, radius, hollow_len, taper_len, smudge) =
-            checkpoint;
+        let (seed, index, distance, residual, point, radius, hollow_len, smudge) = checkpoint;
         session.seed = seed;
         session.dab_index = index;
         session.stroke_distance_px = distance;
@@ -281,11 +297,90 @@ impl CoreState {
         session.last_point = point;
         session.last_radius = radius;
         session.hollow_stamp_points.truncate(hollow_len);
-        session.taper_path_samples.truncate(taper_len);
         session.smudge_state = smudge;
-        session.streamline = Some(line);
         self.active_doc_mut().active_stroke = Some(session);
         frame
+    }
+
+    // Preview pending raw input through the same stabilizer, pressure curve,
+    // spacing and brush as committed ink. Save only motion/filter state. The
+    // outer preview owns the tile transaction and the dab/paint checkpoint.
+    fn preview_pressure_contacts(
+        &mut self,
+        mut session: ActiveStrokeSession,
+        contacts: Vec<misa_rin_creative::virtual_pressure::Contact>,
+        params: BrushDrawParams,
+    ) -> ActiveStrokeSession {
+        let smoother = self.stroke_smoother.clone();
+        let perspective = self.active_doc().perspective.clone();
+        let filters = (
+            session.stabilizer.clone(),
+            session.speed_smoother.clone(),
+            session.streamline.clone(),
+        );
+        let motion = (
+            session.last_timestamp_ms,
+            session.prev_control_point,
+            session.prev_control_radius,
+            session.has_curve_control,
+            session.pending_start_stamp,
+            session.start_raw_pressure,
+            session.smoothed_stylus_pressure,
+            session.last_mapped_pressure,
+            session.last_drawing_speed,
+            session.last_drawing_angle,
+            session.last_tilt_x,
+            session.last_tilt_y,
+            session.last_barrel_rotation_deg,
+        );
+        let tool = if session.is_erase {
+            super::CanvasTool::Eraser
+        } else {
+            super::CanvasTool::Pen
+        };
+        self.active_doc_mut().active_stroke = Some(session);
+        for contact in contacts {
+            self.apply_virtual_contact(tool.clone(), contact, params);
+        }
+        session = self.active_doc_mut().active_stroke.take().unwrap();
+        if let Some(line) = session.streamline.take() {
+            if line.points.len() >= 2 {
+                line.draw(
+                    self,
+                    &mut session,
+                    line.fixed..line.points.len() - 1,
+                    params,
+                );
+            }
+        } else if self.stroke_smoother.cubic_enabled {
+            self.finish_cubic_smoothing(&mut session, params);
+        }
+        if !session.pending_start_stamp {
+            self.flush_stroke_end_stamp(&mut session, params, false);
+        }
+        self.active_doc_mut().perspective = perspective;
+        self.stroke_smoother = smoother;
+        (
+            session.stabilizer,
+            session.speed_smoother,
+            session.streamline,
+        ) = filters;
+        (
+            session.last_timestamp_ms,
+            session.prev_control_point,
+            session.prev_control_radius,
+            session.has_curve_control,
+            session.pending_start_stamp,
+            session.start_raw_pressure,
+            session.smoothed_stylus_pressure,
+            session.last_mapped_pressure,
+            session.last_drawing_speed,
+            session.last_drawing_angle,
+            session.last_tilt_x,
+            session.last_tilt_y,
+            session.last_barrel_rotation_deg,
+        ) = motion;
+        session
     }
 }
 

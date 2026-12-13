@@ -84,10 +84,6 @@ style! {
         border: accent,
         corner: 2,
     }
-    Stack.dynamics_badge {
-        background: fill.subtle,
-        corner: 2,
-    }
     Stack.view_group_frame {
         background: surface.canvas,
         border: control.border,
@@ -606,6 +602,133 @@ style! {
         hover: background(color(light: "#DC2626", dark: "#B91C1C")) + foreground(color(light: "#FFFFFF", dark: "#FFFFFF")),
         pressed: background(color(light: "#991B1B", dark: "#991B1B")) + foreground(color(light: "#FFFFFF", dark: "#FFFFFF")),
         disabled: foreground(disabled.foreground),
+    }
+
+    // --- Preferences Direction 1 (Darkroom Blueprint: PS left nav + right engineering form) ---
+    Stack.pref_modal_shell {
+        background: surface.panel,
+        border: control.border,
+        corner: 4,
+    }
+    Stack.pref_header_bar {
+        background: surface.panel,
+        corner: 0,
+    }
+    Stack.pref_sidebar_bg {
+        background: surface.canvas,
+        corner: 0,
+    }
+    Stack.pref_content_bg {
+        background: surface.panel,
+        corner: 0,
+    }
+    Stack.pref_footer_bar {
+        background: surface.canvas,
+        corner: 0,
+    }
+    Stack.pref_rule_line {
+        background: control.border,
+        corner: 0,
+    }
+    Stack.pref_nav_row_active {
+        background: selection.background,
+        corner: 0,
+    }
+    Stack.pref_nav_row_idle {
+        corner: 0,
+    }
+    Button.pref_nav_btn_active {
+        foreground: selection.foreground,
+        corner: 0,
+        padding: 0,
+        hover: background(selection.background) + foreground(selection.foreground),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
+    }
+    Button.pref_nav_btn_idle {
+        foreground: text.secondary,
+        corner: 0,
+        padding: 0,
+        hover: background(surface.raised) + foreground(text.primary),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
+    }
+    Stack.pref_seg_frame {
+        background: surface.canvas,
+        border: control.border,
+        corner: 2,
+    }
+    Button.pref_seg_active {
+        background: accent,
+        foreground: on_accent,
+        corner: 0,
+        padding: 4,
+        hover: background(selection.foreground) + foreground(on_accent),
+        pressed: background(text.primary) + foreground(on_accent),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
+    }
+    Button.pref_seg_idle {
+        foreground: text.secondary,
+        corner: 0,
+        padding: 4,
+        hover: background(surface.raised) + foreground(text.primary),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
+    }
+    Stack.pref_swatch_white {
+        background: color(light: "#FFFFFF", dark: "#FFFFFF"),
+        border: control.border,
+        corner: 1,
+    }
+    Stack.pref_swatch_gray {
+        background: color(light: "#D8D8D8", dark: "#D8D8D8"),
+        border: control.border,
+        corner: 1,
+    }
+    Stack.pref_swatch_dark {
+        background: color(light: "#282828", dark: "#282828"),
+        border: control.border,
+        corner: 1,
+    }
+    Stack.pref_swatch_tone_deep {
+        background: color(light: "#272727", dark: "#272727"),
+        border: control.border,
+        corner: 1,
+    }
+    Stack.pref_swatch_tone_bal {
+        background: color(light: "#323232", dark: "#323232"),
+        border: control.border,
+        corner: 1,
+    }
+    Stack.pref_swatch_tone_soft {
+        background: color(light: "#3F3F3F", dark: "#3F3F3F"),
+        border: control.border,
+        corner: 1,
+    }
+    Stack.pref_diag_terminal {
+        background: surface.canvas,
+        border: control.border,
+        corner: 2,
+    }
+    Stack.pref_table_frame {
+        background: surface.canvas,
+        border: control.border,
+        corner: 2,
+    }
+    Stack.pref_conflict_banner {
+        background: color(light: "#FEE2E2", dark: "#3F1D1D"),
+        border: color(light: "#DC2626", dark: "#EF4444"),
+        corner: 2,
+    }
+    Button.pref_danger_btn {
+        background: fill.subtle,
+        foreground: text.primary,
+        border: control.border,
+        corner: 2,
+        padding: 6,
+        hover: background(color(light: "#FEE2E2", dark: "#4A1E1E")) + foreground(color(light: "#D93025", dark: "#EF4444")) + border(color(light: "#D93025", dark: "#EF4444")),
+        pressed: background(color(light: "#FECACA", dark: "#5C2222")) + foreground(color(light: "#B91C1C", dark: "#FCA5A5")) + border(color(light: "#B91C1C", dark: "#F87171")),
+        disabled: background(disabled.surface) + foreground(disabled.foreground) + border(control.border),
     }
 }
 

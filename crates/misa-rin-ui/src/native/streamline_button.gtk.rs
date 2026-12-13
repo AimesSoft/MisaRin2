@@ -9,15 +9,21 @@ fn gray(cr: &cairo::Context, value: u8) {
     cr.set_source_rgb(v, v, v);
 }
 
-fn stroke(cr: &cairo::Context, t: f64) {
+fn stroke(cr: &cairo::Context, t: f64, pressure: bool, width: f64) {
     let mut lower = [(0.0, 0.0); 57];
     cr.new_path();
     for (i, bottom) in lower.iter_mut().enumerate() {
         let u = i as f64 / 56.0;
         let env = (PI * u).sin();
-        let x = 39.0 + 38.0 * u;
-        let y = 14.0 - 3.9 * (2.0 * PI * u).sin() + 2.55 * (1.0 - t) * env * (9.0 * PI * u).sin();
-        let r = 0.5 + 1.1 * env * (0.65 + 0.35 * t);
+        let x = width - 67.0 + 38.0 * u;
+        let (y, r) = if pressure {
+            (17.0 - 6.0 * u, 1.5 * (1.0 - t) + 3.5 * t * env)
+        } else {
+            (
+                14.0 - 3.9 * (2.0 * PI * u).sin() + 2.55 * (1.0 - t) * env * (9.0 * PI * u).sin(),
+                0.5 + 1.1 * env * (0.65 + 0.35 * t),
+            )
+        };
         if i == 0 {
             cr.move_to(x, y - r);
         } else {
@@ -52,6 +58,20 @@ pub fn build(props: Props, actions: Actions, _: Theme) -> impl IsA<gtk::Widget> 
             installed.set(true);
         }
     });
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    row.append(&stroke_switch(props.clone(), actions.clone(), false));
+    row.append(&stroke_switch(props, actions, true));
+    row
+}
+
+fn stroke_switch(props: Props, actions: Actions, pressure: bool) -> gtk::ToggleButton {
+    let (width, checked, label, text, hint, set) = if pressure {
+        (130, props.virtual_pressure, props.virtual_pressure_label,
+         props.pressure_caption, props.pressure_hint, actions.set_virtual_pressure)
+    } else {
+        (106, props.pen_streamline, props.pen_streamline_label,
+         props.caption, props.hint, actions.set_pen_streamline)
+    };
     let button = gtk::ToggleButton::new();
     button.add_css_class("misa-streamline");
     // Keep drawing shortcuts active after a pen/mouse click. Tab still focuses
@@ -59,7 +79,7 @@ pub fn build(props: Props, actions: Actions, _: Theme) -> impl IsA<gtk::Widget> 
     button.set_focus_on_click(false);
     button.set_focusable(true);
     button.set_cursor_from_name(Some("pointer"));
-    button.set_size_request(106, 28);
+    button.set_size_request(width, 28);
     let area = gtk::DrawingArea::new();
     area.set_can_target(false);
     let face = gtk::Overlay::new();
@@ -108,12 +128,13 @@ pub fn build(props: Props, actions: Actions, _: Theme) -> impl IsA<gtk::Widget> 
     let progress = Rc::new(Cell::new(0.0_f64));
     {
         let progress = progress.clone();
-        area.set_draw_func(move |_, cr, width, height| {
+        let width = f64::from(width);
+        area.set_draw_func(move |_, cr, w, height| {
             // The button owns the one-pixel border.
-            cr.translate((width as f64 - 106.0) / 2.0, (height as f64 - 28.0) / 2.0);
-            stroke(cr, progress.get());
+            cr.translate((w as f64 - width) / 2.0, (height as f64 - 28.0) / 2.0);
+            stroke(cr, progress.get(), pressure, width);
             gray(cr, 0x52);
-            cr.rectangle(82.0, 5.0, 1.0, 18.0);
+            cr.rectangle(width - 24.0, 5.0, 1.0, 18.0);
             let _ = cr.fill();
         });
     }
@@ -124,7 +145,7 @@ pub fn build(props: Props, actions: Actions, _: Theme) -> impl IsA<gtk::Widget> 
         let applying_model = applying_model.clone();
         button.connect_toggled(move |b| {
             if !applying_model.get() {
-                (actions.set_pen_streamline)(b.is_active());
+                set(b.is_active());
             }
         });
     }
@@ -135,12 +156,12 @@ pub fn build(props: Props, actions: Actions, _: Theme) -> impl IsA<gtk::Widget> 
         let Some(button) = weak_button.upgrade() else {
             return;
         };
-        let on = (props.pen_streamline)();
-        let title = (props.pen_streamline_label)();
-        let hint = (props.hint)();
+        let on = checked();
+        let title = label();
+        let hint = hint();
         let on_text = (props.on_text)();
         let off_text = (props.off_text)();
-        caption.set_text(&(props.caption)());
+        caption.set_text(&text());
         status.set_text(if on { &on_text } else { &off_text });
         button.update_property(&[
             gtk::accessible::Property::Label(&title),

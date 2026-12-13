@@ -300,7 +300,7 @@ fn streamline_defaults_on_and_preserves_explicit_off_after_restart() {
 }
 
 #[test]
-fn test_pen_streamline_sharp_peak_shift_line_and_guards() {
+fn test_pen_streamline_virtual_pressure_shift_line_and_guards() {
     let _guard = TEST_BRIDGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("pen_feel");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
@@ -312,10 +312,10 @@ fn test_pen_streamline_sharp_peak_shift_line_and_guards() {
     engine.set_pen_size(10.0).unwrap();
     engine.set_pen_antialias_level(4).unwrap();
     engine.set_streamline_strength(0.6).unwrap();
-    engine.set_auto_sharp_peak(true).unwrap();
+    engine.set_simulate_pressure(true).unwrap();
     engine.select_tool(CanvasTool::Pen).unwrap();
 
-    // 1. Stroke with streamline + sharp peak + real monotonic timestamps.
+    // 1. Stroke with streamline + virtual pressure + real monotonic timestamps.
     assert_eq!(
         misarin_bridge_pointer_event(POINTER_DOWN, 16.0, 20.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 100.0),
         1

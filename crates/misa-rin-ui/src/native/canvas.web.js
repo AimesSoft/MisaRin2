@@ -33,7 +33,6 @@ const FLAG_MIRROR_PREVIEW = 1 << 2;
 const FLAG_BLACK_WHITE_PREVIEW = 1 << 3;
 const FLAG_HAS_ACTIVE_OVERLAY = 1 << 4;
 const FLAG_IS_SPRAYING = 1 << 5;
-const FLAG_PERF_OVERLAY_ENABLED = 1 << 6;
 
 const TEXT_ACTION_LEFT = 1;
 const TEXT_ACTION_RIGHT = 2;
@@ -599,7 +598,6 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     blackWhitePreview: false,
     hasActiveOverlay: false,
     isSpraying: false,
-    perfOverlayEnabled: false,
     touchDrawingEnabled: true,
     stylusPressureEnabled: true,
     isDark: true,
@@ -672,12 +670,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     thumbFlushTimer: 0,
     resizeRafId: 0,
 
-    // Perf telemetry sliding window
     lastFrameTime: performance.now(),
-    perfWindowStart: performance.now(),
-    perfFrameCount: 0,
-    perfLastReportAt: performance.now(),
-    perfLastFrameUs: 0,
   };
 
   function nowMs() {
@@ -1227,7 +1220,6 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     const blackWhitePreview = (flags & FLAG_BLACK_WHITE_PREVIEW) !== 0;
     const hasActiveOverlay = (flags & FLAG_HAS_ACTIVE_OVERLAY) !== 0;
     const isSpraying = (flags & FLAG_IS_SPRAYING) !== 0;
-    const perfOverlayEnabled = (flags & FLAG_PERF_OVERLAY_ENABLED) !== 0;
 
     const viewportTransformChanged =
       vpRev !== state.lastViewportRev ||
@@ -1264,7 +1256,6 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     state.blackWhitePreview = blackWhitePreview;
     state.hasActiveOverlay = hasActiveOverlay;
     state.isSpraying = isSpraying;
-    state.perfOverlayEnabled = perfOverlayEnabled;
     state.darkCanvasBgRgb = darkCanvasRgb;
     state.darkRulerBgRgb = darkRulerRgb;
     state.lastViewportRev = vpRev;
@@ -3552,6 +3543,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
     const bridge = getBridge();
     if (bridge) {
+      bridge.frameTick(now);
       // Continuous spray emission while holding pointer down
       if ((state.activeDrawing && activeTool() === "spray") || state.isSpraying) {
         if (typeof bridge.sprayTick === "function" && bridge.sprayTick(nowMs())) {
@@ -3584,7 +3576,6 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     }
 
     if (state.needsGlDraw || state.needsOverlayDraw) {
-      const t0 = performance.now();
       if (useWebGL2) {
         if (state.needsGlDraw) {
           renderGlFrame();
@@ -3594,25 +3585,6 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
         }
       } else {
         renderFrame2D();
-      }
-      state.perfLastFrameUs = Math.max(1, (performance.now() - t0) * 1000);
-      state.perfFrameCount += 1;
-    }
-
-    // Periodic FPS / frame-time telemetry reporting
-    if (bridge && typeof bridge.reportPerf === "function") {
-      const elapsed = now - state.perfWindowStart;
-      if (elapsed >= 500) {
-        const fps = state.perfFrameCount > 0 ? (state.perfFrameCount * 1000) / elapsed : 0;
-        if (state.perfOverlayEnabled || now - state.perfLastReportAt >= 1000) {
-          bridge.reportPerf(
-            Math.round(fps * 10),
-            Math.round(state.perfLastFrameUs)
-          );
-          state.perfLastReportAt = now;
-        }
-        state.perfWindowStart = now;
-        state.perfFrameCount = 0;
       }
     }
   }

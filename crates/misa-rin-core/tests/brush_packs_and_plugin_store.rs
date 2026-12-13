@@ -2,7 +2,7 @@
 //! 1. Plugin store brush pack upload (`.mrb` / `.kpp` / `.bundle`) -> `plugins.json` update ->
 //!    SHA-256 verification -> install -> multi-brush rendering.
 //! 2. Multi-brush plugin pack complete lifecycle: install -> enable/disable -> restart -> uninstall.
-//! 3. `Airbrush_eraser` erasure under both mouse simulated pressure (`TaperEnds`, drag + click)
+//! 3. `Airbrush_eraser` erasure under both mouse simulated pressure (legacy profile, drag + click)
 //!    and stylus hardware pressure, plus `Airbrush_linear` & special blend-mode visibility/previews.
 //! 4. Optional full external brush pack corpus verification via `MISARIN_EXTERNAL_BRUSH_PACKS_DIR`.
 
@@ -676,7 +676,7 @@ fn test_airbrush_eraser_mouse_simulated_pressure_and_stylus_erase_clearly() {
     core.prefs.streamline_strength = 0.0;
     core.prefs.stroke_stabilizer_strength = 0.0;
 
-    // --- Case 1: Mouse with simulated pressure (`TaperEnds`) horizontal drag ---
+    // --- Case 1: Mouse with simulated pressure (legacy `TaperEnds` preference) horizontal drag ---
     fill_active_layer(&mut core, 0xFFE6_4238);
     core.prefs.simulate_pen_pressure = true;
     core.prefs.pen_pressure_profile = PrefPressureProfile::TaperEnds;
@@ -727,10 +727,10 @@ fn test_airbrush_eraser_mouse_simulated_pressure_and_stylus_erase_clearly() {
     let mouse_drop = 255 - mouse_mid_alpha;
     assert!(
         mouse_drop >= 80,
-        "Airbrush_eraser under mouse simulated pressure (TaperEnds) must erase center alpha by >= 80, got drop={mouse_drop} (alpha={mouse_mid_alpha})"
+        "Airbrush_eraser under mouse simulated pressure (legacy TaperEnds preference) must erase center alpha by >= 80, got drop={mouse_drop} (alpha={mouse_mid_alpha})"
     );
 
-    // --- Case 2: Mouse single click under simulated pressure (`TaperEnds`) ---
+    // --- Case 2: Mouse single click under simulated pressure (legacy `TaperEnds` preference) ---
     fill_active_layer(&mut core, 0xFFE6_4238);
     core.handle_pointer_event_detailed_ext(
         POINTER_DOWN,
@@ -764,7 +764,7 @@ fn test_airbrush_eraser_mouse_simulated_pressure_and_stylus_erase_clearly() {
     let click_drop = 255 - click_center_alpha;
     assert!(
         click_drop >= 80,
-        "Airbrush_eraser mouse single click under TaperEnds must erase center alpha by >= 80, got drop={click_drop} (alpha={click_center_alpha})"
+        "Airbrush_eraser mouse single click with legacy TaperEnds preference must erase center alpha by >= 80, got drop={click_drop} (alpha={click_center_alpha})"
     );
 
     // --- Case 3: Stylus hardware pressure (`DEVICE_STYLUS`) drag ---

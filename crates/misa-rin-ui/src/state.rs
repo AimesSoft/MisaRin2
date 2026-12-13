@@ -367,9 +367,7 @@ pub struct StudioDraft {
     #[initial(36.0)]
     pub text_size_input: f64,
     pub text_typo_pop_open: bool,
-    pub aa_pop_open: bool,
     pub bkt_aa_pop_open: bool,
-    pub dynamics_pop_open: bool,
     pub persp_pop_open: bool,
     pub symmetry_pop_open: bool,
     pub brush_pop_open: bool,
@@ -416,6 +414,29 @@ pub struct StudioDraft {
     pub pixel_image_refresh_tick: i64,
     pub anime_pose_tab: AnimePoseTab,
     pub export_anime_pose_path: String,
+
+    // --- Preferences redesign (Direction 1) session drafts ---
+    pub pref_search: String,
+    pub pref_diag_entry: String,
+    #[initial(0.5)]
+    pub pref_brightness_draft: f64,
+    pub pref_brightness_active: bool,
+    #[initial(1.0)]
+    pub pref_gamma_draft: f64,
+    pub pref_gamma_active: bool,
+    #[initial(1920)]
+    pub pref_width_draft: i64,
+    pub pref_width_active: bool,
+    #[initial(1080)]
+    pub pref_height_draft: i64,
+    pub pref_height_active: bool,
+    #[initial(30)]
+    pub pref_history_draft: i64,
+    pub pref_history_active: bool,
+    #[initial(500)]
+    pub pref_autosave_draft: i64,
+    pub pref_autosave_active: bool,
+    pub pref_custom_tip_name: String,
 }
 
 /// Dedicated per-window session state for the floating Reference Image utility window.

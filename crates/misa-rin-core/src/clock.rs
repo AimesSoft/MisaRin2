@@ -7,6 +7,14 @@
 use std::ops::{Add, Sub};
 use std::time::Duration;
 
+// Date.now() has whole-millisecond precision, too coarse for brush input.
+#[cfg(target_family = "wasm")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = performance, js_name = now)]
+    pub(crate) fn performance_now_ms() -> f64;
+}
+
 #[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MonotonicInstant {

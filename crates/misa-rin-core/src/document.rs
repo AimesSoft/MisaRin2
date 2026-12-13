@@ -32,9 +32,8 @@ use misa_rin_creative::{
     CanvasTextOrientation as CreativeTextOrientation, CurveControlPoint, CurveInterpolationMode,
     CurvePenPath, FreeTransformState, PerspectiveGuide,
     PerspectiveGuideMode as CreativePerspectiveMode, Point2, Rect2D, RenderedTextBitmap,
-    ShapeGenerator, ShapeToolVariant, SplatterSprayEngine, SplatterSpraySettings, StrokeDynamics,
-    StrokePressureProfile as CreativePressureProfile, StrokePressureSimulator, StrokeStabilizer,
-    TextEngine, TextLayoutGeometry,
+    ShapeGenerator, ShapeToolVariant, SplatterSprayEngine, SplatterSpraySettings, StrokeStabilizer,
+    TextEngine, TextLayoutGeometry, VirtualPressure,
 };
 use misa_rin_engine::{
     api::{
@@ -67,7 +66,7 @@ use misa_rin_formats::{
 };
 use misa_rin_protocol::misarin::{
     BlendMode, CanvasAnchor, FilterKind, FilterSessionState, FreeTransformViewState, LayerSummary,
-    PerspectiveMode, PerspectiveState, PressureProfile, ResampleMode, SelectionShape,
+    PerspectiveMode, PerspectiveState, ResampleMode, SelectionShape,
     SelectionState, ShapeVariant, SwallowColorLineMode, SymmetryMode, SymmetryState, TextAlign,
     TextOrientation,
 };
@@ -296,7 +295,6 @@ pub struct BrushDrawParams {
     pub hollow_enabled: bool,
     pub hollow_ratio: f32,
     pub hollow_erase_occluded_parts: bool,
-    pub auto_sharp_taper: bool,
     pub snap_to_pixel: bool,
     pub screentone_enabled: bool,
     pub screentone_spacing: f32,
@@ -375,7 +373,6 @@ impl BrushDrawParams {
             hollow_enabled: preset.hollow_enabled,
             hollow_ratio: preset.hollow_ratio.clamp(0.0, 1.0) as f32,
             hollow_erase_occluded_parts: preset.hollow_erase_occluded_parts,
-            auto_sharp_taper: preset.auto_sharp_taper,
             snap_to_pixel: preset.snap_to_pixel,
             screentone_enabled: preset.screentone_enabled,
             screentone_spacing: preset.screentone_spacing as f32,
@@ -979,6 +976,20 @@ pub struct CurvePenInteractiveState {
     pub placing_segment: bool,
 }
 
+/// The pressure source belongs to one contact. Keep the last raw reading
+/// when a tablet temporarily loses proximity during a stroke.
+pub(crate) enum PressureSource {
+    Constant,
+    Stylus(f64),
+    Virtual(VirtualPressure),
+}
+
+impl PressureSource {
+    pub(crate) fn enabled(&self) -> bool {
+        !matches!(self, Self::Constant)
+    }
+}
+
 /// Active interactive pointer stroke session (used by `native_bridge`).
 pub struct ActiveStrokeSession {
     pub layer_id: String,
@@ -986,7 +997,7 @@ pub struct ActiveStrokeSession {
     pub last_point: Point2,
     pub last_radius: f32,
     pub last_timestamp_ms: f64,
-    pub uses_device_pressure: bool,
+    pub(crate) pressure_source: PressureSource,
     pub prev_control_point: Point2,
     pub prev_control_radius: f32,
     pub has_curve_control: bool,
@@ -1000,16 +1011,10 @@ pub struct ActiveStrokeSession {
     pub stroke_color_argb: u32,
     pub base_radius: f64,
     pub anchor_point: Point2,
-    pub dynamics: StrokeDynamics,
-    pub pressure_simulator: StrokePressureSimulator,
-    pub waiting_for_first_move: bool,
     pub pending_start_stamp: bool,
     pub start_raw_pressure: f64,
     pub smoothed_stylus_pressure: Option<f64>,
-    pub sharp_peak_enabled: bool,
     pub(crate) streamline: Option<crate::core_state::LiveStreamline>,
-    pub taper_ends_recording: bool,
-    pub taper_path_samples: Vec<f32>,
     pub pre_stroke_pixels: Option<Arc<Vec<u32>>>,
     pub scratch_stamp_points: Vec<StampPoint>,
     pub hollow_stamp_points: Vec<StampPoint>,
@@ -1893,6 +1898,10 @@ impl LiveDocument {
                 }
             }
         }
+    }
+
+    pub(crate) fn in_brush_preview(&self) -> bool {
+        self.brush_preview.is_some()
     }
 
     pub(crate) fn begin_brush_preview(&mut self, layer_id: &str, hollow: bool) -> bool {
@@ -8000,14 +8009,6 @@ pub fn blend_from_rin(mode: CanvasLayerBlendMode) -> BlendMode {
         CanvasLayerBlendMode::Saturation => BlendMode::Saturation,
         CanvasLayerBlendMode::Color => BlendMode::Color,
         CanvasLayerBlendMode::Luminosity => BlendMode::Luminosity,
-    }
-}
-
-pub fn pressure_profile_to_creative(p: PressureProfile) -> CreativePressureProfile {
-    match p {
-        PressureProfile::TaperEnds => CreativePressureProfile::TaperEnds,
-        PressureProfile::TaperCenter => CreativePressureProfile::TaperCenter,
-        PressureProfile::Auto => CreativePressureProfile::Auto,
     }
 }
 

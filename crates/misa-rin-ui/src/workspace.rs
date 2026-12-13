@@ -632,7 +632,7 @@ pub fn phone_workspace(
                 }
                 Divider
 
-                // Compact sub-info strip (zoom · resolution | tool)
+                // Compact sub-info strip (zoom · resolution | FPS · stroke latency | tool)
                 Stack(variant: status_strip, height: 22) {
                     Row(gap: 6, padding_x: 8, padding_y: 0, height: 22, align: center) {
                         Text(
@@ -650,6 +650,23 @@ pub fn phone_workspace(
                             emphasis: secondary,
                             lines: 1,
                         )
+                        Divider
+                        if app.perf.fps > 0.0 {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "{fps} FPS · {lat}",
+                                    "zh-Hant" => "{fps} FPS · {lat}",
+                                    "en" => "{fps} FPS · {lat}",
+                                    "ja" => "{fps} FPS · {lat}",
+                                    "ko" => "{fps} FPS · {lat}";
+                                    fps: app.perf.fps,
+                                    lat: app.perf.stroke_latency_label
+                                },
+                                style: code,
+                                emphasis: secondary,
+                                lines: 1,
+                            )
+                        }
                         Spacer
                         Text(
                             content: tr! {
@@ -919,7 +936,7 @@ pub fn phone_workspace(
 }
 
 /// Bottom 26px micro status bar matching r3/pc.png & r3/ipad.png:
-/// `{zoom}× · {w} × {h} px · {deg}°` | `历史 {u}/{r}` | status notice | right bare `轮盘` `色卡` `双栏`.
+/// `{zoom}× · {w} × {h} px · {deg}°` | `历史 {u}/{r}` | FPS · frame interval · stroke latency | status notice | right bare `轮盘` `色卡` `双栏`.
 #[component]
 pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
@@ -956,7 +973,48 @@ pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                     emphasis: secondary,
                     lines: 1,
                 )
-                Text(content: app.status_notice, style: caption2, emphasis: secondary, lines: 1)
+                Divider
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "帧率与笔触延迟", "zh-Hant" => "幀率與筆觸延遲",
+                        "en" => "Frame Rate and Stroke Latency", "ja" => "フレームレートと描画遅延", "ko" => "프레임 속도 및 획 지연"
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "帧率和帧间隔按最近半秒的界面刷新回调计算。笔触延迟是引擎处理最近一次绘画输入的耗时，不含屏幕显示时间。",
+                        "zh-Hant" => "幀率與幀間隔依最近半秒的介面更新回呼計算。筆觸延遲是引擎處理最近一次繪畫輸入的耗時，不含螢幕顯示時間。",
+                        "en" => "Frame rate and interval use the last half second of display callbacks. Stroke latency measures the last paint input processed by the engine, excluding display time.",
+                        "ja" => "直近の0.5秒の画面更新からフレームレートと間隔を算出します。描画遅延は最後の描画入力の処理時間で、画面表示時間は含みません。",
+                        "ko" => "최근 0.5초의 화면 갱신을 기준으로 프레임 속도와 간격을 계산합니다. 획 지연은 화면 표시 시간을 제외한 마지막 그리기 입력 처리 시간입니다."
+                    },
+                ) {
+                    Row(gap: 0, align: center) {
+                        if app.perf.fps > 0.0 {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "{fps} FPS · {frame} ms/帧 · 笔触延迟 {lat}",
+                                    "zh-Hant" => "{fps} FPS · {frame} ms/幀 · 筆觸延遲 {lat}",
+                                    "en" => "{fps} FPS · {frame} ms/frame · Stroke latency {lat}",
+                                    "ja" => "{fps} FPS · {frame} ms/フレーム · 描画遅延 {lat}",
+                                    "ko" => "{fps} FPS · {frame} ms/프레임 · 획 지연 {lat}";
+                                    fps: app.perf.fps,
+                                    frame: app.perf.frame_interval_ms,
+                                    lat: app.perf.stroke_latency_label
+                                },
+                                style: code,
+                                emphasis: secondary,
+                                lines: 1,
+                            )
+                        } else {
+                            Text(
+                                content: tr! { "zh-Hans" => "— FPS", "zh-Hant" => "— FPS", "en" => "— FPS", "ja" => "— FPS", "ko" => "— FPS" },
+                                style: code, emphasis: secondary, lines: 1,
+                            )
+                        }
+                    }
+                }
+                if app.status_notice != "" {
+                    Text(content: app.status_notice, style: caption2, emphasis: secondary, lines: 1)
+                }
                 Spacer
                 Tooltip(
                     content: tr! {

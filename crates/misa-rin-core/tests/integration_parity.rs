@@ -668,7 +668,7 @@ fn test_scalar_dialog_bindings_roundtrip_for_all_six_panels() {
         )
         .unwrap();
     engine
-        .set_brush_draft_rotation(true, false, 0.65, true, true)
+        .set_brush_draft_rotation(true, false, 0.65, true)
         .unwrap();
     engine.set_brush_draft_hollow(true, 0.42, true).unwrap();
     engine
@@ -687,7 +687,8 @@ fn test_scalar_dialog_bindings_roundtrip_for_all_six_panels() {
     assert_eq!(saved.antialias_level, 5);
     assert!(saved.hollow_enabled && (saved.hollow_ratio - 0.42).abs() < 1e-6);
     assert!(saved.screentone_enabled && (saved.screentone_rotation - 60.0).abs() < 1e-6);
-    assert!(saved.auto_sharp_taper && saved.snap_to_pixel);
+    assert!(saved.random_rotation && !saved.smooth_rotation && saved.snap_to_pixel);
+    assert!((saved.rotation_jitter - 0.65).abs() < 1e-6);
     let mrb_path = dir.join("custom_cel.mrb");
     engine
         .export_brush_file(saved_id, mrb_path.to_string_lossy().into_owned())

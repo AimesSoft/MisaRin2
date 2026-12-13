@@ -199,21 +199,21 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
             // Contextual floating overlays inside the canvas stage
             Column(gap: 6, padding: 8) {
                 // 1. Performance & stroke latency telemetry HUD
-                if app.perf.enabled {
+                if app.perf.enabled && app.perf.fps > 0.0 {
                     Row(gap: 0, align: top) {
                         Spacer
                         Stack(variant: hud_panel) {
                             Row(gap: 8, padding_x: 10, padding_y: 4, align: center) {
                                 Text(
                                     content: tr! {
-                                        "zh-Hans" => "FPS {fps} · CPU {cpu}% · 延迟 {lat} ms · Rev {rev}",
-                                        "zh-Hant" => "FPS {fps} · CPU {cpu}% · 延遲 {lat} ms · Rev {rev}",
-                                        "en" => "FPS {fps} · CPU {cpu}% · Latency {lat} ms · Rev {rev}",
-                                        "ja" => "FPS {fps} · CPU {cpu}% · 遅延 {lat} ms · Rev {rev}",
-                                        "ko" => "FPS {fps} · CPU {cpu}% · 지연 {lat} ms · Rev {rev}";
+                                        "zh-Hans" => "FPS {fps} · CPU {cpu}% · 延迟 {lat} · Rev {rev}",
+                                        "zh-Hant" => "FPS {fps} · CPU {cpu}% · 延遲 {lat} · Rev {rev}",
+                                        "en" => "FPS {fps} · CPU {cpu}% · Latency {lat} · Rev {rev}",
+                                        "ja" => "FPS {fps} · CPU {cpu}% · 遅延 {lat} · Rev {rev}",
+                                        "ko" => "FPS {fps} · CPU {cpu}% · 지연 {lat} · Rev {rev}";
                                         fps: app.perf.fps,
                                         cpu: app.perf.cpu_percent,
-                                        lat: app.perf.stroke_latency_ms,
+                                        lat: app.perf.stroke_latency_label,
                                         rev: app.perf.canvas_revision
                                     },
                                     style: code,

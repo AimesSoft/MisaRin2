@@ -297,7 +297,7 @@ impl LocaleOverride {
     }
 }
 
-/// 模拟压感轮廓。
+/// 旧版模拟压感轮廓。保留二进制偏好设置中的原始字段，绘制时不再使用。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum StrokePressureProfile {
@@ -452,6 +452,7 @@ pub struct AppPreferences {
     pub pen_antialias_level: u8,
     pub stylus_pressure_enabled: bool,
     pub stylus_pressure_curve: f64,
+    /// 兼容旧存档的保留位，不参与笔触生成。
     pub auto_sharp_peak_enabled: bool,
     pub pen_stroke_slider_range: PenStrokeSliderRange,
     pub spray_stroke_slider_range: PenStrokeSliderRange,

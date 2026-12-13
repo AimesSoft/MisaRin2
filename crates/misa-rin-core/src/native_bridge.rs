@@ -14,6 +14,7 @@
 //! - `misarin_bridge_revision() -> u64`
 //! - `misarin_bridge_viewport_revision() -> u64`
 //! - `misarin_bridge_read_viewport(out_vp) -> i32`
+//! - `misarin_bridge_frame_tick(timestamp_ms) -> fps_x10`
 //! - `misarin_bridge_report_perf(fps_x10, frame_time_us)`
 //!
 //! Android JNI Exports (`#[cfg(target_os = "android")]`):
@@ -23,6 +24,7 @@
 //! - `nativeGesture`
 //! - `nativeOverlayJson`
 //! - `nativeRevision`
+//! - `nativeFrameTick`
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -55,12 +57,13 @@ static DARK_CANVAS_BG_RGB: AtomicU32 = AtomicU32::new(0x0028_2828);
 static DARK_RULER_BG_RGB: AtomicU32 = AtomicU32::new(0x0032_3232);
 static BRIDGE_EPOCH: OnceLock<MonotonicInstant> = OnceLock::new();
 static GESTURE_UI_SYNC_NEEDED: AtomicBool = AtomicBool::new(false);
-static LIVE_FPS_X10: AtomicU32 = AtomicU32::new(0);
-static LIVE_FRAME_TIME_US: AtomicU32 = AtomicU32::new(0);
-static PERF_OVERLAY_ENABLED: AtomicBool = AtomicBool::new(false);
-static LAST_PERF_WAKE_MS: AtomicU64 = AtomicU64::new(0);
+mod frame_stats;
+pub use frame_stats::frame_tick;
+
+// Pack both measurements so the status bar never mixes consecutive windows.
+static LIVE_PERF: AtomicU64 = AtomicU64::new(0);
 static PERF_WAKE_PENDING: AtomicBool = AtomicBool::new(false);
-const PERF_WAKE_THROTTLE_MS: u64 = 500;
+static STROKE_LATENCY_DIRTY: AtomicBool = AtomicBool::new(false);
 static LAST_HSV_WAKE_MS: AtomicU64 = AtomicU64::new(0);
 #[cfg(not(target_family = "wasm"))]
 static HSV_TRAILING_SCHEDULED: AtomicBool = AtomicBool::new(false);
@@ -161,7 +164,7 @@ fn waker_slot() -> &'static RwLock<Option<Waker>> {
 
 /// Register the active `CoreState` instance for the in-process `NativeView` bridge.
 pub fn register_core(core: Arc<Mutex<CoreState>>) {
-    let (dark_brightness, show_fps_overlay, text_editing, has_live_ref) = {
+    let (dark_brightness, text_editing, has_live_ref) = {
         let guard = core
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
@@ -172,13 +175,15 @@ pub fn register_core(core: Arc<Mutex<CoreState>>) {
         });
         (
             guard.appearance_tuning.dark_brightness,
-            guard.prefs.show_fps_overlay,
             guard.is_text_editing_active(),
             has_live,
         )
     };
     sync_dark_palette_colors(dark_brightness);
-    set_perf_overlay_enabled(show_fps_overlay);
+    frame_stats::reset();
+    LIVE_PERF.store(0, Ordering::Release);
+    PERF_WAKE_PENDING.store(false, Ordering::Release);
+    STROKE_LATENCY_DIRTY.store(false, Ordering::Release);
     sync_text_editing_flag_value(text_editing);
     set_has_live_canvas_ref(has_live_ref);
     GESTURE_UI_SYNC_NEEDED.store(false, Ordering::Release);
@@ -351,49 +356,42 @@ fn wake_engine_ref_throttled() {
     }
 }
 
-/// Mirror `prefs.show_fps_overlay` into a lock-free atomic so `misarin_bridge_report_perf`
-/// performs zero engine wakeups when the perf overlay is disabled.
-pub fn set_perf_overlay_enabled(enabled: bool) {
-    PERF_OVERLAY_ENABLED.store(enabled, Ordering::Release);
-    if !enabled {
-        PERF_WAKE_PENDING.store(false, Ordering::Release);
-    }
+pub(crate) fn live_sample() -> (u32, u32) {
+    let sample = LIVE_PERF.load(Ordering::Acquire);
+    ((sample >> 32) as u32, sample as u32)
 }
 
-/// Read the latest live presenter FPS reported by the native canvas (`fps_x10 / 10.0`).
-#[inline]
 pub fn live_fps() -> f64 {
-    (LIVE_FPS_X10.load(Ordering::Acquire) as f64) / 10.0
+    f64::from(live_sample().0) / 10.0
 }
 
-/// Read the latest live presenter frame time in microseconds.
-#[inline]
 pub fn live_frame_time_us() -> u32 {
-    LIVE_FRAME_TIME_US.load(Ordering::Acquire)
+    live_sample().1
 }
 
-/// Consume the lock-free pending perf-overlay refresh flag inside `MisaRinEngine::wake()`.
-#[inline]
+pub(crate) fn frame_interval_tenths_ms(us: u32) -> u32 {
+    us.saturating_add(50) / 100
+}
+
 pub(crate) fn take_perf_wake_pending() -> bool {
     PERF_WAKE_PENDING.swap(false, Ordering::AcqRel)
 }
 
-/// Record real-time presenter FPS (`fps * 10`) and frame time (`µs`) lock-free.
-/// Wakes `bern-engine` at most once per 500ms only when the performance overlay is enabled.
+/// Publish the latest window even with the optional HUD hidden. Coalesce
+/// outstanding reports without invalidating the canvas or its overlays.
 pub fn report_perf(fps_x10: u32, frame_time_us: u32) {
-    LIVE_FPS_X10.store(fps_x10, Ordering::Release);
-    LIVE_FRAME_TIME_US.store(frame_time_us, Ordering::Release);
-    if PERF_OVERLAY_ENABLED.load(Ordering::Acquire) {
-        let now = monotonic_ms().max(1);
-        let prev = LAST_PERF_WAKE_MS.load(Ordering::Relaxed);
-        if (prev == 0 || now.saturating_sub(prev) >= PERF_WAKE_THROTTLE_MS)
-            && LAST_PERF_WAKE_MS
-                .compare_exchange(prev, now, Ordering::AcqRel, Ordering::Relaxed)
-                .is_ok()
-        {
-            PERF_WAKE_PENDING.store(true, Ordering::Release);
-            wake_engine();
-        }
+    let sample = (u64::from(fps_x10) << 32) | u64::from(frame_time_us);
+    let prev = LIVE_PERF.swap(sample, Ordering::AcqRel);
+    // Input can change the latency even at a perfectly steady refresh rate.
+    // Skip idle engine wakes when neither displayed measurement has changed.
+    if !STROKE_LATENCY_DIRTY.swap(false, Ordering::AcqRel)
+        && prev >> 32 == sample >> 32
+        && frame_interval_tenths_ms(prev as u32) == frame_interval_tenths_ms(frame_time_us)
+    {
+        return;
+    }
+    if !PERF_WAKE_PENDING.swap(true, Ordering::AcqRel) {
+        wake_engine();
     }
 }
 
@@ -539,6 +537,7 @@ pub fn dispatch_pointer_event_ext(
             .unwrap_or_else(|poison| poison.into_inner());
         let vp_before = capture_viewport_fingerprint(&guard);
         let pixel_before = guard.active_doc().pixel_revision;
+        let latency_before = guard.last_stroke_latency_ms;
         let (changed, should_wake_ui, overlay_changed) = guard.handle_pointer_event_detailed_ext(
             kind,
             x,
@@ -551,6 +550,9 @@ pub fn dispatch_pointer_event_ext(
             modifiers,
             timestamp_ms,
         );
+        if guard.last_stroke_latency_ms != latency_before {
+            STROKE_LATENCY_DIRTY.store(true, Ordering::Release);
+        }
         let vp_after = capture_viewport_fingerprint(&guard);
         let pixel_after = guard.active_doc().pixel_revision;
         sync_text_editing_flag_value(guard.is_text_editing_active());
@@ -1553,8 +1555,13 @@ pub extern "C" fn misarin_bridge_read_viewport(out_vp: *mut MisarinBridgeViewpor
     1
 }
 
-/// Report real-time native canvas presenter FPS (`fps * 10`) and frame duration (`µs`).
-/// Lock-free write; wakes `bern-engine` at most every 500ms only when the perf overlay is enabled.
+/// Feed the platform display clock without requiring a canvas paint.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_frame_tick(timestamp_ms: f64) -> u32 {
+    frame_tick(timestamp_ms)
+}
+
+/// Compatibility entry point for hosts supplying precomputed samples.
 #[unsafe(no_mangle)]
 pub extern "C" fn misarin_bridge_report_perf(fps_x10: u32, frame_time_us: u32) {
     report_perf(fps_x10, frame_time_us);
@@ -2655,6 +2662,7 @@ mod android_jni {
             $overlay_fn:ident,
             $rev_fn:ident,
             $pixel_rev_fn:ident,
+            $frame_tick_fn:ident,
             $text_is_editing_fn:ident,
             $text_insert_fn:ident,
             $text_set_preedit_fn:ident,
@@ -2739,6 +2747,15 @@ mod android_jni {
             #[unsafe(no_mangle)]
             pub unsafe extern "system" fn $pixel_rev_fn(_env: *mut JNIEnv, _this: jobject) -> jlong {
                 misarin_bridge_pixel_revision() as jlong
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $frame_tick_fn(
+                _env: *mut JNIEnv,
+                _this: jobject,
+                timestamp_ms: jdouble,
+            ) {
+                frame_tick(timestamp_ms);
             }
 
             #[unsafe(no_mangle)]
@@ -2868,6 +2885,7 @@ mod android_jni {
         Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeOverlayJson,
         Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeRevision,
         Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeFrameTick,
         Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
         Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
         Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
@@ -2887,6 +2905,7 @@ mod android_jni {
         Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeOverlayJson,
         Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeRevision,
         Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeFrameTick,
         Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
         Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
         Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
@@ -2906,6 +2925,7 @@ mod android_jni {
         Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeOverlayJson,
         Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeRevision,
         Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeFrameTick,
         Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
         Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
         Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
@@ -2925,6 +2945,7 @@ mod android_jni {
         Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeOverlayJson,
         Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeRevision,
         Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeFrameTick,
         Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
         Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
         Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
@@ -2944,6 +2965,7 @@ mod android_jni {
         Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeOverlayJson,
         Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeRevision,
         Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeFrameTick,
         Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
         Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
         Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
@@ -2963,6 +2985,7 @@ mod android_jni {
         Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeOverlayJson,
         Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeRevision,
         Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeFrameTick,
         Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
         Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
         Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
@@ -2982,6 +3005,7 @@ mod android_jni {
         Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeOverlayJson,
         Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeRevision,
         Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeFrameTick,
         Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
         Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
         Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
@@ -3001,6 +3025,7 @@ mod android_jni {
         Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeOverlayJson,
         Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeRevision,
         Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeFrameTick,
         Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
         Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
         Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
@@ -4171,6 +4196,11 @@ pub mod wasm_bridge {
         #[wasm_bindgen(js_name = "refEyedrop")]
         pub fn ref_eyedrop(&self, card_id: &str, u: f64, v: f64, commit: bool) -> u32 {
             super::dispatch_ref_eyedrop(card_id, u, v, commit)
+        }
+
+        #[wasm_bindgen(js_name = "frameTick")]
+        pub fn frame_tick(&self, timestamp_ms: f64) {
+            super::frame_tick(timestamp_ms);
         }
 
         #[wasm_bindgen(js_name = "reportPerf")]

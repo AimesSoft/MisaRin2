@@ -2094,7 +2094,8 @@ impl ActionsRuntime {
         if let Some(last) = cap.points.last() {
             let dx = x - last.x;
             let dy = y - last.y;
-            if dx * dx + dy * dy < 0.25 {
+            // A stationary contact can still load the nib before moving or lifting.
+            if dx * dx + dy * dy < 0.25 && (pressure - last.pressure).abs() < 0.001 {
                 return;
             }
         }

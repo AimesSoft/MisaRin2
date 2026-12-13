@@ -1,6 +1,6 @@
 //! Top multi-document tab strip (lifted into macOS traffic-light bar; compact 28px on Windows/Linux),
 //! Direction-1 precision scale track & view inspection bar (34px, all 17 tools with scrubbable scale
-//! tracks, range/AA/dynamics/perspective popovers, and right-aligned hard-bordered view inspection bay),
+//! tracks, stroke switches, range/perspective popovers, and right-aligned view inspection bay),
 //! crisp single-column left tool rail (52px, 32×32 cells) with foreground/background color controls,
 //! plus homologous iPad (50px) and iPhone (46px) tool rails.
 
@@ -1539,14 +1539,14 @@ pub fn symmetry_popover(app: misarin::Client) -> impl View {
     }
 }
 
-/// C 版笔迹按钮。NativeBool 同时驱动工具栏、CLI 和持久化的画笔设置。
+/// Keep the existing streamline CLI path. The two switches share a face but bind independently.
 #[component]
 pub fn streamline_switch(app: misarin::Client) -> impl View {
     ui! {
-        Stack(width: 106, height: 28) {
+        Stack(width: 242, height: 28) {
             NativeView(
                 id: streamline_button,
-                label: tr! { "zh-Hans" => "笔触流线", "zh-Hant" => "筆觸流線", "en" => "Stroke Streamline", "ja" => "ストロークの流線補正", "ko" => "획 스트림라인" },
+                label: tr! { "zh-Hans" => "流线与虚拟压感", "zh-Hant" => "流線與虛擬筆壓", "en" => "Streamline and Virtual Pressure", "ja" => "流線補正と仮想筆圧", "ko" => "스트림라인 및 가상 필압" },
                 gtk: "native/streamline_button.gtk.rs",
                 web: "native/streamline_button.web.js",
                 swiftui: "native/streamline_button.swiftui.swift",
@@ -1558,6 +1558,19 @@ pub fn streamline_switch(app: misarin::Client) -> impl View {
                     label: tr! { "zh-Hans" => "笔触流线", "zh-Hant" => "筆觸流線", "en" => "Stroke Streamline", "ja" => "ストロークの流線補正", "ko" => "획 스트림라인" },
                     checked: app.tools.streamline_enabled,
                 ) => app.set_streamline_enabled(app.tools.streamline_enabled)
+                NativeBool(
+                    id: virtual_pressure,
+                    label: tr! { "zh-Hans" => "虚拟压感", "zh-Hant" => "虛擬筆壓", "en" => "Virtual Pressure", "ja" => "仮想筆圧", "ko" => "가상 필압" },
+                    checked: app.tools.simulate_pressure,
+                ) => app.set_simulate_pressure(app.tools.simulate_pressure)
+                NativeText(name: pressure_caption, content: tr! { "zh-Hans" => "虚拟压感", "zh-Hant" => "虛擬筆壓", "en" => "Pressure", "ja" => "仮想筆圧", "ko" => "가상 필압" })
+                NativeText(name: pressure_hint, content: tr! {
+                    "zh-Hans" => "用鼠标或手指绘画时，根据移动速度和停留时间估算笔压。停留越久笔压越重。数位笔仍使用自身压感。",
+                    "zh-Hant" => "用滑鼠或手指繪畫時，依移動速度和停留時間估算筆壓。停留越久筆壓越重。數位筆仍使用自身筆壓。",
+                    "en" => "Estimate pressure from mouse or finger speed and contact time. Pause to press harder. A stylus keeps its own pressure.",
+                    "ja" => "マウスや指の移動速度と停止時間から筆圧を推定します。長く止めるほど筆圧が強くなります。ペンでは実際の筆圧を使います。",
+                    "ko" => "마우스나 손가락의 이동 속도와 머무는 시간으로 필압을 추정합니다. 오래 멈출수록 필압이 강해집니다. 펜은 자체 필압을 사용합니다.",
+                })
                 NativeText(name: caption, content: tr! { "zh-Hans" => "流线", "zh-Hant" => "流線", "en" => "Flow", "ja" => "流線", "ko" => "유선" })
                 NativeText(name: on_text, content: tr! { "zh-Hans" => "开", "zh-Hant" => "開", "en" => "On", "ja" => "入", "ko" => "켬" })
                 NativeText(name: off_text, content: tr! { "zh-Hans" => "关", "zh-Hant" => "關", "en" => "Off", "ja" => "切", "ko" => "끔" })
@@ -1744,110 +1757,7 @@ pub fn pen_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -
 
                 streamline_switch(app: app)
 
-                Divider
-
-                // 4. Antialias Popover Control (explicit state + 0..=9 full levels)
-                Tooltip(
-                    content: tr! {
-                        "zh-Hans" => "笔刷抗锯齿",
-                        "zh-Hant" => "筆刷抗鋸齒",
-                        "en" => "Brush Antialiasing",
-                        "ja" => "ブラシアンチエイリアス",
-                        "ko" => "브러시 안티앨리어싱",
-                    },
-                    detail: tr! {
-                        "zh-Hans" => "设置线条边缘柔化等级（0–9），平滑锯齿同时保留线条密度，0 级为硬边像素。",
-                        "zh-Hant" => "設定線條邊緣柔化等級（0–9），平滑鋸齒同時保留線條密度，0 級為硬邊像素。",
-                        "en" => "Adjust edge smoothing level (0–9) while preserving line density; 0 keeps crisp binary pixels.",
-                        "ja" => "線の密度を保ちつつ輪郭の滑らかさ（0–9）を設定します。0 は二値ピクセルです。",
-                        "ko" => "선 밀도를 유지하며 가장자리 부드러움(0–9)을 조절합니다. 0은 픽셀 하드 엣지입니다.",
-                    },
-                ) {
-                    Stack(variant: topbar_ctrl_box, height: 28) {
-                        Row(gap: 0, padding_x: 5, padding_y: 0, height: 26, align: center) {
-                            PopoverButton(
-                                id: pen_aa_pop,
-                                icon: "assets/icons/antialias.svg",
-                                label: tr! { "zh-Hans" => "抗锯齿", "zh-Hant" => "抗鋸齒", "en" => "Antialias", "ja" => "アンチエイリアス", "ko" => "안티앨리어싱" },
-                                height: 24,
-                                prominence: plain,
-                                placement: below,
-                                presented: draft.aa_pop_open,
-                            ) {
-                                pen_aa_popover(app: app)
-                            }
-                            if app.tools.pen_antialias_level == 0 {
-                                Button(
-                                    id: pen_aa_lbl_0,
-                                    label: tr! { "zh-Hans" => "抗锯齿: 关闭", "zh-Hant" => "抗鋸齒: 關閉", "en" => "AA: Off", "ja" => "AA: 切", "ko" => "AA: 끔" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_active,
-                                ) => draft.aa_pop_open.toggle()
-                            } else if app.tools.pen_antialias_level <= 3 {
-                                Button(
-                                    id: pen_aa_lbl_std,
-                                    label: tr! { "zh-Hans" => "抗锯齿: 标准", "zh-Hant" => "抗鋸齒: 標準", "en" => "AA: Std", "ja" => "AA: 標準", "ko" => "AA: 표준" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_active,
-                                ) => draft.aa_pop_open.toggle()
-                            } else if app.tools.pen_antialias_level <= 6 {
-                                Button(
-                                    id: pen_aa_lbl_smooth,
-                                    label: tr! { "zh-Hans" => "抗锯齿: 平滑", "zh-Hant" => "抗鋸齒: 平滑", "en" => "AA: Smooth", "ja" => "AA: 滑らか", "ko" => "AA: 부드럽게" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_active,
-                                ) => draft.aa_pop_open.toggle()
-                            } else {
-                                Button(
-                                    id: pen_aa_lbl_soft,
-                                    label: tr! { "zh-Hans" => "抗锯齿: 柔和", "zh-Hant" => "抗鋸齒: 柔和", "en" => "AA: Soft", "ja" => "AA: ソフト", "ko" => "AA: 소프트" },
-                                    height: 24,
-                                    prominence: plain,
-                                    variant: bare_tab_active,
-                                ) => draft.aa_pop_open.toggle()
-                            }
-                        }
-                    }
-                }
-
-                // 5. Stroke Dynamics Popover Control (full-name options inside, live summary badge inline)
-                Tooltip(
-                    content: tr! {
-                        "zh-Hans" => "笔锋动态",
-                        "zh-Hant" => "筆鋒動態",
-                        "en" => "Stroke Dynamics",
-                        "ja" => "筆圧・入り抜き設定",
-                        "ko" => "필압 동적 설정",
-                    },
-                    detail: tr! {
-                        "zh-Hans" => "展开配置手写笔压感、模拟出入锋、自动锐尖收笔与透明色擦除模式。",
-                        "zh-Hant" => "展開設定手寫筆筆壓、模擬出入鋒、自動銳尖收筆與透明色擦除模式。",
-                        "en" => "Configure stylus pressure, simulated taper, auto sharp peak, and transparent eraser mode.",
-                        "ja" => "ペン筆圧・入り抜きシミュレート・自動シャープ先端・透明色消しゴムを設定します。",
-                        "ko" => "스타일러스 필압, 가상 시작/끝 처리, 자동 뾰족 끝 처리, 투명 지우개를 설정합니다.",
-                    },
-                ) {
-                    Stack(variant: topbar_ctrl_box, height: 28) {
-                        Row(gap: 4, padding_x: 6, padding_y: 0, height: 26, align: center) {
-                            PopoverButton(
-                                id: pen_dyn_pop,
-                                label: tr! { "zh-Hans" => "笔锋动态", "zh-Hant" => "筆鋒動態", "en" => "Dynamics", "ja" => "入り抜き", "ko" => "필압 동적" },
-                                height: 26,
-                                prominence: plain,
-                                placement: below,
-                                presented: draft.dynamics_pop_open,
-                            ) {
-                                pen_dynamics_popover(app: app)
-                            }
-                            pen_dynamics_badge(app: app)
-                        }
-                    }
-                }
-
-                // 6. Curve Pen commit & clear actions
+                // Curve Pen commit & clear actions
                 if app.tools.active_tool == CanvasTool::CurvePen {
                     Tooltip(
                         content: tr! {
@@ -1949,366 +1859,6 @@ pub fn pen_size_popover(app: misarin::Client, #[session] draft: StudioDraft) -> 
                     Button(id: pen_rng_h_on, label: tr! { "zh-Hans" => "1–5000 px", "zh-Hant" => "1–5000 px", "en" => "1–5000 px", "ja" => "1–5000 px", "ko" => "1–5000 px" }, width: fill, height: 26, variant: popover_item_active) => app.set_pen_slider_range(StrokeSliderRange::Huge)
                 } else {
                     Button(id: pen_rng_h_off, label: tr! { "zh-Hans" => "1–5000 px", "zh-Hant" => "1–5000 px", "en" => "1–5000 px", "ja" => "1–5000 px", "ko" => "1–5000 px" }, width: fill, height: 26, prominence: plain, variant: popover_item_idle) => app.set_pen_slider_range(StrokeSliderRange::Huge)
-                }
-            }
-        }
-    }
-}
-
-/// Pen antialias popover: 4 quick tiers + full 0..=9 fine slider.
-#[component]
-pub fn pen_aa_popover(app: misarin::Client) -> impl View {
-    ui! {
-        Column(gap: 4, padding: 10, width: 224) {
-            if app.tools.pen_antialias_level == 0 {
-                Button(
-                    id: aa_opt_0_on,
-                    label: tr! { "zh-Hans" => "无抗锯齿 (二值 · 0)", "zh-Hant" => "無抗鋸齒 (二值 · 0)", "en" => "Off (Binary · 0)", "ja" => "なし (二値 · 0)", "ko" => "끄기 (이진 · 0)" },
-                    width: fill,
-                    height: 26,
-                    variant: popover_item_active,
-                ) => app.set_pen_antialias_level(0)
-            } else {
-                Button(
-                    id: aa_opt_0_off,
-                    label: tr! { "zh-Hans" => "无抗锯齿 (二值 · 0)", "zh-Hant" => "無抗鋸齒 (二值 · 0)", "en" => "Off (Binary · 0)", "ja" => "なし (二値 · 0)", "ko" => "끄기 (이진 · 0)" },
-                    width: fill,
-                    height: 26,
-                    prominence: plain,
-                    variant: popover_item_idle,
-                ) => app.set_pen_antialias_level(0)
-            }
-            if app.tools.pen_antialias_level >= 1 && app.tools.pen_antialias_level <= 3 {
-                Button(
-                    id: aa_opt_2_on,
-                    label: tr! { "zh-Hans" => "标准 (2)", "zh-Hant" => "標準 (2)", "en" => "Standard (2)", "ja" => "標準 (2)", "ko" => "표준 (2)" },
-                    width: fill,
-                    height: 26,
-                    variant: popover_item_active,
-                ) => app.set_pen_antialias_level(2)
-            } else {
-                Button(
-                    id: aa_opt_2_off,
-                    label: tr! { "zh-Hans" => "标准 (2)", "zh-Hant" => "標準 (2)", "en" => "Standard (2)", "ja" => "標準 (2)", "ko" => "표준 (2)" },
-                    width: fill,
-                    height: 26,
-                    prominence: plain,
-                    variant: popover_item_idle,
-                ) => app.set_pen_antialias_level(2)
-            }
-            if app.tools.pen_antialias_level >= 4 && app.tools.pen_antialias_level <= 6 {
-                Button(
-                    id: aa_opt_5_on,
-                    label: tr! { "zh-Hans" => "平滑 (5)", "zh-Hant" => "平滑 (5)", "en" => "Smooth (5)", "ja" => "滑らか (5)", "ko" => "부드럽게 (5)" },
-                    width: fill,
-                    height: 26,
-                    variant: popover_item_active,
-                ) => app.set_pen_antialias_level(5)
-            } else {
-                Button(
-                    id: aa_opt_5_off,
-                    label: tr! { "zh-Hans" => "平滑 (5)", "zh-Hant" => "平滑 (5)", "en" => "Smooth (5)", "ja" => "滑らか (5)", "ko" => "부드럽게 (5)" },
-                    width: fill,
-                    height: 26,
-                    prominence: plain,
-                    variant: popover_item_idle,
-                ) => app.set_pen_antialias_level(5)
-            }
-            if app.tools.pen_antialias_level >= 7 {
-                Button(
-                    id: aa_opt_9_on,
-                    label: tr! { "zh-Hans" => "柔和 (9)", "zh-Hant" => "柔和 (9)", "en" => "Soft (9)", "ja" => "ソフト (9)", "ko" => "소프트 (9)" },
-                    width: fill,
-                    height: 26,
-                    variant: popover_item_active,
-                ) => app.set_pen_antialias_level(9)
-            } else {
-                Button(
-                    id: aa_opt_9_off,
-                    label: tr! { "zh-Hans" => "柔和 (9)", "zh-Hant" => "柔和 (9)", "en" => "Soft (9)", "ja" => "ソフト (9)", "ko" => "소프트 (9)" },
-                    width: fill,
-                    height: 26,
-                    prominence: plain,
-                    variant: popover_item_idle,
-                ) => app.set_pen_antialias_level(9)
-            }
-
-            Divider
-
-            Row(gap: 6, align: center) {
-                Text(
-                    content: tr! { "zh-Hans" => "级别", "zh-Hant" => "級別", "en" => "Level", "ja" => "レベル", "ko" => "단계" },
-                    style: caption,
-                    emphasis: secondary,
-                    lines: 1,
-                )
-                Slider(
-                    id: pen_aa_fine,
-                    label: tr! { "zh-Hans" => "抗锯齿级别", "zh-Hant" => "抗鋸齒級別", "en" => "Antialias Level", "ja" => "アンチエイリアス強度", "ko" => "안티앨리어싱 단계" },
-                    label_hidden: true,
-                    current: app.tools.pen_antialias_level,
-                    continuous: true,
-                    min: 0,
-                    max: 9,
-                    step: 1,
-                ) => app.set_pen_antialias_level(app.tools.pen_antialias_level)
-                Text(
-                    content: tr! { "zh-Hans" => "{v}", "zh-Hant" => "{v}", "en" => "{v}", "ja" => "{v}", "ko" => "{v}"; v: app.tools.pen_antialias_level },
-                    style: code,
-                    lines: 1,
-                )
-            }
-        }
-    }
-}
-
-/// Inline summary badge next to `笔锋动态`.
-#[component]
-pub fn pen_dynamics_badge(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
-    ui! {
-        Stack(variant: dynamics_badge, height: 22) {
-            Row(padding_x: 4, padding_y: 0, height: 22, align: center) {
-                if app.tools.global_eraser_mode {
-                    Button(
-                        id: dyn_b_erase,
-                        label: tr! { "zh-Hans" => "透明擦除", "zh-Hant" => "透明擦除", "en" => "Erase", "ja" => "透明消去", "ko" => "투명지우기" },
-                        height: 22,
-                        prominence: plain,
-                        variant: bare_tab_active,
-                    ) => draft.dynamics_pop_open.toggle()
-                } else if app.tools.stylus_pressure_enabled && app.tools.simulate_pressure && app.tools.auto_sharp_peak {
-                    Button(
-                        id: dyn_b_all,
-                        label: tr! { "zh-Hans" => "压感·出入锋·锐尖", "zh-Hant" => "筆壓·出入鋒·銳尖", "en" => "Press·Taper·Sharp", "ja" => "筆圧・入抜・先端", "ko" => "필압·끝처리·뾰족" },
-                        height: 22,
-                        prominence: plain,
-                        variant: bare_tab_active,
-                    ) => draft.dynamics_pop_open.toggle()
-                } else if app.tools.stylus_pressure_enabled && app.tools.simulate_pressure {
-                    Button(
-                        id: dyn_b_ps,
-                        label: tr! { "zh-Hans" => "压感·出入锋", "zh-Hant" => "筆壓·出入鋒", "en" => "Press·Taper", "ja" => "筆圧・入抜", "ko" => "필압·끝처리" },
-                        height: 22,
-                        prominence: plain,
-                        variant: bare_tab_active,
-                    ) => draft.dynamics_pop_open.toggle()
-                } else if app.tools.stylus_pressure_enabled && app.tools.auto_sharp_peak {
-                    Button(
-                        id: dyn_b_pk,
-                        label: tr! { "zh-Hans" => "压感·锐尖", "zh-Hant" => "筆壓·銳尖", "en" => "Press·Sharp", "ja" => "筆圧・先端", "ko" => "필압·뾰족" },
-                        height: 22,
-                        prominence: plain,
-                        variant: bare_tab_active,
-                    ) => draft.dynamics_pop_open.toggle()
-                } else if app.tools.simulate_pressure && app.tools.auto_sharp_peak {
-                    Button(
-                        id: dyn_b_sk,
-                        label: tr! { "zh-Hans" => "出入锋·锐尖", "zh-Hant" => "出入鋒·銳尖", "en" => "Taper·Sharp", "ja" => "入抜・先端", "ko" => "끝처리·뾰족" },
-                        height: 22,
-                        prominence: plain,
-                        variant: bare_tab_active,
-                    ) => draft.dynamics_pop_open.toggle()
-                } else if app.tools.stylus_pressure_enabled {
-                    Button(
-                        id: dyn_b_p,
-                        label: tr! { "zh-Hans" => "压感", "zh-Hant" => "筆壓", "en" => "Pressure", "ja" => "筆圧", "ko" => "필압" },
-                        height: 22,
-                        prominence: plain,
-                        variant: bare_tab_active,
-                    ) => draft.dynamics_pop_open.toggle()
-                } else if app.tools.simulate_pressure {
-                    Button(
-                        id: dyn_b_s,
-                        label: tr! { "zh-Hans" => "出入锋", "zh-Hant" => "出入鋒", "en" => "Taper", "ja" => "入り抜き", "ko" => "끝처리" },
-                        height: 22,
-                        prominence: plain,
-                        variant: bare_tab_active,
-                    ) => draft.dynamics_pop_open.toggle()
-                } else if app.tools.auto_sharp_peak {
-                    Button(
-                        id: dyn_b_k,
-                        label: tr! { "zh-Hans" => "锐尖", "zh-Hant" => "銳尖", "en" => "Sharp", "ja" => "先端", "ko" => "뾰족" },
-                        height: 22,
-                        prominence: plain,
-                        variant: bare_tab_active,
-                    ) => draft.dynamics_pop_open.toggle()
-                } else {
-                    Button(
-                        id: dyn_b_off,
-                        label: tr! { "zh-Hans" => "关", "zh-Hant" => "關", "en" => "Off", "ja" => "切", "ko" => "끔" },
-                        height: 22,
-                        prominence: plain,
-                        variant: bare_tab_idle,
-                    ) => draft.dynamics_pop_open.toggle()
-                }
-            }
-        }
-    }
-}
-
-/// Stroke dynamics popover with full, self-explanatory control names.
-#[component]
-pub fn pen_dynamics_popover(app: misarin::Client) -> impl View {
-    ui! {
-        Column(gap: 8, padding: 12, width: 268) {
-            Tooltip(
-                content: tr! {
-                    "zh-Hans" => "手写笔压感",
-                    "zh-Hant" => "手寫筆筆壓",
-                    "en" => "Stylus Pressure",
-                    "ja" => "ペン筆圧",
-                    "ko" => "스타일러스 필압",
-                },
-                detail: tr! {
-                    "zh-Hans" => "让数位笔压力实时影响笔触粗细与透明度，关闭后忽略硬件笔压。",
-                    "zh-Hant" => "讓數位筆壓力即時影響筆觸粗細與透明度，關閉後忽略硬體筆壓。",
-                    "en" => "Let stylus pressure dynamically control stroke width and opacity; disable to ignore pen pressure.",
-                    "ja" => "スタイラスの筆圧を線の太さや不透明度にリアルタイム反映します。オフで筆圧を無視します。",
-                    "ko" => "펜 압력을 선 굵기와 불투명도에 실시간 반영합니다. 끄면 하드웨어 필압을 무시합니다.",
-                },
-            ) {
-                Row(gap: 8, align: center) {
-                    Text(
-                        content: tr! { "zh-Hans" => "手写笔压感", "zh-Hant" => "手寫筆筆壓", "en" => "Stylus Pressure", "ja" => "ペン筆圧", "ko" => "스타일러스 필압" },
-                        style: caption,
-                        lines: 1,
-                    )
-                    Spacer
-                    Switch(
-                        id: dyn_stylus_pressure,
-                        label: tr! { "zh-Hans" => "手写笔压感", "zh-Hant" => "手寫筆筆壓", "en" => "Stylus Pressure", "ja" => "ペン筆圧", "ko" => "스타일러스 필압" },
-                        label_hidden: true,
-                        checked: app.tools.stylus_pressure_enabled,
-                    ) => app.set_stylus_pressure(app.tools.stylus_pressure_enabled, app.tools.stylus_pressure_curve)
-                }
-            }
-
-            Divider
-
-            Tooltip(
-                content: tr! {
-                    "zh-Hans" => "模拟压感出入锋",
-                    "zh-Hant" => "模擬筆壓出入鋒",
-                    "en" => "Simulated Pressure Taper",
-                    "ja" => "入り抜き筆圧シミュレート",
-                    "ko" => "가상 필압 시작/끝 처리",
-                },
-                detail: tr! {
-                    "zh-Hans" => "无压感设备时按绘制速度模拟笔压，用鼠标也能画出有粗细变化的笔锋。",
-                    "zh-Hant" => "無筆壓裝置時依繪製速度模擬筆壓，用滑鼠也能畫出有粗細變化的筆鋒。",
-                    "en" => "Simulate pressure taper from stroke speed so mouse strokes also vary naturally in width.",
-                    "ja" => "筆圧非対応でも描画速度から入り抜きを再現し、マウスで抑揚ある線を描けます。",
-                    "ko" => "필압 기기가 없어도 그리기 속도로 굵기 변화를 흉내 내 자연스러운 필선을 만듭니다.",
-                },
-            ) {
-                Row(gap: 8, align: center) {
-                    Text(
-                        content: tr! { "zh-Hans" => "模拟压感出入锋", "zh-Hant" => "模擬筆壓出入鋒", "en" => "Simulated Pressure Taper", "ja" => "入り抜き筆圧シミュレート", "ko" => "가상 필압 시작/끝 처리" },
-                        style: caption,
-                        lines: 1,
-                    )
-                    Spacer
-                    Switch(
-                        id: dyn_sim_pressure,
-                        label: tr! { "zh-Hans" => "模拟压感出入锋", "zh-Hant" => "模擬筆壓出入鋒", "en" => "Simulated Pressure Taper", "ja" => "入り抜き筆圧シミュレート", "ko" => "가상 필압 시작/끝 처리" },
-                        label_hidden: true,
-                        checked: app.tools.simulate_pressure,
-                    ) => app.set_simulate_pressure(app.tools.simulate_pressure, app.tools.pressure_profile)
-                }
-            }
-
-            if app.tools.simulate_pressure {
-                Tooltip(
-                    content: tr! {
-                        "zh-Hans" => "出入锋曲线",
-                        "zh-Hant" => "出入鋒曲線",
-                        "en" => "Taper Curve Profile",
-                        "ja" => "入り抜きカーブ",
-                        "ko" => "시작/끝 커브",
-                    },
-                    detail: tr! {
-                        "zh-Hans" => "切换模拟压感的粗细分布曲线，可选择两端细中间粗、两端粗中间细或自动。",
-                        "zh-Hant" => "切換模擬筆壓的粗細分布曲線，可選擇兩端細中間粗、兩端粗中間細或自動。",
-                        "en" => "Choose how simulated width tapers along each stroke: center-thick, ends-thick, or auto.",
-                        "ja" => "仮想筆圧の太さ分布（中央太め・両端太め・自動）を切り替えます。",
-                        "ko" => "가상 필압의 굵기 변화 곡선(가운데 굵게·양끝 굵게·자동)을 선택합니다.",
-                    },
-                ) {
-                    Picker(
-                        id: dyn_sim_profile,
-                        label: tr! { "zh-Hans" => "曲线", "zh-Hant" => "曲線", "en" => "Profile", "ja" => "カーブ", "ko" => "커브" },
-                        selected: app.tools.pressure_profile,
-                        style: segmented,
-                        label_hidden: true,
-                    ) => app.set_simulate_pressure(app.tools.simulate_pressure, app.tools.pressure_profile)
-                }
-            }
-
-            Divider
-
-            Tooltip(
-                content: tr! {
-                    "zh-Hans" => "自动锐尖收笔",
-                    "zh-Hant" => "自動銳尖收筆",
-                    "en" => "Auto Sharp Peak Taper",
-                    "ja" => "自動シャープ先端",
-                    "ko" => "자동 뾰족 끝 처리",
-                },
-                detail: tr! {
-                    "zh-Hans" => "为起笔与收笔自动收尖，营造赛璐璐与漫画线稿般的利落锋芒。",
-                    "zh-Hant" => "為起筆與收筆自動收尖，營造賽璐璐與漫畫線稿般的俐落鋒芒。",
-                    "en" => "Automatically sharpen stroke starts and tails for crisp cel-shaded linework.",
-                    "ja" => "筆の入りと抜きを自動で鋭く尖らせ、セル画風のキレある線を描きます。",
-                    "ko" => "선의 시작과 끝을 자동으로 날카롭게 가늘어지게 해 깔끔한 선화를 만듭니다.",
-                },
-            ) {
-                Row(gap: 8, align: center) {
-                    Text(
-                        content: tr! { "zh-Hans" => "自动锐尖收笔", "zh-Hant" => "自動銳尖收筆", "en" => "Auto Sharp Peak Taper", "ja" => "自動シャープ先端", "ko" => "자동 뾰족 끝 처리" },
-                        style: caption,
-                        lines: 1,
-                    )
-                    Spacer
-                    Switch(
-                        id: dyn_sharp_peak,
-                        label: tr! { "zh-Hans" => "自动锐尖收笔", "zh-Hant" => "自動銳尖收筆", "en" => "Auto Sharp Peak Taper", "ja" => "自動シャープ先端", "ko" => "자동 뾰족 끝 처리" },
-                        label_hidden: true,
-                        checked: app.tools.auto_sharp_peak,
-                    ) => app.set_auto_sharp_peak(app.tools.auto_sharp_peak)
-                }
-            }
-
-            Divider
-
-            Tooltip(
-                content: tr! {
-                    "zh-Hans" => "透明色擦除模式",
-                    "zh-Hant" => "透明色擦除模式",
-                    "en" => "Transparent Eraser Mode",
-                    "ja" => "透明色消しゴムモード",
-                    "ko" => "투명색 지우개 모드",
-                },
-                detail: tr! {
-                    "zh-Hans" => "把当前笔刷临时转为带相同纹理的橡皮擦，擦除同时保留笔触质感。",
-                    "zh-Hant" => "將目前筆刷暫時轉為帶相同紋理的橡皮擦，擦除同時保留筆觸質感。",
-                    "en" => "Erase pixels using the active brush's exact texture and shape for seamless touch-ups.",
-                    "ja" => "現在のブラシ形状と質感を保ったまま透明色でピクセルを消去します。",
-                    "ko" => "현재 브러시의 질감과 모양을 그대로 유지한 채 픽셀을 투명하게 지웁니다.",
-                },
-            ) {
-                Row(gap: 8, align: center) {
-                    Text(
-                        content: tr! { "zh-Hans" => "透明色擦除模式", "zh-Hant" => "透明色擦除模式", "en" => "Transparent Eraser Mode", "ja" => "透明色消しゴムモード", "ko" => "투명색 지우개 모드" },
-                        style: caption,
-                        lines: 1,
-                    )
-                    Spacer
-                    Switch(
-                        id: dyn_global_eraser,
-                        label: tr! { "zh-Hans" => "透明色擦除模式", "zh-Hant" => "透明色擦除模式", "en" => "Transparent Eraser Mode", "ja" => "透明色消しゴムモード", "ko" => "투명색 지우개 모드" },
-                        label_hidden: true,
-                        checked: app.tools.global_eraser_mode,
-                    ) => app.set_global_eraser_mode(app.tools.global_eraser_mode)
                 }
             }
         }

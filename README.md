@@ -114,6 +114,16 @@ bern build --release
 bern package --target macos # 或 windows / linux
 ```
 
+#### 对照数位笔和虚拟压感
+
+在画笔工具栏的「流线」旁开启「虚拟压感」，鼠标和手指绘制时会根据停留时间和移动速度估算笔压。数位笔继续使用设备上报的压力。
+
+```bash
+cargo run -p misa-rin-core --bin misarin-stylus-sim -- --preset all --compare-mouse --out-dir target/pressure-comparison
+```
+
+用 `--script stroke.json` 替换 `--preset all` 可回放自定义采样。带 `_mouse` 后缀的一组保留原轨迹和时间戳，移除压力与倾角。每组都会输出完整画布、局部刷新合成图和 `report.json` 中的指标。
+
 ### 开源协议
 
 本项目基于 [MIT License](LICENSE) 开源。
@@ -204,6 +214,16 @@ bern build --release
 # 6. Create distributable packages (output in target/bern/dist/)
 bern package --target macos # or windows / linux
 ```
+
+#### Compare stylus and virtual pressure
+
+Turn on **Pressure** next to **Flow** in the brush toolbar to estimate mouse and finger pressure from dwell time and movement speed. Stylus input keeps its device pressure.
+
+```bash
+cargo run -p misa-rin-core --bin misarin-stylus-sim -- --preset all --compare-mouse --out-dir target/pressure-comparison
+```
+
+Replace `--preset all` with `--script stroke.json` for custom samples. The `_mouse` replay preserves the path and timestamps and removes pressure and tilt. Each run produces a full canvas, a composite of incremental updates, and metrics in `report.json`.
 
 ### License
 

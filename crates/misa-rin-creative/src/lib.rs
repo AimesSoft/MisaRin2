@@ -9,6 +9,9 @@ pub mod geometry;
 pub mod gpu_pathtracer;
 pub mod stroke_dynamics;
 pub mod text_engine;
+pub mod virtual_pressure;
+
+pub use virtual_pressure::VirtualPressure;
 
 pub use anime_pose::{
     find_builtin_pose, render_anime_pose_rgba, resolve_anime_lighting, AnimeBuiltinPose,
@@ -54,11 +57,10 @@ pub use geometry::{
     ShapeGenerator, ShapeToolVariant,
 };
 pub use stroke_dynamics::{
-    apply_stylus_pressure_curve, apply_taper_ends_exit_envelope, clamp_stylus_pressure_curve,
-    map_stroke_stabilizer_strength, CanvasBounds, Point2, SimulatedTailInstruction,
+    apply_stylus_pressure_curve, clamp_stylus_pressure_curve,
+    map_stroke_stabilizer_strength, CanvasBounds, Point2,
     SplatterSprayEngine, SplatterSprayParticle, SplatterSpraySettings, SprayBrushShape,
-    SprayRadialDistribution, StrokeDynamics, StrokePressureProfile, StrokePressureSimulator,
-    StrokeSample, StrokeSampleMetrics, StrokeSampleSeries, StrokeStabilizer, VelocitySmoother,
+    SprayRadialDistribution, StrokeStabilizer, VelocitySmoother,
     DEFAULT_STYLUS_PRESSURE_CURVE, STYLUS_PRESSURE_CURVE_MAX, STYLUS_PRESSURE_CURVE_MIN,
 };
 pub use text_engine::{

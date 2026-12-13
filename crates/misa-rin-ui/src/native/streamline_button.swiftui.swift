@@ -5,6 +5,7 @@ private func streamlineGray(_ byte: Double) -> Color {
 }
 
 private struct StreamlineInk: View, Animatable {
+    let pressure: Bool
     nonisolated var t: Double
     nonisolated var animatableData: Double {
         get { t }
@@ -12,15 +13,17 @@ private struct StreamlineInk: View, Animatable {
     }
 
     var body: some View {
-        Canvas { ctx, _ in
+        Canvas { ctx, size in
             var ink = Path()
             for edge in 0...1 {
                 for i in 0...56 {
                     let u = Double(edge == 0 ? i : 56 - i) / 56
                     let env = sin(.pi * u)
-                    let y = 14 - 3.9 * sin(2 * .pi * u) + 2.55 * (1 - t) * env * sin(9 * .pi * u)
-                    let r = 0.5 + 1.1 * env * (0.65 + 0.35 * t)
-                    let p = CGPoint(x: 39 + 38 * u, y: edge == 0 ? y - r : y + r)
+                    let y = pressure ? 17 - 6 * u :
+                        14 - 3.9 * sin(2 * .pi * u) + 2.55 * (1 - t) * env * sin(9 * .pi * u)
+                    let r = pressure ? 1.5 * (1 - t) + 3.5 * t * env :
+                        0.5 + 1.1 * env * (0.65 + 0.35 * t)
+                    let p = CGPoint(x: size.width - 67 + 38 * u, y: edge == 0 ? y - r : y + r)
                     if edge == 0 && i == 0 { ink.move(to: p) } else { ink.addLine(to: p) }
                 }
             }
@@ -44,6 +47,25 @@ struct StreamlineButtonNativeView: View {
     let props: StreamlineButtonNativeProps
     let actions: StreamlineButtonNativeActions
     let theme: BernNativeTheme
+
+    var body: some View {
+        HStack(spacing: 6) {
+            StrokeSwitch(pressure: false, isOn: props.penStreamline, title: props.penStreamlineLabel,
+                         caption: props.caption, hint: props.hint, onText: props.onText,
+                         offText: props.offText, set: actions.setPenStreamline)
+            StrokeSwitch(pressure: true, isOn: props.virtualPressure, title: props.virtualPressureLabel,
+                         caption: props.pressureCaption, hint: props.pressureHint, onText: props.onText,
+                         offText: props.offText, set: actions.setVirtualPressure)
+        }
+    }
+}
+
+private struct StrokeSwitch: View {
+    let pressure: Bool
+    let isOn: Bool
+    let title, caption, hint, onText, offText: String
+    let set: @MainActor (Bool) -> Void
+    private var width: CGFloat { pressure ? 130 : 106 }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
     @State private var showHint = false
@@ -51,40 +73,40 @@ struct StreamlineButtonNativeView: View {
 
     var body: some View {
         Button {
-            if !held { actions.setPenStreamline(!props.penStreamline) }
+            if !held { set(!isOn) }
             held = false
         } label: {
             ZStack(alignment: .topLeading) {
-                StreamlineInk(t: props.penStreamline ? 1 : 0)
-                    .animation(reduceMotion ? nil : .timingCurve(1/3, 1, 2/3, 1, duration: 0.115), value: props.penStreamline)
-                Text(verbatim: props.caption)
+                StreamlineInk(pressure: pressure, t: isOn ? 1 : 0)
+                    .animation(reduceMotion ? nil : .timingCurve(1/3, 1, 2/3, 1, duration: 0.115), value: isOn)
+                Text(verbatim: caption)
                     .foregroundColor(streamlineGray(188))
                     .frame(height: 28).offset(x: 6)
-                Rectangle().fill(streamlineGray(82)).frame(width: 1, height: 18).offset(x: 82, y: 5)
-                Text(verbatim: props.penStreamline ? props.onText : props.offText)
-                    .foregroundColor(streamlineGray(props.penStreamline ? 236 : 188))
-                    .position(x: 94, y: 14)
+                Rectangle().fill(streamlineGray(82)).frame(width: 1, height: 18).offset(x: width - 24, y: 5)
+                Text(verbatim: isOn ? onText : offText)
+                    .foregroundColor(streamlineGray(isOn ? 236 : 188))
+                    .position(x: width - 12, y: 14)
             }
             .font(.system(size: 12))
-            .frame(width: 106, height: 28)
+            .frame(width: width, height: 28)
             .contentShape(Rectangle())
         }
         .buttonStyle(StreamlineFace(hover: hovered))
         .onHover { hovered = $0 }
-        .accessibilityLabel(Text(verbatim: props.penStreamlineLabel))
-        .accessibilityValue(Text(verbatim: props.penStreamline ? props.onText : props.offText))
+        .accessibilityLabel(Text(verbatim: title))
+        .accessibilityValue(Text(verbatim: isOn ? onText : offText))
         #if os(macOS)
-        .bernTooltip(props.penStreamlineLabel, detail: props.hint)
+        .bernTooltip(title, detail: hint)
         #else
-        .accessibilityHint(Text(verbatim: props.hint))
+        .accessibilityHint(Text(verbatim: hint))
         .simultaneousGesture(LongPressGesture(minimumDuration: 0.48, maximumDistance: 8).onEnded { _ in
             held = true
             showHint = true
         })
         .popover(isPresented: $showHint) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(verbatim: props.penStreamlineLabel).bold()
-                Text(verbatim: props.hint)
+                Text(verbatim: title).bold()
+                Text(verbatim: hint)
             }.font(.caption).padding(10)
         }
         .onChange(of: showHint) { if !showHint { held = false } }

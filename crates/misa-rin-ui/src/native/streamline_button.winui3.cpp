@@ -4,6 +4,9 @@ inline media::SolidColorBrush Gray(uint8_t v) {
 }
 
 struct StreamlineInk : std::enable_shared_from_this<StreamlineInk> {
+    explicit StreamlineInk(bool isPressure) : pressure(isPressure) {}
+    const bool pressure;
+    double width() const { return pressure ? 130 : 106; }
     xaml::Shapes::Polygon polygon;
     bool initialized = false, checked = false;
     double t = 0, from = 0;
@@ -16,9 +19,9 @@ struct StreamlineInk : std::enable_shared_from_this<StreamlineInk> {
         for (int edge = 0; edge < 2; ++edge) {
             for (int i = 0; i <= 56; ++i) {
                 double u = (edge ? 56-i : i) / 56.0, env = std::sin(pi*u);
-                double y = 14 - 3.9*std::sin(2*pi*u) + 2.55*(1-t)*env*std::sin(9*pi*u);
-                double r = 0.5 + 1.1*env*(0.65 + 0.35*t);
-                points.Append({static_cast<float>(39 + 38*u), static_cast<float>(edge ? y+r : y-r)});
+                double y = pressure ? 17 - 6*u : 14 - 3.9*std::sin(2*pi*u) + 2.55*(1-t)*env*std::sin(9*pi*u);
+                double r = pressure ? 1.5*(1-t) + 3.5*t*env : 0.5 + 1.1*env*(0.65 + 0.35*t);
+                points.Append({static_cast<float>(width() - 67 + 38*u), static_cast<float>(edge ? y+r : y-r)});
             }
         }
         polygon.Points(points);
@@ -52,9 +55,10 @@ struct StreamlineInk : std::enable_shared_from_this<StreamlineInk> {
     ~StreamlineInk() { stop(); }
 };
 
-inline xaml::UIElement build(Props const& props, Actions const& actions, Theme const&) {
+inline xaml::UIElement strokeSwitch(Props const& props, Actions const& actions, bool pressure) {
+    auto ink = std::make_shared<StreamlineInk>(pressure);
     controls::Grid root;
-    root.Width(106); root.Height(28);
+    root.Width(ink->width()); root.Height(28);
     controls::Border shell;
     shell.CornerRadius(xaml::CornerRadius{2,2,2,2});
     shell.BorderThickness(xaml::Thickness{1,1,1,1});
@@ -65,11 +69,10 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     style(false, false);
     root.Children().Append(shell);
     controls::Canvas drawing;
-    auto ink = std::make_shared<StreamlineInk>();
     drawing.Children().Append(ink->polygon);
     xaml::Shapes::Rectangle line;
     line.Width(1); line.Height(18); line.Fill(Gray(82));
-    controls::Canvas::SetLeft(line,82); controls::Canvas::SetTop(line,5);
+    controls::Canvas::SetLeft(line,ink->width()-24); controls::Canvas::SetTop(line,5);
     drawing.Children().Append(line);
     root.Children().Append(drawing);
     controls::TextBlock caption, status;
@@ -99,9 +102,10 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         focusRing.Visibility(keyboard ? xaml::Visibility::Visible : xaml::Visibility::Collapsed);
     });
     input.LostFocus([focusRing](auto&&, auto&&) { focusRing.Visibility(xaml::Visibility::Collapsed); });
-    input.Click([actions](auto const& sender, auto&&) {
+    input.Click([actions, pressure](auto const& sender, auto&&) {
         auto checked = sender.template as<controls::Primitives::ToggleButton>().IsChecked();
-        actions.set_pen_streamline(checked && checked.Value());
+        if (pressure) actions.set_virtual_pressure(checked && checked.Value());
+        else actions.set_pen_streamline(checked && checked.Value());
     });
     root.PointerEntered([style](auto&&, auto&&) { style(true,false); });
     root.PointerExited([style](auto&&, auto&&) { style(false,false); });
@@ -114,16 +118,26 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     auto tip = controls::ToolTip();
     controls::ToolTipService::SetToolTip(input,tip);
     Reactive::Run([ink, props, caption, status, input, tip]() {
-        bool on = props.pen_streamline();
+        bool on = ink->pressure ? props.virtual_pressure() : props.pen_streamline();
         ink->set(on);
         input.IsChecked(winrt::box_value(on).as<winrt::Windows::Foundation::IReference<bool>>());
-        caption.Text(props.caption());
+        caption.Text(ink->pressure ? props.pressure_caption() : props.caption());
         status.Text(on ? props.on_text() : props.off_text());
         status.Foreground(Gray(on ? 236 : 188));
-        auto title = props.pen_streamline_label(), hint = props.hint();
+        auto title = ink->pressure ? props.virtual_pressure_label() : props.pen_streamline_label();
+        auto hint = ink->pressure ? props.pressure_hint() : props.hint();
         xaml::Automation::AutomationProperties::SetName(input,title);
         xaml::Automation::AutomationProperties::SetHelpText(input,hint);
         tip.Content(winrt::box_value(title + L"\n" + hint));
     });
     return root;
+}
+
+inline xaml::UIElement build(Props const& props, Actions const& actions, Theme const&) {
+    controls::StackPanel row;
+    row.Orientation(controls::Orientation::Horizontal);
+    row.Spacing(6);
+    row.Children().Append(strokeSwitch(props, actions, false));
+    row.Children().Append(strokeSwitch(props, actions, true));
+    return row;
 }

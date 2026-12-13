@@ -16,8 +16,9 @@ use misa_rin_core::{
     },
     document::apply_filter_pixels,
     native_bridge::{
-        dispatch_gesture_at, live_frame_time_us, misarin_bridge_overlay_revision,
-        misarin_bridge_pixel_revision, misarin_bridge_pointer_event, misarin_bridge_read_viewport,
+        dispatch_gesture_at, live_frame_time_us, misarin_bridge_frame_tick,
+        misarin_bridge_overlay_revision, misarin_bridge_pixel_revision, misarin_bridge_pointer_event,
+        misarin_bridge_read_viewport,
         misarin_bridge_report_perf, misarin_bridge_revision, misarin_bridge_viewport_revision,
         MisarinBridgeViewport, VIEWPORT_FLAG_BLACK_WHITE_PREVIEW,
         VIEWPORT_FLAG_HAS_ACTIVE_OVERLAY, VIEWPORT_FLAG_IS_SPRAYING, VIEWPORT_FLAG_MIRROR_PREVIEW,
@@ -577,11 +578,14 @@ fn test_bridge_report_perf_updates_perf_state_fps() {
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
     engine.bind_native_bridge();
 
-    // When perf overlay is disabled, misarin_bridge_report_perf updates atomics with zero engine wakeups.
+    // The status bar is always visible, independent of the optional HUD.
     engine.set_perf_overlay(false).unwrap();
     misarin_bridge_report_perf(1445, 6920);
     engine.wake();
-    assert!(engine.quiet(), "关闭性能浮层时 report_perf 必须零唤醒");
+    assert!(!engine.quiet());
+    assert!(!engine.state().perf.enabled);
+    assert_eq!(engine.state().perf.fps, 144.5);
+    assert_eq!(engine.state().perf.frame_interval_ms, 6.9);
     assert_eq!(live_frame_time_us(), 6920);
 
     // Enable perf overlay and report 240.0 FPS (2400 x10, 4160 us) -> PerfState.fps == 240.0.
@@ -598,5 +602,61 @@ fn test_bridge_report_perf_updates_perf_state_fps() {
 
     // Reset back to disabled & clean up.
     engine.set_perf_overlay(false).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn display_ticks_keep_status_live_without_dirtying_the_idle_canvas() {
+    let _guard = TEST_BRIDGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("frame_clock");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    assert_eq!(engine.state().perf.fps, 0.0);
+    engine.set_perf_overlay(false).unwrap();
+    assert!(engine.state().status_notice.is_empty());
+    assert_eq!(engine.state().perf.stroke_latency_label, "—");
+    let revisions = || (
+        misarin_bridge_revision(),
+        misarin_bridge_pixel_revision(),
+        misarin_bridge_overlay_revision(),
+        misarin_bridge_viewport_revision(),
+    );
+    let before = revisions();
+    for i in 0..=30 {
+        misarin_bridge_frame_tick(1000.0 * i as f64 / 60.0);
+    }
+    engine.wake();
+    assert!(!engine.quiet());
+    assert_eq!(engine.state().perf.fps, 60.0);
+    assert_eq!(engine.state().perf.frame_interval_ms, 16.7);
+    assert_eq!(revisions(), before);
+    for i in 31..=60 {
+        misarin_bridge_frame_tick(1000.0 * i as f64 / 60.0);
+    }
+    engine.wake();
+    assert!(engine.quiet(), "重复读数不应触发界面刷新");
+    for (kind, x) in [(POINTER_DOWN, 5.0), (POINTER_MOVE, 30.0)] {
+        misarin_bridge_pointer_event(kind, x, 36.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, x);
+    }
+    for i in 61..=90 {
+        misarin_bridge_frame_tick(1000.0 * i as f64 / 60.0);
+    }
+    engine.wake();
+    assert_eq!(engine.state().perf.fps, 60.0);
+    assert!(engine.state().perf.stroke_latency_label.ends_with(" ms"));
+    misarin_bridge_pointer_event(POINTER_UP, 60.0, 36.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 60.0);
+    engine.wake();
+    let latency = engine.state().perf.stroke_latency_label.clone();
+    assert!(latency.ends_with(" ms"), "{latency}");
+    let after = revisions();
+    let history = engine.state().undo_count;
+    for i in 1..=60 {
+        misarin_bridge_frame_tick(1500.0 + 1000.0 * i as f64 / 120.0);
+    }
+    engine.wake();
+    assert_eq!(engine.state().perf.fps, 120.0);
+    assert_eq!(engine.state().perf.frame_interval_ms, 8.3);
+    assert_eq!(engine.state().perf.stroke_latency_label, latency);
+    assert_eq!(revisions(), after);
+    assert_eq!(engine.state().undo_count, history);
     let _ = fs::remove_dir_all(&dir);
 }

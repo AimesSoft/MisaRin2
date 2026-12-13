@@ -4272,15 +4272,12 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         });
     }
 
-    // 7. 120Hz revision dirty-frame, 0.53s caret blink & continuous spray tick polling timer
+    // Follow the mapped widget's display clock. A clean tick never queues a paint.
     {
-        let weak_area = area.downgrade();
         let state = state.clone();
         let im_c = im.clone();
-        glib::timeout_add_local(Duration::from_millis(8), move || {
-            let Some(da) = weak_area.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
+        area.add_tick_callback(move |da, clock| {
+            native_bridge::frame_tick(clock.frame_time() as f64 / 1000.0);
             let mut st = state.borrow_mut();
             let mut spray_dirty = false;
             if st.active_drawing && st.active_tool_is("spray") {
@@ -4290,9 +4287,9 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 }
             }
             let bridge_dirty = st.sync_from_bridge(false);
-            let text_dirty = st.sync_text_editing_state(&da, &im_c);
+            let text_dirty = st.sync_text_editing_state(da, &im_c);
             let needs_draw = bridge_dirty || spray_dirty || text_dirty;
-            st.sync_widget_cursor(&da);
+            st.sync_widget_cursor(da);
             if needs_draw {
                 da.queue_draw();
             }

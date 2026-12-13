@@ -86,17 +86,6 @@ pub mod misarin {
         Huge,
     }
 
-    /// Simulated pressure profile (3 curves).
-    #[value]
-    pub enum PressureProfile {
-        #[label(tr! { "zh-Hans" => "两头尖", "zh-Hant" => "兩頭尖", "en" => "Taper Ends", "ja" => "入り抜き", "ko" => "양끝 가늘게" })]
-        TaperEnds,
-        #[label(tr! { "zh-Hans" => "中间细", "zh-Hant" => "中間細", "en" => "Taper Center", "ja" => "中央細め", "ko" => "가운데 가늘게" })]
-        TaperCenter,
-        #[label(tr! { "zh-Hans" => "自动", "zh-Hant" => "自動", "en" => "Auto", "ja" => "自動", "ko" => "자동" })]
-        Auto,
-    }
-
     /// Spray tool operating mode.
     #[value]
     pub enum SprayMode {
@@ -855,8 +844,11 @@ pub mod misarin {
     pub struct PerfMetrics {
         pub enabled: bool,
         pub fps: f64,
+        pub frame_interval_ms: f64,
         pub cpu_percent: f64,
         pub stroke_latency_ms: f64,
+        #[content]
+        pub stroke_latency_label: String,
         pub canvas_revision: i64,
     }
 
@@ -884,9 +876,7 @@ pub mod misarin {
         pub stylus_pressure_curve: f64,
         pub touch_drawing_enabled: bool,
         pub simulate_pressure: bool,
-        pub pressure_profile: PressureProfile,
         pub pen_antialias_level: i64,
-        pub auto_sharp_peak: bool,
         pub spray_size: f64,
         #[content]
         pub spray_size_label: String,
@@ -955,6 +945,7 @@ pub mod misarin {
         pub hollow_enabled: bool,
         pub hollow_ratio: f64,
         pub hollow_erase_occluded_parts: bool,
+        /// Legacy brush-file metadata, preserved on import and export only.
         pub auto_sharp_taper: bool,
         pub snap_to_pixel: bool,
         pub screentone_enabled: bool,
@@ -1713,6 +1704,15 @@ pub mod misarin {
         Disabled,
     }
 
+    /// Single entry inside the stylus diagnostics log terminal.
+    #[value]
+    pub struct StylusDiagRow {
+        #[content]
+        pub id: String,
+        #[content]
+        pub text: String,
+    }
+
     /// Persistent application preferences (v45).
     #[value]
     pub struct PreferencesState {
@@ -1735,10 +1735,14 @@ pub mod misarin {
         pub history_limit: i64,
         pub autosave_cleanup_threshold_mb: i64,
         pub autosave_total_bytes: i64,
+        #[content]
+        pub autosave_usage_label: String,
         pub default_new_width: i64,
         pub default_new_height: i64,
         pub default_new_bg_argb: i64,
         pub stylus_diagnostics_log: Vec<String>,
+        pub stylus_diagnostics_rows: Vec<StylusDiagRow>,
+        pub stylus_diagnostics_count: i64,
     }
 
     /// Summary of a single recorded or inserted step inside an action.
@@ -2334,19 +2338,12 @@ pub mod misarin {
         /// Enable or disable finger touch drawing.
         #[idempotent]
         fn set_touch_drawing(&mut self, enabled: bool) -> Result<(), CommandError>;
-        /// Configure simulated pressure toggle and 3-curve profile.
+        /// Use pointer motion and dwell time to generate pen pressure for mouse and touch.
         #[idempotent]
-        fn set_simulate_pressure(
-            &mut self,
-            enabled: bool,
-            profile: PressureProfile,
-        ) -> Result<(), CommandError>;
+        fn set_simulate_pressure(&mut self, enabled: bool) -> Result<(), CommandError>;
         /// Set pen antialias level (0–9).
         #[idempotent]
         fn set_pen_antialias_level(&mut self, level: i64) -> Result<(), CommandError>;
-        /// Toggle auto sharp peak tapering.
-        #[idempotent]
-        fn set_auto_sharp_peak(&mut self, enabled: bool) -> Result<(), CommandError>;
         /// Set spray size (1–5000), slider range, and mode (smudge/splatter).
         #[idempotent]
         fn set_spray_params(
@@ -2485,14 +2482,13 @@ pub mod misarin {
             scatter: f64,
             antialias_level: i64,
         ) -> Result<(), CommandError>;
-        /// Set brush editor rotation, auto sharp taper & pixel-snap attributes.
+        /// Set brush editor rotation and pixel-snap attributes.
         #[idempotent]
         fn set_brush_draft_rotation(
             &mut self,
             random_rotation: bool,
             smooth_rotation: bool,
             rotation_jitter: f64,
-            auto_sharp_taper: bool,
             snap_to_pixel: bool,
         ) -> Result<(), CommandError>;
         /// Set brush editor hollow-stroke attributes.
@@ -3252,7 +3248,11 @@ pub mod misarin {
             bg_argb: i64,
         ) -> Result<(), CommandError>;
         fn clear_stylus_diagnostics(&mut self) -> Result<(), CommandError>;
+        /// Append a non-empty stylus diagnostic event entry (capped at 64 entries with length truncation).
+        fn append_stylus_diagnostic(&mut self, entry: String) -> Result<(), CommandError>;
         fn reset_preferences_to_default(&mut self) -> Result<(), CommandError>;
+        /// Close the Preferences dialog and roll back all changes made since it was opened.
+        fn cancel_preferences(&mut self) -> Result<(), CommandError>;
 
         // --- Track B: Canvas Tool & Atomic Edit CLI Commands ---
         /// Execute a bucket flood-fill directly at canvas pixel `(x, y)` with explicit parameters.

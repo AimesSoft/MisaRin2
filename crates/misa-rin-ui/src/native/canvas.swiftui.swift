@@ -144,11 +144,9 @@ private func misarin_bridge_read_viewport(
     _ outVp: UnsafeMutablePointer<MisarinBridgeViewport>
 ) -> Int32
 
-@_silgen_name("misarin_bridge_report_perf")
-private func misarin_bridge_report_perf(
-    _ fpsX10: UInt32,
-    _ frameTimeUs: UInt32
-)
+@_silgen_name("misarin_bridge_frame_tick")
+@discardableResult
+private func misarin_bridge_frame_tick(_ timestampMs: Double) -> UInt32
 
 // MARK: - Direct Canvas Text Editing C ABI (`misa-rin-core/src/native_bridge.rs`)
 
@@ -2458,61 +2456,6 @@ private final class CanvasCursorLayerController {
     }
 }
 
-// MARK: - 500ms Sliding-Window Real FPS & Frame-Time Sampler
-
-@MainActor
-private final class CanvasPerfMonitor {
-    private var frameTimestamps: [CFTimeInterval] = []
-    private var frameTimesUs: [UInt32] = []
-    private var lastReportTime: CFTimeInterval = 0.0
-    private let windowSec: CFTimeInterval = 0.50
-    private let reportIntervalSec: CFTimeInterval = 0.20
-
-    init() {
-        frameTimestamps.reserveCapacity(160)
-        frameTimesUs.reserveCapacity(160)
-    }
-
-    func recordPresentedFrame(frameStartTime: CFTimeInterval, presentTime: CFTimeInterval) {
-        let elapsedUs = UInt32(
-            min(Double(UInt32.max), max(1.0, (presentTime - frameStartTime) * 1_000_000.0).rounded())
-        )
-        frameTimestamps.append(presentTime)
-        frameTimesUs.append(elapsedUs)
-
-        let cutoff = presentTime - windowSec
-        var dropCount = 0
-        while dropCount < frameTimestamps.count && frameTimestamps[dropCount] < cutoff {
-            dropCount += 1
-        }
-        if dropCount > 0 {
-            frameTimestamps.removeFirst(dropCount)
-            frameTimesUs.removeFirst(dropCount)
-        }
-
-        if presentTime - lastReportTime >= reportIntervalSec {
-            lastReportTime = presentTime
-            let count = frameTimestamps.count
-            let fps: Double
-            if count >= 2 {
-                let span = frameTimestamps[count - 1] - frameTimestamps[0]
-                fps = span > 0.002 ? Double(count - 1) / span : 0.0
-            } else if count == 1 {
-                fps = 1.0 / windowSec
-            } else {
-                fps = 0.0
-            }
-            var sumUs: UInt64 = 0
-            for us in frameTimesUs {
-                sumUs += UInt64(us)
-            }
-            let avgUs = count > 0 ? UInt32(min(UInt64(UInt32.max), sumUs / UInt64(count))) : elapsedUs
-            let fpsX10 = UInt32(min(9999.0, max(0.0, (fps * 10.0).rounded())))
-            misarin_bridge_report_perf(fpsX10, avgUs)
-        }
-    }
-}
-
 // MARK: - Shared High-Refresh Canvas State, Metal Texture Sync & Vector Overlay Renderer
 
 @MainActor
@@ -2571,7 +2514,6 @@ private final class CanvasSurfaceRenderer {
     static let rulerThicknessDouble: Double = 18.0
 
     let metalBackend: MetalCanvasBackend? = MetalCanvasBackend()
-    let perfMonitor = CanvasPerfMonitor()
     var hasMetalBackend: Bool { metalBackend != nil }
 
     // Reusable scratch buffer for localized dirty-rect BGRA8 Premul pulls (typically a few KB).
@@ -3268,22 +3210,14 @@ private final class CanvasSurfaceRenderer {
     func renderMetal(
         to metalLayer: CAMetalLayer,
         viewSize: CGSize,
-        scale: CGFloat,
-        frameStartTime: CFTimeInterval = CACurrentMediaTime()
+        scale: CGFloat
     ) -> Bool {
-        let presented = metalBackend?.render(
+        metalBackend?.render(
             to: metalLayer,
             viewSize: viewSize,
             scale: scale,
             renderer: self
         ) ?? false
-        if presented {
-            perfMonitor.recordPresentedFrame(
-                frameStartTime: frameStartTime,
-                presentTime: CACurrentMediaTime()
-            )
-        }
-        return presented
     }
 
     /// Map a point in view coordinates (top-left origin, logical points) into canvas pixel coordinates,
@@ -4818,7 +4752,6 @@ private final class CanvasSurfaceRenderer {
 #if os(macOS)
 @MainActor
 private final class MacCanvasSurfaceView: NSView {
-    private static let idleFramesBeforePause: Int = 15
 
     let renderer = CanvasSurfaceRenderer()
     var onUndo: (@MainActor () -> Void)?
@@ -4826,7 +4759,6 @@ private final class MacCanvasSurfaceView: NSView {
     var onResetView: (@MainActor () -> Void)?
 
     private nonisolated(unsafe) var displayLink: CADisplayLink?
-    private nonisolated(unsafe) var idleWakeTimer: Timer?
     private nonisolated(unsafe) var caretBlinkTimer: Timer?
     private nonisolated(unsafe) var screenChangeObserver: NSObjectProtocol?
     private nonisolated(unsafe) var localKeyMonitor: Any?
@@ -4842,7 +4774,6 @@ private final class MacCanvasSurfaceView: NSView {
     private var rulerNeedsRender: Bool = true
     private var overlayNeedsRender: Bool = true
     private var cursorNeedsSync: Bool = true
-    private var consecutiveIdleFrames: Int = 0
     private var lastTickMediaTime: CFTimeInterval = 0.0
 
     // VSync frame-batched viewport inputs (committed once per DisplayLink tick; zero JSON).
@@ -5000,7 +4931,7 @@ private final class MacCanvasSurfaceView: NSView {
         }
     }
 
-    func flushFrameNow(frameStartTime: CFTimeInterval = CACurrentMediaTime()) {
+    func flushFrameNow() {
         guard bounds.width >= 1.0, bounds.height >= 1.0 else { return }
         if renderer.hasMetalBackend {
             let layoutChanged = syncLayerFrames()
@@ -5019,8 +4950,7 @@ private final class MacCanvasSurfaceView: NSView {
                 if renderer.renderMetal(
                     to: ml,
                     viewSize: bounds.size,
-                    scale: currentBackingScale,
-                    frameStartTime: frameStartTime
+                    scale: currentBackingScale
                 ) {
                     hasRenderedOnce = true
                 }
@@ -5066,8 +4996,6 @@ private final class MacCanvasSurfaceView: NSView {
     deinit {
         displayLink?.invalidate()
         displayLink = nil
-        idleWakeTimer?.invalidate()
-        idleWakeTimer = nil
         caretBlinkTimer?.invalidate()
         caretBlinkTimer = nil
         if let observer = screenChangeObserver {
@@ -5083,7 +5011,6 @@ private final class MacCanvasSurfaceView: NSView {
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil {
             teardownDisplayLink()
-            stopIdleWakeTimer()
             stopCaretBlinkTimer()
             detachScreenObserver()
             detachKeyMonitor()
@@ -5169,7 +5096,6 @@ private final class MacCanvasSurfaceView: NSView {
             requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
         } else {
             teardownDisplayLink()
-            stopIdleWakeTimer()
             stopCaretBlinkTimer()
             detachScreenObserver()
             detachKeyMonitor()
@@ -5367,9 +5293,7 @@ private final class MacCanvasSurfaceView: NSView {
         updateDisplayLinkFrameRate(link)
         link.add(to: .main, forMode: .common)
         displayLink = link
-        consecutiveIdleFrames = 0
         lastTickMediaTime = CACurrentMediaTime()
-        stopIdleWakeTimer()
     }
 
     private func teardownDisplayLink() {
@@ -5377,50 +5301,8 @@ private final class MacCanvasSurfaceView: NSView {
         displayLink = nil
     }
 
-    private func startIdleWakeTimer() {
-        guard idleWakeTimer == nil, window != nil else { return }
-        // 30Hz lightweight atomic revision poll (6 atomic loads, <0.01% CPU) so background
-        // async filter/pixel_rev updates wake CADisplayLink within <=33ms even after idle pause.
-        let timer = Timer(timeInterval: 0.033, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.window != nil else { return }
-                if self.pendingBridgeSync
-                    || self.metalNeedsRender
-                    || self.rulerNeedsRender
-                    || self.overlayNeedsRender
-                    || self.cursorNeedsSync
-                    || self.hasPendingViewportAnimation
-                    || self.renderer.hasMarchingAnts
-                    || self.renderer.hasBridgeChanges()
-                {
-                    self.resumeDisplayLink()
-                }
-            }
-        }
-        timer.tolerance = 0.005
-        RunLoop.main.add(timer, forMode: .common)
-        idleWakeTimer = timer
-    }
-
-    private func stopIdleWakeTimer() {
-        idleWakeTimer?.invalidate()
-        idleWakeTimer = nil
-    }
-
-    private func pauseDisplayLinkForIdle() {
-        displayLink?.isPaused = true
-        startIdleWakeTimer()
-    }
-
     func resumeDisplayLink() {
-        consecutiveIdleFrames = 0
-        stopIdleWakeTimer()
-        if let link = displayLink {
-            if link.isPaused {
-                lastTickMediaTime = CACurrentMediaTime()
-                link.isPaused = false
-            }
-        } else if window != nil {
+        if displayLink == nil && window != nil {
             installDisplayLink()
         }
     }
@@ -5573,6 +5455,7 @@ private final class MacCanvasSurfaceView: NSView {
     @objc private func onMacDisplayLink(_ link: CADisplayLink) {
         guard window != nil, bounds.width >= 1.0, bounds.height >= 1.0 else { return }
 
+        misarin_bridge_frame_tick(link.timestamp * 1000.0)
         let frameStart = CACurrentMediaTime()
         let rawDt = (lastTickMediaTime > 0.0)
             ? (frameStart - lastTickMediaTime)
@@ -5586,7 +5469,7 @@ private final class MacCanvasSurfaceView: NSView {
         let needsAutoFit = !renderer.hasAutoFitted && bounds.width > 82.0 && bounds.height > 82.0
         let bridgeDirty = renderer.hasBridgeChanges()
 
-        // Idle fast-path: pause CADisplayLink after 15 consecutive idle frames (zero battery drain).
+        // Sample the display clock above, but skip all canvas work on clean frames.
         if !hasPendingGesture
             && !isSpraying
             && !hasMarchingAnts
@@ -5598,14 +5481,9 @@ private final class MacCanvasSurfaceView: NSView {
             && !cursorNeedsSync
             && !bridgeDirty
         {
-            consecutiveIdleFrames += 1
-            if consecutiveIdleFrames >= Self.idleFramesBeforePause {
-                pauseDisplayLinkForIdle()
-            }
             return
         }
 
-        consecutiveIdleFrames = 0
         pendingBridgeSync = false
 
         let gestureCommitted = hasPendingGesture ? commitBatchedGestures(dt: dt) : false
@@ -5665,7 +5543,7 @@ private final class MacCanvasSurfaceView: NSView {
             }
         }
 
-        flushFrameNow(frameStartTime: frameStart)
+        flushFrameNow()
     }
 
     override func layout() {
@@ -5673,13 +5551,12 @@ private final class MacCanvasSurfaceView: NSView {
         guard bounds.width >= 1.0, bounds.height >= 1.0 else { return }
         let layoutChanged = syncLayerFrames()
         guard layoutChanged || !hasRenderedOnce else { return }
-        let frameStart = CACurrentMediaTime()
         let fitted = renderer.maybeAutoFitViewport(viewSize: bounds.size)
         if !renderer.hasSurface || fitted {
             _ = renderer.pollAndSyncDetailed(force: !renderer.hasSurface)
         }
         requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
-        flushFrameNow(frameStartTime: frameStart)
+        flushFrameNow()
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -5687,13 +5564,12 @@ private final class MacCanvasSurfaceView: NSView {
         guard newSize.width >= 1.0, newSize.height >= 1.0 else { return }
         let layoutChanged = syncLayerFrames()
         guard layoutChanged || !hasRenderedOnce else { return }
-        let frameStart = CACurrentMediaTime()
         let fitted = renderer.maybeAutoFitViewport(viewSize: newSize)
         if !renderer.hasSurface || fitted {
             _ = renderer.pollAndSyncDetailed(force: !renderer.hasSurface)
         }
         requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
-        flushFrameNow(frameStartTime: frameStart)
+        flushFrameNow()
     }
 
     override func updateTrackingAreas() {
@@ -5712,23 +5588,18 @@ private final class MacCanvasSurfaceView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let frameStart = CACurrentMediaTime()
         if renderer.hasMetalBackend {
             guard !hasRenderedOnce else { return }
             _ = renderer.maybeAutoFitViewport(viewSize: bounds.size)
             _ = renderer.pollAndSyncDetailed(force: !renderer.hasSurface)
             requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
-            flushFrameNow(frameStartTime: frameStart)
+            flushFrameNow()
             return
         }
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         _ = renderer.maybeAutoFitViewport(viewSize: bounds.size)
         _ = renderer.pollAndSyncDetailed(force: false)
         renderer.draw(in: ctx, viewSize: bounds.size, scale: currentBackingScale)
-        renderer.perfMonitor.recordPresentedFrame(
-            frameStartTime: frameStart,
-            presentTime: CACurrentMediaTime()
-        )
     }
 
     private func modifierMask(for event: NSEvent) -> UInt32 {
@@ -6667,7 +6538,6 @@ private struct MacCanvasSurfaceRepresentable: NSViewRepresentable {
 #if os(iOS)
 @MainActor
 private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, UIKeyInput {
-    private static let idleFramesBeforePause: Int = 15
 
     let renderer = CanvasSurfaceRenderer()
     var onUndo: (@MainActor () -> Void)?
@@ -6675,7 +6545,6 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
     var onResetView: (@MainActor () -> Void)?
 
     private nonisolated(unsafe) var displayLink: CADisplayLink?
-    private nonisolated(unsafe) var idleWakeTimer: Timer?
     private nonisolated(unsafe) var caretBlinkTimer: Timer?
     private var metalLayer: CanvasMetalLayer?
     private var overlayLayer: CanvasOverlayLayer?
@@ -6689,7 +6558,6 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
     private var rulerNeedsRender: Bool = true
     private var overlayNeedsRender: Bool = true
     private var cursorNeedsSync: Bool = true
-    private var consecutiveIdleFrames: Int = 0
     private var lastTextSessionActive: Bool = false
     private var lastTextSessionSeq: UInt64 = 0
     private var lastTextCaretRev: UInt64 = 0
@@ -6829,7 +6697,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         }
     }
 
-    func flushFrameNow(frameStartTime: CFTimeInterval = CACurrentMediaTime()) {
+    func flushFrameNow() {
         guard bounds.width >= 1.0, bounds.height >= 1.0 else { return }
         if renderer.hasMetalBackend {
             let layoutChanged = syncLayerFrames()
@@ -6848,8 +6716,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
                 if renderer.renderMetal(
                     to: ml,
                     viewSize: bounds.size,
-                    scale: currentDisplayScale,
-                    frameStartTime: frameStartTime
+                    scale: currentDisplayScale
                 ) {
                     hasRenderedOnce = true
                 }
@@ -6895,8 +6762,6 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
     deinit {
         displayLink?.invalidate()
         displayLink = nil
-        idleWakeTimer?.invalidate()
-        idleWakeTimer = nil
         caretBlinkTimer?.invalidate()
         caretBlinkTimer = nil
     }
@@ -6911,7 +6776,6 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         } else {
             displayLink?.invalidate()
             displayLink = nil
-            stopIdleWakeTimer()
             stopCaretBlinkTimer()
         }
     }
@@ -7086,7 +6950,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
 
     private func startDisplayLink() {
         displayLink?.invalidate()
-        let link = CADisplayLink(target: self, selector: #selector(onDisplayLinkTick))
+        let link = CADisplayLink(target: self, selector: #selector(onDisplayLinkTick(_:)))
         let rawMax = window?.windowScene?.screen.maximumFramesPerSecond
             ?? UIScreen.main.maximumFramesPerSecond
         let maxFps = Float(max(60, rawMax))
@@ -7097,53 +6961,10 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         )
         link.add(to: .main, forMode: .common)
         displayLink = link
-        consecutiveIdleFrames = 0
-        stopIdleWakeTimer()
-    }
-
-    private func startIdleWakeTimer() {
-        guard idleWakeTimer == nil, window != nil else { return }
-        // 30Hz lightweight atomic revision poll (6 atomic loads, <0.01% CPU) so background
-        // async filter/pixel_rev updates wake CADisplayLink within <=33ms even after idle pause.
-        let timer = Timer(timeInterval: 0.033, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self, self.window != nil else { return }
-                if self.pendingBridgeSync
-                    || self.metalNeedsRender
-                    || self.rulerNeedsRender
-                    || self.overlayNeedsRender
-                    || self.cursorNeedsSync
-                    || self.hasPendingViewportGesture
-                    || self.renderer.hasMarchingAnts
-                    || self.renderer.hasBridgeChanges()
-                {
-                    self.resumeDisplayLink()
-                }
-            }
-        }
-        timer.tolerance = 0.005
-        RunLoop.main.add(timer, forMode: .common)
-        idleWakeTimer = timer
-    }
-
-    private func stopIdleWakeTimer() {
-        idleWakeTimer?.invalidate()
-        idleWakeTimer = nil
-    }
-
-    private func pauseDisplayLinkForIdle() {
-        displayLink?.isPaused = true
-        startIdleWakeTimer()
     }
 
     func resumeDisplayLink() {
-        consecutiveIdleFrames = 0
-        stopIdleWakeTimer()
-        if let link = displayLink {
-            if link.isPaused {
-                link.isPaused = false
-            }
-        } else if window != nil {
+        if displayLink == nil && window != nil {
             startDisplayLink()
         }
     }
@@ -7185,9 +7006,9 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         return committed
     }
 
-    @objc private func onDisplayLinkTick() {
+    @objc private func onDisplayLinkTick(_ link: CADisplayLink) {
         guard window != nil, bounds.width >= 1.0, bounds.height >= 1.0 else { return }
-        let frameStart = CACurrentMediaTime()
+        misarin_bridge_frame_tick(link.timestamp * 1000.0)
 
         let hasGesture = hasPendingViewportGesture
         let isSpraying = (activeStrokeTouch != nil && renderer.activeTool == "spray") || renderer.isSprayingFromBridge
@@ -7195,7 +7016,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         let needsAutoFit = !renderer.hasAutoFitted && bounds.width > 82.0 && bounds.height > 82.0
         let bridgeDirty = renderer.hasBridgeChanges()
 
-        // Idle fast-path: pause CADisplayLink after 15 consecutive idle frames.
+        // Sample the display clock above, but skip all canvas work on clean frames.
         if !hasGesture
             && !isSpraying
             && !hasMarchingAnts
@@ -7207,14 +7028,9 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             && !cursorNeedsSync
             && !bridgeDirty
         {
-            consecutiveIdleFrames += 1
-            if consecutiveIdleFrames >= Self.idleFramesBeforePause {
-                pauseDisplayLinkForIdle()
-            }
             return
         }
 
-        consecutiveIdleFrames = 0
         pendingBridgeSync = false
 
         let gestureCommitted = hasGesture ? commitBatchedTouchGestures() : false
@@ -7258,7 +7074,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
                 )
             }
         }
-        flushFrameNow(frameStartTime: frameStart)
+        flushFrameNow()
     }
 
     override func layoutSubviews() {
@@ -7266,33 +7082,27 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         guard bounds.width >= 1.0, bounds.height >= 1.0 else { return }
         let layoutChanged = syncLayerFrames()
         guard layoutChanged || !hasRenderedOnce else { return }
-        let frameStart = CACurrentMediaTime()
         let fitted = renderer.maybeAutoFitViewport(viewSize: bounds.size)
         if !renderer.hasSurface || fitted {
             _ = renderer.pollAndSyncDetailed(force: !renderer.hasSurface)
         }
         requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
-        flushFrameNow(frameStartTime: frameStart)
+        flushFrameNow()
     }
 
     override func draw(_ rect: CGRect) {
-        let frameStart = CACurrentMediaTime()
         if renderer.hasMetalBackend {
             guard !hasRenderedOnce else { return }
             _ = renderer.maybeAutoFitViewport(viewSize: bounds.size)
             _ = renderer.pollAndSyncDetailed(force: !renderer.hasSurface)
             requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
-            flushFrameNow(frameStartTime: frameStart)
+            flushFrameNow()
             return
         }
         guard let ctx = UIGraphicsGetCurrentContext() else { return }
         _ = renderer.maybeAutoFitViewport(viewSize: bounds.size)
         _ = renderer.pollAndSyncDetailed(force: false)
         renderer.draw(in: ctx, viewSize: bounds.size, scale: currentDisplayScale)
-        renderer.perfMonitor.recordPresentedFrame(
-            frameStartTime: frameStart,
-            presentTime: CACurrentMediaTime()
-        )
     }
 
     // MARK: UIPencilInteractionDelegate (Apple Pencil Double-Tap -> Toggle Pen/Eraser)

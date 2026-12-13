@@ -1,18 +1,28 @@
 // C 版笔迹按钮。画布以逻辑像素绘制，按钮负责键盘、焦点和开关语义。
-export function mount({host, props, actions, effect, onCleanup}) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.setAttribute("role", "switch");
-  button.style.cssText = "display:block;position:relative;appearance:none;width:106px;height:28px;padding:0;margin:0;border:0;border-radius:2px;background:transparent;cursor:pointer;touch-action:manipulation;-webkit-touch-callout:none;user-select:none";
-  const canvas = document.createElement("canvas");
-  canvas.style.cssText = "display:block;width:100%;height:100%;pointer-events:none;-webkit-font-smoothing:auto";
-  button.append(canvas);
-  button.className = "misa-streamline";
+export function mount(context) {
+  const row = document.createElement("div");
+  row.style.cssText = "display:flex;gap:6px;height:28px";
   const style = document.createElement("style");
   const focusAndTouchStyle = ".misa-streamline:focus-visible{outline:2px solid #f0f0f0;outline-offset:3px}" +
     "@media(pointer:coarse){.misa-streamline::before{content:'';position:absolute;inset:-8px 0}}";
   style.textContent = focusAndTouchStyle;
-  host.append(style, button);
+  context.host.append(style, row);
+  mountSwitch(row, context, false);
+  mountSwitch(row, context, true);
+}
+
+function mountSwitch(row, {props, actions, effect, onCleanup}, pressure) {
+  const width = pressure ? 130 : 106;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.setAttribute("role", "switch");
+  button.style.cssText = "display:block;flex:none;position:relative;appearance:none;height:28px;padding:0;margin:0;border:0;border-radius:2px;background:transparent;cursor:pointer;touch-action:manipulation;-webkit-touch-callout:none;user-select:none";
+  button.style.width = width + "px";
+  const canvas = document.createElement("canvas");
+  canvas.style.cssText = "display:block;width:100%;height:100%;pointer-events:none;-webkit-font-smoothing:auto";
+  button.append(canvas);
+  button.className = "misa-streamline";
+  row.append(button);
 
   const tip = document.createElement("div");
   tip.id = "streamline-tip-" + (++tipSequence);
@@ -32,22 +42,22 @@ export function mount({host, props, actions, effect, onCleanup}) {
   let checked, t = 0, frame = 0, caption, status;
   function paint() {
     const dpr = window.devicePixelRatio || 1;
-    const w = Math.round(106 * dpr), h = Math.round(28 * dpr);
+    const w = Math.round(width * dpr), h = Math.round(28 * dpr);
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-    ctx.setTransform(w/106, 0, 0, h/28, 0, 0);
-    ctx.clearRect(0, 0, 106, 28);
+    ctx.setTransform(w/width, 0, 0, h/28, 0, 0);
+    ctx.clearRect(0, 0, width, 28);
     const pressed = button.matches(":active"), hovered = button.matches(":hover");
     ctx.fillStyle = pressed ? "#393939" : hovered ? "#303030" : "#282828";
     ctx.strokeStyle = pressed ? "#ececec" : hovered ? "#8c8c8c" : "#565656";
-    ctx.beginPath(); ctx.roundRect(.5, .5, 105, 27, 1.5); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.roundRect(.5, .5, width-1, 27, 1.5); ctx.fill(); ctx.stroke();
 
     ctx.beginPath();
     for (let edge = 0; edge < 2; edge++) {
       for (let i = 0; i <= 56; i++) {
         const u = (edge ? 56-i : i)/56, env = Math.sin(Math.PI*u);
-        const x = 39+38*u;
-        const y = 14-3.9*Math.sin(2*Math.PI*u)+2.55*(1-t)*env*Math.sin(9*Math.PI*u);
-        const r = .5+1.1*env*(.65+.35*t);
+        const x = width-67+38*u;
+        const y = pressure ? 17-6*u : 14-3.9*Math.sin(2*Math.PI*u)+2.55*(1-t)*env*Math.sin(9*Math.PI*u);
+        const r = pressure ? 1.5*(1-t)+3.5*t*env : .5+1.1*env*(.65+.35*t);
         if (!edge && i === 0) ctx.moveTo(x, y-r);
         else ctx.lineTo(x, edge ? y+r : y-r);
       }
@@ -55,21 +65,21 @@ export function mount({host, props, actions, effect, onCleanup}) {
     ctx.closePath();
     const v = Math.round(150+82*t);
     ctx.fillStyle = `rgb(${v},${v},${v})`; ctx.fill();
-    ctx.fillStyle = "#525252"; ctx.fillRect(82, 5, 1, 18);
+    ctx.fillStyle = "#525252"; ctx.fillRect(width-24, 5, 1, 18);
     ctx.font = '12px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
     ctx.textBaseline = "middle"; ctx.fillStyle = "#bcbcbc"; ctx.textAlign = "left";
     ctx.fillText(caption, 6, 14);
     ctx.textAlign = "center"; ctx.fillStyle = checked ? "#ececec" : "#bcbcbc";
-    ctx.fillText(status, 94, 14);
+    ctx.fillText(status, width-12, 14);
   }
   effect(() => {
-    const on = props.penStreamline();
+    const on = pressure ? props.virtualPressure() : props.penStreamline();
     const previous = checked;
     checked = on;
-    caption = props.caption();
+    caption = pressure ? props.pressureCaption() : props.caption();
     status = on ? props.onText() : props.offText();
-    title.textContent = props.penStreamlineLabel();
-    hint.textContent = props.hint();
+    title.textContent = pressure ? props.virtualPressureLabel() : props.penStreamlineLabel();
+    hint.textContent = pressure ? props.pressureHint() : props.hint();
     button.setAttribute("aria-label", title.textContent);
     button.setAttribute("aria-checked", String(on));
     if (previous === on) { paint(); return; }
@@ -105,7 +115,8 @@ export function mount({host, props, actions, effect, onCleanup}) {
   function leave() { clearTimeout(openTimer); closeTimer = setTimeout(hide, 120); }
   listen(button, "click", e => {
     if (held && e.detail !== 0) { held = false; return; }
-    actions.setPenStreamline(!checked);
+    if (pressure) actions.setVirtualPressure(!checked);
+    else actions.setPenStreamline(!checked);
   });
   // The canvas binds Space to panning at window scope. Keep activation keys on
   // the focused button so its native Space/Enter click can complete.

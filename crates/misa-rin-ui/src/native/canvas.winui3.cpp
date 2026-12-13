@@ -11,8 +11,7 @@
 //      and 0 heap allocations per frame.
 //   4. `overlay_rev`-gated JSON parsing + canvas-space cached `ID2D1PathGeometry` and
 //      fixed-width `ID2D1StrokeStyle1` ring for zero-allocation 240Hz marching ants.
-//   5. Real presented FPS (500ms sliding window) + QPC frame time telemetry reported via
-//      `misarin_bridge_report_perf` (plus optional GPU atlas FPS pill when HUD is enabled).
+//   5. XAML composition cadence shared with the status bar, independent of dirty presents.
 //
 // Compiled inside `namespace bern::winui::native_*` (and `bern::islands::native_*`),
 // so `bern_pch.h` already brings in `<windows.h>`, `<d3d11.h>`, `<dxgi1_6.h>`, `<d2d1_3.h>`,
@@ -100,7 +99,7 @@ uint32_t misarin_bridge_dark_canvas_bg_rgb();
 uint32_t misarin_bridge_dark_ruler_bg_rgb();
 uint64_t misarin_bridge_viewport_revision();
 int32_t  misarin_bridge_read_viewport(MisarinBridgeViewport* out_vp);
-void     misarin_bridge_report_perf(uint32_t fps_x10, uint32_t frame_time_us);
+uint32_t misarin_bridge_frame_tick(double timestamp_ms);
 int32_t  misarin_bridge_text_is_editing();
 int32_t  misarin_bridge_text_insert(uint8_t const* utf8_ptr, size_t utf8_len);
 int32_t  misarin_bridge_text_set_preedit(
@@ -614,17 +613,9 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     double marchingPhase = 0.0;
     bool hasMarchingAnts = false;
 
-    // Render-thread FPS & frame time telemetry (500ms sliding window).
-    static constexpr size_t kFpsRingCap = 512;
-    std::array<double, kFpsRingCap> presentRingMs{};
-    size_t presentRingHead = 0;
-    size_t presentRingCount = 0;
-    double lastPresentMs = 0.0;
-    double lastPerfReportMs = 0.0;
-    double smoothedFrameUs = 0.0;
-    uint32_t displayedFpsX10 = 0;
-    uint32_t displayedFrameTimeUs = 0;
-    bool reportedIdleZero = true;
+    // XAML updates the sample. The GPU overlay only reads it on a real paint.
+    winrt::event_token frameToken{};
+    std::atomic<uint32_t> displayedFpsX10{0};
 
     static constexpr uint32_t kPtrDown = 0;
     static constexpr uint32_t kPtrMove = 1;
@@ -3203,8 +3194,10 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         if (vw < r + 90.0 || vh < r + 30.0) return;
 
         char numBuf[24];
-        uint32_t fpsInt = displayedFpsX10 / 10u;
-        uint32_t fpsFrac = displayedFpsX10 % 10u;
+        const auto fps = displayedFpsX10.load(std::memory_order_relaxed);
+        if (!fps) return;
+        uint32_t fpsInt = fps / 10u;
+        uint32_t fpsFrac = fps % 10u;
         int len = FormatIntToStack(static_cast<int64_t>(fpsInt), numBuf);
         if (len + 2 < 24) {
             numBuf[len++] = '.';
@@ -4066,55 +4059,10 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         return FrameResult::Presented;
     }
 
-    void RecordPresentedFramePerf(double frameUs, double nowMs) {
-        smoothedFrameUs = (smoothedFrameUs <= 0.0)
-            ? frameUs
-            : (smoothedFrameUs * 0.8 + frameUs * 0.2);
-
-        if (presentRingCount == kFpsRingCap) {
-            presentRingHead = (presentRingHead + 1) % kFpsRingCap;
-            --presentRingCount;
-        }
-        size_t tail = (presentRingHead + presentRingCount) % kFpsRingCap;
-        presentRingMs[tail] = nowMs;
-        ++presentRingCount;
-
-        // Evict timestamps outside the 500ms sliding window.
-        double cutoff = nowMs - 500.0;
-        while (presentRingCount > 1 && presentRingMs[presentRingHead] < cutoff) {
-            presentRingHead = (presentRingHead + 1) % kFpsRingCap;
-            --presentRingCount;
-        }
-
-        double fps = 0.0;
-        if (presentRingCount >= 2) {
-            double spanMs = nowMs - presentRingMs[presentRingHead];
-            if (spanMs >= 10.0) {
-                fps = (static_cast<double>(presentRingCount - 1) * 1000.0) / spanMs;
-            } else {
-                fps = 1e6 / (std::max)(1000.0, smoothedFrameUs);
-            }
-        } else {
-            fps = 1e6 / (std::max)(1000.0, smoothedFrameUs);
-        }
-        fps = (std::clamp)(fps, 0.0, 999.9);
-
-        displayedFpsX10 = static_cast<uint32_t>(std::llround(fps * 10.0));
-        displayedFrameTimeUs = static_cast<uint32_t>(std::llround((std::max)(0.0, smoothedFrameUs)));
-        lastPresentMs = nowMs;
-
-        if (reportedIdleZero || (nowMs - lastPerfReportMs) >= 100.0) {
-            lastPerfReportMs = nowMs;
-            reportedIdleZero = false;
-            misarin_bridge_report_perf(displayedFpsX10, displayedFrameTimeUs);
-        }
-    }
-
     void RenderThreadMain() {
         ComApartmentGuard comGuard;
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 
-        LARGE_INTEGER freq = QpcFreq();
         double lastActiveStepMs = 0.0;
 
         for (;;) {
@@ -4175,13 +4123,6 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                 shouldRender = hasSize && (externalDirty || inputPending || continuousActive || sizeOrScaleDirty);
                 if (!shouldRender) {
                     lastActiveStepMs = 0.0;
-                    double idleNowMs = NowMs();
-                    if (!reportedIdleZero && lastPresentMs > 0.0 && (idleNowMs - lastPresentMs) >= 750.0) {
-                        presentRingCount = 0;
-                        displayedFpsX10 = 0;
-                        reportedIdleZero = true;
-                        misarin_bridge_report_perf(0, displayedFrameTimeUs);
-                    }
                     // True idle sleep (16ms wakeup catches external Rust commands at < 0.1% CPU;
                     // any UI input wakes instantly via `WakeAllConditionVariable`).
                     SleepConditionVariableSRW(&wakeCv, &sharedLock, 16, 0);
@@ -4202,8 +4143,6 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                 }
             }
 
-            LARGE_INTEGER frameStartQpc{};
-            QueryPerformanceCounter(&frameStartQpc);
             double nowMs = NowMs();
             double dt = (lastActiveStepMs > 0.0)
                 ? (std::clamp)((nowMs - lastActiveStepMs) * 0.001, 0.001, 0.050)
@@ -4330,22 +4269,8 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
 
             // 4. Single-pass hardware render + VBlank Present.
             FrameResult res = RenderFrameRenderThread(vw, vh, sx, sy);
-            if (res == FrameResult::Presented) {
-                LARGE_INTEGER frameEndQpc{};
-                QueryPerformanceCounter(&frameEndQpc);
-                double frameUs = freq.QuadPart > 0
-                    ? (static_cast<double>(frameEndQpc.QuadPart - frameStartQpc.QuadPart) * 1e6) / static_cast<double>(freq.QuadPart)
-                    : 0.0;
-                RecordPresentedFramePerf(frameUs, NowMs());
-            } else if (res == FrameResult::Occluded) {
-                // Minimized or fully occluded: avoid busy spinning while waiting for visibility.
-                if (stopEvent) {
-                    if (WaitForSingleObjectEx(stopEvent, 16, TRUE) == WAIT_OBJECT_0) break;
-                } else {
-                    Sleep(16);
-                }
-            } else {
-                // Device lost or invalid size: pause briefly before recreating resources.
+            if (res != FrameResult::Presented) {
+                // Back off while occluded, resizing or recovering the device.
                 if (stopEvent) {
                     if (WaitForSingleObjectEx(stopEvent, 16, TRUE) == WAIT_OBJECT_0) break;
                 } else {
@@ -4741,6 +4666,10 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         if (imeProxy) {
             imeProxy.Visibility(xaml::Visibility::Collapsed);
         }
+        if (frameToken.value) {
+            media::CompositionTarget::Rendering(frameToken);
+            frameToken = {};
+        }
         DetachWindowKeyHooks();
         StopRenderThread(true);
     }
@@ -4877,6 +4806,15 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     state->host.Loaded([state](auto const&, auto const&) {
         state->RefreshPanelMetricsOnUi(true);
         state->AttachWindowKeyHooks();
+        if (!state->frameToken.value) {
+            state->frameToken = media::CompositionTarget::Rendering(
+                [weak = state->selfWeak](auto&&, auto&&) {
+                    if (auto self = weak.lock()) {
+                        auto fps = misarin_bridge_frame_tick(CanvasSurfaceState::NowMs());
+                        self->displayedFpsX10.store(fps, std::memory_order_relaxed);
+                    }
+                });
+        }
         state->StartRenderThread();
         if (misarin_bridge_text_is_editing() != 0) {
             state->SyncTextImeFocusAndPositionOnUi(true);

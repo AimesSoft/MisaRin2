@@ -3,7 +3,7 @@
 //!
 //! Usage examples:
 //!   cargo run -p misa-rin-core --bin misarin-stylus-sim -- --preset all --out-dir ./out
-//!   cargo run -p misa-rin-core --bin misarin-stylus-sim -- --script stroke.json --out-dir ./out
+//!   cargo run -p misa-rin-core --bin misarin-stylus-sim -- --script stroke.json --compare-mouse --out-dir ./out
 
 #[cfg(target_family = "wasm")]
 fn main() {}
@@ -15,7 +15,7 @@ mod native {
 
     use misa_rin_core::{
         core_state::{
-            DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_STYLUS_ERASER, POINTER_CANCEL, POINTER_DOWN,
+            DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_STYLUS_ERASER, DEVICE_TOUCH, POINTER_CANCEL, POINTER_DOWN,
             POINTER_HOVER, POINTER_MOVE, POINTER_UP,
         },
         MisaRinEngine,
@@ -35,7 +35,7 @@ mod native {
         pub tilt_x: f64,
         #[serde(default)]
         pub tilt_y: f64,
-        /// "stylus" | "stylus_eraser" | "mouse"
+        /// "stylus" | "stylus_eraser" | "mouse" | "touch"
         #[serde(default = "default_device")]
         pub device: String,
         #[serde(default)]
@@ -61,8 +61,6 @@ mod native {
         pub streamline: f64,
         #[serde(default)]
         pub pressure_curve: Option<f64>,
-        #[serde(default)]
-        pub auto_sharp_peak: Option<bool>,
         #[serde(default)]
         pub simulate_pressure: bool,
         #[serde(default = "default_color")]
@@ -138,6 +136,7 @@ mod native {
     fn parse_device(s: &str) -> u32 {
         match s.to_ascii_lowercase().as_str() {
             "mouse" => DEVICE_MOUSE,
+            "touch" => DEVICE_TOUCH,
             "stylus_eraser" | "eraser" => DEVICE_STYLUS_ERASER,
             _ => DEVICE_STYLUS,
         }
@@ -250,20 +249,15 @@ mod native {
             engine
                 .set_streamline_strength(cfg.streamline)
                 .map_err(|e| format!("set_streamline_strength failed: {e:?}"))?;
-            if let Some(sharp) = cfg.auto_sharp_peak {
-                engine
-                    .set_auto_sharp_peak(sharp)
-                    .map_err(|e| format!("set_auto_sharp_peak failed: {e:?}"))?;
-            }
             {
                 let core = engine.shared_core();
                 let mut g = core.lock().unwrap();
                 g.prefs.stroke_stabilizer_strength = cfg.stabilizer;
                 g.prefs.stylus_pressure_enabled = true;
+                g.prefs.touch_drawing_enabled = true;
                 g.prefs.simulate_pen_pressure = cfg.simulate_pressure;
-                if let Some(curve) = cfg.pressure_curve {
-                    g.prefs.stylus_pressure_curve = curve;
-                }
+                g.prefs.stylus_pressure_curve = cfg.pressure_curve
+                    .unwrap_or(misa_rin_creative::DEFAULT_STYLUS_PRESSURE_CURVE);
                 g.active_doc_mut().view_zoom = 1.0;
             }
 
@@ -532,7 +526,6 @@ mod native {
             stabilizer: stabilizer_override.unwrap_or(stab),
             streamline: streamline_override.unwrap_or(sl),
             pressure_curve: curve_override,
-            auto_sharp_peak: None,
             simulate_pressure: false,
             color_argb: 0xFF00_0000,
         };
@@ -765,7 +758,7 @@ mod native {
                     timestamp_ms: 100.0 + i as f64 * 8.0,
                 });
             }
-            // Also a rapid diagonal near top edge with auto_sharp_peak on mouse + streamline
+            // Also a rapid diagonal near top edge with virtual pressure on mouse + streamline
             let mut top_curve = Vec::new();
             for i in 0..=20usize {
                 let t = i as f64 / 20.0;
@@ -791,7 +784,6 @@ mod native {
                 });
             }
             let mut mouse_cfg = base_cfg(0.0, 0.70);
-            mouse_cfg.auto_sharp_peak = Some(true);
             mouse_cfg.simulate_pressure = true;
 
             SimScript {
@@ -839,6 +831,7 @@ mod native {
         let mut streamline_override: Option<f64> = None;
         let mut curve_override: Option<f64> = None;
         let mut json_only = false;
+        let mut compare_mouse = false;
 
         let mut i = 0;
         while i < args.len() {
@@ -848,6 +841,7 @@ mod native {
                         "misarin-stylus-sim: Headless tablet/stylus brush CLI test harness\n\
                          Options:\n\
                          \t--preset <natural-diagonals|tablet-quirks|subpixel-taper|dirty-sync|all>\n\
+                         \t--compare-mouse     replay the same path and timestamps without tablet data\n\
                          \t--script <path.json>\n\
                          \t--out-dir <dir>\n\
                          \t--brush <id>           (default: pen)\n\
@@ -891,6 +885,10 @@ mod native {
                     curve_override = args[i + 1].parse().ok();
                     i += 2;
                 }
+                "--compare-mouse" => {
+                    compare_mouse = true;
+                    i += 1;
+                }
                 "--json" => {
                     json_only = true;
                     i += 1;
@@ -902,7 +900,7 @@ mod native {
             }
         }
 
-        let scripts = if let Some(path) = script_path {
+        let mut scripts = if let Some(path) = script_path {
             let text = fs::read_to_string(&path).unwrap_or_else(|e| {
                 eprintln!("Failed to read script {}: {e}", path.display());
                 std::process::exit(1);
@@ -922,6 +920,23 @@ mod native {
                 curve_override,
             )
         };
+
+        if compare_mouse {
+            let mut mouse = scripts.clone();
+            for script in &mut mouse {
+                script.name.push_str("_mouse");
+                for stroke in &mut script.strokes {
+                    stroke.config.simulate_pressure = true;
+                    for ev in &mut stroke.events {
+                        ev.device = "mouse".into();
+                        ev.pressure = 0.0;
+                        ev.tilt_x = 0.0;
+                        ev.tilt_y = 0.0;
+                    }
+                }
+            }
+            scripts.extend(mouse);
+        }
 
         let mut reports = Vec::new();
         for s in &scripts {

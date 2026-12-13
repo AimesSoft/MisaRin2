@@ -15,6 +15,7 @@ windows = "icons/misarin2.ico"
 linux = "icons/hicolor"
 android = "icons/android/res"
 browser = "icons/favicon.svg"
+titlebar = "assets/icons/brand_mark.svg"
 
 [app.icon.dark]
 default = "assets/app_icon_dark.png"

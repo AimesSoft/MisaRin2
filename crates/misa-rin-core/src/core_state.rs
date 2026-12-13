@@ -13,13 +13,12 @@ use bern::resources::Resources;
 use bern::CommandError;
 
 use misa_rin_creative::{
-    apply_stylus_pressure_curve, apply_taper_ends_exit_envelope, next_char_offset,
+    apply_stylus_pressure_curve, next_char_offset,
     next_word_offset, prev_char_offset, prev_word_offset, utf16_offset_to_utf8,
     utf8_offset_to_utf16, word_bounds_at, CanvasBounds, CurvePenPath,
     PerspectiveGuide, PerspectiveGuideMode as CreativePerspectiveMode, Point2, Rect2D,
-    RenderedTextBitmap, ShapeGenerator, ShapeToolVariant, SimulatedTailInstruction,
-    SplatterSprayEngine, StrokeDynamics,
-    StrokePressureSimulator, StrokeStabilizer, TextEngine, TextHandleKind, TextLayoutGeometry,
+    RenderedTextBitmap, ShapeGenerator, ShapeToolVariant, SplatterSprayEngine,
+    StrokeStabilizer, TextEngine, TextHandleKind, TextLayoutGeometry, VirtualPressure,
 };
 #[cfg(not(target_family = "wasm"))]
 use misa_rin_creative::{gpu_pathtracer::gpu_safe_batch_spp, GpuPathTracerContext};
@@ -51,7 +50,7 @@ use misa_rin_formats::{
         AppearanceTuning, BucketSwallowColorLineMode, CanvasFilterMode as PrefCanvasFilterMode,
         DarkThemeTone as PrefDarkThemeTone,
         LocaleOverride, PenStrokeSliderRange, SprayMode as PrefSprayMode,
-        StrokePressureProfile as PrefPressureProfile, ThemeMode as PrefThemeMode,
+        ThemeMode as PrefThemeMode,
         WorkspaceLayoutPreference,
     },
     project_store::ProjectStore,
@@ -68,7 +67,7 @@ use misa_rin_protocol::misarin::{
     CubeExportFormat, CubeMaterialFace, DarkThemeTone, DialogKind, ExportDialogState,
     ExportModeKind, FilterKind, FilterSessionState, FloatingCardActionState, FloatingCardState,
     NamedOption, PaletteCardInfo, PaletteSwatchInfo, PerfMetrics, PluginModalFieldKind,
-    PluginModalFieldState, PluginModalState, PreferencesState, PreferencesTab, PressureProfile,
+    PluginModalFieldState, PluginModalState, PreferencesState, PreferencesTab,
     ProjectRecordInfo, ReferenceCardInfo, ResampleMode, SelectionShape, ShapeVariant, SprayMode,
     State, StrokeSliderRange, SwallowColorLineMode, SymmetryMode, SymmetryState, TextAlign,
     TextOrientation, TextToolState, ToolSettings, ViewTransformState, WorkspaceLayout,
@@ -89,10 +88,10 @@ use crate::{
         blend_from_rin, blend_to_rin, compute_filter_full_preview, default_spray_settings,
         expand_brush_dabs_with_symmetry, expand_spray_particles_with_symmetry,
         expand_stamp_points_with_symmetry, filter_is_identity, perspective_guide_eq,
-        pressure_profile_to_creative, render_fallback_thumbnail_from_raw, sample_argb_raw_nearest,
+        render_fallback_thumbnail_from_raw, sample_argb_raw_nearest,
         sample_rgba_raw_nearest, sanitize_perspective_guide, symmetry_guide_lines,
         symmetry_transform_points, text_align_from_rin, text_align_to_rin,
-        text_orientation_from_rin, text_orientation_to_rin, ActiveStrokeSession,
+        text_orientation_from_rin, text_orientation_to_rin, ActiveStrokeSession, PressureSource,
         ActiveTextPreview, BrushDrawParams, BrushRenderAssets, CurvePenInteractiveState,
         LayerMetaSnapshot, LayerOverflowBuffer, LiveDocument, LiveLayer, LiveReferenceCard,
         PerspectivePenPreview, SelectionPreviewOverlay, ShapePreviewOverlay,
@@ -2702,6 +2701,15 @@ pub struct PendingTextDraftTransaction {
     pub initial_snapshot: TextDraftSnapshot,
 }
 
+/// Snapshot captured when opening the Preferences dialog so Cancel can roll back all edits.
+#[derive(Clone)]
+pub(crate) struct PreferencesSnapshot {
+    pub prefs: AppPreferences,
+    pub appearance_tuning: AppearanceTuning,
+    pub shortcut_profile: crate::shortcuts::ShortcutProfile,
+    pub perf_overlay_enabled: bool,
+}
+
 /// Complete mutable core engine state shared between `MisaRinEngine` and `native_bridge`.
 pub struct CoreState {
     pub assets_dir: PathBuf,
@@ -2783,6 +2791,7 @@ pub struct CoreState {
     pub cube3d_preview_gen: u64,
     pub export_options: ExportDialogState,
     pub preferences_tab: PreferencesTab,
+    pub(crate) preferences_snapshot: Option<PreferencesSnapshot>,
     pub stylus_diagnostics_log: Vec<String>,
     pub recent_projects: Vec<ProjectRecordInfo>,
     pub autosave_projects: Vec<ProjectRecordInfo>,
@@ -2798,8 +2807,8 @@ pub struct CoreState {
     /// Origin recorded at the start of an active text drag so `drag_dx/dy` updates incrementally.
     pub text_drag_start_origin: Point2,
     pub last_eyedropper_wake_ms: f64,
-    pub last_stroke_latency_ms: f64,
-    pub last_fps: f64,
+    /// Time spent processing the latest paint event, excluding hover and navigation.
+    pub last_stroke_latency_ms: Option<f64>,
     pub bridge_mutated: bool,
     /// Cached serialized runtime darkroom palette JSON (rebuilt only when `dark_brightness` changes).
     pub cached_runtime_palette_json: String,
@@ -3209,7 +3218,7 @@ impl CoreState {
             active_reference_id: String::new(),
             panels,
             active_dialog: DialogKind::None,
-            status_notice: "暗房引擎已就绪".to_string(),
+            status_notice: String::new(),
             svg_raster_size_px: 1024,
             pending_svg_path: None,
             brush_editor_draft,
@@ -3235,7 +3244,8 @@ impl CoreState {
             cube3d_state,
             cube3d_preview_gen: 0,
             export_options,
-            preferences_tab: PreferencesTab::General,
+            preferences_tab: PreferencesTab::BrushStylus,
+            preferences_snapshot: None,
             stylus_diagnostics_log: Vec::new(),
             recent_projects: Vec::new(),
             autosave_projects: Vec::new(),
@@ -3247,8 +3257,7 @@ impl CoreState {
             hover_text_layer_id: None,
             text_drag_start_origin: Point2::ZERO,
             last_eyedropper_wake_ms: -1000.0,
-            last_stroke_latency_ms: 0.0,
-            last_fps: 0.0,
+            last_stroke_latency_ms: None,
             bridge_mutated: false,
             cached_runtime_palette_json,
             cached_runtime_palette_brightness,
@@ -3782,6 +3791,52 @@ impl CoreState {
     /// Synchronously flush any pending debounced preferences write to disk (used on drop / save / reset).
     pub fn flush_preferences_sync(&self) {
         flush_preferences_for_path(&self.preferences_path);
+    }
+
+    /// Capture a rollback snapshot when entering Preferences if one is not already active.
+    pub(crate) fn capture_preferences_snapshot_if_none(&mut self) {
+        if self.preferences_snapshot.is_none() {
+            self.preferences_snapshot = Some(PreferencesSnapshot {
+                prefs: self.prefs.clone(),
+                appearance_tuning: self.appearance_tuning.clone(),
+                shortcut_profile: self.shortcut_profile.clone(),
+                perf_overlay_enabled: self.prefs.show_fps_overlay,
+            });
+        }
+    }
+
+    /// Append a sanitized stylus diagnostic log entry (max 256 chars, capped at 64 entries).
+    pub(crate) fn push_stylus_diagnostic(&mut self, raw_entry: &str) -> bool {
+        const MAX_STYLUS_DIAG_ENTRIES: usize = 64;
+        const MAX_STYLUS_DIAG_CHARS: usize = 256;
+
+        let trimmed = raw_entry.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let mut normalized = String::with_capacity(trimmed.len().min(MAX_STYLUS_DIAG_CHARS));
+        let mut char_count = 0usize;
+        for ch in trimmed.chars() {
+            if char_count >= MAX_STYLUS_DIAG_CHARS {
+                break;
+            }
+            if matches!(ch, '\r' | '\n') {
+                normalized.push(' ');
+            } else {
+                normalized.push(ch);
+            }
+            char_count += 1;
+        }
+        let entry = normalized.trim().to_string();
+        if entry.is_empty() {
+            return false;
+        }
+        self.stylus_diagnostics_log.push(entry);
+        if self.stylus_diagnostics_log.len() > MAX_STYLUS_DIAG_ENTRIES {
+            let overflow = self.stylus_diagnostics_log.len() - MAX_STYLUS_DIAG_ENTRIES;
+            self.stylus_diagnostics_log.drain(0..overflow);
+        }
+        true
     }
 
     /// Schedule an asynchronous 180ms debounced layer & navigator thumbnail refresh.
@@ -7615,7 +7670,10 @@ impl CoreState {
         } else {
             0.0
         };
+        #[cfg(not(target_family = "wasm"))]
         let t0 = MonotonicInstant::now();
+        #[cfg(target_family = "wasm")]
+        let t0 = crate::clock::performance_now_ms();
         self.hover_x = x;
         self.hover_y = y;
         self.hover_active = kind != POINTER_CANCEL;
@@ -7738,23 +7796,58 @@ impl CoreState {
             || self.prefs.brush_tools_eraser_mode
             || (effective_tool == CanvasTool::Pen && brush_params.is_eraser);
 
-        // Compute effective pressure (hardware curve or simulated).
-        let raw_p = pressure.clamp(0.0, 1.0);
-        let uses_device_pressure = matches!(device_type, DEVICE_STYLUS | DEVICE_STYLUS_ERASER)
+        // Pressure source selection ends here. Keep the original pointer identity
+        // for shortcuts, erasers and touch policy. Only the raw signal is replaced.
+        let hardware = matches!(device_type, DEVICE_STYLUS | DEVICE_STYLUS_ERASER)
             && self.prefs.stylus_pressure_enabled;
-        let mapped_pressure = if uses_device_pressure {
-            apply_stylus_pressure_curve(
-                raw_p,
-                0.0,
-                1.0,
-                self.prefs.stylus_pressure_curve,
-            )
-            .unwrap_or(raw_p)
-        } else if self.prefs.simulate_pressure_flag() {
-            raw_p.clamp(0.15, 1.0)
+        let mut contacts = Vec::new();
+        let mut virtual_move = false;
+        let mut raw_p = pressure.clamp(0.0, 1.0);
+        let mut source = if hardware {
+            PressureSource::Stylus(raw_p)
         } else {
-            1.0
+            PressureSource::Constant
         };
+        let mut uses_pressure = source.enabled();
+        let mut promote_stylus = false;
+        if matches!(effective_tool, CanvasTool::Pen | CanvasTool::Eraser) {
+            let position = Point2::new(x, y);
+            if kind == POINTER_DOWN
+                && matches!(device_type, DEVICE_MOUSE | DEVICE_TOUCH)
+                && self.prefs.simulate_pen_pressure
+            {
+                source = PressureSource::Virtual(VirtualPressure::new(
+                    position,
+                    timestamp_ms,
+                    self.active_doc().view_zoom,
+                ));
+                raw_p = 0.0;
+                uses_pressure = true;
+            } else if matches!(kind, POINTER_MOVE | POINTER_UP)
+                && let Some(stroke) = self.active_doc_mut().active_stroke.as_mut()
+            {
+                if hardware {
+                    if let PressureSource::Virtual(pen) = &mut stroke.pressure_source {
+                        contacts = pen.take_contacts();
+                    }
+                    promote_stylus = !matches!(stroke.pressure_source, PressureSource::Stylus(_));
+                    stroke.pressure_source = PressureSource::Stylus(raw_p);
+                } else {
+                    match &mut stroke.pressure_source {
+                        PressureSource::Virtual(pen) => {
+                            (contacts, raw_p) = pen.sample(position, timestamp_ms, kind == POINTER_UP);
+                            virtual_move = kind == POINTER_MOVE;
+                        }
+                        PressureSource::Stylus(last) => {
+                            raw_p = if kind == POINTER_UP { 0.0 } else { *last };
+                        }
+                        PressureSource::Constant => {}
+                    }
+                }
+                uses_pressure = stroke.pressure_source.enabled();
+            }
+        }
+        let mapped_pressure = if uses_pressure { self.map_pressure(raw_p) } else { 1.0 };
 
         let is_eyedropper = effective_tool == CanvasTool::Eyedropper;
         let is_painting_tool_down = matches!(
@@ -7801,6 +7894,21 @@ impl CoreState {
         } else {
             None
         };
+        // Only finalized samples enter the recording and permanent ink.
+        let mut contact_changed = false;
+        for sample in contacts {
+            self.actions.push_stroke_capture_point(
+                sample.position.x,
+                sample.position.y,
+                sample.pressure,
+                0.0,
+                0.0,
+                sample.timestamp_ms,
+            );
+            contact_changed |= self.apply_virtual_contact(
+                effective_tool.clone(), sample, brush_params,
+            );
+        }
         let stroke_recordable_tool = matches!(
             effective_tool,
             CanvasTool::Pen
@@ -7809,6 +7917,8 @@ impl CoreState {
                 | CanvasTool::Smudge
                 | CanvasTool::Liquify
         );
+        // Recorded points re-enter as raw stylus samples on playback.
+        let capture_pressure = if uses_pressure { raw_p } else { mapped_pressure };
         if kind == POINTER_DOWN
             && stroke_recordable_tool
             && self.actions.is_tool_recording_active()
@@ -7831,18 +7941,21 @@ impl CoreState {
                 misa_rin_formats::actions::RecordedStrokePoint {
                     x,
                     y,
-                    pressure: mapped_pressure,
+                    pressure: capture_pressure,
                     tilt_x,
                     tilt_y,
                     dt_ms: 0.0,
                 },
                 timestamp_ms,
             );
-        } else if kind == POINTER_MOVE && self.actions.stroke_capture.is_some() {
+        } else if self.actions.stroke_capture.is_some()
+            && !virtual_move
+            && (kind == POINTER_MOVE || (kind == POINTER_UP && uses_pressure))
+        {
             self.actions.push_stroke_capture_point(
                 x,
                 y,
-                mapped_pressure,
+                capture_pressure,
                 tilt_x,
                 tilt_y,
                 timestamp_ms,
@@ -7860,7 +7973,7 @@ impl CoreState {
                 tilt_x,
                 tilt_y,
                 barrel_rot,
-                uses_device_pressure,
+                source,
                 device_type,
                 modifiers,
                 timestamp_ms,
@@ -7869,6 +7982,10 @@ impl CoreState {
                 is_erase_tool,
                 history_limit,
             ),
+            POINTER_MOVE if virtual_move => {
+                crate::native_bridge::bump_pixel_revision();
+                true
+            }
             POINTER_MOVE => self.pointer_move_impl(
                 effective_tool,
                 Point2::new(x, y),
@@ -7877,7 +7994,7 @@ impl CoreState {
                 tilt_x,
                 tilt_y,
                 barrel_rot,
-                uses_device_pressure,
+                promote_stylus,
                 modifiers,
                 timestamp_ms,
                 brush_params,
@@ -7898,6 +8015,7 @@ impl CoreState {
             _ => false,
         };
 
+        let changed = changed || contact_changed;
         if kind == POINTER_UP {
             if changed {
                 self.actions.finish_stroke_capture(Some(Point2::new(x, y)));
@@ -7912,7 +8030,13 @@ impl CoreState {
             self.thumb_debouncer.set_stroke_active(active_now);
         }
 
-        self.last_stroke_latency_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        if is_pure_paint_tool && changed && matches!(kind, POINTER_DOWN | POINTER_MOVE | POINTER_UP) {
+            #[cfg(not(target_family = "wasm"))]
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            #[cfg(target_family = "wasm")]
+            let ms = crate::clock::performance_now_ms() - t0;
+            self.last_stroke_latency_ms = Some(ms);
+        }
         let notice_changed = prev_notice
             .as_deref()
             .is_some_and(|prev| prev != self.status_notice.as_str());
@@ -8043,20 +8167,14 @@ impl CoreState {
         start_r: f32,
         base_radius: f64,
         timestamp_ms: f64,
-        uses_device_pressure: bool,
+        pressure_source: PressureSource,
         primary_color: u32,
         custom_mask: Option<(u32, u32, Vec<u8>)>,
-        pressure_simulator: StrokePressureSimulator,
-        sharp_peak_enabled: bool,
         pre_stroke_pixels: Option<std::sync::Arc<Vec<u32>>>,
         layer_drag_backup: Option<std::sync::Arc<Vec<u32>>>,
         overflow_backup: Option<LayerOverflowBuffer>,
         history_pushed: bool,
     ) -> ActiveStrokeSession {
-        let mut dynamics = StrokeDynamics::new(pressure_profile_to_creative(
-            pressure_profile_from_pref(self.prefs.pen_pressure_profile),
-        ));
-        dynamics.start(base_radius, None);
         let mut stabilizer = StrokeStabilizer::new();
         stabilizer.start(start_pt);
         let spray_engine = SplatterSprayEngine::new(
@@ -8075,7 +8193,7 @@ impl CoreState {
             last_point: start_pt,
             last_radius: start_r,
             last_timestamp_ms: timestamp_ms,
-            uses_device_pressure,
+            pressure_source,
             prev_control_point: start_pt,
             prev_control_radius: start_r,
             has_curve_control: false,
@@ -8089,16 +8207,10 @@ impl CoreState {
             stroke_color_argb: primary_color,
             base_radius,
             anchor_point: start_pt,
-            dynamics,
-            pressure_simulator,
-            waiting_for_first_move: sharp_peak_enabled,
             pending_start_stamp: false,
             start_raw_pressure: 1.0,
             smoothed_stylus_pressure: None,
-            sharp_peak_enabled,
             streamline: None,
-            taper_ends_recording: false,
-            taper_path_samples: Vec::new(),
             pre_stroke_pixels,
             scratch_stamp_points: Vec::new(),
             hollow_stamp_points: Vec::new(),
@@ -8278,53 +8390,6 @@ impl CoreState {
         self.draw_brush_points_sym(layer_id, &[pt], color_argb, params, erase, custom_mask, assets)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn draw_brush_segment_sym(
-        &mut self,
-        layer_id: &str,
-        ax: f32,
-        ay: f32,
-        bx: f32,
-        by: f32,
-        start_radius: f32,
-        end_radius: f32,
-        color_argb: u32,
-        params: BrushDrawParams,
-        erase: bool,
-        include_start: bool,
-        custom_mask: Option<&(u32, u32, Vec<u8>)>,
-        seed: u32,
-        assets: BrushRenderAssets<'_>,
-    ) -> bool {
-        let cm_dims = custom_mask.map(|(cw, ch, _)| (*cw, *ch));
-        let mut batch = Vec::new();
-        let mut residual = 0.0f32;
-        cpu_brush_sample_segment_points_with_residual(
-            &mut batch,
-            ax,
-            ay,
-            bx,
-            by,
-            start_radius.max(0.02),
-            end_radius.max(0.02),
-            params.shape,
-            include_start,
-            params.random_rotation,
-            params.smooth_rotation,
-            seed,
-            params.rotation_jitter,
-            params.spacing,
-            params.scatter,
-            params.snap_to_pixel,
-            cm_dims,
-            &mut residual,
-        );
-        if batch.is_empty() {
-            return true;
-        }
-        self.draw_brush_points_sym(layer_id, &batch, color_argb, params, erase, custom_mask, assets)
-    }
-
     fn draw_spray_particles_sym(
         &mut self,
         layer_id: &str,
@@ -8391,300 +8456,6 @@ impl CoreState {
             ok |= doc.apply_liquify_dab(layer_id, p, c, radius, strength, softness, mix);
         }
         ok
-    }
-
-    fn rerasterize_stroke_samples(
-        &mut self,
-        session: &mut ActiveStrokeSession,
-        original_samples: &[f32],
-        samples: &[f32],
-        params: BrushDrawParams,
-    ) -> bool {
-        if samples.len() < 6 || samples.len() % 3 != 0 {
-            return false;
-        }
-        // Compute union dirty rect covering original & smoothed points before restoring.
-        let mut min_x = f32::INFINITY;
-        let mut min_y = f32::INFINITY;
-        let mut max_x = f32::NEG_INFINITY;
-        let mut max_y = f32::NEG_INFINITY;
-        for chunk in original_samples
-            .chunks_exact(3)
-            .chain(samples.chunks_exact(3))
-        {
-            let pad = chunk[2].max(0.5) * 2.0 + 6.0;
-            min_x = min_x.min(chunk[0] - pad);
-            min_y = min_y.min(chunk[1] - pad);
-            max_x = max_x.max(chunk[0] + pad);
-            max_y = max_y.max(chunk[1] + pad);
-        }
-        let restored_tile_rect = if session.tile_undo_active {
-            match self.active_doc_mut().restore_tile_undo_in_place() {
-                Some(rect) => Some(rect),
-                None => return false,
-            }
-        } else if let Some(backup) = session.pre_stroke_pixels.as_ref() {
-            if let Some(idx) = self.active_doc().layer_index(&session.layer_id) {
-                let doc = self.active_doc_mut();
-                doc.layers[idx].set_pixels_arc(backup.clone());
-                doc.layers[idx].overflow = None;
-                doc.layers[idx].thumb_dirty = true;
-                Some((0, 0, doc.width as i32, doc.height as i32))
-            } else {
-                return false;
-            }
-        } else {
-            return false;
-        };
-        let min_r_floor = if session.uses_device_pressure {
-            0.02f32
-        } else {
-            0.35f32
-        };
-        let count = samples.len() / 3;
-        let x0 = samples[0];
-        let y0 = samples[1];
-        let r0 = samples[2].max(min_r_floor);
-        let mut seed = 1u32;
-        let mut residual = 0.0f32;
-        session.scratch_stamp_points.clear();
-        let cm_dims = session.custom_mask.as_ref().map(|(w, h, _)| (*w, *h));
-        for i in 1..count {
-            let ax = samples[(i - 1) * 3];
-            let ay = samples[(i - 1) * 3 + 1];
-            let ar = samples[(i - 1) * 3 + 2].max(min_r_floor);
-            let bx = samples[i * 3];
-            let by = samples[i * 3 + 1];
-            let br = samples[i * 3 + 2].max(min_r_floor);
-            seed = seed.wrapping_add(1);
-            cpu_brush_sample_segment_points_with_residual(
-                &mut session.scratch_stamp_points,
-                ax,
-                ay,
-                bx,
-                by,
-                ar,
-                br,
-                params.shape,
-                false,
-                params.random_rotation,
-                params.smooth_rotation,
-                seed,
-                params.rotation_jitter,
-                params.spacing,
-                params.scatter,
-                params.snap_to_pixel,
-                cm_dims,
-                &mut residual,
-            );
-        }
-        let end_x = samples[(count - 1) * 3];
-        let end_y = samples[(count - 1) * 3 + 1];
-        let end_r = samples[(count - 1) * 3 + 2].max(min_r_floor);
-        let end_step = (end_r.abs().max(0.02) * 2.0 * params.spacing.clamp(0.02, 2.5)).max(0.25);
-        let need_end_stamp = residual >= (end_step * 0.25).min(0.5);
-        if params.is_hollow_active(session.is_erase) {
-            session.hollow_stamp_points.clear();
-            session.hollow_stamp_points.push(StampPoint {
-                x: x0,
-                y: y0,
-                radius: r0,
-                alpha: 1.0,
-                rot_sin: 0.0,
-                rot_cos: 1.0,
-            });
-            session
-                .hollow_stamp_points
-                .extend_from_slice(&session.scratch_stamp_points);
-            if need_end_stamp {
-                session.hollow_stamp_points.push(StampPoint {
-                    x: end_x,
-                    y: end_y,
-                    radius: end_r,
-                    alpha: 1.0,
-                    rot_sin: 0.0,
-                    rot_cos: 1.0,
-                });
-            }
-            self.render_hollow_stroke_points_sym(
-                &session.layer_id,
-                &session.hollow_stamp_points,
-                session.stroke_color_argb,
-                params,
-                session.custom_mask.as_ref(),
-                false,
-                session.brush_assets(),
-            );
-        } else if !params.snap_to_pixel {
-            let canvas_rot = self.active_doc().view_rotation_deg;
-            session.scratch_dabs.clear();
-            session.scratch_colors.clear();
-            session.stroke_distance_px = 0.0;
-            session.dab_index = 0;
-            let uses_device_pressure = session.uses_device_pressure;
-            let simulate_mouse_p = !uses_device_pressure
-                && (self.prefs.simulate_pen_pressure || session.sharp_peak_enabled);
-            let base_radius = session.base_radius;
-            let p_est = |r: f32| -> f64 {
-                if uses_device_pressure && base_radius > 1e-4 {
-                    ((r as f64) / base_radius).clamp(0.0, 1.0)
-                } else if simulate_mouse_p {
-                    simulated_mouse_dynamics_pressure(r, base_radius)
-                } else {
-                    1.0
-                }
-            };
-            let (start_dab, start_col) = make_brush_dab_for_session(
-                session,
-                x0,
-                y0,
-                r0 * 2.0,
-                p_est(r0),
-                0.0,
-                session.last_tilt_x,
-                session.last_tilt_y,
-                session.last_barrel_rotation_deg,
-                0.0,
-                canvas_rot,
-                params,
-                session.stroke_color_argb,
-            );
-            session.scratch_dabs.push(start_dab);
-            if let Some(c) = start_col {
-                session.scratch_colors.push(c);
-            }
-            let mut k_residual = 0.0f32;
-            for i in 1..count {
-                let ax = samples[(i - 1) * 3];
-                let ay = samples[(i - 1) * 3 + 1];
-                let ar = samples[(i - 1) * 3 + 2].max(min_r_floor);
-                let bx = samples[i * 3];
-                let by = samples[i * 3 + 1];
-                let br = samples[i * 3 + 2].max(min_r_floor);
-                sample_brush_dabs_along_chord(
-                    session,
-                    ax,
-                    ay,
-                    bx,
-                    by,
-                    ar,
-                    br,
-                    p_est(ar),
-                    p_est(br),
-                    0.0,
-                    0.0,
-                    session.last_tilt_x,
-                    session.last_tilt_x,
-                    session.last_tilt_y,
-                    session.last_tilt_y,
-                    session.last_barrel_rotation_deg,
-                    session.last_barrel_rotation_deg,
-                    canvas_rot,
-                    params,
-                    session.stroke_color_argb,
-                    &mut k_residual,
-                );
-            }
-            if need_end_stamp {
-                let (end_dab, end_col) = make_brush_dab_for_session(
-                    session,
-                    end_x,
-                    end_y,
-                    end_r * 2.0,
-                    p_est(end_r),
-                    0.0,
-                    session.last_tilt_x,
-                    session.last_tilt_y,
-                    session.last_barrel_rotation_deg,
-                    session.last_drawing_angle,
-                    canvas_rot,
-                    params,
-                    session.stroke_color_argb,
-                );
-                session.scratch_dabs.push(end_dab);
-                if let Some(c) = end_col {
-                    session.scratch_colors.push(c);
-                }
-            }
-            let dab_colors = (!session.scratch_colors.is_empty())
-                .then_some(session.scratch_colors.as_slice());
-            let mut smudge_state = std::mem::take(&mut session.smudge_state);
-            self.draw_brush_dabs_sym(
-                &session.layer_id,
-                &session.scratch_dabs,
-                dab_colors,
-                session.stroke_color_argb,
-                params,
-                session.is_erase,
-                session.custom_mask.as_ref(),
-                session.brush_assets(),
-                Some(&mut smudge_state),
-            );
-            session.smudge_state = smudge_state;
-        } else {
-            let assets = session.brush_assets();
-            self.draw_brush_stamp_sym(
-                &session.layer_id,
-                x0,
-                y0,
-                r0,
-                session.stroke_color_argb,
-                params,
-                session.is_erase,
-                session.custom_mask.as_ref(),
-                1,
-                assets,
-            );
-            if !session.scratch_stamp_points.is_empty() {
-                self.draw_brush_points_sym(
-                    &session.layer_id,
-                    &session.scratch_stamp_points,
-                    session.stroke_color_argb,
-                    params,
-                    session.is_erase,
-                    session.custom_mask.as_ref(),
-                    assets,
-                );
-            }
-            if need_end_stamp {
-                seed = seed.wrapping_add(1);
-                self.draw_brush_stamp_sym(
-                    &session.layer_id,
-                    end_x,
-                    end_y,
-                    end_r,
-                    session.stroke_color_argb,
-                    params,
-                    session.is_erase,
-                    session.custom_mask.as_ref(),
-                    seed,
-                    assets,
-                );
-            }
-        }
-        let mut dirty_x0 = if min_x.is_finite() { min_x.floor() as i32 } else { i32::MAX };
-        let mut dirty_y0 = if min_y.is_finite() { min_y.floor() as i32 } else { i32::MAX };
-        let mut dirty_x1 = if max_x.is_finite() { max_x.ceil() as i32 + 1 } else { i32::MIN };
-        let mut dirty_y1 = if max_y.is_finite() { max_y.ceil() as i32 + 1 } else { i32::MIN };
-        if let Some((tx0, ty0, tx1, ty1)) = restored_tile_rect {
-            if tx0 < tx1 && ty0 < ty1 {
-                dirty_x0 = dirty_x0.min(tx0);
-                dirty_y0 = dirty_y0.min(ty0);
-                dirty_x1 = dirty_x1.max(tx1);
-                dirty_y1 = dirty_y1.max(ty1);
-            }
-        }
-        if dirty_x0 < dirty_x1 && dirty_y0 < dirty_y1 {
-            self.active_doc_mut().mark_layer_changed_rect(
-                &session.layer_id,
-                dirty_x0,
-                dirty_y0,
-                dirty_x1,
-                dirty_y1,
-                true,
-            );
-        }
-        true
     }
 
     /// Continuous spray particle emission tick for `SprayMode::Splatter` while holding pointer still.
@@ -8757,7 +8528,7 @@ impl CoreState {
         tilt_x: f64,
         tilt_y: f64,
         barrel_rotation_deg: f64,
-        uses_device_pressure: bool,
+        pressure_source: PressureSource,
         device_type: u32,
         modifiers: u32,
         timestamp_ms: f64,
@@ -8809,11 +8580,9 @@ impl CoreState {
                     1.0,
                     1.0,
                     timestamp_ms,
-                    false,
+                    PressureSource::Constant,
                     primary_color,
                     None,
-                    StrokePressureSimulator::new(),
-                    false,
                     None,
                     None,
                     None,
@@ -8832,11 +8601,9 @@ impl CoreState {
                     1.0,
                     1.0,
                     timestamp_ms,
-                    false,
+                    PressureSource::Constant,
                     primary_color,
                     None,
-                    StrokePressureSimulator::new(),
-                    false,
                     None,
                     None,
                     None,
@@ -8856,11 +8623,9 @@ impl CoreState {
                     1.0,
                     1.0,
                     timestamp_ms,
-                    false,
+                    PressureSource::Constant,
                     primary_color,
                     None,
-                    StrokePressureSimulator::new(),
-                    false,
                     None,
                     None,
                     None,
@@ -9260,11 +9025,9 @@ impl CoreState {
                     (base_r as f32).max(0.5),
                     base_r,
                     timestamp_ms,
-                    uses_device_pressure,
+                    pressure_source,
                     primary_color,
                     custom_mask,
-                    StrokePressureSimulator::new(),
-                    false,
                     None,
                     None,
                     None,
@@ -9389,11 +9152,9 @@ impl CoreState {
                     1.0,
                     1.0,
                     timestamp_ms,
-                    false,
+                    PressureSource::Constant,
                     primary_color,
                     None,
-                    StrokePressureSimulator::new(),
-                    false,
                     None,
                     None,
                     None,
@@ -9417,11 +9178,9 @@ impl CoreState {
                     pen_r as f32,
                     pen_r,
                     timestamp_ms,
-                    false,
+                    PressureSource::Constant,
                     primary_color,
                     None,
-                    StrokePressureSimulator::new(),
-                    false,
                     None,
                     None,
                     None,
@@ -9464,11 +9223,9 @@ impl CoreState {
                                     1.0,
                                     1.0,
                                     timestamp_ms,
-                                    false,
+                                    PressureSource::Constant,
                                     primary_color,
                                     None,
-                                    StrokePressureSimulator::new(),
-                                    false,
                                     None,
                                     None,
                                     None,
@@ -9522,11 +9279,9 @@ impl CoreState {
                                 1.0,
                                 1.0,
                                 timestamp_ms,
-                                false,
+                                PressureSource::Constant,
                                 primary_color,
                                 None,
-                                StrokePressureSimulator::new(),
-                                false,
                                 None,
                                 None,
                                 None,
@@ -9560,11 +9315,9 @@ impl CoreState {
                                     1.0,
                                     1.0,
                                     timestamp_ms,
-                                    false,
+                                    PressureSource::Constant,
                                     primary_color,
                                     None,
-                                    StrokePressureSimulator::new(),
-                                    false,
                                     None,
                                     None,
                                     None,
@@ -9596,11 +9349,9 @@ impl CoreState {
                                     1.0,
                                     1.0,
                                     timestamp_ms,
-                                    false,
+                                    PressureSource::Constant,
                                     primary_color,
                                     None,
-                                    StrokePressureSimulator::new(),
-                                    false,
                                     None,
                                     None,
                                     None,
@@ -9644,11 +9395,9 @@ impl CoreState {
                                     1.0,
                                     1.0,
                                     timestamp_ms,
-                                    false,
+                                    PressureSource::Constant,
                                     primary_color,
                                     None,
-                                    StrokePressureSimulator::new(),
-                                    false,
                                     None,
                                     None,
                                     None,
@@ -9692,11 +9441,9 @@ impl CoreState {
                         1.0,
                         1.0,
                         timestamp_ms,
-                        false,
+                        PressureSource::Constant,
                         self.prefs.primary_color,
                         None,
-                        StrokePressureSimulator::new(),
-                        false,
                         None,
                         None,
                         None,
@@ -9736,11 +9483,9 @@ impl CoreState {
                     1.0,
                     1.0,
                     timestamp_ms,
-                    false,
+                    PressureSource::Constant,
                     primary_color,
                     None,
-                    StrokePressureSimulator::new(),
-                    false,
                     None,
                     None,
                     None,
@@ -9776,11 +9521,9 @@ impl CoreState {
                     1.0,
                     1.0,
                     timestamp_ms,
-                    false,
+                    PressureSource::Constant,
                     primary_color,
                     None,
-                    StrokePressureSimulator::new(),
-                    false,
                     None,
                     None,
                     None,
@@ -9831,11 +9574,9 @@ impl CoreState {
                     (width * 0.5).max(0.5) as f32,
                     (width * 0.5).max(0.5),
                     timestamp_ms,
-                    false,
+                    PressureSource::Constant,
                     primary_color,
                     None,
-                    StrokePressureSimulator::new(),
-                    false,
                     None,
                     None,
                     None,
@@ -10010,31 +9751,6 @@ impl CoreState {
                     _ => self.prefs.pen_stroke_width,
                 };
                 let base_radius = (base_diam * 0.5).max(0.5);
-                let taper_ends_recording = matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
-                    && !uses_device_pressure
-                    && self.prefs.simulate_pen_pressure
-                    && self.prefs.pen_pressure_profile == PrefPressureProfile::TaperEnds;
-                // 「两头尖 (TaperEnds)」自身负责起笔渐粗与收笔弧长出锋包络；
-                // 真实数位板压感 (`uses_device_pressure`) 应完全忠实于硬件压感与亚像素光栅化，
-                // 绝不叠加伪造的倒推引线 (`waiting_for_first_move`) 或抬笔外延直刺 (`build_tail`)。
-                let sharp_enabled = !uses_device_pressure
-                    && !taper_ends_recording
-                    && matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
-                    && (self.prefs.auto_sharp_peak_enabled || params.auto_sharp_taper);
-                let mut pressure_sim = StrokePressureSimulator::new();
-                pressure_sim.set_profile(pressure_profile_to_creative(
-                    pressure_profile_from_pref(self.prefs.pen_pressure_profile),
-                ));
-                pressure_sim.set_sharp_tips_enabled(sharp_enabled);
-                let sim_start_r = pressure_sim.begin_stroke(
-                    pos,
-                    timestamp_ms,
-                    base_radius,
-                    self.prefs.simulate_pen_pressure,
-                    uses_device_pressure,
-                    1.0,
-                    false,
-                );
                 let init_dynamics = self.effective_brush_preset().build_dynamics();
                 let init_paint_info = StrokeSampleInfo {
                     pressure: pressure.clamp(0.0, 1.0),
@@ -10045,13 +9761,10 @@ impl CoreState {
                     canvas_rotation_deg: self.active_doc().view_rotation_deg,
                     ..StrokeSampleInfo::default()
                 };
-                let start_r = if uses_device_pressure {
+                let uses_pressure = pressure_source.enabled();
+                let start_r = if uses_pressure {
                     let size_mult = init_dynamics.eval_size(&init_paint_info);
                     (base_radius * size_mult).max(0.02) as f32
-                } else if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
-                    && (self.prefs.simulate_pen_pressure || sharp_enabled)
-                {
-                    sim_start_r.unwrap_or(base_radius).max(0.5) as f32
                 } else {
                     base_radius.max(0.5) as f32
                 };
@@ -10102,11 +9815,9 @@ impl CoreState {
                     start_r,
                     base_radius,
                     timestamp_ms,
-                    uses_device_pressure,
+                    pressure_source,
                     primary_color,
                     cached_custom_mask,
-                    pressure_sim,
-                    sharp_enabled,
                     None,
                     None,
                     None,
@@ -10121,19 +9832,10 @@ impl CoreState {
                 if streamline_enabled {
                     session.streamline = Some(LiveStreamline::new(self.active_doc().view_zoom));
                 }
-                session.taper_ends_recording = taper_ends_recording;
                 session.last_tilt_x = tilt_x;
                 session.last_tilt_y = tilt_y;
                 session.last_barrel_rotation_deg = barrel_rotation_deg;
-                session.last_mapped_pressure = if uses_device_pressure {
-                    pressure.clamp(0.0, 1.0)
-                } else if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
-                    && (self.prefs.simulate_pen_pressure || sharp_enabled)
-                {
-                    simulated_mouse_dynamics_pressure(start_r, base_radius)
-                } else {
-                    1.0
-                };
+                session.last_mapped_pressure = pressure;
                 let init_zoom = self.active_doc().view_zoom;
                 session.last_drawing_speed = session.speed_smoother.next_speed(
                     pos.x * init_zoom,
@@ -10148,7 +9850,7 @@ impl CoreState {
                             start_r,
                             timestamp_ms,
                             !params.snap_to_pixel,
-                            device_type == DEVICE_MOUSE,
+                            device_type == DEVICE_MOUSE && !uses_pressure,
                         );
                         if let Some(prev) = self.stroke_smoother.smooth_previous.as_mut() {
                             prev.pressure = session.last_mapped_pressure;
@@ -10157,12 +9859,7 @@ impl CoreState {
                             prev.tilt_y = tilt_y;
                             prev.barrel_rotation_deg = barrel_rotation_deg;
                         }
-                        if session.taper_ends_recording {
-                            session
-                                .taper_path_samples
-                                .extend_from_slice(&[pos.x as f32, pos.y as f32, start_r]);
-                        }
-                        if uses_device_pressure {
+                        if uses_pressure {
                             // Defer the initial stylus dab until the first real move (or tap-up)
                             // so bogus 0.0 / W3C 0.5 pointerdown pressure never bakes a giant
                             // round blob onto the canvas before real pressure arrives.
@@ -10229,6 +9926,32 @@ impl CoreState {
         }
     }
 
+    fn map_pressure(&self, raw: f64) -> f64 {
+        apply_stylus_pressure_curve(raw, 0.0, 1.0, self.prefs.stylus_pressure_curve).unwrap_or(raw)
+    }
+
+    fn apply_virtual_contact(
+        &mut self,
+        tool: CanvasTool,
+        sample: misa_rin_creative::virtual_pressure::Contact,
+        params: BrushDrawParams,
+    ) -> bool {
+        self.pointer_move_impl(
+            tool,
+            sample.position,
+            self.map_pressure(sample.pressure),
+            sample.pressure,
+            0.0,
+            0.0,
+            0.0,
+            false,
+            0,
+            sample.timestamp_ms,
+            params,
+            self.prefs.primary_color,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn pointer_move_impl(
         &mut self,
@@ -10239,7 +9962,7 @@ impl CoreState {
         tilt_x: f64,
         tilt_y: f64,
         barrel_rotation_deg: f64,
-        uses_device_pressure: bool,
+        promote_stylus: bool,
         modifiers: u32,
         timestamp_ms: f64,
         params: BrushDrawParams,
@@ -10381,12 +10104,7 @@ impl CoreState {
                 // Wayland/AppKit missed initial proximity) and pointermove now delivers real
                 // stylus pressure, upgrade the active stroke cleanly instead of staying locked
                 // at constant full-width mouse radius.
-                if !session.uses_device_pressure && uses_device_pressure {
-                    session.uses_device_pressure = true;
-                    session.taper_ends_recording = false;
-                    session.taper_path_samples.clear();
-                    session.sharp_peak_enabled = false;
-                    session.waiting_for_first_move = false;
+                if promote_stylus && !session.has_curve_control {
                     self.stroke_smoother.is_mouse = false;
                     self.stroke_smoother.pending_mouse_pos = None;
                     let init_p = pressure.clamp(0.0, 1.0);
@@ -10394,7 +10112,7 @@ impl CoreState {
                     session
                         .stabilizer
                         .start_with_pressure(session.anchor_point, init_p);
-                    if !session.has_curve_control && session.tile_undo_active {
+                    if session.tile_undo_active {
                         if let Some((tx0, ty0, tx1, ty1)) =
                             self.active_doc_mut().restore_tile_undo_in_place()
                         {
@@ -10506,7 +10224,7 @@ impl CoreState {
                     session.last_drawing_angle
                 };
 
-                let (target_r, sample_pressure) = if session.uses_device_pressure {
+                let (target_r, sample_pressure) = if session.pressure_source.enabled() {
                     let effective_p = if self.prefs.stroke_stabilizer_strength > 0.0001 {
                         // Stabilizer already smoothed position & pressure in lockstep.
                         session.smoothed_stylus_pressure = Some(stab_pressure);
@@ -10572,20 +10290,6 @@ impl CoreState {
                         (session.base_radius * size_mult).max(0.02) as f32,
                         effective_p.clamp(0.0, 1.0),
                     )
-                } else if self.prefs.simulate_pen_pressure || session.sharp_peak_enabled {
-                    let r = session
-                        .pressure_simulator
-                        .sample_next_radius(
-                            session.prev_control_point,
-                            target,
-                            Some(timestamp_ms),
-                            Some(dt),
-                            None,
-                        )
-                        .unwrap_or(session.base_radius)
-                        .max(0.5) as f32;
-                    let sim_p = simulated_mouse_dynamics_pressure(r, session.base_radius);
-                    (r, sim_p)
                 } else {
                     (session.base_radius.max(0.5) as f32, 1.0)
                 };
@@ -10607,7 +10311,7 @@ impl CoreState {
                         && dist_from_start < 4.0;
                     if dist_from_start < 0.05 || still_placeholder_half {
                         if raw_pressure > 0.001
-                            && (session.start_raw_pressure <= 0.001 || is_w3c_placeholder_half)
+                            && (raw_pressure > session.start_raw_pressure || is_w3c_placeholder_half)
                         {
                             session.start_raw_pressure = raw_pressure;
                             session.smoothed_stylus_pressure = Some(pressure.clamp(0.0, 1.0));
@@ -10652,49 +10356,6 @@ impl CoreState {
                     session.pending_start_stamp = false;
                     if resolved_start_r > 0.05 {
                         self.commit_start_stamp_for_session(&mut session, resolved_start_r, params);
-                    }
-                }
-
-                // Auto sharp peak lead-in along initial stroke tangent (non-stylus only).
-                if session.waiting_for_first_move {
-                    let dist_start = session.anchor_point.distance(target);
-                    if dist_start > 0.5 {
-                        session.waiting_for_first_move = false;
-                        if session.sharp_peak_enabled && !session.uses_device_pressure {
-                            let tip_r = (session.base_radius * 0.09)
-                                .min(session.last_radius as f64 * 0.5)
-                                .max(0.25) as f32;
-                            if session.last_radius > tip_r * 1.25 {
-                                let dir = session.anchor_point.sub(target).scale(1.0 / dist_start);
-                                let lead_len = (session.base_radius * 2.5)
-                                    .min(dist_start * 1.5 + 1.5)
-                                    .max(1.0);
-                                let head_pt = session.anchor_point.add(dir.scale(lead_len));
-                                session.seed = session.seed.wrapping_add(1);
-                                let _ = self.draw_brush_segment_sym(
-                                    &session.layer_id,
-                                    head_pt.x as f32,
-                                    head_pt.y as f32,
-                                    session.anchor_point.x as f32,
-                                    session.anchor_point.y as f32,
-                                    tip_r,
-                                    session.last_radius,
-                                    session.stroke_color_argb,
-                                    params,
-                                    session.is_erase,
-                                    true,
-                                    session.custom_mask.as_ref(),
-                                    session.seed,
-                                    session.brush_assets(),
-                                );
-                                if session.taper_ends_recording {
-                                    session.taper_path_samples.splice(
-                                        0..0,
-                                        [head_pt.x as f32, head_pt.y as f32, tip_r],
-                                    );
-                                }
-                            }
-                        }
                     }
                 }
 
@@ -11313,7 +10974,9 @@ impl CoreState {
         if cancelled {
             // A short, very light stroke can have a visible wet tail before
             // its first undo tile exists. Invalidate that frame on cancel too.
-            if session.streamline.is_some() {
+            if session.streamline.is_some()
+                || matches!(session.pressure_source, PressureSource::Virtual(_))
+            {
                 crate::native_bridge::bump_pixel_revision();
             }
             self.stroke_smoother.reset();
@@ -11374,11 +11037,42 @@ impl CoreState {
                     .perspective
                     .snap_stroke_point(pos, Some(session.anchor_point));
 
+                let end_pressure = if session.pressure_source.enabled() {
+                    pressure.clamp(0.0, 1.0)
+                } else {
+                    session.last_mapped_pressure
+                };
+                let end_r = if session.pressure_source.enabled() {
+                    let end_info = StrokeSampleInfo {
+                        pressure: end_pressure,
+                        drawing_speed: session.last_drawing_speed,
+                        x_tilt_deg: (session.last_tilt_x * 90.0).clamp(-60.0, 60.0),
+                        y_tilt_deg: (session.last_tilt_y * 90.0).clamp(-60.0, 60.0),
+                        drawing_angle_rad: session.last_drawing_angle,
+                        stroke_distance_px: session.stroke_distance_px,
+                        dab_index: session.dab_index,
+                        fuzzy_dab: 0.5,
+                        fuzzy_stroke: session.fuzzy_stroke,
+                        canvas_rotation_deg: self.active_doc().view_rotation_deg,
+                        ..StrokeSampleInfo::default()
+                    };
+                    (session.base_radius * session.brush_dynamics.eval_size(&end_info))
+                        .max(0.02) as f32
+                } else {
+                    session.prev_control_radius.max(0.5)
+                };
+
                 let mut stationary_tap_done = false;
                 if session.pending_start_stamp {
                     if end_pt.distance(session.anchor_point) < 0.05 {
-                        // Stationary stylus tap: commit a single visible dot at anchor_point.
-                        let tap_r = if session.start_raw_pressure > 0.001 {
+                        // A pressure-only contact can peak between the first and
+                        // last event. Preserve it even without positional motion.
+                        let tap_r = if end_pressure > session.last_mapped_pressure
+                            || (session.start_raw_pressure <= 0.001 && end_pressure > 0.0)
+                        {
+                            session.last_mapped_pressure = end_pressure;
+                            end_r.max(0.5)
+                        } else if session.start_raw_pressure > 0.001 {
                             session.last_radius.max(0.5)
                         } else {
                             (session.base_radius * 0.25).max(0.5) as f32
@@ -11408,49 +11102,6 @@ impl CoreState {
                     }
                 }
 
-                if !stationary_tap_done
-                    && !session.uses_device_pressure
-                    && (self.prefs.simulate_pen_pressure || session.sharp_peak_enabled)
-                    && end_pt.distance(session.anchor_point) < 0.5
-                    && !session.has_curve_control
-                    && session.stroke_distance_px < 0.5
-                    && (session.last_radius as f64) < session.base_radius * 0.55
-                {
-                    // Stationary mouse click under simulated pressure (e.g. TaperEnds): upgrade
-                    // the tiny entry tip to a visible single-click stamp (radius & pressure ~0.78).
-                    let tap_r = (session.base_radius * 0.78).max(0.5) as f32;
-                    session.last_radius = tap_r;
-                    session.prev_control_radius = tap_r;
-                    session.last_mapped_pressure = 0.78;
-                    self.commit_start_stamp_for_session(&mut session, tap_r, params);
-                    stationary_tap_done = true;
-                }
-
-                let end_pressure = if session.uses_device_pressure {
-                    pressure.clamp(0.0, 1.0)
-                } else {
-                    session.last_mapped_pressure
-                };
-                let end_r = if session.uses_device_pressure {
-                    let end_info = StrokeSampleInfo {
-                        pressure: end_pressure,
-                        drawing_speed: session.last_drawing_speed,
-                        x_tilt_deg: (session.last_tilt_x * 90.0).clamp(-60.0, 60.0),
-                        y_tilt_deg: (session.last_tilt_y * 90.0).clamp(-60.0, 60.0),
-                        drawing_angle_rad: session.last_drawing_angle,
-                        stroke_distance_px: session.stroke_distance_px,
-                        dab_index: session.dab_index,
-                        fuzzy_dab: 0.5,
-                        fuzzy_stroke: session.fuzzy_stroke,
-                        canvas_rotation_deg: self.active_doc().view_rotation_deg,
-                        ..StrokeSampleInfo::default()
-                    };
-                    (session.base_radius * session.brush_dynamics.eval_size(&end_info))
-                        .max(0.02) as f32
-                } else {
-                    session.prev_control_radius.max(0.5)
-                };
-
                 if stationary_tap_done {
                     // Single tap dot already stamped; no segment or exit tail to flush.
                 } else if !self.stroke_smoother.cubic_enabled && session.streamline.is_none() {
@@ -11458,7 +11109,7 @@ impl CoreState {
                     if end_pt.distance(session.last_point) > 0.05 {
                         let start_pt = session.last_point;
                         let start_r = session.last_radius;
-                        let seg_end_r = if session.uses_device_pressure {
+                        let seg_end_r = if session.pressure_source.enabled() {
                             end_r
                         } else {
                             start_r
@@ -11474,7 +11125,6 @@ impl CoreState {
                         session.last_point = end_pt;
                         session.last_radius = seg_end_r;
                     }
-                    self.flush_stroke_end_stamp(&mut session, params);
                 } else {
                     let up_dt = timestamp_ms - session.last_timestamp_ms;
                     let dt_fallback = if session.streamline.is_some() && up_dt.is_finite() && up_dt > 0.05 {
@@ -11515,13 +11165,13 @@ impl CoreState {
                         }
                     }
 
-                    // Feed final lift-off position if distinct from the last buffered sample.
-                    let prev_pos = self
-                        .stroke_smoother
-                        .smooth_previous
-                        .map(|s| s.pos)
-                        .unwrap_or(session.last_point);
-                    if end_pt.distance(prev_pos) > 0.05 {
+                    // Include pressure-only contacts, even if the last move
+                    // and lift share a position.
+                    let previous = self.stroke_smoother.smooth_previous;
+                    let moved = end_pt.distance(previous.map_or(session.last_point, |p| p.pos)) > 0.05;
+                    if moved || (session.pressure_source.enabled()
+                        && previous.is_some_and(|p| end_pressure > p.pressure))
+                    {
                         self.stroke_smoother.effective_ts_ms += dt_fallback;
                         let sample = CubicSmoothSample {
                             pos: end_pt,
@@ -11543,65 +11193,21 @@ impl CoreState {
                     } else {
                         let _ = self.finish_cubic_smoothing(&mut session, params);
                     }
-
-                    // Auto sharp peak exit taper along final stroke tangent (non-stylus only).
-                    let mut drew_tail = false;
-                    if session.sharp_peak_enabled && !session.uses_device_pressure {
-                        let tail_prev = self
-                            .stroke_smoother
-                            .smooth_older
-                            .map(|s| s.pos)
-                            .unwrap_or(session.prev_control_point);
-                        let tail = session.pressure_simulator.build_tail(
-                            session.has_curve_control,
-                            session.last_point,
-                            Some(tail_prev),
-                            session.base_radius,
-                            session.last_radius as f64,
-                        );
-                        if let Some(SimulatedTailInstruction::Line {
-                            start,
-                            end,
-                            start_radius,
-                            end_radius,
-                        }) = tail
-                        {
-                            let r0 = (start_radius as f32).max(0.25);
-                            let r1 = (end_radius as f32).max(0.25);
-                            let _ = self.draw_segment_with_residual(
-                                &mut session,
-                                start,
-                                end,
-                                r0,
-                                r1,
-                                params,
-                            );
-                            session.last_point = end;
-                            session.last_radius = r1;
-                            self.flush_stroke_end_stamp(&mut session, params);
-                            drew_tail = true;
-                        }
-                    }
-                    if !drew_tail {
-                        self.flush_stroke_end_stamp(&mut session, params);
-                    }
                 }
 
-                // The simulated mouse pressure profile can still apply its exit envelope.
-                if session.taper_ends_recording && session.taper_path_samples.len() >= 9 {
-                    let original = std::mem::take(&mut session.taper_path_samples);
-                    let mut tapered = original.clone();
-                    if apply_taper_ends_exit_envelope(&mut tapered, session.base_radius as f32) {
-                        let _ = self.rerasterize_stroke_samples(
-                            &mut session,
-                            &original,
-                            &tapered,
-                            params,
-                        );
+                if !stationary_tap_done {
+                    // A final pressure increase at an unchanged position is a
+                    // contact, even when spacing left no residual segment.
+                    let pressed = session.pressure_source.enabled()
+                        && end_pt.distance(session.last_point) < 0.05
+                        && end_pressure > 0.0
+                        && end_r > session.last_radius + 0.01;
+                    if pressed {
+                        session.last_mapped_pressure = end_pressure;
+                        session.last_radius = end_r;
                     }
-                    session.taper_path_samples = original;
+                    self.flush_stroke_end_stamp(&mut session, params, pressed);
                 }
-
                 self.stroke_smoother.reset();
                 let doc = self.active_doc_mut();
                 if session.tile_undo_active {
@@ -12012,7 +11618,7 @@ impl CoreState {
         radius: f32,
         params: BrushDrawParams,
     ) {
-        let r = if session.uses_device_pressure {
+        let r = if session.pressure_source.enabled() {
             radius.max(0.02)
         } else {
             radius.max(0.25)
@@ -12101,7 +11707,7 @@ impl CoreState {
         } else {
             1usize
         };
-        let min_r = if session.uses_device_pressure { 0.02 } else { 0.25 };
+        let min_r = if session.pressure_source.enabled() { 0.02 } else { 0.25 };
         if !params.is_hollow_active(session.is_erase) && !params.snap_to_pixel {
             let canvas_rot = self.active_doc().view_rotation_deg;
             session.scratch_dabs.clear();
@@ -12138,13 +11744,6 @@ impl CoreState {
                 );
                 cur_pt = next_pt;
                 cur_r = next_r;
-                if session.taper_ends_recording {
-                    session.taper_path_samples.extend_from_slice(&[
-                        next_pt.x as f32,
-                        next_pt.y as f32,
-                        next_r,
-                    ]);
-                }
             }
             session.stroke_residual = residual as f64;
             if session.scratch_dabs.is_empty() {
@@ -12199,13 +11798,6 @@ impl CoreState {
             );
             cur_pt = next_pt;
             cur_r = next_r;
-            if session.taper_ends_recording {
-                session.taper_path_samples.extend_from_slice(&[
-                    next_pt.x as f32,
-                    next_pt.y as f32,
-                    next_r,
-                ]);
-            }
         }
         session.stroke_residual = residual as f64;
         if session.scratch_stamp_points.is_empty() {
@@ -12299,7 +11891,7 @@ impl CoreState {
         let (r_slope0, r_slope1) = radius_slopes.unwrap_or((linear_slope, linear_slope));
         let (m0, m1) =
             clamp_monotone_hermite_slopes(p0.radius, p1.radius, seg_len_f32, r_slope0, r_slope1);
-        let min_r = if session.uses_device_pressure { 0.02 } else { 0.25 };
+        let min_r = if session.pressure_source.enabled() { 0.02 } else { 0.25 };
 
         if !params.is_hollow_active(session.is_erase) && !params.snap_to_pixel {
             let canvas_rot = self.active_doc().view_rotation_deg;
@@ -12359,13 +11951,6 @@ impl CoreState {
                 cur_pt = next_pt;
                 cur_r = next_r;
                 prev_t = t;
-                if session.taper_ends_recording {
-                    session.taper_path_samples.extend_from_slice(&[
-                        next_pt.x as f32,
-                        next_pt.y as f32,
-                        next_r,
-                    ]);
-                }
             }
             session.stroke_residual = residual as f64;
             if session.scratch_dabs.is_empty() {
@@ -12429,13 +12014,6 @@ impl CoreState {
             );
             cur_pt = next_pt;
             cur_r = next_r;
-            if session.taper_ends_recording {
-                session.taper_path_samples.extend_from_slice(&[
-                    next_pt.x as f32,
-                    next_pt.y as f32,
-                    next_r,
-                ]);
-            }
         }
         session.stroke_residual = residual as f64;
         if session.scratch_stamp_points.is_empty() {
@@ -12450,6 +12028,25 @@ impl CoreState {
         current: CubicSmoothSample,
         params: BrushDrawParams,
     ) -> bool {
+        // A pressure increase at rest changes the endpoint of the buffered
+        // span. Do not insert a second knot at the same position.
+        if session.pressure_source.enabled()
+            && let Some(last) = self.stroke_smoother.smooth_previous.as_mut()
+            && current.pos.distance(last.pos) <= 0.05
+        {
+            if current.pressure > last.pressure {
+                last.pressure = current.pressure;
+                last.radius = current.radius;
+                if let Some(line) = session.streamline.as_mut() {
+                    line.update_contact(*last);
+                    if !self.active_doc().in_brush_preview() {
+                        crate::native_bridge::bump_pixel_revision();
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
         if session.streamline.is_some() {
             self.feed_streamline(session, current, params);
             return true;
@@ -12569,8 +12166,9 @@ impl CoreState {
         &mut self,
         session: &mut ActiveStrokeSession,
         params: BrushDrawParams,
+        force: bool,
     ) {
-        let min_r = if session.uses_device_pressure { 0.02 } else { 0.5 };
+        let min_r = if session.pressure_source.enabled() { 0.02 } else { 0.5 };
         let r = session.last_radius.abs().max(min_r);
         let step = directional_spacing(
             r * 2.0,
@@ -12586,7 +12184,7 @@ impl CoreState {
             1.0,
         ) as f64;
         let close_thresh = (step * 0.25).min(0.5);
-        if session.stroke_residual >= close_thresh {
+        if force || session.stroke_residual >= close_thresh {
             session.seed = session.seed.wrapping_add(1);
             if params.is_hollow_active(session.is_erase) {
                 session.hollow_stamp_points.push(StampPoint {
@@ -14212,6 +13810,23 @@ impl CoreState {
     // Snapshot Builder for Bern Protocol `State`
     // -------------------------------------------------------------------------
 
+    pub(crate) fn perf_metrics(&self, canvas_revision: i64) -> PerfMetrics {
+        let (fps_x10, interval_us) = crate::native_bridge::live_sample();
+        PerfMetrics {
+            enabled: self.prefs.show_fps_overlay,
+            fps: f64::from(fps_x10) / 10.0,
+            frame_interval_ms: f64::from(crate::native_bridge::frame_interval_tenths_ms(interval_us)) / 10.0,
+            cpu_percent: 0.0,
+            stroke_latency_ms: self.last_stroke_latency_ms.unwrap_or_default(),
+            stroke_latency_label: match self.last_stroke_latency_ms {
+                None => "—".into(),
+                Some(ms) if ms < 0.01 => "<0.01 ms".into(),
+                Some(ms) => format!("{ms:.2} ms"),
+            },
+            canvas_revision,
+        }
+    }
+
     pub fn build_protocol_state(&self) -> State {
         let mut rev = 0;
         self.build_protocol_state_reusing(None, &mut rev)
@@ -14590,13 +14205,7 @@ impl CoreState {
             svg_raster_size_px: self.svg_raster_size_px,
             pending_svg_path: self.pending_svg_path.clone(),
             panels: self.panels.clone(),
-            perf: PerfMetrics {
-                enabled: self.prefs.show_fps_overlay,
-                fps: crate::native_bridge::live_fps(),
-                cpu_percent: 0.0,
-                stroke_latency_ms: self.last_stroke_latency_ms,
-                canvas_revision: doc.revision as i64,
-            },
+            perf: self.perf_metrics(doc.revision as i64),
             tools: {
                 let (pen_min, pen_max) = self.prefs.pen_stroke_slider_range.bounds();
                 let (eraser_min, eraser_max) = self.prefs.eraser_stroke_slider_range.bounds();
@@ -14640,9 +14249,7 @@ impl CoreState {
                     stylus_pressure_curve: self.prefs.stylus_pressure_curve,
                     touch_drawing_enabled: self.prefs.touch_drawing_enabled,
                     simulate_pressure: self.prefs.simulate_pen_pressure,
-                    pressure_profile: pressure_profile_from_pref(self.prefs.pen_pressure_profile),
                     pen_antialias_level: self.prefs.pen_antialias_level as i64,
-                    auto_sharp_peak: self.prefs.auto_sharp_peak_enabled,
                     spray_size,
                     spray_size_label: format_stroke_size_label(spray_size),
                     spray_size_pos: size_to_log_pos(spray_size, spray_min, spray_max),
@@ -14822,10 +14429,28 @@ impl CoreState {
                 history_limit: self.prefs.history_limit as i64,
                 autosave_cleanup_threshold_mb: self.prefs.auto_save_cleanup_threshold_mb as i64,
                 autosave_total_bytes,
+                autosave_usage_label: if autosave_total_bytes >= 1024 * 1024 {
+                    format!("{:.1} MB", autosave_total_bytes as f64 / (1024.0 * 1024.0))
+                } else if autosave_total_bytes >= 1024 {
+                    format!("{:.1} KB", autosave_total_bytes as f64 / 1024.0)
+                } else {
+                    format!("{autosave_total_bytes} B")
+                },
                 default_new_width: self.prefs.new_canvas_width as i64,
                 default_new_height: self.prefs.new_canvas_height as i64,
                 default_new_bg_argb: self.prefs.new_canvas_background_color as i64,
                 stylus_diagnostics_log: self.stylus_diagnostics_log.clone(),
+                stylus_diagnostics_rows: self
+                    .stylus_diagnostics_log
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .map(|(idx, line)| misa_rin_protocol::misarin::StylusDiagRow {
+                        id: format!("diag_{idx}_{}", line.len()),
+                        text: line.clone(),
+                    })
+                    .collect(),
+                stylus_diagnostics_count: self.stylus_diagnostics_log.len() as i64,
             },
             actions: self.actions.build_protocol_state(),
             plugins: self
@@ -15242,15 +14867,6 @@ impl CoreState {
         file_io::write_bytes(trimmed, &png).map_err(|e| e.message)?;
         self.anime_pose_state.bake_status = format!("已导出 PNG ({bw}×{bh})");
         Ok(())
-    }
-}
-
-trait PrefPressureExt {
-    fn simulate_pressure_flag(&self) -> bool;
-}
-impl PrefPressureExt for AppPreferences {
-    fn simulate_pressure_flag(&self) -> bool {
-        self.simulate_pen_pressure
     }
 }
 
@@ -16123,19 +15739,6 @@ pub fn brush_preset_from_info(info: &BrushPresetInfo) -> BrushPreset {
     .sanitized()
 }
 
-/// Map simulated mouse radius ratio into a smooth dynamics pressure `[0.35, 1.0]` so that
-/// mouse strokes with `TaperEnds` / `Auto` reach `0.85–1.0` across the stroke body without
-/// doubly attenuating concave opacity curves (such as soft airbrush erasers).
-#[inline]
-fn simulated_mouse_dynamics_pressure(radius: f32, base_radius: f64) -> f64 {
-    if base_radius > 1e-4 {
-        let r_ratio = ((radius as f64) / base_radius).clamp(0.0, 1.0);
-        (0.35 + 0.65 * r_ratio.powf(0.45)).clamp(0.0, 1.0)
-    } else {
-        1.0
-    }
-}
-
 /// Evaluate per-dab HSV color jitter when `color_dynamics_enabled` and any jitter or HSV
 /// sensor channel is active; returns `None` (zero allocation) otherwise.
 #[inline]
@@ -16348,7 +15951,7 @@ fn sample_brush_dabs_along_chord(
             canvas_rotation_deg: canvas_rot_deg,
             ..StrokeSampleInfo::default()
         };
-        let d_cur = if session.uses_device_pressure {
+        let d_cur = if session.pressure_source.enabled() {
             (base_diam * session.brush_dynamics.eval_size(&cur_info) as f32).max(0.04)
         } else {
             ((r0 + (r1 - r0) * (t_cur as f32)).max(0.02)) * 2.0
@@ -16404,7 +16007,7 @@ fn sample_brush_dabs_along_chord(
         let tx = tx0 + (tx1 - tx0) * t;
         let ty = ty0 + (ty1 - ty0) * t;
         let br = br0 + (br1 - br0) * t;
-        let dab_diam = if session.uses_device_pressure {
+        let dab_diam = if session.pressure_source.enabled() {
             let dab_info = StrokeSampleInfo {
                 pressure: pr.clamp(0.0, 1.0),
                 drawing_speed: sp.clamp(0.0, 1.0),
@@ -16461,22 +16064,6 @@ pub fn slider_range_to_pref(r: StrokeSliderRange) -> PenStrokeSliderRange {
         StrokeSliderRange::Medium => PenStrokeSliderRange::Medium,
         StrokeSliderRange::Full => PenStrokeSliderRange::Full,
         StrokeSliderRange::Huge => PenStrokeSliderRange::Huge,
-    }
-}
-
-pub fn pressure_profile_from_pref(p: PrefPressureProfile) -> PressureProfile {
-    match p {
-        PrefPressureProfile::TaperEnds => PressureProfile::TaperEnds,
-        PrefPressureProfile::TaperCenter => PressureProfile::TaperCenter,
-        PrefPressureProfile::Auto => PressureProfile::Auto,
-    }
-}
-
-pub fn pressure_profile_to_pref(p: PressureProfile) -> PrefPressureProfile {
-    match p {
-        PressureProfile::TaperEnds => PrefPressureProfile::TaperEnds,
-        PressureProfile::TaperCenter => PrefPressureProfile::TaperCenter,
-        PressureProfile::Auto => PrefPressureProfile::Auto,
     }
 }
 

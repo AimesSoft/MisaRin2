@@ -1,0 +1,89 @@
+//! One sample per visible canvas frame callback. A sample never requests a redraw.
+use std::sync::Mutex;
+
+#[derive(Default)]
+struct FrameWindow {
+    start_ms: f64,
+    last_ms: Option<f64>,
+    intervals: u32,
+}
+
+impl FrameWindow {
+    fn tick(&mut self, now_ms: f64) -> Option<(u32, u32)> {
+        if !now_ms.is_finite() {
+            return None;
+        }
+        let last = self.last_ms.replace(now_ms);
+        // A suspended window, changed screen clock or newly mounted view needs
+        // a fresh baseline. Do not count time asleep as a slow frame.
+        if last.is_none_or(|prev| now_ms < prev || now_ms - prev > 1000.0) {
+            self.start_ms = now_ms;
+            self.intervals = 0;
+            return None;
+        }
+        if last == Some(now_ms) {
+            return None;
+        }
+        self.intervals += 1;
+        let elapsed = now_ms - self.start_ms;
+        if elapsed < 500.0 {
+            return None;
+        }
+        let ms = elapsed / f64::from(self.intervals);
+        self.start_ms = now_ms;
+        self.intervals = 0;
+        Some(((10_000.0 / ms).round() as u32, (ms * 1000.0).round() as u32))
+    }
+}
+
+// The bridge owns one active canvas. Never hold its engine lock on a display tick.
+static WINDOW: Mutex<FrameWindow> = Mutex::new(FrameWindow {
+    start_ms: 0.0,
+    last_ms: None,
+    intervals: 0,
+});
+
+pub(super) fn reset() {
+    *WINDOW.lock().unwrap_or_else(|e| e.into_inner()) = FrameWindow::default();
+}
+
+/// The supplied timestamp is the platform frame clock in milliseconds.
+pub fn frame_tick(now_ms: f64) -> u32 {
+    let sample = WINDOW.lock().unwrap_or_else(|e| e.into_inner()).tick(now_ms);
+    if let Some((fps_x10, interval_us)) = sample {
+        super::report_perf(fps_x10, interval_us);
+    }
+    super::live_sample().0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_frame_intervals_including_idle_and_dropped_frames() {
+        let mut clock = FrameWindow::default();
+        assert_eq!(clock.tick(0.0), None);
+        for hz in [60, 120, 30, 144] {
+            let start = clock.start_ms;
+            for i in 1..hz / 2 {
+                let ms = start + f64::from(i) * 1000.0 / f64::from(hz);
+                assert_eq!(clock.tick(ms), None);
+                assert_eq!(clock.tick(ms), None);
+            }
+            assert_eq!(
+                clock.tick(start + 500.0),
+                Some((hz * 10, (1_000_000.0 / f64::from(hz)).round() as u32))
+            );
+        }
+    }
+
+    #[test]
+    fn resume_and_clock_changes_discard_the_old_window() {
+        let mut clock = FrameWindow::default();
+        for ms in [100.0, 400.0, 8000.0, 8050.0, 5.0, f64::NAN, 255.0] {
+            assert_eq!(clock.tick(ms), None);
+        }
+        assert_eq!(clock.tick(505.0), Some((40, 250_000)));
+    }
+}

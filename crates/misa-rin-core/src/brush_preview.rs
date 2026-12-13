@@ -5,7 +5,6 @@
 //! - Brush Studio editor live stage (`520×160`)
 //! - Brush tip shape thumbnails (`64×64`)
 
-use std::f32::consts::PI;
 
 use misa_rin_engine::brush_math::{apply_hsv_jitter, StrokePaintMode, StrokeSampleInfo};
 use misa_rin_engine::cpu_brush::{
@@ -68,7 +67,6 @@ pub fn brush_preview_hash(
     fnv1a_update(&mut h, &[u8::from(preset.hollow_enabled)]);
     fnv1a_f64(&mut h, preset.hollow_ratio);
     fnv1a_update(&mut h, &[u8::from(preset.hollow_erase_occluded_parts)]);
-    fnv1a_update(&mut h, &[u8::from(preset.auto_sharp_taper)]);
     fnv1a_update(&mut h, &[u8::from(preset.snap_to_pixel)]);
     fnv1a_update(&mut h, &[u8::from(preset.screentone_enabled)]);
     fnv1a_f64(&mut h, preset.screentone_spacing);
@@ -261,12 +259,7 @@ pub fn render_brush_stroke_preview_rgba(
     for i in 0..=SEGMENTS {
         let t = (i as f32) / (SEGMENTS as f32);
         let (x, y) = cubic_bezier(p0, p1, p2, p3, t);
-        let r = if sanitized.auto_sharp_taper {
-            (base_radius * (0.16 + 0.84 * (PI * t).sin())).max(0.6)
-        } else {
-            base_radius
-        };
-        curve_pts.push((x, y, r));
+        curve_pts.push((x, y, base_radius));
     }
 
     let mut stamps: Vec<StampPoint> = Vec::with_capacity(256);
@@ -412,11 +405,7 @@ pub fn render_brush_stroke_preview_rgba(
                 // Smooth bell-shaped preview pressure (0.30 at ends -> 1.0 in mid-stroke) so
                 // pressure-sensitive size/opacity curves (including Airbrush_eraser / Airbrush_linear)
                 // showcase natural tapering while staying clearly visible across the card.
-                let p = if sanitized.auto_sharp_taper && base_radius > 1e-4 {
-                    ((s.radius / base_radius) as f64).clamp(0.18, 1.0)
-                } else {
-                    (0.30 + 0.70 * (std::f64::consts::PI * frac).sin()).clamp(0.30, 1.0)
-                };
+                let p = 0.30 + 0.70 * (std::f64::consts::PI * frac).sin();
                 let info = StrokeSampleInfo {
                     pressure: p,
                     dab_index: idx as u32,
@@ -426,8 +415,6 @@ pub fn render_brush_stroke_preview_rgba(
                 };
                 let size_mult = if dyn_k.size.enabled {
                     dyn_k.eval_size(&info).max(0.18)
-                } else if sanitized.auto_sharp_taper {
-                    p
                 } else {
                     1.0
                 };

@@ -39,7 +39,7 @@ use misa_rin_protocol::misarin::{
     CubeExportFormat, CubeMaterialFace, CubeMaterialMode, CubeMaterialSlotState, CubeOverlayKind,
     CubeTextObjectState, DarkThemeTone, DialogKind, ExportDialogState, ExportModeKind, FilterKind,
     FilterSessionState, FloatingCardState, NamedOption, PaletteExportFormat, PerspectiveMode,
-    PluginModalState, PreferencesTab, PressureProfile, ResampleMode, SelectionShape, ShapeVariant,
+    PluginModalState, PreferencesTab, ResampleMode, SelectionShape, ShapeVariant,
     SprayMode, State, StrokeSliderRange, SwallowColorLineMode, SymmetryMode, TextAlign,
     TextOrientation, TextToolState, WorkspaceLayout,
 };
@@ -52,7 +52,7 @@ use crate::{
         build_palette_swatch, canvas_filter_mode_to_pref, create_palette_card, create_reference_card, dark_tone_to_pref,
         layout_to_pref, linear_pos_to_int, locale_to_pref, log_pos_to_size, log_pos_to_zoom,
         make_layer_from_rgba, normalize_opaque_color_argb, parse_floating_card_actions_json,
-        parse_hex_argb, parse_plugin_modal_fields_json, pct_to_ratio, pressure_profile_to_pref,
+        parse_hex_argb, parse_plugin_modal_fields_json, pct_to_ratio,
         rebuild_palette_card_swatches, slider_range_to_pref, spray_mode_to_pref,
         step_ratio_by_delta, swallow_mode_from_pref, swallow_mode_to_pref, theme_to_pref,
         ClipboardPixels, CoreState, PendingOpacityTransaction, PendingPerspectiveTransaction,
@@ -98,15 +98,16 @@ impl MisaRinEngine {
         native_bridge::set_waker(bern::wake::waker());
         let core = CoreState::initialize(user_data_dir);
         let mut synced_fonts_revision = 0;
-        let state = core.build_protocol_state_reusing(None, &mut synced_fonts_revision);
         let inner = Arc::new(Mutex::new(core));
-        {
+        // Reset the active frame clock before taking the first UI snapshot.
+        native_bridge::register_core(inner.clone());
+        let state = {
             let guard = inner
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
             guard.attach_self_weak(Arc::downgrade(&inner));
-        }
-        native_bridge::register_core(inner.clone());
+            guard.build_protocol_state_reusing(None, &mut synced_fonts_revision)
+        };
         Self {
             inner,
             state,
@@ -651,7 +652,7 @@ impl misarin::Engine for MisaRinEngine {
                 .inner
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
-            let mut changed = guard.bridge_mutated || perf_updated;
+            let mut changed = guard.bridge_mutated;
             guard.bridge_mutated = false;
 
             let cur_ui_lang = bern::platform::ui_language();
@@ -719,6 +720,12 @@ impl misarin::Engine for MisaRinEngine {
                     &mut self.synced_fonts_revision,
                 );
                 self.last_wake_quiet = false;
+            } else if perf_updated {
+                // A display sample must not rebuild the layer list, thumbnails,
+                // brush previews or document state during a live stroke.
+                let perf = guard.perf_metrics(self.state.perf.canvas_revision);
+                self.last_wake_quiet = self.state.perf == perf;
+                self.state.perf = perf;
             } else {
                 self.last_wake_quiet = true;
             }
@@ -1014,6 +1021,10 @@ impl misarin::Commands for MisaRinEngine {
             if matches!(dialog, DialogKind::BrushLibrary | DialogKind::BrushEditor) {
                 let sel_id = core.brush_library.selected_id().to_string();
                 core.sync_brush_editor_draft_from_id(&sel_id);
+            }
+            if dialog == DialogKind::Preferences {
+                core.capture_preferences_snapshot_if_none();
+                core.preferences_tab = PreferencesTab::BrushStylus;
             }
             core.active_dialog = dialog.clone();
 
@@ -1352,6 +1363,10 @@ impl misarin::Commands for MisaRinEngine {
             {
                 core.cancel_active_filter();
             }
+            if core.active_dialog == DialogKind::Preferences {
+                core.preferences_snapshot = None;
+                core.flush_preferences_sync();
+            }
             core.active_dialog = DialogKind::None;
             core.actions.on_dialog_cancelled(None);
             Ok(())
@@ -1361,7 +1376,6 @@ impl misarin::Commands for MisaRinEngine {
     fn set_perf_overlay(&mut self, enabled: bool) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.prefs.show_fps_overlay = enabled;
-            native_bridge::set_perf_overlay_enabled(enabled);
             core.save_preferences_best_effort();
             Ok(())
         })
@@ -1651,14 +1665,9 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
-    fn set_simulate_pressure(
-        &mut self,
-        enabled: bool,
-        profile: PressureProfile,
-    ) -> Result<(), CommandError> {
+    fn set_simulate_pressure(&mut self, enabled: bool) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.prefs.simulate_pen_pressure = enabled;
-            core.prefs.pen_pressure_profile = pressure_profile_to_pref(profile);
             core.save_preferences_best_effort();
             Ok(())
         })
@@ -1667,14 +1676,6 @@ impl misarin::Commands for MisaRinEngine {
     fn set_pen_antialias_level(&mut self, level: i64) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.prefs.pen_antialias_level = level.clamp(0, 9) as u8;
-            core.save_preferences_best_effort();
-            Ok(())
-        })
-    }
-
-    fn set_auto_sharp_peak(&mut self, enabled: bool) -> Result<(), CommandError> {
-        self.with_core(false, |core| {
-            core.prefs.auto_sharp_peak_enabled = enabled;
             core.save_preferences_best_effort();
             Ok(())
         })
@@ -2112,7 +2113,6 @@ impl misarin::Commands for MisaRinEngine {
         random_rotation: bool,
         smooth_rotation: bool,
         rotation_jitter: f64,
-        auto_sharp_taper: bool,
         snap_to_pixel: bool,
     ) -> Result<(), CommandError> {
         self.with_core(false, |core| {
@@ -2120,7 +2120,6 @@ impl misarin::Commands for MisaRinEngine {
             d.random_rotation = random_rotation;
             d.smooth_rotation = smooth_rotation;
             d.rotation_jitter = rotation_jitter.clamp(0.0, 1.0);
-            d.auto_sharp_taper = auto_sharp_taper;
             d.snap_to_pixel = snap_to_pixel;
             core.refresh_brush_previews();
             Ok(())
@@ -6789,6 +6788,13 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn append_stylus_diagnostic(&mut self, entry: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.push_stylus_diagnostic(&entry);
+            Ok(())
+        })
+    }
+
     fn reset_preferences_to_default(&mut self) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.save_shortcut_profile(Default::default())?;
@@ -6798,10 +6804,39 @@ impl misarin::Commands for MisaRinEngine {
             core.save_preferences_best_effort();
             core.flush_preferences_sync();
             native_bridge::sync_dark_palette_colors(core.appearance_tuning.dark_brightness);
-            native_bridge::set_perf_overlay_enabled(core.prefs.show_fps_overlay);
             native_bridge::bump_overlay_revision();
             native_bridge::bump_revision();
             core.status_notice = "偏好设置已恢复默认".to_string();
+            Ok(())
+        })
+    }
+
+    fn cancel_preferences(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if let Some(snapshot) = core.preferences_snapshot.clone() {
+                core.save_shortcut_profile(snapshot.shortcut_profile)?;
+                core.preferences_snapshot = None;
+                core.prefs = snapshot.prefs;
+                core.prefs.show_fps_overlay = snapshot.perf_overlay_enabled;
+                core.appearance_tuning = snapshot.appearance_tuning;
+                core.refresh_runtime_palette_cache();
+                let draft_id = core.brush_editor_draft.id.clone();
+                if !core.brush_editor_draft.is_modified {
+                    core.sync_brush_editor_draft_from_id(&draft_id);
+                } else {
+                    core.refresh_brush_previews();
+                }
+                core.save_preferences_best_effort();
+                core.flush_preferences_sync();
+                native_bridge::sync_dark_palette_colors(core.appearance_tuning.dark_brightness);
+                native_bridge::bump_overlay_revision();
+                native_bridge::bump_revision();
+            } else {
+                core.shortcut_conflict.clear();
+                core.shortcut_offer = None;
+            }
+            core.active_dialog = DialogKind::None;
+            core.actions.on_dialog_cancelled(None);
             Ok(())
         })
     }
@@ -9975,6 +10010,137 @@ mod platform_service_tests {
             visible_pixels.iter().any(|p| &p[..3] != first_rgb),
             "HSV jitter preview should show color variation across stroke"
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preferences_cancel_rolls_back_snapshot_and_close_commits() {
+        let dir = test_temp_dir("prefs-cancel-rollback");
+        {
+            let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+            let initial_locale = engine.state().preferences.locale.clone();
+            let initial_theme = engine.state().preferences.theme.clone();
+            let initial_brightness = engine.state().preferences.dark_brightness;
+            let initial_filter = engine.state().preferences.canvas_filter_mode.clone();
+            let initial_history = engine.state().preferences.history_limit;
+            let initial_autosave = engine.state().preferences.autosave_cleanup_threshold_mb;
+            let initial_width = engine.state().preferences.default_new_width;
+            let initial_height = engine.state().preferences.default_new_height;
+            let initial_perf = engine.state().perf.enabled;
+            let initial_brush_larger = engine.state().keymap.brush_larger.clone();
+
+            engine.open_dialog(DialogKind::Preferences).unwrap();
+            assert_eq!(engine.state().active_dialog, DialogKind::Preferences);
+            assert_eq!(
+                engine.state().preferences.active_tab,
+                PreferencesTab::BrushStylus
+            );
+
+            engine.set_locale(AppLocale::Ja).unwrap();
+            engine.set_theme_mode(AppThemeMode::Light).unwrap();
+            engine.set_dark_brightness(0.85).unwrap();
+            engine
+                .set_canvas_filter_mode(CanvasFilterMode::Nearest)
+                .unwrap();
+            engine.set_history_limit(90).unwrap();
+            engine.set_autosave_cleanup_threshold(1200).unwrap();
+            engine
+                .set_default_new_canvas(2560, 1440, 0xFF11_2233)
+                .unwrap();
+            engine.set_perf_overlay(!initial_perf).unwrap();
+            engine
+                .set_shortcut("brush_larger".into(), "b".into())
+                .unwrap();
+            assert!(!engine.state().preferences.shortcut_conflict.is_empty());
+            engine
+                .set_shortcut("brush_larger".into(), "Shift+9".into())
+                .unwrap();
+            assert_eq!(engine.state().keymap.brush_larger, "shift+9");
+
+            engine.cancel_preferences().unwrap();
+
+            assert_eq!(engine.state().active_dialog, DialogKind::None);
+            assert_eq!(engine.state().preferences.locale, initial_locale);
+            assert_eq!(engine.state().preferences.theme, initial_theme);
+            assert!((engine.state().preferences.dark_brightness - initial_brightness).abs() < 1e-6);
+            assert_eq!(
+                engine.state().preferences.canvas_filter_mode,
+                initial_filter
+            );
+            assert_eq!(engine.state().preferences.history_limit, initial_history);
+            assert_eq!(
+                engine.state().preferences.autosave_cleanup_threshold_mb,
+                initial_autosave
+            );
+            assert_eq!(engine.state().preferences.default_new_width, initial_width);
+            assert_eq!(
+                engine.state().preferences.default_new_height,
+                initial_height
+            );
+            assert_eq!(engine.state().perf.enabled, initial_perf);
+            assert_eq!(engine.state().keymap.brush_larger, initial_brush_larger);
+            assert!(engine.state().preferences.shortcut_conflict.is_empty());
+
+            // Open again, edit and confirm via close_dialog(); changes must persist.
+            engine.open_dialog(DialogKind::Preferences).unwrap();
+            engine.set_history_limit(75).unwrap();
+            engine.set_dark_brightness(0.32).unwrap();
+            engine.set_perf_overlay(true).unwrap();
+            engine.close_dialog().unwrap();
+            assert_eq!(engine.state().active_dialog, DialogKind::None);
+            assert_eq!(engine.state().preferences.history_limit, 75);
+
+            // Defensive cancel after close must not revert committed changes.
+            engine.cancel_preferences().unwrap();
+            assert_eq!(engine.state().preferences.history_limit, 75);
+        }
+
+        // Reload from disk to confirm persisted values match committed state.
+        {
+            let engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+            assert_eq!(engine.state().preferences.history_limit, 75);
+            assert!((engine.state().preferences.dark_brightness - 0.32).abs() < 1e-3);
+            assert!(engine.state().perf.enabled);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn append_stylus_diagnostic_respects_cap_and_truncation() {
+        let dir = test_temp_dir("stylus-diag-append");
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+        engine
+            .append_stylus_diagnostic("   \n\t  ".to_string())
+            .unwrap();
+        assert!(engine
+            .state()
+            .preferences
+            .stylus_diagnostics_log
+            .is_empty());
+
+        let long_cjk = "压感测试".repeat(100);
+        engine.append_stylus_diagnostic(long_cjk).unwrap();
+        assert_eq!(engine.state().preferences.stylus_diagnostics_log.len(), 1);
+        assert_eq!(
+            engine.state().preferences.stylus_diagnostics_log[0]
+                .chars()
+                .count(),
+            256
+        );
+
+        for i in 0..70 {
+            engine
+                .append_stylus_diagnostic(format!("LAB #{i}\np=0.500"))
+                .unwrap();
+        }
+        let log = &engine.state().preferences.stylus_diagnostics_log;
+        assert_eq!(log.len(), 64);
+        assert_eq!(log.first().map(String::as_str), Some("LAB #6 p=0.500"));
+        assert_eq!(log.last().map(String::as_str), Some("LAB #69 p=0.500"));
 
         let _ = fs::remove_dir_all(&dir);
     }

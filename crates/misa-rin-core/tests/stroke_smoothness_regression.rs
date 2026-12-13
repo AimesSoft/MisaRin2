@@ -4,7 +4,7 @@
 //! 2. Windows 150% DPI mouse stair-step input `(0,0)->(0.67,0)->(1.33,0)->(1.33,0.67)...` at `stabilizer == 0`
 //!    produces smooth cubic-Bezier curves without 90° hard kinks or tail drop on `POINTER_UP`.
 //! 3. Same-timestamp (`dt == 0`) batched pointer input does not decay `VelocitySmoother::avg_delta_time`
-//!    or jump back to `16.0ms`, keeping simulated pressure / auto sharp peak radius smooth.
+//!    or jump back to `16.0ms`, keeping virtual pressure smooth.
 //! 4. Pixel-art (`snap_to_pixel == true`) brush preserves crisp binary pixels without blurring,
 //!    and Undo/Redo + `stabilizer > 0` + `streamline > 0` remain regression-free.
 
@@ -20,7 +20,7 @@ use misa_rin_creative::{Point2, VelocitySmoother};
 use misa_rin_engine::cpu_brush::{
     cpu_brush_sample_segment_points, cpu_brush_sample_segment_points_with_residual, StampPoint,
 };
-use misa_rin_protocol::misarin::{CanvasTool, Commands, PressureProfile};
+use misa_rin_protocol::misarin::{CanvasTool, Commands};
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -125,7 +125,6 @@ fn test_windows_150dpi_mouse_stairstep_smooth_and_uniform_at_stabilizer_zero() {
     engine.set_pen_size(12.0).unwrap();
     engine.set_pen_antialias_level(2).unwrap();
     engine.set_streamline_strength(0.0).unwrap();
-    engine.set_auto_sharp_peak(false).unwrap();
     engine.select_tool(CanvasTool::Pen).unwrap();
     {
         let core = engine.shared_core();
@@ -328,7 +327,7 @@ fn test_dt_zero_batch_velocity_smoother_and_radius_stability() {
         "首帧 dt==0 不得将 avg_dt 污染为 0 导致后续首帧速度飙升: after_real={after_real}"
     );
 
-    // 2. End-to-end CoreState Pen stroke with simulated pressure + auto sharp peak + dense dt==0 bursts.
+    // 2. End-to-end CoreState Pen stroke with virtual pressure + dense dt==0 bursts.
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("dt_zero_batch");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
@@ -338,7 +337,6 @@ fn test_dt_zero_batch_velocity_smoother_and_radius_stability() {
     engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
     engine.set_pen_size(14.0).unwrap();
     engine.set_pen_antialias_level(1).unwrap();
-    engine.set_auto_sharp_peak(true).unwrap();
     engine.select_tool(CanvasTool::Pen).unwrap();
     {
         let core = engine.shared_core();
@@ -580,9 +578,9 @@ fn test_pixel_brush_snap_and_undo_redo_zero_regression() {
 }
 
 #[test]
-fn test_simulated_pressure_taper_ends_and_taper_center_directions() {
+fn test_virtual_pressure_speed_and_acceleration() {
     let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = temp_dir("sim_pressure_profiles");
+    let dir = temp_dir("virtual_pressure");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
 
     let measure_col_heights = |pixels: &[u32], w: usize, h: usize, xs: std::ops::RangeInclusive<usize>| -> Vec<i32> {
@@ -605,16 +603,15 @@ fn test_simulated_pressure_taper_ends_and_taper_center_directions() {
             .collect()
     };
 
-    let draw_bell_stroke = |engine: &mut MisaRinEngine, profile: PressureProfile| {
+    let draw_bell_stroke = |engine: &mut MisaRinEngine| {
         engine
-            .new_canvas_with_options("模拟压感出入峰".into(), 640, 128, 0xFFFF_FFFFu32 as i64)
+            .new_canvas_with_options("模拟压感轻重变化".into(), 640, 128, 0xFFFF_FFFFu32 as i64)
             .unwrap();
         engine.select_brush("pen".into()).unwrap();
         engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
         engine.set_pen_size(14.0).unwrap();
         engine.set_pen_antialias_level(1).unwrap();
-        engine.set_auto_sharp_peak(false).unwrap();
-        engine.set_simulate_pressure(true, profile).unwrap();
+        engine.set_simulate_pressure(true).unwrap();
         engine.select_tool(CanvasTool::Pen).unwrap();
         {
             let core = engine.shared_core();
@@ -623,6 +620,7 @@ fn test_simulated_pressure_taper_ends_and_taper_center_directions() {
             let mut x = 40.0;
             let mut ts = 1000.0;
             let _ = g.handle_pointer_event(POINTER_DOWN, x, 64.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts);
+            ts += 160.0; // Deliberate hold before moving.
             // Slow entry: 20 steps of 2px / 25ms (x: 40 -> 80)
             for _ in 0..20 {
                 x += 2.0;
@@ -641,17 +639,15 @@ fn test_simulated_pressure_taper_ends_and_taper_center_directions() {
                 ts += 25.0;
                 let _ = g.handle_pointer_event(POINTER_MOVE, x, 64.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts);
             }
-            let _ = g.handle_pointer_event(POINTER_UP, x, 64.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts + 25.0);
+            let _ = g.handle_pointer_event(POINTER_UP, x, 64.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts + 160.0);
         }
     };
 
-    // 1. TaperEnds (两头尖): constant slow, constant fast, and bell strokes all taper at both ends,
-    //    and slower strokes produce a fuller body than faster strokes (never faster == thicker).
-    let draw_constant_taper = |engine: &mut MisaRinEngine,
-                               profile: PressureProfile,
+    let draw_constant = |engine: &mut MisaRinEngine,
                                dx: f64,
                                dt: f64,
-                               steps: usize|
+                               steps: usize,
+                               pause: f64|
      -> (f64, f64, f64) {
         engine
             .new_canvas_with_options("模拟压感速度对比".into(), 640, 128, 0xFFFF_FFFFu32 as i64)
@@ -660,8 +656,7 @@ fn test_simulated_pressure_taper_ends_and_taper_center_directions() {
         engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
         engine.set_pen_size(14.0).unwrap();
         engine.set_pen_antialias_level(1).unwrap();
-        engine.set_auto_sharp_peak(false).unwrap();
-        engine.set_simulate_pressure(true, profile).unwrap();
+        engine.set_simulate_pressure(true).unwrap();
         engine.select_tool(CanvasTool::Pen).unwrap();
         let core = engine.shared_core();
         let mut g = core.lock().unwrap();
@@ -674,7 +669,7 @@ fn test_simulated_pressure_taper_ends_and_taper_center_directions() {
             ts += dt;
             let _ = g.handle_pointer_event(POINTER_MOVE, x, 64.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts);
         }
-        let _ = g.handle_pointer_event(POINTER_UP, x, 64.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts + dt);
+        let _ = g.handle_pointer_event(POINTER_UP, x, 64.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, ts + pause);
         let doc = g.active_doc();
         let layer = doc.selected_layer().unwrap();
         let w = doc.width as usize;
@@ -689,46 +684,15 @@ fn test_simulated_pressure_taper_ends_and_taper_center_directions() {
         (avg(&start_hs), avg(&mid_hs), avg(&end_hs))
     };
 
-    let (ends_slow_start, ends_slow_mid, ends_slow_end) =
-        draw_constant_taper(&mut engine, PressureProfile::TaperEnds, 2.0, 25.0, 120);
-    assert!(
-        ends_slow_mid > ends_slow_start + 5.0 && ends_slow_mid > ends_slow_end + 5.0,
-        "TaperEnds 全程慢画应保持两头尖且中段饱满: start={ends_slow_start:.2}, mid={ends_slow_mid:.2}, end={ends_slow_end:.2}"
-    );
+    let (start, slow, end) = draw_constant(&mut engine, 2.0, 25.0, 120, 160.0);
+    let (_, fast, _) = draw_constant(&mut engine, 35.0, 10.0, 12, 10.0);
+    assert!(slow > fast + 6.0, "slow {slow}, fast {fast}");
+    assert!(slow > start && end >= slow - 1.5, "a deliberate hold should retain its load");
+    let (start, mid, end) = draw_constant(&mut engine, 2.0, 25.0, 120, 25.0);
+    assert!(start < mid * 0.25 && end < mid * 0.25,
+        "slow movement alone should allow two fine tips: {start}, {mid}, {end}");
 
-    let (ends_fast_start, ends_fast_mid, ends_fast_end) =
-        draw_constant_taper(&mut engine, PressureProfile::TaperEnds, 35.0, 10.0, 12);
-    assert!(
-        ends_fast_mid > ends_fast_start + 2.0 && ends_fast_mid > ends_fast_end + 2.0,
-        "TaperEnds 全程快画应保持两头尖: start={ends_fast_start:.2}, mid={ends_fast_mid:.2}, end={ends_fast_end:.2}"
-    );
-    assert!(
-        ends_slow_mid > ends_fast_mid + 4.0,
-        "TaperEnds 慢画中段应粗于快画中段（不得越快越粗）: slow_mid={ends_slow_mid:.2}, fast_mid={ends_fast_mid:.2}"
-    );
-
-    draw_bell_stroke(&mut engine, PressureProfile::TaperEnds);
-    {
-        let core = engine.shared_core();
-        let g = core.lock().unwrap();
-        let doc = g.active_doc();
-        let layer = doc.selected_layer().unwrap();
-        let w = doc.width as usize;
-        let h = doc.height as usize;
-        let start_h = measure_col_heights(&layer.pixels, w, h, 40..=50);
-        let mid_h = measure_col_heights(&layer.pixels, w, h, 260..=400);
-        let end_h = measure_col_heights(&layer.pixels, w, h, 548..=560);
-        let start_avg = start_h.iter().sum::<i32>() as f64 / start_h.len() as f64;
-        let mid_avg = mid_h.iter().sum::<i32>() as f64 / mid_h.len() as f64;
-        let end_avg = end_h.iter().sum::<i32>() as f64 / end_h.len() as f64;
-        assert!(
-            mid_avg > start_avg + 2.0 && mid_avg > end_avg + 2.0,
-            "TaperEnds 钟形速度笔画两端尖端应明显细于中段: start_avg={start_avg:.2}, mid_avg={mid_avg:.2}, end_avg={end_avg:.2}"
-        );
-    }
-
-    // 2. TaperCenter (中间细): slow ends are thick, fast middle is thin
-    draw_bell_stroke(&mut engine, PressureProfile::TaperCenter);
+    draw_bell_stroke(&mut engine);
     {
         let core = engine.shared_core();
         let g = core.lock().unwrap();
@@ -744,19 +708,9 @@ fn test_simulated_pressure_taper_ends_and_taper_center_directions() {
         let end_avg = end_h.iter().sum::<i32>() as f64 / end_h.len() as f64;
         assert!(
             start_avg > mid_avg + 6.0 && end_avg > mid_avg + 6.0,
-            "TaperCenter 应呈现两端重中间细: start_avg={start_avg:.2}, mid_avg={mid_avg:.2}, end_avg={end_avg:.2}"
+            "先慢后快再减速应呈现两端重中间细: start_avg={start_avg:.2}, mid_avg={mid_avg:.2}, end_avg={end_avg:.2}"
         );
     }
-
-    // 3. TaperCenter constant slow vs constant fast: slower must be thicker than faster
-    let (_, slow_avg, _) =
-        draw_constant_taper(&mut engine, PressureProfile::TaperCenter, 2.0, 25.0, 80);
-    let (_, fast_avg, _) =
-        draw_constant_taper(&mut engine, PressureProfile::TaperCenter, 35.0, 10.0, 10);
-    assert!(
-        slow_avg > fast_avg + 8.0,
-        "TaperCenter 慢画应更粗、快画应更细: slow_avg={slow_avg:.2}, fast_avg={fast_avg:.2}"
-    );
 
     let _ = fs::remove_dir_all(&dir);
 }

@@ -29,7 +29,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -133,6 +132,7 @@ internal object MisaRinCanvasBridge {
     ): Int
     external fun nativeSprayTick(timestampMs: Double): Int
     external fun nativeOverlayJson(): ByteArray
+    external fun nativeFrameTick(timestampMs: Double)
     external fun nativeRevision(): Long
     external fun nativePixelRevision(): Long
     external fun nativeOverlayRevision(): Long
@@ -1293,6 +1293,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
     LaunchedEffect(Unit) {
         while (true) {
             withFrameNanos { frameTimeNanos ->
+                MisaRinCanvasBridge.nativeFrameTick(frameTimeNanos / 1_000_000.0)
                 var sprayDirty = false
                 if (sprayState.active && holder.overlay.activeTool == "spray") {
                     val nowMs = System.nanoTime() / 1_000_000.0

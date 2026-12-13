@@ -151,6 +151,79 @@ impl ShortcutProfile {
             })
             .collect()
     }
+
+    pub(crate) fn label_for(&self, id: &str, locale: &str) -> Option<&'static str> {
+        let lang = label_index(locale);
+        COMMANDS
+            .iter()
+            .find(|cmd| cmd.id == id)
+            .map(|cmd| cmd.labels[lang])
+    }
+
+    pub(crate) fn search_multilocale(
+        &self,
+        locale: &str,
+        raw_query_lower: &str,
+        tokens: &[String],
+    ) -> Vec<(i32, ShortcutEntry)> {
+        let lang = label_index(locale);
+        let mut results: Vec<(i32, usize, ShortcutEntry)> = COMMANDS
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, command)| {
+                let keys = self.keys_for(command.id, command.keys);
+                let keys_lower = keys.to_lowercase();
+                let default_keys_lower = command.keys.to_lowercase();
+                let local_label = command.labels[lang];
+                let local_lower = local_label.to_lowercase();
+                let all_labels_lower = command.labels.join(" ").to_lowercase();
+
+                let mut score = 0i32;
+                for token in tokens {
+                    if local_lower.contains(token.as_str()) {
+                        score += 36;
+                    } else if all_labels_lower.contains(token.as_str()) {
+                        score += 26;
+                    } else if keys_lower == token.as_str() || default_keys_lower == token.as_str() {
+                        score += 50;
+                    } else if token.len() >= 2
+                        && (keys_lower.contains(token.as_str())
+                            || default_keys_lower.contains(token.as_str()))
+                    {
+                        score += 24;
+                    } else {
+                        return None;
+                    }
+                }
+
+                if local_lower == raw_query_lower || keys_lower == raw_query_lower {
+                    score += 100;
+                } else if local_lower.starts_with(raw_query_lower) {
+                    score += 45;
+                } else if local_lower.contains(raw_query_lower) {
+                    score += 25;
+                }
+
+                Some((
+                    score,
+                    idx,
+                    ShortcutEntry {
+                        id: command.id.into(),
+                        label: local_label.into(),
+                        keys: keys.into(),
+                        default_keys: command.keys.into(),
+                        modified: keys != command.keys,
+                    },
+                ))
+            })
+            .collect();
+
+        results.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        results
+            .into_iter()
+            .map(|(score, _, entry)| (score, entry))
+            .collect()
+    }
 }
 
 fn label_index(locale: &str) -> usize {

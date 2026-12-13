@@ -581,6 +581,61 @@ pub mod misarin {
         Shortcuts,
     }
 
+    /// Concrete searchable preference setting items across all categories.
+    #[value]
+    pub enum PreferenceItemId {
+        #[label(tr! { "zh-Hans" => "无", "zh-Hant" => "無", "en" => "None", "ja" => "なし", "ko" => "없음" })]
+        None,
+        #[label(tr! { "zh-Hans" => "界面语言", "zh-Hant" => "介面語言", "en" => "Interface Language", "ja" => "表示言語", "ko" => "표시 언어" })]
+        InterfaceLanguage,
+        #[label(tr! { "zh-Hans" => "主题模式", "zh-Hant" => "主題模式", "en" => "Theme Mode", "ja" => "テーマモード", "ko" => "테마 모드" })]
+        ThemeMode,
+        #[label(tr! { "zh-Hans" => "深色明度预设", "zh-Hant" => "深色明度預設", "en" => "Dark Preset", "ja" => "ダーク明度", "ko" => "다크 명도 프리셋" })]
+        DarkThemeTone,
+        #[label(tr! { "zh-Hans" => "深色界面亮度", "zh-Hant" => "深色介面亮度", "en" => "Dark Brightness", "ja" => "ダーク UI 明度", "ko" => "다크 UI 밝기" })]
+        DarkBrightness,
+        #[label(tr! { "zh-Hans" => "性能与笔迹延迟浮层", "zh-Hant" => "效能與筆跡延遲浮層", "en" => "Performance & Latency HUD", "ja" => "パフォーマンス表示", "ko" => "성능 및 지연 오버레이" })]
+        PerfOverlay,
+        #[label(tr! { "zh-Hans" => "扩展插件", "zh-Hant" => "擴充外掛", "en" => "Plugins", "ja" => "プラグイン", "ko" => "플러그인" })]
+        PluginManager,
+        #[label(tr! { "zh-Hans" => "常用画幅", "zh-Hant" => "常用畫幅", "en" => "Common Presets", "ja" => "定番サイズ", "ko" => "자주 쓰는 규격" })]
+        CanvasPresets,
+        #[label(tr! { "zh-Hans" => "默认宽度", "zh-Hant" => "預設寬度", "en" => "Default Width", "ja" => "既定幅", "ko" => "기본 너비" })]
+        DefaultCanvasWidth,
+        #[label(tr! { "zh-Hans" => "默认高度", "zh-Hant" => "預設高度", "en" => "Default Height", "ja" => "既定高さ", "ko" => "기본 높이" })]
+        DefaultCanvasHeight,
+        #[label(tr! { "zh-Hans" => "默认背景", "zh-Hant" => "預設背景", "en" => "Default Background", "ja" => "既定の背景", "ko" => "기본 배경" })]
+        DefaultCanvasBackground,
+        #[label(tr! { "zh-Hans" => "缩放过滤模式", "zh-Hant" => "縮放過濾模式", "en" => "Scaling Filter", "ja" => "拡大縮小補間", "ko" => "확대/축소 필터" })]
+        CanvasFilterMode,
+        #[label(tr! { "zh-Hans" => "双联压感校准台", "zh-Hant" => "雙聯筆壓校準台", "en" => "Dual Pressure Workbench", "ja" => "筆圧キャリブレーション台", "ko" => "듀얼 필압 보정 작업대" })]
+        PressureLab,
+        #[label(tr! { "zh-Hans" => "压感曲线 Gamma", "zh-Hant" => "筆壓曲線 Gamma", "en" => "Pressure Curve Gamma", "ja" => "筆圧カーブ Gamma", "ko" => "필압 커브 Gamma" })]
+        PressureCurveGamma,
+        #[label(tr! { "zh-Hans" => "启用压感", "zh-Hant" => "啟用筆壓", "en" => "Enable Pressure", "ja" => "筆圧を有効化", "ko" => "필압 사용" })]
+        EnablePressure,
+        #[label(tr! { "zh-Hans" => "允许手指触控绘制", "zh-Hant" => "允許手指觸控繪製", "en" => "Finger Touch Drawing", "ja" => "指での描画を許可", "ko" => "손가락 터치 그리기" })]
+        FingerTouchDrawing,
+        #[label(tr! { "zh-Hans" => "模拟压感", "zh-Hant" => "模擬筆壓", "en" => "Simulate Pressure", "ja" => "疑似筆圧", "ko" => "가상 필압" })]
+        SimulatePressure,
+        #[label(tr! { "zh-Hans" => "自定义笔尖", "zh-Hant" => "自訂筆尖", "en" => "Custom Brush Tip", "ja" => "カスタム筆先", "ko" => "사용자 지정 브러시 팁" })]
+        CustomBrushTip,
+        #[label(tr! { "zh-Hans" => "画布拖动调笔刷", "zh-Hant" => "畫布拖曳調筆刷", "en" => "Canvas Brush Resize", "ja" => "ドラッグでブラシサイズ", "ko" => "캔버스 드래그 브러시 조절" })]
+        BrushDragResize,
+        #[label(tr! { "zh-Hans" => "快捷键方案", "zh-Hant" => "快捷鍵配置", "en" => "Shortcut Profile", "ja" => "ショートカット設定", "ko" => "단축키 프로필" })]
+        ShortcutProfileActions,
+        #[label(tr! { "zh-Hans" => "快捷键命令", "zh-Hant" => "快捷鍵命令", "en" => "Shortcut Command", "ja" => "ショートカットコマンド", "ko" => "단축키 명령" })]
+        ShortcutCommand,
+        #[label(tr! { "zh-Hans" => "撤销上限", "zh-Hant" => "還原上限", "en" => "Undo Limit", "ja" => "取り消し上限", "ko" => "실행 취소 한도" })]
+        UndoHistoryLimit,
+        #[label(tr! { "zh-Hans" => "自动保存清理阈值", "zh-Hant" => "自動儲存清理門檻", "en" => "Autosave Threshold", "ja" => "自動保存しきい値", "ko" => "자동 저장 정리 기준" })]
+        AutosaveCleanupThreshold,
+        #[label(tr! { "zh-Hans" => "自动保存占用", "zh-Hant" => "自動儲存佔用", "en" => "Autosave Usage", "ja" => "自動保存使用量", "ko" => "자동 저장 용량" })]
+        AutosaveStorageUsage,
+        #[label(tr! { "zh-Hans" => "手写板诊断", "zh-Hant" => "手寫板診斷", "en" => "Stylus Diagnostics", "ja" => "ペンタブレット診断", "ko" => "태블릿 진단" })]
+        StylusDiagnostics,
+    }
+
     /// All 14 modal dialogs + filter & Bedrock bake dialog routes.
     #[value]
     pub enum DialogKind {
@@ -1713,16 +1768,48 @@ pub mod misarin {
         pub text: String,
     }
 
+    /// A single matched concrete preference item or shortcut command from global preferences search.
+    #[value]
+    pub struct PreferenceSearchHit {
+        #[content]
+        pub id: String,
+        #[content]
+        pub title: String,
+        #[content]
+        pub category_label: String,
+        pub tab: PreferencesTab,
+        pub item: PreferenceItemId,
+        #[content]
+        pub shortcut_id: String,
+        pub show_section_header: bool,
+    }
+
     /// Persistent application preferences (v45).
     #[value]
     pub struct PreferencesState {
         pub active_tab: PreferencesTab,
+        #[content]
+        pub search_query: String,
+        pub search_active: bool,
+        pub search_hits: Vec<PreferenceSearchHit>,
+        pub search_setting_hits: Vec<PreferenceSearchHit>,
+        pub search_shortcut_entries: Vec<ShortcutEntry>,
+        pub search_hit_count: i64,
+        pub search_shortcut_count: i64,
+        pub highlighted_item: PreferenceItemId,
+        #[content]
+        pub highlighted_shortcut_id: String,
+        pub highlight_seq: i64,
         pub shortcut_entries: Vec<ShortcutEntry>,
         #[content]
         pub shortcut_query: String,
         #[content]
         pub shortcut_conflict: String,
         pub brush_drag: BrushDragBinding,
+        #[content]
+        pub brush_drag_primary_label: String,
+        #[content]
+        pub brush_drag_shift_label: String,
         pub can_reassign_shortcut: bool,
         pub locale: AppLocale,
         pub theme: AppThemeMode,
@@ -3225,6 +3312,10 @@ pub mod misarin {
         // --- Preferences (v45) ---
         #[idempotent]
         fn set_preferences_tab(&mut self, tab: PreferencesTab) -> Result<(), CommandError>;
+        #[idempotent]
+        fn set_preferences_search_query(&mut self, query: String) -> Result<(), CommandError>;
+        #[idempotent]
+        fn reveal_preference_item(&mut self, item_id: String) -> Result<(), CommandError>;
         #[idempotent]
         fn set_locale(&mut self, locale: AppLocale) -> Result<(), CommandError>;
         #[idempotent]

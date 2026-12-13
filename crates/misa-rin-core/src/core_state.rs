@@ -67,7 +67,7 @@ use misa_rin_protocol::misarin::{
     CubeExportFormat, CubeMaterialFace, DarkThemeTone, DialogKind, ExportDialogState,
     ExportModeKind, FilterKind, FilterSessionState, FloatingCardActionState, FloatingCardState,
     NamedOption, PaletteCardInfo, PaletteSwatchInfo, PerfMetrics, PluginModalFieldKind,
-    PluginModalFieldState, PluginModalState, PreferencesState, PreferencesTab,
+    PluginModalFieldState, PluginModalState, PreferenceItemId, PreferencesState, PreferencesTab,
     ProjectRecordInfo, ReferenceCardInfo, ResampleMode, SelectionShape, ShapeVariant, SprayMode,
     State, StrokeSliderRange, SwallowColorLineMode, SymmetryMode, SymmetryState, TextAlign,
     TextOrientation, TextToolState, ToolSettings, ViewTransformState, WorkspaceLayout,
@@ -2791,6 +2791,10 @@ pub struct CoreState {
     pub cube3d_preview_gen: u64,
     pub export_options: ExportDialogState,
     pub preferences_tab: PreferencesTab,
+    pub preferences_search_query: String,
+    pub highlighted_pref_item: PreferenceItemId,
+    pub highlighted_shortcut_id: String,
+    pub pref_highlight_seq: i64,
     pub(crate) preferences_snapshot: Option<PreferencesSnapshot>,
     pub stylus_diagnostics_log: Vec<String>,
     pub recent_projects: Vec<ProjectRecordInfo>,
@@ -3245,6 +3249,10 @@ impl CoreState {
             cube3d_preview_gen: 0,
             export_options,
             preferences_tab: PreferencesTab::BrushStylus,
+            preferences_search_query: String::new(),
+            highlighted_pref_item: PreferenceItemId::None,
+            highlighted_shortcut_id: String::new(),
+            pref_highlight_seq: 0,
             preferences_snapshot: None,
             stylus_diagnostics_log: Vec::new(),
             recent_projects: Vec::new(),
@@ -14371,7 +14379,18 @@ impl CoreState {
                     .map(|c| c.id.clone())
                     .unwrap_or_default(),
                 active_palette_name: active_palette
-                    .map(|c| c.name.clone())
+                    .map(|c| {
+                        let count = c.color_count;
+                        let suffix_spaced = format!(" ({count})");
+                        let suffix_tight = format!("({count})");
+                        if let Some(stripped) = c.name.strip_suffix(&suffix_spaced) {
+                            stripped.trim_end().to_string()
+                        } else if let Some(stripped) = c.name.strip_suffix(&suffix_tight) {
+                            stripped.trim_end().to_string()
+                        } else {
+                            c.name.clone()
+                        }
+                    })
                     .unwrap_or_default(),
                 active_palette_is_builtin: active_palette.map(|c| c.is_builtin).unwrap_or(false),
                 active_palette_color_count: active_palette
@@ -14399,14 +14418,57 @@ impl CoreState {
             recent_projects: self.recent_projects.clone(),
             autosave_projects: self.autosave_projects.clone(),
             keymap: self.shortcut_profile.keys(),
-            preferences: PreferencesState {
-                shortcut_entries: if self.active_dialog == DialogKind::Preferences && self.preferences_tab == PreferencesTab::Shortcuts {
-                    self.shortcut_profile.entries(locale, &self.shortcut_query)
-                } else { Vec::new() },
+            preferences: {
+                let is_prefs_open = self.active_dialog == DialogKind::Preferences;
+                let search_active =
+                    is_prefs_open && !self.preferences_search_query.trim().is_empty();
+                let search_out = if search_active {
+                    crate::preferences_search::search_preferences(
+                        locale,
+                        &self.preferences_search_query,
+                        &self.shortcut_profile,
+                    )
+                } else {
+                    crate::preferences_search::PreferenceSearchOutput {
+                        all_hits: Vec::new(),
+                        setting_hits: Vec::new(),
+                        shortcut_entries: Vec::new(),
+                    }
+                };
+                let search_hit_count = search_out.all_hits.len() as i64;
+                let search_shortcut_count = search_out.shortcut_entries.len() as i64;
+                PreferencesState {
+                    search_query: self.preferences_search_query.clone(),
+                    search_active,
+                    search_hits: search_out.all_hits,
+                    search_setting_hits: search_out.setting_hits,
+                    search_shortcut_entries: search_out.shortcut_entries,
+                    search_hit_count,
+                    search_shortcut_count,
+                    highlighted_item: self.highlighted_pref_item.clone(),
+                    highlighted_shortcut_id: self.highlighted_shortcut_id.clone(),
+                    highlight_seq: self.pref_highlight_seq,
+                    shortcut_entries: if is_prefs_open
+                        && self.preferences_tab == PreferencesTab::Shortcuts
+                    {
+                        self.shortcut_profile.entries(locale, &self.shortcut_query)
+                    } else {
+                        Vec::new()
+                    },
                 can_reassign_shortcut: self.shortcut_offer.is_some(),
                 shortcut_conflict: self.shortcut_conflict.clone(),
                 shortcut_query: self.shortcut_query.clone(),
                 brush_drag: self.shortcut_profile.drag.clone(),
+                brush_drag_primary_label: if cfg!(target_vendor = "apple") {
+                    "⌘ + ⌥".to_string()
+                } else {
+                    "Ctrl + Alt".to_string()
+                },
+                brush_drag_shift_label: if cfg!(target_vendor = "apple") {
+                    "⇧ + ⌥".to_string()
+                } else {
+                    "Shift + Alt".to_string()
+                },
                 active_tab: self.preferences_tab.clone(),
                 locale: locale_from_pref(self.prefs.locale_override),
                 theme: theme_from_pref(self.prefs.theme_mode),
@@ -14451,6 +14513,7 @@ impl CoreState {
                     })
                     .collect(),
                 stylus_diagnostics_count: self.stylus_diagnostics_log.len() as i64,
+                }
             },
             actions: self.actions.build_protocol_state(),
             plugins: self

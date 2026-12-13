@@ -809,9 +809,12 @@ pub fn color_wheel_section(
                                             id: pal_dock_tab_on,
                                             label: card.name,
                                             height: 22,
-                                            prominence: plain,
                                             variant: bare_tab_active,
-                                        ) => app.select_palette_card(card.id)
+                                        ) {
+                                            Row(padding_x: 4, height: 22, align: center) {
+                                                Text(content: card.name, style: caption2, lines: 1)
+                                            }
+                                        } => app.select_palette_card(card.id)
                                     }
                                 } else {
                                     Stack(variant: doc_tab_idle, height: 22) {
@@ -819,9 +822,12 @@ pub fn color_wheel_section(
                                             id: pal_dock_tab_off,
                                             label: card.name,
                                             height: 22,
-                                            prominence: plain,
                                             variant: bare_tab_idle,
-                                        ) => app.select_palette_card(card.id)
+                                        ) {
+                                            Row(padding_x: 4, height: 22, align: center) {
+                                                Text(content: card.name, style: caption2, emphasis: secondary, lines: 1)
+                                            }
+                                        } => app.select_palette_card(card.id)
                                     }
                                 }
                             }
@@ -1789,7 +1795,7 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
 
                 // Fixed 30px bottom bare-icon CRUD bar matching r3/pc.png & r3/ipad.png
                 Stack(variant: status_strip, height: 30) {
-                    Row(gap: 2, padding_x: 6, padding_y: 0, height: 30, align: center) {
+                    Row(gap: 2, padding_x: 4, padding_y: 0, height: 30, align: center) {
                         Tooltip(
                             content: tr! {
                                 "zh-Hans" => "新建图层",
@@ -1810,8 +1816,8 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                             IconButton(
                                 id: layer_add_btn,
                                 icon: "assets/icons/layer_new.svg",
-                                font_size: 15,
-                                height: 26,
+                                font_size: 14,
+                                height: 24,
                                 prominence: plain,
                                 variant: sharp_tool,
                                 label: tr! { "zh-Hans" => "新建图层", "zh-Hant" => "新建圖層", "en" => "New Layer", "ja" => "新規レイヤー", "ko" => "새 레이어" },
@@ -1837,8 +1843,8 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                             IconButton(
                                 id: layer_dup_btn,
                                 icon: "assets/icons/layer_duplicate.svg",
-                                font_size: 15,
-                                height: 26,
+                                font_size: 14,
+                                height: 24,
                                 prominence: plain,
                                 variant: sharp_tool,
                                 label: tr! { "zh-Hans" => "复制图层", "zh-Hant" => "複製圖層", "en" => "Duplicate Layer", "ja" => "レイヤー複製", "ko" => "레이어 복제" },
@@ -1864,8 +1870,8 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                             IconButton(
                                 id: layer_merge_btn,
                                 icon: "assets/icons/layer_merge_down.svg",
-                                font_size: 15,
-                                height: 26,
+                                font_size: 14,
+                                height: 24,
                                 prominence: plain,
                                 variant: sharp_tool,
                                 label: tr! { "zh-Hans" => "向下合并", "zh-Hant" => "向下合併", "en" => "Merge Down", "ja" => "下に結合", "ko" => "아래로 병합" },
@@ -1890,8 +1896,8 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                             IconButton(
                                 id: layer_fill_btn,
                                 icon: "assets/icons/tool_bucket.svg",
-                                font_size: 15,
-                                height: 26,
+                                font_size: 14,
+                                height: 24,
                                 prominence: plain,
                                 variant: sharp_tool,
                                 label: tr! { "zh-Hans" => "填充", "zh-Hant" => "填滿", "en" => "Fill", "ja" => "塗る", "ko" => "채우기" },
@@ -1916,8 +1922,8 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                             IconButton(
                                 id: layer_clear_btn,
                                 icon: "assets/icons/layer_clear.svg",
-                                font_size: 15,
-                                height: 26,
+                                font_size: 14,
+                                height: 24,
                                 prominence: plain,
                                 variant: sharp_tool,
                                 label: tr! { "zh-Hans" => "清空", "zh-Hant" => "清空", "en" => "Clear", "ja" => "消去", "ko" => "지우기" },
@@ -1942,8 +1948,8 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                             IconButton(
                                 id: layer_rast_btn,
                                 icon: "assets/icons/layer_rasterize.svg",
-                                font_size: 15,
-                                height: 26,
+                                font_size: 14,
+                                height: 24,
                                 prominence: plain,
                                 variant: sharp_tool,
                                 label: tr! { "zh-Hans" => "栅格化", "zh-Hant" => "柵格化", "en" => "Rasterize", "ja" => "ラスタライズ", "ko" => "래스터화" },
@@ -1969,8 +1975,8 @@ pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) 
                             IconButton(
                                 id: layer_del_btn,
                                 icon: "assets/icons/trash.svg",
-                                font_size: 15,
-                                height: 26,
+                                font_size: 14,
+                                height: 24,
                                 prominence: plain,
                                 variant: sharp_tool,
                                 label: tr! { "zh-Hans" => "删除图层", "zh-Hant" => "刪除圖層", "en" => "Delete Layer", "ja" => "レイヤー削除", "ko" => "레이어 삭제" },

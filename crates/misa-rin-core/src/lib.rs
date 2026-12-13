@@ -16,6 +16,7 @@ pub mod mem_images;
 pub mod native_bridge;
 pub mod plugin_manager;
 pub mod plugin_store;
+pub(crate) mod preferences_search;
 mod shortcuts;
 pub mod text_editor;
 #[cfg(target_family = "wasm")]

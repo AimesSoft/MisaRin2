@@ -15,6 +15,7 @@ pub mod menu;
 pub mod palette_window;
 pub mod panels;
 pub mod plugin_ui;
+pub mod preferences_ui;
 pub mod reference_window;
 pub mod state;
 pub mod tool_bar;
@@ -677,18 +678,27 @@ style! {
     }
     Stack.pref_swatch_white {
         background: color(light: "#FFFFFF", dark: "#FFFFFF"),
-        border: control.border,
+        border: color(light: "#9898A4", dark: "#787884"),
         corner: 1,
     }
     Stack.pref_swatch_gray {
-        background: color(light: "#D8D8D8", dark: "#D8D8D8"),
-        border: control.border,
+        background: color(light: "#808080", dark: "#808080"),
+        border: color(light: "#5A5A64", dark: "#A0A0AC"),
         corner: 1,
     }
     Stack.pref_swatch_dark {
         background: color(light: "#282828", dark: "#282828"),
-        border: control.border,
+        border: color(light: "#888894", dark: "#787884"),
         corner: 1,
+    }
+    Stack.pref_checker_frame {
+        background: color(light: "#F5F5F7", dark: "#F5F5F7"),
+        border: color(light: "#9898A4", dark: "#787884"),
+        corner: 1,
+    }
+    Stack.pref_checker_dark {
+        background: color(light: "#A0A0AC", dark: "#A0A0AC"),
+        corner: 0,
     }
     Stack.pref_swatch_tone_deep {
         background: color(light: "#272727", dark: "#272727"),
@@ -729,6 +739,24 @@ style! {
         hover: background(color(light: "#FEE2E2", dark: "#4A1E1E")) + foreground(color(light: "#D93025", dark: "#EF4444")) + border(color(light: "#D93025", dark: "#EF4444")),
         pressed: background(color(light: "#FECACA", dark: "#5C2222")) + foreground(color(light: "#B91C1C", dark: "#FCA5A5")) + border(color(light: "#B91C1C", dark: "#F87171")),
         disabled: background(disabled.surface) + foreground(disabled.foreground) + border(control.border),
+    }
+    Button.pref_search_hit_btn {
+        foreground: text.primary,
+        corner: 2,
+        padding: 0,
+        hover: background(surface.raised) + foreground(text.primary),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
+    }
+    Button.pref_search_locate_btn {
+        background: fill.subtle,
+        foreground: text.secondary,
+        border: control.border,
+        corner: 2,
+        padding: 4,
+        hover: background(surface.raised) + foreground(text.primary) + border(accent),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
     }
 }
 

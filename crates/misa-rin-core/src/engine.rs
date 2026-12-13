@@ -39,7 +39,7 @@ use misa_rin_protocol::misarin::{
     CubeExportFormat, CubeMaterialFace, CubeMaterialMode, CubeMaterialSlotState, CubeOverlayKind,
     CubeTextObjectState, DarkThemeTone, DialogKind, ExportDialogState, ExportModeKind, FilterKind,
     FilterSessionState, FloatingCardState, NamedOption, PaletteExportFormat, PerspectiveMode,
-    PluginModalState, PreferencesTab, ResampleMode, SelectionShape, ShapeVariant,
+    PluginModalState, PreferenceItemId, PreferencesTab, ResampleMode, SelectionShape, ShapeVariant,
     SprayMode, State, StrokeSliderRange, SwallowColorLineMode, SymmetryMode, TextAlign,
     TextOrientation, TextToolState, WorkspaceLayout,
 };
@@ -1025,6 +1025,9 @@ impl misarin::Commands for MisaRinEngine {
             if dialog == DialogKind::Preferences {
                 core.capture_preferences_snapshot_if_none();
                 core.preferences_tab = PreferencesTab::BrushStylus;
+                core.preferences_search_query.clear();
+                core.highlighted_pref_item = PreferenceItemId::None;
+                core.highlighted_shortcut_id.clear();
             }
             core.active_dialog = dialog.clone();
 
@@ -1365,6 +1368,9 @@ impl misarin::Commands for MisaRinEngine {
             }
             if core.active_dialog == DialogKind::Preferences {
                 core.preferences_snapshot = None;
+                core.preferences_search_query.clear();
+                core.highlighted_pref_item = PreferenceItemId::None;
+                core.highlighted_shortcut_id.clear();
                 core.flush_preferences_sync();
             }
             core.active_dialog = DialogKind::None;
@@ -1472,7 +1478,14 @@ impl misarin::Commands for MisaRinEngine {
     }
 
     fn set_shortcut_query(&mut self, query: String) -> Result<(), CommandError> {
-        self.with_core(false, |core| { core.shortcut_query = query; Ok(()) })
+        self.with_core(false, |core| {
+            if core.shortcut_query == query {
+                return Ok(());
+            }
+            core.shortcut_query = query;
+            core.highlighted_shortcut_id.clear();
+            Ok(())
+        })
     }
 
     fn set_shortcut(&mut self, id: String, keys: String) -> Result<(), CommandError> {
@@ -6678,6 +6691,52 @@ impl misarin::Commands for MisaRinEngine {
     fn set_preferences_tab(&mut self, tab: PreferencesTab) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.preferences_tab = tab;
+            core.preferences_search_query.clear();
+            core.highlighted_pref_item = PreferenceItemId::None;
+            core.highlighted_shortcut_id.clear();
+            Ok(())
+        })
+    }
+
+    fn set_preferences_search_query(&mut self, query: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            if core.preferences_search_query == query {
+                return Ok(());
+            }
+            core.preferences_search_query = query;
+            core.highlighted_pref_item = PreferenceItemId::None;
+            core.highlighted_shortcut_id.clear();
+            Ok(())
+        })
+    }
+
+    fn reveal_preference_item(&mut self, item_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let locale = core.effective_locale_tag();
+            if let Some(target) = crate::preferences_search::resolve_preference_target(
+                &item_id,
+                locale,
+                &core.shortcut_profile,
+            ) {
+                core.preferences_search_query.clear();
+                core.pref_highlight_seq = core.pref_highlight_seq.saturating_add(1);
+                match target {
+                    crate::preferences_search::ResolvedPreferenceTarget::Setting { tab, item } => {
+                        core.preferences_tab = tab;
+                        core.highlighted_pref_item = item;
+                        core.highlighted_shortcut_id.clear();
+                    }
+                    crate::preferences_search::ResolvedPreferenceTarget::Shortcut {
+                        shortcut_id,
+                        label,
+                    } => {
+                        core.preferences_tab = PreferencesTab::Shortcuts;
+                        core.shortcut_query = label;
+                        core.highlighted_pref_item = PreferenceItemId::ShortcutCommand;
+                        core.highlighted_shortcut_id = shortcut_id;
+                    }
+                }
+            }
             Ok(())
         })
     }
@@ -6813,6 +6872,9 @@ impl misarin::Commands for MisaRinEngine {
 
     fn cancel_preferences(&mut self) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            core.preferences_search_query.clear();
+            core.highlighted_pref_item = PreferenceItemId::None;
+            core.highlighted_shortcut_id.clear();
             if let Some(snapshot) = core.preferences_snapshot.clone() {
                 core.save_shortcut_profile(snapshot.shortcut_profile)?;
                 core.preferences_snapshot = None;
@@ -10141,6 +10203,81 @@ mod platform_service_tests {
         assert_eq!(log.len(), 64);
         assert_eq!(log.first().map(String::as_str), Some("LAB #6 p=0.500"));
         assert_eq!(log.last().map(String::as_str), Some("LAB #69 p=0.500"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preferences_search_finds_concrete_items_and_reveals_target() {
+        let dir = test_temp_dir("prefs-item-search");
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+        engine.open_dialog(DialogKind::Preferences).unwrap();
+        assert!(!engine.state().preferences.search_active);
+        assert_eq!(engine.state().preferences.search_hit_count, 0);
+
+        // 1. Search by specific option value ("透明") -> finds DefaultCanvasBackground directly
+        engine.set_preferences_search_query("透明".into()).unwrap();
+        let prefs = engine.state().preferences.clone();
+        assert!(prefs.search_active);
+        assert!(prefs
+            .search_setting_hits
+            .iter()
+            .any(|h| h.item == PreferenceItemId::DefaultCanvasBackground));
+        assert!(prefs
+            .search_hits
+            .iter()
+            .any(|h| h.id == "canvas.default_background"));
+
+        // 2. Reveal setting item -> switches tab, highlights exact item, clears search
+        engine
+            .reveal_preference_item("canvas.default_background".into())
+            .unwrap();
+        // Echoing the cleared search text from TextBox.TextChanged must NOT wipe the highlight
+        engine.set_preferences_search_query(String::new()).unwrap();
+        let prefs = engine.state().preferences.clone();
+        assert!(!prefs.search_active);
+        assert_eq!(prefs.active_tab, PreferencesTab::Canvas);
+        assert_eq!(
+            prefs.highlighted_item,
+            PreferenceItemId::DefaultCanvasBackground
+        );
+        assert!(prefs.highlight_seq > 0);
+
+        // 3. Search shortcut command by key binding ("cmd+t") -> returns inline shortcut entry
+        engine.set_preferences_search_query("cmd+t".into()).unwrap();
+        let prefs = engine.state().preferences.clone();
+        assert!(prefs.search_active);
+        assert!(prefs.search_shortcut_count > 0);
+        assert!(prefs
+            .search_shortcut_entries
+            .iter()
+            .any(|e| e.id == "mb_free_transform"));
+
+        // 4. Reveal shortcut hit -> switches to Shortcuts tab, highlights & filters that command
+        engine
+            .reveal_preference_item("shortcut:mb_free_transform".into())
+            .unwrap();
+        let prefs = engine.state().preferences.clone();
+        assert!(!prefs.search_active);
+        assert_eq!(prefs.active_tab, PreferencesTab::Shortcuts);
+        assert_eq!(prefs.highlighted_item, PreferenceItemId::ShortcutCommand);
+        assert_eq!(prefs.highlighted_shortcut_id, "mb_free_transform");
+        assert!(prefs
+            .shortcut_entries
+            .iter()
+            .any(|e| e.id == "mb_free_transform"));
+
+        // 5. Closing Preferences clears search & highlight state
+        engine.set_preferences_search_query("gamma".into()).unwrap();
+        assert!(engine.state().preferences.search_active);
+        engine.close_dialog().unwrap();
+        assert!(!engine.state().preferences.search_active);
+        assert!(engine.state().preferences.search_query.is_empty());
+        assert_eq!(
+            engine.state().preferences.highlighted_item,
+            PreferenceItemId::None
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

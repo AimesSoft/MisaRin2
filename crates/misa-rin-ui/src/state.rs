@@ -416,7 +416,6 @@ pub struct StudioDraft {
     pub export_anime_pose_path: String,
 
     // --- Preferences redesign (Direction 1) session drafts ---
-    pub pref_search: String,
     pub pref_diag_entry: String,
     #[initial(0.5)]
     pub pref_brightness_draft: f64,

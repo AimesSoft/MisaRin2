@@ -1,0 +1,2704 @@
+//! Preferences modal (Darkroom Blueprint):
+//! - Left 196px directory sidebar with live item-level search across all 23 setting items + 45 shortcuts
+//! - Right 743px form stream: renders live interactive matched controls during search, or the active tab
+//! - Reusable concrete setting row components with focus highlighting when revealed from search.
+
+use crate::state::StudioDraft;
+use bern::prelude::*;
+use misa_rin_protocol::misarin::{
+    self, AppThemeMode, BrushDragBinding, CanvasFilterMode, DarkThemeTone, DialogKind,
+    PreferenceItemId, PreferencesTab,
+};
+
+/// Pure-Bern darkroom tick ruler (`256×6`) placed beneath precision scrub tracks.
+#[component]
+pub fn pref_tick_ruler() -> impl View {
+    ui! {
+        Canvas(width: 256, height: 6) {
+            Shape(kind: rect, fill: surface.canvas)
+            Shape(kind: rect, x: 0, y: 0, width: 256, height: 1, fill: control.border, opacity: 0.45)
+            Shape(kind: rect, x: 16, y: 3, width: 1, height: 3, fill: control.border, opacity: 0.55)
+            Shape(kind: rect, x: 32, y: 3, width: 1, height: 3, fill: control.border, opacity: 0.55)
+            Shape(kind: rect, x: 48, y: 3, width: 1, height: 3, fill: control.border, opacity: 0.55)
+            Shape(kind: rect, x: 64, y: 2, width: 1, height: 4, fill: control.border, opacity: 0.85)
+            Shape(kind: rect, x: 80, y: 3, width: 1, height: 3, fill: control.border, opacity: 0.55)
+            Shape(kind: rect, x: 96, y: 3, width: 1, height: 3, fill: control.border, opacity: 0.55)
+            Shape(kind: rect, x: 112, y: 3, width: 1, height: 3, fill: control.border, opacity: 0.55)
+            Shape(kind: rect, x: 128, y: 1, width: 1, height: 5, fill: text.secondary, opacity: 0.90)
+            Shape(kind: rect, x: 144, y: 3, width: 1, height: 3, fill: control.border, opacity: 0.55)
+            Shape(kind: rect, x: 160, y: 3, width: 1, height: 3, fill: control.border, opacity: 0.55)
+            Shape(kind: rect, x: 176, y: 3, width: 1, height: 3, fill: control.border, opacity: 0.55)
+            Shape(kind: rect, x: 192, y: 2, width: 1, height: 4, fill: control.border, opacity: 0.85)
+            Shape(kind: rect, x: 208, y: 3, width: 1, height: 3, fill: control.border, opacity: 0.55)
+            Shape(kind: rect, x: 224, y: 3, width: 1, height: 3, fill: control.border, opacity: 0.55)
+            Shape(kind: rect, x: 240, y: 3, width: 1, height: 3, fill: control.border, opacity: 0.55)
+        }
+    }
+}
+
+/// 2×2 checkerboard swatch representing transparent canvas background (`12×12`).
+#[component]
+pub fn pref_checker_swatch() -> impl View {
+    ui! {
+        Stack(variant: pref_checker_frame, width: 12, height: 12) {
+            Column(gap: 0, width: 10, height: 10) {
+                Row(gap: 0, width: 10, height: 5) {
+                    Stack(variant: pref_checker_dark, width: 5, height: 5) {}
+                    Stack(width: 5, height: 5) {}
+                }
+                Row(gap: 0, width: 10, height: 5) {
+                    Stack(width: 5, height: 5) {}
+                    Stack(variant: pref_checker_dark, width: 5, height: 5) {}
+                }
+            }
+        }
+    }
+}
+
+/// Preferences modal (Direction 1: Darkroom Blueprint — left directory + right engineering form,
+/// live item-level global search, embedded 50/50 dual pressure workbench, no top-right close X button).
+#[component]
+pub fn preferences_modal(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Modal(width: 940, height: 660, cover: compact) {
+            Stack(variant: pref_modal_shell, width: 940, height: 660) {
+                // Keep precision scrub drafts synchronized with live engine state while idle.
+                if !draft.pref_brightness_active {
+                    Watch(value: app.preferences.dark_brightness) => draft.pref_brightness_draft.set(app.preferences.dark_brightness)
+                }
+                if !draft.pref_gamma_active {
+                    Watch(value: app.tools.stylus_pressure_curve) => draft.pref_gamma_draft.set(app.tools.stylus_pressure_curve)
+                }
+
+                Column(gap: 0, width: 940, height: 660) {
+                    // 38px Top Title Bar (no top-right close X button; quick dark/light toggle only)
+                    Stack(variant: pref_header_bar, width: 940, height: 38) {
+                        Row(gap: 8, padding_x: 14, padding_y: 0, width: 940, height: 38, align: center) {
+                            Label(
+                                title: tr! {
+                                    "zh-Hans" => "偏好设置",
+                                    "zh-Hant" => "偏好設定",
+                                    "en" => "Preferences",
+                                    "ja" => "環境設定",
+                                    "ko" => "환경설정"
+                                },
+                                icon: "assets/icons/brand_mark.svg",
+                                style: headline,
+                            )
+                            Spacer
+                            match app.preferences.theme {
+                                AppThemeMode::Light => {
+                                    IconButton(
+                                        id: pref_quick_theme_dark,
+                                        icon: "assets/icons/moon.svg",
+                                        font_size: 14,
+                                        height: 26,
+                                        prominence: plain,
+                                        variant: sharp_tool,
+                                        label: tr! {
+                                            "zh-Hans" => "切换深色模式",
+                                            "zh-Hant" => "切換深色模式",
+                                            "en" => "Switch to Dark Mode",
+                                            "ja" => "ダークモードに切替",
+                                            "ko" => "다크 모드로 전환"
+                                        },
+                                    ) => app.set_theme_mode(AppThemeMode::Dark)
+                                }
+                                AppThemeMode::Dark => {
+                                    IconButton(
+                                        id: pref_quick_theme_light,
+                                        icon: "assets/icons/sun.svg",
+                                        font_size: 14,
+                                        height: 26,
+                                        prominence: plain,
+                                        variant: sharp_tool,
+                                        label: tr! {
+                                            "zh-Hans" => "切换浅色模式",
+                                            "zh-Hant" => "切換淺色模式",
+                                            "en" => "Switch to Light Mode",
+                                            "ja" => "ライトモードに切替",
+                                            "ko" => "라이트 모드로 전환"
+                                        },
+                                    ) => app.set_theme_mode(AppThemeMode::Light)
+                                }
+                                AppThemeMode::System => {
+                                    IconButton(
+                                        id: pref_quick_theme_sys_light,
+                                        icon: "assets/icons/sun.svg",
+                                        font_size: 14,
+                                        height: 26,
+                                        prominence: plain,
+                                        variant: sharp_tool,
+                                        label: tr! {
+                                            "zh-Hans" => "切换浅色模式",
+                                            "zh-Hant" => "切換淺色模式",
+                                            "en" => "Switch to Light Mode",
+                                            "ja" => "ライトモードに切替",
+                                            "ko" => "라이트 모드로 전환"
+                                        },
+                                    ) => app.set_theme_mode(AppThemeMode::Light)
+                                }
+                            }
+                        }
+                    }
+
+                    Divider
+
+                    // Middle Body: Left 196px Directory + 1px Vertical Rule + Right 743px Form Stream
+                    Row(gap: 0, width: 940, height: 576, align: top) {
+                        preferences_sidebar(app: app)
+
+                        Stack(variant: pref_rule_line, width: 1, height: 576) {}
+
+                        Stack(variant: pref_content_bg, width: 743, height: 576) {
+                            ScrollView {
+                                Column(gap: 0, padding_x: 24, padding_y: 18) {
+                                    if app.preferences.search_active {
+                                        preferences_search_results(app: app)
+                                    } else {
+                                        match app.preferences.active_tab {
+                                            PreferencesTab::General => {
+                                                preferences_general_tab(app: app)
+                                            }
+                                            PreferencesTab::Canvas => {
+                                                preferences_canvas_tab(app: app)
+                                            }
+                                            PreferencesTab::BrushStylus => {
+                                                preferences_brush_stylus_tab(app: app)
+                                            }
+                                            PreferencesTab::Shortcuts => {
+                                                preferences_shortcuts_tab(app: app)
+                                            }
+                                            PreferencesTab::StorageDiagnostics => {
+                                                preferences_storage_tab(app: app)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Divider
+
+                    // 44px Fixed Footer Action Bar
+                    Stack(variant: pref_footer_bar, width: 940, height: 44) {
+                        Row(gap: 8, padding_x: 14, padding_y: 0, width: 940, height: 44, align: center) {
+                            Button(
+                                id: pref_reset_def,
+                                label: tr! {
+                                    "zh-Hans" => "恢复默认设置",
+                                    "zh-Hant" => "恢復預設設定",
+                                    "en" => "Reset Defaults",
+                                    "ja" => "初期設定に戻す",
+                                    "ko" => "기본값으로 재설정"
+                                },
+                                role: destructive,
+                                variant: pref_danger_btn,
+                            ) => app.reset_preferences_to_default()
+                            Spacer
+                            Button(
+                                id: pref_cancel,
+                                label: tr! {
+                                    "zh-Hans" => "取消",
+                                    "zh-Hant" => "取消",
+                                    "en" => "Cancel",
+                                    "ja" => "キャンセル",
+                                    "ko" => "취소"
+                                },
+                                role: cancel,
+                                variant: sharp_btn,
+                            ) => app.cancel_preferences()
+                            Button(
+                                id: pref_done,
+                                label: tr! {
+                                    "zh-Hans" => "完成",
+                                    "zh-Hant" => "完成",
+                                    "en" => "Done",
+                                    "ja" => "完了",
+                                    "ko" => "완료"
+                                },
+                                prominence: prominent,
+                                variant: sharp_primary,
+                            ) => app.close_dialog()
+                        }
+                    }
+                }
+            }
+        } => app.cancel_preferences()
+    }
+}
+
+/// Left 196px directory sidebar with live global item search, 5 ordered categories, and version badge.
+#[component]
+pub fn preferences_sidebar(app: misarin::Client) -> impl View {
+    ui! {
+        Stack(variant: pref_sidebar_bg, width: 196, height: 576) {
+            Column(gap: 0, width: 196, height: 576) {
+                // Global settings search field (live engine-backed multi-token search)
+                Row(gap: 6, padding: 10, width: 196, align: center) {
+                    TextInput(
+                        id: pref_global_search,
+                        label: tr! {
+                            "zh-Hans" => "搜索设置",
+                            "zh-Hant" => "搜尋設定",
+                            "en" => "Search Settings",
+                            "ja" => "設定を検索",
+                            "ko" => "설정 검색"
+                        },
+                        label_hidden: true,
+                        current: app.preferences.search_query,
+                        prompt: tr! {
+                            "zh-Hans" => "搜索设置项或快捷键…",
+                            "zh-Hant" => "搜尋設定項或快捷鍵…",
+                            "en" => "Search settings or keys…",
+                            "ja" => "設定項目・キーを検索…",
+                            "ko" => "설정 항목 또는 키 검색…"
+                        },
+                    ) => app.set_preferences_search_query(app.preferences.search_query)
+                }
+
+                Divider
+
+                if app.preferences.search_active {
+                    // Live concrete item search result outline (click any hit to reveal & highlight in its tab)
+                    Row(gap: 4, padding_x: 10, padding_y: 5, width: 196, align: center) {
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "{n} 项匹配",
+                                "zh-Hant" => "{n} 項相符",
+                                "en" => "{n} matches",
+                                "ja" => "{n} 件一致",
+                                "ko" => "{n}개 일치";
+                                n: app.preferences.search_hit_count
+                            },
+                            style: caption,
+                            emphasis: secondary,
+                            lines: 1,
+                        )
+                        Spacer
+                        Button(
+                            id: pref_search_clear,
+                            label: tr! {
+                                "zh-Hans" => "清除",
+                                "zh-Hant" => "清除",
+                                "en" => "Clear",
+                                "ja" => "クリア",
+                                "ko" => "지우기"
+                            },
+                            height: 22,
+                            prominence: plain,
+                            variant: bare_tab_idle,
+                        ) => app.set_preferences_search_query("")
+                    }
+
+                    Stack(width: 196, height: 454) {
+                        ScrollView(indicators: hidden) {
+                            Column(gap: 2, padding_x: 6, padding_y: 4, width: 196) {
+                                ForEach(items: app.preferences.search_hits, key: id) |hit| {
+                                    Button(
+                                        id: pref_search_hit,
+                                        label: hit.title,
+                                        width: fill,
+                                        variant: pref_search_hit_btn,
+                                    ) {
+                                        Column(gap: 1, padding_x: 8, padding_y: 5, width: 184, align: leading) {
+                                            Text(content: hit.title, lines: 1)
+                                            Text(
+                                                content: hit.category_label,
+                                                style: caption,
+                                                emphasis: secondary,
+                                                lines: 1,
+                                            )
+                                        }
+                                    } => app.reveal_preference_item(hit.id)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // 5 ordered categories: General, Canvas, Brush & Stylus, Shortcuts, Storage & Diagnostics
+                    Column(gap: 0, padding_y: 6, width: 196) {
+                        // 1. General
+                        if app.preferences.active_tab == PreferencesTab::General {
+                            Stack(variant: pref_nav_row_active, width: 196, height: 34) {
+                                Row(gap: 0, width: 196, height: 34, align: center) {
+                                    Stack(variant: active_accent_line, width: 2, height: 34) {}
+                                    Button(
+                                        id: pref_nav_general_on,
+                                        label: tr! { "zh-Hans" => "常规", "zh-Hant" => "一般", "en" => "General", "ja" => "一般", "ko" => "일반" },
+                                        width: fill,
+                                        height: 34,
+                                        variant: pref_nav_btn_active,
+                                    ) {
+                                        Row(gap: 10, padding_x: 12, padding_y: 0, width: 194, height: 34, align: center) {
+                                            Label(
+                                                title: tr! { "zh-Hans" => "常规", "zh-Hant" => "一般", "en" => "General", "ja" => "一般", "ko" => "일반" },
+                                                icon: "assets/icons/sliders.svg",
+                                                color: selection.foreground,
+                                            )
+                                            Spacer
+                                        }
+                                    } => app.set_preferences_tab(PreferencesTab::General)
+                                }
+                            }
+                        } else {
+                            Stack(variant: pref_nav_row_idle, width: 196, height: 34) {
+                                Row(gap: 0, width: 196, height: 34, align: center) {
+                                    Stack(width: 2, height: 34) {}
+                                    Button(
+                                        id: pref_nav_general_off,
+                                        label: tr! { "zh-Hans" => "常规", "zh-Hant" => "一般", "en" => "General", "ja" => "一般", "ko" => "일반" },
+                                        width: fill,
+                                        height: 34,
+                                        variant: pref_nav_btn_idle,
+                                    ) {
+                                        Row(gap: 10, padding_x: 12, padding_y: 0, width: 194, height: 34, align: center) {
+                                            Label(
+                                                title: tr! { "zh-Hans" => "常规", "zh-Hant" => "一般", "en" => "General", "ja" => "一般", "ko" => "일반" },
+                                                icon: "assets/icons/sliders.svg",
+                                                color: text.secondary,
+                                            )
+                                            Spacer
+                                        }
+                                    } => app.set_preferences_tab(PreferencesTab::General)
+                                }
+                            }
+                        }
+
+                        // 2. Canvas
+                        if app.preferences.active_tab == PreferencesTab::Canvas {
+                            Stack(variant: pref_nav_row_active, width: 196, height: 34) {
+                                Row(gap: 0, width: 196, height: 34, align: center) {
+                                    Stack(variant: active_accent_line, width: 2, height: 34) {}
+                                    Button(
+                                        id: pref_nav_canvas_on,
+                                        label: tr! { "zh-Hans" => "画布", "zh-Hant" => "畫布", "en" => "Canvas", "ja" => "キャンバス", "ko" => "캔버스" },
+                                        width: fill,
+                                        height: 34,
+                                        variant: pref_nav_btn_active,
+                                    ) {
+                                        Row(gap: 10, padding_x: 12, padding_y: 0, width: 194, height: 34, align: center) {
+                                            Label(
+                                                title: tr! { "zh-Hans" => "画布", "zh-Hant" => "畫布", "en" => "Canvas", "ja" => "キャンバス", "ko" => "캔버스" },
+                                                icon: "assets/icons/pixel_grid.svg",
+                                                color: selection.foreground,
+                                            )
+                                            Spacer
+                                        }
+                                    } => app.set_preferences_tab(PreferencesTab::Canvas)
+                                }
+                            }
+                        } else {
+                            Stack(variant: pref_nav_row_idle, width: 196, height: 34) {
+                                Row(gap: 0, width: 196, height: 34, align: center) {
+                                    Stack(width: 2, height: 34) {}
+                                    Button(
+                                        id: pref_nav_canvas_off,
+                                        label: tr! { "zh-Hans" => "画布", "zh-Hant" => "畫布", "en" => "Canvas", "ja" => "キャンバス", "ko" => "캔버스" },
+                                        width: fill,
+                                        height: 34,
+                                        variant: pref_nav_btn_idle,
+                                    ) {
+                                        Row(gap: 10, padding_x: 12, padding_y: 0, width: 194, height: 34, align: center) {
+                                            Label(
+                                                title: tr! { "zh-Hans" => "画布", "zh-Hant" => "畫布", "en" => "Canvas", "ja" => "キャンバス", "ko" => "캔버스" },
+                                                icon: "assets/icons/pixel_grid.svg",
+                                                color: text.secondary,
+                                            )
+                                            Spacer
+                                        }
+                                    } => app.set_preferences_tab(PreferencesTab::Canvas)
+                                }
+                            }
+                        }
+
+                        // 3. Brush & Stylus (default landing)
+                        if app.preferences.active_tab == PreferencesTab::BrushStylus {
+                            Stack(variant: pref_nav_row_active, width: 196, height: 34) {
+                                Row(gap: 0, width: 196, height: 34, align: center) {
+                                    Stack(variant: active_accent_line, width: 2, height: 34) {}
+                                    Button(
+                                        id: pref_nav_brush_on,
+                                        label: tr! { "zh-Hans" => "笔刷与压感", "zh-Hant" => "筆刷與壓感", "en" => "Brush & Stylus", "ja" => "ブラシ・筆圧", "ko" => "브러시 및 필압" },
+                                        width: fill,
+                                        height: 34,
+                                        variant: pref_nav_btn_active,
+                                    ) {
+                                        Row(gap: 10, padding_x: 12, padding_y: 0, width: 194, height: 34, align: center) {
+                                            Label(
+                                                title: tr! { "zh-Hans" => "笔刷与压感", "zh-Hant" => "筆刷與壓感", "en" => "Brush & Stylus", "ja" => "ブラシ・筆圧", "ko" => "브러시 및 필압" },
+                                                icon: "assets/icons/tool_pen.svg",
+                                                color: selection.foreground,
+                                            )
+                                            Spacer
+                                        }
+                                    } => app.set_preferences_tab(PreferencesTab::BrushStylus)
+                                }
+                            }
+                        } else {
+                            Stack(variant: pref_nav_row_idle, width: 196, height: 34) {
+                                Row(gap: 0, width: 196, height: 34, align: center) {
+                                    Stack(width: 2, height: 34) {}
+                                    Button(
+                                        id: pref_nav_brush_off,
+                                        label: tr! { "zh-Hans" => "笔刷与压感", "zh-Hant" => "筆刷與壓感", "en" => "Brush & Stylus", "ja" => "ブラシ・筆圧", "ko" => "브러시 및 필압" },
+                                        width: fill,
+                                        height: 34,
+                                        variant: pref_nav_btn_idle,
+                                    ) {
+                                        Row(gap: 10, padding_x: 12, padding_y: 0, width: 194, height: 34, align: center) {
+                                            Label(
+                                                title: tr! { "zh-Hans" => "笔刷与压感", "zh-Hant" => "筆刷與壓感", "en" => "Brush & Stylus", "ja" => "ブラシ・筆圧", "ko" => "브러시 및 필압" },
+                                                icon: "assets/icons/tool_pen.svg",
+                                                color: text.secondary,
+                                            )
+                                            Spacer
+                                        }
+                                    } => app.set_preferences_tab(PreferencesTab::BrushStylus)
+                                }
+                            }
+                        }
+
+                        // 4. Shortcuts
+                        if app.preferences.active_tab == PreferencesTab::Shortcuts {
+                            Stack(variant: pref_nav_row_active, width: 196, height: 34) {
+                                Row(gap: 0, width: 196, height: 34, align: center) {
+                                    Stack(variant: active_accent_line, width: 2, height: 34) {}
+                                    Button(
+                                        id: pref_nav_shortcuts_on,
+                                        label: tr! { "zh-Hans" => "快捷键", "zh-Hant" => "快捷鍵", "en" => "Shortcuts", "ja" => "ショートカット", "ko" => "단축키" },
+                                        width: fill,
+                                        height: 34,
+                                        variant: pref_nav_btn_active,
+                                    ) {
+                                        Row(gap: 10, padding_x: 12, padding_y: 0, width: 194, height: 34, align: center) {
+                                            Label(
+                                                title: tr! { "zh-Hans" => "快捷键", "zh-Hant" => "快捷鍵", "en" => "Shortcuts", "ja" => "ショートカット", "ko" => "단축키" },
+                                                icon: "assets/icons/keyboard.svg",
+                                                color: selection.foreground,
+                                            )
+                                            Spacer
+                                            if app.preferences.shortcut_conflict != "" {
+                                                Stack(variant: action_rec_dot, width: 6, height: 6) {}
+                                            }
+                                        }
+                                    } => app.set_preferences_tab(PreferencesTab::Shortcuts)
+                                }
+                            }
+                        } else {
+                            Stack(variant: pref_nav_row_idle, width: 196, height: 34) {
+                                Row(gap: 0, width: 196, height: 34, align: center) {
+                                    Stack(width: 2, height: 34) {}
+                                    Button(
+                                        id: pref_nav_shortcuts_off,
+                                        label: tr! { "zh-Hans" => "快捷键", "zh-Hant" => "快捷鍵", "en" => "Shortcuts", "ja" => "ショートカット", "ko" => "단축키" },
+                                        width: fill,
+                                        height: 34,
+                                        variant: pref_nav_btn_idle,
+                                    ) {
+                                        Row(gap: 10, padding_x: 12, padding_y: 0, width: 194, height: 34, align: center) {
+                                            Label(
+                                                title: tr! { "zh-Hans" => "快捷键", "zh-Hant" => "快捷鍵", "en" => "Shortcuts", "ja" => "ショートカット", "ko" => "단축키" },
+                                                icon: "assets/icons/keyboard.svg",
+                                                color: text.secondary,
+                                            )
+                                            Spacer
+                                            if app.preferences.shortcut_conflict != "" {
+                                                Stack(variant: action_rec_dot, width: 6, height: 6) {}
+                                            }
+                                        }
+                                    } => app.set_preferences_tab(PreferencesTab::Shortcuts)
+                                }
+                            }
+                        }
+
+                        // 5. Storage & Diagnostics
+                        if app.preferences.active_tab == PreferencesTab::StorageDiagnostics {
+                            Stack(variant: pref_nav_row_active, width: 196, height: 34) {
+                                Row(gap: 0, width: 196, height: 34, align: center) {
+                                    Stack(variant: active_accent_line, width: 2, height: 34) {}
+                                    Button(
+                                        id: pref_nav_storage_on,
+                                        label: tr! { "zh-Hans" => "存储与诊断", "zh-Hant" => "儲存與診斷", "en" => "Storage & Diagnostics", "ja" => "ストレージ・診断", "ko" => "저장소 및 진단" },
+                                        width: fill,
+                                        height: 34,
+                                        variant: pref_nav_btn_active,
+                                    ) {
+                                        Row(gap: 10, padding_x: 12, padding_y: 0, width: 194, height: 34, align: center) {
+                                            Label(
+                                                title: tr! { "zh-Hans" => "存储与诊断", "zh-Hant" => "儲存與診斷", "en" => "Storage & Diagnostics", "ja" => "ストレージ・診断", "ko" => "저장소 및 진단" },
+                                                icon: "assets/icons/archive.svg",
+                                                color: selection.foreground,
+                                            )
+                                            Spacer
+                                        }
+                                    } => app.set_preferences_tab(PreferencesTab::StorageDiagnostics)
+                                }
+                            }
+                        } else {
+                            Stack(variant: pref_nav_row_idle, width: 196, height: 34) {
+                                Row(gap: 0, width: 196, height: 34, align: center) {
+                                    Stack(width: 2, height: 34) {}
+                                    Button(
+                                        id: pref_nav_storage_off,
+                                        label: tr! { "zh-Hans" => "存储与诊断", "zh-Hant" => "儲存與診斷", "en" => "Storage & Diagnostics", "ja" => "ストレージ・診断", "ko" => "저장소 및 진단" },
+                                        width: fill,
+                                        height: 34,
+                                        variant: pref_nav_btn_idle,
+                                    ) {
+                                        Row(gap: 10, padding_x: 12, padding_y: 0, width: 194, height: 34, align: center) {
+                                            Label(
+                                                title: tr! { "zh-Hans" => "存储与诊断", "zh-Hant" => "儲存與診斷", "en" => "Storage & Diagnostics", "ja" => "ストレージ・診断", "ko" => "저장소 및 진단" },
+                                                icon: "assets/icons/archive.svg",
+                                                color: text.secondary,
+                                            )
+                                            Spacer
+                                        }
+                                    } => app.set_preferences_tab(PreferencesTab::StorageDiagnostics)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer
+                Divider
+
+                // Subtle monochrome version badge
+                Row(padding_x: 14, padding_y: 8, width: 196, align: center) {
+                    Text(
+                        content: tr! {
+                            "zh-Hans" => "MisaRin2 0.7.2",
+                            "zh-Hant" => "MisaRin2 0.7.2",
+                            "en" => "MisaRin2 0.7.2",
+                            "ja" => "MisaRin2 0.7.2",
+                            "ko" => "MisaRin2 0.7.2"
+                        },
+                        style: code,
+                        emphasis: secondary,
+                        lines: 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// Live right-pane search results: renders actual interactive controls for matched concrete setting items
+/// and directly editable shortcut rows.
+#[component]
+pub fn preferences_search_results(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Column(gap: 0) {
+            if app.preferences.search_hit_count == 0 {
+                Column(gap: 12, padding_y: 72, align: center) {
+                    Text(
+                        content: tr! {
+                            "zh-Hans" => "未找到与 “{q}” 匹配的设置项",
+                            "zh-Hant" => "找不到與「{q}」相符的設定項",
+                            "en" => "No settings matching \"{q}\"",
+                            "ja" => "「{q}」に一致する設定項目はありません",
+                            "ko" => "\"{q}\"와 일치하는 설정 항목이 없습니다";
+                            q: app.preferences.search_query
+                        },
+                        emphasis: secondary,
+                        lines: 1,
+                    )
+                    Button(
+                        id: pref_search_empty_clear,
+                        label: tr! {
+                            "zh-Hans" => "清除搜索",
+                            "zh-Hant" => "清除搜尋",
+                            "en" => "Clear Search",
+                            "ja" => "検索をクリア",
+                            "ko" => "검색 지우기"
+                        },
+                        variant: sharp_btn,
+                    ) => app.set_preferences_search_query("")
+                }
+            } else {
+                Row(gap: 10, padding_y: 6, align: center) {
+                    Text(
+                        content: tr! {
+                            "zh-Hans" => "搜索结果 · {n} 项",
+                            "zh-Hant" => "搜尋結果 · {n} 項",
+                            "en" => "Search Results · {n}",
+                            "ja" => "検索結果 · {n} 件",
+                            "ko" => "검색 결과 · {n}개";
+                            n: app.preferences.search_hit_count
+                        },
+                        style: caption,
+                        bold: true,
+                        lines: 1,
+                    )
+                    Spacer
+                    Button(
+                        id: pref_search_right_clear,
+                        label: tr! {
+                            "zh-Hans" => "清除搜索",
+                            "zh-Hant" => "清除搜尋",
+                            "en" => "Clear",
+                            "ja" => "クリア",
+                            "ko" => "지우기"
+                        },
+                        height: 24,
+                        variant: sharp_micro,
+                    ) => app.set_preferences_search_query("")
+                }
+                Divider
+
+                ForEach(items: app.preferences.search_setting_hits, key: id) |hit| {
+                    Column(gap: 0) {
+                        if hit.show_section_header {
+                            Row(gap: 8, padding_y: 4, align: center) {
+                                Text(
+                                    content: hit.category_label,
+                                    style: caption,
+                                    emphasis: secondary,
+                                    lines: 1,
+                                )
+                                Spacer
+                                Button(
+                                    id: pref_search_locate,
+                                    label: tr! {
+                                        "zh-Hans" => "定位",
+                                        "zh-Hant" => "定位",
+                                        "en" => "Locate",
+                                        "ja" => "場所を表示",
+                                        "ko" => "위치 보기"
+                                    },
+                                    height: 22,
+                                    prominence: plain,
+                                    variant: pref_search_locate_btn,
+                                ) => app.reveal_preference_item(hit.id)
+                            }
+                        }
+
+                        match hit.item {
+                            PreferenceItemId::InterfaceLanguage => { pref_row_language(app: app) }
+                            PreferenceItemId::ThemeMode => { pref_row_theme_mode(app: app) }
+                            PreferenceItemId::DarkThemeTone => { pref_row_dark_tone(app: app) }
+                            PreferenceItemId::DarkBrightness => { pref_row_dark_brightness(app: app) }
+                            PreferenceItemId::PerfOverlay => { pref_row_perf_hud(app: app) }
+                            PreferenceItemId::PluginManager => { pref_row_plugins(app: app) }
+                            PreferenceItemId::CanvasPresets => { pref_row_canvas_presets(app: app) }
+                            PreferenceItemId::DefaultCanvasWidth => { pref_row_canvas_width(app: app) }
+                            PreferenceItemId::DefaultCanvasHeight => { pref_row_canvas_height(app: app) }
+                            PreferenceItemId::DefaultCanvasBackground => { pref_row_canvas_bg(app: app) }
+                            PreferenceItemId::CanvasFilterMode => { pref_row_canvas_filter(app: app) }
+                            PreferenceItemId::PressureLab => { pref_row_pressure_lab(app: app) }
+                            PreferenceItemId::PressureCurveGamma => { pref_row_pressure_gamma(app: app) }
+                            PreferenceItemId::EnablePressure => { pref_row_enable_pressure(app: app) }
+                            PreferenceItemId::FingerTouchDrawing => { pref_row_touch_drawing(app: app) }
+                            PreferenceItemId::SimulatePressure => { pref_row_simulate_pressure(app: app) }
+                            PreferenceItemId::CustomBrushTip => { pref_row_custom_tip(app: app) }
+                            PreferenceItemId::BrushDragResize => { pref_row_brush_drag(app: app) }
+                            PreferenceItemId::ShortcutProfileActions => { pref_row_shortcut_profile_actions(app: app) }
+                            PreferenceItemId::UndoHistoryLimit => { pref_row_history_limit(app: app) }
+                            PreferenceItemId::AutosaveCleanupThreshold => { pref_row_autosave_threshold(app: app) }
+                            PreferenceItemId::AutosaveStorageUsage => { pref_row_autosave_usage(app: app) }
+                            PreferenceItemId::StylusDiagnostics => { pref_row_stylus_diagnostics(app: app) }
+                            PreferenceItemId::None => {}
+                            PreferenceItemId::ShortcutCommand => {}
+                        }
+                        Divider
+                    }
+                }
+
+                if app.preferences.search_shortcut_count > 0 {
+                    Stack(height: 10) {}
+                    Row(gap: 8, padding_y: 6, align: center) {
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "快捷键",
+                                "zh-Hant" => "快捷鍵",
+                                "en" => "Shortcuts",
+                                "ja" => "ショートカット",
+                                "ko" => "단축키"
+                            },
+                            style: caption,
+                            bold: true,
+                            lines: 1,
+                        )
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "{n} 项",
+                                "zh-Hant" => "{n} 項",
+                                "en" => "{n}",
+                                "ja" => "{n} 件",
+                                "ko" => "{n}개";
+                                n: app.preferences.search_shortcut_count
+                            },
+                            style: code,
+                            emphasis: secondary,
+                            lines: 1,
+                        )
+                        Spacer
+                        Button(
+                            id: pref_search_open_shortcuts,
+                            label: tr! {
+                                "zh-Hans" => "打开全部快捷键",
+                                "zh-Hant" => "開啟全部快捷鍵",
+                                "en" => "All Shortcuts",
+                                "ja" => "すべて表示",
+                                "ko" => "전체 단축키"
+                            },
+                            height: 22,
+                            prominence: plain,
+                            variant: pref_search_locate_btn,
+                        ) => app.set_preferences_tab(PreferencesTab::Shortcuts)
+                    }
+
+                    if app.preferences.shortcut_conflict != "" {
+                        pref_shortcut_conflict_banner(app: app)
+                        Stack(height: 8) {}
+                    }
+
+                    Stack(variant: pref_table_frame) {
+                        Column(gap: 0) {
+                            ForEach(items: app.preferences.search_shortcut_entries, key: id) |entry| {
+                                Row(gap: 8, padding_x: 10, padding_y: 5, align: center) {
+                                    Text(content: entry.label, lines: 1)
+                                    Spacer
+                                    ShortcutInput(
+                                        id: pref_search_key_entry,
+                                        label: entry.label,
+                                        label_hidden: true,
+                                        current: entry.keys,
+                                        prompt: tr! {
+                                            "zh-Hans" => "按下组合键…",
+                                            "zh-Hant" => "按下組合鍵…",
+                                            "en" => "Press keys…",
+                                            "ja" => "キーを入力…",
+                                            "ko" => "단축키 입력…"
+                                        },
+                                        empty: tr! {
+                                            "zh-Hans" => "未分配",
+                                            "zh-Hant" => "未指派",
+                                            "en" => "Unassigned",
+                                            "ja" => "未割り当て",
+                                            "ko" => "미할당"
+                                        },
+                                    ) => app.set_shortcut(entry.id, entry.keys)
+                                    if entry.modified {
+                                        Button(
+                                            id: pref_search_restore_key,
+                                            label: tr! {
+                                                "zh-Hans" => "还原",
+                                                "zh-Hant" => "還原",
+                                                "en" => "Reset",
+                                                "ja" => "戻す",
+                                                "ko" => "복원"
+                                            },
+                                            height: 24,
+                                            variant: sharp_micro,
+                                        ) => app.set_shortcut(entry.id, entry.default_keys)
+                                    }
+                                }
+                                Divider
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =============================================================================
+// Reusable Concrete Setting Rows — Tab 1: General
+// =============================================================================
+
+#[component]
+pub fn pref_row_language(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::InterfaceLanguage {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "界面语言", "zh-Hant" => "介面語言", "en" => "Interface Language", "ja" => "表示言語", "ko" => "표시 언어" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "界面语言", "zh-Hant" => "介面語言", "en" => "Interface Language", "ja" => "表示言語", "ko" => "표시 언어" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            LanguagePicker(
+                id: pref_sys_lang,
+                label: tr! {
+                    "zh-Hans" => "界面语言",
+                    "zh-Hant" => "介面語言",
+                    "en" => "Interface Language",
+                    "ja" => "表示言語",
+                    "ko" => "표시 언어"
+                },
+                label_hidden: true,
+            )
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn pref_row_theme_mode(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::ThemeMode {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "主题模式", "zh-Hant" => "主題模式", "en" => "Theme Mode", "ja" => "テーマモード", "ko" => "테마 모드" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "主题模式", "zh-Hant" => "主題模式", "en" => "Theme Mode", "ja" => "テーマモード", "ko" => "테마 모드" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Stack(variant: pref_seg_frame, height: 28) {
+                Row(gap: 0, height: 26, align: center) {
+                    if app.preferences.theme == AppThemeMode::System {
+                        Button(
+                            id: pref_theme_sys_on,
+                            label: tr! { "zh-Hans" => "跟随系统", "zh-Hant" => "跟隨系統", "en" => "System", "ja" => "システム", "ko" => "시스템" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_theme_mode(AppThemeMode::System)
+                    } else {
+                        Button(
+                            id: pref_theme_sys_off,
+                            label: tr! { "zh-Hans" => "跟随系统", "zh-Hant" => "跟隨系統", "en" => "System", "ja" => "システム", "ko" => "시스템" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_theme_mode(AppThemeMode::System)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                    if app.preferences.theme == AppThemeMode::Light {
+                        Button(
+                            id: pref_theme_light_on,
+                            label: tr! { "zh-Hans" => "浅色", "zh-Hant" => "淺色", "en" => "Light", "ja" => "ライト", "ko" => "라이트" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_theme_mode(AppThemeMode::Light)
+                    } else {
+                        Button(
+                            id: pref_theme_light_off,
+                            label: tr! { "zh-Hans" => "浅色", "zh-Hant" => "淺色", "en" => "Light", "ja" => "ライト", "ko" => "라이트" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_theme_mode(AppThemeMode::Light)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                    if app.preferences.theme == AppThemeMode::Dark {
+                        Button(
+                            id: pref_theme_dark_on,
+                            label: tr! { "zh-Hans" => "深色", "zh-Hant" => "深色", "en" => "Dark", "ja" => "ダーク", "ko" => "다크" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_theme_mode(AppThemeMode::Dark)
+                    } else {
+                        Button(
+                            id: pref_theme_dark_off,
+                            label: tr! { "zh-Hans" => "深色", "zh-Hant" => "深色", "en" => "Dark", "ja" => "ダーク", "ko" => "다크" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_theme_mode(AppThemeMode::Dark)
+                    }
+                }
+            }
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn pref_row_dark_tone(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::DarkThemeTone {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "深色明度预设", "zh-Hant" => "深色明度預設", "en" => "Dark Preset", "ja" => "ダーク明度", "ko" => "다크 명도 프리셋" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "深色明度预设", "zh-Hant" => "深色明度預設", "en" => "Dark Preset", "ja" => "ダーク明度", "ko" => "다크 명도 프리셋" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Stack(variant: pref_seg_frame, height: 28) {
+                Row(gap: 0, height: 26, align: center) {
+                    if app.preferences.dark_tone == DarkThemeTone::DeepGraphite {
+                        Button(
+                            id: pref_tone_deep_on,
+                            label: tr! { "zh-Hans" => "深石墨", "zh-Hant" => "深石墨", "en" => "Deep Graphite", "ja" => "深黒", "ko" => "딥 그라파이트" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) {
+                            Row(gap: 6, padding_x: 10, height: 26, align: center) {
+                                Stack(variant: pref_swatch_tone_deep, width: 10, height: 10) {}
+                                Text(content: tr! { "zh-Hans" => "深石墨", "zh-Hant" => "深石墨", "en" => "Deep Graphite", "ja" => "深黒", "ko" => "딥 그라파이트" }, lines: 1)
+                            }
+                        } => app.set_dark_theme_tone(DarkThemeTone::DeepGraphite)
+                    } else {
+                        Button(
+                            id: pref_tone_deep_off,
+                            label: tr! { "zh-Hans" => "深石墨", "zh-Hant" => "深石墨", "en" => "Deep Graphite", "ja" => "深黒", "ko" => "딥 그라파이트" },
+                            height: 26,
+                            variant: pref_seg_idle,
+                        ) {
+                            Row(gap: 6, padding_x: 10, height: 26, align: center) {
+                                Stack(variant: pref_swatch_tone_deep, width: 10, height: 10) {}
+                                Text(content: tr! { "zh-Hans" => "深石墨", "zh-Hant" => "深石墨", "en" => "Deep Graphite", "ja" => "深黒", "ko" => "딥 그라파이트" }, emphasis: secondary, lines: 1)
+                            }
+                        } => app.set_dark_theme_tone(DarkThemeTone::DeepGraphite)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                    if app.preferences.dark_tone == DarkThemeTone::BalancedGray {
+                        Button(
+                            id: pref_tone_bal_on,
+                            label: tr! { "zh-Hans" => "均衡灰", "zh-Hant" => "均衡灰", "en" => "Balanced Gray", "ja" => "標準灰", "ko" => "균형 그레이" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) {
+                            Row(gap: 6, padding_x: 10, height: 26, align: center) {
+                                Stack(variant: pref_swatch_tone_bal, width: 10, height: 10) {}
+                                Text(content: tr! { "zh-Hans" => "均衡灰", "zh-Hant" => "均衡灰", "en" => "Balanced Gray", "ja" => "標準灰", "ko" => "균형 그레이" }, lines: 1)
+                            }
+                        } => app.set_dark_theme_tone(DarkThemeTone::BalancedGray)
+                    } else {
+                        Button(
+                            id: pref_tone_bal_off,
+                            label: tr! { "zh-Hans" => "均衡灰", "zh-Hant" => "均衡灰", "en" => "Balanced Gray", "ja" => "標準灰", "ko" => "균형 그레이" },
+                            height: 26,
+                            variant: pref_seg_idle,
+                        ) {
+                            Row(gap: 6, padding_x: 10, height: 26, align: center) {
+                                Stack(variant: pref_swatch_tone_bal, width: 10, height: 10) {}
+                                Text(content: tr! { "zh-Hans" => "均衡灰", "zh-Hant" => "均衡灰", "en" => "Balanced Gray", "ja" => "標準灰", "ko" => "균형 그레이" }, emphasis: secondary, lines: 1)
+                            }
+                        } => app.set_dark_theme_tone(DarkThemeTone::BalancedGray)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                    if app.preferences.dark_tone == DarkThemeTone::SoftNeutral {
+                        Button(
+                            id: pref_tone_soft_on,
+                            label: tr! { "zh-Hans" => "柔光灰", "zh-Hant" => "柔光灰", "en" => "Soft Neutral", "ja" => "柔光灰", "ko" => "소프트 그레이" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) {
+                            Row(gap: 6, padding_x: 10, height: 26, align: center) {
+                                Stack(variant: pref_swatch_tone_soft, width: 10, height: 10) {}
+                                Text(content: tr! { "zh-Hans" => "柔光灰", "zh-Hant" => "柔光灰", "en" => "Soft Neutral", "ja" => "柔光灰", "ko" => "소프트 그레이" }, lines: 1)
+                            }
+                        } => app.set_dark_theme_tone(DarkThemeTone::SoftNeutral)
+                    } else {
+                        Button(
+                            id: pref_tone_soft_off,
+                            label: tr! { "zh-Hans" => "柔光灰", "zh-Hant" => "柔光灰", "en" => "Soft Neutral", "ja" => "柔光灰", "ko" => "소프트 그레이" },
+                            height: 26,
+                            variant: pref_seg_idle,
+                        ) {
+                            Row(gap: 6, padding_x: 10, height: 26, align: center) {
+                                Stack(variant: pref_swatch_tone_soft, width: 10, height: 10) {}
+                                Text(content: tr! { "zh-Hans" => "柔光灰", "zh-Hant" => "柔光灰", "en" => "Soft Neutral", "ja" => "柔光灰", "ko" => "소프트 그레이" }, emphasis: secondary, lines: 1)
+                            }
+                        } => app.set_dark_theme_tone(DarkThemeTone::SoftNeutral)
+                    }
+                }
+            }
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn pref_row_dark_brightness(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::DarkBrightness {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "深色界面亮度", "zh-Hant" => "深色介面亮度", "en" => "Dark Brightness", "ja" => "ダーク UI 明度", "ko" => "다크 UI 밝기" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "深色界面亮度", "zh-Hant" => "深色介面亮度", "en" => "Dark Brightness", "ja" => "ダーク UI 明度", "ko" => "다크 UI 밝기" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Stack(width: 260, height: 28) {
+                if draft.pref_brightness_active {
+                    Stack(variant: scrub_box_active, width: 260, height: 28) {}
+                } else {
+                    Stack(variant: scrub_box, width: 260, height: 28) {}
+                }
+                Swipe(
+                    id: pref_scrub_brightness,
+                    label: tr! {
+                        "zh-Hans" => "深色界面亮度",
+                        "zh-Hant" => "深色介面亮度",
+                        "en" => "Dark Brightness",
+                        "ja" => "ダーク UI 明度",
+                        "ko" => "다크 UI 밝기"
+                    },
+                    value: draft.pref_brightness_draft,
+                    min: 0.0,
+                    max: 1.0,
+                    axis: horizontal,
+                    track: true,
+                    continuous: true,
+                    active: draft.pref_brightness_active,
+                ) {
+                    Stack(width: 260, height: 28) {
+                        Column(gap: 0, width: 258, height: 26, align: center) {
+                            Row(gap: 6, padding_x: 8, padding_y: 0, width: 258, height: 18, align: center) {
+                                Stack(width: 176, height: 4) {
+                                    Progress(
+                                        value: app.preferences.dark_brightness,
+                                        total: 1.0,
+                                        style: bar,
+                                    )
+                                }
+                                Spacer
+                                Text(
+                                    content: tr! {
+                                        "zh-Hans" => "{v}",
+                                        "zh-Hant" => "{v}",
+                                        "en" => "{v}",
+                                        "ja" => "{v}",
+                                        "ko" => "{v}";
+                                        v: app.preferences.dark_brightness
+                                    },
+                                    style: code,
+                                    lines: 1,
+                                )
+                            }
+                            pref_tick_ruler()
+                        }
+                    }
+                } => app.set_dark_brightness(draft.pref_brightness_draft)
+            }
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn pref_row_perf_hud(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::PerfOverlay {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "性能与笔迹延迟浮层", "zh-Hant" => "效能與筆跡延遲浮層", "en" => "Performance & Latency HUD", "ja" => "パフォーマンス表示", "ko" => "성능 및 지연 오버레이" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "性能与笔迹延迟浮层", "zh-Hant" => "效能與筆跡延遲浮層", "en" => "Performance & Latency HUD", "ja" => "パフォーマンス表示", "ko" => "성능 및 지연 오버레이" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Switch(
+                id: pref_perf_hud,
+                label: tr! {
+                    "zh-Hans" => "性能与笔迹延迟浮层",
+                    "zh-Hant" => "效能與筆跡延遲浮層",
+                    "en" => "Performance & Latency HUD",
+                    "ja" => "パフォーマンス表示",
+                    "ko" => "성능 및 지연 오버레이"
+                },
+                label_hidden: true,
+                checked: app.perf.enabled,
+            ) => app.set_perf_overlay(app.perf.enabled)
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn pref_row_plugins(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::PluginManager {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "扩展插件", "zh-Hant" => "擴充外掛", "en" => "Plugins", "ja" => "プラグイン", "ko" => "플러그인" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "扩展插件", "zh-Hant" => "擴充外掛", "en" => "Plugins", "ja" => "プラグイン", "ko" => "플러그인" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Button(
+                id: pref_open_plugins,
+                label: tr! {
+                    "zh-Hans" => "打开插件管理",
+                    "zh-Hant" => "開啟外掛管理",
+                    "en" => "Open Plugin Manager",
+                    "ja" => "プラグイン管理を開く",
+                    "ko" => "플러그인 관리 열기"
+                },
+                icon: "assets/icons/sparkles.svg",
+                variant: sharp_btn,
+            ) => app.open_dialog(DialogKind::PluginManager)
+            Spacer
+        }
+    }
+}
+
+/// Tab 1: General (Language, Theme Mode, Dark Luminance Preset, Dark Brightness Scrub, Perf HUD, Plugins).
+#[component]
+pub fn preferences_general_tab(app: misarin::Client) -> impl View {
+    ui! {
+        Column(gap: 0) {
+            Row(gap: 10, padding_y: 6, align: center) {
+                Text(
+                    content: tr! {
+                        "zh-Hans" => "语言与外观",
+                        "zh-Hant" => "語言與外觀",
+                        "en" => "Language & Appearance",
+                        "ja" => "言語と外観",
+                        "ko" => "언어 및 외관"
+                    },
+                    style: caption,
+                    bold: true,
+                    lines: 1,
+                )
+                Spacer
+            }
+            Divider
+            pref_row_language(app: app)
+            Divider
+            pref_row_theme_mode(app: app)
+            Divider
+            pref_row_dark_tone(app: app)
+            Divider
+            pref_row_dark_brightness(app: app)
+
+            Stack(height: 10) {}
+            Row(gap: 10, padding_y: 6, align: center) {
+                Text(
+                    content: tr! {
+                        "zh-Hans" => "性能与扩展",
+                        "zh-Hant" => "效能與擴充",
+                        "en" => "Performance & Plugins",
+                        "ja" => "パフォーマンスと拡張",
+                        "ko" => "성능 및 확장"
+                    },
+                    style: caption,
+                    bold: true,
+                    lines: 1,
+                )
+                Spacer
+            }
+            Divider
+            pref_row_perf_hud(app: app)
+            Divider
+            pref_row_plugins(app: app)
+        }
+    }
+}
+
+// =============================================================================
+// Reusable Concrete Setting Rows — Tab 2: Canvas
+// =============================================================================
+
+#[component]
+pub fn pref_row_canvas_presets(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::CanvasPresets {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "常用画幅", "zh-Hant" => "常用畫幅", "en" => "Common Presets", "ja" => "定番サイズ", "ko" => "자주 쓰는 규격" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "常用画幅", "zh-Hant" => "常用畫幅", "en" => "Common Presets", "ja" => "定番サイズ", "ko" => "자주 쓰는 규격" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Stack(variant: pref_seg_frame, height: 28) {
+                Row(gap: 0, height: 26, align: center) {
+                    if app.preferences.default_new_width == 1920 && app.preferences.default_new_height == 1080 {
+                        Button(
+                            id: pref_cvs_1080_on,
+                            label: tr! { "zh-Hans" => "1920×1080", "zh-Hant" => "1920×1080", "en" => "1920×1080", "ja" => "1920×1080", "ko" => "1920×1080" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_default_new_canvas(1920, 1080, app.preferences.default_new_bg_argb)
+                    } else {
+                        Button(
+                            id: pref_cvs_1080_off,
+                            label: tr! { "zh-Hans" => "1920×1080", "zh-Hant" => "1920×1080", "en" => "1920×1080", "ja" => "1920×1080", "ko" => "1920×1080" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_default_new_canvas(1920, 1080, app.preferences.default_new_bg_argb)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                    if app.preferences.default_new_width == 2480 && app.preferences.default_new_height == 3508 {
+                        Button(
+                            id: pref_cvs_a4_on,
+                            label: tr! { "zh-Hans" => "2480×3508", "zh-Hant" => "2480×3508", "en" => "2480×3508", "ja" => "2480×3508", "ko" => "2480×3508" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_default_new_canvas(2480, 3508, app.preferences.default_new_bg_argb)
+                    } else {
+                        Button(
+                            id: pref_cvs_a4_off,
+                            label: tr! { "zh-Hans" => "2480×3508", "zh-Hant" => "2480×3508", "en" => "2480×3508", "ja" => "2480×3508", "ko" => "2480×3508" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_default_new_canvas(2480, 3508, app.preferences.default_new_bg_argb)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                    if app.preferences.default_new_width == 2048 && app.preferences.default_new_height == 2048 {
+                        Button(
+                            id: pref_cvs_sq_on,
+                            label: tr! { "zh-Hans" => "2048×2048", "zh-Hant" => "2048×2048", "en" => "2048×2048", "ja" => "2048×2048", "ko" => "2048×2048" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_default_new_canvas(2048, 2048, app.preferences.default_new_bg_argb)
+                    } else {
+                        Button(
+                            id: pref_cvs_sq_off,
+                            label: tr! { "zh-Hans" => "2048×2048", "zh-Hant" => "2048×2048", "en" => "2048×2048", "ja" => "2048×2048", "ko" => "2048×2048" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_default_new_canvas(2048, 2048, app.preferences.default_new_bg_argb)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                    if app.preferences.default_new_width == 3840 && app.preferences.default_new_height == 2160 {
+                        Button(
+                            id: pref_cvs_4k_on,
+                            label: tr! { "zh-Hans" => "3840×2160", "zh-Hant" => "3840×2160", "en" => "3840×2160", "ja" => "3840×2160", "ko" => "3840×2160" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_default_new_canvas(3840, 2160, app.preferences.default_new_bg_argb)
+                    } else {
+                        Button(
+                            id: pref_cvs_4k_off,
+                            label: tr! { "zh-Hans" => "3840×2160", "zh-Hant" => "3840×2160", "en" => "3840×2160", "ja" => "3840×2160", "ko" => "3840×2160" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_default_new_canvas(3840, 2160, app.preferences.default_new_bg_argb)
+                    }
+                }
+            }
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn pref_row_canvas_width(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::DefaultCanvasWidth {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "默认宽度", "zh-Hant" => "預設寬度", "en" => "Default Width", "ja" => "既定幅", "ko" => "기본 너비" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "默认宽度", "zh-Hant" => "預設寬度", "en" => "Default Width", "ja" => "既定幅", "ko" => "기본 너비" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Stack(variant: scrub_box, width: 260, height: 28) {
+                Column(gap: 0, width: 258, height: 26, align: center) {
+                    Row(gap: 6, padding_x: 8, padding_y: 0, width: 258, height: 18, align: center) {
+                        Slider(
+                            id: pref_def_w_track,
+                            label: tr! { "zh-Hans" => "默认宽度", "zh-Hant" => "預設寬度", "en" => "Default Width", "ja" => "既定幅", "ko" => "기본 너비" },
+                            label_hidden: true,
+                            current: app.preferences.default_new_width,
+                            continuous: true,
+                            min: 1,
+                            max: 16000,
+                            step: 64,
+                        ) => app.set_default_new_canvas(app.preferences.default_new_width, app.preferences.default_new_height, app.preferences.default_new_bg_argb)
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "{v} px",
+                                "zh-Hant" => "{v} px",
+                                "en" => "{v} px",
+                                "ja" => "{v} px",
+                                "ko" => "{v} px";
+                                v: app.preferences.default_new_width
+                            },
+                            style: code,
+                            lines: 1,
+                        )
+                    }
+                    pref_tick_ruler()
+                }
+            }
+            NumberInput(
+                id: pref_def_w,
+                label: tr! { "zh-Hans" => "默认宽度", "zh-Hant" => "預設寬度", "en" => "Default Width", "ja" => "既定幅", "ko" => "기본 너비" },
+                label_hidden: true,
+                current: app.preferences.default_new_width,
+                min: 1,
+                max: 16000,
+                step: 64,
+                precision: 0,
+            ) => app.set_default_new_canvas(app.preferences.default_new_width, app.preferences.default_new_height, app.preferences.default_new_bg_argb)
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn pref_row_canvas_height(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::DefaultCanvasHeight {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "默认高度", "zh-Hant" => "預設高度", "en" => "Default Height", "ja" => "既定高さ", "ko" => "기본 높이" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "默认高度", "zh-Hant" => "預設高度", "en" => "Default Height", "ja" => "既定高さ", "ko" => "기본 높이" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Stack(variant: scrub_box, width: 260, height: 28) {
+                Column(gap: 0, width: 258, height: 26, align: center) {
+                    Row(gap: 6, padding_x: 8, padding_y: 0, width: 258, height: 18, align: center) {
+                        Slider(
+                            id: pref_def_h_track,
+                            label: tr! { "zh-Hans" => "默认高度", "zh-Hant" => "預設高度", "en" => "Default Height", "ja" => "既定高さ", "ko" => "기본 높이" },
+                            label_hidden: true,
+                            current: app.preferences.default_new_height,
+                            continuous: true,
+                            min: 1,
+                            max: 16000,
+                            step: 64,
+                        ) => app.set_default_new_canvas(app.preferences.default_new_width, app.preferences.default_new_height, app.preferences.default_new_bg_argb)
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "{v} px",
+                                "zh-Hant" => "{v} px",
+                                "en" => "{v} px",
+                                "ja" => "{v} px",
+                                "ko" => "{v} px";
+                                v: app.preferences.default_new_height
+                            },
+                            style: code,
+                            lines: 1,
+                        )
+                    }
+                    pref_tick_ruler()
+                }
+            }
+            NumberInput(
+                id: pref_def_h,
+                label: tr! { "zh-Hans" => "默认高度", "zh-Hant" => "預設高度", "en" => "Default Height", "ja" => "既定高さ", "ko" => "기본 높이" },
+                label_hidden: true,
+                current: app.preferences.default_new_height,
+                min: 1,
+                max: 16000,
+                step: 64,
+                precision: 0,
+            ) => app.set_default_new_canvas(app.preferences.default_new_width, app.preferences.default_new_height, app.preferences.default_new_bg_argb)
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn pref_row_canvas_bg(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::DefaultCanvasBackground {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "默认背景", "zh-Hant" => "預設背景", "en" => "Default Background", "ja" => "既定の背景", "ko" => "기본 배경" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "默认背景", "zh-Hant" => "預設背景", "en" => "Default Background", "ja" => "既定の背景", "ko" => "기본 배경" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Stack(variant: pref_seg_frame, height: 28) {
+                Row(gap: 0, height: 26, align: center) {
+                    if app.preferences.default_new_bg_argb == 4294967295 {
+                        Button(
+                            id: pref_bg_white_on,
+                            label: tr! { "zh-Hans" => "纯白", "zh-Hant" => "純白", "en" => "White", "ja" => "白", "ko" => "흰색" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) {
+                            Row(gap: 6, padding_x: 10, height: 26, align: center) {
+                                Stack(variant: pref_swatch_white, width: 12, height: 12) {}
+                                Text(content: tr! { "zh-Hans" => "纯白", "zh-Hant" => "純白", "en" => "White", "ja" => "白", "ko" => "흰색" }, lines: 1)
+                            }
+                        } => app.set_default_new_canvas(app.preferences.default_new_width, app.preferences.default_new_height, 4294967295)
+                    } else {
+                        Button(
+                            id: pref_bg_white_off,
+                            label: tr! { "zh-Hans" => "纯白", "zh-Hant" => "純白", "en" => "White", "ja" => "白", "ko" => "흰색" },
+                            height: 26,
+                            variant: pref_seg_idle,
+                        ) {
+                            Row(gap: 6, padding_x: 10, height: 26, align: center) {
+                                Stack(variant: pref_swatch_white, width: 12, height: 12) {}
+                                Text(content: tr! { "zh-Hans" => "纯白", "zh-Hant" => "純白", "en" => "White", "ja" => "白", "ko" => "흰색" }, emphasis: secondary, lines: 1)
+                            }
+                        } => app.set_default_new_canvas(app.preferences.default_new_width, app.preferences.default_new_height, 4294967295)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+
+                    if app.preferences.default_new_bg_argb == 0 {
+                        Button(
+                            id: pref_bg_trans_on,
+                            label: tr! { "zh-Hans" => "透明", "zh-Hant" => "透明", "en" => "Transparent", "ja" => "透明", "ko" => "투명" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) {
+                            Row(gap: 6, padding_x: 10, height: 26, align: center) {
+                                pref_checker_swatch()
+                                Text(content: tr! { "zh-Hans" => "透明", "zh-Hant" => "透明", "en" => "Transparent", "ja" => "透明", "ko" => "투명" }, lines: 1)
+                            }
+                        } => app.set_default_new_canvas(app.preferences.default_new_width, app.preferences.default_new_height, 0)
+                    } else {
+                        Button(
+                            id: pref_bg_trans_off,
+                            label: tr! { "zh-Hans" => "透明", "zh-Hant" => "透明", "en" => "Transparent", "ja" => "透明", "ko" => "투명" },
+                            height: 26,
+                            variant: pref_seg_idle,
+                        ) {
+                            Row(gap: 6, padding_x: 10, height: 26, align: center) {
+                                pref_checker_swatch()
+                                Text(content: tr! { "zh-Hans" => "透明", "zh-Hant" => "透明", "en" => "Transparent", "ja" => "透明", "ko" => "투명" }, emphasis: secondary, lines: 1)
+                            }
+                        } => app.set_default_new_canvas(app.preferences.default_new_width, app.preferences.default_new_height, 0)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+
+                    if app.preferences.default_new_bg_argb == 4286611584
+                        || app.preferences.default_new_bg_argb == 4292401368
+                    {
+                        Button(
+                            id: pref_bg_gray_on,
+                            label: tr! { "zh-Hans" => "中灰", "zh-Hant" => "中灰", "en" => "Gray", "ja" => "グレー", "ko" => "회색" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) {
+                            Row(gap: 6, padding_x: 10, height: 26, align: center) {
+                                Stack(variant: pref_swatch_gray, width: 12, height: 12) {}
+                                Text(content: tr! { "zh-Hans" => "中灰", "zh-Hant" => "中灰", "en" => "Gray", "ja" => "グレー", "ko" => "회색" }, lines: 1)
+                            }
+                        } => app.set_default_new_canvas(app.preferences.default_new_width, app.preferences.default_new_height, 4286611584)
+                    } else {
+                        Button(
+                            id: pref_bg_gray_off,
+                            label: tr! { "zh-Hans" => "中灰", "zh-Hant" => "中灰", "en" => "Gray", "ja" => "グレー", "ko" => "회색" },
+                            height: 26,
+                            variant: pref_seg_idle,
+                        ) {
+                            Row(gap: 6, padding_x: 10, height: 26, align: center) {
+                                Stack(variant: pref_swatch_gray, width: 12, height: 12) {}
+                                Text(content: tr! { "zh-Hans" => "中灰", "zh-Hant" => "中灰", "en" => "Gray", "ja" => "グレー", "ko" => "회색" }, emphasis: secondary, lines: 1)
+                            }
+                        } => app.set_default_new_canvas(app.preferences.default_new_width, app.preferences.default_new_height, 4286611584)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+
+                    if app.preferences.default_new_bg_argb == 4280821800 {
+                        Button(
+                            id: pref_bg_dark_on,
+                            label: tr! { "zh-Hans" => "暗灰", "zh-Hant" => "暗灰", "en" => "Dark Gray", "ja" => "濃灰", "ko" => "어두운 회색" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) {
+                            Row(gap: 6, padding_x: 10, height: 26, align: center) {
+                                Stack(variant: pref_swatch_dark, width: 12, height: 12) {}
+                                Text(content: tr! { "zh-Hans" => "暗灰", "zh-Hant" => "暗灰", "en" => "Dark Gray", "ja" => "濃灰", "ko" => "어두운 회색" }, lines: 1)
+                            }
+                        } => app.set_default_new_canvas(app.preferences.default_new_width, app.preferences.default_new_height, 4280821800)
+                    } else {
+                        Button(
+                            id: pref_bg_dark_off,
+                            label: tr! { "zh-Hans" => "暗灰", "zh-Hant" => "暗灰", "en" => "Dark Gray", "ja" => "濃灰", "ko" => "어두운 회색" },
+                            height: 26,
+                            variant: pref_seg_idle,
+                        ) {
+                            Row(gap: 6, padding_x: 10, height: 26, align: center) {
+                                Stack(variant: pref_swatch_dark, width: 12, height: 12) {}
+                                Text(content: tr! { "zh-Hans" => "暗灰", "zh-Hant" => "暗灰", "en" => "Dark Gray", "ja" => "濃灰", "ko" => "어두운 회색" }, emphasis: secondary, lines: 1)
+                            }
+                        } => app.set_default_new_canvas(app.preferences.default_new_width, app.preferences.default_new_height, 4280821800)
+                    }
+                }
+            }
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn pref_row_canvas_filter(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::CanvasFilterMode {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "缩放过滤模式", "zh-Hant" => "縮放過濾模式", "en" => "Scaling Filter", "ja" => "表示補間モード", "ko" => "스케일링 필터" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "缩放过滤模式", "zh-Hant" => "縮放過濾模式", "en" => "Scaling Filter", "ja" => "表示補間モード", "ko" => "스케일링 필터" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Stack(variant: pref_seg_frame, height: 28) {
+                Row(gap: 0, height: 26, align: center) {
+                    if app.preferences.canvas_filter_mode == CanvasFilterMode::Smart {
+                        Button(
+                            id: pref_filter_smart_on,
+                            label: tr! { "zh-Hans" => "智能", "zh-Hant" => "智慧", "en" => "Smart", "ja" => "スマート", "ko" => "스마트" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_canvas_filter_mode(CanvasFilterMode::Smart)
+                    } else {
+                        Button(
+                            id: pref_filter_smart_off,
+                            label: tr! { "zh-Hans" => "智能", "zh-Hant" => "智慧", "en" => "Smart", "ja" => "スマート", "ko" => "스마트" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_canvas_filter_mode(CanvasFilterMode::Smart)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                    if app.preferences.canvas_filter_mode == CanvasFilterMode::Smooth {
+                        Button(
+                            id: pref_filter_smooth_on,
+                            label: tr! { "zh-Hans" => "平滑", "zh-Hant" => "平滑", "en" => "Smooth", "ja" => "スムーズ", "ko" => "부드럽게" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_canvas_filter_mode(CanvasFilterMode::Smooth)
+                    } else {
+                        Button(
+                            id: pref_filter_smooth_off,
+                            label: tr! { "zh-Hans" => "平滑", "zh-Hant" => "平滑", "en" => "Smooth", "ja" => "スムーズ", "ko" => "부드럽게" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_canvas_filter_mode(CanvasFilterMode::Smooth)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                    if app.preferences.canvas_filter_mode == CanvasFilterMode::Nearest {
+                        Button(
+                            id: pref_filter_nearest_on,
+                            label: tr! { "zh-Hans" => "最邻近", "zh-Hant" => "最鄰近", "en" => "Nearest", "ja" => "ニアレスト", "ko" => "최근접" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_canvas_filter_mode(CanvasFilterMode::Nearest)
+                    } else {
+                        Button(
+                            id: pref_filter_nearest_off,
+                            label: tr! { "zh-Hans" => "最邻近", "zh-Hant" => "最鄰近", "en" => "Nearest", "ja" => "ニアレスト", "ko" => "최근접" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_canvas_filter_mode(CanvasFilterMode::Nearest)
+                    }
+                }
+            }
+            Spacer
+        }
+    }
+}
+
+/// Tab 2: Canvas (4 quick presets, Width/Height scrub tracks + exact NumberInput, 4 background swatches, scaling filter).
+#[component]
+pub fn preferences_canvas_tab(app: misarin::Client) -> impl View {
+    ui! {
+        Column(gap: 0) {
+            Row(gap: 10, padding_y: 6, align: center) {
+                Text(
+                    content: tr! {
+                        "zh-Hans" => "默认新建画布",
+                        "zh-Hant" => "預設新建畫布",
+                        "en" => "Default New Canvas",
+                        "ja" => "新規キャンバス既定値",
+                        "ko" => "기본 새 캔버스"
+                    },
+                    style: caption,
+                    bold: true,
+                    lines: 1,
+                )
+                Spacer
+            }
+            Divider
+            pref_row_canvas_presets(app: app)
+            Divider
+            pref_row_canvas_width(app: app)
+            Divider
+            pref_row_canvas_height(app: app)
+
+            Stack(height: 10) {}
+            Row(gap: 10, padding_y: 6, align: center) {
+                Text(
+                    content: tr! {
+                        "zh-Hans" => "画布与渲染",
+                        "zh-Hant" => "畫布與渲染",
+                        "en" => "Canvas & Rendering",
+                        "ja" => "キャンバスと描画",
+                        "ko" => "캔버스 및 렌더링"
+                    },
+                    style: caption,
+                    bold: true,
+                    lines: 1,
+                )
+                Spacer
+            }
+            Divider
+            pref_row_canvas_bg(app: app)
+            Divider
+            pref_row_canvas_filter(app: app)
+        }
+    }
+}
+
+// =============================================================================
+// Reusable Concrete Setting Rows — Tab 3: Brush & Stylus
+// =============================================================================
+
+#[component]
+pub fn pref_row_pressure_lab(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Column(gap: 0) {
+            if app.preferences.highlighted_item == PreferenceItemId::PressureLab {
+                Row(gap: 8, padding_y: 4, align: center) {
+                    Stack(variant: active_accent_line, width: 3, height: 16) {}
+                    Text(
+                        content: tr! {
+                            "zh-Hans" => "双联压感校准台",
+                            "zh-Hant" => "雙聯筆壓校準台",
+                            "en" => "Dual Pressure Workbench",
+                            "ja" => "筆圧キャリブレーション台",
+                            "ko" => "듀얼 필압 보정 작업대"
+                        },
+                        style: caption,
+                        bold: true,
+                        color: accent,
+                        lines: 1,
+                    )
+                    Spacer
+                }
+            }
+            Stack(height: 266) {
+                NativeView(
+                    id: pressure_lab,
+                    label: tr! {
+                        "zh-Hans" => "双联压感校准台",
+                        "zh-Hant" => "雙聯筆壓校準台",
+                        "en" => "Dual Pressure Workbench",
+                        "ja" => "筆圧キャリブレーション台",
+                        "ko" => "듀얼 필압 보정 작업대"
+                    },
+                    swiftui: "native/pressure_lab.swiftui.swift",
+                    winui3: "native/pressure_lab.winui3.cpp",
+                    compose: "native/pressure_lab.compose.kt",
+                    gtk: "native/pressure_lab.gtk.rs",
+                    web: "native/pressure_lab.web.js",
+                ) {
+                    NativeValue(name: pressure_enabled, value: app.tools.stylus_pressure_enabled)
+                    NativeValue(name: simulate_pressure, value: app.tools.simulate_pressure)
+                    NativeValue(name: dark_brightness, value: app.preferences.dark_brightness)
+                    NativeNumber(
+                        id: curve_gamma,
+                        label: tr! {
+                            "zh-Hans" => "压感曲线 Gamma",
+                            "zh-Hant" => "筆壓曲線 Gamma",
+                            "en" => "Pressure Curve Gamma",
+                            "ja" => "筆圧カーブ Gamma",
+                            "ko" => "필압 커브 Gamma"
+                        },
+                        current: app.tools.stylus_pressure_curve,
+                        min: 0.25,
+                        max: 3.20,
+                        step: 0.01,
+                    ) => app.set_stylus_pressure(app.tools.stylus_pressure_enabled, app.tools.stylus_pressure_curve)
+                    NativeInput(
+                        id: diag_entry,
+                        label: tr! {
+                            "zh-Hans" => "手写板诊断事件",
+                            "zh-Hant" => "手寫板診斷事件",
+                            "en" => "Stylus Diagnostic Event",
+                            "ja" => "ペン診断イベント",
+                            "ko" => "스타일러스 진단 이벤트"
+                        },
+                        current: draft.pref_diag_entry,
+                    ) => app.append_stylus_diagnostic(draft.pref_diag_entry)
+
+                    NativeText(name: title_curve, content: tr! { "zh-Hans" => "压感曲线", "zh-Hant" => "筆壓曲線", "en" => "Pressure Curve", "ja" => "筆圧カーブ", "ko" => "필압 커브" })
+                    NativeText(name: brush_pencil, content: tr! { "zh-Hans" => "铅笔", "zh-Hant" => "鉛筆", "en" => "Pencil", "ja" => "鉛筆", "ko" => "연필" })
+                    NativeText(name: brush_cel, content: tr! { "zh-Hans" => "赛璐璐", "zh-Hant" => "賽璐珞", "en" => "Cel", "ja" => "セル", "ko" => "셀" })
+                    NativeText(name: brush_ink, content: tr! { "zh-Hans" => "水墨", "zh-Hant" => "水墨", "en" => "Ink", "ja" => "墨", "ko" => "수묵" })
+                    NativeText(name: btn_redraw, content: tr! { "zh-Hans" => "重绘", "zh-Hant" => "重繪", "en" => "Redraw", "ja" => "再描画", "ko" => "다시 그리기" })
+                    NativeText(name: btn_clear, content: tr! { "zh-Hans" => "清空", "zh-Hant" => "清空", "en" => "Clear", "ja" => "消去", "ko" => "지우기" })
+                    NativeText(name: preset_light, content: tr! { "zh-Hans" => "轻手", "zh-Hant" => "輕手", "en" => "Light", "ja" => "弱め", "ko" => "가볍게" })
+                    NativeText(name: preset_linear, content: tr! { "zh-Hans" => "线性", "zh-Hant" => "線性", "en" => "Linear", "ja" => "リニア", "ko" => "선형" })
+                    NativeText(name: preset_heavy, content: tr! { "zh-Hans" => "重手", "zh-Hant" => "重手", "en" => "Heavy", "ja" => "強め", "ko" => "무겁게" })
+                    NativeText(name: preset_hard, content: tr! { "zh-Hans" => "硬笔", "zh-Hant" => "硬筆", "en" => "Firm", "ja" => "硬筆", "ko" => "단단하게" })
+                    NativeText(name: lbl_raw, content: tr! { "zh-Hans" => "原始", "zh-Hant" => "原始", "en" => "Raw", "ja" => "入力", "ko" => "입력" })
+                    NativeText(name: lbl_mapped, content: tr! { "zh-Hans" => "映射", "zh-Hant" => "映射", "en" => "Out", "ja" => "出力", "ko" => "출력" })
+                    NativeText(name: lbl_width, content: tr! { "zh-Hans" => "笔宽", "zh-Hant" => "筆寬", "en" => "Width", "ja" => "太さ", "ko" => "굵기" })
+                    NativeText(name: lbl_tilt, content: tr! { "zh-Hans" => "倾角", "zh-Hant" => "傾角", "en" => "Tilt", "ja" => "傾き", "ko" => "기울기" })
+
+                    Fallback {
+                        Column(gap: 8, padding: 14) {
+                            Slider(
+                                id: pref_pressure_lab_fallback,
+                                label: tr! { "zh-Hans" => "压感曲线 Gamma", "zh-Hant" => "筆壓曲線 Gamma", "en" => "Pressure Curve Gamma", "ja" => "筆圧カーブ Gamma", "ko" => "필압 커브 Gamma" },
+                                current: app.tools.stylus_pressure_curve,
+                                continuous: true,
+                                min: 0.25,
+                                max: 3.20,
+                                step: 0.01,
+                            ) => app.set_stylus_pressure(app.tools.stylus_pressure_enabled, app.tools.stylus_pressure_curve)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+pub fn pref_row_pressure_gamma(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::PressureCurveGamma {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "压感曲线 Gamma", "zh-Hant" => "筆壓曲線 Gamma", "en" => "Pressure Curve Gamma", "ja" => "筆圧カーブ Gamma", "ko" => "필압 커브 Gamma" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "压感曲线 Gamma", "zh-Hant" => "筆壓曲線 Gamma", "en" => "Pressure Curve Gamma", "ja" => "筆圧カーブ Gamma", "ko" => "필압 커브 Gamma" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Stack(width: 260, height: 28) {
+                if draft.pref_gamma_active {
+                    Stack(variant: scrub_box_active, width: 260, height: 28) {}
+                } else {
+                    Stack(variant: scrub_box, width: 260, height: 28) {}
+                }
+                Swipe(
+                    id: pref_scrub_gamma,
+                    label: tr! {
+                        "zh-Hans" => "压感曲线 Gamma",
+                        "zh-Hant" => "筆壓曲線 Gamma",
+                        "en" => "Pressure Curve Gamma",
+                        "ja" => "筆圧カーブ Gamma",
+                        "ko" => "필압 커브 Gamma"
+                    },
+                    value: draft.pref_gamma_draft,
+                    min: 0.25,
+                    max: 3.20,
+                    axis: horizontal,
+                    track: true,
+                    continuous: true,
+                    active: draft.pref_gamma_active,
+                ) {
+                    Stack(width: 260, height: 28) {
+                        Column(gap: 0, width: 258, height: 26, align: center) {
+                            Row(gap: 6, padding_x: 8, padding_y: 0, width: 258, height: 18, align: center) {
+                                Stack(width: 176, height: 4) {
+                                    Progress(
+                                        value: app.tools.stylus_pressure_curve,
+                                        total: 3.20,
+                                        style: bar,
+                                    )
+                                }
+                                Spacer
+                                Text(
+                                    content: tr! {
+                                        "zh-Hans" => "{v}",
+                                        "zh-Hant" => "{v}",
+                                        "en" => "{v}",
+                                        "ja" => "{v}",
+                                        "ko" => "{v}";
+                                        v: app.tools.stylus_pressure_curve
+                                    },
+                                    style: code,
+                                    lines: 1,
+                                )
+                            }
+                            pref_tick_ruler()
+                        }
+                    }
+                } => app.set_stylus_pressure(app.tools.stylus_pressure_enabled, draft.pref_gamma_draft)
+            }
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn pref_row_enable_pressure(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::EnablePressure {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "启用压感", "zh-Hant" => "啟用筆壓", "en" => "Enable Pressure", "ja" => "筆圧を有効化", "ko" => "필압 사용" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "启用压感", "zh-Hant" => "啟用筆壓", "en" => "Enable Pressure", "ja" => "筆圧を有効化", "ko" => "필압 사용" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Switch(
+                id: pref_stylus_on,
+                label: tr! {
+                    "zh-Hans" => "启用压感",
+                    "zh-Hant" => "啟用筆壓",
+                    "en" => "Enable Pressure",
+                    "ja" => "筆圧を有効化",
+                    "ko" => "필압 사용"
+                },
+                label_hidden: true,
+                checked: app.tools.stylus_pressure_enabled,
+            ) => app.set_stylus_pressure(app.tools.stylus_pressure_enabled, app.tools.stylus_pressure_curve)
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn pref_row_touch_drawing(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::FingerTouchDrawing {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "允许手指触控绘制", "zh-Hant" => "允許手指觸控繪製", "en" => "Finger Touch Drawing", "ja" => "指での描画を許可", "ko" => "손가락 터치 그리기" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "允许手指触控绘制", "zh-Hant" => "允許手指觸控繪製", "en" => "Finger Touch Drawing", "ja" => "指での描画を許可", "ko" => "손가락 터치 그리기" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Switch(
+                id: pref_touch_draw,
+                label: tr! {
+                    "zh-Hans" => "允许手指触控绘制",
+                    "zh-Hant" => "允許手指觸控繪製",
+                    "en" => "Finger Touch Drawing",
+                    "ja" => "指での描画を許可",
+                    "ko" => "손가락 터치 그리기"
+                },
+                label_hidden: true,
+                checked: app.tools.touch_drawing_enabled,
+            ) => app.set_touch_drawing(app.tools.touch_drawing_enabled)
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn pref_row_simulate_pressure(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::SimulatePressure {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "模拟压感", "zh-Hant" => "模擬筆壓", "en" => "Simulate Pressure", "ja" => "疑似筆圧", "ko" => "가상 필압" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "模拟压感", "zh-Hant" => "模擬筆壓", "en" => "Simulate Pressure", "ja" => "疑似筆圧", "ko" => "가상 필압" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Switch(
+                id: pref_sim_pressure,
+                label: tr! {
+                    "zh-Hans" => "模拟压感",
+                    "zh-Hant" => "模擬筆壓",
+                    "en" => "Simulate Pressure",
+                    "ja" => "疑似筆圧",
+                    "ko" => "가상 필압"
+                },
+                label_hidden: true,
+                checked: app.tools.simulate_pressure,
+            ) => app.set_simulate_pressure(app.tools.simulate_pressure)
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn pref_row_custom_tip(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::CustomBrushTip {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "自定义笔尖", "zh-Hant" => "自訂筆尖", "en" => "Custom Brush Tip", "ja" => "カスタム筆先", "ko" => "사용자 지정 브러시 팁" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "自定义笔尖", "zh-Hant" => "自訂筆尖", "en" => "Custom Brush Tip", "ja" => "カスタム筆先", "ko" => "사용자 지정 브러시 팁" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Button(
+                id: pref_import_tip,
+                label: tr! {
+                    "zh-Hans" => "导入自定义笔尖 (.svg / .png)",
+                    "zh-Hant" => "匯入自訂筆尖 (.svg / .png)",
+                    "en" => "Import Custom Tip (.svg / .png)",
+                    "ja" => "カスタム筆先を読込 (.svg / .png)",
+                    "ko" => "사용자 브러시 팁 가져오기 (.svg / .png)"
+                },
+                pick: draft.brush_shape_file,
+                files: "picture .svg",
+                variant: sharp_btn,
+            ) => draft.brush_shape_pick_trigger.add(1)
+            Spacer
+        }
+    }
+}
+
+/// Tab 3 (Default Landing): Brush & Stylus with embedded 50/50 dual pressure workbench + 5 aligned rows.
+#[component]
+pub fn preferences_brush_stylus_tab(app: misarin::Client) -> impl View {
+    ui! {
+        Column(gap: 0) {
+            pref_row_pressure_lab(app: app)
+            Stack(height: 12) {}
+            pref_row_pressure_gamma(app: app)
+            Divider
+            pref_row_enable_pressure(app: app)
+            Divider
+            pref_row_touch_drawing(app: app)
+            Divider
+            pref_row_simulate_pressure(app: app)
+            Divider
+            pref_row_custom_tip(app: app)
+        }
+    }
+}
+
+// =============================================================================
+// Reusable Concrete Setting Rows — Tab 4: Shortcuts
+// =============================================================================
+
+#[component]
+pub fn pref_row_brush_drag(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::BrushDragResize {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "画布拖动调笔刷", "zh-Hant" => "畫布拖曳調筆刷", "en" => "Canvas Brush Resize", "ja" => "ドラッグでブラシサイズ", "ko" => "캔버스 드래그 브러시 조절" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "画布拖动调笔刷", "zh-Hant" => "畫布拖曳調筆刷", "en" => "Canvas Brush Resize", "ja" => "ドラッグでブラシサイズ", "ko" => "캔버스 드래그 브러시 조절" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Stack(variant: pref_seg_frame, height: 28) {
+                Row(gap: 0, height: 26, align: center) {
+                    if app.preferences.brush_drag == BrushDragBinding::PrimaryAlt {
+                        Button(
+                            id: pref_drag_prim_on,
+                            label: app.preferences.brush_drag_primary_label,
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_brush_drag(BrushDragBinding::PrimaryAlt)
+                    } else {
+                        Button(
+                            id: pref_drag_prim_off,
+                            label: app.preferences.brush_drag_primary_label,
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_brush_drag(BrushDragBinding::PrimaryAlt)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                    if app.preferences.brush_drag == BrushDragBinding::ShiftAlt {
+                        Button(
+                            id: pref_drag_shift_on,
+                            label: app.preferences.brush_drag_shift_label,
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_brush_drag(BrushDragBinding::ShiftAlt)
+                    } else {
+                        Button(
+                            id: pref_drag_shift_off,
+                            label: app.preferences.brush_drag_shift_label,
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_brush_drag(BrushDragBinding::ShiftAlt)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                    if app.preferences.brush_drag == BrushDragBinding::Disabled {
+                        Button(
+                            id: pref_drag_dis_on,
+                            label: tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Off", "ja" => "オフ", "ko" => "끄기" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_brush_drag(BrushDragBinding::Disabled)
+                    } else {
+                        Button(
+                            id: pref_drag_dis_off,
+                            label: tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Off", "ja" => "オフ", "ko" => "끄기" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_brush_drag(BrushDragBinding::Disabled)
+                    }
+                }
+            }
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn pref_row_shortcut_profile_actions(
+    app: misarin::Client,
+    #[session] draft: StudioDraft,
+) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::ShortcutProfileActions {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "快捷键方案", "zh-Hant" => "快捷鍵配置", "en" => "Shortcut Profile", "ja" => "ショートカット設定", "ko" => "단축키 프로필" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "快捷键方案", "zh-Hant" => "快捷鍵配置", "en" => "Shortcut Profile", "ja" => "ショートカット設定", "ko" => "단축키 프로필" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Row(gap: 8, align: center) {
+                Button(
+                    id: pref_keys_import_row,
+                    label: tr! { "zh-Hans" => "导入方案", "zh-Hant" => "匯入配置", "en" => "Import", "ja" => "読込", "ko" => "가져오기" },
+                    pick: draft.import_shortcut_profile,
+                    files: ".json",
+                    variant: sharp_btn,
+                ) => draft.shortcut_import_trigger.add(1)
+                Button(
+                    id: pref_keys_export_row,
+                    label: tr! { "zh-Hans" => "导出方案", "zh-Hant" => "匯出配置", "en" => "Export", "ja" => "書出", "ko" => "내보내기" },
+                    save: draft.shortcut_profile_path,
+                    suggested_name: tr! {
+                        "zh-Hans" => "MisaRin2-keymap.json",
+                        "zh-Hant" => "MisaRin2-keymap.json",
+                        "en" => "MisaRin2-keymap.json",
+                        "ja" => "MisaRin2-keymap.json",
+                        "ko" => "MisaRin2-keymap.json"
+                    },
+                    variant: sharp_btn,
+                ) => app.export_shortcuts(draft.shortcut_profile_path)
+                Button(
+                    id: pref_keys_reset_row,
+                    label: tr! { "zh-Hans" => "恢复默认", "zh-Hant" => "恢復預設", "en" => "Reset", "ja" => "初期化", "ko" => "초기화" },
+                    variant: pref_danger_btn,
+                ) => app.reset_shortcuts()
+            }
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn pref_shortcut_conflict_banner(app: misarin::Client) -> impl View {
+    ui! {
+        Stack(variant: pref_conflict_banner) {
+            Row(gap: 8, padding_x: 10, padding_y: 6, align: center) {
+                Text(
+                    content: tr! {
+                        "zh-Hans" => "快捷键已占用：{v}",
+                        "zh-Hant" => "快捷鍵已佔用：{v}",
+                        "en" => "Shortcut in use: {v}",
+                        "ja" => "使用中のキー：{v}",
+                        "ko" => "이미 사용 중: {v}";
+                        v: app.preferences.shortcut_conflict
+                    },
+                    color: status.error,
+                    lines: 1,
+                )
+                Spacer
+                if app.preferences.can_reassign_shortcut {
+                    Button(
+                        id: pref_key_reassign,
+                        label: tr! {
+                            "zh-Hans" => "改分配给当前命令",
+                            "zh-Hant" => "改指派給目前命令",
+                            "en" => "Reassign",
+                            "ja" => "再割り当て",
+                            "ko" => "다시 할당"
+                        },
+                        variant: sharp_btn,
+                    ) => app.reassign_shortcut()
+                }
+            }
+        }
+    }
+}
+
+/// Tab 4: Shortcuts (Brush Drag modifier segmented control, search + profile actions, conflict banner, compact table).
+#[component]
+pub fn preferences_shortcuts_tab(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Column(gap: 0) {
+            pref_row_brush_drag(app: app)
+            Divider
+
+            // Toolbar: Command search + Import / Export / Reset Keymap
+            Row(gap: 8, padding_y: 10, align: center) {
+                if app.preferences.highlighted_item == PreferenceItemId::ShortcutProfileActions {
+                    Stack(variant: active_accent_line, width: 3, height: 22) {}
+                }
+                TextInput(
+                    id: pref_key_search,
+                    label: tr! {
+                        "zh-Hans" => "搜索命令",
+                        "zh-Hant" => "搜尋命令",
+                        "en" => "Search Commands",
+                        "ja" => "コマンドを検索",
+                        "ko" => "명령 검색"
+                    },
+                    label_hidden: true,
+                    current: app.preferences.shortcut_query,
+                    prompt: tr! {
+                        "zh-Hans" => "过滤命令或按键…",
+                        "zh-Hant" => "過濾命令或按鍵…",
+                        "en" => "Filter commands or keys…",
+                        "ja" => "コマンドやキーを絞り込み…",
+                        "ko" => "명령 또는 키 필터링…"
+                    },
+                ) => app.set_shortcut_query(app.preferences.shortcut_query)
+                Button(
+                    id: pref_keys_import,
+                    label: tr! {
+                        "zh-Hans" => "导入方案",
+                        "zh-Hant" => "匯入配置",
+                        "en" => "Import",
+                        "ja" => "読込",
+                        "ko" => "가져오기"
+                    },
+                    pick: draft.import_shortcut_profile,
+                    files: ".json",
+                    variant: sharp_btn,
+                ) => draft.shortcut_import_trigger.add(1)
+                Button(
+                    id: pref_keys_export,
+                    label: tr! {
+                        "zh-Hans" => "导出方案",
+                        "zh-Hant" => "匯出配置",
+                        "en" => "Export",
+                        "ja" => "書出",
+                        "ko" => "내보내기"
+                    },
+                    save: draft.shortcut_profile_path,
+                    suggested_name: tr! {
+                        "zh-Hans" => "MisaRin2-keymap.json",
+                        "zh-Hant" => "MisaRin2-keymap.json",
+                        "en" => "MisaRin2-keymap.json",
+                        "ja" => "MisaRin2-keymap.json",
+                        "ko" => "MisaRin2-keymap.json"
+                    },
+                    variant: sharp_btn,
+                ) => app.export_shortcuts(draft.shortcut_profile_path)
+                Button(
+                    id: pref_keys_reset,
+                    label: tr! {
+                        "zh-Hans" => "恢复默认",
+                        "zh-Hant" => "恢復預設",
+                        "en" => "Reset",
+                        "ja" => "初期化",
+                        "ko" => "초기화"
+                    },
+                    variant: pref_danger_btn,
+                ) => app.reset_shortcuts()
+            }
+
+            if app.preferences.shortcut_conflict != "" {
+                pref_shortcut_conflict_banner(app: app)
+                Stack(height: 8) {}
+            }
+
+            Stack(variant: pref_table_frame) {
+                Column(gap: 0) {
+                    ForEach(items: app.preferences.shortcut_entries, key: id) |entry| {
+                        Row(gap: 8, padding_x: 10, padding_y: 5, align: center) {
+                            if entry.id == app.preferences.highlighted_shortcut_id {
+                                Stack(variant: active_accent_line, width: 3, height: 18) {}
+                                Text(content: entry.label, bold: true, color: accent, lines: 1)
+                            } else {
+                                Text(content: entry.label, lines: 1)
+                            }
+                            Spacer
+                            ShortcutInput(
+                                id: pref_key_entry,
+                                label: entry.label,
+                                label_hidden: true,
+                                current: entry.keys,
+                                prompt: tr! {
+                                    "zh-Hans" => "按下组合键…",
+                                    "zh-Hant" => "按下組合鍵…",
+                                    "en" => "Press keys…",
+                                    "ja" => "キーを入力…",
+                                    "ko" => "단축키 입력…"
+                                },
+                                empty: tr! {
+                                    "zh-Hans" => "未分配",
+                                    "zh-Hant" => "未指派",
+                                    "en" => "Unassigned",
+                                    "ja" => "未割り当て",
+                                    "ko" => "미할당"
+                                },
+                            ) => app.set_shortcut(entry.id, entry.keys)
+                            if entry.modified {
+                                Button(
+                                    id: pref_restore_key,
+                                    label: tr! {
+                                        "zh-Hans" => "还原",
+                                        "zh-Hant" => "還原",
+                                        "en" => "Reset",
+                                        "ja" => "戻す",
+                                        "ko" => "복원"
+                                    },
+                                    height: 24,
+                                    variant: sharp_micro,
+                                ) => app.set_shortcut(entry.id, entry.default_keys)
+                            }
+                        }
+                        Divider
+                    }
+                }
+            }
+        }
+    }
+}
+
+// =============================================================================
+// Reusable Concrete Setting Rows — Tab 5: Storage & Diagnostics
+// =============================================================================
+
+#[component]
+pub fn pref_row_history_limit(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::UndoHistoryLimit {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "撤销上限", "zh-Hant" => "還原上限", "en" => "Undo Limit", "ja" => "取り消し上限", "ko" => "실행 취소 한도" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "撤销上限", "zh-Hant" => "還原上限", "en" => "Undo Limit", "ja" => "取り消し上限", "ko" => "실행 취소 한도" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Stack(variant: scrub_box, width: 260, height: 28) {
+                Column(gap: 0, width: 258, height: 26, align: center) {
+                    Row(gap: 6, padding_x: 8, padding_y: 0, width: 258, height: 18, align: center) {
+                        Slider(
+                            id: pref_hist_limit,
+                            label: tr! { "zh-Hans" => "撤销上限", "zh-Hant" => "還原上限", "en" => "Undo Limit", "ja" => "取り消し上限", "ko" => "실행 취소 한도" },
+                            label_hidden: true,
+                            current: app.preferences.history_limit,
+                            continuous: true,
+                            min: 5,
+                            max: 200,
+                            step: 5,
+                        ) => app.set_history_limit(app.preferences.history_limit)
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "{v}",
+                                "zh-Hant" => "{v}",
+                                "en" => "{v}",
+                                "ja" => "{v}",
+                                "ko" => "{v}";
+                                v: app.preferences.history_limit
+                            },
+                            style: code,
+                            lines: 1,
+                        )
+                    }
+                    pref_tick_ruler()
+                }
+            }
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn pref_row_autosave_threshold(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::AutosaveCleanupThreshold {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "自动保存清理阈值", "zh-Hant" => "自動儲存清理門檻", "en" => "Autosave Threshold", "ja" => "自動保存しきい値", "ko" => "자동 저장 정리 기준" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "自动保存清理阈值", "zh-Hant" => "自動儲存清理門檻", "en" => "Autosave Threshold", "ja" => "自動保存しきい値", "ko" => "자동 저장 정리 기준" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Stack(variant: scrub_box, width: 260, height: 28) {
+                Column(gap: 0, width: 258, height: 26, align: center) {
+                    Row(gap: 6, padding_x: 8, padding_y: 0, width: 258, height: 18, align: center) {
+                        Slider(
+                            id: pref_autosave_mb,
+                            label: tr! { "zh-Hans" => "自动保存清理阈值", "zh-Hant" => "自動儲存清理門檻", "en" => "Autosave Threshold", "ja" => "自動保存しきい値", "ko" => "자동 저장 정리 기준" },
+                            label_hidden: true,
+                            current: app.preferences.autosave_cleanup_threshold_mb,
+                            continuous: true,
+                            min: 100,
+                            max: 5000,
+                            step: 50,
+                        ) => app.set_autosave_cleanup_threshold(app.preferences.autosave_cleanup_threshold_mb)
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "{v} MB",
+                                "zh-Hant" => "{v} MB",
+                                "en" => "{v} MB",
+                                "ja" => "{v} MB",
+                                "ko" => "{v} MB";
+                                v: app.preferences.autosave_cleanup_threshold_mb
+                            },
+                            style: code,
+                            lines: 1,
+                        )
+                    }
+                    pref_tick_ruler()
+                }
+            }
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn pref_row_autosave_usage(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::AutosaveStorageUsage {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "自动保存占用", "zh-Hant" => "自動儲存佔用", "en" => "Autosave Usage", "ja" => "自動保存使用量", "ko" => "자동 저장 용량" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "自动保存占用", "zh-Hant" => "自動儲存佔用", "en" => "Autosave Usage", "ja" => "自動保存使用量", "ko" => "자동 저장 용량" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Text(
+                content: app.preferences.autosave_usage_label,
+                style: code,
+                lines: 1,
+            )
+            Spacer
+            Button(
+                id: pref_cleanup_now,
+                label: tr! {
+                    "zh-Hans" => "立即清理",
+                    "zh-Hant" => "立即清理",
+                    "en" => "Clean Up",
+                    "ja" => "今すぐ整理",
+                    "ko" => "지금 정리"
+                },
+                variant: pref_danger_btn,
+            ) => app.cleanup_autosaves()
+        }
+    }
+}
+
+#[component]
+pub fn pref_row_stylus_diagnostics(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Column(gap: 0) {
+            Row(gap: 10, padding_y: 6, align: center) {
+                if app.preferences.highlighted_item == PreferenceItemId::StylusDiagnostics {
+                    Stack(variant: active_accent_line, width: 3, height: 16) {}
+                    Text(
+                        content: tr! { "zh-Hans" => "手写板诊断", "zh-Hant" => "手寫板診斷", "en" => "Stylus Diagnostics", "ja" => "ペンタブレット診断", "ko" => "태블릿 진단" },
+                        style: caption,
+                        bold: true,
+                        color: accent,
+                        lines: 1,
+                    )
+                } else {
+                    Text(
+                        content: tr! { "zh-Hans" => "手写板诊断", "zh-Hant" => "手寫板診斷", "en" => "Stylus Diagnostics", "ja" => "ペンタブレット診断", "ko" => "태블릿 진단" },
+                        style: caption,
+                        bold: true,
+                        lines: 1,
+                    )
+                }
+                Text(
+                    content: tr! {
+                        "zh-Hans" => "{n} 条",
+                        "zh-Hant" => "{n} 筆",
+                        "en" => "{n}",
+                        "ja" => "{n} 件",
+                        "ko" => "{n}건";
+                        n: app.preferences.stylus_diagnostics_count
+                    },
+                    style: code,
+                    emphasis: secondary,
+                    lines: 1,
+                )
+                Spacer
+                Button(
+                    id: pref_diag_clear,
+                    label: tr! {
+                        "zh-Hans" => "清空日志",
+                        "zh-Hant" => "清空日誌",
+                        "en" => "Clear Log",
+                        "ja" => "ログ消去",
+                        "ko" => "로그 지우기"
+                    },
+                    height: 24,
+                    variant: pref_danger_btn,
+                    clears: draft.pref_diag_entry,
+                ) => app.clear_stylus_diagnostics()
+            }
+
+            Stack(variant: pref_diag_terminal, height: 210) {
+                ScrollView {
+                    Column(gap: 4, padding: 10) {
+                        if app.preferences.stylus_diagnostics_count == 0 {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "暂无手写板事件",
+                                    "zh-Hant" => "尚無手寫板事件",
+                                    "en" => "No stylus events yet",
+                                    "ja" => "スタイラスイベントはありません",
+                                    "ko" => "스타일러스 이벤트가 없습니다"
+                                },
+                                style: code,
+                                emphasis: secondary,
+                            )
+                        } else {
+                            ForEach(items: app.preferences.stylus_diagnostics_rows, key: id) |row| {
+                                Text(
+                                    content: row.text,
+                                    style: code,
+                                    selectable: true,
+                                    lines: 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Tab 5: Storage & Diagnostics (Undo limit track, Autosave cleanup track, usage + Clean Up, Stylus diagnostics terminal).
+#[component]
+pub fn preferences_storage_tab(app: misarin::Client) -> impl View {
+    ui! {
+        Column(gap: 0) {
+            Row(gap: 10, padding_y: 6, align: center) {
+                Text(
+                    content: tr! {
+                        "zh-Hans" => "历史与自动保存",
+                        "zh-Hant" => "歷史與自動儲存",
+                        "en" => "History & Autosave",
+                        "ja" => "履歴と自動保存",
+                        "ko" => "기록 및 자동 저장"
+                    },
+                    style: caption,
+                    bold: true,
+                    lines: 1,
+                )
+                Spacer
+            }
+            Divider
+            pref_row_history_limit(app: app)
+            Divider
+            pref_row_autosave_threshold(app: app)
+            Divider
+            pref_row_autosave_usage(app: app)
+
+            Stack(height: 12) {}
+            pref_row_stylus_diagnostics(app: app)
+        }
+    }
+}

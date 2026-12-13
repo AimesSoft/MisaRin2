@@ -30,6 +30,7 @@ struct ColorWheelState : std::enable_shared_from_this<ColorWheelState> {
     double lastRenderedHue = -999.0;
     bool lastRenderedDark = true;
     bool ringRendered = false;
+    double displaySide = 160.0;
 
     DragTarget dragTarget = DragTarget::None;
     uint32_t activePointerId = 0;
@@ -169,14 +170,29 @@ struct ColorWheelState : std::enable_shared_from_this<ColorWheelState> {
         bitmap.Invalidate();
     }
 
+    void UpdateDisplaySize(double availableWidth) {
+        if (!std::isfinite(availableWidth) || availableWidth <= 1.0) return;
+        double next = (std::clamp)(availableWidth, 120.0, 180.0);
+        if (std::fabs(next - displaySide) <= 0.5) return;
+        displaySide = next;
+        wheelBox.Width(displaySide);
+        wheelBox.Height(displaySide);
+        wheelImage.Width(displaySide);
+        wheelImage.Height(displaySide);
+        cursorCanvas.Width(displaySide);
+        cursorCanvas.Height(displaySide);
+        UpdateCursors();
+    }
+
     void UpdateCursors() {
         constexpr double kLogical = 180.0;
+        double scale = displaySide / kLogical;
         auto g = ComputeGeometry(kLogical);
 
         double hueRad = hue * 3.14159265358979323846 / 180.0;
         double rMid = (g.innerR + g.outerR) * 0.5;
-        double hx = g.cx + std::cos(hueRad) * rMid;
-        double hy = g.cy + std::sin(hueRad) * rMid;
+        double hx = (g.cx + std::cos(hueRad) * rMid) * scale;
+        double hy = (g.cy + std::sin(hueRad) * rMid) * scale;
 
         double hr = 1.0, hg = 0.0, hb = 0.0;
         HsvToRgb(hue, 1.0, 1.0, hr, hg, hb);
@@ -191,8 +207,8 @@ struct ColorWheelState : std::enable_shared_from_this<ColorWheelState> {
         controls::Canvas::SetLeft(hueCursorInner, hx - 7.0);
         controls::Canvas::SetTop(hueCursorInner, hy - 7.0);
 
-        double sx = g.svLeft + saturation * g.svSide;
-        double sy = g.svTop + (1.0 - value) * g.svSide;
+        double sx = (g.svLeft + saturation * g.svSide) * scale;
+        double sy = (g.svTop + (1.0 - value) * g.svSide) * scale;
         double cr = 0.0, cg = 0.0, cb = 0.0;
         HsvToRgb(hue, saturation, value, cr, cg, cb);
         svCursorInner.Fill(media::SolidColorBrush(winrt::Windows::UI::Color{
@@ -209,6 +225,9 @@ struct ColorWheelState : std::enable_shared_from_this<ColorWheelState> {
 
     void ApplyPointer(double px, double py, bool isDown) {
         constexpr double kLogical = 180.0;
+        double invScale = kLogical / (std::max)(1.0, displaySide);
+        px *= invScale;
+        py *= invScale;
         auto g = ComputeGeometry(kLogical);
         if (isDown) {
             if (px >= g.svLeft - 4.0 && px <= g.svLeft + g.svSide + 4.0 &&
@@ -247,15 +266,15 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     state->root.Height(ColorWheelState::kViewHeight);
     state->root.Background(media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
 
-    state->wheelBox.Width(180.0);
-    state->wheelBox.Height(180.0);
+    state->wheelBox.Width(state->displaySide);
+    state->wheelBox.Height(state->displaySide);
     state->wheelBox.HorizontalAlignment(xaml::HorizontalAlignment::Center);
     state->wheelBox.VerticalAlignment(xaml::VerticalAlignment::Center);
     // Transparent brush is mandatory in WinUI 3 / XAML Islands so Grid receives hit-testing.
     state->wheelBox.Background(media::SolidColorBrush(winrt::Windows::UI::Color{0, 0, 0, 0}));
 
-    state->wheelImage.Width(180.0);
-    state->wheelImage.Height(180.0);
+    state->wheelImage.Width(state->displaySide);
+    state->wheelImage.Height(state->displaySide);
     state->wheelImage.Stretch(media::Stretch::Fill);
     state->wheelImage.IsHitTestVisible(false);
 
@@ -282,8 +301,8 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     state->svCursorInner.Stroke(whiteStroke);
     state->svCursorInner.StrokeThickness(1.6);
 
-    state->cursorCanvas.Width(180.0);
-    state->cursorCanvas.Height(180.0);
+    state->cursorCanvas.Width(state->displaySide);
+    state->cursorCanvas.Height(state->displaySide);
     state->cursorCanvas.IsHitTestVisible(false);
     state->cursorCanvas.Children().Append(state->hueCursorOuter);
     state->cursorCanvas.Children().Append(state->hueCursorInner);
@@ -293,6 +312,14 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     state->wheelBox.Children().Append(state->wheelImage);
     state->wheelBox.Children().Append(state->cursorCanvas);
     state->root.Children().Append(state->wheelBox);
+
+    std::weak_ptr<ColorWheelState> weakState = state;
+    state->root.SizeChanged([weakState](auto const& sender, auto const&) {
+        if (auto s = weakState.lock()) {
+            auto fe = sender.template as<xaml::FrameworkElement>();
+            s->UpdateDisplaySize(fe.ActualWidth());
+        }
+    });
 
     state->wheelBox.PointerPressed([state, actions](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
         auto pt = e.GetCurrentPoint(state->wheelBox);

@@ -772,7 +772,7 @@ fn anime_pose_body_panel(app: misarin::Client) -> impl View {
 
             if app.anime_pose.has_extra_body_morphs {
                 Divider
-                Text(content: tr! { "zh-Hans" => "扩展体型", "zh-Hant" => "擴展體型", "en" => "Body Morphs", "ja" => "拡張モーフ", "ko" => "확장 체형" }, style: caption, emphasis: secondary)
+                Text(content: tr! { "zh-Hans" => "躯干与体型", "zh-Hant" => "軀幹與體型", "en" => "Torso & Body", "ja" => "胴体・体型", "ko" => "몸통 및 체형" }, style: caption, emphasis: secondary)
                 ForEach(items: app.anime_pose.body_morphs, key: id) |m| {
                     Column(gap: 4) {
                         Row(align: center) {

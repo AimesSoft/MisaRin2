@@ -482,6 +482,15 @@ pub fn anime_bust_preset_name(preset_id: &str, locale_tag: &str) -> Option<&'sta
     Some(label)
 }
 
+pub fn anime_body_morph_name(morph_id: &str, locale_tag: &str) -> Option<&'static str> {
+    let loc = Locale::from_tag(locale_tag);
+    let label = match morph_id.trim() {
+        "waist_size" => loc.pick("腰围", "腰圍", "Waist Size", "ウエスト", "허리 둘레"),
+        _ => return None,
+    };
+    Some(label)
+}
+
 pub fn format_sun_time_localized(hours: f64, locale_tag: &str) -> String {
     let h_clamped = hours.clamp(5.0, 20.0);
     let hh = h_clamped.floor() as u32;

@@ -3015,6 +3015,7 @@ impl CoreState {
         let mut anime_pose_state =
             crate::anime_pose_host::default_anime_pose_state_localized(init_locale);
         anime_pose_state.model_loaded = anime_pose_host.is_loaded();
+        anime_pose_host.sync_body_morphs_to_state(&mut anime_pose_state, init_locale);
         anime_pose_state.studio_viewport_url = mem_images::blank_placeholder();
 
         let default_w = u32::from(prefs.new_canvas_width).clamp(1, 16000);
@@ -5947,6 +5948,9 @@ impl CoreState {
             anime_vfs.as_deref(),
         );
         self.anime_pose_state.model_loaded = self.anime_pose_host.is_loaded();
+        let locale = self.effective_locale_tag();
+        self.anime_pose_host
+            .sync_body_morphs_to_state(&mut self.anime_pose_state, locale);
         if let Some(err) = self.anime_pose_host.last_error() {
             self.anime_pose_state.bake_status = err.to_string();
         } else if self.anime_pose_host.is_loaded() {

@@ -165,7 +165,11 @@ impl AnimePoseHost {
             .extra_body_morph_specs()
             .iter()
             .map(|sp| {
-                let label = if is_en {
+                let label = if let Some(localized) =
+                    crate::i18n::anime_body_morph_name(&sp.id, locale_tag)
+                {
+                    localized.to_string()
+                } else if is_en {
                     if !sp.label_en.is_empty() {
                         sp.label_en.clone()
                     } else {

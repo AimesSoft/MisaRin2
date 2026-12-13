@@ -3,10 +3,11 @@
   "head_height_m": 0.2633,
   "head_ratio": 6.0,
   "head_radius": 0.1369,
-  "vertex_count": 31176,
-  "polygon_count": 40546,
+  "vertex_count": 34713,
+  "polygon_count": 44530,
   "subsurf_level": 1,
   "thorax_added_vertices": 8762,
+  "waist_added_vertices": 3537,
   "outline_encoding": "COLOR_0_FLOAT_LINEAR_SMOOTH_NORMAL_RGB_MASK_A",
   "head_local_offset_gltf": [
     0.0,
@@ -98,7 +99,9 @@
     "body_bust_gravity_side_l",
     "body_bust_gravity_side_r",
     "body_bust_gather",
-    "body_bust_spread"
+    "body_bust_spread",
+    "body_waist_slim",
+    "body_waist_wide"
   ],
   "body_morph_specs": [
     {
@@ -122,6 +125,17 @@
       "default_value": 0.0,
       "negative_morph": "body_bust_spread",
       "positive_morph": "body_bust_gather"
+    },
+    {
+      "id": "waist_size",
+      "label_zh": "腰围",
+      "label_en": "Waist Size",
+      "category": "waist",
+      "min": -1.0,
+      "max": 1.0,
+      "default_value": 0.0,
+      "negative_morph": "body_waist_slim",
+      "positive_morph": "body_waist_wide"
     }
   ]
 }

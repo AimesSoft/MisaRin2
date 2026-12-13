@@ -953,8 +953,48 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
         .host3d_anime_pose_set_pose("stretch_back".into())
         .unwrap();
     assert_eq!(engine.state().anime_pose.pose_id, "stretch_back");
+
+    // 3.6 Verify waist_size body morph discovery, live preview diff, and reset
+    assert!(
+        engine.state().anime_pose.has_extra_body_morphs
+            && engine
+                .state()
+                .anime_pose
+                .body_morphs
+                .iter()
+                .any(|m| m.id == "waist_size"),
+        "应从 GLB + meta.json 自动载入 waist_size 腰围调节项"
+    );
+    engine
+        .host3d_anime_pose_set_pose("stand_natural".into())
+        .unwrap();
+    engine
+        .host3d_anime_pose_set_body_morph("waist_size".into(), -1.0)
+        .unwrap();
+    let frame_waist_slim = native_bridge::read_viewport3d_frame("anime_pose:studio").unwrap();
+    engine
+        .host3d_anime_pose_set_body_morph("waist_size".into(), 1.0)
+        .unwrap();
+    let frame_waist_wide = native_bridge::read_viewport3d_frame("anime_pose:studio").unwrap();
+    assert_ne!(
+        *frame_waist_slim.rgba, *frame_waist_wide.rgba,
+        "调节腰围滑块（-1.0 -> +1.0）后，3D 预览像素应实时变化"
+    );
+
     engine.host3d_anime_pose_reset_body_shape().unwrap();
     assert_eq!(engine.state().anime_pose.bust_preset, "standard");
+    let waist_after_reset = engine
+        .state()
+        .anime_pose
+        .body_morphs
+        .iter()
+        .find(|m| m.id == "waist_size")
+        .expect("waist_size should remain in body_morphs after reset")
+        .value;
+    assert!(
+        waist_after_reset.abs() < 1e-6,
+        "重置体型后腰围应归零，实际: {waist_after_reset}"
+    );
 
     engine
         .host3d_anime_pose_set_pose("look_back".into())

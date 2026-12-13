@@ -792,22 +792,31 @@ struct MorphTargetData {
     normals: Vec<Vec3>,
 }
 
+fn is_body_morph(name: &str) -> bool {
+    name.starts_with("body_") || name.starts_with("morph_body_")
+}
+
 /// 只缓存体型键覆盖的三角形。UV 拆点在同一位置累加，保持光照连续。
 #[derive(Debug, Clone, Default)]
-struct BustSurface {
+struct BodySurface {
     triangles: Vec<[usize; 3]>,
     vertices: Vec<(usize, usize, f32)>,
 }
 
-impl BustSurface {
+impl BodySurface {
     fn new(positions: &[Vec3], indices: &[u32], morphs: &HashMap<String, MorphTargetData>) -> Self {
-        let mut extent = vec![0.0_f32; positions.len()];
-        for (_, morph) in morphs.iter().filter(|(name, _)| name.starts_with("body_bust_")) {
-            for (radius, delta) in extent.iter_mut().zip(&morph.positions) {
-                *radius = radius.max(delta.length_squared());
+        let mut active = vec![false; positions.len()];
+        let mut bust_extent = vec![0.0_f32; positions.len()];
+        for (name, morph) in morphs.iter().filter(|(name, _)| is_body_morph(name)) {
+            let bust = name.starts_with("body_bust_");
+            for (i, delta) in morph.positions.iter().take(positions.len()).enumerate() {
+                let r = delta.length_squared();
+                active[i] |= r > 1e-12;
+                if bust {
+                    bust_extent[i] = bust_extent[i].max(r);
+                }
             }
         }
-        let mut active: Vec<bool> = extent.iter().map(|&r| r > 1e-12).collect();
         if !active.contains(&true) {
             return Self::default();
         }
@@ -830,8 +839,8 @@ impl BustSurface {
         for (i, p) in positions.iter().enumerate() {
             if active[i] {
                 let key = p.to_array().map(f32::to_bits);
-                // 根部细分过渡区平滑法线，保留冠部的原始曲率。
-                let blend = 0.8 * (1.0 - smoothstep(0.005, 0.025, extent[i].sqrt()));
+                // 腰腹和胸根平滑法线，只按胸部位移保留冠部曲率。
+                let blend = 0.8 * (1.0 - smoothstep(0.005, 0.025, bust_extent[i].sqrt()));
                 vertices.push((i, *welded.entry(key).or_insert(i), blend));
             }
         }
@@ -907,7 +916,7 @@ struct AnimePrimitive {
     weights: Vec<[f32; 4]>,
     indices: Vec<u32>,
     morphs: HashMap<String, MorphTargetData>,
-    bust_surface: BustSurface,
+    body_surface: BodySurface,
 }
 
 #[derive(Debug, Clone)]
@@ -1562,8 +1571,7 @@ impl AnimePoseAsset {
                             || name.starts_with("vd_diag_")
                             || name.starts_with("vd_eye_far_")
                             || name.starts_with("vd_mouth_shift_")
-                            || name.starts_with("body_")
-                            || name.starts_with("morph_body_"))
+                            || is_body_morph(name))
                         {
                             continue;
                         }
@@ -1589,13 +1597,13 @@ impl AnimePoseAsset {
                     }
                 }
 
-                let bust_surface = if is_head {
-                    BustSurface::default()
+                let body_surface = if is_head {
+                    BodySurface::default()
                 } else {
-                    BustSurface::new(&positions, &indices, &morphs)
+                    BodySurface::new(&positions, &indices, &morphs)
                 };
                 primitives.push(AnimePrimitive {
-                    bust_surface,
+                    body_surface,
                     is_head,
                     texture_index,
                     positions,
@@ -1640,7 +1648,7 @@ impl AnimePoseAsset {
             }
         }
         for key in &all_loaded_morphs {
-            let is_body_key = key.starts_with("body_") || key.starts_with("morph_body_");
+            let is_body_key = is_body_morph(key);
             let is_builtin_bust = key.starts_with("body_bust_");
             if is_body_key && !is_builtin_bust && !claimed_morph_keys.contains(key) {
                 let pretty = key
@@ -2372,7 +2380,7 @@ fn render_anime_pose_rgba_internal(
             }
         }
 
-        prim.bust_surface.update(&mut verts, &mut outline_normals);
+        prim.body_surface.update(&mut verts, &mut outline_normals);
         if params.show_outline {
             for (i, sn_world) in outline_normals.into_iter().enumerate() {
                 let omask = prim.outline_masks[i];
@@ -3672,8 +3680,7 @@ mod tests {
         assert!(*w_flat.get("body_bust_gravity_forward").unwrap_or(&0.0) < 1e-4);
     }
 
-    #[test]
-    fn custom_body_morph_overrides_and_glb_bust_morphs_load() {
+    fn fixture_asset() -> AnimePoseAsset {
         let glb_path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../misa-rin-core/tests/fixtures/plugins/anime-pose-3d/assets/anime_female_6head.glb"
@@ -3683,60 +3690,219 @@ mod tests {
             "/../misa-rin-core/tests/fixtures/plugins/anime-pose-3d/assets/anime_female_6head_meta.json"
         );
         let glb = std::fs::read(glb_path).expect("read glb");
-        let meta = std::fs::read(meta_path).ok();
-        let asset = AnimePoseAsset::from_glb_bytes(&glb, meta.as_deref()).expect("parse glb");
-        assert!(asset.morph_count() >= 54, "expected 45 vd_* + 9 body_bust_* morphs");
+        let meta = std::fs::read(meta_path).expect("read meta");
+        AnimePoseAsset::from_glb_bytes(&glb, Some(&meta)).expect("parse glb")
+    }
+
+    #[test]
+    fn custom_body_morph_overrides_and_glb_bust_morphs_load() {
+        let asset = fixture_asset();
+        assert_eq!(asset.morph_count(), 56);
+        assert_eq!(
+            asset.primitives.iter().find(|p| p.is_head).unwrap()
+                .morphs
+                .keys()
+                .filter(|k| k.starts_with("vd_"))
+                .count(),
+            45
+        );
         assert_eq!(BUILTIN_ANIME_POSES.len(), 10);
         assert_eq!(BUILTIN_ANIME_BUST_PRESETS.len(), 5);
 
         assert_eq!(find_builtin_bust_preset("full").bust_size, 0.55);
-        let body = asset.primitives.iter().find(|p| !p.bust_surface.vertices.is_empty()).unwrap();
-        assert!(!body.bust_surface.triangles.is_empty());
-        assert_eq!(body.morphs.keys().filter(|k| k.starts_with("body_bust_")).count(), 9);
+        let body = asset
+            .primitives
+            .iter()
+            .find(|p| !p.body_surface.vertices.is_empty())
+            .unwrap();
+        assert!(!body.body_surface.triangles.is_empty());
+        assert_eq!(
+            body.morphs
+                .keys()
+                .filter(|k| k.starts_with("body_bust_"))
+                .count(),
+            9
+        );
         // 满档聚拢与下垂同时启用时，中线两侧的顶点必须仍在各自一侧。
-        for &(i, _, _) in &body.bust_surface.vertices {
+        for &(i, _, _) in &body.body_surface.vertices {
             let x = body.positions[i].x;
             if x.abs() > 1e-5 {
-                let end = x + body.morphs["body_bust_large"].positions[i].x
+                let end = x
+                    + body.morphs["body_bust_large"].positions[i].x
                     + body.morphs["body_bust_gravity_down"].positions[i].x
                     + body.morphs["body_bust_gather"].positions[i].x;
                 assert!(end * x > 0.0, "crossed midline at vertex {i}");
             }
         }
+    }
 
-        // 验证通用扩展规格映射能将自定义 id 拆解为正负 morph 键
-        let extra = vec![AnimeBodyMorphSpec {
-            id: "waist".to_string(),
-            label_zh: "腰围".to_string(),
-            label_en: "Waist".to_string(),
-            category: "custom".to_string(),
-            min: -1.0,
-            max: 1.0,
-            default_value: 0.0,
-            negative_morph: Some("body_waist_slim".to_string()),
-            positive_morph: Some("body_waist_wide".to_string()),
-        }];
-        let mut shape = AnimeBodyShapeParams::default();
-        shape.morph_overrides.insert("waist".to_string(), -0.6);
-        let mut w = HashMap::new();
-        populate_body_shape_morph_weights(&shape, &extra, Quat::IDENTITY, 0.0, &mut w);
-        assert!((*w.get("body_waist_slim").unwrap_or(&0.0) - 0.6).abs() < 1e-4);
+    #[test]
+    fn custom_body_surface_updates_shading_and_outline_from_world_positions() {
+        let positions = [Vec3::ZERO, Vec3::X, Vec3::Y];
+        let morphs = HashMap::from([(
+            "morph_body_waist".to_owned(),
+            MorphTargetData {
+                positions: vec![Vec3::ZERO, Vec3::ZERO, Vec3::Z],
+                normals: vec![Vec3::ZERO; 3],
+            },
+        )]);
+        let surface = BodySurface::new(&positions, &[0, 1, 2], &morphs);
+        let mut verts = positions.map(|world_pos| TransformedVert {
+            world_pos,
+            world_normal: Vec3::Z,
+            view_pos: Vec3::ZERO,
+            ndc_xy: Vec2::ZERO,
+            inv_w: 1.,
+            depth: 0.,
+            uv: Vec2::ZERO,
+            head_norm_pos: Vec3::ZERO,
+            head_mask: 0.,
+        });
+        verts[2].world_pos += Vec3::Z;
+        let mut outline = [Vec3::ZERO; 3];
+        surface.update(&mut verts, &mut outline);
+        let expected = (Vec3::Z - Vec3::Y).normalize();
+        for (v, n) in verts.iter().zip(outline) {
+            assert!(v.world_normal.distance(expected) < 1e-6);
+            assert_eq!(v.world_normal, n);
+        }
+    }
+
+    #[test]
+    fn waist_size_loads_and_drives_both_body_targets() {
+        let asset = fixture_asset();
+        let specs = asset.extra_body_morph_specs();
+        let waist = specs.iter().find(|s| s.id == "waist_size").unwrap();
+        assert_eq!(waist.category, "waist");
+        assert_eq!((waist.min, waist.default_value, waist.max), (-1., 0., 1.));
+        let slim = "body_waist_slim";
+        let wide = "body_waist_wide";
+        assert_eq!(waist.negative_morph.as_deref(), Some(slim));
+        assert_eq!(waist.positive_morph.as_deref(), Some(wide));
+        assert!(!specs.iter().any(|s| s.id == slim || s.id == wide));
+
+        let body = asset.primitives.iter().find(|p| !p.is_head).unwrap();
+        let mut covered = vec![false; body.positions.len()];
+        for &(i, _, _) in &body.body_surface.vertices {
+            covered[i] = true;
+        }
+        for key in [slim, wide] {
+            let target = &body.morphs[key];
+            assert!(target.normals.iter().any(|n| n.length() > 0.01));
+            assert!(target.positions.iter().any(|p| p.length() > 0.01));
+            for (i, delta) in target.positions.iter().enumerate() {
+                if delta.length_squared() > 1e-12 {
+                    assert!(covered[i], "{key} vertex {i} missing from normal update");
+                }
+            }
+        }
+        for value in [-1.0_f32, -0.5, 0., 0.5, 1.] {
+            let mut shape = AnimeBodyShapeParams::default();
+            shape.morph_overrides.insert(waist.id.clone(), value);
+            let mut weights = HashMap::new();
+            populate_body_shape_morph_weights(&shape, specs, Quat::IDENTITY, 0., &mut weights);
+            assert_eq!(weights.get(slim).copied().unwrap_or(0.), (-value).max(0.));
+            assert_eq!(weights.get(wide).copied().unwrap_or(0.), value.max(0.));
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn render_waist_and_torso_contact_sheet() {
+        let mut asset = fixture_asset();
+        let dir = std::env::var("ANIME_POSE_SHEET_DIR").unwrap_or_else(|_| "/tmp".into());
+        std::fs::create_dir_all(&dir).unwrap();
+        let hips = asset.hips_node_index.unwrap();
+        let rest = asset.nodes[hips].rest_translation;
+        let inv = asset.nodes[hips].neutral_parent_world_quat_inv;
+        // 仅在对照图中抬起双臂，以便 90° 检查完整腰背轮廓。
+        let arms = [
+            asset.upper_arm_l_node_index.unwrap(),
+            asset.upper_arm_r_node_index.unwrap(),
+        ];
+        let neutral = arms.map(|i| asset.nodes[i].neutral_rotation);
+        // 每列依次指定姿势、腰围、胸围和重力，各行使用相同的相机角度。
+        let mut sheet = |name: &str, cases: &[(&str, f32, f32, f32)], views: &[f32]| {
+            let (w, h) = (336, 420);
+            let mut grid = image::RgbaImage::new(w * cases.len() as u32, h * views.len() as u32);
+            for (col, &(pose, waist, bust, gravity)) in cases.iter().enumerate() {
+                let (target_y, tz) = match pose {
+                    "bend_over" => (0.87, 0.13),
+                    "stretch_back" => (1.04, 0.04),
+                    _ => (1.015, 0.08),
+                };
+                asset.nodes[hips].rest_translation = rest - inv * Vec3::Z * tz;
+                for (j, i) in arms.into_iter().enumerate() {
+                    let node = &mut asset.nodes[i];
+                    node.neutral_rotation = if pose == "t_pose" {
+                        let angle = if j == 0 { 0.5 } else { -0.5 };
+                        node.neutral_parent_world_quat_inv
+                            * Quat::from_rotation_z(angle)
+                            * node.neutral_parent_world_quat
+                            * node.rest_rotation
+                    } else {
+                        neutral[j]
+                    };
+                }
+                for (row, &yaw_deg) in views.iter().enumerate() {
+                    let params = AnimePoseRenderParams {
+                        pose_id: pose.into(),
+                        yaw_deg,
+                        pitch_deg: if pose == "bend_over" && yaw_deg == 38. {
+                            24.
+                        } else {
+                            0.
+                        },
+                        base_distance: if pose == "bend_over" { 1.50 } else { 1.32 },
+                        target_y,
+                        fov_deg: 22.,
+                        supersample_2x: true,
+                        body_shape: AnimeBodyShapeParams {
+                            bust_size: bust,
+                            bust_gravity: gravity,
+                            morph_overrides: HashMap::from([("waist_size".into(), waist)]),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    };
+                    let rgba = render_anime_pose_rgba(&asset, &params, w, h);
+                    let tile = image::RgbaImage::from_raw(w, h, rgba).unwrap();
+                    image::imageops::replace(
+                        &mut grid,
+                        &tile,
+                        (w * col as u32).into(),
+                        (h * row as u32).into(),
+                    );
+                }
+            }
+            let path = format!("{dir}/{name}.png");
+            grid.save(&path).unwrap();
+            println!("Wrote {path}");
+        };
+        sheet(
+            "waist_and_torso_comparison",
+            &[-1., -0.5, 0., 0.5, 1.].map(|v| ("t_pose", v, 0., 0.)),
+            &[0., 38., 90., 180.],
+        );
+        sheet(
+            "waist_poses_and_combinations",
+            &[
+                ("stand_natural", -1., -1., 0.),
+                ("stand_natural", -1., 1., 0.),
+                ("stand_natural", 1., 1., 1.),
+                ("bend_over", -1., 1., 1.),
+                ("bend_over", 1., 1., 1.),
+                ("stretch_back", -1., 1., 1.),
+                ("stretch_back", 1., 1., 1.),
+            ],
+            &[0., 38., 90.],
+        );
     }
 
     #[test]
     #[ignore]
     fn render_bust_and_gravity_contact_sheet() {
-        let glb_path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../misa-rin-core/tests/fixtures/plugins/anime-pose-3d/assets/anime_female_6head.glb"
-        );
-        let meta_path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../misa-rin-core/tests/fixtures/plugins/anime-pose-3d/assets/anime_female_6head_meta.json"
-        );
-        let glb = std::fs::read(glb_path).expect("read glb");
-        let meta = std::fs::read(meta_path).ok();
-        let asset = AnimePoseAsset::from_glb_bytes(&glb, meta.as_deref()).expect("parse glb");
+        let asset = fixture_asset();
 
         let out_dir = std::env::var("ANIME_POSE_SHEET_DIR").unwrap_or_else(|_| "/tmp".to_string());
         std::fs::create_dir_all(&out_dir).expect("mkdir");

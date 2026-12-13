@@ -6903,6 +6903,21 @@ impl LiveDocument {
             .add_point(CurveControlPoint::with_pressure(Point2::new(x, y), pressure));
         self.mark_overlay_changed();
     }
+
+    /// Number of active curve-pen points for UI enablement (Escape / disconnect button).
+    /// Interactive `CurvePen` strokes each quadratic segment immediately on pointer-up
+    /// without populating legacy `curve_pen` (`CatmullRom`), so report active anchor state.
+    pub fn active_curve_point_count(&self) -> i64 {
+        if !self.curve_pen.is_empty() {
+            self.curve_pen.len() as i64
+        } else if self.curve_pen_state.placing_segment {
+            2
+        } else if self.curve_pen_state.anchor.is_some() {
+            1
+        } else {
+            0
+        }
+    }
 }
 
 enum LayerPixelSource<'a> {

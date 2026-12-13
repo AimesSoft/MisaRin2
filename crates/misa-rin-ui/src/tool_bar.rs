@@ -1757,52 +1757,27 @@ pub fn pen_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -
 
                 streamline_switch(app: app)
 
-                // Curve Pen commit & clear actions
+                // Curve Pen anchor disconnect action (segments commit immediately on pointer-up)
                 if app.tools.active_tool == CanvasTool::CurvePen {
                     Tooltip(
                         content: tr! {
-                            "zh-Hans" => "落笔绘制",
-                            "zh-Hant" => "落筆繪製",
-                            "en" => "Commit Curve Stroke",
-                            "ja" => "曲線を描画確定",
-                            "ko" => "곡선 획 적용",
+                            "zh-Hans" => "断开锚点",
+                            "zh-Hant" => "斷開錨點",
+                            "en" => "End Curve",
+                            "ja" => "アンカー解除",
+                            "ko" => "앵커 해제",
                         },
                         detail: tr! {
-                            "zh-Hans" => "按当前笔刷参数沿已放置的曲线路径正式落笔，至少需要 2 个锚点。",
-                            "zh-Hant" => "按目前筆刷參數沿已放置的曲線路徑正式落筆，至少需要 2 個錨點。",
-                            "en" => "Render the current curve path onto the canvas with active brush settings (2+ points required).",
-                            "ja" => "配置した曲線パスを現在のブラシ設定でキャンバスに描画します（2 点以上必要）。",
-                            "ko" => "배치한 곡선 경로를 현재 브러시 설정으로 캔버스에 그립니다(앵커 2개 이상 필요).",
-                        },
-                    ) {
-                        Button(
-                            id: curve_commit,
-                            label: tr! { "zh-Hans" => "落笔 ({n})", "zh-Hant" => "落筆 ({n})", "en" => "Stroke ({n})", "ja" => "確定 ({n})", "ko" => "적용 ({n})"; n: app.tools.curve_point_count },
-                            height: 26,
-                            enabled: app.tools.curve_point_count > 1,
-                            prominence: prominent,
-                            variant: sharp_primary,
-                        ) => app.curve_pen_commit()
-                    }
-                    Tooltip(
-                        content: tr! {
-                            "zh-Hans" => "清除路径",
-                            "zh-Hant" => "清除路徑",
-                            "en" => "Clear Curve Path",
-                            "ja" => "パスを消去",
-                            "ko" => "경로 지우기",
-                        },
-                        detail: tr! {
-                            "zh-Hans" => "清空当前正在编辑的全部曲线锚点与预览轨迹，重新起笔。",
-                            "zh-Hant" => "清空目前正在編輯的全部曲線錨點與預覽軌跡，重新起筆。",
-                            "en" => "Discard all active curve anchor points and preview strokes to start fresh.",
-                            "ja" => "編集中の曲線アンカーポイントとプレビューをすべて消去してやり直します。",
-                            "ko" => "편집 중인 곡선 앵커 포인트와 미리보기 경로를 모두 지우고 다시 시작합니다.",
+                            "zh-Hans" => "断开当前曲线钢笔锚点以重新起笔（也可按 Esc 或 Cmd/Ctrl+点击）。",
+                            "zh-Hant" => "斷開目前曲線鋼筆錨點以重新起筆（也可按 Esc 或 Cmd/Ctrl+點擊）。",
+                            "en" => "Disconnect the current curve pen anchor to start a new curve (or press Esc / Cmd+Click).",
+                            "ja" => "現在の曲線ペンアンカーを解除して新しく描き始めます（Esc または Cmd/Ctrl+クリックでも可）。",
+                            "ko" => "현재 곡선 펜 앵커를 해제하고 새로 시작합니다(Esc 또는 Cmd/Ctrl+클릭 가능).",
                         },
                     ) {
                         Button(
                             id: curve_clear,
-                            label: tr! { "zh-Hans" => "清除路径", "zh-Hant" => "清除路徑", "en" => "Clear", "ja" => "消去", "ko" => "지우기" },
+                            label: tr! { "zh-Hans" => "断开锚点", "zh-Hant" => "斷開錨點", "en" => "End Curve", "ja" => "アンカー解除", "ko" => "앵커 해제" },
                             height: 26,
                             enabled: app.tools.curve_point_count > 0,
                             variant: sharp_btn,

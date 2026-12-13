@@ -9356,7 +9356,7 @@ impl CoreState {
                         placing_segment: false,
                     };
                     doc.curve_pen.clear();
-                    doc.curve_pen_add(snapped.x, snapped.y, pressure);
+                    doc.mark_overlay_changed();
                     self.schedule_thumbnail_refresh();
                     return true;
                 }
@@ -11741,7 +11741,8 @@ impl CoreState {
                     preview_points: Vec::new(),
                     placing_segment: false,
                 };
-                doc.curve_pen_add(end.x, end.y, 1.0);
+                doc.curve_pen.clear();
+                doc.mark_overlay_changed();
                 self.schedule_thumbnail_refresh();
                 true
             }
@@ -14660,7 +14661,7 @@ impl CoreState {
                     selection_pen_size,
                     selection_pen_size_pos: size_to_log_pos(selection_pen_size, 1.0, 500.0),
                     layer_adjust_crop_outside: self.prefs.layer_adjust_crop_outside,
-                    curve_point_count: doc.curve_pen.len() as i64,
+                    curve_point_count: doc.active_curve_point_count(),
                 }
             },
             brushes,

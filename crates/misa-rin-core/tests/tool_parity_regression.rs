@@ -876,22 +876,81 @@ fn test_shape_perspective_pen_curve_pen_and_text_parity() {
         misarin_bridge_pointer_event(POINTER_UP, 120.0, 130.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 270.0),
         1
     );
+    let px_after_seg1 = count_opaque_pixels(&engine);
     assert!(
-        count_opaque_pixels(&engine) > px_after_dot + 200,
+        px_after_seg1 > px_after_dot + 200,
         "抬起应立即落笔弯曲后的二次贝塞尔曲线"
     );
     let ov_chained = read_overlay_json();
     let chained_anchor = ov_chained["curve_pen"]["anchor"].as_array().unwrap();
     assert!((chained_anchor[0].as_f64().unwrap() - 120.0).abs() < 1e-6);
     assert!((chained_anchor[1].as_f64().unwrap() - 80.0).abs() < 1e-6, "锚点应自动推进至终点支持连续续画");
+    assert!(
+        ov_chained["curve_points"].as_array().unwrap().is_empty(),
+        "交互式曲线钢笔落笔后不应向旧 curve_points 追加直线折线顶点（防止叠加橙色三角折线）"
+    );
+    engine.wake();
+    assert_eq!(
+        engine.state().tools.curve_point_count,
+        1,
+        "存在活动锚点时 curve_point_count 应为 1 以支持 Esc / 断开锚点"
+    );
 
-    // Ctrl + click disconnects anchor.
+    // 2nd & 3rd drags forming a closed curved loop back to (20, 80) must never populate legacy curve_points
+    // nor stamp an unbent Catmull-Rom triangle if curve_pen_commit() is invoked.
+    assert_eq!(
+        misarin_bridge_pointer_event(POINTER_DOWN, 70.0, 160.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 280.0),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_pointer_event(POINTER_MOVE, 110.0, 190.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 285.0),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_pointer_event(POINTER_UP, 110.0, 190.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 290.0),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_pointer_event(POINTER_DOWN, 20.0, 80.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 292.0),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_pointer_event(POINTER_MOVE, -10.0, 50.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 295.0),
+        1
+    );
+    assert_eq!(
+        misarin_bridge_pointer_event(POINTER_UP, -10.0, 50.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 298.0),
+        1
+    );
+    let ov_loop = read_overlay_json();
+    assert!(
+        ov_loop["curve_points"].as_array().unwrap().is_empty(),
+        "连续拉三次形成闭合曲线后，overlay.curve_points 必须为空（不残留未弯曲的橙色三角形）"
+    );
+    let px_after_loop = count_opaque_pixels(&engine);
+    engine.curve_pen_commit().unwrap();
+    assert_eq!(
+        count_opaque_pixels(&engine),
+        px_after_loop,
+        "交互式曲线钢笔已逐段落笔，调用 curve_pen_commit 不得额外叠加未弯曲的三角形"
+    );
+    assert_eq!(read_overlay_json()["curve_pen"]["active"], false);
+    assert_eq!(engine.state().tools.curve_point_count, 0);
+
+    // Start a new anchor and verify Ctrl + click disconnects anchor cleanly.
+    assert_eq!(
+        misarin_bridge_pointer_event(POINTER_DOWN, 40.0, 40.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 299.0),
+        1
+    );
+    assert_eq!(read_overlay_json()["curve_pen"]["active"], true);
     assert_eq!(
         misarin_bridge_pointer_event(POINTER_DOWN, 50.0, 50.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, MOD_CTRL, 300.0),
         1
     );
     let ov_disc = read_overlay_json();
     assert_eq!(ov_disc["curve_pen"]["active"], false);
+    engine.wake();
+    assert_eq!(engine.state().tools.curve_point_count, 0);
 
     // 4. Text tool: click existing text layer enters re-edit; click blank clears editing_layer_id & sets new origin + text_preview.
     engine.set_text_tool_content("Hi".into(), String::new()).unwrap();

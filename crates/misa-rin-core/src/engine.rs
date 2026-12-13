@@ -1444,6 +1444,7 @@ impl misarin::Commands for MisaRinEngine {
             doc.perspective.reset_lock();
             if leaving_curve {
                 doc.curve_pen_state = crate::document::CurvePenInteractiveState::default();
+                doc.curve_pen.clear();
             }
             doc.mark_overlay_changed();
             core.actions.record_command(
@@ -1950,10 +1951,10 @@ impl misarin::Commands for MisaRinEngine {
             let color = core.prefs.primary_color;
             let erase = core.prefs.brush_tools_eraser_mode;
             let limit = core.prefs.history_limit as usize;
-            core.active_doc_mut()
-                .commit_curve_pen(width, color, &preset, erase, limit);
-            core.active_doc_mut().curve_pen_state =
-                crate::document::CurvePenInteractiveState::default();
+            let doc = core.active_doc_mut();
+            doc.commit_curve_pen(width, color, &preset, erase, limit);
+            doc.curve_pen_state = crate::document::CurvePenInteractiveState::default();
+            doc.mark_overlay_changed();
             core.schedule_thumbnail_refresh();
             Ok(())
         })

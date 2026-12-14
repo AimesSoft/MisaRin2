@@ -15,12 +15,13 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-black.svg?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/Rust-2024%20(1.99%2B)-DEA584.svg?style=flat-square&logo=rust&logoColor=white" alt="Rust 2024" />
   <a href="https://github.com/AimesSoft/Bern"><img src="https://img.shields.io/badge/UI-Bern%20Native-111111.svg?style=flat-square" alt="Bern Native UI" /></a>
-  <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux-2D2D2D.svg?style=flat-square" alt="macOS · Windows · Linux" />
+  <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20Web-2D2D2D.svg?style=flat-square" alt="macOS · Windows · Linux · Web" />
+  <a href="https://misarin.aimes-soft.com"><img src="https://img.shields.io/badge/Web-misarin.aimes--soft.com-1A1A1A.svg?style=flat-square" alt="Web Online" /></a>
   <a href="https://github.com/AimesSoft/MisaRin2/releases"><img src="https://img.shields.io/github/v/release/AimesSoft/MisaRin2?include_prereleases&style=flat-square&color=4A4A4A&label=Releases" alt="Releases" /></a>
 </p>
 
 <p>
-  <a href="#简体中文">简体中文</a> · <a href="#english">English</a>
+  <a href="https://misarin.aimes-soft.com">在线体验 (Web)</a> · <a href="#简体中文">简体中文</a> · <a href="#english">English</a>
 </p>
 
 <img src="docs/screenshots/macos-darkroom.png" alt="MisaRin2 macOS Darkroom Workspace" width="100%" />
@@ -56,9 +57,10 @@
 - **丰富工程与图像格式支持**：原生读写 `.rin`（v4–v9 工程格式）、`.psd`、`.ora`、`.sai2`、PNG、WebP（有损/无损）与 SVG 导入/矢量化导出，并支持 `.mrb` / `.abr` 笔刷包与 `.gpl` / `.ase` / `.aseprite` 调色盘。
 - **多语言与渐进式交互提示**：完整支持 **简体中文、繁體中文、English、日本語、한국어** 5 种界面语言，并配备两段式渐进 Tooltip（悬停即显名称与快捷键，驻留展开功能详述）。
 
-### 下载与安装
+### 在线体验与下载
 
-前往 [GitHub Releases](https://github.com/AimesSoft/MisaRin2/releases) 下载对应平台的预编译安装包：
+- **在线版（Web）**：无需安装，直接在浏览器中访问 [https://misarin.aimes-soft.com](https://misarin.aimes-soft.com) 即可体验 MisaRin2。
+- **桌面端安装包**：前往 [GitHub Releases](https://github.com/AimesSoft/MisaRin2/releases) 下载对应平台的预编译安装包：
 
 | 操作系统 | 架构 | 安装包格式 |
 | :--- | :--- | :--- |
@@ -161,9 +163,10 @@ While the first-generation MisaRin paired a Flutter UI with a Rust painting core
 - **Broad Format Interoperability**: Native read/write support for `.rin` (v4–v9), `.psd`, `.ora`, `.sai2`, PNG, WebP (lossy & lossless), SVG import/vectorization, `.mrb` / `.abr` brush packs, and `.gpl` / `.ase` / `.aseprite` color palettes.
 - **5 Languages & Two-Stage Progressive Tooltips**: Full localization in **Simplified Chinese, Traditional Chinese, English, Japanese, and Korean**, with progressive tooltips that show name + shortcut immediately and expand detailed guidance on linger.
 
-### Download & Installation
+### Try Online & Download
 
-Prebuilt desktop packages are published on [GitHub Releases](https://github.com/AimesSoft/MisaRin2/releases):
+- **Web Version**: Try MisaRin2 directly in your browser without installation at [https://misarin.aimes-soft.com](https://misarin.aimes-soft.com).
+- **Desktop Packages**: Prebuilt desktop packages are published on [GitHub Releases](https://github.com/AimesSoft/MisaRin2/releases):
 
 | Platform | Architectures | Packages |
 | :--- | :--- | :--- |

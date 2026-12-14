@@ -336,6 +336,23 @@ mod native {
         })
     }
 
+    // Stop at the first gap on each side. The scan can reach neighboring
+    // strokes even when their ink never touches this cross-section.
+    fn center_width(half_scan: i32, ink: impl Fn(i32) -> bool) -> usize {
+        if !ink(0) {
+            return 0;
+        }
+        1 + (1..=half_scan).take_while(|s| ink(-s)).count()
+            + (1..=half_scan).take_while(|&s| ink(s)).count()
+    }
+
+    #[test]
+    fn width_excludes_disconnected_neighboring_ink() {
+        assert_eq!(center_width(72, |s| (-4..4).contains(&s) || s >= 70), 8);
+        assert_eq!(center_width(72, |s| s < -63 || s > 63), 0);
+        assert_eq!(center_width(72, |s| s == 0), 1);
+    }
+
     /// Measure cross-sectional thickness profiles along each stroke's main axis.
     fn compute_stroke_metrics(engine: &MisaRinEngine, script: &SimScript) -> serde_json::Value {
         let core = engine.shared_core();
@@ -386,25 +403,13 @@ mod native {
                 };
                 center_alphas.push(ca);
 
-                let mut min_s = i32::MAX;
-                let mut max_s = i32::MIN;
-                for s in -half_scan..=half_scan {
+                let width = center_width(half_scan, |s| {
                     let px = (sx + nx * s as f64).round() as i32;
                     let py = (sy + ny * s as f64).round() as i32;
-                    if px >= 0 && py >= 0 && (px as usize) < w && (py as usize) < h {
-                        let a = (layer.pixels[py as usize * w + px as usize] >> 24) & 0xff;
-                        if a >= 24 {
-                            min_s = min_s.min(s);
-                            max_s = max_s.max(s);
-                        }
-                    }
-                }
-                let width = if max_s >= min_s {
-                    (max_s - min_s + 1) as f64
-                } else {
-                    0.0
-                };
-                widths.push(width);
+                    (px as usize) < w && (py as usize) < h
+                        && layer.pixels[py as usize * w + px as usize] >> 24 >= 24
+                });
+                widths.push(width as f64);
             }
 
             // Check overshoot beyond end point along tangent (fake tail detection).

@@ -660,3 +660,274 @@ fn display_ticks_keep_status_live_without_dirtying_the_idle_canvas() {
     assert_eq!(engine.state().undo_count, history);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn strokes_commit_before_the_frame_and_share_one_ui_snapshot_with_size_and_perf() {
+    let _guard = TEST_BRIDGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("stroke_frame");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    let core = engine.shared_core();
+    let stroke = |y: f64, start: f64| {
+        let pixels = misarin_bridge_pixel_revision();
+        for (i, (kind, x)) in [(POINTER_DOWN, 24.0), (POINTER_MOVE, 80.0), (POINTER_UP, 130.0)]
+            .into_iter()
+            .enumerate()
+        {
+            misarin_bridge_pointer_event(kind, x, y, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, start + i as f64);
+        }
+        assert!(misarin_bridge_pixel_revision() > pixels);
+        let guard = core.lock().unwrap();
+        assert!(guard.active_doc().active_stroke.is_none());
+        guard.active_doc().undo_stack.len()
+    };
+
+    // A headless caller can consume the completed stroke without a display tick.
+    assert_eq!(stroke(20.0, 0.0), 1);
+    engine.wake();
+    assert_eq!(engine.state().undo_count, 1);
+    misarin_bridge_frame_tick(0.0);
+    for i in 1..30 {
+        misarin_bridge_frame_tick(i as f64 * 1000.0 / 60.0);
+    }
+    assert_eq!(stroke(45.0, 486.0), 2);
+    assert_eq!(stroke(70.0, 493.0), 3);
+    assert_eq!(engine.state().undo_count, 1);
+    engine.preview_brush_size_pos(CanvasTool::Pen, 100.0).unwrap();
+    let pixels = misarin_bridge_pixel_revision();
+    misarin_bridge_frame_tick(500.0);
+    engine.wake();
+    assert!(!engine.quiet());
+    assert_eq!(engine.state().undo_count, 3);
+    assert_eq!(engine.state().perf.fps, 60.0);
+    assert_eq!(engine.state().brush_size_display.pos, 100.0);
+    assert_eq!(misarin_bridge_pixel_revision(), pixels);
+    misarin_bridge_frame_tick(516.67);
+    engine.wake();
+    assert!(engine.quiet());
+
+    // Undo before the next frame must see the stroke that just ended.
+    assert_eq!(stroke(95.0, 520.0), 4);
+    engine.undo().unwrap();
+    misarin_bridge_frame_tick(533.33);
+    engine.wake();
+    assert_eq!(engine.state().undo_count, 3);
+    assert_eq!(engine.state().redo_count, 1);
+    engine.redo().unwrap();
+    assert_eq!(engine.state().undo_count, 4);
+    drop(core);
+    drop(engine);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn brush_size_updates_only_visible_cursors_and_syncs_on_return() {
+    use misa_rin_core::core_state::{POINTER_CANCEL, POINTER_HOVER};
+    use misa_rin_core::native_bridge::overlay_json_string;
+
+    let _guard = TEST_BRIDGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("cursor_diameter");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.select_tool(CanvasTool::Pen).unwrap();
+    let cursor = || {
+        let overlay: serde_json::Value = serde_json::from_str(&overlay_json_string()).unwrap();
+        overlay["cursor"]["diameter"].as_f64().unwrap()
+    };
+    let pointer = |kind| {
+        misarin_bridge_pointer_event(kind, 45.0, 36.0, 0.0, 0.0, 0.0, DEVICE_MOUSE, 0, 50.0);
+    };
+    let original = cursor();
+    let hidden = misarin_bridge_overlay_revision();
+    let pixels = misarin_bridge_pixel_revision();
+    let layers = engine.state().layers.as_ptr();
+    let brushes = engine.state().brushes.as_ptr();
+    let controls = engine.state().canvas_controls.clone();
+    let options = engine.state().brush_options.clone();
+    let display = engine.state().brush_size_display.clone();
+    for size in [6.0, 15.0, 23.0] {
+        engine.set_pen_size(size).unwrap();
+        assert_eq!(engine.state().tools.pen_size, size);
+        assert!(engine.state().brush_options == options);
+        assert!(engine.state().brush_size_display == display);
+    }
+    misarin_bridge_frame_tick(0.0);
+    engine.wake();
+    assert_eq!(engine.state().brush_size_display.size, 23.0);
+    assert_eq!(engine.state().brush_size_display.label, "23");
+    assert_eq!(engine.state().brush_size_display.pos, engine.state().tools.pen_size_pos);
+    assert!(!engine.quiet());
+    misarin_bridge_frame_tick(16.67);
+    engine.wake();
+    assert!(engine.quiet());
+    assert_ne!(original, 23.0);
+    assert_eq!(engine.state().layers.as_ptr(), layers);
+    assert_eq!(engine.state().brushes.as_ptr(), brushes);
+    assert!(engine.state().canvas_controls == controls);
+    assert_eq!(misarin_bridge_overlay_revision(), hidden);
+
+    pointer(POINTER_HOVER);
+    assert_eq!(misarin_bridge_overlay_revision(), hidden + 1);
+    assert_eq!(cursor(), 23.0);
+    pointer(POINTER_HOVER);
+    engine.set_eraser_size(42.0).unwrap();
+    misarin_bridge_frame_tick(33.33);
+    engine.wake();
+    assert!(engine.quiet());
+    assert_eq!(engine.state().brush_size_display.size, 23.0);
+    engine.set_pen_size(23.0).unwrap();
+    assert_eq!(misarin_bridge_overlay_revision(), hidden + 1);
+    engine.set_pen_size(26.0).unwrap();
+    assert_eq!(misarin_bridge_overlay_revision(), hidden + 2);
+    assert_eq!(cursor(), 26.0);
+
+    pointer(POINTER_CANCEL);
+    let outside = misarin_bridge_overlay_revision();
+    engine.step_brush_preset(true).unwrap();
+    assert_eq!(misarin_bridge_overlay_revision(), outside);
+    pointer(POINTER_HOVER);
+    assert_eq!(misarin_bridge_overlay_revision(), outside + 1);
+    assert_eq!(cursor(), engine.state().tools.pen_size);
+    assert_eq!(misarin_bridge_pixel_revision(), pixels);
+    drop(engine);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn diameter_drag_publishes_once_per_frame_and_release_wins() {
+    let _guard = TEST_BRIDGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("diameter_frame");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.set_pen_size(12.0).unwrap();
+    let history = engine.state().undo_count;
+    let pixels = misarin_bridge_pixel_revision();
+    let overlay = misarin_bridge_overlay_revision();
+    let canvas = engine.state().canvas_revision;
+    let layers = engine.state().layers.as_ptr();
+    for pos in 1..=100 {
+        engine.preview_brush_size_pos(CanvasTool::Pen, f64::from(pos)).unwrap();
+    }
+    assert_eq!(engine.state().tools.pen_size, 12.0);
+    let actual = engine.shared_core().lock().unwrap().prefs.pen_stroke_width;
+    assert_ne!(actual, 12.0);
+    misarin_bridge_frame_tick(0.0);
+    engine.wake();
+    assert!(!engine.quiet());
+    assert_eq!(engine.state().tools.pen_size, actual);
+    assert_eq!(engine.state().tools.pen_size_pos, 100.0);
+    assert_eq!(engine.state().brush_size_display.pos, 100.0);
+    misarin_bridge_frame_tick(16.67);
+    engine.wake();
+    assert!(engine.quiet());
+
+    // A release between display callbacks must never be replaced by an earlier move.
+    engine.preview_brush_size_pos(CanvasTool::Pen, 90.0).unwrap();
+    engine.set_pen_size_pos(0.0).unwrap();
+    let committed = engine.state().tools.pen_size;
+    assert_eq!(engine.state().tools.pen_size_pos, 0.0);
+    assert_eq!(engine.shared_core().lock().unwrap().prefs.pen_stroke_width, committed);
+    assert_eq!(engine.state().brush_size_display.pos, 100.0);
+    misarin_bridge_frame_tick(33.33);
+    engine.wake();
+    assert_eq!(engine.state().tools.pen_size, committed);
+    assert_eq!(engine.state().brush_size_display.size, committed);
+    assert_eq!(engine.state().brush_size_display.pos, 0.0);
+    assert!(!engine.quiet());
+    misarin_bridge_frame_tick(50.0);
+    engine.wake();
+    assert!(engine.quiet());
+    assert_eq!(engine.state().layers.as_ptr(), layers);
+    assert_eq!(engine.state().undo_count, history);
+    assert_eq!(engine.state().canvas_revision, canvas);
+    assert_eq!(misarin_bridge_pixel_revision(), pixels);
+    assert_eq!(misarin_bridge_overlay_revision(), overlay);
+    drop(engine);
+    let reopened = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    assert_eq!(reopened.state().tools.pen_size, committed);
+    drop(reopened);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn every_diameter_track_matches_its_commit_even_with_a_perf_sample() {
+    let _guard = TEST_BRIDGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("all_tracks");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    let controls = engine.state().canvas_controls.clone();
+    let layers = engine.state().layers.as_ptr();
+    let canvas = engine.state().canvas_revision;
+    let overlay = misarin_bridge_overlay_revision();
+    let mut t = 0.0;
+    macro_rules! track {
+        ($tool:ident, $commit:ident, $value:ident) => {{
+            let before = engine.state().tools.$value;
+            engine.preview_brush_size_pos(CanvasTool::$tool, 71.0).unwrap();
+            t += 17.0;
+            misarin_bridge_frame_tick(t);
+            misarin_bridge_report_perf(580, 17241);
+            engine.wake();
+            let preview = engine.state().tools.$value;
+            assert_ne!(preview, before);
+            engine.$commit(71.0).unwrap();
+            assert_eq!(engine.state().tools.$value, preview);
+            assert_eq!(engine.state().perf.fps, 58.0);
+            assert_eq!(engine.state().canvas_revision, canvas);
+            assert!(engine.state().canvas_controls == controls);
+            assert_eq!(engine.state().layers.as_ptr(), layers);
+            assert_eq!(misarin_bridge_overlay_revision(), overlay);
+        }};
+    }
+    track!(Pen, set_pen_size_pos, pen_size);
+    track!(Eraser, set_eraser_size_pos, eraser_size);
+    track!(Spray, set_spray_size_pos, spray_size);
+    track!(Smudge, set_smudge_size_pos, smudge_size);
+    track!(Liquify, set_liquify_size_pos, liquify_size);
+    track!(SelectionPen, set_selection_pen_size_pos, selection_pen_size);
+    drop(engine);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn switching_tools_presents_the_current_diameter_even_before_the_pending_frame() {
+    let _guard = TEST_BRIDGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("displayed_diameter");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.set_global_eraser_mode(true).unwrap();
+    engine.set_smudge_strength_pct(74.0).unwrap();
+    engine.set_liquify_strength_pct(55.0).unwrap();
+    engine.set_stabilizer_strength(0.31).unwrap();
+    let options = engine.state().brush_options.clone();
+    assert!(options.global_eraser_mode);
+    assert_eq!(options.smudge_strength_pct, 74);
+    assert_eq!(options.liquify_strength_pct, 55);
+    assert_eq!(options.stabilizer_pct, 31);
+    engine.set_pen_size(11.5).unwrap();
+    engine.set_eraser_size(26.0).unwrap();
+    engine.set_spray_size_pos(45.0).unwrap();
+    engine.set_smudge_size_pos(60.0).unwrap();
+    engine.set_liquify_size_pos(78.0).unwrap();
+    engine.set_selection_pen_size_pos(91.0).unwrap();
+    macro_rules! check {
+        ($tool:ident, $size:ident, $pos:ident) => {{
+            engine.select_tool(CanvasTool::$tool).unwrap();
+            let state = engine.state();
+            assert_eq!(state.canvas_controls.active_tool, CanvasTool::$tool);
+            assert!(state.brush_options == options);
+            assert_eq!(state.brush_size_display.size, state.tools.$size);
+            assert_eq!(state.brush_size_display.pos, state.tools.$pos);
+        }};
+    }
+    check!(Eraser, eraser_size, eraser_size_pos);
+    misarin_bridge_frame_tick(0.0);
+    engine.wake();
+    assert!(engine.quiet());
+    assert_eq!(engine.state().brush_size_display.size, 26.0);
+    check!(Spray, spray_size, spray_size_pos);
+    check!(Smudge, smudge_size, smudge_size_pos);
+    check!(Liquify, liquify_size, liquify_size_pos);
+    check!(SelectionPen, selection_pen_size, selection_pen_size_pos);
+    check!(PerspectivePen, pen_size, pen_size_pos);
+    check!(CurvePen, pen_size, pen_size_pos);
+    check!(Pen, pen_size, pen_size_pos);
+    assert_eq!(engine.state().brush_size_display.label, "11.5");
+    drop(engine);
+    let _ = fs::remove_dir_all(dir);
+}

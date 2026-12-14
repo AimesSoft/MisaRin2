@@ -29,7 +29,8 @@ bindings! {
     tool_spray, "j", ["喷枪", "噴槍", "Spray", "エアブラシ", "에어브러시"];
     tool_smudge, "u", ["涂抹", "塗抹", "Smudge", "指先", "문지르기"];
     tool_liquify, "l", ["液化", "液化", "Liquify", "ゆがみ", "유동화"];
-    tool_curve_pen, "p", ["曲线钢笔", "曲線鋼筆", "Curve Pen", "曲線ペン", "곡선 펜"];
+    tool_curve_pen, "c", ["曲线笔", "曲線筆", "Curve Brush", "曲線ブラシ", "곡선 브러시"];
+    tool_vector_pen, "p", ["钢笔", "鋼筆", "Pen Tool", "ペン", "펜 도구"];
     tool_shape, "r", ["形状", "形狀", "Shape", "図形", "도형"];
     tool_eraser, "e", ["橡皮擦", "橡皮擦", "Eraser", "消しゴム", "지우개"];
     tool_bucket, "g", ["油漆桶", "油漆桶", "Bucket", "塗りつぶし", "채우기"];

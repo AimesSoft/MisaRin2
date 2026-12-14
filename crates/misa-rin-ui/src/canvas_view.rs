@@ -33,12 +33,12 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                 NativeValue(name: canvas_height, value: app.canvas_height)
                 NativeValue(name: zoom, value: app.view.zoom)
                 NativeValue(name: rotation_deg, value: app.view.rotation_deg)
-                NativeValue(name: revision, value: app.perf.canvas_revision)
+                NativeValue(name: revision, value: app.canvas_revision)
                 NativeValue(name: show_pixel_grid, value: app.view.pixel_grid_visible)
                 NativeValue(name: monochrome_preview, value: app.view.black_white_preview)
                 NativeValue(name: mirror_preview, value: app.view.mirror_preview)
-                NativeValue(name: touch_drawing_enabled, value: app.tools.touch_drawing_enabled)
-                NativeValue(name: stylus_pressure_enabled, value: app.tools.stylus_pressure_enabled)
+                NativeValue(name: touch_drawing_enabled, value: app.canvas_controls.touch_drawing_enabled)
+                NativeValue(name: stylus_pressure_enabled, value: app.canvas_controls.stylus_pressure_enabled)
                 NativeValue(name: dark_brightness, value: app.preferences.dark_brightness)
                 NativeValue(name: canvas_filter_mode, value: app.preferences.canvas_filter_mode_code)
 
@@ -199,59 +199,8 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
             // Contextual floating overlays inside the canvas stage
             Column(gap: 6, padding: 8) {
                 // 1. Performance & stroke latency telemetry HUD
-                if app.perf.enabled && app.perf.fps > 0.0 {
-                    Row(gap: 0, align: top) {
-                        Spacer
-                        Stack(variant: hud_panel) {
-                            Row(gap: 8, padding_x: 10, padding_y: 4, align: center) {
-                                Text(
-                                    content: tr! {
-                                        "zh-Hans" => "FPS {fps} · CPU {cpu}% · 延迟 {lat} · Rev {rev}",
-                                        "zh-Hant" => "FPS {fps} · CPU {cpu}% · 延遲 {lat} · Rev {rev}",
-                                        "en" => "FPS {fps} · CPU {cpu}% · Latency {lat} · Rev {rev}",
-                                        "ja" => "FPS {fps} · CPU {cpu}% · 遅延 {lat} · Rev {rev}",
-                                        "ko" => "FPS {fps} · CPU {cpu}% · 지연 {lat} · Rev {rev}";
-                                        fps: app.perf.fps,
-                                        cpu: app.perf.cpu_percent,
-                                        lat: app.perf.stroke_latency_label,
-                                        rev: app.perf.canvas_revision
-                                    },
-                                    style: code,
-                                    lines: 1,
-                                )
-                                Tooltip(
-                                    content: tr! {
-                                        "zh-Hans" => "关闭性能监控浮层",
-                                        "zh-Hant" => "關閉效能監控浮層",
-                                        "en" => "Close Performance HUD",
-                                        "ja" => "パフォーマンス表示を閉じる",
-                                        "ko" => "성능 오버레이 닫기"
-                                    },
-                                    detail: tr! {
-                                        "zh-Hans" => "隐藏画布顶部的帧率、CPU 占用与笔触延迟实时统计条。",
-                                        "zh-Hant" => "隱藏畫布頂部的幀率、CPU 佔用與筆觸延遲即時統計列。",
-                                        "en" => "Hide the live FPS, CPU usage, and stroke latency overlay strip on the canvas.",
-                                        "ja" => "キャンバス上部の FPS・CPU 使用率・ストローク遅延の計測バーを非表示にします。",
-                                        "ko" => "캔버스 상단의 실시간 FPS, CPU 사용률 및 브러시 지연 표시줄을 숨깁니다."
-                                    },
-                                ) {
-                                    IconButton(
-                                        id: hud_close_perf,
-                                        icon: "xmark",
-                                        font_size: 11,
-                                        prominence: plain,
-                                        label: tr! {
-                                            "zh-Hans" => "关闭性能浮层",
-                                            "zh-Hant" => "關閉效能浮層",
-                                            "en" => "Close Performance HUD",
-                                            "ja" => "パフォーマンス表示を閉じる",
-                                            "ko" => "성능 오버레이 닫기"
-                                        },
-                                    ) => app.set_perf_overlay(false)
-                                }
-                            }
-                        }
-                    }
+                if app.canvas_controls.perf_overlay_enabled {
+                    performance_hud(app: app)
                 }
 
                 // 2. 10-handle Free Transform bar (Cmd/Ctrl+T)
@@ -266,7 +215,7 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                 }
 
                 // 4. Manga Horizontal / Vertical Text Tool lightweight WYSIWYG session strip
-                if app.tools.active_tool == CanvasTool::Text && app.text_tool.session_active {
+                if app.canvas_controls.active_tool == CanvasTool::Text && app.text_tool.session_active {
                     text_tool_overlay_bar(app: app)
                 }
 
@@ -276,8 +225,72 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                 }
             }
 
-            // 6. Canvas-embedded draggable external plugin floating cards (multi-instance 3D / tools)
-            plugin_floating_cards_overlay(app: app)
+            // 6. Touch/mobile fallback: canvas-embedded draggable external plugin floating cards
+            // (Desktop platforms host floating cards in multi-instance borderless OS utility windows.)
+            if window.touch {
+                plugin_floating_cards_overlay(app: app)
+            }
+        }
+    }
+}
+
+/// Keep half-second samples local to the readout, outside the native canvas view.
+#[component]
+pub fn performance_hud(app: misarin::Client) -> impl View {
+    ui! {
+        if app.perf.fps > 0.0 {
+            Row(gap: 0, align: top) {
+                Spacer
+                Stack(variant: hud_panel) {
+                    Row(gap: 8, padding_x: 10, padding_y: 4, align: center) {
+                        Text(
+                            content: tr! {
+                                "zh-Hans" => "FPS {fps} · CPU {cpu}% · 延迟 {lat} · Rev {rev}",
+                                "zh-Hant" => "FPS {fps} · CPU {cpu}% · 延遲 {lat} · Rev {rev}",
+                                "en" => "FPS {fps} · CPU {cpu}% · Latency {lat} · Rev {rev}",
+                                "ja" => "FPS {fps} · CPU {cpu}% · 遅延 {lat} · Rev {rev}",
+                                "ko" => "FPS {fps} · CPU {cpu}% · 지연 {lat} · Rev {rev}";
+                                fps: app.perf.fps,
+                                cpu: app.perf.cpu_percent,
+                                lat: app.perf.stroke_latency_label,
+                                rev: app.perf.canvas_revision
+                            },
+                            style: code,
+                            lines: 1,
+                        )
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "关闭性能监控浮层",
+                                "zh-Hant" => "關閉效能監控浮層",
+                                "en" => "Close Performance HUD",
+                                "ja" => "パフォーマンス表示を閉じる",
+                                "ko" => "성능 오버레이 닫기"
+                            },
+                            detail: tr! {
+                                "zh-Hans" => "隐藏画布顶部的帧率、CPU 占用与笔触延迟实时统计条。",
+                                "zh-Hant" => "隱藏畫布頂部的幀率、CPU 佔用與筆觸延遲即時統計列。",
+                                "en" => "Hide the live FPS, CPU usage, and stroke latency overlay strip on the canvas.",
+                                "ja" => "キャンバス上部の FPS・CPU 使用率・ストローク遅延の計測バーを非表示にします。",
+                                "ko" => "캔버스 상단의 실시간 FPS, CPU 사용률 및 브러시 지연 표시줄을 숨깁니다."
+                            },
+                        ) {
+                            IconButton(
+                                id: hud_close_perf,
+                                icon: "xmark",
+                                font_size: 11,
+                                prominence: plain,
+                                label: tr! {
+                                    "zh-Hans" => "关闭性能浮层",
+                                    "zh-Hant" => "關閉效能浮層",
+                                    "en" => "Close Performance HUD",
+                                    "ja" => "パフォーマンス表示を閉じる",
+                                    "ko" => "성능 오버레이 닫기"
+                                },
+                            ) => app.set_perf_overlay(false)
+                        }
+                    }
+                }
+            }
         }
     }
 }

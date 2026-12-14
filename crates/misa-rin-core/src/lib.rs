@@ -21,6 +21,7 @@ pub mod plugin_store;
 pub(crate) mod preferences_search;
 mod shortcuts;
 pub mod text_editor;
+pub mod vector_pen;
 #[cfg(target_family = "wasm")]
 pub(crate) mod web_plugin_bridge;
 

@@ -239,6 +239,38 @@ fn delayed_tablet_takes_over_and_keeps_its_last_reading() {
 }
 
 #[test]
+fn zero_pressure_mouse_down_promoted_to_pen_keeps_the_original_tip() {
+    with_brush(|core| {
+        core.prefs.simulate_pen_pressure = false;
+        let mut events = input(
+            &[(24., 56., 10.), (90., 56., 26.), (155., 56., 42.), (226., 56., 58.)],
+            DEVICE_STYLUS,
+        );
+        for (event, p) in events.iter_mut().zip([0.0, 0.74, 0.92, 0.0]) {
+            event.pressure = p;
+        }
+        for streamline in [0.0, 1.0] {
+            core.prefs.streamline_strength = streamline;
+            events[0].device = DEVICE_STYLUS;
+            let expected = draw(core, &events);
+            events[0].device = DEVICE_MOUSE;
+            same_pixels(&expected, &draw(core, &events));
+            let mut mouse = events.clone();
+            for event in &mut mouse {
+                event.device = DEVICE_MOUSE;
+                event.pressure = 0.0;
+            }
+            let full = draw(core, &mouse);
+            assert_ne!(full, expected);
+            for event in &mut mouse {
+                event.pressure = 1.0;
+            }
+            same_pixels(&full, &draw(core, &mouse));
+        }
+    });
+}
+
+#[test]
 fn recording_keeps_raw_pressure_and_same_position_contacts() {
     use misa_rin_formats::actions::ActionStepKind;
     use misa_rin_protocol::misarin::ActionLabelColor;

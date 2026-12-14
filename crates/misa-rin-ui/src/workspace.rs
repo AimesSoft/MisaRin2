@@ -156,7 +156,7 @@ pub fn studio_workspace(
 pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Stack {
-            // Global single-key tool shortcuts (all 17 tools) + 3 view proof keys + colors + command palette
+            // Global single-key tool shortcuts (all 18 tools) + 3 view proof keys + colors + command palette
             Shortcut(key: app.keymap.brush_smaller, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active && !app.free_transform.active) => app.step_brush_preset(false)
             Shortcut(key: app.keymap.brush_larger, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active && !app.free_transform.active) => app.step_brush_preset(true)
             Shortcut(key: app.keymap.tool_layer_adjust, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::LayerAdjust)
@@ -166,6 +166,7 @@ pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) 
             Shortcut(key: app.keymap.tool_smudge, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Smudge)
             Shortcut(key: app.keymap.tool_liquify, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Liquify)
             Shortcut(key: app.keymap.tool_curve_pen, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::CurvePen)
+            Shortcut(key: app.keymap.tool_vector_pen, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::VectorPen)
             Shortcut(key: app.keymap.tool_shape, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Shape)
             Shortcut(key: app.keymap.tool_eraser, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Eraser)
             Shortcut(key: app.keymap.tool_bucket, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Bucket)
@@ -189,11 +190,16 @@ pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) 
             Shortcut(key: "escape", enabled: draft.palette_dialog_open && app.active_dialog == DialogKind::None) => draft.palette_dialog_open.set(false)
             Shortcut(key: "escape", enabled: app.free_transform.active && app.active_dialog == DialogKind::None) => app.cancel_free_transform()
             Shortcut(key: "escape", enabled: app.filter_session.active && (app.active_dialog == DialogKind::None || app.active_dialog == DialogKind::Filter)) => app.cancel_filter()
-            Shortcut(key: "escape", enabled: app.tools.active_tool == CanvasTool::Text && app.text_tool.session_active && !app.text_tool.has_preedit && app.active_dialog == DialogKind::None && !draft.command_palette_open) => app.cancel_text_session()
-            Shortcut(key: "cmd+return", enabled: app.tools.active_tool == CanvasTool::Text && app.text_tool.session_active && app.active_dialog == DialogKind::None && !draft.command_palette_open) => app.commit_text_session()
-            Shortcut(key: "escape", enabled: app.tools.active_tool == CanvasTool::CurvePen && app.tools.curve_point_count > 0 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.free_transform.active && !app.filter_session.active) => app.curve_pen_clear()
-            Shortcut(key: "delete", enabled: app.selection.has_selection && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.free_transform.active && !app.text_tool.session_active) => app.delete_selection_pixels()
-            Shortcut(key: "delete", enabled: !app.selection.has_selection && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.free_transform.active && app.tools.active_tool != CanvasTool::Text && !app.text_tool.session_active) => app.clear_layer(app.selected_layer_id)
+            Shortcut(key: "escape", enabled: app.canvas_controls.active_tool == CanvasTool::Text && app.text_tool.session_active && !app.text_tool.has_preedit && app.active_dialog == DialogKind::None && !draft.command_palette_open) => app.cancel_text_session()
+            Shortcut(key: "cmd+return", enabled: app.canvas_controls.active_tool == CanvasTool::Text && app.text_tool.session_active && app.active_dialog == DialogKind::None && !draft.command_palette_open) => app.commit_text_session()
+            Shortcut(key: "escape", enabled: app.canvas_controls.active_tool == CanvasTool::CurvePen && app.canvas_controls.curve_point_count > 0 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !app.free_transform.active && !app.filter_session.active) => app.curve_pen_clear()
+            Shortcut(key: "cmd+return", enabled: app.canvas_controls.active_tool == CanvasTool::VectorPen && app.tools.vector_pen_anchor_count > 0 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active && !app.free_transform.active && !app.filter_session.active) => app.vector_pen_make_selection(false)
+            Shortcut(key: "cmd+shift+return", enabled: app.canvas_controls.active_tool == CanvasTool::VectorPen && app.tools.vector_pen_anchor_count > 0 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active && !app.free_transform.active && !app.filter_session.active) => app.vector_pen_make_selection(true)
+            Shortcut(key: "return", enabled: app.canvas_controls.active_tool == CanvasTool::VectorPen && app.tools.vector_pen_anchor_count > 0 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active && !app.free_transform.active && !app.filter_session.active) => app.vector_pen_commit()
+            Shortcut(key: "delete", enabled: app.canvas_controls.active_tool == CanvasTool::VectorPen && app.tools.vector_pen_anchor_count > 0 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active && !app.free_transform.active && !app.filter_session.active) => app.vector_pen_delete_anchor()
+            Shortcut(key: "escape", enabled: app.canvas_controls.active_tool == CanvasTool::VectorPen && app.tools.vector_pen_anchor_count > 0 && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active && !app.free_transform.active && !app.filter_session.active) => app.vector_pen_clear()
+            Shortcut(key: "delete", enabled: app.selection.has_selection && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.free_transform.active && !app.text_tool.session_active && !(app.canvas_controls.active_tool == CanvasTool::VectorPen && app.tools.vector_pen_anchor_count > 0)) => app.delete_selection_pixels()
+            Shortcut(key: "delete", enabled: !app.selection.has_selection && app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.free_transform.active && app.canvas_controls.active_tool != CanvasTool::Text && !app.text_tool.session_active && !(app.canvas_controls.active_tool == CanvasTool::VectorPen && app.tools.vector_pen_anchor_count > 0)) => app.clear_layer(app.selected_layer_id)
 
             // Dynamic user-bound Action shortcuts
             ForEach(items: app.actions.shortcut_slots, key: action_id) |slot| {
@@ -654,22 +660,7 @@ pub fn phone_workspace(
                             lines: 1,
                         )
                         Divider
-                        if app.perf.fps > 0.0 {
-                            Text(
-                                content: tr! {
-                                    "zh-Hans" => "{fps} FPS · {lat}",
-                                    "zh-Hant" => "{fps} FPS · {lat}",
-                                    "en" => "{fps} FPS · {lat}",
-                                    "ja" => "{fps} FPS · {lat}",
-                                    "ko" => "{fps} FPS · {lat}";
-                                    fps: app.perf.fps,
-                                    lat: app.perf.stroke_latency_label
-                                },
-                                style: code,
-                                emphasis: secondary,
-                                lines: 1,
-                            )
-                        }
+                        phone_performance_text(app: app)
                         Spacer
                         Text(
                             content: tr! {
@@ -678,7 +669,7 @@ pub fn phone_workspace(
                                 "en" => "{t}",
                                 "ja" => "{t}",
                                 "ko" => "{t}";
-                                t: app.tools.active_tool
+                                t: app.canvas_controls.active_tool
                             },
                             style: caption2,
                             emphasis: secondary,
@@ -962,59 +953,9 @@ pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                     lines: 1,
                 )
                 Divider
-                Text(
-                    content: tr! {
-                        "zh-Hans" => "历史 {u}/{r}",
-                        "zh-Hant" => "歷史 {u}/{r}",
-                        "en" => "History {u}/{r}",
-                        "ja" => "履歴 {u}/{r}",
-                        "ko" => "기록 {u}/{r}";
-                        u: app.undo_count,
-                        r: app.redo_count
-                    },
-                    style: code,
-                    emphasis: secondary,
-                    lines: 1,
-                )
+                history_status(app: app)
                 Divider
-                Tooltip(
-                    content: tr! {
-                        "zh-Hans" => "帧率与笔触延迟", "zh-Hant" => "幀率與筆觸延遲",
-                        "en" => "Frame Rate and Stroke Latency", "ja" => "フレームレートと描画遅延", "ko" => "프레임 속도 및 획 지연"
-                    },
-                    detail: tr! {
-                        "zh-Hans" => "帧率和帧间隔按最近半秒的界面刷新回调计算。笔触延迟是引擎处理最近一次绘画输入的耗时，不含屏幕显示时间。",
-                        "zh-Hant" => "幀率與幀間隔依最近半秒的介面更新回呼計算。筆觸延遲是引擎處理最近一次繪畫輸入的耗時，不含螢幕顯示時間。",
-                        "en" => "Frame rate and interval use the last half second of display callbacks. Stroke latency measures the last paint input processed by the engine, excluding display time.",
-                        "ja" => "直近の0.5秒の画面更新からフレームレートと間隔を算出します。描画遅延は最後の描画入力の処理時間で、画面表示時間は含みません。",
-                        "ko" => "최근 0.5초의 화면 갱신을 기준으로 프레임 속도와 간격을 계산합니다. 획 지연은 화면 표시 시간을 제외한 마지막 그리기 입력 처리 시간입니다."
-                    },
-                ) {
-                    Row(gap: 0, align: center) {
-                        if app.perf.fps > 0.0 {
-                            Text(
-                                content: tr! {
-                                    "zh-Hans" => "{fps} FPS · {frame} ms/帧 · 笔触延迟 {lat}",
-                                    "zh-Hant" => "{fps} FPS · {frame} ms/幀 · 筆觸延遲 {lat}",
-                                    "en" => "{fps} FPS · {frame} ms/frame · Stroke latency {lat}",
-                                    "ja" => "{fps} FPS · {frame} ms/フレーム · 描画遅延 {lat}",
-                                    "ko" => "{fps} FPS · {frame} ms/프레임 · 획 지연 {lat}";
-                                    fps: app.perf.fps,
-                                    frame: app.perf.frame_interval_ms,
-                                    lat: app.perf.stroke_latency_label
-                                },
-                                style: code,
-                                emphasis: secondary,
-                                lines: 1,
-                            )
-                        } else {
-                            Text(
-                                content: tr! { "zh-Hans" => "— FPS", "zh-Hant" => "— FPS", "en" => "— FPS", "ja" => "— FPS", "ko" => "— FPS" },
-                                style: code, emphasis: secondary, lines: 1,
-                            )
-                        }
-                    }
-                }
+                performance_status(app: app)
                 if app.status_notice != "" {
                     Text(content: app.status_notice, style: caption2, emphasis: secondary, lines: 1)
                 }
@@ -1092,6 +1033,101 @@ pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                     ) => app.toggle_panel("right")
                 }
             }
+        }
+    }
+}
+
+#[component]
+pub fn phone_performance_text(app: misarin::Client) -> impl View {
+    ui! {
+        if app.perf.fps > 0.0 {
+            Text(
+                content: tr! {
+                    "zh-Hans" => "{fps} FPS · {lat}",
+                    "zh-Hant" => "{fps} FPS · {lat}",
+                    "en" => "{fps} FPS · {lat}",
+                    "ja" => "{fps} FPS · {lat}",
+                    "ko" => "{fps} FPS · {lat}";
+                    fps: app.perf.fps,
+                    lat: app.perf.stroke_latency_label
+                },
+                style: code,
+                emphasis: secondary,
+                lines: 1,
+            )
+        }
+    }
+}
+
+/// Undo counts change after each stroke. Only invalidate the counter text.
+#[component]
+pub fn history_status(app: misarin::Client) -> impl View {
+    ui! {
+        Text(
+            content: tr! {
+                "zh-Hans" => "历史 {u}/{r}",
+                "zh-Hant" => "歷史 {u}/{r}",
+                "en" => "History {u}/{r}",
+                "ja" => "履歴 {u}/{r}",
+                "ko" => "기록 {u}/{r}";
+                u: app.undo_count,
+                r: app.redo_count
+            },
+            style: code,
+            emphasis: secondary,
+            lines: 1,
+        )
+    }
+}
+
+#[component]
+pub fn performance_status(app: misarin::Client) -> impl View {
+    ui! {
+        Tooltip(
+            content: tr! {
+                "zh-Hans" => "帧率与笔触延迟", "zh-Hant" => "幀率與筆觸延遲",
+                "en" => "Frame Rate and Stroke Latency", "ja" => "フレームレートと描画遅延", "ko" => "프레임 속도 및 획 지연"
+            },
+            detail: tr! {
+                "zh-Hans" => "帧率和帧间隔按最近半秒的界面刷新回调计算。笔触延迟是引擎处理最近一次绘画输入的耗时，不含屏幕显示时间。",
+                "zh-Hant" => "幀率與幀間隔依最近半秒的介面更新回呼計算。筆觸延遲是引擎處理最近一次繪畫輸入的耗時，不含螢幕顯示時間。",
+                "en" => "Frame rate and interval use the last half second of display callbacks. Stroke latency measures the last paint input processed by the engine, excluding display time.",
+                "ja" => "直近の0.5秒の画面更新からフレームレートと間隔を算出します。描画遅延は最後の描画入力の処理時間で、画面表示時間は含みません。",
+                "ko" => "최근 0.5초의 화면 갱신을 기준으로 프레임 속도와 간격을 계산합니다. 획 지연은 화면 표시 시간을 제외한 마지막 그리기 입력 처리 시간입니다."
+            },
+        ) {
+            Row(gap: 0, align: center) {
+                performance_values(app: app)
+            }
+        }
+    }
+}
+
+/// Keep the tooltip and its layout outside the frequently changing text.
+#[component]
+pub fn performance_values(app: misarin::Client) -> impl View {
+    ui! {
+        if app.perf.fps > 0.0 {
+            Text(
+                content: tr! {
+                    "zh-Hans" => "{fps} FPS · {frame} ms/帧 · 笔触延迟 {lat}",
+                    "zh-Hant" => "{fps} FPS · {frame} ms/幀 · 筆觸延遲 {lat}",
+                    "en" => "{fps} FPS · {frame} ms/frame · Stroke latency {lat}",
+                    "ja" => "{fps} FPS · {frame} ms/フレーム · 描画遅延 {lat}",
+                    "ko" => "{fps} FPS · {frame} ms/프레임 · 획 지연 {lat}";
+                    fps: app.perf.fps,
+                    frame: app.perf.frame_interval_ms,
+                    lat: app.perf.stroke_latency_label
+                },
+                style: code,
+                emphasis: secondary,
+                lines: 1,
+            )
+        } else {
+            Text(
+                content: tr! { "zh-Hans" => "— FPS", "zh-Hant" => "— FPS", "en" => "— FPS", "ja" => "— FPS", "ko" => "— FPS" },
+                style: code, emphasis: secondary, lines: 1,
+            )
         }
     }
 }

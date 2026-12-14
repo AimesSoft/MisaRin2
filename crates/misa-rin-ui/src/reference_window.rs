@@ -1,17 +1,20 @@
 //! Floating Reference Image utility window (`Window(id: reference_window)`).
 //!
-//! Layout follows `let-layout-explain`: native titlebar `Toolbar` hosts all actions
-//! (no wasted top strip), multi-card switcher strip appears only when `reference_card_count > 1`,
+//! Layout follows `let-layout-explain`: compact 30px borderless custom header bar with
+//! `WindowDragArea`, flat icon actions, always-on-top pin toggle & close button;
+//! multi-card switcher strip appears only when `reference_card_count > 1`;
 //! full-bleed `NativeView(id: reference_viewer)` fills the entire canvas below, and a minimal
 //! two-button empty state shows when no reference image is loaded.
 
 use crate::state::ReferenceWindowDraft;
+use crate::AppWindows;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, CanvasTool};
 
 #[component]
 pub fn reference_window_body(
     app: misarin::Client,
+    windows: AppWindows,
     #[session] ref_draft: ReferenceWindowDraft,
 ) -> impl View {
     ui! {
@@ -20,112 +23,343 @@ pub fn reference_window_body(
                 Watch(value: ref_draft.ref_pick_trigger) => app.import_reference_image(src.url)
             }
 
-            // Native titlebar trailing toolbar (no extra vertical bar below titlebar)
-            Toolbar {
-                IconButton(
-                    id: ref_win_snap,
-                    icon: "assets/icons/camera.svg",
-                    label: tr! {
-                        "zh-Hans" => "创建实时画布参考",
-                        "zh-Hant" => "建立即時畫布參考",
-                        "en" => "Live Canvas Reference",
-                        "ja" => "キャンバス参照を作成",
-                        "ko" => "실시간 캔버스 레퍼런스"
-                    },
-                ) => app.add_reference_from_canvas()
-                IconButton(
-                    id: ref_win_import,
-                    icon: "assets/icons/folder.svg",
-                    pick: ref_draft.ref_image_file,
-                    files: "picture",
-                    label: tr! {
-                        "zh-Hans" => "导入参考图像…",
-                        "zh-Hant" => "匯入參考圖像…",
-                        "en" => "Import Reference Image…",
-                        "ja" => "参照画像を読み込み…",
-                        "ko" => "레퍼런스 이미지 가져오기…"
-                    },
-                ) => ref_draft.ref_pick_trigger.add(1)
-                if ref_draft.eyedropper_active || app.tools.active_tool == CanvasTool::Eyedropper {
-                    IconButton(
-                        id: ref_win_eyedrop_on,
-                        icon: "assets/icons/tool_eyedropper.svg",
-                        prominence: prominent,
-                        enabled: app.active_reference_id != "",
-                        label: tr! {
-                            "zh-Hans" => "退出吸管取色",
-                            "zh-Hant" => "退出吸管取色",
-                            "en" => "Exit Eyedropper",
-                            "ja" => "スポイト終了",
-                            "ko" => "스포이드 종료"
-                        },
-                    ) => ref_draft.eyedropper_active.toggle()
-                } else {
-                    IconButton(
-                        id: ref_win_eyedrop_off,
-                        icon: "assets/icons/tool_eyedropper.svg",
-                        enabled: app.active_reference_id != "",
-                        label: tr! {
-                            "zh-Hans" => "吸管取色（按住 Alt 临时取色）",
-                            "zh-Hant" => "吸管取色（按住 Alt 暫時取色）",
-                            "en" => "Eyedropper (Hold Alt to sample)",
-                            "ja" => "スポイト（Alt キーで一時取色）",
-                            "ko" => "스포이드 (Alt 키로 임시 추출)"
-                        },
-                    ) => ref_draft.eyedropper_active.toggle()
+            Column(gap: 0) {
+                // Compact 30px borderless header bar: drag handle + flat tools + pin + close
+                Stack(variant: floating_card_header, height: 30) {
+                    Row(gap: 2, padding_x: 4, padding_y: 0, height: 30, align: center) {
+                        WindowDragArea {
+                            Row(gap: 5, padding_x: 4, height: 30, align: center) {
+                                Label(
+                                    title: tr! {
+                                        "zh-Hans" => "拖拽移动窗口",
+                                        "zh-Hant" => "拖曳移動視窗",
+                                        "en" => "Drag Window",
+                                        "ja" => "ウィンドウを移動",
+                                        "ko" => "창 이동"
+                                    },
+                                    icon: "assets/icons/grip.svg",
+                                    font_size: 12,
+                                    color: icon.secondary,
+                                    display: icon,
+                                )
+                                Text(
+                                    content: tr! {
+                                        "zh-Hans" => "参考图像",
+                                        "zh-Hant" => "參考圖像",
+                                        "en" => "Reference",
+                                        "ja" => "参照画像",
+                                        "ko" => "레퍼런스"
+                                    },
+                                    style: caption,
+                                    bold: true,
+                                    lines: 1,
+                                )
+                                Spacer
+                            }
+                        }
+
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "创建实时画布参考",
+                                "zh-Hant" => "建立即時畫布參考",
+                                "en" => "Live Canvas Reference",
+                                "ja" => "キャンバス参照を作成",
+                                "ko" => "실시간 캔버스 레퍼런스"
+                            },
+                        ) {
+                            IconButton(
+                                id: ref_win_snap,
+                                icon: "assets/icons/camera.svg",
+                                font_size: 11,
+                                height: 24,
+                                prominence: plain,
+                                variant: sharp_tool,
+                                label: tr! {
+                                    "zh-Hans" => "创建实时画布参考",
+                                    "zh-Hant" => "建立即時畫布參考",
+                                    "en" => "Live Canvas Reference",
+                                    "ja" => "キャンバス参照を作成",
+                                    "ko" => "실시간 캔버스 레퍼런스"
+                                },
+                            ) => app.add_reference_from_canvas()
+                        }
+
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "导入参考图像…",
+                                "zh-Hant" => "匯入參考圖像…",
+                                "en" => "Import Reference Image…",
+                                "ja" => "参照画像を読み込み…",
+                                "ko" => "레퍼런스 이미지 가져오기…"
+                            },
+                        ) {
+                            IconButton(
+                                id: ref_win_import,
+                                icon: "assets/icons/folder.svg",
+                                font_size: 11,
+                                height: 24,
+                                prominence: plain,
+                                variant: sharp_tool,
+                                pick: ref_draft.ref_image_file,
+                                files: "picture",
+                                label: tr! {
+                                    "zh-Hans" => "导入参考图像…",
+                                    "zh-Hant" => "匯入參考圖像…",
+                                    "en" => "Import Reference Image…",
+                                    "ja" => "参照画像を読み込み…",
+                                    "ko" => "레퍼런스 이미지 가져오기…"
+                                },
+                            ) => ref_draft.ref_pick_trigger.add(1)
+                        }
+
+                        if ref_draft.eyedropper_active || app.canvas_controls.active_tool == CanvasTool::Eyedropper {
+                            Tooltip(
+                                content: tr! {
+                                    "zh-Hans" => "退出吸管取色",
+                                    "zh-Hant" => "退出吸管取色",
+                                    "en" => "Exit Eyedropper",
+                                    "ja" => "スポイト終了",
+                                    "ko" => "스포이드 종료"
+                                },
+                            ) {
+                                IconButton(
+                                    id: ref_win_eyedrop_on,
+                                    icon: "assets/icons/tool_eyedropper.svg",
+                                    font_size: 11,
+                                    height: 24,
+                                    variant: sharp_tool_active,
+                                    enabled: app.active_reference_id != "",
+                                    label: tr! {
+                                        "zh-Hans" => "退出吸管取色",
+                                        "zh-Hant" => "退出吸管取色",
+                                        "en" => "Exit Eyedropper",
+                                        "ja" => "スポイト終了",
+                                        "ko" => "스포이드 종료"
+                                    },
+                                ) => ref_draft.eyedropper_active.toggle()
+                            }
+                        } else {
+                            Tooltip(
+                                content: tr! {
+                                    "zh-Hans" => "吸管取色（按住 Alt 临时取色）",
+                                    "zh-Hant" => "吸管取色（按住 Alt 暫時取色）",
+                                    "en" => "Eyedropper (Hold Alt to sample)",
+                                    "ja" => "スポイト（Alt キーで一時取色）",
+                                    "ko" => "스포이드 (Alt 키로 임시 추출)"
+                                },
+                            ) {
+                                IconButton(
+                                    id: ref_win_eyedrop_off,
+                                    icon: "assets/icons/tool_eyedropper.svg",
+                                    font_size: 11,
+                                    height: 24,
+                                    prominence: plain,
+                                    variant: sharp_tool,
+                                    enabled: app.active_reference_id != "",
+                                    label: tr! {
+                                        "zh-Hans" => "吸管取色（按住 Alt 临时取色）",
+                                        "zh-Hant" => "吸管取色（按住 Alt 暫時取色）",
+                                        "en" => "Eyedropper (Hold Alt to sample)",
+                                        "ja" => "スポイト（Alt キーで一時取色）",
+                                        "ko" => "스포이드 (Alt 키로 임시 추출)"
+                                    },
+                                ) => ref_draft.eyedropper_active.toggle()
+                            }
+                        }
+
+                        Stack(variant: pref_rule_line, width: 1, height: 14) {}
+
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "缩小",
+                                "zh-Hant" => "縮小",
+                                "en" => "Zoom Out",
+                                "ja" => "縮小",
+                                "ko" => "축소"
+                            },
+                        ) {
+                            IconButton(
+                                id: ref_win_zoom_out,
+                                icon: "minus",
+                                font_size: 11,
+                                height: 24,
+                                prominence: plain,
+                                variant: sharp_tool,
+                                enabled: app.active_reference_id != "",
+                                label: tr! {
+                                    "zh-Hans" => "缩小",
+                                    "zh-Hant" => "縮小",
+                                    "en" => "Zoom Out",
+                                    "ja" => "縮小",
+                                    "ko" => "축소"
+                                },
+                            ) => app.zoom_reference_card(app.active_reference_id, 0.9)
+                        }
+
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "放大",
+                                "zh-Hant" => "放大",
+                                "en" => "Zoom In",
+                                "ja" => "拡大",
+                                "ko" => "확대"
+                            },
+                        ) {
+                            IconButton(
+                                id: ref_win_zoom_in,
+                                icon: "plus",
+                                font_size: 11,
+                                height: 24,
+                                prominence: plain,
+                                variant: sharp_tool,
+                                enabled: app.active_reference_id != "",
+                                label: tr! {
+                                    "zh-Hans" => "放大",
+                                    "zh-Hant" => "放大",
+                                    "en" => "Zoom In",
+                                    "ja" => "拡大",
+                                    "ko" => "확대"
+                                },
+                            ) => app.zoom_reference_card(app.active_reference_id, 1.1)
+                        }
+
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "复位视图",
+                                "zh-Hant" => "重設檢視",
+                                "en" => "Reset View",
+                                "ja" => "表示リセット",
+                                "ko" => "보기 초기화"
+                            },
+                        ) {
+                            IconButton(
+                                id: ref_win_reset,
+                                icon: "assets/icons/reset_view.svg",
+                                font_size: 11,
+                                height: 24,
+                                prominence: plain,
+                                variant: sharp_tool,
+                                enabled: app.active_reference_id != "",
+                                label: tr! {
+                                    "zh-Hans" => "复位视图",
+                                    "zh-Hant" => "重設檢視",
+                                    "en" => "Reset View",
+                                    "ja" => "表示リセット",
+                                    "ko" => "보기 초기화"
+                                },
+                            ) => app.reset_reference_card_view(app.active_reference_id)
+                        }
+
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "删除当前参考图",
+                                "zh-Hant" => "刪除目前參考圖",
+                                "en" => "Delete Reference",
+                                "ja" => "参照画像を削除",
+                                "ko" => "현재 레퍼런스 삭제"
+                            },
+                        ) {
+                            IconButton(
+                                id: ref_win_delete,
+                                icon: "assets/icons/trash.svg",
+                                font_size: 11,
+                                height: 24,
+                                prominence: plain,
+                                variant: sharp_tool,
+                                enabled: app.active_reference_id != "",
+                                label: tr! {
+                                    "zh-Hans" => "删除当前参考图",
+                                    "zh-Hant" => "刪除目前參考圖",
+                                    "en" => "Delete Reference",
+                                    "ja" => "参照画像を削除",
+                                    "ko" => "현재 레퍼런스 삭제"
+                                },
+                            ) => app.close_reference_card(app.active_reference_id)
+                        }
+
+                        Stack(variant: pref_rule_line, width: 1, height: 14) {}
+
+                        if ref_draft.pinned {
+                            Tooltip(
+                                content: tr! {
+                                    "zh-Hans" => "取消全局置顶",
+                                    "zh-Hant" => "取消全域置頂",
+                                    "en" => "Unpin from All Apps",
+                                    "ja" => "最前面表示を解除",
+                                    "ko" => "항상 위 고정 해제"
+                                },
+                            ) {
+                                IconButton(
+                                    id: ref_win_pin_on,
+                                    icon: "assets/icons/pin.svg",
+                                    font_size: 11,
+                                    height: 24,
+                                    variant: sharp_tool_active,
+                                    label: tr! {
+                                        "zh-Hans" => "取消全局置顶",
+                                        "zh-Hant" => "取消全域置頂",
+                                        "en" => "Unpin from All Apps",
+                                        "ja" => "最前面表示を解除",
+                                        "ko" => "항상 위 고정 해제"
+                                    },
+                                ) => ref_draft.pinned.toggle()
+                            }
+                        } else {
+                            Tooltip(
+                                content: tr! {
+                                    "zh-Hans" => "全局置顶",
+                                    "zh-Hant" => "全域置頂",
+                                    "en" => "Pin Above All Apps",
+                                    "ja" => "常に最前面に表示",
+                                    "ko" => "항상 위에 고정"
+                                },
+                            ) {
+                                IconButton(
+                                    id: ref_win_pin_off,
+                                    icon: "assets/icons/pin.svg",
+                                    font_size: 11,
+                                    height: 24,
+                                    prominence: plain,
+                                    variant: sharp_tool,
+                                    label: tr! {
+                                        "zh-Hans" => "全局置顶",
+                                        "zh-Hant" => "全域置頂",
+                                        "en" => "Pin Above All Apps",
+                                        "ja" => "常に最前面に表示",
+                                        "ko" => "항상 위에 고정"
+                                    },
+                                ) => ref_draft.pinned.toggle()
+                            }
+                        }
+
+                        Tooltip(
+                            content: tr! {
+                                "zh-Hans" => "关闭",
+                                "zh-Hant" => "關閉",
+                                "en" => "Close",
+                                "ja" => "閉じる",
+                                "ko" => "닫기"
+                            },
+                        ) {
+                            IconButton(
+                                id: ref_win_close,
+                                icon: "xmark",
+                                font_size: 11,
+                                height: 24,
+                                prominence: plain,
+                                variant: floating_card_close,
+                                label: tr! {
+                                    "zh-Hans" => "关闭",
+                                    "zh-Hant" => "關閉",
+                                    "en" => "Close",
+                                    "ja" => "閉じる",
+                                    "ko" => "닫기"
+                                },
+                            ) => windows.reference_window.close()
+                        }
+                    }
                 }
                 Divider
-                IconButton(
-                    id: ref_win_zoom_out,
-                    icon: "minus",
-                    enabled: app.active_reference_id != "",
-                    label: tr! {
-                        "zh-Hans" => "缩小",
-                        "zh-Hant" => "縮小",
-                        "en" => "Zoom Out",
-                        "ja" => "縮小",
-                        "ko" => "축소"
-                    },
-                ) => app.zoom_reference_card(app.active_reference_id, 0.9)
-                IconButton(
-                    id: ref_win_zoom_in,
-                    icon: "plus",
-                    enabled: app.active_reference_id != "",
-                    label: tr! {
-                        "zh-Hans" => "放大",
-                        "zh-Hant" => "放大",
-                        "en" => "Zoom In",
-                        "ja" => "拡大",
-                        "ko" => "확대"
-                    },
-                ) => app.zoom_reference_card(app.active_reference_id, 1.1)
-                IconButton(
-                    id: ref_win_reset,
-                    icon: "assets/icons/reset_view.svg",
-                    enabled: app.active_reference_id != "",
-                    label: tr! {
-                        "zh-Hans" => "复位视图",
-                        "zh-Hant" => "重設檢視",
-                        "en" => "Reset View",
-                        "ja" => "表示リセット",
-                        "ko" => "보기 초기화"
-                    },
-                ) => app.reset_reference_card_view(app.active_reference_id)
-                IconButton(
-                    id: ref_win_delete,
-                    icon: "assets/icons/trash.svg",
-                    enabled: app.active_reference_id != "",
-                    label: tr! {
-                        "zh-Hans" => "删除当前参考图",
-                        "zh-Hant" => "刪除目前參考圖",
-                        "en" => "Delete Reference",
-                        "ja" => "参照画像を削除",
-                        "ko" => "현재 레퍼런스 삭제"
-                    },
-                ) => app.close_reference_card(app.active_reference_id)
-            }
-
-            Column(gap: 0) {
                 // Dedicated reference card switcher strip: shown ONLY when 2+ cards exist
                 if app.reference_card_count > 1 {
                     Stack(variant: dock_panel, height: 28) {
@@ -219,7 +453,7 @@ pub fn reference_window_body(
                             NativeValue(name: img_height, value: app.active_reference_height)
                             NativeValue(
                                 name: eyedropper_active,
-                                value: ref_draft.eyedropper_active || app.tools.active_tool == CanvasTool::Eyedropper,
+                                value: ref_draft.eyedropper_active || app.canvas_controls.active_tool == CanvasTool::Eyedropper,
                             )
                             NativeValue(name: dark_brightness, value: app.preferences.dark_brightness)
 

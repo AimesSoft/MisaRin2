@@ -39,9 +39,9 @@ use misa_rin_protocol::misarin::{
     CubeExportFormat, CubeMaterialFace, CubeMaterialMode, CubeMaterialSlotState, CubeOverlayKind,
     CubeTextObjectState, DarkThemeTone, DialogKind, ExportDialogState, ExportModeKind, FilterKind,
     FilterSessionState, FloatingCardState, NamedOption, PaletteExportFormat, PerspectiveMode,
-    PluginModalState, PreferenceItemId, PreferencesTab, ResampleMode, SelectionShape, ShapeVariant,
-    SprayMode, State, StrokeSliderRange, SwallowColorLineMode, SymmetryMode, TextAlign,
-    TextOrientation, TextToolState, WorkspaceLayout,
+    PluginModalState, PreferenceItemId, PreferencesTab, ResampleMode, SelectionPenMode,
+    SelectionShape, ShapeVariant, SprayMode, State, StrokeSliderRange, SwallowColorLineMode,
+    SymmetryMode, TextAlign, TextOrientation, TextToolState, VectorPenMode, WorkspaceLayout,
 };
 use serde_json::{json, Value};
 
@@ -50,7 +50,7 @@ use crate::{
     core_state::{
         argb_to_hex, brush_preset_from_info, brush_shape_to_proto, build_bedrock_card_actions,
         build_palette_swatch, canvas_filter_mode_to_pref, create_palette_card, create_reference_card, dark_tone_to_pref,
-        layout_to_pref, linear_pos_to_int, locale_to_pref, log_pos_to_size, log_pos_to_zoom,
+        layout_to_pref, linear_pos_to_int, locale_to_pref, log_pos_to_zoom,
         make_layer_from_rgba, normalize_opaque_color_argb, parse_floating_card_actions_json,
         parse_hex_argb, parse_plugin_modal_fields_json, pct_to_ratio,
         rebuild_palette_card_swatches, slider_range_to_pref, spray_mode_to_pref,
@@ -173,6 +173,10 @@ struct OverlayFingerprint {
     ft_corners_bits: [[u64; 2]; 4],
     curve_pen_len: usize,
     curve_pen_active: bool,
+    vector_pen_len: usize,
+    vector_pen_closed: bool,
+    vector_pen_selected: Option<usize>,
+    vector_pen_rubber_band: bool,
     text_overlay_active: bool,
     text_session_seq: i64,
     text_len: usize,
@@ -194,7 +198,7 @@ impl OverlayFingerprint {
             | (u8::from(doc.black_white_preview) << 1)
             | (u8::from(doc.mirror_preview) << 2)
             | (u8::from(doc.tile_preview) << 3);
-        let cursor_diam_bits = core.brush_cursor().1.to_bits();
+        let cursor_diam_bits = core.visible_brush_diameter().map_or(0, f64::to_bits);
         let persp_mode = match doc.perspective.mode {
             misa_rin_creative::PerspectiveGuideMode::Off => 0,
             misa_rin_creative::PerspectiveGuideMode::OnePoint => 1,
@@ -252,6 +256,10 @@ impl OverlayFingerprint {
             curve_pen_len: doc.curve_pen.len(),
             curve_pen_active: doc.curve_pen_state.anchor.is_some()
                 || doc.curve_pen_state.placing_segment,
+            vector_pen_len: doc.vector_pen.anchor_count(),
+            vector_pen_closed: doc.vector_pen.closed,
+            vector_pen_selected: doc.vector_pen.selected_anchor,
+            vector_pen_rubber_band: core.vector_pen_rubber_band,
             text_overlay_active,
             text_session_seq: if text_overlay_active {
                 core.text_tool.session_seq
@@ -333,6 +341,38 @@ impl ViewportFingerprint {
 }
 
 impl MisaRinEngine {
+    /// Diameter edits do not touch layers, brushes, history or the pixel buffer.
+    /// Keep the full transaction path when a separate state change needs publishing.
+    fn update_brush_size(
+        &mut self,
+        edit: impl FnOnce(&mut CoreState) -> Result<(), CommandError>,
+    ) -> Result<(), CommandError> {
+        let mut core = self.inner.lock().unwrap_or_else(|poison| poison.into_inner());
+        if core.bridge_mutated || core.actions.is_recording_active()
+            || core.pending_opacity_undo.is_some()
+            || core.pending_perspective_undo.is_some()
+            || core.pending_text_draft_undo.is_some()
+        {
+            drop(core);
+            return self.with_core(false, edit);
+        }
+        let diameter = core.visible_brush_diameter();
+        edit(&mut core)?;
+        // A committed value is immediately available to the next stroke and
+        // command. Publish the toolbar readout with the next display callback.
+        let tools = core.tool_settings();
+        if self.state.tools != tools {
+            self.state.tools = tools;
+            native_bridge::request_brush_size_frame();
+        }
+        let refresh_cursor = diameter != core.visible_brush_diameter();
+        drop(core);
+        if refresh_cursor {
+            native_bridge::bump_overlay_revision();
+        }
+        Ok(())
+    }
+
     fn with_core<T>(&mut self, bump_canvas: bool, f: impl FnOnce(&mut CoreState) -> Result<T, CommandError>) -> Result<T, CommandError> {
         self.with_core_raw(bump_canvas, |core| {
             core.flush_pending_property_transactions();
@@ -643,6 +683,7 @@ impl misarin::Engine for MisaRinEngine {
         native_bridge::set_waker(bern::wake::waker());
         let opened = bern::files::take_opened();
         let perf_updated = native_bridge::take_perf_wake_pending();
+        let size_updated = native_bridge::take_brush_size_frame();
         let mut opened_any = false;
         let mut actions_pixels_changed = false;
         let mut actions_overlay_changed = false;
@@ -718,14 +759,29 @@ impl misarin::Engine for MisaRinEngine {
                     &mut self.synced_fonts_revision,
                 );
                 self.last_wake_quiet = false;
-            } else if perf_updated {
-                // A display sample must not rebuild the layer list, thumbnails,
-                // brush previews or document state during a live stroke.
-                let perf = guard.perf_metrics(self.state.perf.canvas_revision);
-                self.last_wake_quiet = self.state.perf == perf;
-                self.state.perf = perf;
             } else {
+                // Multiple track changes in one frame publish one snapshot of the latest
+                // size. A commit may have already published it before this wake.
                 self.last_wake_quiet = true;
+                if size_updated {
+                    let tools = guard.tool_settings();
+                    let display = CoreState::brush_size_display(&tools);
+                    if self.state.tools != tools {
+                        self.state.tools = tools;
+                        self.last_wake_quiet = false;
+                    }
+                    if self.state.brush_size_display != display {
+                        self.state.brush_size_display = display;
+                        self.last_wake_quiet = false;
+                    }
+                }
+                if perf_updated {
+                    let perf = guard.perf_metrics(self.state.canvas_revision);
+                    if self.state.perf != perf {
+                        self.state.perf = perf;
+                        self.last_wake_quiet = false;
+                    }
+                }
             }
             guard.sync_text_editing_flag();
         }
@@ -1432,6 +1488,8 @@ impl misarin::Commands for MisaRinEngine {
                 core.previous_non_eraser_tool = tool.clone();
             }
             let leaving_curve = core.active_tool == CanvasTool::CurvePen && tool != CanvasTool::CurvePen;
+            let leaving_vector_pen =
+                core.active_tool == CanvasTool::VectorPen && tool != CanvasTool::VectorPen;
             let tool_name = actions::canvas_tool_name(&tool);
             core.active_tool = tool;
             let doc = core.active_doc_mut();
@@ -1445,6 +1503,11 @@ impl misarin::Commands for MisaRinEngine {
             if leaving_curve {
                 doc.curve_pen_state = crate::document::CurvePenInteractiveState::default();
                 doc.curve_pen.clear();
+            }
+            if leaving_vector_pen {
+                doc.vector_pen.cancel_drag();
+                doc.vector_pen.hover_pos = None;
+                doc.vector_pen.hover_kind = crate::vector_pen::VectorPenHoverKind::None;
             }
             doc.mark_overlay_changed();
             core.actions.record_command(
@@ -1461,7 +1524,7 @@ impl misarin::Commands for MisaRinEngine {
     }
 
     fn set_pen_size(&mut self, size: f64) -> Result<(), CommandError> {
-        self.with_core(false, |core| {
+        self.update_brush_size(|core| {
             let rounded = round_stroke_width(size);
             core.prefs.pen_stroke_width = rounded;
             core.save_preferences_best_effort();
@@ -1479,16 +1542,27 @@ impl misarin::Commands for MisaRinEngine {
     }
 
     fn set_pen_size_pos(&mut self, pos: f64) -> Result<(), CommandError> {
-        self.with_core(false, |core| {
-            let (min, max) = core.prefs.pen_stroke_slider_range.bounds();
-            core.prefs.pen_stroke_width = log_pos_to_size(pos, min, max);
+        self.update_brush_size(|core| {
+            core.set_brush_size_pos(&CanvasTool::Pen, pos);
             core.save_preferences_best_effort();
             Ok(())
         })
     }
 
+    fn preview_brush_size_pos(&mut self, tool: CanvasTool, pos: f64) -> Result<(), CommandError> {
+        let mut core = self.inner.lock().unwrap_or_else(|poison| poison.into_inner());
+        let diameter = core.visible_brush_diameter();
+        if core.set_brush_size_pos(&tool, pos) {
+            if diameter != core.visible_brush_diameter() {
+                native_bridge::bump_overlay_revision();
+            }
+            native_bridge::request_brush_size_frame();
+        }
+        Ok(())
+    }
+
     fn step_brush_preset(&mut self, larger: bool) -> Result<(), CommandError> {
-        self.with_core(true, |core| { core.step_brush_preset(larger); Ok(()) })
+        self.update_brush_size(|core| { core.step_brush_preset(larger); Ok(()) })
     }
 
     fn set_shortcut_query(&mut self, query: String) -> Result<(), CommandError> {
@@ -1536,7 +1610,7 @@ impl misarin::Commands for MisaRinEngine {
     }
 
     fn step_pen_size(&mut self, delta: f64) -> Result<(), CommandError> {
-        self.with_core(false, |core| {
+        self.update_brush_size(|core| {
             let (min, max) = core.prefs.pen_stroke_slider_range.bounds();
             let d = if delta.is_finite() { delta } else { 0.0 };
             core.prefs.pen_stroke_width =
@@ -1547,7 +1621,7 @@ impl misarin::Commands for MisaRinEngine {
     }
 
     fn cycle_pen_slider_range(&mut self) -> Result<(), CommandError> {
-        self.with_core(false, |core| {
+        self.update_brush_size(|core| {
             core.prefs.pen_stroke_slider_range = core.prefs.pen_stroke_slider_range.next();
             core.prefs.pen_stroke_width = round_stroke_width(
                 core.prefs
@@ -1560,7 +1634,7 @@ impl misarin::Commands for MisaRinEngine {
     }
 
     fn set_pen_slider_range(&mut self, range: StrokeSliderRange) -> Result<(), CommandError> {
-        self.with_core(false, |core| {
+        self.update_brush_size(|core| {
             core.prefs.pen_stroke_slider_range = slider_range_to_pref(range);
             core.prefs.pen_stroke_width = round_stroke_width(
                 core.prefs
@@ -1573,7 +1647,7 @@ impl misarin::Commands for MisaRinEngine {
     }
 
     fn set_eraser_size(&mut self, size: f64) -> Result<(), CommandError> {
-        self.with_core(false, |core| {
+        self.update_brush_size(|core| {
             core.prefs.eraser_stroke_width = round_stroke_width(size);
             core.save_preferences_best_effort();
             Ok(())
@@ -1581,16 +1655,15 @@ impl misarin::Commands for MisaRinEngine {
     }
 
     fn set_eraser_size_pos(&mut self, pos: f64) -> Result<(), CommandError> {
-        self.with_core(false, |core| {
-            let (min, max) = core.prefs.eraser_stroke_slider_range.bounds();
-            core.prefs.eraser_stroke_width = log_pos_to_size(pos, min, max);
+        self.update_brush_size(|core| {
+            core.set_brush_size_pos(&CanvasTool::Eraser, pos);
             core.save_preferences_best_effort();
             Ok(())
         })
     }
 
     fn step_eraser_size(&mut self, delta: f64) -> Result<(), CommandError> {
-        self.with_core(false, |core| {
+        self.update_brush_size(|core| {
             let (min, max) = core.prefs.eraser_stroke_slider_range.bounds();
             let d = if delta.is_finite() { delta } else { 0.0 };
             core.prefs.eraser_stroke_width =
@@ -1601,7 +1674,7 @@ impl misarin::Commands for MisaRinEngine {
     }
 
     fn set_eraser_slider_range(&mut self, range: StrokeSliderRange) -> Result<(), CommandError> {
-        self.with_core(false, |core| {
+        self.update_brush_size(|core| {
             core.prefs.eraser_stroke_slider_range = slider_range_to_pref(range);
             core.prefs.eraser_stroke_width = round_stroke_width(
                 core.prefs
@@ -1724,16 +1797,15 @@ impl misarin::Commands for MisaRinEngine {
     }
 
     fn set_spray_size_pos(&mut self, pos: f64) -> Result<(), CommandError> {
-        self.with_core(true, |core| {
-            let (min, max) = core.prefs.spray_stroke_slider_range.bounds();
-            core.prefs.spray_stroke_width = log_pos_to_size(pos, min, max);
+        self.update_brush_size(|core| {
+            core.set_brush_size_pos(&CanvasTool::Spray, pos);
             core.save_preferences_best_effort();
             Ok(())
         })
     }
 
     fn step_spray_size(&mut self, delta: f64) -> Result<(), CommandError> {
-        self.with_core(true, |core| {
+        self.update_brush_size(|core| {
             let (min, max) = core.prefs.spray_stroke_slider_range.bounds();
             let d = if delta.is_finite() { delta } else { 0.0 };
             core.prefs.spray_stroke_width =
@@ -1759,8 +1831,8 @@ impl misarin::Commands for MisaRinEngine {
     }
 
     fn set_smudge_size_pos(&mut self, pos: f64) -> Result<(), CommandError> {
-        self.with_core(true, |core| {
-            core.prefs.smudge_stroke_width = log_pos_to_size(pos, 8.0, 500.0);
+        self.update_brush_size(|core| {
+            core.set_brush_size_pos(&CanvasTool::Smudge, pos);
             core.save_preferences_best_effort();
             Ok(())
         })
@@ -1800,8 +1872,8 @@ impl misarin::Commands for MisaRinEngine {
     }
 
     fn set_liquify_size_pos(&mut self, pos: f64) -> Result<(), CommandError> {
-        self.with_core(true, |core| {
-            core.prefs.liquify_stroke_width = log_pos_to_size(pos, 8.0, 500.0);
+        self.update_brush_size(|core| {
+            core.set_brush_size_pos(&CanvasTool::Liquify, pos);
             core.save_preferences_best_effort();
             Ok(())
         })
@@ -1923,8 +1995,15 @@ impl misarin::Commands for MisaRinEngine {
     }
 
     fn set_selection_pen_size_pos(&mut self, pos: f64) -> Result<(), CommandError> {
-        self.with_core(true, |core| {
-            core.selection_pen_size = log_pos_to_size(pos, 1.0, 500.0);
+        self.update_brush_size(|core| {
+            core.set_brush_size_pos(&CanvasTool::SelectionPen, pos);
+            Ok(())
+        })
+    }
+
+    fn set_selection_pen_mode(&mut self, mode: SelectionPenMode) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.selection_pen_mode = mode;
             Ok(())
         })
     }
@@ -1966,6 +2045,192 @@ impl misarin::Commands for MisaRinEngine {
             doc.curve_pen.clear();
             doc.curve_pen_state = crate::document::CurvePenInteractiveState::default();
             doc.mark_overlay_changed();
+            Ok(())
+        })
+    }
+
+    fn set_vector_pen_params(
+        &mut self,
+        mode: VectorPenMode,
+        rubber_band: bool,
+        auto_add_delete: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.vector_pen_mode = mode;
+            core.vector_pen_rubber_band = rubber_band;
+            core.vector_pen_auto_add_delete = auto_add_delete;
+            core.active_doc_mut().mark_overlay_changed();
+            Ok(())
+        })
+    }
+
+    fn vector_pen_make_selection(&mut self, additive: bool) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            if core.active_doc().vector_pen.anchor_count() < 3 {
+                core.status_notice = "钢笔路径至少需要 3 个锚点才能建立选区".to_string();
+                return Ok(());
+            }
+            let limit = core.prefs.history_limit as usize;
+            let ok = core
+                .active_doc_mut()
+                .vector_pen_to_selection(additive, limit);
+            if ok {
+                let doc = core.active_doc_mut();
+                doc.vector_pen.clear();
+                doc.mark_overlay_changed();
+                core.status_notice = "已从钢笔路径建立选区".to_string();
+            }
+            Ok(())
+        })
+    }
+
+    fn vector_pen_stroke_path(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            if core.active_doc().vector_pen.anchor_count() < 2 {
+                core.status_notice = "钢笔路径至少需要 2 个锚点才能描边".to_string();
+                return Ok(());
+            }
+            if let Some(layer) = core.active_doc().selected_layer() {
+                if layer.locked {
+                    core.status_notice = "当前图层已锁定，无法描边路径".to_string();
+                    return Ok(());
+                }
+                if layer.text.is_some() {
+                    core.status_notice = crate::i18n::notice_text_layer_rasterize_required(
+                        core.effective_locale_tag(),
+                    )
+                    .to_string();
+                    return Ok(());
+                }
+            }
+            let preset = core.effective_brush_preset();
+            let width = core.prefs.pen_stroke_width;
+            let color = core.prefs.primary_color;
+            let erase = core.prefs.brush_tools_eraser_mode;
+            let limit = core.prefs.history_limit as usize;
+            let ok = core
+                .active_doc_mut()
+                .stroke_vector_pen_path(width, color, &preset, erase, limit);
+            if ok {
+                core.active_doc_mut().mark_overlay_changed();
+                core.schedule_thumbnail_refresh();
+                core.status_notice = "已描边钢笔路径".to_string();
+            }
+            Ok(())
+        })
+    }
+
+    fn vector_pen_fill_path(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            if core.active_doc().vector_pen.anchor_count() < 3 {
+                core.status_notice = "钢笔路径至少需要 3 个锚点才能填充".to_string();
+                return Ok(());
+            }
+            if let Some(layer) = core.active_doc().selected_layer() {
+                if layer.locked {
+                    core.status_notice = "当前图层已锁定，无法填充路径".to_string();
+                    return Ok(());
+                }
+                if layer.text.is_some() {
+                    core.status_notice = crate::i18n::notice_text_layer_rasterize_required(
+                        core.effective_locale_tag(),
+                    )
+                    .to_string();
+                    return Ok(());
+                }
+            }
+            let preset = core.effective_brush_preset();
+            let width = core.prefs.pen_stroke_width;
+            let color = core.prefs.primary_color;
+            let erase = core.prefs.brush_tools_eraser_mode;
+            let limit = core.prefs.history_limit as usize;
+            let ok = core
+                .active_doc_mut()
+                .fill_vector_pen_path(width, color, &preset, erase, limit);
+            if ok {
+                core.active_doc_mut().mark_overlay_changed();
+                core.schedule_thumbnail_refresh();
+                core.status_notice = "已填充钢笔路径".to_string();
+            }
+            Ok(())
+        })
+    }
+
+    fn vector_pen_commit(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            if core.active_doc().vector_pen.is_empty() {
+                return Ok(());
+            }
+            match core.vector_pen_mode {
+                VectorPenMode::Shape => {
+                    if core.active_doc().vector_pen.anchor_count() < 3 {
+                        core.status_notice = "形状模式至少需要 3 个锚点才能填充".to_string();
+                        return Ok(());
+                    }
+                    if let Some(layer) = core.active_doc().selected_layer() {
+                        if layer.locked {
+                            core.status_notice = "当前图层已锁定，无法填充形状".to_string();
+                            return Ok(());
+                        }
+                        if layer.text.is_some() {
+                            core.status_notice =
+                                crate::i18n::notice_text_layer_rasterize_required(
+                                    core.effective_locale_tag(),
+                                )
+                                .to_string();
+                            return Ok(());
+                        }
+                    }
+                    let preset = core.effective_brush_preset();
+                    let width = core.prefs.pen_stroke_width;
+                    let color = core.prefs.primary_color;
+                    let erase = core.prefs.brush_tools_eraser_mode;
+                    let limit = core.prefs.history_limit as usize;
+                    let ok = core
+                        .active_doc_mut()
+                        .fill_vector_pen_path(width, color, &preset, erase, limit);
+                    if ok {
+                        let doc = core.active_doc_mut();
+                        doc.vector_pen.clear();
+                        doc.mark_overlay_changed();
+                        core.schedule_thumbnail_refresh();
+                        core.status_notice = "已完成形状填充".to_string();
+                    }
+                }
+                VectorPenMode::Path => {
+                    let doc = core.active_doc_mut();
+                    doc.vector_pen.cancel_drag();
+                    doc.vector_pen.selected_anchor = None;
+                    if !doc.vector_pen.closed && doc.vector_pen.anchor_count() >= 2 {
+                        doc.vector_pen.closed = true;
+                        doc.mark_overlay_changed();
+                        core.status_notice = "已闭合钢笔路径".to_string();
+                    } else {
+                        doc.mark_overlay_changed();
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn vector_pen_delete_anchor(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let doc = core.active_doc_mut();
+            if doc.vector_pen.delete_selected_or_last() {
+                doc.mark_overlay_changed();
+            }
+            Ok(())
+        })
+    }
+
+    fn vector_pen_clear(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            let doc = core.active_doc_mut();
+            if !doc.vector_pen.is_empty() {
+                doc.vector_pen.clear();
+                doc.mark_overlay_changed();
+            }
             Ok(())
         })
     }
@@ -8066,7 +8331,7 @@ impl misarin::Commands for MisaRinEngine {
             } else {
                 let cascade = (core.floating_cards.len() % 8) as f64 * 28.0;
                 core.floating_cards.push(FloatingCardState {
-                    id: cid,
+                    id: cid.clone(),
                     plugin_id,
                     title,
                     subtitle,
@@ -8086,6 +8351,7 @@ impl misarin::Commands for MisaRinEngine {
                     actions,
                 });
             }
+            crate::core_state::open_desktop_floating_card_window(&cid);
             Ok(())
         })
     }
@@ -8167,23 +8433,34 @@ impl misarin::Commands for MisaRinEngine {
                 .find(|c| c.id == card_id)
                 .map(|c| c.plugin_id.clone())
             else {
+                if action_id == "close" {
+                    crate::core_state::close_desktop_floating_card_window(&card_id);
+                    return Ok(());
+                }
                 return Err(CommandError::new("not_found", "未找到悬浮卡片"));
             };
             if action_id == "close" && !core.plugins.is_enabled(&plugin_id) {
                 core.close_floating_card(&card_id);
                 return Ok(());
             }
-            core.plugins
-                .invoke_hook(
-                    &plugin_id,
-                    "onCardAction",
-                    vec![
-                        Value::String(card_id),
-                        Value::String(action_id),
-                        json!({}),
-                    ],
-                )
-                .map_err(|e| CommandError::new("plugin_exec_failed", e))
+            let hook_res = core.plugins.invoke_hook(
+                &plugin_id,
+                "onCardAction",
+                vec![
+                    Value::String(card_id.clone()),
+                    Value::String(action_id.clone()),
+                    json!({}),
+                ],
+            );
+            if action_id == "close" {
+                if core.floating_cards.iter().any(|c| c.id == card_id) {
+                    core.close_floating_card(&card_id);
+                } else {
+                    crate::core_state::close_desktop_floating_card_window(&card_id);
+                }
+                return Ok(());
+            }
+            hook_res.map_err(|e| CommandError::new("plugin_exec_failed", e))
         })
     }
 
@@ -9283,6 +9560,7 @@ fn dispatch_plugin_cli_on_core(
             } else {
                 core.floating_cards.push(card);
             }
+            crate::core_state::open_desktop_floating_card_window(&cid);
             Ok(json!({ "ok": true, "card_id": cid }))
         }
         "misarin.plugin_close_floating_card" => {
@@ -9560,9 +9838,11 @@ mod platform_service_tests {
             let filtered = engine.filter_fonts(&needle);
             assert!(!filtered.is_empty());
             assert!(filtered.len() <= 120);
+            // Ubuntu's first family can be "AR PL UKai CN". The three-letter
+            // prefix then ends in a space, which filter_fonts trims.
             assert!(filtered
                 .iter()
-                .all(|f| f.name.to_lowercase().contains(&needle)));
+                .all(|f| f.name.to_lowercase().contains(needle.trim())));
         }
 
         let _ = fs::remove_dir_all(&dir);

@@ -68,10 +68,10 @@ use misa_rin_protocol::misarin::{
     ExportModeKind, FilterKind, FilterSessionState, FloatingCardActionState, FloatingCardState,
     NamedOption, PaletteCardInfo, PaletteSwatchInfo, PerfMetrics, PluginModalFieldKind,
     PluginModalFieldState, PluginModalState, PreferenceItemId, PreferencesState, PreferencesTab,
-    ProjectRecordInfo, ReferenceCardInfo, ResampleMode, SelectionShape, ShapeVariant, SprayMode,
-    State, StrokeSliderRange, SwallowColorLineMode, SymmetryMode, SymmetryState, TextAlign,
-    TextOrientation, TextToolState, ToolSettings, ViewTransformState, WorkspaceLayout,
-    WorkspacePanelsState, WorkspaceTabSummary,
+    ProjectRecordInfo, ReferenceCardInfo, ResampleMode, SelectionPenMode, SelectionShape,
+    ShapeVariant, SprayMode, State, StrokeSliderRange, SwallowColorLineMode, SymmetryMode,
+    SymmetryState, TextAlign, TextOrientation, TextToolState, ToolSettings, VectorPenMode,
+    ViewTransformState, WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
 };
 use serde_json::{json, Value};
 
@@ -119,6 +119,35 @@ use crate::{
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::document::{compute_filter_fast_preview, filter_fast_preview_dimensions};
+
+/// Opens or activates the desktop multi-instance borderless OS utility window for a floating card.
+/// On mobile / Web targets, floating cards fall back to the canvas-embedded overlay.
+pub(crate) fn open_desktop_floating_card_window(card_id: &str) {
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_arch = "wasm32")))]
+    {
+        if !card_id.is_empty() {
+            bern::window::open_keyed("floating_3d_window", card_id);
+        }
+    }
+    #[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32"))]
+    {
+        let _ = card_id;
+    }
+}
+
+/// Closes the desktop multi-instance borderless OS utility window for a floating card.
+pub(crate) fn close_desktop_floating_card_window(card_id: &str) {
+    #[cfg(not(any(target_os = "ios", target_os = "android", target_arch = "wasm32")))]
+    {
+        if !card_id.is_empty() {
+            bern::window::close_keyed("floating_3d_window", card_id);
+        }
+    }
+    #[cfg(any(target_os = "ios", target_os = "android", target_arch = "wasm32"))]
+    {
+        let _ = card_id;
+    }
+}
 
 // Pointer & gesture FFI constants shared with native_bridge.
 pub const POINTER_DOWN: u32 = 0;
@@ -2967,7 +2996,11 @@ pub struct CoreState {
     pub shape_variant: ShapeVariant,
     pub selection_shape: SelectionShape,
     pub selection_additive: bool,
+    pub selection_pen_mode: SelectionPenMode,
     pub selection_pen_size: f64,
+    pub vector_pen_mode: VectorPenMode,
+    pub vector_pen_rubber_band: bool,
+    pub vector_pen_auto_add_delete: bool,
 
     pub secondary_color_argb: u32,
     pub primary_hue_deg: f64,
@@ -3033,6 +3066,8 @@ pub struct CoreState {
     pub hover_x: f64,
     pub hover_y: f64,
     pub hover_active: bool,
+    /// Last diameter actually handed to the native cursor cache.
+    pub(crate) presented_cursor_diameter: Option<f64>,
     /// Layer id currently hovered under `CanvasTool::Text` while no text session is active.
     pub hover_text_layer_id: Option<String>,
     /// Origin recorded at the start of an active text drag so `drag_dx/dy` updates incrementally.
@@ -3455,7 +3490,11 @@ impl CoreState {
             shape_variant: ShapeVariant::Rectangle,
             selection_shape: SelectionShape::Rectangle,
             selection_additive: false,
+            selection_pen_mode: SelectionPenMode::Add,
             selection_pen_size: 24.0,
+            vector_pen_mode: VectorPenMode::Path,
+            vector_pen_rubber_band: true,
+            vector_pen_auto_add_delete: true,
             secondary_color_argb: 0xFFFF_FFFF,
             primary_hue_deg: init_ph,
             color_picker_mode: ColorPickerMode::Square,
@@ -3509,6 +3548,7 @@ impl CoreState {
             hover_x: 0.0,
             hover_y: 0.0,
             hover_active: false,
+            presented_cursor_diameter: None,
             hover_text_layer_id: None,
             text_drag_start_origin: Point2::ZERO,
             last_eyedropper_wake_ms: -1000.0,
@@ -4061,6 +4101,7 @@ impl CoreState {
             CanvasTool::Smudge => "smudge",
             CanvasTool::Liquify => "liquify",
             CanvasTool::CurvePen => "curve_pen",
+            CanvasTool::VectorPen => "vector_pen",
             CanvasTool::Shape => "shape",
             CanvasTool::Eraser => "eraser",
             CanvasTool::Bucket => "bucket",
@@ -4108,7 +4149,8 @@ impl CoreState {
             CanvasTool::Selection
             | CanvasTool::Shape
             | CanvasTool::PerspectivePen
-            | CanvasTool::CurvePen => "crosshair",
+            | CanvasTool::CurvePen
+            | CanvasTool::VectorPen => "crosshair",
         }
     }
 
@@ -7203,6 +7245,7 @@ impl CoreState {
         });
 
         self.schedule_bedrock_card_render(&card_id);
+        open_desktop_floating_card_window(&card_id);
         Ok(card_id)
     }
 
@@ -7210,6 +7253,7 @@ impl CoreState {
         let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == card_id) else {
             return false;
         };
+        open_desktop_floating_card_window(card_id);
         if card.z_order + 1 == self.next_card_z_order {
             return false;
         }
@@ -7277,6 +7321,7 @@ impl CoreState {
         {
             self.active_dialog = DialogKind::None;
         }
+        close_desktop_floating_card_window(card_id);
         true
     }
 
@@ -8105,6 +8150,20 @@ impl CoreState {
                     return (true, false, true);
                 }
             }
+            // Update PS-style VectorPen hover cursor hints & rubber-band preview while hovering.
+            if self.active_tool == CanvasTool::VectorPen {
+                let zoom = self.active_doc().view_zoom.max(0.05);
+                let auto_add_delete = self.vector_pen_auto_add_delete;
+                let changed = self
+                    .active_doc_mut()
+                    .vector_pen
+                    .update_hover(pos, zoom, modifiers, auto_add_delete);
+                if changed {
+                    self.active_doc_mut().mark_overlay_changed();
+                    return (true, false, true);
+                }
+                return (false, false, false);
+            }
             // Active text session hover: resolve Photoshop-grade cursor (rotate / 8 resize handles / border move / interior ibeam or Cmd+move).
             if self.active_tool == CanvasTool::Text && self.text_tool.session_active {
                 let zoom = self.active_doc().view_zoom.max(0.05);
@@ -8135,10 +8194,18 @@ impl CoreState {
             return (false, false, false);
         }
 
-        // Temporary hold shortcuts: Space -> Hand, Alt -> Eyedropper.
-        let effective_tool = if (modifiers & MOD_SPACE) != 0 {
+        // Temporary hold shortcuts:
+        // - Space -> Hand (except while repositioning a VectorPen anchor during drag)
+        // - Alt -> Eyedropper (disabled for VectorPen Convert Point & SelectionPen Add/Erase toggle)
+        let vector_pen_dragging = self.active_tool == CanvasTool::VectorPen
+            && self.active_doc().vector_pen.drag.is_some();
+        let alt_reserved_by_tool = matches!(
+            self.active_tool,
+            CanvasTool::VectorPen | CanvasTool::SelectionPen
+        );
+        let effective_tool = if (modifiers & MOD_SPACE) != 0 && !vector_pen_dragging {
             CanvasTool::Hand
-        } else if (modifiers & MOD_ALT) != 0 {
+        } else if (modifiers & MOD_ALT) != 0 && !alt_reserved_by_tool {
             CanvasTool::Eyedropper
         } else if device_type == DEVICE_STYLUS_ERASER {
             CanvasTool::Eraser
@@ -8166,7 +8233,7 @@ impl CoreState {
             PressureSource::Constant
         };
         let mut uses_pressure = source.enabled();
-        let mut promote_stylus = false;
+        let mut promoted_start = None;
         if matches!(effective_tool, CanvasTool::Pen | CanvasTool::Eraser) {
             let position = Point2::new(x, y);
             if kind == POINTER_DOWN
@@ -8187,7 +8254,16 @@ impl CoreState {
                     if let PressureSource::Virtual(pen) = &mut stroke.pressure_source {
                         contacts = pen.take_contacts();
                     }
-                    promote_stylus = !matches!(stroke.pressure_source, PressureSource::Stylus(_));
+                    if !stroke.has_curve_control {
+                        // XI2 can report zero at contact on a logical mouse,
+                        // then identify the pen on its first nonzero sample.
+                        // Don't move that later pressure back to the anchor.
+                        promoted_start = match stroke.pressure_source {
+                            PressureSource::Stylus(_) => None,
+                            PressureSource::Constant if stroke.start_raw_pressure == 0.0 => Some(0.0),
+                            _ => Some(raw_p),
+                        };
+                    }
                     stroke.pressure_source = PressureSource::Stylus(raw_p);
                 } else {
                     match &mut stroke.pressure_source {
@@ -8225,6 +8301,7 @@ impl CoreState {
                 | CanvasTool::Shape
                 | CanvasTool::PerspectivePen
                 | CanvasTool::CurvePen
+                | CanvasTool::VectorPen
                 | CanvasTool::Text
         ) || self.active_doc().free_transform.is_some()
             || self.active_doc().perspective.active_handle().is_some();
@@ -8351,7 +8428,7 @@ impl CoreState {
                 tilt_x,
                 tilt_y,
                 barrel_rot,
-                promote_stylus,
+                promoted_start,
                 modifiers,
                 timestamp_ms,
                 brush_params,
@@ -8594,6 +8671,7 @@ impl CoreState {
             drag_origin: start_pt,
             rotate_anchor_angle: None,
             selection_additive_drag: false,
+            selection_pen_erase: false,
             polygon_points: vec![start_pt],
             layer_drag_backup,
             overflow_backup,
@@ -9299,7 +9377,28 @@ impl CoreState {
                     doc.curve_pen_state = CurvePenInteractiveState::default();
                     doc.curve_pen.clear();
                     doc.mark_overlay_changed();
-                    self.status_notice = "已断开曲线钢笔锚点".to_string();
+                    self.status_notice = "已断开曲线笔锚点".to_string();
+                    return true;
+                }
+                // Rapid double-click finishes the active curve chain without stamping or creating undo.
+                let zoom = self.active_doc().view_zoom.max(0.25);
+                let dbl_dist = 10.0 / zoom;
+                let is_double_click = {
+                    let cs = &self.active_doc().curve_pen_state;
+                    cs.anchor.is_some()
+                        && cs
+                            .last_commit_ms
+                            .is_some_and(|t| (timestamp_ms - t).abs() <= 320.0)
+                        && cs
+                            .last_commit_pos
+                            .is_some_and(|p| p.distance(pos) <= dbl_dist)
+                };
+                if is_double_click {
+                    let doc = self.active_doc_mut();
+                    doc.curve_pen_state = CurvePenInteractiveState::default();
+                    doc.curve_pen.clear();
+                    doc.mark_overlay_changed();
+                    self.status_notice = "已完成曲线落笔".to_string();
                     return true;
                 }
                 let Some((layer_id, locked, is_text)) = self
@@ -9354,6 +9453,8 @@ impl CoreState {
                         control_point: None,
                         preview_points: Vec::new(),
                         placing_segment: false,
+                        last_commit_ms: Some(timestamp_ms),
+                        last_commit_pos: Some(pos),
                     };
                     doc.curve_pen.clear();
                     doc.mark_overlay_changed();
@@ -9398,6 +9499,36 @@ impl CoreState {
                 );
                 self.active_doc_mut().active_stroke = Some(session);
                 true
+            }
+            CanvasTool::VectorPen => {
+                let zoom = self.active_doc().view_zoom.max(0.05);
+                let auto_add_delete = self.vector_pen_auto_add_delete;
+                let changed = self
+                    .active_doc_mut()
+                    .vector_pen
+                    .pointer_down(pos, zoom, modifiers, auto_add_delete);
+                if changed {
+                    self.active_doc_mut().mark_overlay_changed();
+                }
+                if self.active_doc().vector_pen.drag.is_some() {
+                    let session = self.build_new_stroke_session(
+                        String::new(),
+                        false,
+                        pos,
+                        1.0,
+                        1.0,
+                        timestamp_ms,
+                        PressureSource::Constant,
+                        primary_color,
+                        None,
+                        None,
+                        None,
+                        None,
+                        false,
+                    );
+                    self.active_doc_mut().active_stroke = Some(session);
+                }
+                changed
             }
             CanvasTool::Selection => {
                 if self.selection_shape == SelectionShape::Polygon {
@@ -9528,13 +9659,18 @@ impl CoreState {
                 true
             }
             CanvasTool::SelectionPen => {
-                let additive = self.selection_additive || (modifiers & MOD_SHIFT) != 0;
+                let erase = (self.selection_pen_mode == SelectionPenMode::Erase)
+                    ^ ((modifiers & MOD_ALT) != 0);
                 let pen_r = (self.selection_pen_size * 0.5).max(0.5);
-                let before_mask = self.active_doc().selection_mask.clone();
-                self.active_doc_mut().push_selection_undo(before_mask, history_limit);
-                self.active_doc_mut()
-                    .paint_selection_circle(pos.x, pos.y, pen_r, additive);
-                let session = self.build_new_stroke_session(
+                let should_paint = !erase || self.active_doc().selection_mask.is_some();
+                if should_paint {
+                    let before_mask = self.active_doc().selection_mask.clone();
+                    self.active_doc_mut()
+                        .push_selection_undo(before_mask, history_limit);
+                    self.active_doc_mut()
+                        .paint_selection_circle(pos.x, pos.y, pen_r, erase);
+                }
+                let mut session = self.build_new_stroke_session(
                     String::new(),
                     false,
                     pos,
@@ -9547,10 +9683,11 @@ impl CoreState {
                     None,
                     None,
                     None,
-                    true,
+                    should_paint,
                 );
+                session.selection_pen_erase = erase;
                 self.active_doc_mut().active_stroke = Some(session);
-                true
+                should_paint
             }
             CanvasTool::Text => {
                 let zoom = self.active_doc().view_zoom.max(0.05);
@@ -10226,12 +10363,12 @@ impl CoreState {
                             prev.tilt_y = tilt_y;
                             prev.barrel_rotation_deg = barrel_rotation_deg;
                         }
+                        session.start_raw_pressure = raw_pressure;
                         if uses_pressure {
                             // Defer the initial stylus dab until the first real move (or tap-up)
                             // so bogus 0.0 / W3C 0.5 pointerdown pressure never bakes a giant
                             // round blob onto the canvas before real pressure arrives.
                             session.pending_start_stamp = true;
-                            session.start_raw_pressure = raw_pressure;
                             session.smoothed_stylus_pressure = Some(pressure.clamp(0.0, 1.0));
                             session
                                 .stabilizer
@@ -10311,7 +10448,7 @@ impl CoreState {
             0.0,
             0.0,
             0.0,
-            false,
+            None,
             0,
             sample.timestamp_ms,
             params,
@@ -10329,7 +10466,7 @@ impl CoreState {
         tilt_x: f64,
         tilt_y: f64,
         barrel_rotation_deg: f64,
-        promote_stylus: bool,
+        promoted_start: Option<f64>,
         modifiers: u32,
         timestamp_ms: f64,
         params: BrushDrawParams,
@@ -10471,10 +10608,15 @@ impl CoreState {
                 // Wayland/AppKit missed initial proximity) and pointermove now delivers real
                 // stylus pressure, upgrade the active stroke cleanly instead of staying locked
                 // at constant full-width mouse radius.
-                if promote_stylus && !session.has_curve_control {
+                if let Some(start_raw) = promoted_start && !session.has_curve_control {
                     self.stroke_smoother.is_mouse = false;
                     self.stroke_smoother.pending_mouse_pos = None;
-                    let init_p = pressure.clamp(0.0, 1.0);
+                    let init_p = self.map_pressure(start_raw);
+                    if let Some(first) = self.actions.stroke_capture.as_mut()
+                        .and_then(|capture| capture.points.first_mut())
+                    {
+                        first.pressure = start_raw;
+                    }
                     session.smoothed_stylus_pressure = Some(init_p);
                     session
                         .stabilizer
@@ -10509,7 +10651,7 @@ impl CoreState {
                         session.last_radius = upgraded_r;
                         session.prev_control_radius = upgraded_r;
                         session.last_mapped_pressure = init_p;
-                        session.start_raw_pressure = raw_pressure;
+                        session.start_raw_pressure = start_raw;
                         session.pending_start_stamp = true;
                         session.stroke_residual = 0.0;
                         if let Some(prev) = self.stroke_smoother.smooth_previous.as_mut() {
@@ -10807,6 +10949,18 @@ impl CoreState {
                     false
                 }
             }
+            CanvasTool::VectorPen => {
+                let zoom = self.active_doc().view_zoom.max(0.05);
+                let changed = self
+                    .active_doc_mut()
+                    .vector_pen
+                    .pointer_move(pos, zoom, modifiers);
+                if changed {
+                    self.active_doc_mut().mark_overlay_changed();
+                }
+                session.last_point = pos;
+                changed
+            }
             CanvasTool::Spray => {
                 session.spray_last_pressure = pressure.clamp(0.05, 1.0);
                 match spray_mode_from_pref(self.prefs.spray_mode) {
@@ -10991,12 +11145,15 @@ impl CoreState {
                 ok
             }
             CanvasTool::SelectionPen => {
-                let additive = self.selection_additive || (modifiers & MOD_SHIFT) != 0;
+                let erase = session.selection_pen_erase;
                 let pen_r = (self.selection_pen_size * 0.5).max(0.5);
-                self.active_doc_mut()
-                    .paint_selection_segment(session.last_point, pos, pen_r, additive);
+                let changed = !erase || self.active_doc().selection_mask.is_some();
+                if changed {
+                    self.active_doc_mut()
+                        .paint_selection_segment(session.last_point, pos, pen_r, erase);
+                }
                 session.last_point = pos;
-                true
+                changed
             }
             CanvasTool::Selection => {
                 // Only update `selection_preview` during drag; commit to `selection_mask` on pointer_up.
@@ -11368,8 +11525,17 @@ impl CoreState {
                 doc.curve_pen_state.control_point = None;
                 doc.curve_pen_state.preview_points.clear();
                 doc.curve_pen_state.placing_segment = false;
+                doc.curve_pen_state.last_commit_ms = None;
+                doc.curve_pen_state.last_commit_pos = None;
                 doc.perspective.reset_lock();
                 doc.mark_overlay_changed();
+                return true;
+            }
+            if tool == CanvasTool::VectorPen {
+                let doc = self.active_doc_mut();
+                if doc.vector_pen.cancel_drag() {
+                    doc.mark_overlay_changed();
+                }
                 return true;
             }
             if tool == CanvasTool::LayerAdjust {
@@ -11740,10 +11906,49 @@ impl CoreState {
                     control_point: None,
                     preview_points: Vec::new(),
                     placing_segment: false,
+                    last_commit_ms: Some(timestamp_ms),
+                    last_commit_pos: Some(pos),
                 };
                 doc.curve_pen.clear();
                 doc.mark_overlay_changed();
                 self.schedule_thumbnail_refresh();
+                true
+            }
+            CanvasTool::VectorPen => {
+                let outcome = self.active_doc_mut().vector_pen.pointer_up();
+                if outcome.just_closed && self.vector_pen_mode == VectorPenMode::Shape {
+                    let preset = self.effective_brush_preset();
+                    let width = self.prefs.pen_stroke_width;
+                    let color = self.prefs.primary_color;
+                    let erase = self.prefs.brush_tools_eraser_mode;
+                    let filled = self.active_doc_mut().fill_vector_pen_path(
+                        width,
+                        color,
+                        &preset,
+                        erase,
+                        history_limit,
+                    );
+                    if filled {
+                        self.active_doc_mut().vector_pen.clear();
+                        self.schedule_thumbnail_refresh();
+                    } else if self
+                        .active_doc()
+                        .selected_layer()
+                        .is_some_and(|l| l.text.is_some())
+                    {
+                        self.status_notice = crate::i18n::notice_text_layer_rasterize_required(
+                            self.effective_locale_tag(),
+                        )
+                        .to_string();
+                    }
+                }
+                self.active_doc_mut().mark_overlay_changed();
+                outcome.changed || outcome.just_closed
+            }
+            CanvasTool::SelectionPen => {
+                if session.selection_pen_erase {
+                    self.active_doc_mut().prune_empty_selection_mask();
+                }
                 true
             }
             CanvasTool::Selection => {
@@ -12842,6 +13047,11 @@ impl CoreState {
             })
         };
 
+        let vector_pen = doc.vector_pen.to_overlay_json(
+            self.active_tool == CanvasTool::VectorPen,
+            self.vector_pen_rubber_band,
+        );
+
         let selection_preview = doc.selection_preview.as_ref().map(|sp| {
             let shape_str = match sp.shape {
                 SelectionShape::Rectangle => "rectangle",
@@ -13116,6 +13326,7 @@ impl CoreState {
             "free_transform": free_transform,
             "curve_points": curve_points,
             "curve_pen": curve_pen,
+            "vector_pen": vector_pen,
             "text_preview": text_preview,
             "text_hover": text_hover,
         })
@@ -14179,6 +14390,119 @@ impl CoreState {
     // Snapshot Builder for Bern Protocol `State`
     // -------------------------------------------------------------------------
 
+    pub(crate) fn brush_size_display(tools: &ToolSettings) -> misa_rin_protocol::misarin::BrushSizeDisplay {
+        let (size, pos) = match tools.active_tool {
+            CanvasTool::Eraser => (tools.eraser_size, tools.eraser_size_pos),
+            CanvasTool::Spray => (tools.spray_size, tools.spray_size_pos),
+            CanvasTool::Smudge => (tools.smudge_size, tools.smudge_size_pos),
+            CanvasTool::Liquify => (tools.liquify_size, tools.liquify_size_pos),
+            CanvasTool::SelectionPen => (tools.selection_pen_size, tools.selection_pen_size_pos),
+            _ => (tools.pen_size, tools.pen_size_pos),
+        };
+        misa_rin_protocol::misarin::BrushSizeDisplay {
+            size,
+            pos,
+            label: format_stroke_size_label(size),
+        }
+    }
+
+    pub(crate) fn tool_settings(&self) -> ToolSettings {
+        let doc = self.active_doc();
+        let (pen_min, pen_max) = self.prefs.pen_stroke_slider_range.bounds();
+        let (eraser_min, eraser_max) = self.prefs.eraser_stroke_slider_range.bounds();
+        let (spray_min, spray_max) = self.prefs.spray_stroke_slider_range.bounds();
+        let pen_size = round_stroke_width(self.prefs.pen_stroke_width);
+        let eraser_size = round_stroke_width(self.prefs.eraser_stroke_width);
+        let spray_size = round_stroke_width(self.prefs.spray_stroke_width);
+        let stabilizer_strength = round_ratio(self.prefs.stroke_stabilizer_strength);
+        let streamline_strength = round_ratio(self.prefs.streamline_strength);
+        let smudge_size =
+            round_stroke_width_clamped(self.prefs.smudge_stroke_width, 8.0, 500.0);
+        let smudge_strength = round_ratio(self.prefs.smudge_strength);
+        let smudge_softness = round_ratio(self.prefs.smudge_softness);
+        let liquify_size =
+            round_stroke_width_clamped(self.prefs.liquify_stroke_width, 8.0, 500.0);
+        let liquify_strength = round_ratio(self.prefs.liquify_strength);
+        let liquify_softness = round_ratio(self.prefs.liquify_softness);
+        let liquify_mix = round_ratio(self.prefs.liquify_mix);
+        let selection_pen_size =
+            round_stroke_width_clamped(self.selection_pen_size, 1.0, 500.0);
+
+        ToolSettings {
+            active_tool: self.active_tool.clone(),
+            pen_size,
+            pen_size_label: format_stroke_size_label(pen_size),
+            pen_size_pos: size_to_log_pos(pen_size, pen_min, pen_max),
+            pen_slider_range: slider_range_from_pref(self.prefs.pen_stroke_slider_range),
+            eraser_size,
+            eraser_size_label: format_stroke_size_label(eraser_size),
+            eraser_size_pos: size_to_log_pos(eraser_size, eraser_min, eraser_max),
+            eraser_slider_range: slider_range_from_pref(
+                self.prefs.eraser_stroke_slider_range,
+            ),
+            global_eraser_mode: self.prefs.brush_tools_eraser_mode,
+            stabilizer_strength,
+            stabilizer_pct: ratio_to_pct(stabilizer_strength),
+            streamline_enabled: self.prefs.streamline_strength > 0.0,
+            streamline_strength,
+            streamline_pct: ratio_to_pct(streamline_strength),
+            stylus_pressure_enabled: self.prefs.stylus_pressure_enabled,
+            stylus_pressure_curve: self.prefs.stylus_pressure_curve,
+            touch_drawing_enabled: self.prefs.touch_drawing_enabled,
+            simulate_pressure: self.prefs.simulate_pen_pressure,
+            pen_antialias_level: self.prefs.pen_antialias_level as i64,
+            spray_size,
+            spray_size_label: format_stroke_size_label(spray_size),
+            spray_size_pos: size_to_log_pos(spray_size, spray_min, spray_max),
+            spray_slider_range: slider_range_from_pref(
+                self.prefs.spray_stroke_slider_range,
+            ),
+            spray_mode: spray_mode_from_pref(self.prefs.spray_mode),
+            smudge_size,
+            smudge_size_pos: size_to_log_pos(smudge_size, 8.0, 500.0),
+            smudge_strength,
+            smudge_strength_pct: ratio_to_pct(smudge_strength),
+            smudge_softness,
+            smudge_softness_pct: ratio_to_pct(smudge_softness),
+            liquify_size,
+            liquify_size_pos: size_to_log_pos(liquify_size, 8.0, 500.0),
+            liquify_strength,
+            liquify_strength_pct: ratio_to_pct(liquify_strength),
+            liquify_softness,
+            liquify_softness_pct: ratio_to_pct(liquify_softness),
+            liquify_mix,
+            liquify_blend_pct: ratio_to_pct(liquify_mix),
+            shape_variant: self.shape_variant.clone(),
+            shape_filled: self.prefs.shape_tool_fill_enabled,
+            bucket_tolerance: self.prefs.bucket_tolerance as i64,
+            bucket_tolerance_pos: int_to_linear_pos(self.prefs.bucket_tolerance, 255),
+            bucket_fill_gap: self.prefs.bucket_fill_gap as i64,
+            bucket_gap_pos: int_to_linear_pos(self.prefs.bucket_fill_gap, 64),
+            bucket_antialias_level: self.prefs.bucket_antialias_level as i64,
+            bucket_sample_all_layers: self.prefs.bucket_sample_all_layers,
+            bucket_contiguous: self.prefs.bucket_contiguous,
+            bucket_swallow_color_line: self.prefs.bucket_swallow_color_line,
+            bucket_swallow_mode: swallow_mode_from_pref(
+                self.prefs.bucket_swallow_color_line_mode,
+            ),
+            color_line_argb: self.prefs.color_line_color as i64,
+            magic_wand_tolerance: self.prefs.magic_wand_tolerance as i64,
+            wand_tolerance_pos: int_to_linear_pos(self.prefs.magic_wand_tolerance, 255),
+            selection_shape: self.selection_shape.clone(),
+            selection_additive: self.selection_additive,
+            selection_pen_mode: self.selection_pen_mode.clone(),
+            selection_pen_size,
+            selection_pen_size_pos: size_to_log_pos(selection_pen_size, 1.0, 500.0),
+            layer_adjust_crop_outside: self.prefs.layer_adjust_crop_outside,
+            curve_point_count: doc.active_curve_point_count(),
+            vector_pen_mode: self.vector_pen_mode.clone(),
+            vector_pen_rubber_band: self.vector_pen_rubber_band,
+            vector_pen_auto_add_delete: self.vector_pen_auto_add_delete,
+            vector_pen_anchor_count: doc.vector_pen.anchor_count() as i64,
+            vector_pen_closed: doc.vector_pen.closed,
+        }
+    }
+
     pub(crate) fn perf_metrics(&self, canvas_revision: i64) -> PerfMetrics {
         let (fps_x10, interval_us) = crate::native_bridge::live_sample();
         PerfMetrics {
@@ -14557,6 +14881,7 @@ impl CoreState {
         let active_layer_alpha_lock = active_layer.map(|l| l.alpha_lock).unwrap_or(false);
         let active_layer_is_text = active_layer.map(|l| l.is_text).unwrap_or(false);
 
+        let tools = self.tool_settings();
         State {
             document_title: doc.title.clone(),
             canvas_width: doc.width as i64,
@@ -14575,95 +14900,40 @@ impl CoreState {
             pending_svg_path: self.pending_svg_path.clone(),
             panels: self.panels.clone(),
             perf: self.perf_metrics(doc.revision as i64),
-            tools: {
-                let (pen_min, pen_max) = self.prefs.pen_stroke_slider_range.bounds();
-                let (eraser_min, eraser_max) = self.prefs.eraser_stroke_slider_range.bounds();
-                let (spray_min, spray_max) = self.prefs.spray_stroke_slider_range.bounds();
-                let pen_size = round_stroke_width(self.prefs.pen_stroke_width);
-                let eraser_size = round_stroke_width(self.prefs.eraser_stroke_width);
-                let spray_size = round_stroke_width(self.prefs.spray_stroke_width);
-                let stabilizer_strength = round_ratio(self.prefs.stroke_stabilizer_strength);
-                let streamline_strength = round_ratio(self.prefs.streamline_strength);
-                let smudge_size =
-                    round_stroke_width_clamped(self.prefs.smudge_stroke_width, 8.0, 500.0);
-                let smudge_strength = round_ratio(self.prefs.smudge_strength);
-                let smudge_softness = round_ratio(self.prefs.smudge_softness);
-                let liquify_size =
-                    round_stroke_width_clamped(self.prefs.liquify_stroke_width, 8.0, 500.0);
-                let liquify_strength = round_ratio(self.prefs.liquify_strength);
-                let liquify_softness = round_ratio(self.prefs.liquify_softness);
-                let liquify_mix = round_ratio(self.prefs.liquify_mix);
-                let selection_pen_size =
-                    round_stroke_width_clamped(self.selection_pen_size, 1.0, 500.0);
-
-                ToolSettings {
-                    active_tool: self.active_tool.clone(),
-                    pen_size,
-                    pen_size_label: format_stroke_size_label(pen_size),
-                    pen_size_pos: size_to_log_pos(pen_size, pen_min, pen_max),
-                    pen_slider_range: slider_range_from_pref(self.prefs.pen_stroke_slider_range),
-                    eraser_size,
-                    eraser_size_label: format_stroke_size_label(eraser_size),
-                    eraser_size_pos: size_to_log_pos(eraser_size, eraser_min, eraser_max),
-                    eraser_slider_range: slider_range_from_pref(
-                        self.prefs.eraser_stroke_slider_range,
-                    ),
-                    global_eraser_mode: self.prefs.brush_tools_eraser_mode,
-                    stabilizer_strength,
-                    stabilizer_pct: ratio_to_pct(stabilizer_strength),
-                    streamline_enabled: self.prefs.streamline_strength > 0.0,
-                    streamline_strength,
-                    streamline_pct: ratio_to_pct(streamline_strength),
-                    stylus_pressure_enabled: self.prefs.stylus_pressure_enabled,
-                    stylus_pressure_curve: self.prefs.stylus_pressure_curve,
-                    touch_drawing_enabled: self.prefs.touch_drawing_enabled,
-                    simulate_pressure: self.prefs.simulate_pen_pressure,
-                    pen_antialias_level: self.prefs.pen_antialias_level as i64,
-                    spray_size,
-                    spray_size_label: format_stroke_size_label(spray_size),
-                    spray_size_pos: size_to_log_pos(spray_size, spray_min, spray_max),
-                    spray_slider_range: slider_range_from_pref(
-                        self.prefs.spray_stroke_slider_range,
-                    ),
-                    spray_mode: spray_mode_from_pref(self.prefs.spray_mode),
-                    smudge_size,
-                    smudge_size_pos: size_to_log_pos(smudge_size, 8.0, 500.0),
-                    smudge_strength,
-                    smudge_strength_pct: ratio_to_pct(smudge_strength),
-                    smudge_softness,
-                    smudge_softness_pct: ratio_to_pct(smudge_softness),
-                    liquify_size,
-                    liquify_size_pos: size_to_log_pos(liquify_size, 8.0, 500.0),
-                    liquify_strength,
-                    liquify_strength_pct: ratio_to_pct(liquify_strength),
-                    liquify_softness,
-                    liquify_softness_pct: ratio_to_pct(liquify_softness),
-                    liquify_mix,
-                    liquify_blend_pct: ratio_to_pct(liquify_mix),
-                    shape_variant: self.shape_variant.clone(),
-                    shape_filled: self.prefs.shape_tool_fill_enabled,
-                    bucket_tolerance: self.prefs.bucket_tolerance as i64,
-                    bucket_tolerance_pos: int_to_linear_pos(self.prefs.bucket_tolerance, 255),
-                    bucket_fill_gap: self.prefs.bucket_fill_gap as i64,
-                    bucket_gap_pos: int_to_linear_pos(self.prefs.bucket_fill_gap, 64),
-                    bucket_antialias_level: self.prefs.bucket_antialias_level as i64,
-                    bucket_sample_all_layers: self.prefs.bucket_sample_all_layers,
-                    bucket_contiguous: self.prefs.bucket_contiguous,
-                    bucket_swallow_color_line: self.prefs.bucket_swallow_color_line,
-                    bucket_swallow_mode: swallow_mode_from_pref(
-                        self.prefs.bucket_swallow_color_line_mode,
-                    ),
-                    color_line_argb: self.prefs.color_line_color as i64,
-                    magic_wand_tolerance: self.prefs.magic_wand_tolerance as i64,
-                    wand_tolerance_pos: int_to_linear_pos(self.prefs.magic_wand_tolerance, 255),
-                    selection_shape: self.selection_shape.clone(),
-                    selection_additive: self.selection_additive,
-                    selection_pen_size,
-                    selection_pen_size_pos: size_to_log_pos(selection_pen_size, 1.0, 500.0),
-                    layer_adjust_crop_outside: self.prefs.layer_adjust_crop_outside,
-                    curve_point_count: doc.active_curve_point_count(),
-                }
+            canvas_revision: doc.revision as i64,
+            canvas_controls: misa_rin_protocol::misarin::CanvasControls {
+                active_tool: self.active_tool.clone(),
+                curve_point_count: doc.active_curve_point_count(),
+                touch_drawing_enabled: self.prefs.touch_drawing_enabled,
+                stylus_pressure_enabled: self.prefs.stylus_pressure_enabled,
+                perf_overlay_enabled: self.prefs.show_fps_overlay,
             },
+            brush_size_display: Self::brush_size_display(&tools),
+            brush_options: misa_rin_protocol::misarin::BrushOptions {
+                global_eraser_mode: tools.global_eraser_mode,
+                stabilizer_strength: tools.stabilizer_strength,
+                stabilizer_pct: tools.stabilizer_pct,
+                streamline_enabled: tools.streamline_enabled,
+                simulate_pressure: tools.simulate_pressure,
+                spray_mode: tools.spray_mode.clone(),
+                smudge_strength: tools.smudge_strength,
+                smudge_strength_pct: tools.smudge_strength_pct,
+                smudge_softness: tools.smudge_softness,
+                smudge_softness_pct: tools.smudge_softness_pct,
+                liquify_strength: tools.liquify_strength,
+                liquify_strength_pct: tools.liquify_strength_pct,
+                liquify_softness: tools.liquify_softness,
+                liquify_softness_pct: tools.liquify_softness_pct,
+                liquify_mix: tools.liquify_mix,
+                liquify_blend_pct: tools.liquify_blend_pct,
+                selection_shape: tools.selection_shape.clone(),
+                selection_additive: tools.selection_additive,
+                selection_pen_mode: tools.selection_pen_mode.clone(),
+                vector_pen_mode: tools.vector_pen_mode.clone(),
+                vector_pen_rubber_band: tools.vector_pen_rubber_band,
+                vector_pen_auto_add_delete: tools.vector_pen_auto_add_delete,
+            },
+            tools,
             brushes,
             selected_brush_id: self.brush_library.selected_id().to_string(),
             selected_brush_name,
@@ -14998,6 +15268,7 @@ impl CoreState {
 
         self.anime_pose_state.active_card_id = card_id.clone();
         self.render_anime_pose_card_now(&card_id);
+        open_desktop_floating_card_window(&card_id);
         Ok(card_id)
     }
 
@@ -15299,9 +15570,9 @@ impl CoreState {
     }
 
     pub fn render_anime_pose_studio_now(&mut self) {
-        if !self.anime_pose_host.is_loaded() {
+        let Some(asset) = self.anime_pose_host.asset() else {
             return;
-        }
+        };
         let w = self.anime_pose_studio_viewport_w.clamp(128, 1200);
         let h = self.anime_pose_studio_viewport_h.clamp(128, 1200);
         let params = render_params_from_state(
@@ -15311,7 +15582,10 @@ impl CoreState {
             false,
             false,
         );
-        if let Some(rgba) = self.anime_pose_host.render_rgba(&params, w, h) {
+        self.anime_pose_studio_gen = self.anime_pose_studio_gen.wrapping_add(1);
+        #[cfg(target_family = "wasm")]
+        {
+            let rgba = misa_rin_creative::render_anime_pose_rgba(&asset, &params, w, h);
             self.anime_pose_state.studio_viewport_url =
                 mem_images::put_rgba("vp3d/anime_pose_studio", &rgba, w, h);
             let rev = crate::native_bridge::publish_viewport3d_rgba(
@@ -15347,7 +15621,17 @@ impl CoreState {
         let h = scene.viewport_height.clamp(128, 960);
         let params = render_params_for_card(&self.anime_pose_state, &scene);
         let vp_id = format!("anime_pose:card:{card_id}");
-        if let Some(rgba) = self.anime_pose_host.render_rgba(&params, w, h) {
+        let card_gen = {
+            let entry = self
+                .anime_pose_card_gens
+                .entry(card_id.to_string())
+                .or_insert(0);
+            *entry = entry.wrapping_add(1);
+            *entry
+        };
+        #[cfg(target_family = "wasm")]
+        {
+            let rgba = misa_rin_creative::render_anime_pose_rgba(&asset, &params, w, h);
             let slot = format!("vp3d/{vp_id}");
             let fallback = mem_images::put_rgba(&slot, &rgba, w, h);
             let rev = crate::native_bridge::publish_viewport3d_rgba(&vp_id, w, h, rgba);

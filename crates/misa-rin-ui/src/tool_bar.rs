@@ -1,5 +1,5 @@
 //! Top multi-document tab strip (lifted into macOS traffic-light bar; compact 28px on Windows/Linux),
-//! Direction-1 precision scale track & view inspection bar (34px, all 17 tools with scrubbable scale
+//! Direction-1 precision scale track & view inspection bar (34px, all 18 tools with scrubbable scale
 //! tracks, stroke switches, range/perspective popovers, and right-aligned view inspection bay),
 //! crisp single-column left tool rail (52px, 32×32 cells) with foreground/background color controls,
 //! plus homologous iPad (50px) and iPhone (46px) tool rails.
@@ -7,7 +7,8 @@
 use crate::state::StudioDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
-    self, CanvasTool, DialogKind, PerspectiveMode, StrokeSliderRange, SymmetryMode,
+    self, CanvasTool, DialogKind, PerspectiveMode, SelectionShape, ShapeVariant, StrokeSliderRange,
+    SymmetryMode,
 };
 
 /// Pure-Bern precision scale track (102×6) for normalized `f64` position (`0.0..=100.0`).
@@ -510,7 +511,7 @@ pub fn tablet_document_tab_bar(app: misarin::Client) -> impl View {
 
 /// Direction-1 34px precision scale track & view inspection bar:
 /// - Left: active brush selector popover (Pen / PerspectivePen / CurvePen) or tool title
-/// - Center: horizontal scrollable precision scale tracks & tool options for all 17 tools
+/// - Center: horizontal scrollable precision scale tracks & tool options for all 18 tools
 /// - Right: hard-bordered view inspection bay (`透视尺` | `水平镜像` | `像素网格` | `黑白校色`)
 #[component]
 pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
@@ -518,9 +519,9 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
         Stack(variant: tool_strip, height: 34) {
             Row(gap: 8, padding_x: 10, padding_y: 0, height: 34, align: center) {
                 // Left zone: brush preset selector or current tool label
-                if app.tools.active_tool == CanvasTool::Pen
-                    || app.tools.active_tool == CanvasTool::PerspectivePen
-                    || app.tools.active_tool == CanvasTool::CurvePen
+                if app.canvas_controls.active_tool == CanvasTool::Pen
+                    || app.canvas_controls.active_tool == CanvasTool::PerspectivePen
+                    || app.canvas_controls.active_tool == CanvasTool::CurvePen
                 {
                     Tooltip(
                         content: tr! {
@@ -578,7 +579,7 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                             "en" => "{tool}",
                             "ja" => "{tool}",
                             "ko" => "{tool}";
-                            tool: app.tools.active_tool
+                            tool: app.canvas_controls.active_tool
                         },
                         style: caption,
                         bold: true,
@@ -588,10 +589,10 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
 
                 Divider
 
-                // Center zone: tool-specific precision controls (all 17 tools)
+                // Center zone: tool-specific precision controls (all 18 tools)
                 ScrollView(axis: horizontal, indicators: mouse, wheel: cross, drag_scroll: true) {
                     Row(gap: 8, height: 34, align: center) {
-                        match app.tools.active_tool {
+                        match app.canvas_controls.active_tool {
                             CanvasTool::Pen => {
                                 pen_options_inline(app: app)
                             }
@@ -600,6 +601,9 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                             }
                             CanvasTool::CurvePen => {
                                 pen_options_inline(app: app)
+                            }
+                            CanvasTool::VectorPen => {
+                                vector_pen_options_inline(app: app)
                             }
                             CanvasTool::Eraser => {
                                 eraser_options_inline(app: app)
@@ -674,7 +678,7 @@ pub fn tool_options_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                                 selection_options_inline(app: app)
                             }
                             CanvasTool::SelectionPen => {
-                                selection_options_inline(app: app)
+                                selection_pen_options_inline(app: app)
                             }
                             CanvasTool::LayerAdjust => {
                                 Row(gap: 8, align: center) {
@@ -1556,13 +1560,13 @@ pub fn streamline_switch(app: misarin::Client) -> impl View {
                 NativeBool(
                     id: pen_streamline,
                     label: tr! { "zh-Hans" => "笔触流线", "zh-Hant" => "筆觸流線", "en" => "Stroke Streamline", "ja" => "ストロークの流線補正", "ko" => "획 스트림라인" },
-                    checked: app.tools.streamline_enabled,
-                ) => app.set_streamline_enabled(app.tools.streamline_enabled)
+                    checked: app.brush_options.streamline_enabled,
+                ) => app.set_streamline_enabled(app.brush_options.streamline_enabled)
                 NativeBool(
                     id: virtual_pressure,
                     label: tr! { "zh-Hans" => "虚拟压感", "zh-Hant" => "虛擬筆壓", "en" => "Virtual Pressure", "ja" => "仮想筆圧", "ko" => "가상 필압" },
-                    checked: app.tools.simulate_pressure,
-                ) => app.set_simulate_pressure(app.tools.simulate_pressure)
+                    checked: app.brush_options.simulate_pressure,
+                ) => app.set_simulate_pressure(app.brush_options.simulate_pressure)
                 NativeText(name: pressure_caption, content: tr! { "zh-Hans" => "虚拟压感", "zh-Hant" => "虛擬筆壓", "en" => "Pressure", "ja" => "仮想筆圧", "ko" => "가상 필압" })
                 NativeText(name: pressure_hint, content: tr! {
                     "zh-Hans" => "用鼠标或手指绘画时，根据移动速度和停留时间估算笔压。停留越久笔压越重。数位笔仍使用自身压感。",
@@ -1586,30 +1590,105 @@ pub fn streamline_switch(app: misarin::Client) -> impl View {
     }
 }
 
+/// The active highlight and draft synchronization are local to the slider.
+/// Keep pointer down/up from invalidating the surrounding tool options.
+#[component]
+pub fn brush_size_background(app: misarin::Client, tool: CanvasTool, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Stack {
+            if tool == CanvasTool::Pen {
+                if draft.scrub_pen_size_active {
+                    Stack(variant: scrub_box_active, width: 126, height: 28) {}
+                } else {
+                    Stack(variant: scrub_box, width: 126, height: 28) {}
+                    Watch(value: app.brush_size_display.pos) => draft.scrub_pen_size.set(app.brush_size_display.pos)
+                }
+                if !draft.pen_size_pop_open {
+                    Watch(value: app.brush_size_display.size) => draft.pen_size_input.set(app.brush_size_display.size)
+                }
+            } else if tool == CanvasTool::Eraser {
+                if draft.scrub_eraser_size_active {
+                    Stack(variant: scrub_box_active, width: 126, height: 28) {}
+                } else {
+                    Stack(variant: scrub_box, width: 126, height: 28) {}
+                    Watch(value: app.brush_size_display.pos) => draft.scrub_eraser_size.set(app.brush_size_display.pos)
+                }
+                if !draft.eraser_size_pop_open {
+                    Watch(value: app.brush_size_display.size) => draft.eraser_size_input.set(app.brush_size_display.size)
+                }
+            } else if tool == CanvasTool::Spray {
+                if draft.scrub_spray_size_active {
+                    Stack(variant: scrub_box_active, width: 126, height: 28) {}
+                } else {
+                    Stack(variant: scrub_box, width: 126, height: 28) {}
+                    Watch(value: app.brush_size_display.pos) => draft.scrub_spray_size.set(app.brush_size_display.pos)
+                }
+                if !draft.spray_size_pop_open {
+                    Watch(value: app.brush_size_display.size) => draft.spray_size_input.set(app.brush_size_display.size)
+                }
+            } else if tool == CanvasTool::Smudge {
+                if draft.scrub_smudge_size_active {
+                    Stack(variant: scrub_box_active, width: 106, height: 28) {}
+                } else {
+                    Stack(variant: scrub_box, width: 106, height: 28) {}
+                    Watch(value: app.brush_size_display.pos) => draft.scrub_smudge_size.set(app.brush_size_display.pos)
+                }
+            } else if tool == CanvasTool::Liquify {
+                if draft.scrub_liquify_size_active {
+                    Stack(variant: scrub_box_active, width: 106, height: 28) {}
+                } else {
+                    Stack(variant: scrub_box, width: 106, height: 28) {}
+                    Watch(value: app.brush_size_display.pos) => draft.scrub_liquify_size.set(app.brush_size_display.pos)
+                }
+            } else if tool == CanvasTool::SelectionPen {
+                if draft.scrub_sel_pen_size_active {
+                    Stack(variant: scrub_box_active, width: 106, height: 28) {}
+                } else {
+                    Stack(variant: scrub_box, width: 106, height: 28) {}
+                    Watch(value: app.brush_size_display.pos) => draft.scrub_sel_pen_size.set(app.brush_size_display.pos)
+                }
+            }
+        }
+    }
+}
+
+/// The displayed label and needle always come from the same frame.
+#[component]
+pub fn brush_size_readout(app: misarin::Client) -> impl View {
+    ui! {
+        Column(gap: 0, width: 106, height: 26, align: center) {
+            Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
+                Text(
+                    content: tr! { "zh-Hans" => "尺寸", "zh-Hant" => "尺寸", "en" => "Size", "ja" => "サイズ", "ko" => "크기" },
+                    style: caption,
+                    emphasis: secondary,
+                    lines: 1,
+                )
+                Spacer
+                Text(
+                    content: tr! { "zh-Hans" => "{v} px", "zh-Hant" => "{v} px", "en" => "{v} px", "ja" => "{v} px", "ko" => "{v} px"; v: app.brush_size_display.label },
+                    style: code,
+                    lines: 1,
+                )
+            }
+            scrub_tick_track(pos: app.brush_size_display.pos)
+        }
+    }
+}
+
 /// Pen / PerspectivePen / CurvePen inline precision controls.
 #[component]
 pub fn pen_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Stack {
-            if !draft.scrub_pen_size_active {
-                Watch(value: app.tools.pen_size_pos) => draft.scrub_pen_size.set(app.tools.pen_size_pos)
-            }
-            if !draft.pen_size_pop_open {
-                Watch(value: app.tools.pen_size) => draft.pen_size_input.set(app.tools.pen_size)
-            }
             if !draft.scrub_stabilizer_active {
-                Watch(value: app.tools.stabilizer_strength) => draft.scrub_stabilizer.set(app.tools.stabilizer_strength)
+                Watch(value: app.brush_options.stabilizer_strength) => draft.scrub_stabilizer.set(app.brush_options.stabilizer_strength)
             }
-
 
             Row(gap: 6, align: center) {
                 // 1. Pen Size precision scrub track + unified range/numeric popover trigger
                 Stack(width: 126, height: 28) {
-                    if draft.scrub_pen_size_active {
-                        Stack(variant: scrub_box_active, width: 126, height: 28) {}
-                    } else {
-                        Stack(variant: scrub_box, width: 126, height: 28) {}
-                    }
+                    brush_size_background(app: app, tool: CanvasTool::Pen)
                     Row(gap: 0, width: 126, height: 28, align: center) {
                         Tooltip(
                             content: tr! {
@@ -1638,28 +1717,13 @@ pub fn pen_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -
                                 continuous: true,
                                 active: draft.scrub_pen_size_active,
                             ) {
+                                OnCommit => app.set_pen_size_pos(draft.scrub_pen_size)
                                 Stack(width: 106, height: 28) {
                                     WheelUp => app.step_pen_size(1.0)
                                     WheelDown => app.step_pen_size(-1.0)
-                                    Column(gap: 0, width: 106, height: 26, align: center) {
-                                        Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
-                                            Text(
-                                                content: tr! { "zh-Hans" => "尺寸", "zh-Hant" => "尺寸", "en" => "Size", "ja" => "サイズ", "ko" => "크기" },
-                                                style: caption,
-                                                emphasis: secondary,
-                                                lines: 1,
-                                            )
-                                            Spacer
-                                            Text(
-                                                content: tr! { "zh-Hans" => "{v} px", "zh-Hant" => "{v} px", "en" => "{v} px", "ja" => "{v} px", "ko" => "{v} px"; v: app.tools.pen_size_label },
-                                                style: code,
-                                                lines: 1,
-                                            )
-                                        }
-                                        scrub_tick_track(pos: draft.scrub_pen_size)
-                                    }
+                                    brush_size_readout(app: app)
                                 }
-                            } => app.set_pen_size_pos(draft.scrub_pen_size)
+                            } => app.preview_brush_size_pos(CanvasTool::Pen, draft.scrub_pen_size)
                         }
                         Divider
                         Stack(width: 19, height: 26, align: center) {
@@ -1743,12 +1807,12 @@ pub fn pen_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -
                                         )
                                         Spacer
                                         Text(
-                                            content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.tools.stabilizer_pct },
+                                            content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.brush_options.stabilizer_pct },
                                             style: code,
                                             lines: 1,
                                         )
                                     }
-                                    scrub_tick_track_int(pos: app.tools.stabilizer_pct)
+                                    scrub_tick_track_int(pos: app.brush_options.stabilizer_pct)
                                 }
                             }
                         } => app.set_stabilizer_strength(draft.scrub_stabilizer)
@@ -1757,8 +1821,8 @@ pub fn pen_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -
 
                 streamline_switch(app: app)
 
-                // Curve Pen anchor disconnect action (segments commit immediately on pointer-up)
-                if app.tools.active_tool == CanvasTool::CurvePen {
+                // Curve Brush anchor disconnect action (segments commit immediately on pointer-up)
+                if app.canvas_controls.active_tool == CanvasTool::CurvePen {
                     Tooltip(
                         content: tr! {
                             "zh-Hans" => "断开锚点",
@@ -1768,18 +1832,18 @@ pub fn pen_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -
                             "ko" => "앵커 해제",
                         },
                         detail: tr! {
-                            "zh-Hans" => "断开当前曲线钢笔锚点以重新起笔（也可按 Esc 或 Cmd/Ctrl+点击）。",
-                            "zh-Hant" => "斷開目前曲線鋼筆錨點以重新起筆（也可按 Esc 或 Cmd/Ctrl+點擊）。",
-                            "en" => "Disconnect the current curve pen anchor to start a new curve (or press Esc / Cmd+Click).",
-                            "ja" => "現在の曲線ペンアンカーを解除して新しく描き始めます（Esc または Cmd/Ctrl+クリックでも可）。",
-                            "ko" => "현재 곡선 펜 앵커를 해제하고 새로 시작합니다(Esc 또는 Cmd/Ctrl+클릭 가능).",
+                            "zh-Hans" => "断开当前曲线笔锚点以重新起笔（也可双击、按 Esc 或 Cmd/Ctrl+点击）。",
+                            "zh-Hant" => "斷開目前曲線筆錨點以重新起筆（也可雙擊、按 Esc 或 Cmd/Ctrl+點擊）。",
+                            "en" => "Disconnect the current curve brush anchor to start a new curve (or double-click / press Esc / Cmd+Click).",
+                            "ja" => "現在の曲線ブラシアンカーを解除して新しく描き始めます（ダブルクリック・Esc・Cmd/Ctrl+クリックでも可）。",
+                            "ko" => "현재 곡선 브러시 앵커를 해제하고 새로 시작합니다(더블클릭, Esc 또는 Cmd/Ctrl+클릭 가능).",
                         },
                     ) {
                         Button(
                             id: curve_clear,
                             label: tr! { "zh-Hans" => "断开锚点", "zh-Hant" => "斷開錨點", "en" => "End Curve", "ja" => "アンカー解除", "ko" => "앵커 해제" },
                             height: 26,
-                            enabled: app.tools.curve_point_count > 0,
+                            enabled: app.canvas_controls.curve_point_count > 0,
                             variant: sharp_btn,
                         ) => app.curve_pen_clear()
                     }
@@ -1845,20 +1909,9 @@ pub fn pen_size_popover(app: misarin::Client, #[session] draft: StudioDraft) -> 
 pub fn eraser_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Stack {
-            if !draft.scrub_eraser_size_active {
-                Watch(value: app.tools.eraser_size_pos) => draft.scrub_eraser_size.set(app.tools.eraser_size_pos)
-            }
-            if !draft.eraser_size_pop_open {
-                Watch(value: app.tools.eraser_size) => draft.eraser_size_input.set(app.tools.eraser_size)
-            }
-
             Row(gap: 8, align: center) {
                 Stack(width: 126, height: 28) {
-                    if draft.scrub_eraser_size_active {
-                        Stack(variant: scrub_box_active, width: 126, height: 28) {}
-                    } else {
-                        Stack(variant: scrub_box, width: 126, height: 28) {}
-                    }
+                    brush_size_background(app: app, tool: CanvasTool::Eraser)
                     Row(gap: 0, width: 126, height: 28, align: center) {
                         Tooltip(
                             content: tr! {
@@ -1887,28 +1940,13 @@ pub fn eraser_options_inline(app: misarin::Client, #[session] draft: StudioDraft
                                 continuous: true,
                                 active: draft.scrub_eraser_size_active,
                             ) {
+                                OnCommit => app.set_eraser_size_pos(draft.scrub_eraser_size)
                                 Stack(width: 106, height: 28) {
                                     WheelUp => app.step_eraser_size(1.0)
                                     WheelDown => app.step_eraser_size(-1.0)
-                                    Column(gap: 0, width: 106, height: 26, align: center) {
-                                        Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
-                                            Text(
-                                                content: tr! { "zh-Hans" => "尺寸", "zh-Hant" => "尺寸", "en" => "Size", "ja" => "サイズ", "ko" => "크기" },
-                                                style: caption,
-                                                emphasis: secondary,
-                                                lines: 1,
-                                            )
-                                            Spacer
-                                            Text(
-                                                content: tr! { "zh-Hans" => "{v} px", "zh-Hant" => "{v} px", "en" => "{v} px", "ja" => "{v} px", "ko" => "{v} px"; v: app.tools.eraser_size_label },
-                                                style: code,
-                                                lines: 1,
-                                            )
-                                        }
-                                        scrub_tick_track(pos: draft.scrub_eraser_size)
-                                    }
+                                    brush_size_readout(app: app)
                                 }
-                            } => app.set_eraser_size_pos(draft.scrub_eraser_size)
+                            } => app.preview_brush_size_pos(CanvasTool::Eraser, draft.scrub_eraser_size)
                         }
                         Divider
                         Stack(width: 19, height: 26, align: center) {
@@ -2005,13 +2043,6 @@ pub fn eraser_size_popover(app: misarin::Client, #[session] draft: StudioDraft) 
 pub fn spray_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Stack {
-            if !draft.scrub_spray_size_active {
-                Watch(value: app.tools.spray_size_pos) => draft.scrub_spray_size.set(app.tools.spray_size_pos)
-            }
-            if !draft.spray_size_pop_open {
-                Watch(value: app.tools.spray_size) => draft.spray_size_input.set(app.tools.spray_size)
-            }
-
             Row(gap: 8, align: center) {
                 Tooltip(
                     content: tr! {
@@ -2032,18 +2063,14 @@ pub fn spray_options_inline(app: misarin::Client, #[session] draft: StudioDraft)
                     Picker(
                         id: spray_mode,
                         label: tr! { "zh-Hans" => "喷枪模式", "zh-Hant" => "噴槍模式", "en" => "Spray Mode", "ja" => "モード", "ko" => "모드" },
-                        selected: app.tools.spray_mode,
+                        selected: app.brush_options.spray_mode,
                         style: segmented,
                         label_hidden: true,
-                    ) => app.set_spray_params(app.tools.spray_size, app.tools.spray_slider_range, app.tools.spray_mode)
+                    ) => app.set_spray_params(app.tools.spray_size, app.tools.spray_slider_range, app.brush_options.spray_mode)
                 }
 
                 Stack(width: 126, height: 28) {
-                    if draft.scrub_spray_size_active {
-                        Stack(variant: scrub_box_active, width: 126, height: 28) {}
-                    } else {
-                        Stack(variant: scrub_box, width: 126, height: 28) {}
-                    }
+                    brush_size_background(app: app, tool: CanvasTool::Spray)
                     Row(gap: 0, width: 126, height: 28, align: center) {
                         Tooltip(
                             content: tr! {
@@ -2072,28 +2099,13 @@ pub fn spray_options_inline(app: misarin::Client, #[session] draft: StudioDraft)
                                 continuous: true,
                                 active: draft.scrub_spray_size_active,
                             ) {
+                                OnCommit => app.set_spray_size_pos(draft.scrub_spray_size)
                                 Stack(width: 106, height: 28) {
                                     WheelUp => app.step_spray_size(1.0)
                                     WheelDown => app.step_spray_size(-1.0)
-                                    Column(gap: 0, width: 106, height: 26, align: center) {
-                                        Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
-                                            Text(
-                                                content: tr! { "zh-Hans" => "尺寸", "zh-Hant" => "尺寸", "en" => "Size", "ja" => "サイズ", "ko" => "크기" },
-                                                style: caption,
-                                                emphasis: secondary,
-                                                lines: 1,
-                                            )
-                                            Spacer
-                                            Text(
-                                                content: tr! { "zh-Hans" => "{v} px", "zh-Hant" => "{v} px", "en" => "{v} px", "ja" => "{v} px", "ko" => "{v} px"; v: app.tools.spray_size_label },
-                                                style: code,
-                                                lines: 1,
-                                            )
-                                        }
-                                        scrub_tick_track(pos: draft.scrub_spray_size)
-                                    }
+                                    brush_size_readout(app: app)
                                 }
-                            } => app.set_spray_size_pos(draft.scrub_spray_size)
+                            } => app.preview_brush_size_pos(CanvasTool::Spray, draft.scrub_spray_size)
                         }
                         Divider
                         Stack(width: 19, height: 26, align: center) {
@@ -2147,38 +2159,38 @@ pub fn spray_size_popover(app: misarin::Client, #[session] draft: StudioDraft) -
                 max: 5000,
                 step: 1,
                 precision: 1,
-            ) => app.set_spray_params(draft.spray_size_input, app.tools.spray_slider_range, app.tools.spray_mode)
+            ) => app.set_spray_params(draft.spray_size_input, app.tools.spray_slider_range, app.brush_options.spray_mode)
 
             Row(gap: 4, align: center) {
-                Button(id: sp_pre_8, label: tr! { "zh-Hans" => "8", "zh-Hant" => "8", "en" => "8", "ja" => "8", "ko" => "8" }, width: fill, height: 24, variant: sharp_btn) => app.set_spray_params(8.0, app.tools.spray_slider_range, app.tools.spray_mode)
-                Button(id: sp_pre_24, label: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, width: fill, height: 24, variant: sharp_btn) => app.set_spray_params(24.0, app.tools.spray_slider_range, app.tools.spray_mode)
-                Button(id: sp_pre_60, label: tr! { "zh-Hans" => "60", "zh-Hant" => "60", "en" => "60", "ja" => "60", "ko" => "60" }, width: fill, height: 24, variant: sharp_btn) => app.set_spray_params(60.0, app.tools.spray_slider_range, app.tools.spray_mode)
-                Button(id: sp_pre_120, label: tr! { "zh-Hans" => "120", "zh-Hant" => "120", "en" => "120", "ja" => "120", "ko" => "120" }, width: fill, height: 24, variant: sharp_btn) => app.set_spray_params(120.0, app.tools.spray_slider_range, app.tools.spray_mode)
-                Button(id: sp_pre_240, label: tr! { "zh-Hans" => "240", "zh-Hant" => "240", "en" => "240", "ja" => "240", "ko" => "240" }, width: fill, height: 24, variant: sharp_btn) => app.set_spray_params(240.0, app.tools.spray_slider_range, app.tools.spray_mode)
+                Button(id: sp_pre_8, label: tr! { "zh-Hans" => "8", "zh-Hant" => "8", "en" => "8", "ja" => "8", "ko" => "8" }, width: fill, height: 24, variant: sharp_btn) => app.set_spray_params(8.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
+                Button(id: sp_pre_24, label: tr! { "zh-Hans" => "24", "zh-Hant" => "24", "en" => "24", "ja" => "24", "ko" => "24" }, width: fill, height: 24, variant: sharp_btn) => app.set_spray_params(24.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
+                Button(id: sp_pre_60, label: tr! { "zh-Hans" => "60", "zh-Hant" => "60", "en" => "60", "ja" => "60", "ko" => "60" }, width: fill, height: 24, variant: sharp_btn) => app.set_spray_params(60.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
+                Button(id: sp_pre_120, label: tr! { "zh-Hans" => "120", "zh-Hant" => "120", "en" => "120", "ja" => "120", "ko" => "120" }, width: fill, height: 24, variant: sharp_btn) => app.set_spray_params(120.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
+                Button(id: sp_pre_240, label: tr! { "zh-Hans" => "240", "zh-Hant" => "240", "en" => "240", "ja" => "240", "ko" => "240" }, width: fill, height: 24, variant: sharp_btn) => app.set_spray_params(240.0, app.tools.spray_slider_range, app.brush_options.spray_mode)
             }
 
             Divider
 
             Column(gap: 2) {
                 if app.tools.spray_slider_range == StrokeSliderRange::Compact {
-                    Button(id: sp_rng_c_on, label: tr! { "zh-Hans" => "1–60 px", "zh-Hant" => "1–60 px", "en" => "1–60 px", "ja" => "1–60 px", "ko" => "1–60 px" }, width: fill, height: 26, variant: popover_item_active) => app.set_spray_params(app.tools.spray_size, StrokeSliderRange::Compact, app.tools.spray_mode)
+                    Button(id: sp_rng_c_on, label: tr! { "zh-Hans" => "1–60 px", "zh-Hant" => "1–60 px", "en" => "1–60 px", "ja" => "1–60 px", "ko" => "1–60 px" }, width: fill, height: 26, variant: popover_item_active) => app.set_spray_params(app.tools.spray_size, StrokeSliderRange::Compact, app.brush_options.spray_mode)
                 } else {
-                    Button(id: sp_rng_c_off, label: tr! { "zh-Hans" => "1–60 px", "zh-Hant" => "1–60 px", "en" => "1–60 px", "ja" => "1–60 px", "ko" => "1–60 px" }, width: fill, height: 26, prominence: plain, variant: popover_item_idle) => app.set_spray_params(app.tools.spray_size, StrokeSliderRange::Compact, app.tools.spray_mode)
+                    Button(id: sp_rng_c_off, label: tr! { "zh-Hans" => "1–60 px", "zh-Hant" => "1–60 px", "en" => "1–60 px", "ja" => "1–60 px", "ko" => "1–60 px" }, width: fill, height: 26, prominence: plain, variant: popover_item_idle) => app.set_spray_params(app.tools.spray_size, StrokeSliderRange::Compact, app.brush_options.spray_mode)
                 }
                 if app.tools.spray_slider_range == StrokeSliderRange::Medium {
-                    Button(id: sp_rng_m_on, label: tr! { "zh-Hans" => "1–500 px", "zh-Hant" => "1–500 px", "en" => "1–500 px", "ja" => "1–500 px", "ko" => "1–500 px" }, width: fill, height: 26, variant: popover_item_active) => app.set_spray_params(app.tools.spray_size, StrokeSliderRange::Medium, app.tools.spray_mode)
+                    Button(id: sp_rng_m_on, label: tr! { "zh-Hans" => "1–500 px", "zh-Hant" => "1–500 px", "en" => "1–500 px", "ja" => "1–500 px", "ko" => "1–500 px" }, width: fill, height: 26, variant: popover_item_active) => app.set_spray_params(app.tools.spray_size, StrokeSliderRange::Medium, app.brush_options.spray_mode)
                 } else {
-                    Button(id: sp_rng_m_off, label: tr! { "zh-Hans" => "1–500 px", "zh-Hant" => "1–500 px", "en" => "1–500 px", "ja" => "1–500 px", "ko" => "1–500 px" }, width: fill, height: 26, prominence: plain, variant: popover_item_idle) => app.set_spray_params(app.tools.spray_size, StrokeSliderRange::Medium, app.tools.spray_mode)
+                    Button(id: sp_rng_m_off, label: tr! { "zh-Hans" => "1–500 px", "zh-Hant" => "1–500 px", "en" => "1–500 px", "ja" => "1–500 px", "ko" => "1–500 px" }, width: fill, height: 26, prominence: plain, variant: popover_item_idle) => app.set_spray_params(app.tools.spray_size, StrokeSliderRange::Medium, app.brush_options.spray_mode)
                 }
                 if app.tools.spray_slider_range == StrokeSliderRange::Full {
-                    Button(id: sp_rng_f_on, label: tr! { "zh-Hans" => "1–1000 px", "zh-Hant" => "1–1000 px", "en" => "1–1000 px", "ja" => "1–1000 px", "ko" => "1–1000 px" }, width: fill, height: 26, variant: popover_item_active) => app.set_spray_params(app.tools.spray_size, StrokeSliderRange::Full, app.tools.spray_mode)
+                    Button(id: sp_rng_f_on, label: tr! { "zh-Hans" => "1–1000 px", "zh-Hant" => "1–1000 px", "en" => "1–1000 px", "ja" => "1–1000 px", "ko" => "1–1000 px" }, width: fill, height: 26, variant: popover_item_active) => app.set_spray_params(app.tools.spray_size, StrokeSliderRange::Full, app.brush_options.spray_mode)
                 } else {
-                    Button(id: sp_rng_f_off, label: tr! { "zh-Hans" => "1–1000 px", "zh-Hant" => "1–1000 px", "en" => "1–1000 px", "ja" => "1–1000 px", "ko" => "1–1000 px" }, width: fill, height: 26, prominence: plain, variant: popover_item_idle) => app.set_spray_params(app.tools.spray_size, StrokeSliderRange::Full, app.tools.spray_mode)
+                    Button(id: sp_rng_f_off, label: tr! { "zh-Hans" => "1–1000 px", "zh-Hant" => "1–1000 px", "en" => "1–1000 px", "ja" => "1–1000 px", "ko" => "1–1000 px" }, width: fill, height: 26, prominence: plain, variant: popover_item_idle) => app.set_spray_params(app.tools.spray_size, StrokeSliderRange::Full, app.brush_options.spray_mode)
                 }
                 if app.tools.spray_slider_range == StrokeSliderRange::Huge {
-                    Button(id: sp_rng_h_on, label: tr! { "zh-Hans" => "1–5000 px", "zh-Hant" => "1–5000 px", "en" => "1–5000 px", "ja" => "1–5000 px", "ko" => "1–5000 px" }, width: fill, height: 26, variant: popover_item_active) => app.set_spray_params(app.tools.spray_size, StrokeSliderRange::Huge, app.tools.spray_mode)
+                    Button(id: sp_rng_h_on, label: tr! { "zh-Hans" => "1–5000 px", "zh-Hant" => "1–5000 px", "en" => "1–5000 px", "ja" => "1–5000 px", "ko" => "1–5000 px" }, width: fill, height: 26, variant: popover_item_active) => app.set_spray_params(app.tools.spray_size, StrokeSliderRange::Huge, app.brush_options.spray_mode)
                 } else {
-                    Button(id: sp_rng_h_off, label: tr! { "zh-Hans" => "1–5000 px", "zh-Hant" => "1–5000 px", "en" => "1–5000 px", "ja" => "1–5000 px", "ko" => "1–5000 px" }, width: fill, height: 26, prominence: plain, variant: popover_item_idle) => app.set_spray_params(app.tools.spray_size, StrokeSliderRange::Huge, app.tools.spray_mode)
+                    Button(id: sp_rng_h_off, label: tr! { "zh-Hans" => "1–5000 px", "zh-Hant" => "1–5000 px", "en" => "1–5000 px", "ja" => "1–5000 px", "ko" => "1–5000 px" }, width: fill, height: 26, prominence: plain, variant: popover_item_idle) => app.set_spray_params(app.tools.spray_size, StrokeSliderRange::Huge, app.brush_options.spray_mode)
                 }
             }
         }
@@ -2190,23 +2202,16 @@ pub fn spray_size_popover(app: misarin::Client, #[session] draft: StudioDraft) -
 pub fn smudge_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Stack {
-            if !draft.scrub_smudge_size_active {
-                Watch(value: app.tools.smudge_size_pos) => draft.scrub_smudge_size.set(app.tools.smudge_size_pos)
-            }
             if !draft.scrub_smudge_str_active {
-                Watch(value: app.tools.smudge_strength) => draft.scrub_smudge_str.set(app.tools.smudge_strength)
+                Watch(value: app.brush_options.smudge_strength) => draft.scrub_smudge_str.set(app.brush_options.smudge_strength)
             }
             if !draft.scrub_smudge_soft_active {
-                Watch(value: app.tools.smudge_softness) => draft.scrub_smudge_soft.set(app.tools.smudge_softness)
+                Watch(value: app.brush_options.smudge_softness) => draft.scrub_smudge_soft.set(app.brush_options.smudge_softness)
             }
 
             Row(gap: 6, align: center) {
                 Stack(width: 106, height: 28) {
-                    if draft.scrub_smudge_size_active {
-                        Stack(variant: scrub_box_active, width: 106, height: 28) {}
-                    } else {
-                        Stack(variant: scrub_box, width: 106, height: 28) {}
-                    }
+                    brush_size_background(app: app, tool: CanvasTool::Smudge)
                     Tooltip(
                         content: tr! {
                             "zh-Hans" => "涂抹尺寸",
@@ -2234,15 +2239,9 @@ pub fn smudge_options_inline(app: misarin::Client, #[session] draft: StudioDraft
                             continuous: true,
                             active: draft.scrub_smudge_size_active,
                         ) {
-                            Column(gap: 0, width: 106, height: 26, align: center) {
-                                Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
-                                    Text(content: tr! { "zh-Hans" => "尺寸", "zh-Hant" => "尺寸", "en" => "Size", "ja" => "サイズ", "ko" => "크기" }, style: caption, emphasis: secondary, lines: 1)
-                                    Spacer
-                                    Text(content: tr! { "zh-Hans" => "{v} px", "zh-Hant" => "{v} px", "en" => "{v} px", "ja" => "{v} px", "ko" => "{v} px"; v: app.tools.smudge_size }, style: code, lines: 1)
-                                }
-                                scrub_tick_track(pos: draft.scrub_smudge_size)
-                            }
-                        } => app.set_smudge_size_pos(draft.scrub_smudge_size)
+                            OnCommit => app.set_smudge_size_pos(draft.scrub_smudge_size)
+                            brush_size_readout(app: app)
+                        } => app.preview_brush_size_pos(CanvasTool::Smudge, draft.scrub_smudge_size)
                     }
                 }
 
@@ -2283,11 +2282,11 @@ pub fn smudge_options_inline(app: misarin::Client, #[session] draft: StudioDraft
                                 Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
                                     Text(content: tr! { "zh-Hans" => "强度", "zh-Hant" => "強度", "en" => "Strength", "ja" => "強さ", "ko" => "강도" }, style: caption, emphasis: secondary, lines: 1)
                                     Spacer
-                                    Text(content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.tools.smudge_strength_pct }, style: code, lines: 1)
+                                    Text(content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.brush_options.smudge_strength_pct }, style: code, lines: 1)
                                 }
-                                scrub_tick_track_int(pos: app.tools.smudge_strength_pct)
+                                scrub_tick_track_int(pos: app.brush_options.smudge_strength_pct)
                             }
-                        } => app.set_smudge_params(app.tools.smudge_size, draft.scrub_smudge_str, app.tools.smudge_softness)
+                        } => app.set_smudge_params(app.tools.smudge_size, draft.scrub_smudge_str, app.brush_options.smudge_softness)
                     }
                 }
 
@@ -2328,11 +2327,11 @@ pub fn smudge_options_inline(app: misarin::Client, #[session] draft: StudioDraft
                                 Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
                                     Text(content: tr! { "zh-Hans" => "柔边", "zh-Hant" => "柔邊", "en" => "Soft", "ja" => "ぼかし", "ko" => "부드러움" }, style: caption, emphasis: secondary, lines: 1)
                                     Spacer
-                                    Text(content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.tools.smudge_softness_pct }, style: code, lines: 1)
+                                    Text(content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.brush_options.smudge_softness_pct }, style: code, lines: 1)
                                 }
-                                scrub_tick_track_int(pos: app.tools.smudge_softness_pct)
+                                scrub_tick_track_int(pos: app.brush_options.smudge_softness_pct)
                             }
-                        } => app.set_smudge_params(app.tools.smudge_size, app.tools.smudge_strength, draft.scrub_smudge_soft)
+                        } => app.set_smudge_params(app.tools.smudge_size, app.brush_options.smudge_strength, draft.scrub_smudge_soft)
                     }
                 }
             }
@@ -2345,26 +2344,19 @@ pub fn smudge_options_inline(app: misarin::Client, #[session] draft: StudioDraft
 pub fn liquify_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Stack {
-            if !draft.scrub_liquify_size_active {
-                Watch(value: app.tools.liquify_size_pos) => draft.scrub_liquify_size.set(app.tools.liquify_size_pos)
-            }
             if !draft.scrub_liquify_str_active {
-                Watch(value: app.tools.liquify_strength) => draft.scrub_liquify_str.set(app.tools.liquify_strength)
+                Watch(value: app.brush_options.liquify_strength) => draft.scrub_liquify_str.set(app.brush_options.liquify_strength)
             }
             if !draft.scrub_liquify_soft_active {
-                Watch(value: app.tools.liquify_softness) => draft.scrub_liquify_soft.set(app.tools.liquify_softness)
+                Watch(value: app.brush_options.liquify_softness) => draft.scrub_liquify_soft.set(app.brush_options.liquify_softness)
             }
             if !draft.scrub_liquify_blend_active {
-                Watch(value: app.tools.liquify_mix) => draft.scrub_liquify_blend.set(app.tools.liquify_mix)
+                Watch(value: app.brush_options.liquify_mix) => draft.scrub_liquify_blend.set(app.brush_options.liquify_mix)
             }
 
             Row(gap: 6, align: center) {
                 Stack(width: 106, height: 28) {
-                    if draft.scrub_liquify_size_active {
-                        Stack(variant: scrub_box_active, width: 106, height: 28) {}
-                    } else {
-                        Stack(variant: scrub_box, width: 106, height: 28) {}
-                    }
+                    brush_size_background(app: app, tool: CanvasTool::Liquify)
                     Tooltip(
                         content: tr! {
                             "zh-Hans" => "液化尺寸",
@@ -2392,15 +2384,9 @@ pub fn liquify_options_inline(app: misarin::Client, #[session] draft: StudioDraf
                             continuous: true,
                             active: draft.scrub_liquify_size_active,
                         ) {
-                            Column(gap: 0, width: 106, height: 26, align: center) {
-                                Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
-                                    Text(content: tr! { "zh-Hans" => "尺寸", "zh-Hant" => "尺寸", "en" => "Size", "ja" => "サイズ", "ko" => "크기" }, style: caption, emphasis: secondary, lines: 1)
-                                    Spacer
-                                    Text(content: tr! { "zh-Hans" => "{v} px", "zh-Hant" => "{v} px", "en" => "{v} px", "ja" => "{v} px", "ko" => "{v} px"; v: app.tools.liquify_size }, style: code, lines: 1)
-                                }
-                                scrub_tick_track(pos: draft.scrub_liquify_size)
-                            }
-                        } => app.set_liquify_size_pos(draft.scrub_liquify_size)
+                            OnCommit => app.set_liquify_size_pos(draft.scrub_liquify_size)
+                            brush_size_readout(app: app)
+                        } => app.preview_brush_size_pos(CanvasTool::Liquify, draft.scrub_liquify_size)
                     }
                 }
 
@@ -2441,11 +2427,11 @@ pub fn liquify_options_inline(app: misarin::Client, #[session] draft: StudioDraf
                                 Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
                                     Text(content: tr! { "zh-Hans" => "强度", "zh-Hant" => "強度", "en" => "Strength", "ja" => "強さ", "ko" => "강도" }, style: caption, emphasis: secondary, lines: 1)
                                     Spacer
-                                    Text(content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.tools.liquify_strength_pct }, style: code, lines: 1)
+                                    Text(content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.brush_options.liquify_strength_pct }, style: code, lines: 1)
                                 }
-                                scrub_tick_track_int(pos: app.tools.liquify_strength_pct)
+                                scrub_tick_track_int(pos: app.brush_options.liquify_strength_pct)
                             }
-                        } => app.set_liquify_params(app.tools.liquify_size, draft.scrub_liquify_str, app.tools.liquify_softness, app.tools.liquify_mix)
+                        } => app.set_liquify_params(app.tools.liquify_size, draft.scrub_liquify_str, app.brush_options.liquify_softness, app.brush_options.liquify_mix)
                     }
                 }
 
@@ -2486,11 +2472,11 @@ pub fn liquify_options_inline(app: misarin::Client, #[session] draft: StudioDraf
                                 Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
                                     Text(content: tr! { "zh-Hans" => "柔边", "zh-Hant" => "柔邊", "en" => "Soft", "ja" => "ぼかし", "ko" => "부드러움" }, style: caption, emphasis: secondary, lines: 1)
                                     Spacer
-                                    Text(content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.tools.liquify_softness_pct }, style: code, lines: 1)
+                                    Text(content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.brush_options.liquify_softness_pct }, style: code, lines: 1)
                                 }
-                                scrub_tick_track_int(pos: app.tools.liquify_softness_pct)
+                                scrub_tick_track_int(pos: app.brush_options.liquify_softness_pct)
                             }
-                        } => app.set_liquify_params(app.tools.liquify_size, app.tools.liquify_strength, draft.scrub_liquify_soft, app.tools.liquify_mix)
+                        } => app.set_liquify_params(app.tools.liquify_size, app.brush_options.liquify_strength, draft.scrub_liquify_soft, app.brush_options.liquify_mix)
                     }
                 }
 
@@ -2531,11 +2517,11 @@ pub fn liquify_options_inline(app: misarin::Client, #[session] draft: StudioDraf
                                 Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
                                     Text(content: tr! { "zh-Hans" => "融色", "zh-Hant" => "融色", "en" => "Mix", "ja" => "混色", "ko" => "혼색" }, style: caption, emphasis: secondary, lines: 1)
                                     Spacer
-                                    Text(content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.tools.liquify_blend_pct }, style: code, lines: 1)
+                                    Text(content: tr! { "zh-Hans" => "{v}%", "zh-Hant" => "{v}%", "en" => "{v}%", "ja" => "{v}%", "ko" => "{v}%"; v: app.brush_options.liquify_blend_pct }, style: code, lines: 1)
                                 }
-                                scrub_tick_track_int(pos: app.tools.liquify_blend_pct)
+                                scrub_tick_track_int(pos: app.brush_options.liquify_blend_pct)
                             }
-                        } => app.set_liquify_params(app.tools.liquify_size, app.tools.liquify_strength, app.tools.liquify_softness, draft.scrub_liquify_blend)
+                        } => app.set_liquify_params(app.tools.liquify_size, app.brush_options.liquify_strength, app.brush_options.liquify_softness, draft.scrub_liquify_blend)
                     }
                 }
             }
@@ -2602,15 +2588,11 @@ pub fn wand_options_inline(app: misarin::Client, #[session] draft: StudioDraft) 
     }
 }
 
-/// Selection & SelectionPen inline controls.
+/// Selection inline controls.
 #[component]
-pub fn selection_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+pub fn selection_options_inline(app: misarin::Client) -> impl View {
     ui! {
         Stack {
-            if !draft.scrub_sel_pen_size_active {
-                Watch(value: app.tools.selection_pen_size_pos) => draft.scrub_sel_pen_size.set(app.tools.selection_pen_size_pos)
-            }
-
             Row(gap: 8, align: center) {
                 Tooltip(
                     content: tr! {
@@ -2631,10 +2613,10 @@ pub fn selection_options_inline(app: misarin::Client, #[session] draft: StudioDr
                     Picker(
                         id: sel_shape,
                         label: tr! { "zh-Hans" => "选区形状", "zh-Hant" => "選區形狀", "en" => "Selection Shape", "ja" => "選択形状", "ko" => "선택 모양" },
-                        selected: app.tools.selection_shape,
+                        selected: app.brush_options.selection_shape,
                         style: segmented,
                         label_hidden: true,
-                    ) => app.set_selection_params(app.tools.selection_shape, app.tools.selection_additive, app.tools.selection_pen_size)
+                    ) => app.set_selection_params(app.brush_options.selection_shape, app.brush_options.selection_additive, app.tools.selection_pen_size)
                 }
 
                 Tooltip(
@@ -2646,8 +2628,8 @@ pub fn selection_options_inline(app: misarin::Client, #[session] draft: StudioDr
                         "ko" => "선택 영역 추가",
                     },
                     detail: tr! {
-                        "zh-Hans" => "开启后无需按住 Shift 也可多次框选或涂抹，并自动合并到现有选区。",
-                        "zh-Hant" => "開啟後無需按住 Shift 也可多次框選或塗抹，並自動合併到現有選區。",
+                        "zh-Hans" => "开启后无需按住 Shift 也可多次框选，并自动合并到现有选区。",
+                        "zh-Hant" => "開啟後無需按住 Shift 也可多次框選，並自動合併到現有選區。",
                         "en" => "Add new selections to the existing selection automatically without holding Shift.",
                         "ja" => "Shift キーを押さずに複数回の選択を既存範囲へ追加・結合します。",
                         "ko" => "Shift 키를 누르지 않고도 새 선택 영역을 기존 선택에 계속 합칩니다.",
@@ -2656,56 +2638,9 @@ pub fn selection_options_inline(app: misarin::Client, #[session] draft: StudioDr
                     Switch(
                         id: sel_add,
                         label: tr! { "zh-Hans" => "叠加", "zh-Hant" => "疊加", "en" => "Add", "ja" => "追加", "ko" => "추가" },
-                        checked: app.tools.selection_additive,
+                        checked: app.brush_options.selection_additive,
                         style: checkbox,
-                    ) => app.set_selection_params(app.tools.selection_shape, app.tools.selection_additive, app.tools.selection_pen_size)
-                }
-
-                if app.tools.active_tool == CanvasTool::SelectionPen {
-                    Stack(width: 106, height: 28) {
-                        if draft.scrub_sel_pen_size_active {
-                            Stack(variant: scrub_box_active, width: 106, height: 28) {}
-                        } else {
-                            Stack(variant: scrub_box, width: 106, height: 28) {}
-                        }
-                        Tooltip(
-                            content: tr! {
-                                "zh-Hans" => "选区笔尺寸",
-                                "zh-Hant" => "選區筆尺寸",
-                                "en" => "Selection Pen Size",
-                                "ja" => "選択ペンサイズ",
-                                "ko" => "선택 펜 크기",
-                            },
-                            detail: tr! {
-                                "zh-Hans" => "设置涂抹创建选区的笔刷像素直径，左右拖拽刻度条精细调节。",
-                                "zh-Hant" => "設定塗抹建立選區的筆刷像素直徑，左右拖曳刻度條精細調節。",
-                                "en" => "Set the brush diameter for painting selections. Drag horizontally to adjust.",
-                                "ja" => "塗って選択範囲を作成するペンのピクセル径を左右ドラッグで調整します。",
-                                "ko" => "칠해서 선택 영역을 만드는 펜의 픽셀 지름을 좌우 드래그로 조절합니다.",
-                            },
-                        ) {
-                            Swipe(
-                                id: scrub_sel_sz,
-                                label: tr! { "zh-Hans" => "尺寸", "zh-Hant" => "尺寸", "en" => "Size", "ja" => "サイズ", "ko" => "크기" },
-                                value: draft.scrub_sel_pen_size,
-                                min: 0,
-                                max: 100,
-                                axis: horizontal,
-                                track: true,
-                                continuous: true,
-                                active: draft.scrub_sel_pen_size_active,
-                            ) {
-                                Column(gap: 0, width: 106, height: 26, align: center) {
-                                    Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
-                                        Text(content: tr! { "zh-Hans" => "尺寸", "zh-Hant" => "尺寸", "en" => "Size", "ja" => "サイズ", "ko" => "크기" }, style: caption, emphasis: secondary, lines: 1)
-                                        Spacer
-                                        Text(content: tr! { "zh-Hans" => "{v} px", "zh-Hant" => "{v} px", "en" => "{v} px", "ja" => "{v} px", "ko" => "{v} px"; v: app.tools.selection_pen_size }, style: code, lines: 1)
-                                    }
-                                    scrub_tick_track(pos: draft.scrub_sel_pen_size)
-                                }
-                            } => app.set_selection_pen_size_pos(draft.scrub_sel_pen_size)
-                        }
-                    }
+                    ) => app.set_selection_params(app.brush_options.selection_shape, app.brush_options.selection_additive, app.tools.selection_pen_size)
                 }
 
                 Tooltip(
@@ -2732,6 +2667,299 @@ pub fn selection_options_inline(app: misarin::Client, #[session] draft: StudioDr
                         enabled: app.selection.has_selection,
                         variant: sharp_btn,
                     ) => app.deselect()
+                }
+            }
+        }
+    }
+}
+
+/// SelectionPen dedicated inline controls (Add/Erase mode, scrubbable size track, Deselect).
+#[component]
+pub fn selection_pen_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
+    ui! {
+        Stack {
+            Row(gap: 8, align: center) {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "选区笔模式",
+                        "zh-Hant" => "選區筆模式",
+                        "en" => "Selection Pen Mode",
+                        "ja" => "選択ペンモード",
+                        "ko" => "선택 펜 모드",
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "切换涂抹增加选区或擦除选区；绘制时按住 Alt/Option 可临时反切增加/擦除。",
+                        "zh-Hant" => "切換塗抹增加選區或擦除選區；繪製時按住 Alt/Option 可臨時反切增加/擦除。",
+                        "en" => "Switch between painting to add or erasing from the selection; hold Alt/Option while painting to temporarily toggle.",
+                        "ja" => "選択範囲の追加と消去を切り替えます。描画中に Alt/Option キーを押すと一時的に反転します。",
+                        "ko" => "선택 영역 추가와 지우기를 전환합니다. 그리는 중 Alt/Option 키를 누르면 임시로 반전됩니다.",
+                    },
+                ) {
+                    Picker(
+                        id: sel_pen_mode,
+                        label: tr! { "zh-Hans" => "选区笔模式", "zh-Hant" => "選區筆模式", "en" => "Selection Pen Mode", "ja" => "選択ペンモード", "ko" => "선택 펜 모드" },
+                        selected: app.brush_options.selection_pen_mode,
+                        style: segmented,
+                        label_hidden: true,
+                    ) => app.set_selection_pen_mode(app.brush_options.selection_pen_mode)
+                }
+
+                Stack(width: 106, height: 28) {
+                    brush_size_background(app: app, tool: CanvasTool::SelectionPen)
+                    Tooltip(
+                        content: tr! {
+                            "zh-Hans" => "选区笔尺寸",
+                            "zh-Hant" => "選區筆尺寸",
+                            "en" => "Selection Pen Size",
+                            "ja" => "選択ペンサイズ",
+                            "ko" => "선택 펜 크기",
+                        },
+                        detail: tr! {
+                            "zh-Hans" => "设置涂抹增加或擦除选区的笔刷像素直径，左右拖拽刻度条精细调节。",
+                            "zh-Hant" => "設定塗抹增加或擦除選區的筆刷像素直徑，左右拖曳刻度條精細調節。",
+                            "en" => "Set the brush diameter for painting or erasing selections. Drag horizontally to adjust.",
+                            "ja" => "選択範囲の追加・消去に使うペンのピクセル径を左右ドラッグで調整します。",
+                            "ko" => "선택 영역을 칠하거나 지우는 펜의 픽셀 지름을 좌우 드래그로 조절합니다.",
+                        },
+                    ) {
+                        Swipe(
+                            id: scrub_sel_sz,
+                            label: tr! { "zh-Hans" => "尺寸", "zh-Hant" => "尺寸", "en" => "Size", "ja" => "サイズ", "ko" => "크기" },
+                            value: draft.scrub_sel_pen_size,
+                            min: 0,
+                            max: 100,
+                            axis: horizontal,
+                            track: true,
+                            continuous: true,
+                            active: draft.scrub_sel_pen_size_active,
+                        ) {
+                            OnCommit => app.set_selection_pen_size_pos(draft.scrub_sel_pen_size)
+                            brush_size_readout(app: app)
+                        } => app.preview_brush_size_pos(CanvasTool::SelectionPen, draft.scrub_sel_pen_size)
+                    }
+                }
+
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "取消选区",
+                        "zh-Hant" => "取消選區",
+                        "en" => "Deselect",
+                        "ja" => "選択を解除",
+                        "ko" => "선택 해제",
+                    },
+                    keys: app.keymap.mb_desel,
+                    detail: tr! {
+                        "zh-Hans" => "清除当前画布上的全部选区范围，恢复全图自由编辑。",
+                        "zh-Hant" => "清除目前畫布上的全部選區範圍，恢復全圖自由編輯。",
+                        "en" => "Clear the active selection on the canvas to resume editing the full layer.",
+                        "ja" => "現在の選択範囲をすべて解除し、キャンバス全体を描画可能に戻します。",
+                        "ko" => "현재 캔버스의 선택 영역을 모두 해제하고 전체 편집 상태로 돌아갑니다.",
+                    },
+                ) {
+                    Button(
+                        id: sel_pen_desel_btn,
+                        label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "解除", "ko" => "해제" },
+                        height: 26,
+                        enabled: app.selection.has_selection,
+                        variant: sharp_btn,
+                    ) => app.deselect()
+                }
+            }
+        }
+    }
+}
+
+/// Photoshop-style Bézier VectorPen inline controls.
+#[component]
+pub fn vector_pen_options_inline(app: misarin::Client) -> impl View {
+    ui! {
+        Stack {
+            Row(gap: 8, align: center) {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "钢笔模式",
+                        "zh-Hant" => "鋼筆模式",
+                        "en" => "Pen Mode",
+                        "ja" => "ペンモード",
+                        "ko" => "펜 모드",
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "切换「路径」（辅助编辑，可转选区/描边/填充）或「形状」（按 Enter 或闭合后直接栅格化填充）。",
+                        "zh-Hant" => "切換「路徑」（輔助編輯，可轉選區/描邊/填滿）或「形狀」（按 Enter 或閉合後直接點陣化填滿）。",
+                        "en" => "Switch between Path (editable guide for selection, stroke, or fill) and Shape (direct rasterized fill on close or Enter).",
+                        "ja" => "「パス」（選択範囲化・境界線・塗りつぶし用）と「シェイプ」（閉じた時や Enter で直接塗りつぶし）を切り替えます。",
+                        "ko" => "「패스」(선택 영역·획·채우기용 편집 경로)와 「모양」(닫거나 Enter 시 바로 채우기)을 전환합니다.",
+                    },
+                ) {
+                    Picker(
+                        id: vpen_mode,
+                        label: tr! { "zh-Hans" => "钢笔模式", "zh-Hant" => "鋼筆模式", "en" => "Pen Mode", "ja" => "ペンモード", "ko" => "펜 모드" },
+                        selected: app.brush_options.vector_pen_mode,
+                        style: segmented,
+                        label_hidden: true,
+                    ) => app.set_vector_pen_params(
+                        app.brush_options.vector_pen_mode,
+                        app.brush_options.vector_pen_rubber_band,
+                        app.brush_options.vector_pen_auto_add_delete,
+                    )
+                }
+
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "橡皮筋预览",
+                        "zh-Hant" => "橡皮筋預覽",
+                        "en" => "Rubber Band Preview",
+                        "ja" => "ラバーバンド表示",
+                        "ko" => "고무 밴드 미리보기",
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "移动光标时实时预览从最后一个锚点延伸至鼠标位置的贝塞尔曲线段。",
+                        "zh-Hant" => "移動游標時即時預覽從最後一個錨點延伸至滑鼠位置的貝茲曲線段。",
+                        "en" => "Preview the next Bézier curve segment live from the last anchor to the cursor.",
+                        "ja" => "最後のアンカーからカーソル位置までのベジェ曲線セグメントをリアルタイム表示します。",
+                        "ko" => "마지막 앵커에서 커서 위치까지의 베지어 곡선 구간을 실시간으로 미리 봅니다.",
+                    },
+                ) {
+                    Switch(
+                        id: vpen_rubber,
+                        label: tr! { "zh-Hans" => "橡皮筋", "zh-Hant" => "橡皮筋", "en" => "Rubber Band", "ja" => "ラバーバンド", "ko" => "고무 밴드" },
+                        checked: app.brush_options.vector_pen_rubber_band,
+                        style: checkbox,
+                    ) => app.set_vector_pen_params(
+                        app.brush_options.vector_pen_mode,
+                        app.brush_options.vector_pen_rubber_band,
+                        app.brush_options.vector_pen_auto_add_delete,
+                    )
+                }
+
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "自动添加/删除锚点",
+                        "zh-Hant" => "自動新增/刪除錨點",
+                        "en" => "Auto Add/Delete",
+                        "ja" => "自動的に追加・削除",
+                        "ko" => "자동 추가/삭제",
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "点击已有路径线段自动插入锚点，点击已有锚点自动删除锚点。",
+                        "zh-Hant" => "點擊已有路徑線段自動插入錨點，點擊已有錨點自動刪除錨點。",
+                        "en" => "Click on an existing path segment to insert an anchor, or click an existing anchor to delete it.",
+                        "ja" => "既存パス上をクリックしてアンカーを追加し、既存アンカーをクリックして削除します。",
+                        "ko" => "기존 패스 선분을 클릭해 앵커를 추가하고, 기존 앵커를 클릭해 삭제합니다.",
+                    },
+                ) {
+                    Switch(
+                        id: vpen_auto_ad,
+                        label: tr! { "zh-Hans" => "自动增删", "zh-Hant" => "自動增刪", "en" => "Auto Add/Delete", "ja" => "自動追加/削除", "ko" => "자동 추가/삭제" },
+                        checked: app.brush_options.vector_pen_auto_add_delete,
+                        style: checkbox,
+                    ) => app.set_vector_pen_params(
+                        app.brush_options.vector_pen_mode,
+                        app.brush_options.vector_pen_rubber_band,
+                        app.brush_options.vector_pen_auto_add_delete,
+                    )
+                }
+
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "建立选区",
+                        "zh-Hant" => "建立選區",
+                        "en" => "Make Selection",
+                        "ja" => "選択範囲を作成",
+                        "ko" => "선택 영역 만들기",
+                    },
+                    keys: "cmd+return",
+                    detail: tr! {
+                        "zh-Hans" => "将当前钢笔路径转换为画布选区（Cmd/Ctrl + Enter；按住 Shift 可叠加到现有选区）。",
+                        "zh-Hant" => "將目前鋼筆路徑轉換為畫布選區（Cmd/Ctrl + Enter；按住 Shift 可疊加到現有選區）。",
+                        "en" => "Convert the active pen path into a canvas selection (Cmd/Ctrl + Enter; hold Shift to add to the current selection).",
+                        "ja" => "現在のペンパスを選択範囲に変換します（Cmd/Ctrl + Enter、Shift 併用で既存選択に追加）。",
+                        "ko" => "현재 펜 패스를 캔버스 선택 영역으로 변환합니다(Cmd/Ctrl + Enter, Shift 함께 누르면 기존 선택에 추가).",
+                    },
+                ) {
+                    Button(
+                        id: vpen_sel_btn,
+                        label: tr! { "zh-Hans" => "选区", "zh-Hant" => "選區", "en" => "Selection", "ja" => "選択範囲", "ko" => "선택 영역" },
+                        height: 26,
+                        enabled: app.tools.vector_pen_anchor_count >= 3,
+                        variant: sharp_btn,
+                    ) => app.vector_pen_make_selection(false)
+                }
+
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "描边路径",
+                        "zh-Hant" => "描邊路徑",
+                        "en" => "Stroke Path",
+                        "ja" => "パスの境界線を描く",
+                        "ko" => "패스 획",
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "使用当前画笔预设与前景色沿钢笔路径进行描边。",
+                        "zh-Hant" => "使用目前畫筆預設與前景色沿鋼筆路徑進行描邊。",
+                        "en" => "Stroke along the pen path using the active brush preset and foreground color.",
+                        "ja" => "現在のブラシプリセットと描画色を使ってペンパスに境界線を描画します。",
+                        "ko" => "현재 브러시 프리셋과 전경색으로 펜 패스를 따라 획을 그립니다.",
+                    },
+                ) {
+                    Button(
+                        id: vpen_stroke_btn,
+                        label: tr! { "zh-Hans" => "描边", "zh-Hant" => "描邊", "en" => "Stroke", "ja" => "描線", "ko" => "획" },
+                        height: 26,
+                        enabled: app.tools.vector_pen_anchor_count >= 2,
+                        variant: sharp_btn,
+                    ) => app.vector_pen_stroke_path()
+                }
+
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "填充路径",
+                        "zh-Hant" => "填滿路徑",
+                        "en" => "Fill Path",
+                        "ja" => "パスを塗りつぶす",
+                        "ko" => "패스 채우기",
+                    },
+                    detail: tr! {
+                        "zh-Hans" => "使用当前前景色实心填充当前钢笔路径围成的区域。",
+                        "zh-Hant" => "使用目前前景色實心填滿目前鋼筆路徑圍成的區域。",
+                        "en" => "Fill the interior of the active pen path with the foreground color.",
+                        "ja" => "現在のペンパスで囲まれた領域を描画色で塗りつぶします。",
+                        "ko" => "현재 펜 패스로 둘러싸인 영역을 전경색으로 채웁니다.",
+                    },
+                ) {
+                    Button(
+                        id: vpen_fill_btn,
+                        label: tr! { "zh-Hans" => "填充", "zh-Hant" => "填滿", "en" => "Fill", "ja" => "塗り", "ko" => "채우기" },
+                        height: 26,
+                        enabled: app.tools.vector_pen_anchor_count >= 3,
+                        variant: sharp_btn,
+                    ) => app.vector_pen_fill_path()
+                }
+
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "清除路径",
+                        "zh-Hant" => "清除路徑",
+                        "en" => "Clear Path",
+                        "ja" => "パスをクリア",
+                        "ko" => "패스 지우기",
+                    },
+                    keys: "escape",
+                    detail: tr! {
+                        "zh-Hans" => "放弃并清除当前未落笔的钢笔路径与全部锚点（也可按 Esc）。",
+                        "zh-Hant" => "放棄並清除目前未落筆的鋼筆路徑與全部錨點（也可按 Esc）。",
+                        "en" => "Discard the active pen path and clear all anchor points (or press Esc).",
+                        "ja" => "現在のペンパスとすべてのアンカーを破棄してクリアします（Esc でも可）。",
+                        "ko" => "현재 펜 패스와 모든 앵커를 취소하고 지웁니다(Esc로도 가능).",
+                    },
+                ) {
+                    Button(
+                        id: vpen_clear_btn,
+                        label: tr! { "zh-Hans" => "清除", "zh-Hant" => "清除", "en" => "Clear", "ja" => "クリア", "ko" => "지우기" },
+                        height: 26,
+                        enabled: app.tools.vector_pen_anchor_count > 0,
+                        variant: sharp_btn,
+                    ) => app.vector_pen_clear()
                 }
             }
         }
@@ -4113,7 +4341,7 @@ pub fn text_size_popover(app: misarin::Client, #[session] draft: StudioDraft) ->
 }
 
 /// Compact single-column left tool rail for PC (`expanded`), 52px wide:
-/// - All 17 tools grouped vertically in crisp 32×32 cells (pure white `#F2F2F5` + black `#0D0D0F` active square)
+/// - All 18 tools grouped vertically in crisp 32×32 cells (pure white `#F2F2F5` + black `#0D0D0F` active square)
 /// - Bottom-anchored overlapping FG/BG color pickers, swap arrow `⇅`, reset D, and checkerboard transparent bar
 #[component]
 pub fn left_tool_rail(app: misarin::Client) -> impl View {
@@ -4138,6 +4366,7 @@ pub fn left_tool_rail(app: misarin::Client) -> impl View {
                         tool_rail_cell(app: app, tool: CanvasTool::Eyedropper)
                         Divider
                         tool_rail_cell(app: app, tool: CanvasTool::CurvePen)
+                        tool_rail_cell(app: app, tool: CanvasTool::VectorPen)
                         tool_rail_cell(app: app, tool: CanvasTool::Shape)
                         tool_rail_cell(app: app, tool: CanvasTool::Text)
                         Divider
@@ -4292,7 +4521,7 @@ pub fn left_tool_rail(app: misarin::Client) -> impl View {
                             label: tr! { "zh-Hans" => "透明画笔", "zh-Hant" => "透明畫筆", "en" => "Transparent Brush", "ja" => "透明色", "ko" => "투명" },
                         ) {
                             Stack(width: 34, height: 14) {
-                                if app.tools.global_eraser_mode {
+                                if app.brush_options.global_eraser_mode {
                                     Stack(variant: trans_swatch_active, width: 34, height: 14) {
                                         Positioned(x: 1, y: 1, width: 4, height: 4) { Stack(variant: trans_checker_cell, width: 4, height: 4) {} }
                                         Positioned(x: 9, y: 1, width: 4, height: 4) { Stack(variant: trans_checker_cell, width: 4, height: 4) {} }
@@ -4324,7 +4553,7 @@ pub fn left_tool_rail(app: misarin::Client) -> impl View {
                                     }
                                 }
                             }
-                        } => app.set_global_eraser_mode(!app.tools.global_eraser_mode)
+                        } => app.set_global_eraser_mode(!app.brush_options.global_eraser_mode)
                     }
                 }
             }
@@ -4349,6 +4578,7 @@ pub fn tablet_tool_rail(app: misarin::Client) -> impl View {
                         tool_rail_cell(app: app, tool: CanvasTool::Smudge)
                         tool_rail_cell(app: app, tool: CanvasTool::Liquify)
                         tool_rail_cell(app: app, tool: CanvasTool::CurvePen)
+                        tool_rail_cell(app: app, tool: CanvasTool::VectorPen)
                         tool_rail_cell(app: app, tool: CanvasTool::Eraser)
                         tool_rail_cell(app: app, tool: CanvasTool::Bucket)
                         tool_rail_cell(app: app, tool: CanvasTool::Eyedropper)
@@ -4418,7 +4648,7 @@ pub fn tablet_tool_rail(app: misarin::Client) -> impl View {
     }
 }
 
-/// Compact 46px phone left rail with daily tools, expandable full 17-tool popover, and color swatch.
+/// Compact 46px phone left rail with daily tools, expandable full 18-tool popover, and color swatch.
 #[component]
 pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
@@ -4435,11 +4665,11 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                 Divider
                 Tooltip(
                     content: tr! {
-                        "zh-Hans" => "展开全部 17 种工具",
-                        "zh-Hant" => "展開全部 17 種工具",
-                        "en" => "Show All 17 Tools",
-                        "ja" => "全 17 ツールを表示",
-                        "ko" => "전체 17개 도구 보기",
+                        "zh-Hans" => "展开全部 18 种工具",
+                        "zh-Hant" => "展開全部 18 種工具",
+                        "en" => "Show All 18 Tools",
+                        "ja" => "全 18 ツールを表示",
+                        "ko" => "전체 18개 도구 보기",
                     },
                     detail: tr! {
                         "zh-Hans" => "打开完整工具箱弹层，快速切换到任意绘画、选区与视图工具。",
@@ -4452,7 +4682,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                     PopoverButton(
                         id: compact_more_tools,
                         icon: "ellipsis",
-                        label: tr! { "zh-Hans" => "全部 17 工具", "zh-Hant" => "全部 17 工具", "en" => "All 17 Tools", "ja" => "全 17 ツール", "ko" => "전체 17개 도구" },
+                        label: tr! { "zh-Hans" => "全部 18 工具", "zh-Hant" => "全部 18 工具", "en" => "All 18 Tools", "ja" => "全 18 ツール", "ko" => "전체 18개 도구" },
                         prominence: plain,
                         presented: draft.compact_all_tools_open,
                     ) {
@@ -4579,22 +4809,41 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                 }
                                 Tooltip(
                                     content: tr! {
-                                        "zh-Hans" => "曲线钢笔",
-                                        "zh-Hant" => "曲線鋼筆",
-                                        "en" => "Curve Pen",
-                                        "ja" => "曲線ペン",
-                                        "ko" => "곡선 펜",
+                                        "zh-Hans" => "曲线笔",
+                                        "zh-Hant" => "曲線筆",
+                                        "en" => "Curve Brush",
+                                        "ja" => "曲線ブラシ",
+                                        "ko" => "곡선 브러시",
                                     },
                                     keys: app.keymap.tool_curve_pen,
                                     detail: tr! {
-                                        "zh-Hans" => "通过放置锚点绘制平滑可编辑的曲线路径，确认后按当前笔刷落笔。",
-                                        "zh-Hant" => "透過放置錨點繪製平滑可編輯的曲線路徑，確認後按目前筆刷落筆。",
-                                        "en" => "Place anchor points to build smooth editable curves, then commit with the active brush.",
-                                        "ja" => "アンカーポイントで滑らかな曲線パスを作成し、確定後に現在のブラシで描画します。",
-                                        "ko" => "앵커 포인트로 매끄러운 곡선 경로를 만든 뒤 현재 브러시 설정으로 그려 넣습니다.",
+                                        "zh-Hans" => "专为鼠标绘制平滑线稿设计：依次点击铺设弧线、拖动弯曲弧度，快速双击或按 Esc 结束落笔。",
+                                        "zh-Hant" => "專為滑鼠繪製平滑線稿設計：依序點擊鋪設弧線、拖曳彎曲弧度，快速雙擊或按 Esc 結束落筆。",
+                                        "en" => "Designed for smooth mouse line art: click to lay arcs, drag to bend curves, and double-click or press Esc to finish.",
+                                        "ja" => "マウスで滑らかな線画を描くためのツール：順にクリックして弧を引き、ドラッグで曲率を調整、ダブルクリックまたは Esc で確定します。",
+                                        "ko" => "마우스로 매끄러운 선화를 그리기 위한 도구: 차례로 클릭해 호를 잇고 드래그해 곡률을 조절하며, 더블클릭 또는 Esc로 마무리합니다.",
                                     },
                                 ) {
-                                    Button(id: ct_p, label: tr! { "zh-Hans" => "曲线钢笔", "zh-Hant" => "曲線鋼筆", "en" => "Curve Pen", "ja" => "曲線ペン", "ko" => "곡선 펜" }, variant: sharp_btn) => app.select_tool(CanvasTool::CurvePen)
+                                    Button(id: ct_c, label: tr! { "zh-Hans" => "曲线笔", "zh-Hant" => "曲線筆", "en" => "Curve Brush", "ja" => "曲線ブラシ", "ko" => "곡선 브러시" }, variant: sharp_btn) => app.select_tool(CanvasTool::CurvePen)
+                                }
+                                Tooltip(
+                                    content: tr! {
+                                        "zh-Hans" => "钢笔",
+                                        "zh-Hant" => "鋼筆",
+                                        "en" => "Pen Tool",
+                                        "ja" => "ペン",
+                                        "ko" => "펜 도구",
+                                    },
+                                    keys: app.keymap.tool_vector_pen,
+                                    detail: tr! {
+                                        "zh-Hans" => "Photoshop 风格贝塞尔钢笔：点击建尖角、拖拽拉手柄、Alt 断柄/转换、Cmd/Ctrl 调锚点，Cmd/Ctrl+Enter 转选区。",
+                                        "zh-Hant" => "Photoshop 風格貝茲鋼筆：點擊建尖角、拖曳拉控制柄、Alt 斷柄/轉換、Cmd/Ctrl 調錨點，Cmd/Ctrl+Enter 轉選區。",
+                                        "en" => "Photoshop-style Bézier pen: click for corners, drag for handles, Alt to break/convert handles, Cmd/Ctrl to move anchors, Cmd/Ctrl+Enter to make a selection.",
+                                        "ja" => "Photoshop 風ベジェペン：クリックで角、ドラッグでハンドル作成、Alt で片側解除・変換、Cmd/Ctrl でアンカー移動、Cmd/Ctrl+Enter で選択範囲化。",
+                                        "ko" => "Photoshop 스타일 베지어 펜: 클릭으로 각진 점, 드래그로 핸들 생성, Alt로 핸들 분리/전환, Cmd/Ctrl로 앵커 이동, Cmd/Ctrl+Enter로 선택 영역 변환.",
+                                    },
+                                ) {
+                                    Button(id: ct_p, label: tr! { "zh-Hans" => "钢笔", "zh-Hant" => "鋼筆", "en" => "Pen Tool", "ja" => "ペン", "ko" => "펜 도구" }, variant: sharp_btn) => app.select_tool(CanvasTool::VectorPen)
                                 }
                                 Tooltip(
                                     content: tr! {
@@ -4720,11 +4969,11 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
                                     },
                                     keys: app.keymap.tool_selection_pen,
                                     detail: tr! {
-                                        "zh-Hans" => "像画笔一样自由涂抹创建选区，可调节笔刷尺寸并与现有选区叠加。",
-                                        "zh-Hant" => "像畫筆一樣自由塗抹建立選區，可調節筆刷尺寸並與現有選區疊加。",
-                                        "en" => "Paint freehand selections like a brush with adjustable size and additive merging.",
-                                        "ja" => "ブラシのように塗って自由に選択範囲を作成し、既存範囲への追加も可能です。",
-                                        "ko" => "브러시처럼 칠해 자유롭게 선택 영역을 만들며 기존 선택과 합칠 수 있습니다.",
+                                        "zh-Hans" => "像画笔一样涂抹增加或擦除选区，可调尺寸，按住 Alt/Option 可临时切换擦除。",
+                                        "zh-Hant" => "像畫筆一樣塗抹增加或擦除選區，可調尺寸，按住 Alt/Option 可臨時切換擦除。",
+                                        "en" => "Paint like a brush to add or erase selections with adjustable size; hold Alt/Option to temporarily toggle erase.",
+                                        "ja" => "ブラシのように塗って選択範囲を追加・消去できます。サイズ調整が可能で、Alt/Option キーを押している間は一時的に消去へ切り替わります。",
+                                        "ko" => "브러시처럼 칠해 선택 영역을 추가하거나 지우며 크기를 조절할 수 있습니다. Alt/Option 키를 누르면 임시로 지우기로 전환됩니다.",
                                     },
                                 ) {
                                     Button(id: ct_s, label: tr! { "zh-Hans" => "选区笔", "zh-Hant" => "選區筆", "en" => "Sel Pen", "ja" => "選択ペン", "ko" => "선택 펜" }, variant: sharp_btn) => app.select_tool(CanvasTool::SelectionPen)
@@ -4827,7 +5076,7 @@ pub fn compact_tool_rail(app: misarin::Client, #[session] draft: StudioDraft) ->
 pub fn tool_rail_cell(app: misarin::Client, tool: CanvasTool) -> impl View {
     ui! {
         Stack(width: 32, height: 32, align: center) {
-            if app.tools.active_tool == tool {
+            if app.canvas_controls.active_tool == tool {
                 tool_icon_button_active(app: app, tool: tool)
             } else {
                 tool_icon_button_idle(app: app, tool: tool)
@@ -4900,7 +5149,7 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                         "ko" => "투시 안내선에 맞춰 직선을 미리 보며 소실점에 정확히 정렬해 그립니다.",
                     },
                 ) {
-                    IconButton(id: ta_y, icon: "assets/icons/perspective.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "透视笔", "zh-Hant" => "透視筆", "en" => "Perspective Pen", "ja" => "パースペン", "ko" => "투시 펜" }) => app.select_tool(CanvasTool::PerspectivePen)
+                    IconButton(id: ta_y, icon: "assets/icons/tool_perspective_pen.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "透视笔", "zh-Hant" => "透視筆", "en" => "Perspective Pen", "ja" => "パースペン", "ko" => "투시 펜" }) => app.select_tool(CanvasTool::PerspectivePen)
                 }
             }
             CanvasTool::Spray => {
@@ -4969,22 +5218,43 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
             CanvasTool::CurvePen => {
                 Tooltip(
                     content: tr! {
-                        "zh-Hans" => "曲线钢笔",
-                        "zh-Hant" => "曲線鋼筆",
-                        "en" => "Curve Pen",
-                        "ja" => "曲線ペン",
-                        "ko" => "곡선 펜",
+                        "zh-Hans" => "曲线笔",
+                        "zh-Hant" => "曲線筆",
+                        "en" => "Curve Brush",
+                        "ja" => "曲線ブラシ",
+                        "ko" => "곡선 브러시",
                     },
                     keys: app.keymap.tool_curve_pen,
                     detail: tr! {
-                        "zh-Hans" => "通过放置锚点绘制平滑可编辑的曲线路径，确认后按当前笔刷落笔。",
-                        "zh-Hant" => "透過放置錨點繪製平滑可編輯的曲線路徑，確認後按目前筆刷落筆。",
-                        "en" => "Place anchor points to build smooth editable curves, then commit with the active brush.",
-                        "ja" => "アンカーポイントで滑らかな曲線パスを作成し、確定後に現在のブラシで描画します。",
-                        "ko" => "앵커 포인트로 매끄러운 곡선 경로를 만든 뒤 현재 브러시 설정으로 그려 넣습니다.",
+                        "zh-Hans" => "专为鼠标绘制平滑线稿设计：依次点击铺设弧线、拖动弯曲弧度，快速双击或按 Esc 结束落笔。",
+                        "zh-Hant" => "專為滑鼠繪製平滑線稿設計：依序點擊鋪設弧線、拖曳彎曲弧度，快速雙擊或按 Esc 結束落筆。",
+                        "en" => "Designed for smooth mouse line art: click to lay arcs, drag to bend curves, and double-click or press Esc to finish.",
+                        "ja" => "マウスで滑らかな線画を描くためのツール：順にクリックして弧を引き、ドラッグで曲率を調整、ダブルクリックまたは Esc で確定します。",
+                        "ko" => "마우스로 매끄러운 선화를 그리기 위한 도구: 차례로 클릭해 호를 잇고 드래그해 곡률을 조절하며, 더블클릭 또는 Esc로 마무리합니다.",
                     },
                 ) {
-                    IconButton(id: ta_p, icon: "assets/icons/tool_curve_pen.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "曲线钢笔", "zh-Hant" => "曲線鋼筆", "en" => "Curve Pen", "ja" => "曲線ペン", "ko" => "곡선 펜" }) => app.select_tool(CanvasTool::CurvePen)
+                    IconButton(id: ta_p, icon: "assets/icons/tool_curve_pen.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "曲线笔", "zh-Hant" => "曲線筆", "en" => "Curve Brush", "ja" => "曲線ブラシ", "ko" => "곡선 브러시" }) => app.select_tool(CanvasTool::CurvePen)
+                }
+            }
+            CanvasTool::VectorPen => {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "钢笔",
+                        "zh-Hant" => "鋼筆",
+                        "en" => "Pen Tool",
+                        "ja" => "ペン",
+                        "ko" => "펜 도구",
+                    },
+                    keys: app.keymap.tool_vector_pen,
+                    detail: tr! {
+                        "zh-Hans" => "Photoshop 风格贝塞尔钢笔：点击建尖角、拖拽拉手柄、Alt 断柄/转换、Cmd/Ctrl 调锚点，Cmd/Ctrl+Enter 转选区。",
+                        "zh-Hant" => "Photoshop 風格貝茲鋼筆：點擊建尖角、拖曳拉控制柄、Alt 斷柄/轉換、Cmd/Ctrl 調錨點，Cmd/Ctrl+Enter 轉選區。",
+                        "en" => "Photoshop-style Bézier pen: click for corners, drag for handles, Alt to break/convert handles, Cmd/Ctrl to move anchors, Cmd/Ctrl+Enter to make a selection.",
+                        "ja" => "Photoshop 風ベジェペン：クリックで角、ドラッグでハンドル作成、Alt で片側解除・変換、Cmd/Ctrl でアンカー移動、Cmd/Ctrl+Enter で選択範囲化。",
+                        "ko" => "Photoshop 스타일 베지어 펜: 클릭으로 각진 점, 드래그로 핸들 생성, Alt로 핸들 분리/전환, Cmd/Ctrl로 앵커 이동, Cmd/Ctrl+Enter로 선택 영역 변환.",
+                    },
+                ) {
+                    IconButton(id: ta_vp, icon: "assets/icons/tool_vector_pen.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "钢笔", "zh-Hant" => "鋼筆", "en" => "Pen Tool", "ja" => "ペン", "ko" => "펜 도구" }) => app.select_tool(CanvasTool::VectorPen)
                 }
             }
             CanvasTool::Shape => {
@@ -5005,7 +5275,20 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                         "ko" => "사각형, 타원, 삼각형, 직선을 윤곽선 또는 단색 채우기 형태로 그립니다.",
                     },
                 ) {
-                    IconButton(id: ta_r, icon: "assets/icons/tool_shape.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "形状", "zh-Hant" => "形狀", "en" => "Shape", "ja" => "図形", "ko" => "도형" }) => app.select_tool(CanvasTool::Shape)
+                    match app.tools.shape_variant {
+                        ShapeVariant::Rectangle => {
+                            IconButton(id: ta_r_rect, icon: "assets/icons/tool_shape_rectangle.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "形状", "zh-Hant" => "形狀", "en" => "Shape", "ja" => "図形", "ko" => "도형" }) => app.select_tool(CanvasTool::Shape)
+                        }
+                        ShapeVariant::Ellipse => {
+                            IconButton(id: ta_r_ellipse, icon: "assets/icons/tool_shape_ellipse.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "形状", "zh-Hant" => "形狀", "en" => "Shape", "ja" => "図形", "ko" => "도형" }) => app.select_tool(CanvasTool::Shape)
+                        }
+                        ShapeVariant::Triangle => {
+                            IconButton(id: ta_r_tri, icon: "assets/icons/tool_shape_triangle.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "形状", "zh-Hant" => "形狀", "en" => "Shape", "ja" => "図形", "ko" => "도형" }) => app.select_tool(CanvasTool::Shape)
+                        }
+                        ShapeVariant::Line => {
+                            IconButton(id: ta_r_line, icon: "assets/icons/tool_shape_line.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "形状", "zh-Hant" => "形狀", "en" => "Shape", "ja" => "図形", "ko" => "도형" }) => app.select_tool(CanvasTool::Shape)
+                        }
+                    }
                 }
             }
             CanvasTool::Eraser => {
@@ -5110,7 +5393,17 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                         "ko" => "사각형·타원·다각형 올가미 선택 영역을 만들어 부분 편집이나 이동에 활용합니다.",
                     },
                 ) {
-                    IconButton(id: ta_m, icon: "assets/icons/tool_selection.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "选区", "zh-Hant" => "選區", "en" => "Selection", "ja" => "選択範囲", "ko" => "선택 영역" }) => app.select_tool(CanvasTool::Selection)
+                    match app.brush_options.selection_shape {
+                        SelectionShape::Rectangle => {
+                            IconButton(id: ta_m_rect, icon: "assets/icons/tool_selection.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "选区", "zh-Hant" => "選區", "en" => "Selection", "ja" => "選択範囲", "ko" => "선택 영역" }) => app.select_tool(CanvasTool::Selection)
+                        }
+                        SelectionShape::Ellipse => {
+                            IconButton(id: ta_m_ellipse, icon: "assets/icons/tool_selection_ellipse.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "选区", "zh-Hant" => "選區", "en" => "Selection", "ja" => "選択範囲", "ko" => "선택 영역" }) => app.select_tool(CanvasTool::Selection)
+                        }
+                        SelectionShape::Polygon => {
+                            IconButton(id: ta_m_poly, icon: "assets/icons/tool_selection_polygon.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "选区", "zh-Hant" => "選區", "en" => "Selection", "ja" => "選択範囲", "ko" => "선택 영역" }) => app.select_tool(CanvasTool::Selection)
+                        }
+                    }
                 }
             }
             CanvasTool::SelectionPen => {
@@ -5124,11 +5417,11 @@ pub fn tool_icon_button_active(app: misarin::Client, tool: CanvasTool) -> impl V
                     },
                     keys: app.keymap.tool_selection_pen,
                     detail: tr! {
-                        "zh-Hans" => "像画笔一样自由涂抹创建选区，可调节笔刷尺寸并与现有选区叠加。",
-                        "zh-Hant" => "像畫筆一樣自由塗抹建立選區，可調節筆刷尺寸並與現有選區疊加。",
-                        "en" => "Paint freehand selections like a brush with adjustable size and additive merging.",
-                        "ja" => "ブラシのように塗って自由に選択範囲を作成し、既存範囲への追加も可能です。",
-                        "ko" => "브러시처럼 칠해 자유롭게 선택 영역을 만들며 기존 선택과 합칠 수 있습니다.",
+                        "zh-Hans" => "像画笔一样涂抹增加或擦除选区，可调尺寸，按住 Alt/Option 可临时切换擦除。",
+                        "zh-Hant" => "像畫筆一樣塗抹增加或擦除選區，可調尺寸，按住 Alt/Option 可臨時切換擦除。",
+                        "en" => "Paint like a brush to add or erase selections with adjustable size; hold Alt/Option to temporarily toggle erase.",
+                        "ja" => "ブラシのように塗って選択範囲を追加・消去できます。サイズ調整が可能で、Alt/Option キーを押している間は一時的に消去へ切り替わります。",
+                        "ko" => "브러시처럼 칠해 선택 영역을 추가하거나 지우며 크기를 조절할 수 있습니다. Alt/Option 키를 누르면 임시로 지우기로 전환됩니다.",
                     },
                 ) {
                     IconButton(id: ta_s, icon: "assets/icons/tool_selection_pen.svg", font_size: 19, height: 32, variant: sharp_tool_active, label: tr! { "zh-Hans" => "选区笔", "zh-Hant" => "選區筆", "en" => "Selection Pen", "ja" => "選択ペン", "ko" => "선택 펜" }) => app.select_tool(CanvasTool::SelectionPen)
@@ -5265,7 +5558,7 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                         "ko" => "투시 안내선에 맞춰 직선을 미리 보며 소실점에 정확히 정렬해 그립니다.",
                     },
                 ) {
-                    IconButton(id: ti_y, icon: "assets/icons/perspective.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "透视笔", "zh-Hant" => "透視筆", "en" => "Perspective Pen", "ja" => "パースペン", "ko" => "투시 펜" }) => app.select_tool(CanvasTool::PerspectivePen)
+                    IconButton(id: ti_y, icon: "assets/icons/tool_perspective_pen.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "透视笔", "zh-Hant" => "透視筆", "en" => "Perspective Pen", "ja" => "パースペン", "ko" => "투시 펜" }) => app.select_tool(CanvasTool::PerspectivePen)
                 }
             }
             CanvasTool::Spray => {
@@ -5334,22 +5627,43 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
             CanvasTool::CurvePen => {
                 Tooltip(
                     content: tr! {
-                        "zh-Hans" => "曲线钢笔",
-                        "zh-Hant" => "曲線鋼筆",
-                        "en" => "Curve Pen",
-                        "ja" => "曲線ペン",
-                        "ko" => "곡선 펜",
+                        "zh-Hans" => "曲线笔",
+                        "zh-Hant" => "曲線筆",
+                        "en" => "Curve Brush",
+                        "ja" => "曲線ブラシ",
+                        "ko" => "곡선 브러시",
                     },
                     keys: app.keymap.tool_curve_pen,
                     detail: tr! {
-                        "zh-Hans" => "通过放置锚点绘制平滑可编辑的曲线路径，确认后按当前笔刷落笔。",
-                        "zh-Hant" => "透過放置錨點繪製平滑可編輯的曲線路徑，確認後按目前筆刷落筆。",
-                        "en" => "Place anchor points to build smooth editable curves, then commit with the active brush.",
-                        "ja" => "アンカーポイントで滑らかな曲線パスを作成し、確定後に現在のブラシで描画します。",
-                        "ko" => "앵커 포인트로 매끄러운 곡선 경로를 만든 뒤 현재 브러시 설정으로 그려 넣습니다.",
+                        "zh-Hans" => "专为鼠标绘制平滑线稿设计：依次点击铺设弧线、拖动弯曲弧度，快速双击或按 Esc 结束落笔。",
+                        "zh-Hant" => "專為滑鼠繪製平滑線稿設計：依序點擊鋪設弧線、拖曳彎曲弧度，快速雙擊或按 Esc 結束落筆。",
+                        "en" => "Designed for smooth mouse line art: click to lay arcs, drag to bend curves, and double-click or press Esc to finish.",
+                        "ja" => "マウスで滑らかな線画を描くためのツール：順にクリックして弧を引き、ドラッグで曲率を調整、ダブルクリックまたは Esc で確定します。",
+                        "ko" => "마우스로 매끄러운 선화를 그리기 위한 도구: 차례로 클릭해 호를 잇고 드래그해 곡률을 조절하며, 더블클릭 또는 Esc로 마무리합니다.",
                     },
                 ) {
-                    IconButton(id: ti_p, icon: "assets/icons/tool_curve_pen.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "曲线钢笔", "zh-Hant" => "曲線鋼筆", "en" => "Curve Pen", "ja" => "曲線ペン", "ko" => "곡선 펜" }) => app.select_tool(CanvasTool::CurvePen)
+                    IconButton(id: ti_p, icon: "assets/icons/tool_curve_pen.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "曲线笔", "zh-Hant" => "曲線筆", "en" => "Curve Brush", "ja" => "曲線ブラシ", "ko" => "곡선 브러시" }) => app.select_tool(CanvasTool::CurvePen)
+                }
+            }
+            CanvasTool::VectorPen => {
+                Tooltip(
+                    content: tr! {
+                        "zh-Hans" => "钢笔",
+                        "zh-Hant" => "鋼筆",
+                        "en" => "Pen Tool",
+                        "ja" => "ペン",
+                        "ko" => "펜 도구",
+                    },
+                    keys: app.keymap.tool_vector_pen,
+                    detail: tr! {
+                        "zh-Hans" => "Photoshop 风格贝塞尔钢笔：点击建尖角、拖拽拉手柄、Alt 断柄/转换、Cmd/Ctrl 调锚点，Cmd/Ctrl+Enter 转选区。",
+                        "zh-Hant" => "Photoshop 風格貝茲鋼筆：點擊建尖角、拖曳拉控制柄、Alt 斷柄/轉換、Cmd/Ctrl 調錨點，Cmd/Ctrl+Enter 轉選區。",
+                        "en" => "Photoshop-style Bézier pen: click for corners, drag for handles, Alt to break/convert handles, Cmd/Ctrl to move anchors, Cmd/Ctrl+Enter to make a selection.",
+                        "ja" => "Photoshop 風ベジェペン：クリックで角、ドラッグでハンドル作成、Alt で片側解除・変換、Cmd/Ctrl でアンカー移動、Cmd/Ctrl+Enter で選択範囲化。",
+                        "ko" => "Photoshop 스타일 베지어 펜: 클릭으로 각진 점, 드래그로 핸들 생성, Alt로 핸들 분리/전환, Cmd/Ctrl로 앵커 이동, Cmd/Ctrl+Enter로 선택 영역 변환.",
+                    },
+                ) {
+                    IconButton(id: ti_vp, icon: "assets/icons/tool_vector_pen.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "钢笔", "zh-Hant" => "鋼筆", "en" => "Pen Tool", "ja" => "ペン", "ko" => "펜 도구" }) => app.select_tool(CanvasTool::VectorPen)
                 }
             }
             CanvasTool::Shape => {
@@ -5370,7 +5684,20 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                         "ko" => "사각형, 타원, 삼각형, 직선을 윤곽선 또는 단색 채우기 형태로 그립니다.",
                     },
                 ) {
-                    IconButton(id: ti_r, icon: "assets/icons/tool_shape.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "形状", "zh-Hant" => "形狀", "en" => "Shape", "ja" => "図形", "ko" => "도형" }) => app.select_tool(CanvasTool::Shape)
+                    match app.tools.shape_variant {
+                        ShapeVariant::Rectangle => {
+                            IconButton(id: ti_r_rect, icon: "assets/icons/tool_shape_rectangle.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "形状", "zh-Hant" => "形狀", "en" => "Shape", "ja" => "図形", "ko" => "도형" }) => app.select_tool(CanvasTool::Shape)
+                        }
+                        ShapeVariant::Ellipse => {
+                            IconButton(id: ti_r_ellipse, icon: "assets/icons/tool_shape_ellipse.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "形状", "zh-Hant" => "形狀", "en" => "Shape", "ja" => "図形", "ko" => "도형" }) => app.select_tool(CanvasTool::Shape)
+                        }
+                        ShapeVariant::Triangle => {
+                            IconButton(id: ti_r_tri, icon: "assets/icons/tool_shape_triangle.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "形状", "zh-Hant" => "形狀", "en" => "Shape", "ja" => "図形", "ko" => "도형" }) => app.select_tool(CanvasTool::Shape)
+                        }
+                        ShapeVariant::Line => {
+                            IconButton(id: ti_r_line, icon: "assets/icons/tool_shape_line.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "形状", "zh-Hant" => "形狀", "en" => "Shape", "ja" => "図形", "ko" => "도형" }) => app.select_tool(CanvasTool::Shape)
+                        }
+                    }
                 }
             }
             CanvasTool::Eraser => {
@@ -5475,7 +5802,17 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                         "ko" => "사각형·타원·다각형 올가미 선택 영역을 만들어 부분 편집이나 이동에 활용합니다.",
                     },
                 ) {
-                    IconButton(id: ti_m, icon: "assets/icons/tool_selection.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "选区", "zh-Hant" => "選區", "en" => "Selection", "ja" => "選択範囲", "ko" => "선택 영역" }) => app.select_tool(CanvasTool::Selection)
+                    match app.brush_options.selection_shape {
+                        SelectionShape::Rectangle => {
+                            IconButton(id: ti_m_rect, icon: "assets/icons/tool_selection.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "选区", "zh-Hant" => "選區", "en" => "Selection", "ja" => "選択範囲", "ko" => "선택 영역" }) => app.select_tool(CanvasTool::Selection)
+                        }
+                        SelectionShape::Ellipse => {
+                            IconButton(id: ti_m_ellipse, icon: "assets/icons/tool_selection_ellipse.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "选区", "zh-Hant" => "選區", "en" => "Selection", "ja" => "選択範囲", "ko" => "선택 영역" }) => app.select_tool(CanvasTool::Selection)
+                        }
+                        SelectionShape::Polygon => {
+                            IconButton(id: ti_m_poly, icon: "assets/icons/tool_selection_polygon.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "选区", "zh-Hant" => "選區", "en" => "Selection", "ja" => "選択範囲", "ko" => "선택 영역" }) => app.select_tool(CanvasTool::Selection)
+                        }
+                    }
                 }
             }
             CanvasTool::SelectionPen => {
@@ -5489,11 +5826,11 @@ pub fn tool_icon_button_idle(app: misarin::Client, tool: CanvasTool) -> impl Vie
                     },
                     keys: app.keymap.tool_selection_pen,
                     detail: tr! {
-                        "zh-Hans" => "像画笔一样自由涂抹创建选区，可调节笔刷尺寸并与现有选区叠加。",
-                        "zh-Hant" => "像畫筆一樣自由塗抹建立選區，可調節筆刷尺寸並與現有選區疊加。",
-                        "en" => "Paint freehand selections like a brush with adjustable size and additive merging.",
-                        "ja" => "ブラシのように塗って自由に選択範囲を作成し、既存範囲への追加も可能です。",
-                        "ko" => "브러시처럼 칠해 자유롭게 선택 영역을 만들며 기존 선택과 합칠 수 있습니다.",
+                        "zh-Hans" => "像画笔一样涂抹增加或擦除选区，可调尺寸，按住 Alt/Option 可临时切换擦除。",
+                        "zh-Hant" => "像畫筆一樣塗抹增加或擦除選區，可調尺寸，按住 Alt/Option 可臨時切換擦除。",
+                        "en" => "Paint like a brush to add or erase selections with adjustable size; hold Alt/Option to temporarily toggle erase.",
+                        "ja" => "ブラシのように塗って選択範囲を追加・消去できます。サイズ調整が可能で、Alt/Option キーを押している間は一時的に消去へ切り替わります。",
+                        "ko" => "브러시처럼 칠해 선택 영역을 추가하거나 지우며 크기를 조절할 수 있습니다. Alt/Option 키를 누르면 임시로 지우기로 전환됩니다.",
                     },
                 ) {
                     IconButton(id: ti_s, icon: "assets/icons/tool_selection_pen.svg", font_size: 19, height: 32, prominence: plain, variant: sharp_tool, label: tr! { "zh-Hans" => "选区笔", "zh-Hant" => "選區筆", "en" => "Selection Pen", "ja" => "選択ペン", "ko" => "선택 펜" }) => app.select_tool(CanvasTool::SelectionPen)

@@ -494,6 +494,31 @@ private struct CanvasOverlayPayload: Decodable, Sendable {
         let preview_points: [[Double]]
     }
 
+    struct VectorPenAnchorInfo: Decodable, Sendable {
+        let pos: [Double]
+        let handleIn: [Double]?
+        let handleOut: [Double]?
+        let selected: Bool
+
+        private enum CodingKeys: String, CodingKey {
+            case pos
+            case handleIn = "in"
+            case handleOut = "out"
+            case selected
+        }
+    }
+
+    struct VectorPenInfo: Decodable, Sendable {
+        let active: Bool
+        let closed: Bool
+        let selected: Int?
+        let anchors: [VectorPenAnchorInfo]
+        let curve_points: [[Double]]
+        let rubber_points: [[Double]]
+        let hover_kind: String?
+        let hover_point: [Double]?
+    }
+
     struct TextHandle: Decodable, Sendable {
         let kind: String
         let pos: [Double]
@@ -546,6 +571,7 @@ private struct CanvasOverlayPayload: Decodable, Sendable {
     let free_transform: FreeTransformInfo?
     let curve_points: [CurvePoint]
     let curve_pen: CurvePenInfo?
+    let vector_pen: VectorPenInfo?
     let text_hover: TextHoverInfo?
     let text_preview: TextPreviewInfo?
 }
@@ -2591,6 +2617,7 @@ private final class CanvasSurfaceRenderer {
             return true
         }
         if !ov.curve_points.isEmpty || ov.curve_pen?.active == true { return true }
+        if ov.vector_pen?.active == true { return true }
         if let th = ov.text_hover, th.bounds.count >= 4 || (th.corners?.count == 4) { return true }
         if let tp = ov.text_preview,
            tp.active,
@@ -3326,6 +3353,7 @@ private final class CanvasSurfaceRenderer {
             drawFreeTransformOverlay(in: ctx, overlay: ov, viewSize: viewSize)
             drawPerspectivePenPreviewOverlay(in: ctx, overlay: ov, viewSize: viewSize)
             drawCurvePenOverlay(in: ctx, overlay: ov, viewSize: viewSize)
+            drawVectorPenOverlay(in: ctx, overlay: ov, viewSize: viewSize)
             drawTextHoverOverlay(in: ctx, overlay: ov, viewSize: viewSize)
             drawTextPreviewOverlay(in: ctx, overlay: ov, viewSize: viewSize)
         }
@@ -4380,6 +4408,174 @@ private final class CanvasSurfaceRenderer {
             if let anc = anchorPt { drawNode(anc) }
             if let end = endPt { drawNode(end) }
         }
+        ctx.restoreGState()
+    }
+
+    private func drawVectorPenOverlay(
+        in ctx: CGContext,
+        overlay: CanvasOverlayPayload,
+        viewSize: CGSize
+    ) {
+        guard let vp = overlay.vector_pen, vp.active else { return }
+        ctx.saveGState()
+        ctx.setShouldAntialias(true)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        let psBlueR: CGFloat = 30.0 / 255.0
+        let psBlueG: CGFloat = 136.0 / 255.0
+        let psBlueB: CGFloat = 229.0 / 255.0
+
+        // 1. Main path curve (contrast halo + PS blue solid stroke)
+        let curvePts: [CGPoint] = vp.curve_points.compactMap { pair in
+            guard pair.count >= 2 else { return nil }
+            return canvasToView(CGPoint(x: pair[0], y: pair[1]), viewSize: viewSize)
+        }
+        if curvePts.count >= 2 {
+            let path = CGMutablePath()
+            path.move(to: curvePts[0])
+            for pt in curvePts.dropFirst() {
+                path.addLine(to: pt)
+            }
+            ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.55)
+            ctx.setLineWidth(2.6)
+            ctx.addPath(path)
+            ctx.strokePath()
+
+            ctx.setStrokeColor(red: psBlueR, green: psBlueG, blue: psBlueB, alpha: 1.0)
+            ctx.setLineWidth(1.5)
+            ctx.addPath(path)
+            ctx.strokePath()
+        }
+
+        // 2. Rubber-band live preview curve (dashed PS blue)
+        let rubberPts: [CGPoint] = vp.rubber_points.compactMap { pair in
+            guard pair.count >= 2 else { return nil }
+            return canvasToView(CGPoint(x: pair[0], y: pair[1]), viewSize: viewSize)
+        }
+        if rubberPts.count >= 2 {
+            let path = CGMutablePath()
+            path.move(to: rubberPts[0])
+            for pt in rubberPts.dropFirst() {
+                path.addLine(to: pt)
+            }
+            ctx.setLineDash(phase: 0, lengths: [5.0, 4.0])
+            ctx.setStrokeColor(red: psBlueR, green: psBlueG, blue: psBlueB, alpha: 0.78)
+            ctx.setLineWidth(1.3)
+            ctx.addPath(path)
+            ctx.strokePath()
+            ctx.setLineDash(phase: 0, lengths: [])
+        }
+
+        // 3. Bezier control handles (lines + circular knobs)
+        let drawHandle: (CGPoint, CGPoint) -> Void = { anchorPt, handlePt in
+            ctx.setStrokeColor(red: psBlueR, green: psBlueG, blue: psBlueB, alpha: 0.85)
+            ctx.setLineWidth(1.0)
+            ctx.beginPath()
+            ctx.move(to: anchorPt)
+            ctx.addLine(to: handlePt)
+            ctx.strokePath()
+
+            let r: CGFloat = 3.2
+            let rect = CGRect(x: handlePt.x - r, y: handlePt.y - r, width: r * 2.0, height: r * 2.0)
+            ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+            ctx.fillEllipse(in: rect)
+            ctx.setStrokeColor(red: psBlueR, green: psBlueG, blue: psBlueB, alpha: 1.0)
+            ctx.setLineWidth(1.3)
+            ctx.strokeEllipse(in: rect)
+        }
+
+        for anchor in vp.anchors {
+            guard anchor.pos.count >= 2 else { continue }
+            let posPt = canvasToView(CGPoint(x: anchor.pos[0], y: anchor.pos[1]), viewSize: viewSize)
+            if let hIn = anchor.handleIn, hIn.count >= 2 {
+                let inPt = canvasToView(CGPoint(x: hIn[0], y: hIn[1]), viewSize: viewSize)
+                drawHandle(posPt, inPt)
+            }
+            if let hOut = anchor.handleOut, hOut.count >= 2 {
+                let outPt = canvasToView(CGPoint(x: hOut[0], y: hOut[1]), viewSize: viewSize)
+                drawHandle(posPt, outPt)
+            }
+        }
+
+        // 4. Anchor squares (drawn above control handles)
+        ctx.setLineCap(.butt)
+        ctx.setLineJoin(.miter)
+        for anchor in vp.anchors {
+            guard anchor.pos.count >= 2 else { continue }
+            let posPt = canvasToView(CGPoint(x: anchor.pos[0], y: anchor.pos[1]), viewSize: viewSize)
+            let half: CGFloat = 3.0
+            let box = CGRect(x: posPt.x - half, y: posPt.y - half, width: half * 2.0, height: half * 2.0)
+            if anchor.selected {
+                ctx.setFillColor(red: psBlueR, green: psBlueG, blue: psBlueB, alpha: 1.0)
+                ctx.fill(box)
+                ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                ctx.setLineWidth(1.2)
+                ctx.stroke(box)
+            } else {
+                ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                ctx.fill(box)
+                ctx.setStrokeColor(red: psBlueR, green: psBlueG, blue: psBlueB, alpha: 1.0)
+                ctx.setLineWidth(1.4)
+                ctx.stroke(box)
+            }
+        }
+
+        // 5. Hover interaction feedback
+        if let hoverKind = vp.hover_kind,
+           hoverKind != "none",
+           let hp = vp.hover_point,
+           hp.count >= 2 {
+            let p = canvasToView(CGPoint(x: hp[0], y: hp[1]), viewSize: viewSize)
+            switch hoverKind {
+            case "close":
+                let r: CGFloat = 7.5
+                let rect = CGRect(x: p.x - r, y: p.y - r, width: r * 2.0, height: r * 2.0)
+                ctx.setStrokeColor(red: psBlueR, green: psBlueG, blue: psBlueB, alpha: 1.0)
+                ctx.setLineWidth(1.8)
+                ctx.strokeEllipse(in: rect)
+            case "add":
+                let r: CGFloat = 4.5
+                let rect = CGRect(x: p.x - r, y: p.y - r, width: r * 2.0, height: r * 2.0)
+                ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                ctx.fillEllipse(in: rect)
+                ctx.setStrokeColor(red: psBlueR, green: psBlueG, blue: psBlueB, alpha: 1.0)
+                ctx.setLineWidth(1.3)
+                ctx.strokeEllipse(in: rect)
+                let arm: CGFloat = 2.2
+                ctx.setLineCap(.round)
+                ctx.setLineWidth(1.2)
+                ctx.beginPath()
+                ctx.move(to: CGPoint(x: p.x - arm, y: p.y))
+                ctx.addLine(to: CGPoint(x: p.x + arm, y: p.y))
+                ctx.move(to: CGPoint(x: p.x, y: p.y - arm))
+                ctx.addLine(to: CGPoint(x: p.x, y: p.y + arm))
+                ctx.strokePath()
+            case "delete":
+                let r: CGFloat = 7.0
+                let rect = CGRect(x: p.x - r, y: p.y - r, width: r * 2.0, height: r * 2.0)
+                ctx.setStrokeColor(red: 229.0 / 255.0, green: 57.0 / 255.0, blue: 53.0 / 255.0, alpha: 1.0)
+                ctx.setLineWidth(1.8)
+                ctx.strokeEllipse(in: rect)
+            case "convert":
+                let r: CGFloat = 7.0
+                let rect = CGRect(x: p.x - r, y: p.y - r, width: r * 2.0, height: r * 2.0)
+                ctx.setStrokeColor(red: 251.0 / 255.0, green: 140.0 / 255.0, blue: 0.0 / 255.0, alpha: 1.0)
+                ctx.setLineWidth(1.8)
+                ctx.strokeEllipse(in: rect)
+            case "select":
+                let r: CGFloat = 6.5
+                let rect = CGRect(x: p.x - r, y: p.y - r, width: r * 2.0, height: r * 2.0)
+                ctx.setFillColor(red: psBlueR, green: psBlueG, blue: psBlueB, alpha: 0.28)
+                ctx.fillEllipse(in: rect)
+                ctx.setStrokeColor(red: psBlueR, green: psBlueG, blue: psBlueB, alpha: 0.85)
+                ctx.setLineWidth(1.2)
+                ctx.strokeEllipse(in: rect)
+            default:
+                break
+            }
+        }
+
         ctx.restoreGState()
     }
 
@@ -5753,7 +5949,12 @@ private final class MacCanvasSurfaceView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        window?.makeFirstResponder(self)
+        // A plain stroke with window focus needs no AppKit text input session.
+        // Keep normal focus transfer from controls and for canvas text editing.
+        if let win = window, win.firstResponder !== self,
+           win.firstResponder !== win || renderer.cursorKind == "text" || isCanvasTextEditingActive() {
+            win.makeFirstResponder(self)
+        }
         let local = convert(event.locationInWindow, from: nil)
         if local.x < CanvasSurfaceRenderer.rulerThickness || local.y < CanvasSurfaceRenderer.rulerThickness {
             return

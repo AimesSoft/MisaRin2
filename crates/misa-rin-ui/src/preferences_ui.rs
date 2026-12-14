@@ -1148,8 +1148,8 @@ pub fn pref_row_perf_hud(app: misarin::Client) -> impl View {
                     "ko" => "성능 및 지연 오버레이"
                 },
                 label_hidden: true,
-                checked: app.perf.enabled,
-            ) => app.set_perf_overlay(app.perf.enabled)
+                checked: app.canvas_controls.perf_overlay_enabled,
+            ) => app.set_perf_overlay(app.canvas_controls.perf_overlay_enabled)
             Spacer
         }
     }

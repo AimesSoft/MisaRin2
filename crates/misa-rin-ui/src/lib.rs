@@ -24,8 +24,11 @@ pub mod workspace;
 
 use crate::palette_window::*;
 use crate::plugin_detail_window::*;
+use crate::plugin_ui::{floating_3d_window_body, floating_3d_window_body_props};
 use crate::reference_window::*;
-use crate::state::{DesktopInnerTab, StudioDraft};
+use crate::state::{
+    DesktopInnerTab, Floating3dWindowDraft, PaletteWindowDraft, ReferenceWindowDraft, StudioDraft,
+};
 use crate::workspace::*;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
@@ -827,6 +830,9 @@ pub fn app(
     app: misarin::Client,
     windows: AppWindows,
     #[session] draft: StudioDraft,
+    #[session] ref_draft: ReferenceWindowDraft,
+    #[session] pal_draft: PaletteWindowDraft,
+    #[session] card_draft: Floating3dWindowDraft,
 ) -> impl View {
     ui! {
         WindowSet(
@@ -864,13 +870,18 @@ pub fn app(
                     "ko" => "레퍼런스 이미지"
                 },
                 role: utility,
+                chrome: borderless,
+                no_activate: true,
+                always_on_top: ref_draft.pinned,
+                hide_on_deactivate: !ref_draft.pinned,
+                persist_frame: true,
                 initial: closed,
-                width: 360,
+                width: 380,
                 height: 360,
-                min_width: 240,
+                min_width: 280,
                 min_height: 220,
             ) {
-                reference_window_body(app: app)
+                reference_window_body(app: app, windows: windows)
             }
 
             Window(
@@ -883,13 +894,42 @@ pub fn app(
                     "ko" => "플로팅 팔레트"
                 },
                 role: utility,
+                chrome: borderless,
+                no_activate: true,
+                always_on_top: pal_draft.pinned,
+                hide_on_deactivate: !pal_draft.pinned,
+                persist_frame: true,
                 initial: closed,
-                width: 268,
-                height: 380,
-                min_width: 210,
+                width: 280,
+                height: 400,
+                min_width: 220,
                 min_height: 240,
             ) {
-                palette_window_body(app: app)
+                palette_window_body(app: app, windows: windows)
+            }
+
+            Window(
+                id: floating_3d_window,
+                title: tr! {
+                    "zh-Hans" => "3D 参考",
+                    "zh-Hant" => "3D 參考",
+                    "en" => "3D Reference",
+                    "ja" => "3D リファレンス",
+                    "ko" => "3D 레퍼런스"
+                },
+                role: utility,
+                chrome: borderless,
+                no_activate: true,
+                multi: true,
+                always_on_top: card_draft.pinned,
+                hide_on_deactivate: !card_draft.pinned,
+                initial: closed,
+                width: 340,
+                height: 400,
+                min_width: 240,
+                min_height: 240,
+            ) {
+                floating_3d_window_body(app: app, windows: windows)
             }
 
             Window(
@@ -1213,24 +1253,25 @@ pub fn app(
 
                 // 8. Tools & 3D Studios menu
                 CommandMenu(label: tr! { "zh-Hans" => "工具", "zh-Hant" => "工具", "en" => "Tools", "ja" => "ツール", "ko" => "도구" }) {
-                    CommandMenu(label: tr! { "zh-Hans" => "全部 17 种工具", "zh-Hant" => "全部 17 種工具", "en" => "All 17 Tools", "ja" => "全 17 ツール", "ko" => "전체 17개 도구" }) {
-                        CommandItem(id: mb_t_v, label: tr! { "zh-Hans" => "图层移动 (V)", "zh-Hant" => "圖層移動 (V)", "en" => "Layer Adjust (V)", "ja" => "レイヤー移動 (V)", "ko" => "레이어 이동 (V)" }, checked: app.tools.active_tool == CanvasTool::LayerAdjust) => app.select_tool(CanvasTool::LayerAdjust)
-                        CommandItem(id: mb_t_b, label: tr! { "zh-Hans" => "画笔 (B)", "zh-Hant" => "畫筆 (B)", "en" => "Pen (B)", "ja" => "ペン (B)", "ko" => "펜 (B)" }, checked: app.tools.active_tool == CanvasTool::Pen) => app.select_tool(CanvasTool::Pen)
-                        CommandItem(id: mb_t_y, label: tr! { "zh-Hans" => "透视笔 (Y)", "zh-Hant" => "透視筆 (Y)", "en" => "Perspective Pen (Y)", "ja" => "パースペン (Y)", "ko" => "투시 펜 (Y)" }, checked: app.tools.active_tool == CanvasTool::PerspectivePen) => app.select_tool(CanvasTool::PerspectivePen)
-                        CommandItem(id: mb_t_j, label: tr! { "zh-Hans" => "喷枪 (J)", "zh-Hant" => "噴槍 (J)", "en" => "Spray (J)", "ja" => "エアブラシ (J)", "ko" => "에어브러시 (J)" }, checked: app.tools.active_tool == CanvasTool::Spray) => app.select_tool(CanvasTool::Spray)
-                        CommandItem(id: mb_t_u, label: tr! { "zh-Hans" => "涂抹 (U)", "zh-Hant" => "塗抹 (U)", "en" => "Smudge (U)", "ja" => "指先 (U)", "ko" => "문지르기 (U)" }, checked: app.tools.active_tool == CanvasTool::Smudge) => app.select_tool(CanvasTool::Smudge)
-                        CommandItem(id: mb_t_l, label: tr! { "zh-Hans" => "液化 (L)", "zh-Hant" => "液化 (L)", "en" => "Liquify (L)", "ja" => "ゆがみ (L)", "ko" => "유동화 (L)" }, checked: app.tools.active_tool == CanvasTool::Liquify) => app.select_tool(CanvasTool::Liquify)
-                        CommandItem(id: mb_t_p, label: tr! { "zh-Hans" => "曲线钢笔 (P)", "zh-Hant" => "曲線鋼筆 (P)", "en" => "Curve Pen (P)", "ja" => "曲線ペン (P)", "ko" => "곡선 펜 (P)" }, checked: app.tools.active_tool == CanvasTool::CurvePen) => app.select_tool(CanvasTool::CurvePen)
-                        CommandItem(id: mb_t_r, label: tr! { "zh-Hans" => "形状 (R)", "zh-Hant" => "形狀 (R)", "en" => "Shape (R)", "ja" => "図形 (R)", "ko" => "도형 (R)" }, checked: app.tools.active_tool == CanvasTool::Shape) => app.select_tool(CanvasTool::Shape)
-                        CommandItem(id: mb_t_e, label: tr! { "zh-Hans" => "橡皮擦 (E)", "zh-Hant" => "橡皮擦 (E)", "en" => "Eraser (E)", "ja" => "消しゴム (E)", "ko" => "지우개 (E)" }, checked: app.tools.active_tool == CanvasTool::Eraser) => app.select_tool(CanvasTool::Eraser)
-                        CommandItem(id: mb_t_g, label: tr! { "zh-Hans" => "油漆桶 (G)", "zh-Hant" => "油漆桶 (G)", "en" => "Bucket (G)", "ja" => "塗りつぶし (G)", "ko" => "채우기 (G)" }, checked: app.tools.active_tool == CanvasTool::Bucket) => app.select_tool(CanvasTool::Bucket)
-                        CommandItem(id: mb_t_w, label: tr! { "zh-Hans" => "魔棒 (W)", "zh-Hant" => "魔棒 (W)", "en" => "Magic Wand (W)", "ja" => "自動選択 (W)", "ko" => "자동 선택 (W)" }, checked: app.tools.active_tool == CanvasTool::MagicWand) => app.select_tool(CanvasTool::MagicWand)
-                        CommandItem(id: mb_t_i, label: tr! { "zh-Hans" => "吸管 (I)", "zh-Hant" => "吸管 (I)", "en" => "Eyedropper (I)", "ja" => "スポイト (I)", "ko" => "스포이드 (I)" }, checked: app.tools.active_tool == CanvasTool::Eyedropper) => app.select_tool(CanvasTool::Eyedropper)
-                        CommandItem(id: mb_t_m, label: tr! { "zh-Hans" => "选区 (M)", "zh-Hant" => "選區 (M)", "en" => "Selection (M)", "ja" => "選択範囲 (M)", "ko" => "선택 영역 (M)" }, checked: app.tools.active_tool == CanvasTool::Selection) => app.select_tool(CanvasTool::Selection)
-                        CommandItem(id: mb_t_s, label: tr! { "zh-Hans" => "选区笔 (S)", "zh-Hant" => "選區筆 (S)", "en" => "Selection Pen (S)", "ja" => "選択ペン (S)", "ko" => "선택 펜 (S)" }, checked: app.tools.active_tool == CanvasTool::SelectionPen) => app.select_tool(CanvasTool::SelectionPen)
-                        CommandItem(id: mb_t_t, label: tr! { "zh-Hans" => "文本 (T)", "zh-Hant" => "文字 (T)", "en" => "Text (T)", "ja" => "テキスト (T)", "ko" => "텍스트 (T)" }, checked: app.tools.active_tool == CanvasTool::Text) => app.select_tool(CanvasTool::Text)
-                        CommandItem(id: mb_t_h, label: tr! { "zh-Hans" => "抓手 (H)", "zh-Hant" => "抓手 (H)", "en" => "Hand (H)", "ja" => "手のひら (H)", "ko" => "손바닥 (H)" }, checked: app.tools.active_tool == CanvasTool::Hand) => app.select_tool(CanvasTool::Hand)
-                        CommandItem(id: mb_t_o, label: tr! { "zh-Hans" => "旋转视图 (O)", "zh-Hant" => "旋轉檢視 (O)", "en" => "Rotate View (O)", "ja" => "回転 (O)", "ko" => "화면 회전 (O)" }, checked: app.tools.active_tool == CanvasTool::Rotate) => app.select_tool(CanvasTool::Rotate)
+                    CommandMenu(label: tr! { "zh-Hans" => "全部 18 种工具", "zh-Hant" => "全部 18 種工具", "en" => "All 18 Tools", "ja" => "全 18 ツール", "ko" => "전체 18개 도구" }) {
+                        CommandItem(id: mb_t_v, label: tr! { "zh-Hans" => "图层移动 (V)", "zh-Hant" => "圖層移動 (V)", "en" => "Layer Adjust (V)", "ja" => "レイヤー移動 (V)", "ko" => "레이어 이동 (V)" }, checked: app.canvas_controls.active_tool == CanvasTool::LayerAdjust) => app.select_tool(CanvasTool::LayerAdjust)
+                        CommandItem(id: mb_t_b, label: tr! { "zh-Hans" => "画笔 (B)", "zh-Hant" => "畫筆 (B)", "en" => "Pen (B)", "ja" => "ペン (B)", "ko" => "펜 (B)" }, checked: app.canvas_controls.active_tool == CanvasTool::Pen) => app.select_tool(CanvasTool::Pen)
+                        CommandItem(id: mb_t_y, label: tr! { "zh-Hans" => "透视笔 (Y)", "zh-Hant" => "透視筆 (Y)", "en" => "Perspective Pen (Y)", "ja" => "パースペン (Y)", "ko" => "투시 펜 (Y)" }, checked: app.canvas_controls.active_tool == CanvasTool::PerspectivePen) => app.select_tool(CanvasTool::PerspectivePen)
+                        CommandItem(id: mb_t_j, label: tr! { "zh-Hans" => "喷枪 (J)", "zh-Hant" => "噴槍 (J)", "en" => "Spray (J)", "ja" => "エアブラシ (J)", "ko" => "에어브러시 (J)" }, checked: app.canvas_controls.active_tool == CanvasTool::Spray) => app.select_tool(CanvasTool::Spray)
+                        CommandItem(id: mb_t_u, label: tr! { "zh-Hans" => "涂抹 (U)", "zh-Hant" => "塗抹 (U)", "en" => "Smudge (U)", "ja" => "指先 (U)", "ko" => "문지르기 (U)" }, checked: app.canvas_controls.active_tool == CanvasTool::Smudge) => app.select_tool(CanvasTool::Smudge)
+                        CommandItem(id: mb_t_l, label: tr! { "zh-Hans" => "液化 (L)", "zh-Hant" => "液化 (L)", "en" => "Liquify (L)", "ja" => "ゆがみ (L)", "ko" => "유동화 (L)" }, checked: app.canvas_controls.active_tool == CanvasTool::Liquify) => app.select_tool(CanvasTool::Liquify)
+                        CommandItem(id: mb_t_c, label: tr! { "zh-Hans" => "曲线笔 (C)", "zh-Hant" => "曲線筆 (C)", "en" => "Curve Brush (C)", "ja" => "曲線ブラシ (C)", "ko" => "곡선 브러시 (C)" }, checked: app.canvas_controls.active_tool == CanvasTool::CurvePen) => app.select_tool(CanvasTool::CurvePen)
+                        CommandItem(id: mb_t_p, label: tr! { "zh-Hans" => "钢笔 (P)", "zh-Hant" => "鋼筆 (P)", "en" => "Pen Tool (P)", "ja" => "ペン (P)", "ko" => "펜 도구 (P)" }, checked: app.canvas_controls.active_tool == CanvasTool::VectorPen) => app.select_tool(CanvasTool::VectorPen)
+                        CommandItem(id: mb_t_r, label: tr! { "zh-Hans" => "形状 (R)", "zh-Hant" => "形狀 (R)", "en" => "Shape (R)", "ja" => "図形 (R)", "ko" => "도형 (R)" }, checked: app.canvas_controls.active_tool == CanvasTool::Shape) => app.select_tool(CanvasTool::Shape)
+                        CommandItem(id: mb_t_e, label: tr! { "zh-Hans" => "橡皮擦 (E)", "zh-Hant" => "橡皮擦 (E)", "en" => "Eraser (E)", "ja" => "消しゴム (E)", "ko" => "지우개 (E)" }, checked: app.canvas_controls.active_tool == CanvasTool::Eraser) => app.select_tool(CanvasTool::Eraser)
+                        CommandItem(id: mb_t_g, label: tr! { "zh-Hans" => "油漆桶 (G)", "zh-Hant" => "油漆桶 (G)", "en" => "Bucket (G)", "ja" => "塗りつぶし (G)", "ko" => "채우기 (G)" }, checked: app.canvas_controls.active_tool == CanvasTool::Bucket) => app.select_tool(CanvasTool::Bucket)
+                        CommandItem(id: mb_t_w, label: tr! { "zh-Hans" => "魔棒 (W)", "zh-Hant" => "魔棒 (W)", "en" => "Magic Wand (W)", "ja" => "自動選択 (W)", "ko" => "자동 선택 (W)" }, checked: app.canvas_controls.active_tool == CanvasTool::MagicWand) => app.select_tool(CanvasTool::MagicWand)
+                        CommandItem(id: mb_t_i, label: tr! { "zh-Hans" => "吸管 (I)", "zh-Hant" => "吸管 (I)", "en" => "Eyedropper (I)", "ja" => "スポイト (I)", "ko" => "스포이드 (I)" }, checked: app.canvas_controls.active_tool == CanvasTool::Eyedropper) => app.select_tool(CanvasTool::Eyedropper)
+                        CommandItem(id: mb_t_m, label: tr! { "zh-Hans" => "选区 (M)", "zh-Hant" => "選區 (M)", "en" => "Selection (M)", "ja" => "選択範囲 (M)", "ko" => "선택 영역 (M)" }, checked: app.canvas_controls.active_tool == CanvasTool::Selection) => app.select_tool(CanvasTool::Selection)
+                        CommandItem(id: mb_t_s, label: tr! { "zh-Hans" => "选区笔 (S)", "zh-Hant" => "選區筆 (S)", "en" => "Selection Pen (S)", "ja" => "選択ペン (S)", "ko" => "선택 펜 (S)" }, checked: app.canvas_controls.active_tool == CanvasTool::SelectionPen) => app.select_tool(CanvasTool::SelectionPen)
+                        CommandItem(id: mb_t_t, label: tr! { "zh-Hans" => "文本 (T)", "zh-Hant" => "文字 (T)", "en" => "Text (T)", "ja" => "テキスト (T)", "ko" => "텍스트 (T)" }, checked: app.canvas_controls.active_tool == CanvasTool::Text) => app.select_tool(CanvasTool::Text)
+                        CommandItem(id: mb_t_h, label: tr! { "zh-Hans" => "抓手 (H)", "zh-Hant" => "抓手 (H)", "en" => "Hand (H)", "ja" => "手のひら (H)", "ko" => "손바닥 (H)" }, checked: app.canvas_controls.active_tool == CanvasTool::Hand) => app.select_tool(CanvasTool::Hand)
+                        CommandItem(id: mb_t_o, label: tr! { "zh-Hans" => "旋转视图 (O)", "zh-Hant" => "旋轉檢視 (O)", "en" => "Rotate View (O)", "ja" => "回転 (O)", "ko" => "화면 회전 (O)" }, checked: app.canvas_controls.active_tool == CanvasTool::Rotate) => app.select_tool(CanvasTool::Rotate)
                     }
                     Divider
                     CommandItem(id: mb_brush_lib, label: tr! { "zh-Hans" => "笔刷库管理…", "zh-Hant" => "筆刷庫管理…", "en" => "Brush Library…", "ja" => "ブラシライブラリ…", "ko" => "브러시 라이브러리…" }) => app.open_dialog(DialogKind::BrushLibrary)
@@ -1410,8 +1451,8 @@ pub fn app(
                     CommandItem(
                         id: mb_perf_hud,
                         label: tr! { "zh-Hans" => "性能与延迟浮层", "zh-Hant" => "效能與延遲浮層", "en" => "Performance HUD", "ja" => "パフォーマンス表示", "ko" => "성능 오버레이" },
-                        checked: app.perf.enabled,
-                    ) => app.set_perf_overlay(!app.perf.enabled)
+                        checked: app.canvas_controls.perf_overlay_enabled,
+                    ) => app.set_perf_overlay(!app.canvas_controls.perf_overlay_enabled)
                     if app.plugins.has_menu_view {
                         Divider
                         ForEach(items: app.plugins.enabled_menus, key: id) |item| {

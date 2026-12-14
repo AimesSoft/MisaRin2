@@ -25,6 +25,7 @@ impl CoreState {
             CanvasTool::Pen
             | CanvasTool::PerspectivePen
             | CanvasTool::CurvePen
+            | CanvasTool::VectorPen
             | CanvasTool::Shape => Some((PEN, 1., 5000.)),
             CanvasTool::Eraser => Some((ERASER, 1., 5000.)),
             CanvasTool::Spray => Some((SPRAY, 1., 5000.)),
@@ -43,6 +44,19 @@ impl CoreState {
             CanvasTool::SelectionPen => self.selection_pen_size,
             _ => self.prefs.pen_stroke_width,
         }
+    }
+
+    /// All diameter tracks use the same mapping for live input and the final commit.
+    pub(crate) fn set_brush_size_pos(&mut self, tool: &CanvasTool, pos: f64) -> bool {
+        let (min, max) = match tool {
+            CanvasTool::Pen => self.prefs.pen_stroke_slider_range.bounds(),
+            CanvasTool::Eraser => self.prefs.eraser_stroke_slider_range.bounds(),
+            CanvasTool::Spray => self.prefs.spray_stroke_slider_range.bounds(),
+            CanvasTool::Smudge | CanvasTool::Liquify => (8.0, 500.0),
+            CanvasTool::SelectionPen => (1.0, 500.0),
+            _ => return false,
+        };
+        self.set_tool_diameter(tool, log_pos_to_size(pos, min, max))
     }
 
     fn set_tool_diameter(&mut self, tool: &CanvasTool, size: f64) -> bool {
@@ -95,8 +109,22 @@ impl CoreState {
         };
         if let Some(size) = next {
             self.set_tool_diameter(&tool, size);
-            self.active_doc_mut().mark_overlay_changed();
             self.save_preferences_best_effort();
+        }
+    }
+
+    /// Hidden cursors have no effect on the rendered overlay. A resize gesture
+    /// draws its own indicator even when the regular brush cursor is hidden.
+    pub(crate) fn visible_brush_diameter(&self) -> Option<f64> {
+        if self.brush_resize.is_some() {
+            return Some(self.brush_cursor().1);
+        }
+        if self.hover_active
+            && Self::cursor_kind_id(&self.active_tool, self.active_doc().free_transform.is_some()) == "brush"
+        {
+            Some(self.tool_diameter(&self.active_tool))
+        } else {
+            None
         }
     }
 
@@ -173,6 +201,10 @@ impl CoreState {
             }
         }
         self.active_doc_mut().mark_overlay_changed();
+        if kind == POINTER_MOVE {
+            crate::native_bridge::request_brush_size_frame();
+            return Some((true, false, true));
+        }
         self.bridge_mutated = true;
         Some((true, true, true))
     }

@@ -891,7 +891,7 @@ fn test_shape_perspective_pen_curve_pen_and_text_parity() {
     );
     engine.wake();
     assert_eq!(
-        engine.state().tools.curve_point_count,
+        engine.state().canvas_controls.curve_point_count,
         1,
         "存在活动锚点时 curve_point_count 应为 1 以支持 Esc / 断开锚点"
     );
@@ -935,7 +935,7 @@ fn test_shape_perspective_pen_curve_pen_and_text_parity() {
         "交互式曲线钢笔已逐段落笔，调用 curve_pen_commit 不得额外叠加未弯曲的三角形"
     );
     assert_eq!(read_overlay_json()["curve_pen"]["active"], false);
-    assert_eq!(engine.state().tools.curve_point_count, 0);
+    assert_eq!(engine.state().canvas_controls.curve_point_count, 0);
 
     // Start a new anchor and verify Ctrl + click disconnects anchor cleanly.
     assert_eq!(
@@ -950,7 +950,7 @@ fn test_shape_perspective_pen_curve_pen_and_text_parity() {
     let ov_disc = read_overlay_json();
     assert_eq!(ov_disc["curve_pen"]["active"], false);
     engine.wake();
-    assert_eq!(engine.state().tools.curve_point_count, 0);
+    assert_eq!(engine.state().canvas_controls.curve_point_count, 0);
 
     // 4. Text tool: click existing text layer enters re-edit; click blank clears editing_layer_id & sets new origin + text_preview.
     engine.set_text_tool_content("Hi".into(), String::new()).unwrap();

@@ -5,11 +5,13 @@ use super::{Actions, Props, Theme};
 use bern_gtk::{gio, glib};
 use bern_gtk::gtk::{self, cairo, gdk, prelude::*};
 use misa_rin_core::core_state::{
-    DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_STYLUS_ERASER, DEVICE_TOUCH, GESTURE_PINCH_PAN_ROTATE,
+    DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_STYLUS_ERASER, GESTURE_PINCH_PAN_ROTATE,
     MOD_ALT, MOD_SECONDARY, MOD_CTRL, MOD_META, MOD_SHIFT, MOD_SPACE, POINTER_CANCEL, POINTER_DOWN,
     POINTER_HOVER, POINTER_MOVE, POINTER_UP,
 };
 use misa_rin_core::native_bridge;
+use misa_rin_core::native_bridge::gtk_input::{DragInput, EventClock};
+use misa_rin_core::native_bridge::gtk_input::xi2::PressureHistory;
 use misa_rin_core::text_editor::{
     TEXT_ACTION_BACKSPACE, TEXT_ACTION_CANCEL, TEXT_ACTION_COMMIT, TEXT_ACTION_DECREASE_FONT_SIZE,
     TEXT_ACTION_DECREASE_LETTER_SPACING, TEXT_ACTION_DECREASE_LINE_HEIGHT, TEXT_ACTION_DELETE,
@@ -392,6 +394,28 @@ struct CurvePenData {
 }
 
 #[derive(Clone, Debug)]
+struct VectorPenAnchorData {
+    pos: (f64, f64),
+    handle_in: Option<(f64, f64)>,
+    handle_out: Option<(f64, f64)>,
+    selected: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct VectorPenData {
+    active: bool,
+    #[allow(dead_code)]
+    closed: bool,
+    #[allow(dead_code)]
+    selected: Option<usize>,
+    anchors: Vec<VectorPenAnchorData>,
+    curve_points: Vec<(f64, f64)>,
+    rubber_points: Vec<(f64, f64)>,
+    hover_kind: String,
+    hover_point: Option<(f64, f64)>,
+}
+
+#[derive(Clone, Debug)]
 struct TextHoverData {
     bounds: [f64; 4],
     corners: Option<[(f64, f64); 4]>,
@@ -459,6 +483,7 @@ struct OverlayData {
     free_transform_handles: Vec<(f64, f64, bool)>,
     curve_points: Vec<(f64, f64)>,
     curve_pen: CurvePenData,
+    vector_pen: VectorPenData,
     text_hover: Option<TextHoverData>,
     text_preview: Option<TextPreviewData>,
 }
@@ -700,6 +725,58 @@ impl OverlayData {
             })
             .unwrap_or_default();
 
+        let vector_pen = root
+            .get("vector_pen")
+            .filter(|v| !v.is_null())
+            .map(|vp| {
+                let anchors = vp
+                    .get("anchors")
+                    .and_then(JsonVal::as_arr)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| {
+                                let pos = item.get("pos").and_then(JsonVal::as_pt2)?;
+                                Some(VectorPenAnchorData {
+                                    pos,
+                                    handle_in: item.get("in").and_then(JsonVal::as_pt2),
+                                    handle_out: item.get("out").and_then(JsonVal::as_pt2),
+                                    selected: item
+                                        .get("selected")
+                                        .and_then(JsonVal::as_bool)
+                                        .unwrap_or(false),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                VectorPenData {
+                    active: vp.get("active").and_then(JsonVal::as_bool).unwrap_or(false),
+                    closed: vp.get("closed").and_then(JsonVal::as_bool).unwrap_or(false),
+                    selected: vp
+                        .get("selected")
+                        .and_then(JsonVal::as_f64)
+                        .and_then(|v| if v >= 0.0 { Some(v as usize) } else { None }),
+                    anchors,
+                    curve_points: vp
+                        .get("curve_points")
+                        .and_then(JsonVal::as_arr)
+                        .map(|a| a.iter().filter_map(JsonVal::as_pt2).collect())
+                        .unwrap_or_default(),
+                    rubber_points: vp
+                        .get("rubber_points")
+                        .and_then(JsonVal::as_arr)
+                        .map(|a| a.iter().filter_map(JsonVal::as_pt2).collect())
+                        .unwrap_or_default(),
+                    hover_kind: vp
+                        .get("hover_kind")
+                        .and_then(JsonVal::as_str)
+                        .unwrap_or("none")
+                        .to_string(),
+                    hover_point: vp.get("hover_point").and_then(JsonVal::as_pt2),
+                }
+            })
+            .unwrap_or_default();
+
         let text_hover = root
             .get("text_hover")
             .filter(|v| !v.is_null())
@@ -885,6 +962,7 @@ impl OverlayData {
             free_transform_handles,
             curve_points,
             curve_pen,
+            vector_pen,
             text_hover,
             text_preview,
         })
@@ -998,6 +1076,8 @@ struct CanvasState {
     stylus_button: u32,
     last_stylus_pressure: f64,
     drag_gesture_active: bool,
+    drag_input: DragInput,
+    event_clock: EventClock,
     active_drawing: bool,
     view_panning: bool,
     view_rotating: bool,
@@ -1065,6 +1145,8 @@ impl CanvasState {
             stylus_button: 0,
             last_stylus_pressure: 0.0,
             drag_gesture_active: false,
+            drag_input: DragInput::default(),
+            event_clock: EventClock::default(),
             active_drawing: false,
             view_panning: false,
             view_rotating: false,
@@ -1223,6 +1305,22 @@ impl CanvasState {
 
     fn now_ms(&self) -> f64 {
         self.started_at.elapsed().as_secs_f64() * 1000.0
+    }
+
+    fn event_ms(&self, time: u32) -> f64 {
+        let now = self.now_ms();
+        self.event_clock.sample(time, now).unwrap_or(now)
+    }
+
+    fn drag_sample(&mut self, g: &gtk::GestureDrag, release: bool) -> (u32, f64, f64, f64) {
+        let event = g.current_event();
+        let axis = |a| event.as_ref().and_then(|ev| ev.axis(a)).filter(|v| v.is_finite());
+        let (device, pressure) = self.drag_input.sample(axis(gdk::AxisUse::Pressure), release);
+        if device != DEVICE_STYLUS {
+            return (device, pressure, 0.0, 0.0);
+        }
+        let tilt = |a| axis(a).unwrap_or(0.0).clamp(-1.0, 1.0);
+        (device, pressure, tilt(gdk::AxisUse::Xtilt), tilt(gdk::AxisUse::Ytilt))
     }
 
     fn current_modifiers(&self) -> u32 {
@@ -2388,6 +2486,156 @@ impl CanvasState {
                 }
             }
 
+            // 3g-2. Photoshop-style vector pen path, Bezier handles, anchors & hover feedback
+            if ov.vector_pen.active {
+                let _ = cr.save();
+                let ps_r = 30.0 / 255.0;
+                let ps_g = 136.0 / 255.0;
+                let ps_b = 229.0 / 255.0;
+
+                // 1. Main path curve (contrast halo + PS blue solid stroke)
+                let curve_pts: Vec<(f64, f64)> = ov
+                    .vector_pen
+                    .curve_points
+                    .iter()
+                    .map(|&(x, y)| self.canvas_to_view(x, y, vw, vh))
+                    .collect();
+                if curve_pts.len() >= 2 {
+                    cr.set_line_cap(cairo::LineCap::Round);
+                    cr.set_line_join(cairo::LineJoin::Round);
+                    cr.move_to(curve_pts[0].0, curve_pts[0].1);
+                    for &(vx, vy) in &curve_pts[1..] {
+                        cr.line_to(vx, vy);
+                    }
+                    cr.set_line_width(2.6);
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.55);
+                    let _ = cr.stroke_preserve();
+                    cr.set_line_width(1.5);
+                    cr.set_source_rgba(ps_r, ps_g, ps_b, 1.0);
+                    let _ = cr.stroke();
+                }
+
+                // 2. Rubber-band live preview curve (dashed PS blue)
+                let rubber_pts: Vec<(f64, f64)> = ov
+                    .vector_pen
+                    .rubber_points
+                    .iter()
+                    .map(|&(x, y)| self.canvas_to_view(x, y, vw, vh))
+                    .collect();
+                if rubber_pts.len() >= 2 {
+                    cr.set_line_cap(cairo::LineCap::Round);
+                    cr.set_line_join(cairo::LineJoin::Round);
+                    cr.set_dash(&[5.0, 4.0], 0.0);
+                    cr.move_to(rubber_pts[0].0, rubber_pts[0].1);
+                    for &(vx, vy) in &rubber_pts[1..] {
+                        cr.line_to(vx, vy);
+                    }
+                    cr.set_line_width(1.3);
+                    cr.set_source_rgba(ps_r, ps_g, ps_b, 0.78);
+                    let _ = cr.stroke();
+                    cr.set_dash(&[], 0.0);
+                }
+
+                // 3. Bezier control handles (lines + white/blue knobs)
+                let draw_vp_handle = |ax: f64, ay: f64, hx: f64, hy: f64| {
+                    cr.set_line_width(1.0);
+                    cr.set_source_rgba(ps_r, ps_g, ps_b, 0.85);
+                    cr.move_to(ax, ay);
+                    cr.line_to(hx, hy);
+                    let _ = cr.stroke();
+
+                    cr.arc(hx, hy, 3.2, 0.0, std::f64::consts::TAU);
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+                    let _ = cr.fill_preserve();
+                    cr.set_source_rgba(ps_r, ps_g, ps_b, 1.0);
+                    cr.set_line_width(1.3);
+                    let _ = cr.stroke();
+                };
+                for anc in &ov.vector_pen.anchors {
+                    let (ax, ay) = self.canvas_to_view(anc.pos.0, anc.pos.1, vw, vh);
+                    if let Some((ix, iy)) = anc.handle_in {
+                        let (vx, vy) = self.canvas_to_view(ix, iy, vw, vh);
+                        draw_vp_handle(ax, ay, vx, vy);
+                    }
+                    if let Some((ox, oy)) = anc.handle_out {
+                        let (vx, vy) = self.canvas_to_view(ox, oy, vw, vh);
+                        draw_vp_handle(ax, ay, vx, vy);
+                    }
+                }
+
+                // 4. Anchor squares (drawn above control handles)
+                cr.set_line_cap(cairo::LineCap::Butt);
+                cr.set_line_join(cairo::LineJoin::Miter);
+                for anc in &ov.vector_pen.anchors {
+                    let (ax, ay) = self.canvas_to_view(anc.pos.0, anc.pos.1, vw, vh);
+                    cr.rectangle(ax - 3.0, ay - 3.0, 6.0, 6.0);
+                    if anc.selected {
+                        cr.set_source_rgba(ps_r, ps_g, ps_b, 1.0);
+                        let _ = cr.fill_preserve();
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+                        cr.set_line_width(1.2);
+                        let _ = cr.stroke();
+                    } else {
+                        cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+                        let _ = cr.fill_preserve();
+                        cr.set_source_rgba(ps_r, ps_g, ps_b, 1.0);
+                        cr.set_line_width(1.4);
+                        let _ = cr.stroke();
+                    }
+                }
+
+                // 5. Hover interaction feedback
+                if let Some((hcx, hcy)) = ov.vector_pen.hover_point {
+                    let (hx, hy) = self.canvas_to_view(hcx, hcy, vw, vh);
+                    match ov.vector_pen.hover_kind.as_str() {
+                        "close" => {
+                            cr.arc(hx, hy, 7.5, 0.0, std::f64::consts::TAU);
+                            cr.set_source_rgba(ps_r, ps_g, ps_b, 1.0);
+                            cr.set_line_width(1.8);
+                            let _ = cr.stroke();
+                        }
+                        "add" => {
+                            cr.arc(hx, hy, 4.5, 0.0, std::f64::consts::TAU);
+                            cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+                            let _ = cr.fill_preserve();
+                            cr.set_source_rgba(ps_r, ps_g, ps_b, 1.0);
+                            cr.set_line_width(1.3);
+                            let _ = cr.stroke();
+                            cr.set_line_cap(cairo::LineCap::Round);
+                            cr.set_line_width(1.2);
+                            cr.move_to(hx - 2.2, hy);
+                            cr.line_to(hx + 2.2, hy);
+                            cr.move_to(hx, hy - 2.2);
+                            cr.line_to(hx, hy + 2.2);
+                            let _ = cr.stroke();
+                        }
+                        "delete" => {
+                            cr.arc(hx, hy, 7.0, 0.0, std::f64::consts::TAU);
+                            cr.set_source_rgba(229.0 / 255.0, 57.0 / 255.0, 53.0 / 255.0, 1.0);
+                            cr.set_line_width(1.8);
+                            let _ = cr.stroke();
+                        }
+                        "convert" => {
+                            cr.arc(hx, hy, 7.0, 0.0, std::f64::consts::TAU);
+                            cr.set_source_rgba(251.0 / 255.0, 140.0 / 255.0, 0.0, 1.0);
+                            cr.set_line_width(1.8);
+                            let _ = cr.stroke();
+                        }
+                        "select" => {
+                            cr.arc(hx, hy, 6.5, 0.0, std::f64::consts::TAU);
+                            cr.set_source_rgba(ps_r, ps_g, ps_b, 0.28);
+                            let _ = cr.fill_preserve();
+                            cr.set_source_rgba(ps_r, ps_g, ps_b, 0.85);
+                            cr.set_line_width(1.2);
+                            let _ = cr.stroke();
+                        }
+                        _ => {}
+                    }
+                }
+
+                let _ = cr.restore();
+            }
+
             // 3h. Text hover highlight border (rotated-aware 1px crisp contrasting solid frame)
             if let Some(ref th) = ov.text_hover {
                 let corners = match th.corners {
@@ -2902,6 +3150,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 DEVICE_STYLUS
             };
             let ts = st.now_ms();
+            st.event_clock.begin(g.current_event_time(), ts);
             st.active_drawing = true;
             if native_bridge::dispatch_pointer_event_ext(
                 POINTER_DOWN,
@@ -2992,8 +3241,8 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             if st.stylus_button == 3 {
                 mods |= MOD_ALT | MOD_SECONDARY;
             }
-            let now_ts = st.now_ms();
-            let cur_ev_time = g.current_event_time();
+            let now = st.now_ms();
+            let now_ts = st.event_clock.sample(g.current_event_time(), now).unwrap_or(now);
             let mut any_changed = false;
 
             // Consume all coalesced high-frequency tablet samples from GTK4's stylus backlog
@@ -3009,16 +3258,10 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                     let xt_idx = gdk::AxisUse::Xtilt.into_glib() as usize;
                     let yt_idx = gdk::AxisUse::Ytilt.into_glib() as usize;
                     let rot_idx = gdk::AxisUse::Rotation.into_glib() as usize;
-                    let last_coord_time = backlog
-                        .last()
-                        .map(|c| c.time())
-                        .unwrap_or(cur_ev_time);
-                    let ref_time = if cur_ev_time != 0 {
-                        cur_ev_time
-                    } else {
-                        last_coord_time
-                    };
                     for coord in backlog.iter() {
+                        let Some(bts) = st.event_clock.sample(coord.time(), now) else {
+                            continue;
+                        };
                         let flags = coord.flags();
                         if !flags.contains(gdk::AxisFlags::X | gdk::AxisFlags::Y) {
                             continue;
@@ -3029,12 +3272,14 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                         if !bx.is_finite() || !by.is_finite() {
                             continue;
                         }
-                        // Skip trailing backlog item if identical to the final motion position.
-                        if (bx - x).abs() < 1e-4 && (by - y).abs() < 1e-4 {
-                            continue;
-                        }
+                        // GDK history excludes the current motion. Stationary
+                        // samples can still carry a pressure peak. X11 tools can
+                        // have an empty axis mask despite populated axis values.
                         let bp = if st.stylus_pressure_enabled {
-                            if flags.contains(gdk::AxisFlags::PRESSURE) && axes[p_idx].is_finite() {
+                            if axes[p_idx].is_finite()
+                                && (flags.contains(gdk::AxisFlags::PRESSURE)
+                                    || flags == (gdk::AxisFlags::X | gdk::AxisFlags::Y))
+                            {
                                 let p = axes[p_idx].clamp(0.0, 1.0);
                                 st.last_stylus_pressure = p;
                                 p
@@ -3062,8 +3307,6 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                         } else {
                             0.0
                         };
-                        let dt_back = ref_time.saturating_sub(coord.time()) as f64;
-                        let bts = (now_ts - dt_back.min(200.0)).max(0.0);
                         let (bcx, bcy) = st.view_to_canvas(bx, by, view_w, view_h);
                         if native_bridge::dispatch_pointer_event_ext(
                             POINTER_MOVE,
@@ -3167,7 +3410,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             if btn == 3 {
                 mods |= MOD_ALT | MOD_SECONDARY;
             }
-            let ts = st.now_ms();
+            let ts = st.event_ms(g.current_event_time());
             let up_p = if st.stylus_pressure_enabled {
                 g.axis(gdk::AxisUse::Pressure).unwrap_or(0.0).clamp(0.0, 1.0)
             } else {
@@ -3301,10 +3544,37 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
     }
     area.add_controller(text_click);
 
-    // 2b. Mouse / touch drag controller (button 1 draw / screen-space Hand & Rotate, button 2 or Space pan, button 3 eyedropper)
+    // 2b. Mouse, touch and XInput2 pens without a GdkDeviceTool.
+    // The signal observes only events already delivered to this GTK display.
+    // Returning false leaves all event delivery and gesture handling to GTK.
+    let display = area.display();
+    let xi_history = (display.type_().name() == "GdkX11Display")
+        .then(PressureHistory::open)
+        .flatten()
+        .map(|history| {
+            let history = Rc::new(RefCell::new(history));
+            let observer = history.clone();
+            let handler = display.connect_local("xevent", false, move |args| {
+                if let Ok(ptr) = args[1].get::<glib::types::Pointer>()
+                    && let Ok(mut queue) = observer.try_borrow_mut()
+                {
+                    // SAFETY: GDK owns this XEvent until the signal returns.
+                    unsafe { queue.observe(ptr) };
+                }
+                Some(false.to_value())
+            });
+            let handler = RefCell::new(Some(handler));
+            area.connect_destroy(move |_| {
+                if let Some(id) = handler.take() {
+                    display.disconnect(id);
+                }
+            });
+            history
+        });
     let drag = gtk::GestureDrag::new();
     drag.set_button(0);
     {
+        let xi_history = xi_history.clone();
         let state = state.clone();
         let area_c = area.clone();
         let im_c = im.clone();
@@ -3351,13 +3621,24 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 return;
             }
 
-            let is_touch = g.current_event_device().is_some_and(|d| {
-                d.source() == gdk::InputSource::Touchscreen
-            });
-            if is_touch && !st.touch_drawing_enabled {
+            let source = g.current_event_device().map(|d| d.source());
+            let touch = source == Some(gdk::InputSource::Touchscreen)
+                || g.current_event().is_some_and(|ev| ev.event_type() == gdk::EventType::TouchBegin);
+            if touch && !st.touch_drawing_enabled {
                 return;
             }
-            let dev = if is_touch { DEVICE_TOUCH } else { DEVICE_MOUSE };
+            // Unlike GDK's zero-filled axis slot, an XI2 pressure valuator
+            // present on button press identifies a pen even at zero pressure.
+            // Avoid stamping a mouse dot before a light stroke gains pressure.
+            let xi_pen = xi_history.as_ref().is_some_and(|history| {
+                let scale = area_c.scale_factor() as f64;
+                g.current_event().and_then(|event| {
+                    let (sx, sy) = event.position()?;
+                    history.borrow_mut().take(event.time(), sx * scale, sy * scale, true)
+                }).is_some()
+            });
+            st.drag_input.begin(touch, xi_pen || source == Some(gdk::InputSource::Pen));
+            let (dev, pressure, tx, ty) = st.drag_sample(g, false);
             let mut mods = mods_base;
             if btn == 3 {
                 mods |= MOD_ALT | MOD_SECONDARY;
@@ -3370,15 +3651,16 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             );
             st.hover_canvas_pos = Some((cx, cy));
             let ts = st.now_ms();
+            st.event_clock.begin(g.current_event_time(), ts);
             st.drag_gesture_active = true;
             st.active_drawing = true;
             if native_bridge::dispatch_pointer_event(
                 POINTER_DOWN,
                 cx,
                 cy,
-                1.0,
-                0.0,
-                0.0,
+                pressure,
+                tx,
+                ty,
                 dev,
                 mods,
                 ts,
@@ -3394,9 +3676,6 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let state = state.clone();
         let area_c = area.clone();
         drag.connect_drag_update(move |g, off_x, off_y| {
-            if controller_event_is_stylus(g) {
-                return;
-            }
             let mut st = state.borrow_mut();
             if st.stylus_active || st.text_multiclick_active || !st.drag_gesture_active {
                 return;
@@ -3451,31 +3730,66 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 }
                 return;
             }
-            let is_touch = g.current_event_device().is_some_and(|d| {
-                d.source() == gdk::InputSource::Touchscreen
-            });
-            if is_touch && !st.touch_drawing_enabled {
-                return;
-            }
-            let dev = if is_touch { DEVICE_TOUCH } else { DEVICE_MOUSE };
             let mut mods = st.current_modifiers();
             if g.current_button() == 3 {
                 mods |= MOD_ALT | MOD_SECONDARY;
             }
-            let (cx, cy) = st.view_to_canvas(x, y, area_c.width() as f64, area_c.height() as f64);
+            let (vw, vh) = (area_c.width() as f64, area_c.height() as f64);
+            let mut changed = false;
+            // GTK coalesces pointer motion while waiting for a new frame.
+            // Replay its position history on both Wayland and X11, even
+            // when no tablet axes are available for this pointer.
+            if let Some(event) = g.current_event()
+                && event.event_type() == gdk::EventType::MotionNotify
+                && let Some((sx, sy)) = event.position()
+            {
+                use glib::translate::IntoGlib;
+                let scale = area_c.scale_factor() as f64;
+                let mut queue = xi_history.as_ref().map(|history| history.borrow_mut());
+                let now = st.now_ms();
+                for coord in event.history() {
+                    let flags = coord.flags();
+                    if !flags.contains(gdk::AxisFlags::X | gdk::AxisFlags::Y) {
+                        continue;
+                    }
+                    let axes = coord.axes();
+                    let bx = axes[gdk::AxisUse::X.into_glib() as usize];
+                    let by = axes[gdk::AxisUse::Y.into_glib() as usize];
+                    if !bx.is_finite() || !by.is_finite() {
+                        continue;
+                    }
+                    let Some(ts) = st.event_clock.sample(coord.time(), now) else { continue };
+                    let axis = queue.as_mut()
+                        .and_then(|q| q.take(coord.time(), bx * scale, by * scale, false))
+                        .or_else(|| flags.contains(gdk::AxisFlags::PRESSURE)
+                            .then(|| axes[gdk::AxisUse::Pressure.into_glib() as usize]));
+                    let (dev, pressure) = st.drag_input.sample(axis, false);
+                    // History is in surface coordinates, drag offsets in widget coordinates.
+                    let (cx, cy) = st.view_to_canvas(x + bx - sx, y + by - sy, vw, vh);
+                    changed |= native_bridge::dispatch_pointer_event(
+                        POINTER_MOVE, cx, cy, pressure, 0.0, 0.0, dev, mods, ts,
+                    );
+                }
+                if let Some(queue) = queue.as_mut() {
+                    queue.take(event.time(), sx * scale, sy * scale, false);
+                }
+            }
+            let (dev, pressure, tx, ty) = st.drag_sample(g, false);
+            let (cx, cy) = st.view_to_canvas(x, y, vw, vh);
             st.hover_canvas_pos = Some((cx, cy));
-            let ts = st.now_ms();
-            if native_bridge::dispatch_pointer_event(
+            let ts = st.event_ms(g.current_event_time());
+            changed |= native_bridge::dispatch_pointer_event(
                 POINTER_MOVE,
                 cx,
                 cy,
-                1.0,
-                0.0,
-                0.0,
+                pressure,
+                tx,
+                ty,
                 dev,
                 mods,
                 ts,
-            ) {
+            );
+            if changed {
                 st.sync_from_bridge(false);
                 area_c.queue_draw();
             }
@@ -3486,9 +3800,6 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let area_c = area.clone();
         let im_c = im.clone();
         drag.connect_drag_end(move |g, off_x, off_y| {
-            if controller_event_is_stylus(g) {
-                return;
-            }
             let mut st = state.borrow_mut();
             if st.stylus_active {
                 return;
@@ -3524,20 +3835,17 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             }
             let x = st.drag_start_x + off_x;
             let y = st.drag_start_y + off_y;
-            let is_touch = g.current_event_device().is_some_and(|d| {
-                d.source() == gdk::InputSource::Touchscreen
-            });
-            let dev = if is_touch { DEVICE_TOUCH } else { DEVICE_MOUSE };
+            let (dev, pressure, tx, ty) = st.drag_sample(g, true);
             let mods = st.current_modifiers();
             let (cx, cy) = st.view_to_canvas(x, y, area_c.width() as f64, area_c.height() as f64);
-            let ts = st.now_ms();
+            let ts = st.event_ms(g.current_event_time());
             if native_bridge::dispatch_pointer_event(
                 POINTER_UP,
                 cx,
                 cy,
-                0.0,
-                0.0,
-                0.0,
+                pressure,
+                tx,
+                ty,
                 dev,
                 mods,
                 ts,

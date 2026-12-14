@@ -278,6 +278,25 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         Pt2 control{};
         std::vector<Pt2> previewPoints;
     };
+    struct VectorPenAnchor {
+        Pt2 pos{};
+        bool hasIn = false;
+        Pt2 handleIn{};
+        bool hasOut = false;
+        Pt2 handleOut{};
+        bool selected = false;
+    };
+    struct VectorPenState {
+        bool active = false;
+        bool closed = false;
+        int32_t selected = -1;
+        std::vector<VectorPenAnchor> anchors;
+        std::vector<Pt2> curvePoints;
+        std::vector<Pt2> rubberPoints;
+        std::wstring hoverKind = L"none";
+        bool hasHoverPoint = false;
+        Pt2 hoverPoint{};
+    };
     struct TextHandle {
         std::wstring kind;
         Pt2 pos{};
@@ -512,6 +531,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     winrt::com_ptr<ID2D1StrokeStyle> textBoxDashStroke;
     winrt::com_ptr<ID2D1StrokeStyle> textPointDashStroke;
     winrt::com_ptr<ID2D1StrokeStyle> curveCtrlDashStroke;
+    winrt::com_ptr<ID2D1StrokeStyle> vectorPenDashStroke;
     winrt::com_ptr<ID2D1StrokeStyle> symmetryDashStroke;
     winrt::com_ptr<ID2D1StrokeStyle> roundSolidStroke;
     winrt::com_ptr<ID2D1PathGeometry> cachedSelectionGeometry;
@@ -597,6 +617,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     std::vector<FtHandle> freeTransformHandles;
     std::vector<Pt2> curvePoints;
     CurvePenState curvePen;
+    VectorPenState vectorPen;
     TextPreview textPreview;
     TextHover textHover;
     bool lastCaretBlinkActive = false;
@@ -1672,6 +1693,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         textBoxDashStroke = nullptr;
         textPointDashStroke = nullptr;
         curveCtrlDashStroke = nullptr;
+        vectorPenDashStroke = nullptr;
         symmetryDashStroke = nullptr;
         roundSolidStroke = nullptr;
 
@@ -1880,6 +1902,14 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                 D2D1_LINE_JOIN_MITER, 10.0f, D2D1_DASH_STYLE_CUSTOM, 0.0f
             ),
             ctrlDashes, 2, curveCtrlDashStroke.put()
+        );
+        float vpDashes[2] = {5.0f / 1.3f, 4.0f / 1.3f};
+        d2dFactory->CreateStrokeStyle(
+            D2D1::StrokeStyleProperties(
+                D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                D2D1_LINE_JOIN_ROUND, 10.0f, D2D1_DASH_STYLE_CUSTOM, 0.0f
+            ),
+            vpDashes, 2, vectorPenDashStroke.put()
         );
         float symDashes[2] = {6.0f / 1.4f, 4.0f / 1.4f};
         d2dFactory->CreateStrokeStyle(
@@ -2597,6 +2627,43 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             curvePen.hasEnd = TryGetPt2(cpObj, L"end", curvePen.end);
             curvePen.hasControl = TryGetPt2(cpObj, L"control", curvePen.control);
             ReadPt2List(cpObj, L"preview_points", curvePen.previewPoints);
+        }
+
+        // Photoshop-style vector pen path, handles & hover feedback
+        vectorPen = VectorPenState{};
+        winrt::Windows::Data::Json::JsonObject vpObj{nullptr};
+        if (TryGetObject(obj, L"vector_pen", vpObj)) {
+            vectorPen.active = GetBoolOr(vpObj, L"active", false);
+            vectorPen.closed = GetBoolOr(vpObj, L"closed", false);
+            if (vpObj.HasKey(L"selected")) {
+                auto selVal = vpObj.Lookup(L"selected");
+                if (selVal && selVal.ValueType() == winrt::Windows::Data::Json::JsonValueType::Number) {
+                    vectorPen.selected = static_cast<int32_t>(selVal.GetNumber());
+                }
+            }
+            winrt::Windows::Data::Json::JsonArray ancArr{nullptr};
+            if (TryGetArray(vpObj, L"anchors", ancArr)) {
+                vectorPen.anchors.reserve(ancArr.Size());
+                for (uint32_t i = 0; i < ancArr.Size(); ++i) {
+                    auto item = ancArr.GetAt(i);
+                    if (!item || item.ValueType() != winrt::Windows::Data::Json::JsonValueType::Object) {
+                        continue;
+                    }
+                    auto aObj = item.GetObject();
+                    VectorPenAnchor anc{};
+                    if (!TryGetPt2(aObj, L"pos", anc.pos)) {
+                        continue;
+                    }
+                    anc.hasIn = TryGetPt2(aObj, L"in", anc.handleIn);
+                    anc.hasOut = TryGetPt2(aObj, L"out", anc.handleOut);
+                    anc.selected = GetBoolOr(aObj, L"selected", false);
+                    vectorPen.anchors.push_back(anc);
+                }
+            }
+            ReadPt2List(vpObj, L"curve_points", vectorPen.curvePoints);
+            ReadPt2List(vpObj, L"rubber_points", vectorPen.rubberPoints);
+            vectorPen.hoverKind = GetStringOr(vpObj, L"hover_kind", L"none");
+            vectorPen.hasHoverPoint = TryGetPt2(vpObj, L"hover_point", vectorPen.hoverPoint);
         }
 
         // Text hover highlight bounds / rotated corners
@@ -3598,6 +3665,135 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             };
             if (curvePen.hasAnchor) drawCurveNode(curvePen.anchor, 4.5f);
             if (curvePen.hasEnd) drawCurveNode(curvePen.end, 4.5f);
+        }
+
+        // 3i. Photoshop-style vector pen path, Bezier handles, anchors & hover feedback
+        if (vectorPen.active) {
+            constexpr float kPsBlueR = 30.0f / 255.0f;
+            constexpr float kPsBlueG = 136.0f / 255.0f;
+            constexpr float kPsBlueB = 229.0f / 255.0f;
+
+            // 1. Main path curve (contrast halo + PS blue solid stroke)
+            if (vectorPen.curvePoints.size() >= 2) {
+                winrt::com_ptr<ID2D1PathGeometry> geo;
+                winrt::com_ptr<ID2D1GeometrySink> sink;
+                if (SUCCEEDED(d2dFactory->CreatePathGeometry(geo.put())) &&
+                    SUCCEEDED(geo->Open(sink.put()))) {
+                    sink->BeginFigure(
+                        CanvasToView(vectorPen.curvePoints[0].x, vectorPen.curvePoints[0].y, vw, vh),
+                        D2D1_FIGURE_BEGIN_HOLLOW
+                    );
+                    for (size_t i = 1; i < vectorPen.curvePoints.size(); ++i) {
+                        sink->AddLine(CanvasToView(vectorPen.curvePoints[i].x, vectorPen.curvePoints[i].y, vw, vh));
+                    }
+                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                    if (SUCCEEDED(sink->Close())) {
+                        solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.55f));
+                        d2dContext->DrawGeometry(geo.get(), solidBrush.get(), 2.6f, roundSolidStroke.get());
+                        solidBrush->SetColor(D2D1::ColorF(kPsBlueR, kPsBlueG, kPsBlueB, 1.0f));
+                        d2dContext->DrawGeometry(geo.get(), solidBrush.get(), 1.5f, roundSolidStroke.get());
+                    }
+                }
+            }
+
+            // 2. Rubber-band live preview curve (dashed PS blue)
+            if (vectorPen.rubberPoints.size() >= 2) {
+                winrt::com_ptr<ID2D1PathGeometry> geo;
+                winrt::com_ptr<ID2D1GeometrySink> sink;
+                if (SUCCEEDED(d2dFactory->CreatePathGeometry(geo.put())) &&
+                    SUCCEEDED(geo->Open(sink.put()))) {
+                    sink->BeginFigure(
+                        CanvasToView(vectorPen.rubberPoints[0].x, vectorPen.rubberPoints[0].y, vw, vh),
+                        D2D1_FIGURE_BEGIN_HOLLOW
+                    );
+                    for (size_t i = 1; i < vectorPen.rubberPoints.size(); ++i) {
+                        sink->AddLine(CanvasToView(vectorPen.rubberPoints[i].x, vectorPen.rubberPoints[i].y, vw, vh));
+                    }
+                    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                    if (SUCCEEDED(sink->Close())) {
+                        solidBrush->SetColor(D2D1::ColorF(kPsBlueR, kPsBlueG, kPsBlueB, 0.78f));
+                        d2dContext->DrawGeometry(geo.get(), solidBrush.get(), 1.3f, vectorPenDashStroke.get());
+                    }
+                }
+            }
+
+            // 3. Control handles (lines + circular white/blue knobs)
+            auto drawVpHandle = [&](D2D1_POINT_2F pAnc, D2D1_POINT_2F pHandle) {
+                solidBrush->SetColor(D2D1::ColorF(kPsBlueR, kPsBlueG, kPsBlueB, 0.85f));
+                d2dContext->DrawLine(pAnc, pHandle, solidBrush.get(), 1.0f);
+                auto ell = D2D1::Ellipse(pHandle, 3.2f, 3.2f);
+                solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+                d2dContext->FillEllipse(ell, solidBrush.get());
+                solidBrush->SetColor(D2D1::ColorF(kPsBlueR, kPsBlueG, kPsBlueB, 1.0f));
+                d2dContext->DrawEllipse(ell, solidBrush.get(), 1.3f);
+            };
+            for (auto const& anc : vectorPen.anchors) {
+                auto pAnc = CanvasToView(anc.pos.x, anc.pos.y, vw, vh);
+                if (anc.hasIn) {
+                    drawVpHandle(pAnc, CanvasToView(anc.handleIn.x, anc.handleIn.y, vw, vh));
+                }
+                if (anc.hasOut) {
+                    drawVpHandle(pAnc, CanvasToView(anc.handleOut.x, anc.handleOut.y, vw, vh));
+                }
+            }
+
+            // 4. Anchor squares (drawn above control handles)
+            for (auto const& anc : vectorPen.anchors) {
+                auto pAnc = CanvasToView(anc.pos.x, anc.pos.y, vw, vh);
+                auto box = D2D1::RectF(pAnc.x - 3.0f, pAnc.y - 3.0f, pAnc.x + 3.0f, pAnc.y + 3.0f);
+                if (anc.selected) {
+                    solidBrush->SetColor(D2D1::ColorF(kPsBlueR, kPsBlueG, kPsBlueB, 1.0f));
+                    d2dContext->FillRectangle(box, solidBrush.get());
+                    solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+                    d2dContext->DrawRectangle(box, solidBrush.get(), 1.2f);
+                } else {
+                    solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+                    d2dContext->FillRectangle(box, solidBrush.get());
+                    solidBrush->SetColor(D2D1::ColorF(kPsBlueR, kPsBlueG, kPsBlueB, 1.0f));
+                    d2dContext->DrawRectangle(box, solidBrush.get(), 1.4f);
+                }
+            }
+
+            // 5. Hover interaction feedback
+            if (vectorPen.hasHoverPoint && !vectorPen.hoverKind.empty() && vectorPen.hoverKind != L"none") {
+                auto hp = CanvasToView(vectorPen.hoverPoint.x, vectorPen.hoverPoint.y, vw, vh);
+                if (vectorPen.hoverKind == L"close") {
+                    auto ell = D2D1::Ellipse(hp, 7.5f, 7.5f);
+                    solidBrush->SetColor(D2D1::ColorF(kPsBlueR, kPsBlueG, kPsBlueB, 1.0f));
+                    d2dContext->DrawEllipse(ell, solidBrush.get(), 1.8f);
+                } else if (vectorPen.hoverKind == L"add") {
+                    auto ell = D2D1::Ellipse(hp, 4.5f, 4.5f);
+                    solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f));
+                    d2dContext->FillEllipse(ell, solidBrush.get());
+                    solidBrush->SetColor(D2D1::ColorF(kPsBlueR, kPsBlueG, kPsBlueB, 1.0f));
+                    d2dContext->DrawEllipse(ell, solidBrush.get(), 1.3f);
+                    constexpr float kArm = 2.2f;
+                    d2dContext->DrawLine(
+                        D2D1::Point2F(hp.x - kArm, hp.y),
+                        D2D1::Point2F(hp.x + kArm, hp.y),
+                        solidBrush.get(), 1.2f, roundSolidStroke.get()
+                    );
+                    d2dContext->DrawLine(
+                        D2D1::Point2F(hp.x, hp.y - kArm),
+                        D2D1::Point2F(hp.x, hp.y + kArm),
+                        solidBrush.get(), 1.2f, roundSolidStroke.get()
+                    );
+                } else if (vectorPen.hoverKind == L"delete") {
+                    auto ell = D2D1::Ellipse(hp, 7.0f, 7.0f);
+                    solidBrush->SetColor(D2D1::ColorF(229.0f / 255.0f, 57.0f / 255.0f, 53.0f / 255.0f, 1.0f));
+                    d2dContext->DrawEllipse(ell, solidBrush.get(), 1.8f);
+                } else if (vectorPen.hoverKind == L"convert") {
+                    auto ell = D2D1::Ellipse(hp, 7.0f, 7.0f);
+                    solidBrush->SetColor(D2D1::ColorF(251.0f / 255.0f, 140.0f / 255.0f, 0.0f / 255.0f, 1.0f));
+                    d2dContext->DrawEllipse(ell, solidBrush.get(), 1.8f);
+                } else if (vectorPen.hoverKind == L"select") {
+                    auto ell = D2D1::Ellipse(hp, 6.5f, 6.5f);
+                    solidBrush->SetColor(D2D1::ColorF(kPsBlueR, kPsBlueG, kPsBlueB, 0.28f));
+                    d2dContext->FillEllipse(ell, solidBrush.get());
+                    solidBrush->SetColor(D2D1::ColorF(kPsBlueR, kPsBlueG, kPsBlueB, 0.85f));
+                    d2dContext->DrawEllipse(ell, solidBrush.get(), 1.2f);
+                }
+            }
         }
 
         // 4a. Text hover highlight border (prefer rotated 4 corners, fallback to bounds)

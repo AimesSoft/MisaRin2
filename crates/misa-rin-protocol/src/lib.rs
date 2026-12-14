@@ -38,8 +38,10 @@ pub mod misarin {
         Smudge,
         #[label(tr! { "zh-Hans" => "液化", "zh-Hant" => "液化", "en" => "Liquify", "ja" => "ゆがみ", "ko" => "유동화" })]
         Liquify,
-        #[label(tr! { "zh-Hans" => "曲线钢笔", "zh-Hant" => "曲線鋼筆", "en" => "Curve Pen", "ja" => "曲線ペン", "ko" => "곡선 펜" })]
+        #[label(tr! { "zh-Hans" => "曲线笔", "zh-Hant" => "曲線筆", "en" => "Curve Brush", "ja" => "曲線ブラシ", "ko" => "곡선 브러시" })]
         CurvePen,
+        #[label(tr! { "zh-Hans" => "钢笔", "zh-Hant" => "鋼筆", "en" => "Pen Tool", "ja" => "ペン", "ko" => "펜 도구" })]
+        VectorPen,
         #[label(tr! { "zh-Hans" => "形状", "zh-Hant" => "形狀", "en" => "Shape", "ja" => "図形", "ko" => "도형" })]
         Shape,
         #[label(tr! { "zh-Hans" => "橡皮擦", "zh-Hant" => "橡皮擦", "en" => "Eraser", "ja" => "消しゴム", "ko" => "지우개" })]
@@ -130,6 +132,24 @@ pub mod misarin {
         Ellipse,
         #[label(tr! { "zh-Hans" => "多边形套索", "zh-Hant" => "多邊形套索", "en" => "Polygon Lasso", "ja" => "折れ線選択", "ko" => "다각형 올가미" })]
         Polygon,
+    }
+
+    /// Selection pen operating mode (paint/add vs erase/subtract).
+    #[value]
+    pub enum SelectionPenMode {
+        #[label(tr! { "zh-Hans" => "增加选区", "zh-Hant" => "增加選區", "en" => "Add", "ja" => "追加", "ko" => "추가" })]
+        Add,
+        #[label(tr! { "zh-Hans" => "擦除选区", "zh-Hant" => "擦除選區", "en" => "Erase", "ja" => "消去", "ko" => "지우기" })]
+        Erase,
+    }
+
+    /// Photoshop-style vector pen operating mode (Path vs Shape).
+    #[value]
+    pub enum VectorPenMode {
+        #[label(tr! { "zh-Hans" => "路径", "zh-Hant" => "路徑", "en" => "Path", "ja" => "パス", "ko" => "패스" })]
+        Path,
+        #[label(tr! { "zh-Hans" => "形状", "zh-Hant" => "形狀", "en" => "Shape", "ja" => "シェイプ", "ko" => "모양" })]
+        Shape,
     }
 
     /// Built-in brush tip base shape.
@@ -934,6 +954,55 @@ pub mod misarin {
         pub canvas_revision: i64,
     }
 
+    /// Stable inputs for native canvases, key bindings and tool menus. Bern
+    /// observes a whole record, so keep slider values and frame samples out.
+    #[value]
+    pub struct CanvasControls {
+        pub active_tool: CanvasTool,
+        pub curve_point_count: i64,
+        pub touch_drawing_enabled: bool,
+        pub stylus_pressure_enabled: bool,
+        pub perf_overlay_enabled: bool,
+    }
+
+    /// Displayed diameter of the selected tool. Its readout is sampled on the
+    /// display clock, independently of synchronous commands and the CLI state.
+    #[value]
+    pub struct BrushSizeDisplay {
+        pub size: f64,
+        pub pos: f64,
+        #[content]
+        pub label: String,
+    }
+
+    /// Non-size settings used alongside a diameter track. Keeping the sliders
+    /// out of this record avoids rebuilding sibling controls on each sample.
+    #[value]
+    pub struct BrushOptions {
+        pub global_eraser_mode: bool,
+        pub stabilizer_strength: f64,
+        pub stabilizer_pct: i64,
+        pub streamline_enabled: bool,
+        pub simulate_pressure: bool,
+        pub spray_mode: SprayMode,
+        pub smudge_strength: f64,
+        pub smudge_strength_pct: i64,
+        pub smudge_softness: f64,
+        pub smudge_softness_pct: i64,
+        pub liquify_strength: f64,
+        pub liquify_strength_pct: i64,
+        pub liquify_softness: f64,
+        pub liquify_softness_pct: i64,
+        pub liquify_mix: f64,
+        pub liquify_blend_pct: i64,
+        pub selection_shape: SelectionShape,
+        pub selection_additive: bool,
+        pub selection_pen_mode: SelectionPenMode,
+        pub vector_pen_mode: VectorPenMode,
+        pub vector_pen_rubber_band: bool,
+        pub vector_pen_auto_add_delete: bool,
+    }
+
     /// Complete parameter set for all 17 tools.
     #[value]
     pub struct ToolSettings {
@@ -995,10 +1064,16 @@ pub mod misarin {
         pub wand_tolerance_pos: f64,
         pub selection_shape: SelectionShape,
         pub selection_additive: bool,
+        pub selection_pen_mode: SelectionPenMode,
         pub selection_pen_size: f64,
         pub selection_pen_size_pos: f64,
         pub layer_adjust_crop_outside: bool,
         pub curve_point_count: i64,
+        pub vector_pen_mode: VectorPenMode,
+        pub vector_pen_rubber_band: bool,
+        pub vector_pen_auto_add_delete: bool,
+        pub vector_pen_anchor_count: i64,
+        pub vector_pen_closed: bool,
     }
 
     /// Complete 23+ attribute brush preset descriptor.
@@ -1724,6 +1799,8 @@ pub mod misarin {
         #[content]
         pub tool_curve_pen: String,
         #[content]
+        pub tool_vector_pen: String,
+        #[content]
         pub tool_shape: String,
         #[content]
         pub tool_eraser: String,
@@ -2398,6 +2475,11 @@ pub mod misarin {
         pub panels: WorkspacePanelsState,
         /// Performance & stroke latency telemetry.
         pub perf: PerfMetrics,
+        /// Observed separately so FPS updates never invalidate native canvas props.
+        pub canvas_revision: i64,
+        pub canvas_controls: CanvasControls,
+        pub brush_size_display: BrushSizeDisplay,
+        pub brush_options: BrushOptions,
         /// All 17 tools & full tool settings.
         pub tools: ToolSettings,
         /// Brush library presets (10 built-in + custom).
@@ -2555,6 +2637,9 @@ pub mod misarin {
         /// Set pen diameter from normalized logarithmic slider position (`0.0..=100.0`).
         #[idempotent]
         fn set_pen_size_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+
+        /// Continuous diameter track input. The corresponding size command commits on release.
+        fn preview_brush_size_pos(&mut self, tool: CanvasTool, pos: f64) -> Result<(), CommandError>;
         /// Increment or decrement pen diameter by `delta` px within the active slider range.
         fn step_brush_preset(&mut self, larger: bool) -> Result<(), CommandError>;
         fn set_shortcut_query(&mut self, query: String) -> Result<(), CommandError>;
@@ -2708,16 +2793,39 @@ pub mod misarin {
         /// Set selection pen diameter from normalized logarithmic slider position (`0.0..=100.0`, `1..=500`).
         #[idempotent]
         fn set_selection_pen_size_pos(&mut self, pos: f64) -> Result<(), CommandError>;
+        /// Set selection pen mode (Add vs Erase).
+        #[idempotent]
+        fn set_selection_pen_mode(&mut self, mode: SelectionPenMode) -> Result<(), CommandError>;
         /// Set whether layer move crops pixels pushed outside canvas bounds.
         #[idempotent]
         fn set_layer_adjust_crop_outside(&mut self, crop: bool) -> Result<(), CommandError>;
-        /// Append a control point to the active curve pen path.
+        /// Append a control point to the active curve brush path.
         fn curve_pen_add_point(&mut self, x: f64, y: f64, pressure: f64)
             -> Result<(), CommandError>;
-        /// Stroke the active curve pen path onto the selected layer with the active brush.
+        /// Stroke the active curve brush path onto the selected layer with the active brush.
         fn curve_pen_commit(&mut self) -> Result<(), CommandError>;
-        /// Clear the active curve pen path without stroking.
+        /// Clear the active curve brush path without stroking.
         fn curve_pen_clear(&mut self) -> Result<(), CommandError>;
+        /// Configure Photoshop-style vector pen mode and options.
+        #[idempotent]
+        fn set_vector_pen_params(
+            &mut self,
+            mode: VectorPenMode,
+            rubber_band: bool,
+            auto_add_delete: bool,
+        ) -> Result<(), CommandError>;
+        /// Convert the active vector pen path into a canvas selection (Cmd/Ctrl + Enter).
+        fn vector_pen_make_selection(&mut self, additive: bool) -> Result<(), CommandError>;
+        /// Stroke the active vector pen path onto the selected layer with the active brush.
+        fn vector_pen_stroke_path(&mut self) -> Result<(), CommandError>;
+        /// Fill the active vector pen path onto the selected layer with the primary color.
+        fn vector_pen_fill_path(&mut self) -> Result<(), CommandError>;
+        /// Confirm/commit the active vector pen path (Enter key: in Shape mode fills & clears; in Path mode finishes open session).
+        fn vector_pen_commit(&mut self) -> Result<(), CommandError>;
+        /// Delete the selected (or last) anchor of the active vector pen path (Backspace / Delete).
+        fn vector_pen_delete_anchor(&mut self) -> Result<(), CommandError>;
+        /// Clear the active vector pen path (Esc).
+        fn vector_pen_clear(&mut self) -> Result<(), CommandError>;
 
         // --- Brush Library & 23-Attribute Editor ---
         /// Select a brush preset by id.

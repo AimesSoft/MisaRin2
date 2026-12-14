@@ -58,10 +58,18 @@ static DARK_RULER_BG_RGB: AtomicU32 = AtomicU32::new(0x0032_3232);
 static BRIDGE_EPOCH: OnceLock<MonotonicInstant> = OnceLock::new();
 static GESTURE_UI_SYNC_NEEDED: AtomicBool = AtomicBool::new(false);
 mod frame_stats;
+#[cfg(any(target_os = "linux", test))]
+pub mod gtk_input;
 pub use frame_stats::frame_tick;
 
 // Pack both measurements so the status bar never mixes consecutive windows.
 static LIVE_PERF: AtomicU64 = AtomicU64::new(0);
+// Input and undo commit synchronously. Coalesce UI notifications at the
+// display boundary so a pen-up cannot start a layout pass just before vsync.
+const FRAME_SIZE: u32 = 1;
+const FRAME_STROKE: u32 = 2;
+static FRAME_REQUESTS: AtomicU32 = AtomicU32::new(0);
+static SIZE_READY: AtomicBool = AtomicBool::new(false);
 static PERF_WAKE_PENDING: AtomicBool = AtomicBool::new(false);
 static STROKE_LATENCY_DIRTY: AtomicBool = AtomicBool::new(false);
 static LAST_HSV_WAKE_MS: AtomicU64 = AtomicU64::new(0);
@@ -181,6 +189,8 @@ pub fn register_core(core: Arc<Mutex<CoreState>>) {
     };
     sync_dark_palette_colors(dark_brightness);
     frame_stats::reset();
+    FRAME_REQUESTS.store(0, Ordering::Release);
+    SIZE_READY.store(false, Ordering::Release);
     LIVE_PERF.store(0, Ordering::Release);
     PERF_WAKE_PENDING.store(false, Ordering::Release);
     STROKE_LATENCY_DIRTY.store(false, Ordering::Release);
@@ -373,6 +383,23 @@ pub(crate) fn frame_interval_tenths_ms(us: u32) -> u32 {
     us.saturating_add(50) / 100
 }
 
+pub(crate) fn request_brush_size_frame() {
+    FRAME_REQUESTS.fetch_or(FRAME_SIZE, Ordering::Release);
+}
+
+fn take_frame_requests() -> bool {
+    if FRAME_REQUESTS.load(Ordering::Acquire) == 0 {
+        return false;
+    }
+    let pending = FRAME_REQUESTS.swap(0, Ordering::AcqRel);
+    let size = pending & FRAME_SIZE != 0 && !SIZE_READY.swap(true, Ordering::AcqRel);
+    size || pending & FRAME_STROKE != 0
+}
+
+pub(crate) fn take_brush_size_frame() -> bool {
+    SIZE_READY.swap(false, Ordering::AcqRel)
+}
+
 pub(crate) fn take_perf_wake_pending() -> bool {
     PERF_WAKE_PENDING.swap(false, Ordering::AcqRel)
 }
@@ -380,6 +407,12 @@ pub(crate) fn take_perf_wake_pending() -> bool {
 /// Publish the latest window even with the optional HUD hidden. Coalesce
 /// outstanding reports without invalidating the canvas or its overlays.
 pub fn report_perf(fps_x10: u32, frame_time_us: u32) {
+    if queue_perf_sample(fps_x10, frame_time_us) {
+        wake_engine();
+    }
+}
+
+fn queue_perf_sample(fps_x10: u32, frame_time_us: u32) -> bool {
     let sample = (u64::from(fps_x10) << 32) | u64::from(frame_time_us);
     let prev = LIVE_PERF.swap(sample, Ordering::AcqRel);
     // Input can change the latency even at a perfectly steady refresh rate.
@@ -388,11 +421,9 @@ pub fn report_perf(fps_x10: u32, frame_time_us: u32) {
         && prev >> 32 == sample >> 32
         && frame_interval_tenths_ms(prev as u32) == frame_interval_tenths_ms(frame_time_us)
     {
-        return;
+        return false;
     }
-    if !PERF_WAKE_PENDING.swap(true, Ordering::AcqRel) {
-        wake_engine();
-    }
+    !PERF_WAKE_PENDING.swap(true, Ordering::AcqRel)
 }
 
 /// Read the authoritative viewport matrix, canvas dimensions, display flags, and monotonic
@@ -531,12 +562,14 @@ pub fn dispatch_pointer_event_ext(
     let Some(core_arc) = active_core() else {
         return false;
     };
-    let (changed, should_wake_ui, overlay_changed, viewport_changed, pixel_changed) = {
+    let (changed, should_wake_ui, overlay_changed, viewport_changed, pixel_changed, stroke_ended) = {
         let mut guard = core_arc
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let vp_before = capture_viewport_fingerprint(&guard);
         let pixel_before = guard.active_doc().pixel_revision;
+        let ending_stroke = kind == core_state::POINTER_UP && guard.active_doc().active_stroke.is_some();
+        let was_hidden = !guard.hover_active;
         let latency_before = guard.last_stroke_latency_ms;
         let (changed, should_wake_ui, overlay_changed) = guard.handle_pointer_event_detailed_ext(
             kind,
@@ -550,6 +583,14 @@ pub fn dispatch_pointer_event_ext(
             modifiers,
             timestamp_ms,
         );
+        // The host caches the cursor diameter even outside the canvas. Refresh
+        // it once on re-entry if the user resized the brush while it was hidden.
+        if was_hidden && !overlay_changed
+            && let Some(cached) = guard.presented_cursor_diameter
+            && guard.visible_brush_diameter().is_some_and(|d| d != cached)
+        {
+            bump_overlay_revision();
+        }
         if guard.last_stroke_latency_ms != latency_before {
             STROKE_LATENCY_DIRTY.store(true, Ordering::Release);
         }
@@ -562,6 +603,7 @@ pub fn dispatch_pointer_event_ext(
             overlay_changed,
             vp_before != vp_after,
             pixel_before != pixel_after,
+            ending_stroke && guard.active_doc().active_stroke.is_none(),
         )
     };
     if viewport_changed {
@@ -575,7 +617,13 @@ pub fn dispatch_pointer_event_ext(
             bump_overlay_revision();
         }
         if should_wake_ui {
-            wake_engine();
+            // The native canvas consumes pixel revisions directly. Defer only
+            // the completed stroke's UI snapshot, never a tool/overlay event.
+            if stroke_ended && !overlay_changed && !viewport_changed && frame_stats::has_clock() {
+                FRAME_REQUESTS.fetch_or(FRAME_STROKE, Ordering::Release);
+            } else {
+                wake_engine();
+            }
         }
         true
     } else {
@@ -1000,9 +1048,10 @@ pub fn overlay_json_string() -> String {
     let Some(core_arc) = active_core() else {
         return String::new();
     };
-    let guard = core_arc
+    let mut guard = core_arc
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
+    guard.presented_cursor_diameter = Some(guard.brush_cursor().1);
     guard.build_overlay_json()
 }
 

@@ -1,9 +1,9 @@
 // Co-located GTK 4 native 50/50 Dual Pressure Curve + Live Stylus Test Pad (`id: pressure_lab`).
-// Supports real stylus pressure & tilt via `gtk::GestureStylus` (`ev.device_tool().is_some()`)
-// plus speed-based natural pressure synthesis for mouse / trackpad testing.
+// Use tablet axes both with GtkGestureStylus and with tool-less XI2 drags.
 
 use super::{Actions, Props, Theme};
 use bern_gtk::gtk::{self, cairo, gdk, glib, prelude::*};
+use misa_rin_core::{core_state::DEVICE_STYLUS, native_bridge::gtk_input::DragInput};
 use std::cell::RefCell;
 use std::f64::consts::PI;
 use std::rc::Rc;
@@ -288,6 +288,7 @@ struct LabState {
     active_stroke: Option<usize>,
     stylus_active: bool,
     mouse_active: bool,
+    drag_input: DragInput,
     mouse_drag_start: (f64, f64),
     sim_smooth_pressure: f64,
     stroke_start: Option<Instant>,
@@ -327,6 +328,7 @@ impl LabState {
             active_stroke: None,
             stylus_active: false,
             mouse_active: false,
+            drag_input: DragInput::default(),
             mouse_drag_start: (0.0, 0.0),
             sim_smooth_pressure: 0.16,
             stroke_start: None,
@@ -345,6 +347,16 @@ impl LabState {
         };
         st.recompute_telemetry(0.62, 0.0);
         st
+    }
+
+    fn drag_axes(&mut self, g: &gtk::GestureDrag) -> Option<(f64, f64)> {
+        let event = g.current_event()?;
+        let (device, raw) = self.drag_input.sample(event.axis(gdk::AxisUse::Pressure), false);
+        if device != DEVICE_STYLUS {
+            return None;
+        }
+        let tilt = |axis| event.axis(axis).unwrap_or(0.0).clamp(-1.0, 1.0) * 60.0;
+        Some((raw, tilt(gdk::AxisUse::Xtilt).hypot(tilt(gdk::AxisUse::Ytilt))))
     }
 
     fn recompute_telemetry(&mut self, raw: f64, tilt_deg: f64) {
@@ -1140,12 +1152,13 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                     false
                 } else if let Some(idx) = st.active_stroke {
                     let dist = (x - st.last_paper_pos.0).hypot(y - st.last_paper_pos.1);
-                    if dist < 1.2 {
+                    let raw = g.axis(gdk::AxisUse::Pressure).filter(|p| p.is_finite())
+                        .unwrap_or(st.tel_raw).clamp(0.0, 1.0);
+                    if dist < 1.2 && raw == st.tel_raw {
                         false
                     } else {
                         let w = (paper_c.width() as f64).max(1.0);
                         let h = (paper_c.height() as f64).max(1.0);
-                        let raw = g.axis(gdk::AxisUse::Pressure).unwrap_or(st.peak_raw.max(0.15)).clamp(0.01, 1.0);
                         let tx = g.axis(gdk::AxisUse::Xtilt).unwrap_or(0.0).clamp(-1.0, 1.0) * 60.0;
                         let ty = g.axis(gdk::AxisUse::Ytilt).unwrap_or(0.0).clamp(-1.0, 1.0) * 60.0;
                         let tilt_deg = tx.hypot(ty).clamp(0.0, 90.0);
@@ -1229,7 +1242,12 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                     st.last_point_time = Some(now);
                     st.last_paper_pos = (sx, sy);
                     st.sim_smooth_pressure = 0.16;
-                    let raw = if !st.pressure_enabled && !st.simulate_pressure { 1.0 } else { 0.18 };
+                    let source = g.current_event_device().map(|d| d.source());
+                    let touch = source == Some(gdk::InputSource::Touchscreen)
+                        || g.current_event().is_some_and(|ev| ev.event_type() == gdk::EventType::TouchBegin);
+                    st.drag_input.begin(touch, source == Some(gdk::InputSource::Pen));
+                    let initial = if !st.pressure_enabled && !st.simulate_pressure { 1.0 } else { 0.18 };
+                    let (raw, tilt_deg) = st.drag_axes(g).unwrap_or((initial, 0.0));
                     let mapped = map_pressure(raw, st.gamma, st.pressure_enabled);
                     let w = (paper_c.width() as f64).max(1.0);
                     let h = (paper_c.height() as f64).max(1.0);
@@ -1241,15 +1259,15 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                             nx: (sx / w).clamp(0.0, 1.0),
                             ny: (sy / h).clamp(0.0, 1.0),
                             raw,
-                            tilt_deg: 0.0,
+                            tilt_deg,
                         }],
                     });
                     st.active_stroke = Some(st.strokes.len() - 1);
                     st.peak_raw = raw;
-                    st.peak_tilt_deg = 0.0;
+                    st.peak_tilt_deg = tilt_deg;
                     st.live_tracking = Some((raw, mapped));
-                    st.recompute_telemetry(raw, 0.0);
-                    Some(LabState::diag_string("DOWN", sx, sy, raw, mapped, 0.0))
+                    st.recompute_telemetry(raw, tilt_deg);
+                    Some(LabState::diag_string("DOWN", sx, sy, raw, mapped, tilt_deg))
                 }
             };
             if let Some(d) = diag {
@@ -1262,7 +1280,7 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
         let state = state.clone();
         let paper_c = paper_area.clone();
         let refresh = refresh_ui.clone();
-        paper_drag.connect_drag_update(move |_, ox, oy| {
+        paper_drag.connect_drag_update(move |g, ox, oy| {
             let updated = {
                 let mut st = state.borrow_mut();
                 if !st.mouse_active {
@@ -1271,7 +1289,8 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                     let x = st.mouse_drag_start.0 + ox;
                     let y = st.mouse_drag_start.1 + oy;
                     let dist = (x - st.last_paper_pos.0).hypot(y - st.last_paper_pos.1);
-                    if dist < 1.2 {
+                    let axes = st.drag_axes(g);
+                    if dist < 1.2 && axes.is_none_or(|(raw, _)| raw == st.tel_raw) {
                         false
                     } else {
                         let now = Instant::now();
@@ -1279,7 +1298,10 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                             .last_point_time
                             .map(|t| now.duration_since(t).as_secs_f64() * 1000.0)
                             .unwrap_or(8.0);
-                        let raw = if !st.pressure_enabled && !st.simulate_pressure {
+                        let tilt_deg = axes.map_or(0.0, |(_, tilt)| tilt);
+                        let raw = if let Some((raw, _)) = axes {
+                            raw
+                        } else if !st.pressure_enabled && !st.simulate_pressure {
                             1.0
                         } else {
                             let speed = dist / dt_ms.max(8.0);
@@ -1303,16 +1325,17 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                                 nx: (x / w).clamp(0.0, 1.0),
                                 ny: (y / h).clamp(0.0, 1.0),
                                 raw,
-                                tilt_deg: 0.0,
+                                tilt_deg,
                             });
                         }
                         if raw > st.peak_raw {
                             st.peak_raw = raw;
+                            st.peak_tilt_deg = tilt_deg;
                         }
                         st.last_paper_pos = (x, y);
                         st.last_point_time = Some(now);
                         st.live_tracking = Some((raw, mapped));
-                        st.recompute_telemetry(raw, 0.0);
+                        st.recompute_telemetry(raw, tilt_deg);
                         true
                     }
                 } else {
@@ -1340,9 +1363,10 @@ pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widg
                     st.active_stroke = None;
                     st.live_tracking = None;
                     let peak_m = map_pressure(st.peak_raw, st.gamma, st.pressure_enabled);
-                    let d = LabState::diag_string("UP", x, y, st.peak_raw, peak_m, 0.0);
+                    let tilt_deg = st.peak_tilt_deg;
+                    let d = LabState::diag_string("UP", x, y, st.peak_raw, peak_m, tilt_deg);
                     let pr = st.peak_raw;
-                    st.recompute_telemetry(pr, 0.0);
+                    st.recompute_telemetry(pr, tilt_deg);
                     Some(d)
                 }
             };

@@ -460,6 +460,7 @@ pub struct ReferenceWindowDraft {
     pub ref_image_file: Option<MediaSource>,
     pub ref_pick_trigger: i64,
     pub eyedropper_active: bool,
+    pub pinned: bool,
 }
 
 /// Dedicated per-window session state for the floating Palette utility window.
@@ -469,4 +470,11 @@ pub struct PaletteWindowDraft {
     pub palette_pick_trigger: i64,
     pub new_palette_open: bool,
     pub new_palette_name: String,
+    pub pinned: bool,
+}
+
+/// Dedicated per-instance session state for keyed multi-instance 3D floating utility windows.
+#[bern::session]
+pub struct Floating3dWindowDraft {
+    pub pinned: bool,
 }

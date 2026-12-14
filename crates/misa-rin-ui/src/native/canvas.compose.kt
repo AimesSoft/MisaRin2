@@ -559,6 +559,24 @@ private data class CurvePenData(
     val previewPoints: List<Pair<Double, Double>> = emptyList(),
 )
 
+private data class VectorPenAnchorData(
+    val pos: Pair<Double, Double>,
+    val handleIn: Pair<Double, Double>? = null,
+    val handleOut: Pair<Double, Double>? = null,
+    val selected: Boolean = false,
+)
+
+private data class VectorPenData(
+    val active: Boolean = false,
+    val closed: Boolean = false,
+    val selected: Int? = null,
+    val anchors: List<VectorPenAnchorData> = emptyList(),
+    val curvePoints: List<Pair<Double, Double>> = emptyList(),
+    val rubberPoints: List<Pair<Double, Double>> = emptyList(),
+    val hoverKind: String = "none",
+    val hoverPoint: Pair<Double, Double>? = null,
+)
+
 private data class TextHandleData(
     val kind: String,
     val pos: Pair<Double, Double>,
@@ -620,6 +638,7 @@ private data class OverlayState(
     val freeTransformHandles: List<Triple<Double, Double, Boolean>> = emptyList(),
     val curvePoints: List<Pair<Double, Double>> = emptyList(),
     val curvePen: CurvePenData = CurvePenData(),
+    val vectorPen: VectorPenData = VectorPenData(),
     val textHover: TextHoverData? = null,
     val textPreview: TextPreviewData? = null,
 )
@@ -940,6 +959,52 @@ private class CanvasSurfaceHolder {
             CurvePenData()
         }
 
+        val vectorPenObj = json.optJSONObject("vector_pen")
+        val vectorPen = if (vectorPenObj != null) {
+            val vpAnchors = mutableListOf<VectorPenAnchorData>()
+            val rawAnchors = vectorPenObj.optJSONArray("anchors")
+            if (rawAnchors != null) {
+                for (i in 0 until rawAnchors.length()) {
+                    val aObj = rawAnchors.optJSONObject(i) ?: continue
+                    val pos = parsePt2(aObj.optJSONArray("pos")) ?: continue
+                    vpAnchors.add(
+                        VectorPenAnchorData(
+                            pos = pos,
+                            handleIn = if (!aObj.isNull("in")) parsePt2(aObj.optJSONArray("in")) else null,
+                            handleOut = if (!aObj.isNull("out")) parsePt2(aObj.optJSONArray("out")) else null,
+                            selected = aObj.optBoolean("selected", false),
+                        )
+                    )
+                }
+            }
+            val hoverKind = if (!vectorPenObj.isNull("hover_kind")) {
+                vectorPenObj.optString("hover_kind", "none").ifEmpty { "none" }
+            } else {
+                "none"
+            }
+            val selectedIdx = if (!vectorPenObj.isNull("selected")) {
+                vectorPenObj.optInt("selected", -1).takeIf { it >= 0 }
+            } else {
+                null
+            }
+            VectorPenData(
+                active = vectorPenObj.optBoolean("active", false),
+                closed = vectorPenObj.optBoolean("closed", false),
+                selected = selectedIdx,
+                anchors = vpAnchors,
+                curvePoints = parsePt2List(vectorPenObj.optJSONArray("curve_points")),
+                rubberPoints = parsePt2List(vectorPenObj.optJSONArray("rubber_points")),
+                hoverKind = hoverKind,
+                hoverPoint = if (!vectorPenObj.isNull("hover_point")) {
+                    parsePt2(vectorPenObj.optJSONArray("hover_point"))
+                } else {
+                    null
+                },
+            )
+        } else {
+            VectorPenData()
+        }
+
         val textHover = json.optJSONObject("text_hover")?.let { th ->
             val bounds = parseRect4(th.optJSONArray("bounds"))
             val corners = parsePt2List(th.optJSONArray("corners")).takeIf { it.size == 4 } ?: emptyList()
@@ -1055,6 +1120,7 @@ private class CanvasSurfaceHolder {
             freeTransformHandles = ftHandles,
             curvePoints = cPts,
             curvePen = curvePen,
+            vectorPen = vectorPen,
             textHover = textHover,
             textPreview = textPreview,
         )
@@ -2631,6 +2697,174 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                         center = it,
                         style = Stroke(width = 2.2f),
                     )
+                }
+            }
+
+            // 7b. Photoshop-style vector pen path, Bezier handles, anchors & hover feedback
+            val vp = ov.vectorPen
+            if (vp.active) {
+                val psBlue = Color(0xFF1E88E5)
+                val psBlueRubber = Color(0xC71E88E5) // alpha 0.78
+                val psBlueHandle = Color(0xD91E88E5) // alpha 0.85
+                val contrastHalo = Color(0x8CFFFFFF) // alpha 0.55
+
+                // 1. Main path curve (contrast halo + PS blue solid stroke)
+                if (vp.curvePoints.size >= 2) {
+                    val curvePts = vp.curvePoints.map { holder.canvasToView(it.first, it.second, size, rulerPx) }
+                    val path = Path().apply {
+                        moveTo(curvePts[0].x, curvePts[0].y)
+                        for (pt in curvePts.drop(1)) lineTo(pt.x, pt.y)
+                    }
+                    drawPath(
+                        path,
+                        color = contrastHalo,
+                        style = Stroke(width = 2.6f * d, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                    drawPath(
+                        path,
+                        color = psBlue,
+                        style = Stroke(width = 1.5f * d, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                }
+
+                // 2. Rubber-band live preview curve (dashed PS blue)
+                if (vp.rubberPoints.size >= 2) {
+                    val rubberPts = vp.rubberPoints.map { holder.canvasToView(it.first, it.second, size, rulerPx) }
+                    val path = Path().apply {
+                        moveTo(rubberPts[0].x, rubberPts[0].y)
+                        for (pt in rubberPts.drop(1)) lineTo(pt.x, pt.y)
+                    }
+                    drawPath(
+                        path,
+                        color = psBlueRubber,
+                        style = Stroke(
+                            width = 1.3f * d,
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f * d, 4f * d), 0f),
+                        ),
+                    )
+                }
+
+                // 3. Bezier control handles (lines + circular knobs)
+                fun drawVpHandle(anchorV: Offset, handleV: Offset) {
+                    drawLine(
+                        color = psBlueHandle,
+                        start = anchorV,
+                        end = handleV,
+                        strokeWidth = 1.0f * d,
+                    )
+                    drawCircle(color = Color.White, radius = 3.2f * d, center = handleV)
+                    drawCircle(
+                        color = psBlue,
+                        radius = 3.2f * d,
+                        center = handleV,
+                        style = Stroke(width = 1.3f * d),
+                    )
+                }
+                for (anc in vp.anchors) {
+                    val ancV = holder.canvasToView(anc.pos.first, anc.pos.second, size, rulerPx)
+                    anc.handleIn?.let { h ->
+                        drawVpHandle(ancV, holder.canvasToView(h.first, h.second, size, rulerPx))
+                    }
+                    anc.handleOut?.let { h ->
+                        drawVpHandle(ancV, holder.canvasToView(h.first, h.second, size, rulerPx))
+                    }
+                }
+
+                // 4. Anchor squares (drawn above control handles)
+                val halfBox = 3.0f * d
+                val boxSize = Size(halfBox * 2f, halfBox * 2f)
+                for (anc in vp.anchors) {
+                    val ancV = holder.canvasToView(anc.pos.first, anc.pos.second, size, rulerPx)
+                    val topLeft = Offset(ancV.x - halfBox, ancV.y - halfBox)
+                    if (anc.selected) {
+                        drawRect(color = psBlue, topLeft = topLeft, size = boxSize)
+                        drawRect(
+                            color = Color.White,
+                            topLeft = topLeft,
+                            size = boxSize,
+                            style = Stroke(width = 1.2f * d),
+                        )
+                    } else {
+                        drawRect(color = Color.White, topLeft = topLeft, size = boxSize)
+                        drawRect(
+                            color = psBlue,
+                            topLeft = topLeft,
+                            size = boxSize,
+                            style = Stroke(width = 1.4f * d),
+                        )
+                    }
+                }
+
+                // 5. Hover interaction feedback
+                vp.hoverPoint?.let { hpRaw ->
+                    if (vp.hoverKind.isNotEmpty() && vp.hoverKind != "none") {
+                        val hp = holder.canvasToView(hpRaw.first, hpRaw.second, size, rulerPx)
+                        when (vp.hoverKind) {
+                            "close" -> {
+                                drawCircle(
+                                    color = psBlue,
+                                    radius = 7.5f * d,
+                                    center = hp,
+                                    style = Stroke(width = 1.8f * d),
+                                )
+                            }
+                            "add" -> {
+                                drawCircle(color = Color.White, radius = 4.5f * d, center = hp)
+                                drawCircle(
+                                    color = psBlue,
+                                    radius = 4.5f * d,
+                                    center = hp,
+                                    style = Stroke(width = 1.3f * d),
+                                )
+                                val arm = 2.2f * d
+                                drawLine(
+                                    color = psBlue,
+                                    start = Offset(hp.x - arm, hp.y),
+                                    end = Offset(hp.x + arm, hp.y),
+                                    strokeWidth = 1.2f * d,
+                                    cap = StrokeCap.Round,
+                                )
+                                drawLine(
+                                    color = psBlue,
+                                    start = Offset(hp.x, hp.y - arm),
+                                    end = Offset(hp.x, hp.y + arm),
+                                    strokeWidth = 1.2f * d,
+                                    cap = StrokeCap.Round,
+                                )
+                            }
+                            "delete" -> {
+                                drawCircle(
+                                    color = Color(0xFFE53935),
+                                    radius = 7.0f * d,
+                                    center = hp,
+                                    style = Stroke(width = 1.8f * d),
+                                )
+                            }
+                            "convert" -> {
+                                drawCircle(
+                                    color = Color(0xFFFB8C00),
+                                    radius = 7.0f * d,
+                                    center = hp,
+                                    style = Stroke(width = 1.8f * d),
+                                )
+                            }
+                            "select" -> {
+                                drawCircle(
+                                    color = Color(0x471E88E5), // alpha ~0.28
+                                    radius = 6.5f * d,
+                                    center = hp,
+                                )
+                                drawCircle(
+                                    color = psBlueHandle,
+                                    radius = 6.5f * d,
+                                    center = hp,
+                                    style = Stroke(width = 1.2f * d),
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

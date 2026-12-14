@@ -6,7 +6,8 @@
 //! - `plugin_generic_modal`: declarative modal UI driven by third-party external JS plugins
 //! - `bedrock_actions_modal`: 1:1 MisaRin1 split pose & animation browser with live 3D preview
 
-use crate::state::{PluginManagerTab, StudioDraft};
+use crate::state::{Floating3dWindowDraft, PluginManagerTab, StudioDraft};
+use crate::AppWindows;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, PluginModalFieldKind, PluginSource};
 
@@ -293,6 +294,189 @@ pub fn floating_card_action_button(
                     variant: sharp_tool,
                     label: act_label,
                 ) => app.plugin_card_action(card_id, act_id)
+            }
+        }
+    }
+}
+
+/// Multi-instance borderless OS utility window body for 3D / external plugin floating cards
+/// (`Window(id: floating_3d_window, multi: true)`).
+#[component]
+pub fn floating_3d_window_body(
+    app: misarin::Client,
+    windows: AppWindows,
+    #[session] card_draft: Floating3dWindowDraft,
+) -> impl View {
+    ui! {
+        Stack(variant: darkroom_root) {
+            ForEach(items: app.plugins.floating_cards, key: id) |card| {
+                if card.id == window.key {
+                    Column(gap: 0) {
+                        // 30px compact borderless header bar: drag handle + card actions + pin + close
+                        Stack(variant: floating_card_header, height: 30) {
+                            Row(gap: 2, padding_x: 4, padding_y: 0, height: 30, align: center) {
+                                WindowDragArea {
+                                    Row(gap: 5, padding_x: 4, height: 30, align: center) {
+                                        Label(
+                                            title: tr! {
+                                                "zh-Hans" => "拖拽移动窗口",
+                                                "zh-Hant" => "拖曳移動視窗",
+                                                "en" => "Drag Window",
+                                                "ja" => "ウィンドウを移動",
+                                                "ko" => "창 이동"
+                                            },
+                                            icon: "assets/icons/grip.svg",
+                                            font_size: 12,
+                                            color: icon.secondary,
+                                            display: icon,
+                                        )
+                                        Text(content: card.title, style: caption, bold: true, lines: 1)
+                                        Spacer
+                                    }
+                                }
+                                ForEach(items: card.actions, key: id) |act| {
+                                    if act.id != "close" {
+                                        floating_card_action_button(
+                                            app: app,
+                                            card_id: card.id,
+                                            act_id: act.id,
+                                            act_label: act.label,
+                                            act_active: act.active,
+                                            act_enabled: act.enabled,
+                                        )
+                                    }
+                                }
+                                Stack(variant: pref_rule_line, width: 1, height: 14) {}
+                                if card_draft.pinned {
+                                    Tooltip(
+                                        content: tr! {
+                                            "zh-Hans" => "取消全局置顶",
+                                            "zh-Hant" => "取消全域置頂",
+                                            "en" => "Unpin from All Apps",
+                                            "ja" => "最前面表示を解除",
+                                            "ko" => "항상 위 고정 해제"
+                                        },
+                                    ) {
+                                        IconButton(
+                                            id: f3d_win_pin_on,
+                                            icon: "assets/icons/pin.svg",
+                                            font_size: 11,
+                                            height: 24,
+                                            variant: sharp_tool_active,
+                                            label: tr! {
+                                                "zh-Hans" => "取消全局置顶",
+                                                "zh-Hant" => "取消全域置頂",
+                                                "en" => "Unpin from All Apps",
+                                                "ja" => "最前面表示を解除",
+                                                "ko" => "항상 위 고정 해제"
+                                            },
+                                        ) => card_draft.pinned.toggle()
+                                    }
+                                } else {
+                                    Tooltip(
+                                        content: tr! {
+                                            "zh-Hans" => "全局置顶",
+                                            "zh-Hant" => "全域置頂",
+                                            "en" => "Pin Above All Apps",
+                                            "ja" => "常に最前面に表示",
+                                            "ko" => "항상 위에 고정"
+                                        },
+                                    ) {
+                                        IconButton(
+                                            id: f3d_win_pin_off,
+                                            icon: "assets/icons/pin.svg",
+                                            font_size: 11,
+                                            height: 24,
+                                            prominence: plain,
+                                            variant: sharp_tool,
+                                            label: tr! {
+                                                "zh-Hans" => "全局置顶",
+                                                "zh-Hant" => "全域置頂",
+                                                "en" => "Pin Above All Apps",
+                                                "ja" => "常に最前面に表示",
+                                                "ko" => "항상 위에 고정"
+                                            },
+                                        ) => card_draft.pinned.toggle()
+                                    }
+                                }
+                                Tooltip(
+                                    content: tr! {
+                                        "zh-Hans" => "关闭",
+                                        "zh-Hant" => "關閉",
+                                        "en" => "Close",
+                                        "ja" => "閉じる",
+                                        "ko" => "닫기"
+                                    },
+                                ) {
+                                    IconButton(
+                                        id: f3d_win_close,
+                                        icon: "xmark",
+                                        font_size: 11,
+                                        height: 24,
+                                        prominence: plain,
+                                        variant: floating_card_close,
+                                        label: tr! {
+                                            "zh-Hans" => "关闭",
+                                            "zh-Hant" => "關閉",
+                                            "en" => "Close",
+                                            "ja" => "閉じる",
+                                            "ko" => "닫기"
+                                        },
+                                    ) => app.plugin_card_action(card.id, "close")
+                                }
+                            }
+                        }
+                        Divider
+
+                        // Interactive 3D viewport body filling remaining height
+                        Stack {
+                            viewport_3d_host(
+                                app: app,
+                                vp_id: card.viewport_id,
+                                vp_revision: card.viewport_revision,
+                                is_six_view: card.show_six_view_labels,
+                                fallback: card.viewport_url,
+                            )
+                        }
+
+                        // Optional compact bottom zoom strip
+                        if card.show_zoom_slider {
+                            Divider
+                            Stack(variant: floating_card_footer, height: 28) {
+                                Row(gap: 6, padding_x: 8, padding_y: 0, height: 28, align: center) {
+                                    Text(
+                                        content: tr! {
+                                            "zh-Hans" => "缩放",
+                                            "zh-Hant" => "縮放",
+                                            "en" => "Zoom",
+                                            "ja" => "ズーム",
+                                            "ko" => "확대"
+                                        },
+                                        style: caption2,
+                                        emphasis: secondary,
+                                        lines: 1,
+                                    )
+                                    Slider(
+                                        id: f3d_win_zoom_slider,
+                                        label: tr! {
+                                            "zh-Hans" => "缩放",
+                                            "zh-Hant" => "縮放",
+                                            "en" => "Zoom",
+                                            "ja" => "ズーム",
+                                            "ko" => "확대"
+                                        },
+                                        label_hidden: true,
+                                        current: card.zoom,
+                                        continuous: true,
+                                        min: 0.35,
+                                        max: 4.0,
+                                        step: 0.05,
+                                    ) => app.plugin_set_floating_card_zoom(card.id, card.zoom)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

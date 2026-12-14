@@ -1984,6 +1984,173 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       c.restore();
     }
 
+    // 3g-2. Photoshop-style vector pen path, Bezier handles, anchors & hover feedback
+    const vp = ov.vector_pen;
+    if (vp && vp.active) {
+      c.save();
+      const psBlue = "#1E88E5";
+
+      // 1. Main path curve (contrast halo + PS blue solid stroke)
+      if (Array.isArray(vp.curve_points) && vp.curve_points.length >= 2) {
+        c.lineCap = "round";
+        c.lineJoin = "round";
+        c.beginPath();
+        let started = false;
+        for (let i = 0; i < vp.curve_points.length; i++) {
+          const raw = vp.curve_points[i];
+          if (!Array.isArray(raw) || raw.length < 2) continue;
+          const pt = canvasToView(raw[0], raw[1]);
+          if (!started) {
+            c.moveTo(pt[0], pt[1]);
+            started = true;
+          } else {
+            c.lineTo(pt[0], pt[1]);
+          }
+        }
+        if (started) {
+          c.lineWidth = 2.6;
+          c.strokeStyle = "rgba(255, 255, 255, 0.55)";
+          c.stroke();
+          c.lineWidth = 1.5;
+          c.strokeStyle = psBlue;
+          c.stroke();
+        }
+      }
+
+      // 2. Rubber-band live preview curve (dashed PS blue)
+      if (Array.isArray(vp.rubber_points) && vp.rubber_points.length >= 2) {
+        c.lineCap = "round";
+        c.lineJoin = "round";
+        c.setLineDash([5, 4]);
+        c.beginPath();
+        let started = false;
+        for (let i = 0; i < vp.rubber_points.length; i++) {
+          const raw = vp.rubber_points[i];
+          if (!Array.isArray(raw) || raw.length < 2) continue;
+          const pt = canvasToView(raw[0], raw[1]);
+          if (!started) {
+            c.moveTo(pt[0], pt[1]);
+            started = true;
+          } else {
+            c.lineTo(pt[0], pt[1]);
+          }
+        }
+        if (started) {
+          c.lineWidth = 1.3;
+          c.strokeStyle = "rgba(30, 136, 229, 0.78)";
+          c.stroke();
+        }
+        c.setLineDash([]);
+      }
+
+      // 3. Bezier control handles (lines + white/blue circular knobs)
+      const anchors = Array.isArray(vp.anchors) ? vp.anchors : [];
+      const drawVpHandle = (ancV, handleV) => {
+        c.beginPath();
+        c.moveTo(ancV[0], ancV[1]);
+        c.lineTo(handleV[0], handleV[1]);
+        c.lineWidth = 1.0;
+        c.strokeStyle = "rgba(30, 136, 229, 0.85)";
+        c.stroke();
+
+        c.beginPath();
+        c.arc(handleV[0], handleV[1], 3.2, 0, Math.PI * 2);
+        c.fillStyle = "#ffffff";
+        c.fill();
+        c.lineWidth = 1.3;
+        c.strokeStyle = psBlue;
+        c.stroke();
+      };
+      for (const anc of anchors) {
+        if (!anc || !Array.isArray(anc.pos) || anc.pos.length < 2) continue;
+        const ancV = canvasToView(anc.pos[0], anc.pos[1]);
+        if (Array.isArray(anc.in) && anc.in.length >= 2) {
+          drawVpHandle(ancV, canvasToView(anc.in[0], anc.in[1]));
+        }
+        if (Array.isArray(anc.out) && anc.out.length >= 2) {
+          drawVpHandle(ancV, canvasToView(anc.out[0], anc.out[1]));
+        }
+      }
+
+      // 4. Anchor squares (drawn above control handles)
+      c.lineCap = "butt";
+      c.lineJoin = "miter";
+      for (const anc of anchors) {
+        if (!anc || !Array.isArray(anc.pos) || anc.pos.length < 2) continue;
+        const ancV = canvasToView(anc.pos[0], anc.pos[1]);
+        const x = ancV[0] - 3.0;
+        const y = ancV[1] - 3.0;
+        if (anc.selected) {
+          c.fillStyle = psBlue;
+          c.fillRect(x, y, 6.0, 6.0);
+          c.strokeStyle = "#ffffff";
+          c.lineWidth = 1.2;
+          c.strokeRect(x, y, 6.0, 6.0);
+        } else {
+          c.fillStyle = "#ffffff";
+          c.fillRect(x, y, 6.0, 6.0);
+          c.strokeStyle = psBlue;
+          c.lineWidth = 1.4;
+          c.strokeRect(x, y, 6.0, 6.0);
+        }
+      }
+
+      // 5. Hover interaction feedback
+      if (
+        vp.hover_kind &&
+        vp.hover_kind !== "none" &&
+        Array.isArray(vp.hover_point) &&
+        vp.hover_point.length >= 2
+      ) {
+        const hp = canvasToView(vp.hover_point[0], vp.hover_point[1]);
+        if (vp.hover_kind === "close") {
+          c.beginPath();
+          c.arc(hp[0], hp[1], 7.5, 0, Math.PI * 2);
+          c.strokeStyle = psBlue;
+          c.lineWidth = 1.8;
+          c.stroke();
+        } else if (vp.hover_kind === "add") {
+          c.beginPath();
+          c.arc(hp[0], hp[1], 4.5, 0, Math.PI * 2);
+          c.fillStyle = "#ffffff";
+          c.fill();
+          c.strokeStyle = psBlue;
+          c.lineWidth = 1.3;
+          c.stroke();
+          c.lineCap = "round";
+          c.lineWidth = 1.2;
+          c.beginPath();
+          c.moveTo(hp[0] - 2.2, hp[1]);
+          c.lineTo(hp[0] + 2.2, hp[1]);
+          c.moveTo(hp[0], hp[1] - 2.2);
+          c.lineTo(hp[0], hp[1] + 2.2);
+          c.stroke();
+        } else if (vp.hover_kind === "delete") {
+          c.beginPath();
+          c.arc(hp[0], hp[1], 7.0, 0, Math.PI * 2);
+          c.strokeStyle = "#E53935";
+          c.lineWidth = 1.8;
+          c.stroke();
+        } else if (vp.hover_kind === "convert") {
+          c.beginPath();
+          c.arc(hp[0], hp[1], 7.0, 0, Math.PI * 2);
+          c.strokeStyle = "#FB8C00";
+          c.lineWidth = 1.8;
+          c.stroke();
+        } else if (vp.hover_kind === "select") {
+          c.beginPath();
+          c.arc(hp[0], hp[1], 6.5, 0, Math.PI * 2);
+          c.fillStyle = "rgba(30, 136, 229, 0.28)";
+          c.fill();
+          c.strokeStyle = "rgba(30, 136, 229, 0.85)";
+          c.lineWidth = 1.2;
+          c.stroke();
+        }
+      }
+
+      c.restore();
+    }
+
     // 3h. Text hover highlight border
     const th = ov.text_hover;
     if (th && (Array.isArray(th.corners) || Array.isArray(th.bounds))) {

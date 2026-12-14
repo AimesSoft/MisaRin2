@@ -26,6 +26,15 @@ use rayon::prelude::*;
 
 const COMPOSITE_PARALLEL_PIXEL_THRESHOLD: usize = 32_768;
 
+// A frame waits synchronously for these rows. A brush preview often crosses
+// 32K pixels mid-stroke, where waking Rayon workers can cost more than the
+// entire composite. Keep small patches local, including the proof pass.
+// Full layer-cache builds and filters have separate scheduling decisions.
+fn parallel_dirty_region(width: usize, height: usize) -> bool {
+    const MIN_PIXELS: usize = 128 * 1024;
+    height >= 32 && width.saturating_mul(height) > MIN_PIXELS
+}
+
 use bern::media::MediaSource;
 use misa_rin_creative::{
     CanvasBounds, CanvasTextAlign as CreativeTextAlign, CanvasTextData as CreativeTextData,
@@ -72,6 +81,7 @@ use misa_rin_protocol::misarin::{
 };
 
 use crate::mem_images;
+use crate::vector_pen::VectorPenState;
 
 /// Non-destructive off-canvas pixel buffer preserved when `layer_adjust_crop_outside` is false.
 #[derive(Clone)]
@@ -974,6 +984,8 @@ pub struct CurvePenInteractiveState {
     pub control_point: Option<Point2>,
     pub preview_points: Vec<Point2>,
     pub placing_segment: bool,
+    pub last_commit_ms: Option<f64>,
+    pub last_commit_pos: Option<Point2>,
 }
 
 /// The pressure source belongs to one contact. Keep the last raw reading
@@ -1041,6 +1053,7 @@ pub struct ActiveStrokeSession {
     pub drag_origin: Point2,
     pub rotate_anchor_angle: Option<f64>,
     pub selection_additive_drag: bool,
+    pub selection_pen_erase: bool,
     pub polygon_points: Vec<Point2>,
     pub layer_drag_backup: Option<Arc<Vec<u32>>>,
     pub overflow_backup: Option<LayerOverflowBuffer>,
@@ -1099,6 +1112,7 @@ pub struct LiveDocument {
     pub shape_preview: Option<ShapePreviewOverlay>,
     pub perspective_pen_preview: Option<PerspectivePenPreview>,
     pub curve_pen_state: CurvePenInteractiveState,
+    pub vector_pen: VectorPenState,
     pub last_brush_anchor: Option<Point2>,
     pub undo_stack: VecDeque<HistoryEntry>,
     pub redo_stack: Vec<HistoryEntry>,
@@ -1202,6 +1216,7 @@ impl LiveDocument {
             shape_preview: None,
             perspective_pen_preview: None,
             curve_pen_state: CurvePenInteractiveState::default(),
+            vector_pen: VectorPenState::default(),
             last_brush_anchor: None,
             undo_stack: VecDeque::new(),
             redo_stack: Vec::new(),
@@ -1331,6 +1346,7 @@ impl LiveDocument {
             shape_preview: None,
             perspective_pen_preview: None,
             curve_pen_state: CurvePenInteractiveState::default(),
+            vector_pen: VectorPenState::default(),
             last_brush_anchor: None,
             undo_stack: VecDeque::new(),
             redo_stack: Vec::new(),
@@ -1636,6 +1652,7 @@ impl LiveDocument {
             || !self.curve_pen.points().is_empty()
             || self.curve_pen_state.anchor.is_some()
             || self.curve_pen_state.placing_segment
+            || !self.vector_pen.is_empty()
             || self.shape_preview.is_some()
     }
 
@@ -2860,8 +2877,7 @@ impl LiveDocument {
         if x0 < x1 && y0 < y1 {
             let dirty_w = x1 - x0;
             let dirty_h = y1 - y0;
-            let use_parallel = dirty_w.saturating_mul(dirty_h) > COMPOSITE_PARALLEL_PIXEL_THRESHOLD
-                && dirty_h >= 16;
+            let use_parallel = parallel_dirty_region(dirty_w, dirty_h);
             let row_stride = w * 4;
 
             // Check whether any active preview targets a non-selected layer (fallback to full walk).
@@ -3302,9 +3318,7 @@ impl LiveDocument {
                 }
             };
             #[cfg(not(target_family = "wasm"))]
-            if (rw as usize).saturating_mul(rh as usize) > COMPOSITE_PARALLEL_PIXEL_THRESHOLD
-                && rh >= 16
-            {
+            if parallel_dirty_region(rw as usize, rh as usize) {
                 dst[..required]
                     .par_chunks_exact_mut(row_bytes)
                     .enumerate()
@@ -3462,9 +3476,7 @@ impl LiveDocument {
                 }
             };
             #[cfg(not(target_family = "wasm"))]
-            if (rw as usize).saturating_mul(rh as usize) > COMPOSITE_PARALLEL_PIXEL_THRESHOLD
-                && rh >= 16
-            {
+            if parallel_dirty_region(rw as usize, rh as usize) {
                 dst[..required]
                     .par_chunks_exact_mut(row_bytes)
                     .enumerate()
@@ -5130,6 +5142,141 @@ impl LiveDocument {
         true
     }
 
+    /// Stroke the active Photoshop-style VectorPen cubic Bézier path onto the selected layer.
+    pub fn stroke_vector_pen_path(
+        &mut self,
+        stroke_width: f64,
+        color_argb: u32,
+        preset: &BrushPreset,
+        erase: bool,
+        history_limit: usize,
+    ) -> bool {
+        if self.vector_pen.anchors.len() < 2 {
+            return false;
+        }
+        let Some(layer_id) = self
+            .selected_layer()
+            .filter(|l| !l.locked && l.text.is_none())
+            .map(|l| l.id.clone())
+        else {
+            return false;
+        };
+        let step = (stroke_width * 0.25).clamp(1.0, 3.0);
+        let pts = self.vector_pen.sample_path_points(step);
+        if pts.len() < 2 {
+            return false;
+        }
+        self.push_undo(history_limit);
+        let radius = (stroke_width * 0.5).max(0.5) as f32;
+        let params = BrushDrawParams::from_preset(preset);
+        let mut batch = Vec::new();
+        let mut residual = 0.0f32;
+        for (i, seg) in pts.windows(2).enumerate() {
+            cpu_brush_sample_segment_points_with_residual(
+                &mut batch,
+                seg[0].x as f32,
+                seg[0].y as f32,
+                seg[1].x as f32,
+                seg[1].y as f32,
+                radius,
+                radius,
+                params.shape,
+                i == 0,
+                params.random_rotation,
+                params.smooth_rotation,
+                (i as u32).wrapping_add(1),
+                params.rotation_jitter,
+                params.spacing,
+                params.scatter,
+                params.snap_to_pixel,
+                None,
+                &mut residual,
+            );
+        }
+        self.draw_brush_points_with_hollow(&layer_id, &batch, color_argb, params, erase, None);
+        true
+    }
+
+    /// Fill the active Photoshop-style VectorPen cubic Bézier path onto the selected layer.
+    pub fn fill_vector_pen_path(
+        &mut self,
+        stroke_width: f64,
+        color_argb: u32,
+        preset: &BrushPreset,
+        erase: bool,
+        history_limit: usize,
+    ) -> bool {
+        if self.vector_pen.anchors.len() < 3 {
+            return false;
+        }
+        let Some(layer_id) = self
+            .selected_layer()
+            .filter(|l| !l.locked && l.text.is_none())
+            .map(|l| l.id.clone())
+        else {
+            return false;
+        };
+        let mut temp = self.vector_pen.clone();
+        temp.closed = true;
+        let poly = temp.sample_path_points(1.5);
+        if poly.len() < 3 {
+            return false;
+        }
+        self.push_undo(history_limit);
+        let mut verts = Vec::with_capacity(poly.len() * 2);
+        for p in poly {
+            verts.push(p.x as f32);
+            verts.push(p.y as f32);
+        }
+        if let Some(idx) = self.layer_index(&layer_id) {
+            let w = self.width;
+            let h = self.height;
+            let (sel_ptr, sel_len) = match self.selection_mask.as_deref() {
+                Some(mask) => (mask.as_ptr(), mask.len()),
+                None => (std::ptr::null(), 0),
+            };
+            let ok = {
+                let pixels = self.layers[idx].pixels_mut();
+                cpu_brush_fill_polygon(
+                    pixels.as_mut_ptr(),
+                    pixels.len(),
+                    w,
+                    h,
+                    verts.as_ptr(),
+                    verts.len(),
+                    (stroke_width * 0.5).max(0.5) as f32,
+                    color_argb,
+                    preset.antialias_level.clamp(0, 9) as u32,
+                    (1.0 - preset.hardness).clamp(0.0, 1.0) as f32,
+                    u8::from(erase),
+                    sel_ptr,
+                    sel_len,
+                ) != 0
+            };
+            self.layers[idx].overflow = None;
+            self.layers[idx].thumb_dirty = true;
+            self.mark_active_layer_changed(true);
+            return ok;
+        }
+        false
+    }
+
+    /// Rasterize the active Photoshop-style VectorPen path into the canvas selection mask.
+    pub fn vector_pen_to_selection(&mut self, additive: bool, history_limit: usize) -> bool {
+        if self.vector_pen.anchors.len() < 3 {
+            return false;
+        }
+        let mut temp = self.vector_pen.clone();
+        temp.closed = true;
+        let poly = temp.sample_path_points(1.5);
+        if poly.len() < 3 {
+            return false;
+        }
+        let before_mask = self.selection_mask.clone();
+        self.push_selection_undo(before_mask, history_limit);
+        self.set_selection_polygon(&poly, additive)
+    }
+
     // -------------------------------------------------------------------------
     // Selection Helpers (Arc-backed mask + cached bounds & marching-ants polygons)
     // -------------------------------------------------------------------------
@@ -5253,10 +5400,13 @@ impl LiveDocument {
             != 0
     }
 
-    pub fn paint_selection_circle(&mut self, cx: f64, cy: f64, radius: f64, additive: bool) {
+    pub fn paint_selection_circle(&mut self, cx: f64, cy: f64, radius: f64, erase: bool) {
         let w = self.width as usize;
         let h = self.height as usize;
         if w == 0 || h == 0 {
+            return;
+        }
+        if erase && self.selection_mask.is_none() {
             return;
         }
         let mask_arc = self
@@ -5268,7 +5418,7 @@ impl LiveDocument {
         let max_x = ((cx + r).ceil() as i32).clamp(0, w as i32 - 1) as usize;
         let min_y = ((cy - r).floor() as i32).clamp(0, h as i32 - 1) as usize;
         let max_y = ((cy + r).ceil() as i32).clamp(0, h as i32 - 1) as usize;
-        let val = if additive { 1u8 } else { 1u8 };
+        let val = if erase { 0u8 } else { 1u8 };
         for y in min_y..=max_y {
             for x in min_x..=max_x {
                 if (x as f64 - cx).hypot(y as f64 - cy) <= r {
@@ -5280,25 +5430,38 @@ impl LiveDocument {
         self.mark_overlay_changed();
     }
 
+    pub fn prune_empty_selection_mask(&mut self) {
+        let is_empty = self
+            .selection_mask
+            .as_ref()
+            .map(|m| m.iter().all(|&b| b == 0))
+            .unwrap_or(false);
+        if is_empty {
+            self.selection_mask = None;
+            self.invalidate_selection_cache();
+            self.mark_overlay_changed();
+        }
+    }
+
     pub fn paint_selection_segment(
         &mut self,
         from: Point2,
         to: Point2,
         radius: f64,
-        additive: bool,
+        erase: bool,
     ) {
         let dist = from.distance(to);
         let r = radius.max(0.5);
         let spacing = (r * 0.35).max(1.0);
         if dist <= 1e-4 {
-            self.paint_selection_circle(to.x, to.y, r, additive);
+            self.paint_selection_circle(to.x, to.y, r, erase);
             return;
         }
         let steps = (dist / spacing).ceil().max(1.0) as usize;
         for i in 1..=steps {
             let t = i as f64 / steps as f64;
             let p = from.lerp(to, t);
-            self.paint_selection_circle(p.x, p.y, r, additive);
+            self.paint_selection_circle(p.x, p.y, r, erase);
         }
     }
 
@@ -8991,6 +9154,38 @@ pub fn symmetry_guide_lines(
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[test]
+    fn brush_sized_dirty_regions_stay_local_and_match_full_presentation() {
+        assert!(!parallel_dirty_region(360, 100));
+        assert!(!parallel_dirty_region(512, 256));
+        assert!(parallel_dirty_region(512, 257));
+        assert!(parallel_dirty_region(1920, 1080));
+
+        let mut doc = LiveDocument::new("dirty-stripes", 640, 360, 0x0000_0000);
+        doc.mirror_preview = true;
+        doc.black_white_preview = true;
+        let mut full = vec![0; 640 * 360 * 4];
+        assert_eq!(doc.write_dirty_bgra_premul_into(Some(&mut full), false).0, 2);
+        for (w, h, color) in [(360, 100, 0x8060_A0FF), (512, 257, 0xD090_4030)] {
+            for y in 12..12 + h {
+                let row = y * 640 + 17;
+                doc.layers[1].pixels_mut()[row..row + w].fill(color);
+            }
+            doc.mark_dirty_rect(17, 12, 17 + w as i32, 12 + h as i32);
+            let mut patch = vec![0; w * h * 4];
+            let (status, _, _, x, y, rw, rh) =
+                doc.write_dirty_bgra_premul_into(Some(&mut patch), false);
+            assert_eq!((status, rw as usize, rh as usize), (1, w, h));
+            assert!(patch.iter().any(|&byte| byte != 0));
+            doc.mark_full_dirty();
+            assert_eq!(doc.write_dirty_bgra_premul_into(Some(&mut full), true).0, 2);
+            for (i, row) in patch.chunks_exact(w * 4).enumerate() {
+                let offset = ((y as usize + i) * 640 + x as usize) * 4;
+                assert_eq!(row, &full[offset..offset + row.len()]);
+            }
+        }
+    }
 
     #[test]
     fn dirty_rect_partial_composite_matches_full_and_is_sub_2ms_at_1080p() {

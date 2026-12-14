@@ -1,6 +1,9 @@
 //! One sample per visible canvas frame callback. A sample never requests a redraw.
 use std::sync::Mutex;
 
+/// Longer tick gaps mean the frame clock went to sleep (idle window), not a slow frame.
+const IDLE_GAP_MS: f64 = 250.0;
+
 #[derive(Default)]
 struct FrameWindow {
     start_ms: f64,
@@ -15,8 +18,10 @@ impl FrameWindow {
         }
         let last = self.last_ms.replace(now_ms);
         // A suspended window, changed screen clock or newly mounted view needs
-        // a fresh baseline. Do not count time asleep as a slow frame.
-        if last.is_none_or(|prev| now_ms < prev || now_ms - prev > 1000.0) {
+        // a fresh baseline. Do not count time asleep as a slow frame: the platform
+        // frame clock stops ticking while nothing redraws, so an idle window would
+        // otherwise report the sleep length as the frame interval.
+        if last.is_none_or(|prev| now_ms < prev || now_ms - prev > IDLE_GAP_MS) {
             self.start_ms = now_ms;
             self.intervals = 0;
             return None;
@@ -92,6 +97,25 @@ mod tests {
         for ms in [100.0, 400.0, 8000.0, 8050.0, 5.0, f64::NAN, 255.0] {
             assert_eq!(clock.tick(ms), None);
         }
-        assert_eq!(clock.tick(505.0), Some((40, 250_000)));
+        assert_eq!(clock.tick(755.0), None);
+        assert_eq!(clock.tick(775.0), None);
+
+        // A steady 50 fps stream after any of those gaps still samples correctly.
+        let mut clock = FrameWindow::default();
+        assert_eq!(clock.tick(0.0), None);
+        let mut sample = None;
+        for i in 1..=30 {
+            sample = clock.tick(f64::from(i) * 20.0);
+            if sample.is_some() {
+                break;
+            }
+        }
+        assert_eq!(sample, Some((500, 20_000)));
+
+        // A 300 ms gap is an idle frame clock, not a 3 fps frame.
+        let mut clock = FrameWindow::default();
+        assert_eq!(clock.tick(0.0), None);
+        assert_eq!(clock.tick(300.0), None);
+        assert_eq!(clock.tick(320.0), None);
     }
 }

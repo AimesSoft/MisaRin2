@@ -124,6 +124,10 @@ cargo run -p misa-rin-core --bin misarin-stylus-sim -- --preset all --compare-mo
 
 用 `--script stroke.json` 替换 `--preset all` 可回放自定义采样。带 `_mouse` 后缀的一组保留原轨迹和时间戳，移除压力与倾角。每组都会输出完整画布、局部刷新合成图和 `report.json` 中的指标。
 
+### 交流
+
+欢迎加入 QQ 群 **961207150**（AimesSoft 交流群）讨论。
+
 ### 开源协议
 
 本项目基于 [MIT License](LICENSE) 开源。
@@ -224,6 +228,10 @@ cargo run -p misa-rin-core --bin misarin-stylus-sim -- --preset all --compare-mo
 ```
 
 Replace `--preset all` with `--script stroke.json` for custom samples. The `_mouse` replay preserves the path and timestamps and removes pressure and tilt. Each run produces a full canvas, a composite of incremental updates, and metrics in `report.json`.
+
+### Community
+
+Feel free to join QQ group **961207150** (AimesSoft交流群) for discussion.
 
 ### License
 

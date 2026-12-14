@@ -15264,7 +15264,7 @@ impl CoreState {
     pub(crate) fn perf_metrics(&self, canvas_revision: i64) -> PerfMetrics {
         let (fps_x10, interval_us) = crate::native_bridge::live_sample();
         let cpu_percent = if self.prefs.show_fps_overlay {
-            crate::native_bridge::cpu_percent()
+            crate::native_bridge::live_cpu_percent()
         } else {
             0.0
         };

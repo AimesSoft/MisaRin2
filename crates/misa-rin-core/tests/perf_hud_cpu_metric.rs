@@ -1,0 +1,187 @@
+//! Integration tests for HUD CPU sampling lifecycle, steady-FPS wake behavior,
+//! and explicit frame-clock reset across surface suspend/resume transitions.
+
+use std::fs;
+use std::hint::black_box;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use misa_rin_core::{
+    native_bridge::{
+        is_cpu_sampling_enabled, live_cpu_percent, misarin_bridge_frame_tick,
+        misarin_bridge_reset_frame_clock,
+    },
+    MisaRinEngine,
+};
+use misa_rin_protocol::misarin::{Commands, DialogKind, Engine};
+
+static TEST_BRIDGE_LOCK: Mutex<()> = Mutex::new(());
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "misarin2-perf-hud-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+/// Burn real CPU time past `process_stats::MIN_SAMPLE_INTERVAL` (250 ms) so
+/// OS process CPU counters (`getrusage` / `GetProcessTimes`) advance measurably.
+fn burn_cpu(min_wall: Duration) {
+    let start = Instant::now();
+    let mut acc: u64 = 1;
+    while start.elapsed() < min_wall {
+        for i in 1u64..=10_000 {
+            acc = acc.wrapping_mul(6364136223846793005).wrapping_add(i);
+        }
+        black_box(acc);
+    }
+}
+
+#[test]
+fn steady_fps_wakes_engine_on_cpu_change_when_hud_enabled_and_stays_quiet_when_disabled() {
+    let _guard = TEST_BRIDGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("cpu_steady_fps");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+
+    // 1. HUD disabled: zero CPU sampling, steady 60 FPS remains quiet even under CPU work.
+    engine.set_perf_overlay(false).unwrap();
+    assert!(!is_cpu_sampling_enabled());
+    assert_eq!(engine.state().perf.cpu_percent, 0.0);
+
+    for i in 0..=30 {
+        misarin_bridge_frame_tick(1000.0 * i as f64 / 60.0);
+    }
+    engine.wake();
+    assert!(!engine.quiet());
+    assert_eq!(engine.state().perf.fps, 60.0);
+    assert_eq!(engine.state().perf.frame_interval_ms, 16.7);
+    assert_eq!(engine.state().perf.cpu_percent, 0.0);
+
+    burn_cpu(Duration::from_millis(270));
+    for i in 31..=60 {
+        misarin_bridge_frame_tick(1000.0 * i as f64 / 60.0);
+    }
+    engine.wake();
+    assert!(
+        engine.quiet(),
+        "关闭 HUD 时稳帧不应因 CPU 变化而唤醒引擎"
+    );
+    assert_eq!(engine.state().perf.cpu_percent, 0.0);
+    assert_eq!(live_cpu_percent(), 0.0);
+
+    // 2. Enable HUD: primes fresh baseline and clears published CPU to 0.0.
+    engine.set_perf_overlay(true).unwrap();
+    assert!(is_cpu_sampling_enabled());
+    assert!(engine.state().perf.enabled);
+    assert_eq!(engine.state().perf.cpu_percent, 0.0);
+
+    // Burn CPU past MIN_SAMPLE_INTERVAL while keeping display ticks at an identical 60.0 FPS
+    // with zero pointer events or stroke latency changes.
+    burn_cpu(Duration::from_millis(270));
+    for i in 61..=90 {
+        misarin_bridge_frame_tick(1000.0 * i as f64 / 60.0);
+    }
+    engine.wake();
+    assert!(
+        !engine.quiet(),
+        "开启 HUD 后即使稳帧 60 FPS 且无笔触，CPU 变化也必须唤醒引擎刷新"
+    );
+    assert_eq!(engine.state().perf.fps, 60.0);
+    assert_eq!(engine.state().perf.frame_interval_ms, 16.7);
+    assert!(
+        engine.state().perf.cpu_percent > 0.0,
+        "开启 HUD 并执行计算后 cpu_percent 应大于 0，实得 {}",
+        engine.state().perf.cpu_percent
+    );
+    assert_eq!(engine.state().perf.cpu_percent, live_cpu_percent());
+
+    // 3. Disable HUD: stops sampling, clears cpu_percent immediately, restores quiet steady FPS.
+    engine.set_perf_overlay(false).unwrap();
+    assert!(!is_cpu_sampling_enabled());
+    assert!(!engine.state().perf.enabled);
+    assert_eq!(engine.state().perf.cpu_percent, 0.0);
+    assert_eq!(live_cpu_percent(), 0.0);
+
+    burn_cpu(Duration::from_millis(270));
+    for i in 91..=120 {
+        misarin_bridge_frame_tick(1000.0 * i as f64 / 60.0);
+    }
+    engine.wake();
+    assert!(
+        engine.quiet(),
+        "关闭 HUD 后稳帧 60 FPS 必须恢复静默"
+    );
+    assert_eq!(engine.state().perf.cpu_percent, 0.0);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn preferences_lifecycle_and_reset_frame_clock_keep_perf_state_consistent() {
+    let _guard = TEST_BRIDGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("prefs_and_clock_reset");
+
+    {
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        assert!(!is_cpu_sampling_enabled());
+
+        // Cancel in preferences rolls back both show_fps_overlay and CPU sampling switch.
+        engine.open_dialog(DialogKind::Preferences).unwrap();
+        engine.set_perf_overlay(true).unwrap();
+        assert!(is_cpu_sampling_enabled());
+        engine.cancel_preferences().unwrap();
+        assert!(!engine.state().perf.enabled);
+        assert!(!is_cpu_sampling_enabled());
+        assert_eq!(live_cpu_percent(), 0.0);
+
+        // Commit enabled HUD, then reset preferences to default -> disables CPU sampling.
+        engine.open_dialog(DialogKind::Preferences).unwrap();
+        engine.set_perf_overlay(true).unwrap();
+        engine.close_dialog().unwrap();
+        assert!(is_cpu_sampling_enabled());
+
+        engine.reset_preferences_to_default().unwrap();
+        assert!(!engine.state().perf.enabled);
+        assert!(!is_cpu_sampling_enabled());
+
+        // Commit enabled HUD again for persistence reload verification.
+        engine.set_perf_overlay(true).unwrap();
+        assert!(is_cpu_sampling_enabled());
+    }
+
+    // Reloading persisted preferences with show_fps_overlay == true initializes CPU sampling.
+    {
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        assert!(engine.state().perf.enabled);
+        assert!(is_cpu_sampling_enabled());
+
+        // Verify explicit reset_frame_clock prevents a 997 ms suspend gap from reporting 1 FPS.
+        for i in 0..=30 {
+            misarin_bridge_frame_tick(1000.0 * i as f64 / 60.0);
+        }
+        engine.wake();
+        assert_eq!(engine.state().perf.fps, 60.0);
+
+        misarin_bridge_reset_frame_clock();
+        // Resume 997 ms later (simulating Wayland/niri 1 Hz suspended fallback interval).
+        let resume_ms = 500.0 + 997.0;
+        misarin_bridge_frame_tick(resume_ms);
+        for i in 1..=30 {
+            misarin_bridge_frame_tick(resume_ms + 1000.0 * i as f64 / 60.0);
+        }
+        engine.wake();
+        assert_eq!(engine.state().perf.fps, 60.0);
+        assert_eq!(engine.state().perf.frame_interval_ms, 16.7);
+
+        engine.set_perf_overlay(false).unwrap();
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

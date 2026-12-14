@@ -101,6 +101,7 @@ uint32_t misarin_bridge_dark_ruler_bg_rgb();
 uint64_t misarin_bridge_viewport_revision();
 int32_t  misarin_bridge_read_viewport(MisarinBridgeViewport* out_vp);
 uint32_t misarin_bridge_frame_tick(double timestamp_ms);
+void     misarin_bridge_reset_frame_clock();
 int32_t  misarin_bridge_text_is_editing();
 int32_t  misarin_bridge_text_insert(uint8_t const* utf8_ptr, size_t utf8_len);
 int32_t  misarin_bridge_text_set_preedit(
@@ -4886,6 +4887,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             media::CompositionTarget::Rendering(frameToken);
             frameToken = {};
         }
+        misarin_bridge_reset_frame_clock();
         DetachWindowKeyHooks();
         StopRenderThread(true);
     }
@@ -5023,9 +5025,14 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         state->RefreshPanelMetricsOnUi(true);
         state->AttachWindowKeyHooks();
         if (!state->frameToken.value) {
+            misarin_bridge_reset_frame_clock();
             state->frameToken = media::CompositionTarget::Rendering(
                 [weak = state->selfWeak](auto&&, auto&&) {
                     if (auto self = weak.lock()) {
+                        if (self->host.Visibility() != xaml::Visibility::Visible) {
+                            misarin_bridge_reset_frame_clock();
+                            return;
+                        }
                         auto fps = misarin_bridge_frame_tick(CanvasSurfaceState::NowMs());
                         self->displayedFpsX10.store(fps, std::memory_order_relaxed);
                     }

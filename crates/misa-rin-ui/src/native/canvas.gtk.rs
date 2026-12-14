@@ -3020,6 +3020,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let state_unrealize = state.clone();
         let im_unrealize = im.clone();
         area.connect_unrealize(move |_| {
+            native_bridge::reset_frame_clock();
             {
                 let mut st = state_unrealize.borrow_mut();
                 st.im_focused = false;
@@ -4445,12 +4446,39 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
     // 5b. Window-level capture-phase Spacebar interception so focused toolbar/panel buttons
     // never fire Click when holding Space to temporarily activate Hand panning.
     // Releases Space immediately whenever direct canvas text editing is active.
+    // Also tracks toplevel SUSPENDED / MINIMIZED transitions so throttled Wayland fallback
+    // frame callbacks (e.g. 1 Hz / ~997 ms in niri) never pollute the FPS window.
     {
         let root_key_ctrl: Rc<RefCell<Option<(gtk::Widget, gtk::EventControllerKey)>>> =
             Rc::new(RefCell::new(None));
+        let toplevel_state_sig: Rc<RefCell<Option<(gdk::Toplevel, glib::SignalHandlerId)>>> =
+            Rc::new(RefCell::new(None));
         let state_map = state.clone();
         let ctrl_slot_map = root_key_ctrl.clone();
+        let toplevel_slot_map = toplevel_state_sig.clone();
         area.connect_map(move |da| {
+            native_bridge::reset_frame_clock();
+            if let Some((old_top, old_id)) = toplevel_slot_map.borrow_mut().take() {
+                old_top.disconnect(old_id);
+            }
+            if let Some(surface) = da.native().and_then(|n| n.surface()) {
+                if let Ok(toplevel) = surface.downcast::<gdk::Toplevel>() {
+                    let was_suspended = std::cell::Cell::new(
+                        toplevel
+                            .state()
+                            .intersects(gdk::ToplevelState::SUSPENDED | gdk::ToplevelState::MINIMIZED),
+                    );
+                    let handler_id = toplevel.connect_state_notify(move |top| {
+                        let suspended = top.state().intersects(
+                            gdk::ToplevelState::SUSPENDED | gdk::ToplevelState::MINIMIZED,
+                        );
+                        if suspended != was_suspended.replace(suspended) {
+                            native_bridge::reset_frame_clock();
+                        }
+                    });
+                    *toplevel_slot_map.borrow_mut() = Some((toplevel, handler_id));
+                }
+            }
             let Some(root) = da.root() else {
                 return;
             };
@@ -4541,6 +4569,10 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let im_unmap = im.clone();
         let scroll_settle_unmap = Rc::clone(&scroll_settle);
         area.connect_unmap(move |_| {
+            native_bridge::reset_frame_clock();
+            if let Some((old_top, old_id)) = toplevel_state_sig.borrow_mut().take() {
+                old_top.disconnect(old_id);
+            }
             if let Some(prev) = scroll_settle_unmap.borrow_mut().take() {
                 prev.remove();
             }
@@ -4606,10 +4638,36 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
     }
 
     // Follow the mapped widget's display clock. A clean tick never queues a paint.
+    // Skip and reset the frame clock while the surface is unmapped, minimized, or
+    // Wayland-suspended so compositor 1 Hz fallback callbacks are never timed as slow frames.
     {
+        let is_surface_suspended = |da: &gtk::DrawingArea| -> bool {
+            if !da.is_mapped() {
+                return true;
+            }
+            let Some(surface) = da.native().and_then(|n| n.surface()) else {
+                return false;
+            };
+            let Ok(toplevel) = surface.downcast::<gdk::Toplevel>() else {
+                return false;
+            };
+            toplevel
+                .state()
+                .intersects(gdk::ToplevelState::SUSPENDED | gdk::ToplevelState::MINIMIZED)
+        };
         let state = state.clone();
         let im_c = im.clone();
+        let frame_clock_paused = Rc::new(std::cell::Cell::new(false));
         area.add_tick_callback(move |da, clock| {
+            if is_surface_suspended(da) {
+                if !frame_clock_paused.replace(true) {
+                    native_bridge::reset_frame_clock();
+                }
+                return glib::ControlFlow::Continue;
+            }
+            if frame_clock_paused.replace(false) {
+                native_bridge::reset_frame_clock();
+            }
             native_bridge::frame_tick(clock.frame_time() as f64 / 1000.0);
             let mut st = state.borrow_mut();
             let mut spray_dirty = false;

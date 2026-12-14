@@ -69,7 +69,7 @@ use misa_rin_protocol::misarin::{
     ExportModeKind, FilterKind, FilterSessionState, FloatingCardActionState, FloatingCardState,
     NamedOption, PaletteCardInfo, PaletteSwatchInfo, PencilAction, PerfMetrics,
     PluginModalFieldKind, PluginModalFieldState, PluginModalState, PreferenceItemId,
-    PreferencesState, PreferencesTab, ProjectRecordInfo, ReferenceCardInfo, ResampleMode,
+    PreferencesState, PreferencesTab, ProjectRecordInfo, ReferenceCardInfo, RenderDiag, ResampleMode,
     SelectionPenMode, SelectionShape, ShapeVariant, SprayMode, State, StrokeSliderRange,
     StylusTelemetry, SwallowColorLineMode, SymmetryMode, SymmetryState, TextAlign,
     TextLayerGuardState, TextOrientation, TextToolState, ToolSettings, VectorPenMode,
@@ -15261,6 +15261,57 @@ impl CoreState {
         }
     }
 
+    /// Build the render diagnostics panel from the shared performance sample.
+    pub(crate) fn render_diag(&self, canvas_revision: i64) -> RenderDiag {
+        let perf = self.perf_metrics(canvas_revision);
+        let doc = self.active_doc();
+        let platform = if cfg!(target_family = "wasm") {
+            "Web"
+        } else if cfg!(target_os = "windows") {
+            "Windows"
+        } else if cfg!(target_os = "ios") {
+            "iOS"
+        } else if cfg!(target_os = "macos") {
+            "macOS"
+        } else if cfg!(target_os = "android") {
+            "Android"
+        } else if cfg!(target_os = "linux") {
+            "Linux"
+        } else {
+            "Desktop"
+        };
+        let backend = if cfg!(target_os = "linux") {
+            let gsk = std::env::var("GSK_RENDERER").unwrap_or_else(|_| "默认".to_string());
+            format!("CPU cairo · GSK {gsk}")
+        } else {
+            "平台 presenter".to_string()
+        };
+        let cpu = if perf.cpu_percent > 0.0 {
+            format!("CPU {:.1}% · ", perf.cpu_percent)
+        } else {
+            String::new()
+        };
+        RenderDiag {
+            platform: platform.to_string(),
+            backend,
+            surface: format!(
+                "文档 {}×{} · 缩放 {:.0}%",
+                doc.width,
+                doc.height,
+                doc.view_zoom * 100.0
+            ),
+            frames: format!(
+                "{:.1} fps · 帧间隔 {:.1} ms",
+                perf.fps, perf.frame_interval_ms
+            ),
+            engine: format!(
+                "{cpu}笔迹延迟 {} · 画布修订 {canvas_revision}",
+                perf.stroke_latency_label
+            ),
+            notes: "跨平台兼容诊断：各端共享同一面板，这里汇总现有的帧率、画布与引擎采样。原生 presenter 的细粒度指标（p50/p95、上传、GPU/显示器）会在各端接入后显示。".to_string(),
+        }
+    }
+
     pub(crate) fn perf_metrics(&self, canvas_revision: i64) -> PerfMetrics {
         let (fps_x10, interval_us) = crate::native_bridge::live_sample();
         PerfMetrics {
@@ -15694,6 +15745,7 @@ impl CoreState {
             pending_svg_path: self.pending_svg_path.clone(),
             panels: self.panels.clone(),
             perf: self.perf_metrics(doc.revision as i64),
+            render_diag: self.render_diag(doc.revision as i64),
             canvas_revision: doc.revision as i64,
             canvas_controls: misa_rin_protocol::misarin::CanvasControls {
                 active_tool: self.active_tool.clone(),

@@ -172,6 +172,9 @@ pub fn preferences_modal(app: misarin::Client, #[session] draft: StudioDraft) ->
                                             PreferencesTab::StorageDiagnostics => {
                                                 preferences_storage_tab(app: app)
                                             }
+                                            PreferencesTab::RenderDiagnostics => {
+                                                preferences_render_tab(app: app)
+                                            }
                                         }
                                     }
                                 }
@@ -556,6 +559,53 @@ pub fn preferences_sidebar(app: misarin::Client) -> impl View {
                                             Spacer
                                         }
                                     } => app.set_preferences_tab(PreferencesTab::StorageDiagnostics)
+                                }
+                            }
+                        }
+
+                        // 6. Rendering diagnostics
+                        if app.preferences.active_tab == PreferencesTab::RenderDiagnostics {
+                            Stack(variant: pref_nav_row_active, width: 196, height: 34) {
+                                Row(gap: 0, width: 196, height: 34, align: center) {
+                                    Stack(variant: active_accent_line, width: 2, height: 34) {}
+                                    Button(
+                                        id: pref_nav_render_on,
+                                        label: tr! { "zh-Hans" => "渲染诊断", "zh-Hant" => "渲染診斷", "en" => "Rendering", "ja" => "レンダリング診断", "ko" => "렌더링 진단" },
+                                        width: fill,
+                                        height: 34,
+                                        variant: pref_nav_btn_active,
+                                    ) {
+                                        Row(gap: 10, padding_x: 12, padding_y: 0, width: 194, height: 34, align: center) {
+                                            Label(
+                                                title: tr! { "zh-Hans" => "渲染诊断", "zh-Hant" => "渲染診斷", "en" => "Rendering", "ja" => "レンダリング診断", "ko" => "렌더링 진단" },
+                                                icon: "assets/icons/info.svg",
+                                                color: selection.foreground,
+                                            )
+                                            Spacer
+                                        }
+                                    } => app.set_preferences_tab(PreferencesTab::RenderDiagnostics)
+                                }
+                            }
+                        } else {
+                            Stack(variant: pref_nav_row_idle, width: 196, height: 34) {
+                                Row(gap: 0, width: 196, height: 34, align: center) {
+                                    Stack(width: 2, height: 34) {}
+                                    Button(
+                                        id: pref_nav_render_off,
+                                        label: tr! { "zh-Hans" => "渲染诊断", "zh-Hant" => "渲染診斷", "en" => "Rendering", "ja" => "レンダリング診断", "ko" => "렌더링 진단" },
+                                        width: fill,
+                                        height: 34,
+                                        variant: pref_nav_btn_idle,
+                                    ) {
+                                        Row(gap: 10, padding_x: 12, padding_y: 0, width: 194, height: 34, align: center) {
+                                            Label(
+                                                title: tr! { "zh-Hans" => "渲染诊断", "zh-Hant" => "渲染診斷", "en" => "Rendering", "ja" => "レンダリング診断", "ko" => "렌더링 진단" },
+                                                icon: "assets/icons/info.svg",
+                                                color: text.secondary,
+                                            )
+                                            Spacer
+                                        }
+                                    } => app.set_preferences_tab(PreferencesTab::RenderDiagnostics)
                                 }
                             }
                         }
@@ -2699,6 +2749,86 @@ pub fn preferences_storage_tab(app: misarin::Client) -> impl View {
 
             Stack(height: 12) {}
             pref_row_stylus_diagnostics(app: app)
+        }
+    }
+}
+
+/// Tab 6: 渲染诊断. Cross-platform diagnostics panel built from the shared
+/// `PerfMetrics` and active document, so every platform shows the same rows.
+#[component]
+pub fn preferences_render_tab(app: misarin::Client) -> impl View {
+    ui! {
+        Column(gap: 0) {
+            Row(gap: 10, padding_y: 6, align: center) {
+                Text(
+                    content: tr! {
+                        "zh-Hans" => "渲染诊断（Debug）",
+                        "zh-Hant" => "渲染診斷（Debug）",
+                        "en" => "Rendering Diagnostics (Debug)",
+                        "ja" => "レンダリング診断（Debug）",
+                        "ko" => "렌더링 진단(Debug)"
+                    },
+                    style: caption,
+                    bold: true,
+                    lines: 1,
+                )
+                Spacer
+                Text(content: app.render_diag.platform, style: code, emphasis: secondary, lines: 1)
+            }
+            Divider
+            Row(gap: 16, padding_y: 7, align: center) {
+                Stack(width: 156, align: leading) {
+                    Text(
+                        content: tr! { "zh-Hans" => "平台", "zh-Hant" => "平台", "en" => "Platform", "ja" => "プラットフォーム", "ko" => "플랫폼" },
+                        bold: true,
+                        lines: 1,
+                    )
+                }
+                Text(content: app.render_diag.platform, style: code, emphasis: secondary, selectable: true)
+            }
+            Row(gap: 16, padding_y: 7, align: center) {
+                Stack(width: 156, align: leading) {
+                    Text(
+                        content: tr! { "zh-Hans" => "呈现后端", "zh-Hant" => "呈現後端", "en" => "Presentation", "ja" => "提示バックエンド", "ko" => "표시 백엔드" },
+                        bold: true,
+                        lines: 1,
+                    )
+                }
+                Text(content: app.render_diag.backend, style: code, emphasis: secondary, selectable: true)
+            }
+            Row(gap: 16, padding_y: 7, align: center) {
+                Stack(width: 156, align: leading) {
+                    Text(
+                        content: tr! { "zh-Hans" => "画布", "zh-Hant" => "畫布", "en" => "Canvas", "ja" => "キャンバス", "ko" => "캔버스" },
+                        bold: true,
+                        lines: 1,
+                    )
+                }
+                Text(content: app.render_diag.surface, style: code, emphasis: secondary, selectable: true)
+            }
+            Row(gap: 16, padding_y: 7, align: center) {
+                Stack(width: 156, align: leading) {
+                    Text(
+                        content: tr! { "zh-Hans" => "帧", "zh-Hant" => "幀", "en" => "Frames", "ja" => "フレーム", "ko" => "프레임" },
+                        bold: true,
+                        lines: 1,
+                    )
+                }
+                Text(content: app.render_diag.frames, style: code, emphasis: secondary, selectable: true)
+            }
+            Row(gap: 16, padding_y: 7, align: center) {
+                Stack(width: 156, align: leading) {
+                    Text(
+                        content: tr! { "zh-Hans" => "引擎", "zh-Hant" => "引擎", "en" => "Engine", "ja" => "エンジン", "ko" => "엔진" },
+                        bold: true,
+                        lines: 1,
+                    )
+                }
+                Text(content: app.render_diag.engine, style: code, emphasis: secondary, selectable: true)
+            }
+
+            Stack(height: 10) {}
+            Text(content: app.render_diag.notes, style: caption, emphasis: secondary)
         }
     }
 }

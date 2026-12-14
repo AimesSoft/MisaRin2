@@ -820,6 +820,11 @@ impl misarin::Engine for MisaRinEngine {
                         self.state.perf = perf;
                         self.last_wake_quiet = false;
                     }
+                    let render_diag = guard.render_diag(self.state.canvas_revision);
+                    if self.state.render_diag != render_diag {
+                        self.state.render_diag = render_diag;
+                        self.last_wake_quiet = false;
+                    }
                 }
             }
             guard.sync_text_editing_flag();

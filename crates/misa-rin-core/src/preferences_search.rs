@@ -32,7 +32,7 @@ struct SettingCatalogEntry {
 
 const SHORTCUT_ID_PREFIX: &str = "shortcut:";
 
-const TAB_LABELS: [(PreferencesTab, [&str; 5]); 5] = [
+const TAB_LABELS: [(PreferencesTab, [&str; 5]); 6] = [
     (
         PreferencesTab::General,
         ["常规", "一般", "General", "一般", "일반"],
@@ -63,6 +63,16 @@ const TAB_LABELS: [(PreferencesTab, [&str; 5]); 5] = [
             "Storage & Diagnostics",
             "ストレージ・診断",
             "저장소 및 진단",
+        ],
+    ),
+    (
+        PreferencesTab::RenderDiagnostics,
+        [
+            "渲染诊断",
+            "渲染診斷",
+            "Rendering Diagnostics",
+            "レンダリング診断",
+            "렌더링 진단",
         ],
     ),
 ];

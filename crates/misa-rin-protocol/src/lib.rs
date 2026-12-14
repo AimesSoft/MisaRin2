@@ -597,6 +597,8 @@ pub mod misarin {
         BrushStylus,
         #[label(tr! { "zh-Hans" => "存储与诊断", "zh-Hant" => "儲存與診斷", "en" => "Storage & Diagnostics", "ja" => "ストレージ・診断", "ko" => "저장소 및 진단" })]
         StorageDiagnostics,
+        #[label(tr! { "zh-Hans" => "渲染诊断", "zh-Hant" => "渲染診斷", "en" => "Rendering", "ja" => "レンダリング診断", "ko" => "렌더링 진단" })]
+        RenderDiagnostics,
         #[label(tr! { "zh-Hans" => "快捷键", "zh-Hant" => "快捷鍵", "en" => "Shortcuts", "ja" => "ショートカット", "ko" => "단축키" })]
         Shortcuts,
     }
@@ -973,6 +975,32 @@ pub mod misarin {
         #[content]
         pub stroke_latency_label: String,
         pub canvas_revision: i64,
+    }
+
+    /// Render diagnostics panel (Settings → 渲染诊断).
+    ///
+    /// Filled from the shared `PerfMetrics` and active document so every
+    /// platform shows the same rows without a native bridge.
+    #[value]
+    pub struct RenderDiag {
+        /// Platform family (Linux / Windows / macOS / Web / Android).
+        #[content]
+        pub platform: String,
+        /// Presentation path currently used by the platform.
+        #[content]
+        pub backend: String,
+        /// Document size and zoom.
+        #[content]
+        pub surface: String,
+        /// Frame rate and frame interval.
+        #[content]
+        pub frames: String,
+        /// Stroke latency and canvas revision.
+        #[content]
+        pub engine: String,
+        /// Cross-platform compatibility note.
+        #[content]
+        pub notes: String,
     }
 
     /// Stable inputs for native canvases, key bindings and tool menus. Bern
@@ -2547,6 +2575,8 @@ pub mod misarin {
         pub panels: WorkspacePanelsState,
         /// Performance & stroke latency telemetry.
         pub perf: PerfMetrics,
+        /// Render diagnostics panel strings.
+        pub render_diag: RenderDiag,
         /// Observed separately so FPS updates never invalidate native canvas props.
         pub canvas_revision: i64,
         pub canvas_controls: CanvasControls,

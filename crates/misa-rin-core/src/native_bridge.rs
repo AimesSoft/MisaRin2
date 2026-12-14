@@ -559,6 +559,41 @@ pub fn dispatch_pointer_event_ext(
     modifiers: u32,
     timestamp_ms: f64,
 ) -> bool {
+    dispatch_pointer_event_pencil(
+        kind,
+        x,
+        y,
+        pressure,
+        tilt_x,
+        tilt_y,
+        barrel_rotation_deg,
+        0.0,
+        -1.0,
+        -1.0,
+        device_type,
+        modifiers,
+        timestamp_ms,
+    )
+}
+
+/// Dispatch a full Apple Pencil / stylus pointer event (including hover Z, altitude/azimuth,
+/// and barrel rotation) directly into the active engine.
+#[allow(clippy::too_many_arguments)]
+pub fn dispatch_pointer_event_pencil(
+    kind: u32,
+    x: f64,
+    y: f64,
+    pressure: f64,
+    tilt_x: f64,
+    tilt_y: f64,
+    barrel_rotation_deg: f64,
+    hover_z: f64,
+    altitude_deg: f64,
+    azimuth_deg: f64,
+    device_type: u32,
+    modifiers: u32,
+    timestamp_ms: f64,
+) -> bool {
     let Some(core_arc) = active_core() else {
         return false;
     };
@@ -571,7 +606,7 @@ pub fn dispatch_pointer_event_ext(
         let ending_stroke = kind == core_state::POINTER_UP && guard.active_doc().active_stroke.is_some();
         let was_hidden = !guard.hover_active;
         let latency_before = guard.last_stroke_latency_ms;
-        let (changed, should_wake_ui, overlay_changed) = guard.handle_pointer_event_detailed_ext(
+        let (changed, should_wake_ui, overlay_changed) = guard.handle_pointer_event_detailed_pencil(
             kind,
             x,
             y,
@@ -579,6 +614,9 @@ pub fn dispatch_pointer_event_ext(
             tilt_x,
             tilt_y,
             barrel_rotation_deg,
+            hover_z,
+            altitude_deg,
+            azimuth_deg,
             device_type,
             modifiers,
             timestamp_ms,
@@ -625,6 +663,60 @@ pub fn dispatch_pointer_event_ext(
                 wake_engine();
             }
         }
+        true
+    } else {
+        false
+    }
+}
+
+/// Dispatch an Apple Pencil double-tap or Pro squeeze interaction directly into the active engine.
+#[allow(clippy::too_many_arguments)]
+pub fn dispatch_pencil_interaction(
+    interaction_kind: u32,
+    phase: u32,
+    preferred_action: u32,
+    has_hover_pose: bool,
+    x: f64,
+    y: f64,
+    hover_z: f64,
+    altitude_deg: f64,
+    azimuth_deg: f64,
+    barrel_rotation_deg: f64,
+) -> bool {
+    let Some(core_arc) = active_core() else {
+        return false;
+    };
+    let (changed, viewport_changed, overlay_changed) = {
+        let mut guard = core_arc
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let vp_before = capture_viewport_fingerprint(&guard);
+        let ov_before = guard.active_doc().overlay_revision;
+        let ok = guard.handle_pencil_interaction(
+            interaction_kind,
+            phase,
+            preferred_action,
+            has_hover_pose,
+            x,
+            y,
+            hover_z,
+            altitude_deg,
+            azimuth_deg,
+            barrel_rotation_deg,
+        );
+        let vp_after = capture_viewport_fingerprint(&guard);
+        let ov_after = guard.active_doc().overlay_revision;
+        (ok, vp_before != vp_after, ov_before != ov_after)
+    };
+    if changed {
+        bump_revision();
+        if viewport_changed {
+            bump_viewport_revision();
+        }
+        if overlay_changed {
+            bump_overlay_revision();
+        }
+        wake_engine();
         true
     } else {
         false
@@ -1495,6 +1587,81 @@ pub extern "C" fn misarin_bridge_pointer_event_ext(
         device_type,
         modifiers,
         timestamp_ms,
+    ) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Full Apple Pencil C ABI pointer event dispatcher including hover height (`hover_z`),
+/// altitude/azimuth angles (`altitude_deg`, `azimuth_deg`), and barrel rotation (`barrel_rotation_deg`).
+/// Returns `1` if the canvas or engine state changed, `0` otherwise.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn misarin_bridge_pointer_event_pencil(
+    kind: u32,
+    x: f64,
+    y: f64,
+    pressure: f64,
+    tilt_x: f64,
+    tilt_y: f64,
+    barrel_rotation_deg: f64,
+    hover_z: f64,
+    altitude_deg: f64,
+    azimuth_deg: f64,
+    device_type: u32,
+    modifiers: u32,
+    timestamp_ms: f64,
+) -> i32 {
+    if dispatch_pointer_event_pencil(
+        kind,
+        x,
+        y,
+        pressure,
+        tilt_x,
+        tilt_y,
+        barrel_rotation_deg,
+        hover_z,
+        altitude_deg,
+        azimuth_deg,
+        device_type,
+        modifiers,
+        timestamp_ms,
+    ) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Apple Pencil Double-Tap & Pro Squeeze C ABI interaction dispatcher with optional hover pose.
+/// Returns `1` if handled/changed, `0` otherwise.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn misarin_bridge_pencil_interaction(
+    interaction_kind: u32,
+    phase: u32,
+    preferred_action: u32,
+    has_hover_pose: u32,
+    x: f64,
+    y: f64,
+    hover_z: f64,
+    altitude_deg: f64,
+    azimuth_deg: f64,
+    barrel_rotation_deg: f64,
+) -> i32 {
+    if dispatch_pencil_interaction(
+        interaction_kind,
+        phase,
+        preferred_action,
+        has_hover_pose != 0,
+        x,
+        y,
+        hover_z,
+        altitude_deg,
+        azimuth_deg,
+        barrel_rotation_deg,
     ) {
         1
     } else {

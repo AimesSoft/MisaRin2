@@ -411,8 +411,8 @@ private final class PressureLabController: ObservableObject {
         onNeedsRedrawCurve?()
     }
 
-    func emitDiag(kind: String, x: Double, y: Double, raw: Double, mapped: Double, tiltDeg: Double) {
-        let entry = PressureLabMath.format(
+    func emitDiag(kind: String, x: Double, y: Double, raw: Double, mapped: Double, tiltDeg: Double, rollDeg: Double? = nil) {
+        let base = PressureLabMath.format(
             "STYLUS %@ (%.1f,%.1f) p=%.2f->%.2f tilt=%d°",
             kind,
             x,
@@ -421,6 +421,12 @@ private final class PressureLabController: ObservableObject {
             PressureLabMath.clamp(mapped, 0.0, 1.0),
             Int(tiltDeg.rounded())
         )
+        let entry: String
+        if let roll = rollDeg, roll.isFinite {
+            entry = base + PressureLabMath.format(" roll=%d°", Int(roll.rounded()))
+        } else {
+            entry = base
+        }
         onDiagEntry?(entry)
     }
 }
@@ -1045,9 +1051,11 @@ private final class IOSPressurePaperView: UIView {
     private var simSmoothPressure: Double = 0.16
     private var strokeStartTime: CFAbsoluteTime = 0.0
     private var lastPoint: CGPoint = .zero
-    private var lastPointTime: CFAbsoluteTime = 0.0
+    private var lastTouchTimestamp: TimeInterval = 0.0
     private var peakRaw: Double = 0.0
     private var peakTiltDeg: Double = 0.0
+    private var peakRollDeg: Double? = nil
+    private var lastRollDeg: Double? = nil
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1065,19 +1073,26 @@ private final class IOSPressurePaperView: UIView {
         dist: Double,
         dtMs: Double,
         controller: PressureLabController
-    ) -> (raw: Double, tiltDeg: Double) {
+    ) -> (raw: Double, tiltDeg: Double, rollDeg: Double?) {
         if touch.type == .pencil && touch.maximumPossibleForce > 0.0001 {
             let raw = PressureLabMath.clamp(Double(touch.force / touch.maximumPossibleForce), 0.01, 1.0)
             let altDeg = Double(touch.altitudeAngle) * 180.0 / Double.pi
             let tiltDeg = PressureLabMath.clamp(90.0 - altDeg, 0.0, 90.0)
-            return (raw, tiltDeg)
+            var rollDeg: Double? = nil
+            if #available(iOS 17.5, *) {
+                let deg = Double(touch.rollAngle) * 180.0 / Double.pi
+                if deg.isFinite && abs(deg) > 0.01 {
+                    rollDeg = deg
+                }
+            }
+            return (raw, tiltDeg, rollDeg)
         }
         if !controller.pressureEnabled && !controller.simulatePressure {
-            return (1.0, 0.0)
+            return (1.0, 0.0, nil)
         }
         if isDown {
             simSmoothPressure = 0.16
-            return (0.18, 0.0)
+            return (0.18, 0.0, nil)
         }
         let speed = dist / max(8.0, dtMs)
         let elapsedMs = (CFAbsoluteTimeGetCurrent() - strokeStartTime) * 1000.0
@@ -1086,18 +1101,54 @@ private final class IOSPressurePaperView: UIView {
         let speedFactor = exp(-speed * k)
         let target = PressureLabMath.clamp((0.18 + 0.78 * speedFactor) * (0.35 + 0.65 * rampIn), 0.08, 0.96)
         simSmoothPressure = simSmoothPressure * 0.65 + target * 0.35
-        return (simSmoothPressure, 0.0)
+        return (simSmoothPressure, 0.0, nil)
+    }
+
+    private func appendCoalescedMoveSamples(
+        _ samples: ArraySlice<UITouch>,
+        strokeIndex idx: Int,
+        controller: PressureLabController
+    ) -> (raw: Double, mapped: Double, tiltDeg: Double)? {
+        var latest: (raw: Double, mapped: Double, tiltDeg: Double)? = nil
+        for sample in samples {
+            let pt = sample.preciseLocation(in: self)
+            let dist = hypot(Double(pt.x - lastPoint.x), Double(pt.y - lastPoint.y))
+            let minDist = (sample.type == .pencil) ? 0.5 : 1.2
+            if dist < minDist { continue }
+            let dtMs = max(1.0, (sample.timestamp - lastTouchTimestamp) * 1000.0)
+            let (raw, tiltDeg, rollDeg) = resolveSample(for: sample, isDown: false, dist: dist, dtMs: dtMs, controller: controller)
+            let mapped = PressureLabMath.mapPressure(raw: raw, gamma: controller.gamma, enabled: controller.pressureEnabled)
+            let nx = PressureLabMath.clamp(Double(pt.x / bounds.width), 0.0, 1.0)
+            let ny = PressureLabMath.clamp(Double(pt.y / bounds.height), 0.0, 1.0)
+            controller.strokes[idx].points.append(PressureStrokePoint(nx: nx, ny: ny, raw: raw, tiltDeg: tiltDeg))
+            if let r = rollDeg {
+                lastRollDeg = r
+            }
+            if raw > peakRaw {
+                peakRaw = raw
+                peakTiltDeg = tiltDeg
+                peakRollDeg = rollDeg ?? lastRollDeg
+            }
+            lastPoint = pt
+            lastTouchTimestamp = sample.timestamp
+            latest = (raw, mapped, tiltDeg)
+        }
+        return latest
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let t = touches.first, let controller, bounds.width > 4.0, bounds.height > 4.0 else { return }
-        let pt = t.preciseLocation(in: self)
+        let samples = event?.coalescedTouches(for: t) ?? [t]
+        let first = samples.first ?? t
+        let pt = first.preciseLocation(in: self)
         let now = CFAbsoluteTimeGetCurrent()
         strokeStartTime = now
         lastPoint = pt
-        lastPointTime = now
+        lastTouchTimestamp = first.timestamp
+        peakRollDeg = nil
+        lastRollDeg = nil
 
-        let (raw, tiltDeg) = resolveSample(for: t, isDown: true, dist: 0.0, dtMs: 16.0, controller: controller)
+        let (raw, tiltDeg, rollDeg) = resolveSample(for: first, isDown: true, dist: 0.0, dtMs: 16.0, controller: controller)
         let mapped = PressureLabMath.mapPressure(raw: raw, gamma: controller.gamma, enabled: controller.pressureEnabled)
         let nx = PressureLabMath.clamp(Double(pt.x / bounds.width), 0.0, 1.0)
         let ny = PressureLabMath.clamp(Double(pt.y / bounds.height), 0.0, 1.0)
@@ -1106,52 +1157,67 @@ private final class IOSPressurePaperView: UIView {
             isDemo: false,
             points: [PressureStrokePoint(nx: nx, ny: ny, raw: raw, tiltDeg: tiltDeg)]
         ))
-        controller.activeStrokeIndex = controller.strokes.count - 1
+        let idx = controller.strokes.count - 1
+        controller.activeStrokeIndex = idx
         peakRaw = raw
         peakTiltDeg = tiltDeg
-        controller.setLiveTracking(raw: raw, mapped: mapped)
-        controller.refreshTelemetry(raw: raw, tiltDeg: tiltDeg, force: true)
-        controller.emitDiag(kind: "DOWN", x: Double(pt.x), y: Double(pt.y), raw: raw, mapped: mapped, tiltDeg: tiltDeg)
+        peakRollDeg = rollDeg
+        lastRollDeg = rollDeg
+        controller.emitDiag(kind: "DOWN", x: Double(pt.x), y: Double(pt.y), raw: raw, mapped: mapped, tiltDeg: tiltDeg, rollDeg: rollDeg)
+
+        if samples.count > 1, let latest = appendCoalescedMoveSamples(samples.dropFirst(), strokeIndex: idx, controller: controller) {
+            controller.setLiveTracking(raw: latest.raw, mapped: latest.mapped)
+            controller.refreshTelemetry(raw: latest.raw, tiltDeg: latest.tiltDeg, force: true)
+        } else {
+            controller.setLiveTracking(raw: raw, mapped: mapped)
+            controller.refreshTelemetry(raw: raw, tiltDeg: tiltDeg, force: true)
+        }
         setNeedsDisplay()
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let t = touches.first, let controller, let idx = controller.activeStrokeIndex,
               idx < controller.strokes.count, bounds.width > 4.0, bounds.height > 4.0 else { return }
-        let pt = t.preciseLocation(in: self)
-        let dist = hypot(Double(pt.x - lastPoint.x), Double(pt.y - lastPoint.y))
-        if dist < 1.2 { return }
-        let now = CFAbsoluteTimeGetCurrent()
-        let dtMs = max(1.0, (now - lastPointTime) * 1000.0)
-        let (raw, tiltDeg) = resolveSample(for: t, isDown: false, dist: dist, dtMs: dtMs, controller: controller)
-        let mapped = PressureLabMath.mapPressure(raw: raw, gamma: controller.gamma, enabled: controller.pressureEnabled)
-        let nx = PressureLabMath.clamp(Double(pt.x / bounds.width), 0.0, 1.0)
-        let ny = PressureLabMath.clamp(Double(pt.y / bounds.height), 0.0, 1.0)
-        controller.strokes[idx].points.append(PressureStrokePoint(nx: nx, ny: ny, raw: raw, tiltDeg: tiltDeg))
-        if raw > peakRaw {
-            peakRaw = raw
-            peakTiltDeg = tiltDeg
-        }
-        lastPoint = pt
-        lastPointTime = now
-        controller.setLiveTracking(raw: raw, mapped: mapped)
-        controller.refreshTelemetry(raw: raw, tiltDeg: tiltDeg, force: false)
+        let samples = event?.coalescedTouches(for: t) ?? [t]
+        guard let latest = appendCoalescedMoveSamples(samples[...], strokeIndex: idx, controller: controller) else { return }
+        controller.setLiveTracking(raw: latest.raw, mapped: latest.mapped)
+        controller.refreshTelemetry(raw: latest.raw, tiltDeg: latest.tiltDeg, force: false)
         setNeedsDisplay()
     }
 
-    private func endTouch(_ touches: Set<UITouch>) {
-        guard let controller, controller.activeStrokeIndex != nil else { return }
-        let pt = touches.first?.preciseLocation(in: self) ?? lastPoint
+    private func endTouch(_ touches: Set<UITouch>, with event: UIEvent?, appendCoalesced: Bool) {
+        guard let controller, let idx = controller.activeStrokeIndex else { return }
+        var endPt = lastPoint
+        if let t = touches.first {
+            let samples = event?.coalescedTouches(for: t) ?? [t]
+            if appendCoalesced && idx < controller.strokes.count && bounds.width > 4.0 && bounds.height > 4.0 {
+                _ = appendCoalescedMoveSamples(samples[...], strokeIndex: idx, controller: controller)
+            }
+            endPt = (samples.last ?? t).preciseLocation(in: self)
+        }
         let peakMapped = PressureLabMath.mapPressure(raw: peakRaw, gamma: controller.gamma, enabled: controller.pressureEnabled)
-        controller.emitDiag(kind: "UP", x: Double(pt.x), y: Double(pt.y), raw: peakRaw, mapped: peakMapped, tiltDeg: peakTiltDeg)
+        controller.emitDiag(
+            kind: "UP",
+            x: Double(endPt.x),
+            y: Double(endPt.y),
+            raw: peakRaw,
+            mapped: peakMapped,
+            tiltDeg: peakTiltDeg,
+            rollDeg: peakRollDeg ?? lastRollDeg
+        )
         controller.activeStrokeIndex = nil
         controller.setLiveTracking(raw: nil, mapped: nil)
         controller.refreshTelemetry(raw: peakRaw, tiltDeg: peakTiltDeg, force: true)
         setNeedsDisplay()
     }
 
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { endTouch(touches) }
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { endTouch(touches) }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        endTouch(touches, with: event, appendCoalesced: true)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        endTouch(touches, with: event, appendCoalesced: false)
+    }
 
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext(), let controller else { return }

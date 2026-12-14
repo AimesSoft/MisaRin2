@@ -38,10 +38,11 @@ use misa_rin_protocol::misarin::{
     BlendMode, BrushPresetInfo, BrushShapeKind, CanvasAnchor, CanvasFilterMode, CanvasTool, ColorPickerMode,
     CubeExportFormat, CubeMaterialFace, CubeMaterialMode, CubeMaterialSlotState, CubeOverlayKind,
     CubeTextObjectState, DarkThemeTone, DialogKind, ExportDialogState, ExportModeKind, FilterKind,
-    FilterSessionState, FloatingCardState, NamedOption, PaletteExportFormat, PerspectiveMode,
-    PluginModalState, PreferenceItemId, PreferencesTab, ResampleMode, SelectionPenMode,
-    SelectionShape, ShapeVariant, SprayMode, State, StrokeSliderRange, SwallowColorLineMode,
-    SymmetryMode, TextAlign, TextOrientation, TextToolState, VectorPenMode, WorkspaceLayout,
+    FilterSessionState, FloatingCardState, NamedOption, PaletteExportFormat, PencilAction,
+    PerspectiveMode, PluginModalState, PreferenceItemId, PreferencesTab, ResampleMode,
+    SelectionPenMode, SelectionShape, ShapeVariant, SprayMode, State, StrokeSliderRange,
+    SwallowColorLineMode, SymmetryMode, TextAlign, TextOrientation, TextToolState, VectorPenMode,
+    WorkspaceLayout,
 };
 use serde_json::{json, Value};
 
@@ -56,7 +57,16 @@ use crate::{
         rebuild_palette_card_swatches, slider_range_to_pref, spray_mode_to_pref,
         step_ratio_by_delta, swallow_mode_from_pref, swallow_mode_to_pref, theme_to_pref,
         ClipboardPixels, CoreState, PendingOpacityTransaction, PendingPerspectiveTransaction,
-        PendingTextDraftTransaction,
+        PendingTextDraftTransaction, DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_STYLUS_ERASER,
+        DEVICE_TOUCH, GESTURE_PENCIL_DOUBLE_TAP, GESTURE_PENCIL_SQUEEZE,
+        GESTURE_PINCH_PAN_ROTATE, GESTURE_THREE_FINGER_TAP_REDO,
+        GESTURE_TWO_FINGER_FLICK_RESET, GESTURE_TWO_FINGER_TAP_UNDO, PENCIL_ACTION_DEFAULT,
+        PENCIL_ACTION_EYEDROPPER, PENCIL_ACTION_IGNORE, PENCIL_ACTION_SWITCH_ERASER,
+        PENCIL_ACTION_SWITCH_PREVIOUS, PENCIL_ACTION_TOGGLE_BRUSH_WHEEL,
+        PENCIL_ACTION_TOGGLE_COLOR_PANEL, PENCIL_ACTION_UNDO, PENCIL_INTERACTION_DOUBLE_TAP,
+        PENCIL_INTERACTION_SQUEEZE, PENCIL_PHASE_BEGAN, PENCIL_PHASE_CANCELLED,
+        PENCIL_PHASE_CHANGED, PENCIL_PHASE_ENDED, POINTER_CANCEL, POINTER_DOWN, POINTER_HOVER,
+        POINTER_MOVE, POINTER_UP,
     },
     cube3d_host::{apply_face_slot, default_cube_object, get_face_slot, Cube3dHost},
     document::{
@@ -157,6 +167,11 @@ struct OverlayFingerprint {
     hover_active: bool,
     hover_x_bits: u64,
     hover_y_bits: u64,
+    hover_z_bits: u64,
+    hover_tilt_x_bits: u64,
+    hover_tilt_y_bits: u64,
+    hover_barrel_rotation_deg_bits: u64,
+    hover_preview_enabled: bool,
     cursor_diam_bits: u64,
     selection_mask_ptr: usize,
     selection_preview_some: bool,
@@ -235,6 +250,11 @@ impl OverlayFingerprint {
             hover_active: core.hover_active,
             hover_x_bits: core.hover_x.to_bits(),
             hover_y_bits: core.hover_y.to_bits(),
+            hover_z_bits: core.hover_z.to_bits(),
+            hover_tilt_x_bits: core.hover_tilt_x.to_bits(),
+            hover_tilt_y_bits: core.hover_tilt_y.to_bits(),
+            hover_barrel_rotation_deg_bits: core.hover_barrel_rotation_deg.to_bits(),
+            hover_preview_enabled: core.apple_pencil_hover_preview_enabled,
             cursor_diam_bits,
             selection_mask_ptr: doc
                 .selection_mask
@@ -1505,6 +1525,9 @@ impl misarin::Commands for MisaRinEngine {
             if core.active_tool == CanvasTool::Text && tool != CanvasTool::Text {
                 let _ = core.commit_text_session();
                 core.hover_text_layer_id = None;
+            }
+            if core.active_tool != tool {
+                core.previous_tool = core.active_tool.clone();
             }
             if tool != CanvasTool::Eraser {
                 core.previous_non_eraser_tool = tool.clone();
@@ -9206,6 +9229,441 @@ impl misarin::Commands for MisaRinEngine {
                 .map_err(|e| CommandError::new("anime_pose_export_failed", e))
         })
     }
+
+    // =========================================================================
+    // Apple Pencil / Stylus Live Simulation & Preferences
+    // =========================================================================
+
+    #[allow(clippy::too_many_arguments)]
+    fn stylus_pointer_event(
+        &mut self,
+        kind: String,
+        x: f64,
+        y: f64,
+        pressure: f64,
+        tilt_x: f64,
+        tilt_y: f64,
+        barrel_rotation_deg: f64,
+        hover_z: f64,
+        altitude_deg: f64,
+        azimuth_deg: f64,
+        device: String,
+        modifiers: i64,
+        timestamp_ms: f64,
+    ) -> Result<(), CommandError> {
+        let kind_u32 = parse_stylus_pointer_kind(&kind)?;
+        let device_u32 = parse_stylus_device_type(&device)?;
+        let mods_u32 = modifiers.max(0) as u32;
+        self.with_core_raw(true, |core| {
+            let _ = core.handle_pointer_event_detailed_pencil(
+                kind_u32,
+                x,
+                y,
+                pressure,
+                tilt_x,
+                tilt_y,
+                barrel_rotation_deg,
+                hover_z,
+                altitude_deg,
+                azimuth_deg,
+                device_u32,
+                mods_u32,
+                timestamp_ms,
+            );
+            Ok(())
+        })
+    }
+
+    fn stylus_simulate_stroke(
+        &mut self,
+        samples_json: String,
+        device: String,
+        respect_palm_rejection: bool,
+    ) -> Result<(), CommandError> {
+        let default_device = parse_stylus_device_type(&device)?;
+        let samples = parse_stylus_stroke_samples(&samples_json, default_device)?;
+        if samples.is_empty() {
+            return Ok(());
+        }
+        self.with_core_raw(true, |core| {
+            let saved_touch = core.prefs.touch_drawing_enabled;
+            if !respect_palm_rejection {
+                core.prefs.touch_drawing_enabled = true;
+            }
+            let mut cur_ts = core.stylus_last_timestamp_ms.max(0.0);
+            let len = samples.len();
+            let mut saw_down = false;
+            let mut saw_end = false;
+            for (idx, s) in samples.iter().enumerate() {
+                if let Some(ts) = s.timestamp_ms {
+                    cur_ts = ts;
+                } else if let Some(dt) = s.dt_ms {
+                    cur_ts += dt.max(0.0);
+                } else {
+                    cur_ts += 8.0;
+                }
+                let kind = match s.kind {
+                    Some(k) => k,
+                    None => {
+                        if !saw_down {
+                            POINTER_DOWN
+                        } else if idx + 1 == len && len >= 2 {
+                            POINTER_UP
+                        } else {
+                            POINTER_MOVE
+                        }
+                    }
+                };
+                if kind == POINTER_DOWN {
+                    saw_down = true;
+                } else if matches!(kind, POINTER_UP | POINTER_CANCEL) {
+                    saw_end = true;
+                }
+                let _ = core.handle_pointer_event_detailed_pencil(
+                    kind,
+                    s.x,
+                    s.y,
+                    s.pressure,
+                    s.tilt_x,
+                    s.tilt_y,
+                    s.barrel_rotation_deg,
+                    s.hover_z,
+                    s.altitude_deg,
+                    s.azimuth_deg,
+                    s.device,
+                    s.modifiers,
+                    cur_ts,
+                );
+            }
+            // If a single unspecified sample was passed, auto-close with a matching POINTER_UP.
+            if saw_down && !saw_end && samples.last().is_some_and(|s| s.kind.is_none()) {
+                let last = &samples[len - 1];
+                let _ = core.handle_pointer_event_detailed_pencil(
+                    POINTER_UP,
+                    last.x,
+                    last.y,
+                    0.0,
+                    last.tilt_x,
+                    last.tilt_y,
+                    last.barrel_rotation_deg,
+                    0.0,
+                    last.altitude_deg,
+                    last.azimuth_deg,
+                    last.device,
+                    last.modifiers,
+                    cur_ts + 8.0,
+                );
+            }
+            core.prefs.touch_drawing_enabled = saved_touch;
+            Ok(())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stylus_pencil_interaction(
+        &mut self,
+        interaction: String,
+        preferred_action: String,
+        x: f64,
+        y: f64,
+        hover_z: f64,
+        altitude_deg: f64,
+        azimuth_deg: f64,
+        barrel_rotation_deg: f64,
+    ) -> Result<(), CommandError> {
+        let (interaction_kind, phase) = parse_pencil_interaction(&interaction)?;
+        let action_code = parse_pencil_preferred_action(&preferred_action)?;
+        let has_hover_pose = x.is_finite()
+            && y.is_finite()
+            && x >= 0.0
+            && y >= 0.0
+            && (x > 0.0
+                || y > 0.0
+                || (hover_z.is_finite() && hover_z > 0.0)
+                || (altitude_deg.is_finite() && altitude_deg >= 0.0)
+                || (barrel_rotation_deg.is_finite() && barrel_rotation_deg.abs() > 1e-6));
+        self.with_core_raw(true, |core| {
+            let _ = core.handle_pencil_interaction(
+                interaction_kind,
+                phase,
+                action_code,
+                has_hover_pose,
+                x,
+                y,
+                hover_z,
+                altitude_deg,
+                azimuth_deg,
+                barrel_rotation_deg,
+            );
+            Ok(())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn canvas_gesture(
+        &mut self,
+        gesture: String,
+        scale: f64,
+        rotation_deg: f64,
+        dx: f64,
+        dy: f64,
+        focal_dx: f64,
+        focal_dy: f64,
+    ) -> Result<(), CommandError> {
+        let kind = parse_canvas_gesture_kind(&gesture)?;
+        let rot_rad = if rotation_deg.is_finite() {
+            rotation_deg.to_radians()
+        } else {
+            0.0
+        };
+        self.with_core(true, |core| {
+            let _ = core.handle_gesture_at(kind, scale, rot_rad, dx, dy, focal_dx, focal_dy);
+            Ok(())
+        })
+    }
+
+    fn set_apple_pencil_prefs(
+        &mut self,
+        double_tap_action: PencilAction,
+        squeeze_action: PencilAction,
+        hover_preview_enabled: bool,
+        pencil_only_drawing: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.apple_pencil_double_tap_action = double_tap_action;
+            core.apple_pencil_squeeze_action = squeeze_action;
+            core.apple_pencil_hover_preview_enabled = hover_preview_enabled;
+            core.prefs.touch_drawing_enabled = !pencil_only_drawing;
+            core.active_doc_mut().mark_overlay_changed();
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+}
+
+struct SimulatedStylusSample {
+    x: f64,
+    y: f64,
+    pressure: f64,
+    tilt_x: f64,
+    tilt_y: f64,
+    altitude_deg: f64,
+    azimuth_deg: f64,
+    barrel_rotation_deg: f64,
+    hover_z: f64,
+    kind: Option<u32>,
+    device: u32,
+    modifiers: u32,
+    dt_ms: Option<f64>,
+    timestamp_ms: Option<f64>,
+}
+
+fn parse_stylus_pointer_kind(kind: &str) -> Result<u32, CommandError> {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "down" | "pointer_down" | "began" => Ok(POINTER_DOWN),
+        "move" | "pointer_move" | "moved" | "changed" => Ok(POINTER_MOVE),
+        "up" | "pointer_up" | "ended" => Ok(POINTER_UP),
+        "cancel" | "pointer_cancel" | "cancelled" | "canceled" => Ok(POINTER_CANCEL),
+        "hover" | "pointer_hover" => Ok(POINTER_HOVER),
+        other => Err(CommandError::invalid_params(format!(
+            "无效的指针事件类型: {other}（支持 down/move/up/cancel/hover）"
+        ))),
+    }
+}
+
+fn parse_stylus_device_type(device: &str) -> Result<u32, CommandError> {
+    match device.trim().to_ascii_lowercase().as_str() {
+        "" | "stylus" | "pencil" | "apple_pencil" | "pen" => Ok(DEVICE_STYLUS),
+        "mouse" => Ok(DEVICE_MOUSE),
+        "touch" | "finger" => Ok(DEVICE_TOUCH),
+        "stylus_eraser" | "eraser" | "pencil_eraser" => Ok(DEVICE_STYLUS_ERASER),
+        other => Err(CommandError::invalid_params(format!(
+            "无效的输入设备类型: {other}（支持 stylus/mouse/touch/stylus_eraser）"
+        ))),
+    }
+}
+
+fn parse_pencil_interaction(interaction: &str) -> Result<(u32, u32), CommandError> {
+    match interaction.trim().to_ascii_lowercase().as_str() {
+        "double_tap" | "doubletap" | "double_tap_ended" | "double_tap:ended" => {
+            Ok((PENCIL_INTERACTION_DOUBLE_TAP, PENCIL_PHASE_ENDED))
+        }
+        "double_tap_began" | "double_tap:began" => {
+            Ok((PENCIL_INTERACTION_DOUBLE_TAP, PENCIL_PHASE_BEGAN))
+        }
+        "double_tap_cancelled" | "double_tap_canceled" | "double_tap:cancelled" => {
+            Ok((PENCIL_INTERACTION_DOUBLE_TAP, PENCIL_PHASE_CANCELLED))
+        }
+        "squeeze" | "squeeze_ended" | "squeeze_end" | "squeeze:ended" => {
+            Ok((PENCIL_INTERACTION_SQUEEZE, PENCIL_PHASE_ENDED))
+        }
+        "squeeze_began" | "squeeze_begin" | "squeeze_start" | "squeeze:began" => {
+            Ok((PENCIL_INTERACTION_SQUEEZE, PENCIL_PHASE_BEGAN))
+        }
+        "squeeze_changed" | "squeeze_change" | "squeeze:changed" => {
+            Ok((PENCIL_INTERACTION_SQUEEZE, PENCIL_PHASE_CHANGED))
+        }
+        "squeeze_cancelled" | "squeeze_canceled" | "squeeze_cancel" | "squeeze:cancelled" => {
+            Ok((PENCIL_INTERACTION_SQUEEZE, PENCIL_PHASE_CANCELLED))
+        }
+        other => Err(CommandError::invalid_params(format!(
+            "无效的 Apple Pencil 交互类型: {other}（支持 double_tap/squeeze/squeeze_began/squeeze_changed/squeeze_ended/squeeze_cancelled）"
+        ))),
+    }
+}
+
+fn parse_pencil_preferred_action(action: &str) -> Result<u32, CommandError> {
+    match action.trim().to_ascii_lowercase().as_str() {
+        "" | "default" => Ok(PENCIL_ACTION_DEFAULT),
+        "switch_eraser" | "eraser" => Ok(PENCIL_ACTION_SWITCH_ERASER),
+        "switch_previous" | "previous" => Ok(PENCIL_ACTION_SWITCH_PREVIOUS),
+        "toggle_brush_wheel"
+        | "brush_wheel"
+        | "show_contextual_palette"
+        | "show_ink_attributes" => Ok(PENCIL_ACTION_TOGGLE_BRUSH_WHEEL),
+        "toggle_color_panel" | "color_panel" | "show_color_palette" => {
+            Ok(PENCIL_ACTION_TOGGLE_COLOR_PANEL)
+        }
+        "undo" => Ok(PENCIL_ACTION_UNDO),
+        "eyedropper" => Ok(PENCIL_ACTION_EYEDROPPER),
+        "ignore" | "none" => Ok(PENCIL_ACTION_IGNORE),
+        other => Err(CommandError::invalid_params(format!(
+            "无效的 Apple Pencil 动作: {other}"
+        ))),
+    }
+}
+
+fn parse_canvas_gesture_kind(gesture: &str) -> Result<u32, CommandError> {
+    match gesture.trim().to_ascii_lowercase().as_str() {
+        "pinch_pan_rotate" | "pinch" | "pan" | "rotate" | "transform" => {
+            Ok(GESTURE_PINCH_PAN_ROTATE)
+        }
+        "two_finger_tap_undo" | "undo" => Ok(GESTURE_TWO_FINGER_TAP_UNDO),
+        "three_finger_tap_redo" | "redo" => Ok(GESTURE_THREE_FINGER_TAP_REDO),
+        "two_finger_flick_reset" | "reset_view" | "reset" => Ok(GESTURE_TWO_FINGER_FLICK_RESET),
+        "pencil_double_tap" | "double_tap" => Ok(GESTURE_PENCIL_DOUBLE_TAP),
+        "pencil_squeeze" | "squeeze" => Ok(GESTURE_PENCIL_SQUEEZE),
+        other => Err(CommandError::invalid_params(format!(
+            "无效的画布手势类型: {other}（支持 pinch_pan_rotate/two_finger_tap_undo/three_finger_tap_redo/two_finger_flick_reset）"
+        ))),
+    }
+}
+
+fn parse_stylus_stroke_samples(
+    samples_json: &str,
+    default_device: u32,
+) -> Result<Vec<SimulatedStylusSample>, CommandError> {
+    let parsed: Value = serde_json::from_str(samples_json).map_err(|e| {
+        CommandError::invalid_params(format!("samples_json 解析失败: {e}"))
+    })?;
+    let arr = parsed.as_array().ok_or_else(|| {
+        CommandError::invalid_params("samples_json 必须是 JSON 数组")
+    })?;
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        match item {
+            Value::Array(tuple) => {
+                if tuple.len() < 2 {
+                    return Err(CommandError::invalid_params(format!(
+                        "第 {idx} 个简写采样点至少需要 [x, y]"
+                    )));
+                }
+                let x = tuple[0].as_f64().ok_or_else(|| {
+                    CommandError::invalid_params(format!("第 {idx} 个采样点 x 必须是数字"))
+                })?;
+                let y = tuple[1].as_f64().ok_or_else(|| {
+                    CommandError::invalid_params(format!("第 {idx} 个采样点 y 必须是数字"))
+                })?;
+                let pressure = tuple.get(2).and_then(Value::as_f64).unwrap_or(1.0);
+                out.push(SimulatedStylusSample {
+                    x,
+                    y,
+                    pressure,
+                    tilt_x: 0.0,
+                    tilt_y: 0.0,
+                    altitude_deg: -1.0,
+                    azimuth_deg: -1.0,
+                    barrel_rotation_deg: 0.0,
+                    hover_z: 0.0,
+                    kind: None,
+                    device: default_device,
+                    modifiers: 0,
+                    dt_ms: None,
+                    timestamp_ms: None,
+                });
+            }
+            Value::Object(map) => {
+                let x = map.get("x").and_then(Value::as_f64).ok_or_else(|| {
+                    CommandError::invalid_params(format!("第 {idx} 个采样点缺少有效数字字段 x"))
+                })?;
+                let y = map.get("y").and_then(Value::as_f64).ok_or_else(|| {
+                    CommandError::invalid_params(format!("第 {idx} 个采样点缺少有效数字字段 y"))
+                })?;
+                let kind = match map.get("kind").and_then(Value::as_str) {
+                    Some(k) if !k.trim().is_empty() => Some(parse_stylus_pointer_kind(k)?),
+                    _ => None,
+                };
+                let default_pressure = if matches!(kind, Some(POINTER_HOVER | POINTER_UP | POINTER_CANCEL)) {
+                    0.0
+                } else {
+                    1.0
+                };
+                let pressure = map
+                    .get("pressure")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(default_pressure);
+                let tilt_x = map.get("tilt_x").and_then(Value::as_f64).unwrap_or(0.0);
+                let tilt_y = map.get("tilt_y").and_then(Value::as_f64).unwrap_or(0.0);
+                let altitude_deg = map
+                    .get("altitude_deg")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(-1.0);
+                let azimuth_deg = map
+                    .get("azimuth_deg")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(-1.0);
+                let barrel_rotation_deg = map
+                    .get("barrel_rotation_deg")
+                    .or_else(|| map.get("roll_deg"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                let hover_z = map.get("hover_z").and_then(Value::as_f64).unwrap_or(0.0);
+                let device = match map.get("device").and_then(Value::as_str) {
+                    Some(d) if !d.trim().is_empty() => parse_stylus_device_type(d)?,
+                    _ => default_device,
+                };
+                let modifiers = map
+                    .get("modifiers")
+                    .and_then(Value::as_i64)
+                    .map(|m| m.max(0) as u32)
+                    .unwrap_or(0);
+                let dt_ms = map.get("dt_ms").and_then(Value::as_f64);
+                let timestamp_ms = map.get("timestamp_ms").and_then(Value::as_f64);
+                out.push(SimulatedStylusSample {
+                    x,
+                    y,
+                    pressure,
+                    tilt_x,
+                    tilt_y,
+                    altitude_deg,
+                    azimuth_deg,
+                    barrel_rotation_deg,
+                    hover_z,
+                    kind,
+                    device,
+                    modifiers,
+                    dt_ms,
+                    timestamp_ms,
+                });
+            }
+            _ => {
+                return Err(CommandError::invalid_params(format!(
+                    "第 {idx} 个采样点必须是对象或 [x, y, pressure] 数组"
+                )));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Install an in-process `bern::script::CliDispatcher` backed directly by this engine's `CoreState`.
@@ -10936,6 +11394,417 @@ mod platform_service_tests {
             engine.state().preferences.highlighted_item,
             PreferenceItemId::None
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    static PENCIL_BRIDGE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn apple_pencil_hover_pose_altitude_tilt_and_overlay_sync() {
+        let _bridge_guard = PENCIL_BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = test_temp_dir("pencil-hover-pose");
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        engine.new_canvas(128, 128).unwrap();
+
+        let ov_before = native_bridge::current_overlay_revision();
+        engine
+            .stylus_pointer_event(
+                "hover".into(),
+                48.0,
+                52.0,
+                0.0,
+                0.0,
+                0.0,
+                270.0, // wraps to -90.0
+                0.42,
+                30.0, // altitude 30 deg -> cos(30)=0.866025
+                60.0, // azimuth 60 deg -> (0.4330, 0.75)
+                "stylus".into(),
+                0,
+                100.0,
+            )
+            .unwrap();
+
+        assert!(
+            native_bridge::current_overlay_revision() > ov_before,
+            "stylus hover pose update must bump overlay revision"
+        );
+        let tel = &engine.state().stylus_telemetry;
+        assert!(tel.hover_active);
+        assert!((tel.hover_x - 48.0).abs() < 1e-6);
+        assert!((tel.hover_y - 52.0).abs() < 1e-6);
+        assert!((tel.hover_z - 0.42).abs() < 1e-6);
+        assert!((tel.hover_altitude_deg - 30.0).abs() < 1e-3);
+        assert!((tel.hover_azimuth_deg - 60.0).abs() < 1e-3);
+        assert!((tel.hover_tilt_x - (30.0f64.to_radians().cos() * 60.0f64.to_radians().cos())).abs() < 1e-4);
+        assert!((tel.hover_tilt_y - (30.0f64.to_radians().cos() * 60.0f64.to_radians().sin())).abs() < 1e-4);
+        assert!((tel.hover_barrel_rotation_deg - (-90.0)).abs() < 1e-6);
+        assert_eq!(tel.last_kind, "hover");
+        assert_eq!(tel.last_device, "stylus");
+        assert_eq!(tel.sample_count, 1);
+
+        // Verify reverse conversion (tilt -> altitude/azimuth) when altitude_deg < 0.
+        let (alt_rt, az_rt) =
+            crate::core_state::tilt_to_altitude_azimuth(tel.hover_tilt_x, tel.hover_tilt_y);
+        assert!((alt_rt - 30.0).abs() < 1e-3);
+        assert!((az_rt - 60.0).abs() < 1e-3);
+
+        // Verify overlay JSON cursor object carries all Apple Pencil fields.
+        let overlay: Value = {
+            let core = engine.shared_core();
+            let g = core.lock().unwrap();
+            serde_json::from_str(&g.build_overlay_json()).unwrap()
+        };
+        assert_eq!(overlay["cursor"]["visible"], true);
+        assert!((overlay["cursor"]["hover_z"].as_f64().unwrap() - 0.42).abs() < 1e-6);
+        assert!((overlay["cursor"]["altitude_deg"].as_f64().unwrap() - 30.0).abs() < 1e-3);
+        assert!((overlay["cursor"]["azimuth_deg"].as_f64().unwrap() - 60.0).abs() < 1e-3);
+        assert!((overlay["cursor"]["barrel_rotation_deg"].as_f64().unwrap() - (-90.0)).abs() < 1e-6);
+        assert_eq!(overlay["cursor"]["hover_preview_enabled"], true);
+
+        // Cancel clears hover_z and hides hover.
+        engine
+            .stylus_pointer_event(
+                "cancel".into(),
+                48.0,
+                52.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.42,
+                -1.0,
+                -1.0,
+                "stylus".into(),
+                0,
+                120.0,
+            )
+            .unwrap();
+        assert!(!engine.state().stylus_telemetry.hover_active);
+        assert_eq!(engine.state().stylus_telemetry.hover_z, 0.0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apple_pencil_simulate_stroke_and_palm_rejection() {
+        let _bridge_guard = PENCIL_BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = test_temp_dir("pencil-sim-stroke");
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        engine.new_canvas(128, 128).unwrap();
+        engine.set_primary_color_argb(0xFFCC_1122u32 as i64).unwrap();
+        engine.set_pen_size(12.0).unwrap();
+        engine.set_stylus_pressure(true, 1.5).unwrap();
+
+        // Enable pencil-only drawing (touch_drawing_enabled = false).
+        engine
+            .set_apple_pencil_prefs(
+                PencilAction::SwitchEraser,
+                PencilAction::ToggleBrushWheel,
+                true,
+                true,
+            )
+            .unwrap();
+        assert!(!engine.state().canvas_controls.touch_drawing_enabled);
+        assert!(engine.state().stylus_telemetry.hover_preview_enabled);
+
+        let count_ink = |eng: &MisaRinEngine| -> usize {
+            let core = eng.shared_core();
+            let g = core.lock().unwrap();
+            let doc = g.active_doc();
+            let idx = doc.layer_index(&doc.selected_layer_id).unwrap();
+            doc.layers[idx]
+                .pixels
+                .iter()
+                .filter(|&&p| ((p >> 24) & 0xff) > 16)
+                .count()
+        };
+
+        // Touch stroke with respect_palm_rejection = true must be rejected.
+        engine
+            .stylus_simulate_stroke(
+                "[[20, 20, 0.8], [60, 20, 0.8], [100, 20, 0.8]]".into(),
+                "touch".into(),
+                true,
+            )
+            .unwrap();
+        assert_eq!(count_ink(&engine), 0, "palm rejection must block touch stroke");
+
+        // Touch stroke with respect_palm_rejection = false draws WITHOUT disabling palm rejection.
+        engine
+            .stylus_simulate_stroke(
+                "[[20, 20, 0.8], [60, 20, 0.8], [100, 20, 0.8]]".into(),
+                "touch".into(),
+                false,
+            )
+            .unwrap();
+        assert!(count_ink(&engine) > 200, "simulated touch stroke should draw when palm rejection bypassed");
+        assert!(
+            !engine.state().canvas_controls.touch_drawing_enabled,
+            "touch_drawing_enabled preference must remain false"
+        );
+
+        // Object-array Apple Pencil stroke with altitude/azimuth/roll & diagnostics.
+        engine.add_layer().unwrap();
+        let samples = json!([
+            {"x": 24.0, "y": 64.0, "pressure": 0.4, "altitude_deg": 45.0, "azimuth_deg": 90.0, "barrel_rotation_deg": 225.0, "dt_ms": 8.0},
+            {"x": 64.0, "y": 64.0, "pressure": 0.9, "altitude_deg": 45.0, "azimuth_deg": 90.0, "barrel_rotation_deg": 270.0, "dt_ms": 8.0},
+            {"x": 104.0, "y": 64.0, "pressure": 0.5, "altitude_deg": 45.0, "azimuth_deg": 90.0, "barrel_rotation_deg": 315.0, "dt_ms": 8.0}
+        ])
+        .to_string();
+        engine
+            .stylus_simulate_stroke(samples, "stylus".into(), true)
+            .unwrap();
+        assert!(count_ink(&engine) > 200);
+        let tel = &engine.state().stylus_telemetry;
+        assert_eq!(tel.last_device, "stylus");
+        assert_eq!(tel.last_kind, "up");
+        assert!((tel.last_barrel_rotation_deg - (-45.0)).abs() < 1e-6);
+        assert!(
+            engine
+                .state()
+                .preferences
+                .stylus_diagnostics_log
+                .iter()
+                .any(|line| line.contains("roll=")),
+            "stylus diagnostics must include roll angle"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apple_pencil_interactions_double_tap_squeeze_and_gestures() {
+        let _bridge_guard = PENCIL_BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = test_temp_dir("pencil-interactions");
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        engine.new_canvas(128, 128).unwrap();
+        engine.set_primary_color_argb(0xFF11_88EEu32 as i64).unwrap();
+        engine.set_pen_size(14.0).unwrap();
+
+        // 1. Default Double-Tap -> SwitchEraser.
+        assert_eq!(engine.state().tools.active_tool, CanvasTool::Pen);
+        engine
+            .stylus_pencil_interaction(
+                "double_tap".into(),
+                "default".into(),
+                -1.0,
+                -1.0,
+                0.0,
+                -1.0,
+                -1.0,
+                0.0,
+            )
+            .unwrap();
+        assert_eq!(engine.state().tools.active_tool, CanvasTool::Eraser);
+        engine
+            .stylus_pencil_interaction(
+                "double_tap".into(),
+                "default".into(),
+                -1.0,
+                -1.0,
+                0.0,
+                -1.0,
+                -1.0,
+                0.0,
+            )
+            .unwrap();
+        assert_eq!(engine.state().tools.active_tool, CanvasTool::Pen);
+
+        // 2. SwitchPrevious between Pen and Spray.
+        engine.select_tool(CanvasTool::Spray).unwrap();
+        assert_eq!(engine.state().tools.active_tool, CanvasTool::Spray);
+        engine
+            .stylus_pencil_interaction(
+                "double_tap".into(),
+                "switch_previous".into(),
+                -1.0,
+                -1.0,
+                0.0,
+                -1.0,
+                -1.0,
+                0.0,
+            )
+            .unwrap();
+        assert_eq!(engine.state().tools.active_tool, CanvasTool::Pen);
+        engine
+            .stylus_pencil_interaction(
+                "double_tap".into(),
+                "switch_previous".into(),
+                -1.0,
+                -1.0,
+                0.0,
+                -1.0,
+                -1.0,
+                0.0,
+            )
+            .unwrap();
+        assert_eq!(engine.state().tools.active_tool, CanvasTool::Spray);
+        engine.select_tool(CanvasTool::Pen).unwrap();
+
+        // 3. Squeeze lifecycle: began -> squeeze_active=true, cancelled -> false (no toggle), ended -> toggles brush_wheel_open.
+        assert!(!engine.state().panels.brush_wheel_open);
+        engine
+            .stylus_pencil_interaction(
+                "squeeze_began".into(),
+                "show_contextual_palette".into(),
+                64.0,
+                64.0,
+                0.3,
+                60.0,
+                45.0,
+                190.0,
+            )
+            .unwrap();
+        assert!(engine.state().stylus_telemetry.squeeze_active);
+        assert!(!engine.state().panels.brush_wheel_open);
+        assert!((engine.state().stylus_telemetry.hover_barrel_rotation_deg - (-170.0)).abs() < 1e-6);
+
+        engine
+            .stylus_pencil_interaction(
+                "squeeze_cancelled".into(),
+                "show_contextual_palette".into(),
+                -1.0,
+                -1.0,
+                0.0,
+                -1.0,
+                -1.0,
+                0.0,
+            )
+            .unwrap();
+        assert!(!engine.state().stylus_telemetry.squeeze_active);
+        assert!(!engine.state().panels.brush_wheel_open);
+
+        engine
+            .stylus_pencil_interaction(
+                "squeeze".into(),
+                "show_ink_attributes".into(),
+                -1.0,
+                -1.0,
+                0.0,
+                -1.0,
+                -1.0,
+                0.0,
+            )
+            .unwrap();
+        assert!(engine.state().panels.brush_wheel_open);
+
+        // 4. Toggle color panel via show_color_palette alias.
+        let color_open_before = engine.state().panels.color_panel_open;
+        engine
+            .stylus_pencil_interaction(
+                "double_tap".into(),
+                "show_color_palette".into(),
+                -1.0,
+                -1.0,
+                0.0,
+                -1.0,
+                -1.0,
+                0.0,
+            )
+            .unwrap();
+        assert_eq!(engine.state().panels.color_panel_open, !color_open_before);
+
+        // 5. Draw stroke, test Eyedropper hover sampling, Undo action, and canvas gestures.
+        engine
+            .stylus_simulate_stroke("[[40, 40, 1.0], [80, 40, 1.0]]".into(), "stylus".into(), true)
+            .unwrap();
+        assert!(engine.state().can_undo);
+        engine.set_primary_color_argb(0xFF00_0000u32 as i64).unwrap();
+        engine
+            .stylus_pencil_interaction(
+                "double_tap".into(),
+                "eyedropper".into(),
+                60.0,
+                40.0,
+                0.15,
+                -1.0,
+                -1.0,
+                0.0,
+            )
+            .unwrap();
+        assert_eq!(
+            engine.state().color.primary_argb,
+            0x0011_88EE,
+            "eyedropper with hover pose must sample hovered canvas pixel"
+        );
+
+        engine
+            .stylus_pencil_interaction(
+                "double_tap".into(),
+                "undo".into(),
+                -1.0,
+                -1.0,
+                0.0,
+                -1.0,
+                -1.0,
+                0.0,
+            )
+            .unwrap();
+        assert!(engine.state().can_redo);
+
+        engine
+            .canvas_gesture("three_finger_tap_redo".into(), 1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+            .unwrap();
+        assert!(engine.state().can_undo);
+
+        engine
+            .canvas_gesture("pinch_pan_rotate".into(), 2.0, 30.0, 15.0, -10.0, 0.0, 0.0)
+            .unwrap();
+        assert!((engine.state().view.zoom - 2.0).abs() < 1e-3);
+        assert!((engine.state().view.rotation_deg - 30.0).abs() < 1e-3);
+
+        engine
+            .canvas_gesture("two_finger_flick_reset".into(), 1.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+            .unwrap();
+        assert!((engine.state().view.zoom - 1.0).abs() < 1e-3);
+        assert!(engine.state().view.rotation_deg.abs() < 1e-3);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apple_pencil_c_abi_bridge_pointer_and_interaction() {
+        let _bridge_guard = PENCIL_BRIDGE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = test_temp_dir("pencil-c-abi");
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        engine.new_canvas(128, 128).unwrap();
+        engine.bind_native_bridge();
+
+        let rc_hover = native_bridge::misarin_bridge_pointer_event_pencil(
+            POINTER_HOVER,
+            32.0,
+            44.0,
+            0.0,
+            0.0,
+            0.0,
+            300.0, // wraps to -60.0
+            0.25,
+            45.0,
+            180.0,
+            DEVICE_STYLUS,
+            0,
+            500.0,
+        );
+        assert_eq!(rc_hover, 1);
+
+        let rc_squeeze = native_bridge::misarin_bridge_pencil_interaction(
+            PENCIL_INTERACTION_SQUEEZE,
+            PENCIL_PHASE_ENDED,
+            PENCIL_ACTION_TOGGLE_BRUSH_WHEEL,
+            1,
+            32.0,
+            44.0,
+            0.25,
+            45.0,
+            180.0,
+            300.0,
+        );
+        assert_eq!(rc_squeeze, 1);
+        engine.wake();
+        assert!(engine.state().panels.brush_wheel_open);
+        assert!((engine.state().stylus_telemetry.hover_barrel_rotation_deg - (-60.0)).abs() < 1e-6);
 
         let _ = fs::remove_dir_all(&dir);
     }

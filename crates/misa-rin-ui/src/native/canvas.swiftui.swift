@@ -70,6 +70,37 @@ private func misarin_bridge_pointer_event_ext(
     _ timestampMs: Double
 ) -> Int32
 
+@_silgen_name("misarin_bridge_pointer_event_pencil")
+private func misarin_bridge_pointer_event_pencil(
+    _ kind: UInt32,
+    _ x: Double,
+    _ y: Double,
+    _ pressure: Double,
+    _ tiltX: Double,
+    _ tiltY: Double,
+    _ barrelRotationDeg: Double,
+    _ hoverZ: Double,
+    _ altitudeDeg: Double,
+    _ azimuthDeg: Double,
+    _ deviceType: UInt32,
+    _ modifiers: UInt32,
+    _ timestampMs: Double
+) -> Int32
+
+@_silgen_name("misarin_bridge_pencil_interaction")
+private func misarin_bridge_pencil_interaction(
+    _ interactionKind: UInt32,
+    _ phase: UInt32,
+    _ preferredAction: UInt32,
+    _ hasHoverPose: UInt32,
+    _ x: Double,
+    _ y: Double,
+    _ hoverZ: Double,
+    _ altitudeDeg: Double,
+    _ azimuthDeg: Double,
+    _ barrelRotationDeg: Double
+) -> Int32
+
 @_silgen_name("misarin_bridge_gesture")
 private func misarin_bridge_gesture(
     _ kind: UInt32,
@@ -387,6 +418,29 @@ private enum BridgeGestureKind {
     static let threeFingerTapRedo: UInt32 = 4
 }
 
+private enum BridgePencilInteraction {
+    static let doubleTap: UInt32 = 0
+    static let squeeze: UInt32 = 1
+}
+
+private enum BridgePencilPhase {
+    static let began: UInt32 = 0
+    static let changed: UInt32 = 1
+    static let ended: UInt32 = 2
+    static let cancelled: UInt32 = 3
+}
+
+private enum BridgePencilAction {
+    static let defaultAction: UInt32 = 0
+    static let switchEraser: UInt32 = 1
+    static let switchPrevious: UInt32 = 2
+    static let toggleBrushWheel: UInt32 = 3
+    static let toggleColorPanel: UInt32 = 4
+    static let undo: UInt32 = 5
+    static let eyedropper: UInt32 = 6
+    static let ignore: UInt32 = 7
+}
+
 // MARK: - Overlay JSON Model (Sendable)
 
 private struct CanvasOverlayPayload: Decodable, Sendable {
@@ -409,6 +463,13 @@ private struct CanvasOverlayPayload: Decodable, Sendable {
         let diameter: Double
         let resizing: Bool?
         let kind: String?
+        let hover_z: Double?
+        let tilt_x: Double?
+        let tilt_y: Double?
+        let altitude_deg: Double?
+        let azimuth_deg: Double?
+        let barrel_rotation_deg: Double?
+        let hover_preview_enabled: Bool?
     }
 
     struct PerspectiveLine: Decodable, Sendable {
@@ -2191,6 +2252,9 @@ private final class CanvasCursorLayerController {
     private struct ShapeKey: Equatable {
         let mode: UInt8 // 0 = hidden, 1 = brush ring, 2 = crosshair
         let radiusQ: Int
+        let hasTick: Bool
+        let tickAngleDegQ: Int // quantized to 1° in [0, 360)
+        let hoverZQ: Int       // quantized to 0.05 in [0, 20]
     }
 
     // Clipping container aligned strictly to `paintRect` (x >= 18, y >= 18) so large brush circles
@@ -2205,7 +2269,7 @@ private final class CanvasCursorLayerController {
     let rulerIndicatorXLayer = CALayer()
     let rulerIndicatorYLayer = CALayer()
 
-    private var lastShapeKey = ShapeKey(mode: 0, radiusQ: 0)
+    private var lastShapeKey = ShapeKey(mode: 0, radiusQ: 0, hasTick: false, tickAngleDegQ: 0, hoverZQ: 0)
     private var lastCursorVisible: Bool = false
     private var lastCursorPos = CGPoint(x: -10000, y: -10000)
     private var lastIndicatorXVisible: Bool = false
@@ -2301,6 +2365,9 @@ private final class CanvasCursorLayerController {
         var wantCursorVisible = false
         var wantMode: UInt8 = 0
         var wantRadiusQ = 0
+        var wantHasTick = false
+        var wantTickAngleDegQ = 0
+        var wantHoverZQ = 0
         var wantCursorPos = lastCursorPos
 
         if !renderer.suppressCursorOverlay, let ov = renderer.overlay {
@@ -2327,6 +2394,45 @@ private final class CanvasCursorLayerController {
                             : 1.0
                         let radius = max(0.5, CGFloat(screenDiam * 0.5))
                         wantRadiusQ = Int((radius * 4.0).rounded())
+
+                        if ov.cursor.hover_preview_enabled != false {
+                            let rawHoverZ = ov.cursor.hover_z ?? 0.0
+                            if rawHoverZ.isFinite && rawHoverZ > 0.001 {
+                                let clampedZ = min(max(rawHoverZ, 0.0), 1.0)
+                                wantHoverZQ = min(20, max(1, Int((clampedZ * 20.0).rounded())))
+                            }
+
+                            let rawRoll = ov.cursor.barrel_rotation_deg ?? 0.0
+                            let rollDeg = rawRoll.isFinite ? rawRoll : 0.0
+                            let hasRoll = abs(rollDeg) > 0.5
+
+                            let tx = ov.cursor.tilt_x ?? 0.0
+                            let ty = ov.cursor.tilt_y ?? 0.0
+                            let tiltMag = (tx.isFinite && ty.isFinite) ? hypot(tx, ty) : 0.0
+                            let altTilted = ov.cursor.altitude_deg.map { $0.isFinite && $0 < 88.0 } ?? false
+                            let hasTilt = tiltMag > 0.05 || altTilted
+
+                            if hasRoll || hasTilt {
+                                let baseAngleDeg: Double
+                                if hasRoll {
+                                    baseAngleDeg = rollDeg
+                                } else if let az = ov.cursor.azimuth_deg, az.isFinite, abs(az) > 1e-4 {
+                                    baseAngleDeg = az
+                                } else if tiltMag > 0.05 {
+                                    baseAngleDeg = atan2(ty, tx) * 180.0 / .pi
+                                } else {
+                                    baseAngleDeg = rollDeg
+                                }
+                                let viewRot = renderer.rotationDeg.isFinite ? renderer.rotationDeg : 0.0
+                                let combined = baseAngleDeg + viewRot
+                                if combined.isFinite {
+                                    let norm = ((combined.truncatingRemainder(dividingBy: 360.0)) + 360.0)
+                                        .truncatingRemainder(dividingBy: 360.0)
+                                    wantHasTick = true
+                                    wantTickAngleDegQ = Int(norm.rounded()) % 360
+                                }
+                            }
+                        }
                     } else {
                         wantMode = 2
                         wantRadiusQ = 0
@@ -2334,7 +2440,13 @@ private final class CanvasCursorLayerController {
                 }
             }
         }
-        let wantShapeKey = ShapeKey(mode: wantMode, radiusQ: wantRadiusQ)
+        let wantShapeKey = ShapeKey(
+            mode: wantMode,
+            radiusQ: wantRadiusQ,
+            hasTick: wantHasTick,
+            tickAngleDegQ: wantTickAngleDegQ,
+            hoverZQ: wantHoverZQ
+        )
 
         let wantIndXVisible: Bool
         let wantIndX: CGFloat
@@ -2388,66 +2500,112 @@ private final class CanvasCursorLayerController {
         CATransaction.setDisableActions(true)
 
         if shapeChanged {
-            if wantMode == 1 {
-                let radius = max(0.5, CGFloat(wantRadiusQ) * 0.25)
-                let outerRadius = radius + 1.0
-                let innerRadius = max(radius - 1.0, 0.0)
-                let whiteRings = CGMutablePath()
-                whiteRings.addEllipse(in: CGRect(
-                    x: -outerRadius,
-                    y: -outerRadius,
-                    width: outerRadius * 2.0,
-                    height: outerRadius * 2.0
-                ))
-                if innerRadius > 0.0 {
+            let pathChanged = (wantShapeKey.mode != lastShapeKey.mode)
+                || (wantShapeKey.radiusQ != lastShapeKey.radiusQ)
+                || (wantShapeKey.hasTick != lastShapeKey.hasTick)
+                || (wantShapeKey.tickAngleDegQ != lastShapeKey.tickAngleDegQ)
+            let opacityChanged = (wantShapeKey.hoverZQ != lastShapeKey.hoverZQ)
+                || (wantShapeKey.mode != lastShapeKey.mode)
+
+            if pathChanged {
+                if wantMode == 1 {
+                    let radius = max(0.5, CGFloat(wantRadiusQ) * 0.25)
+                    let outerRadius = radius + 1.0
+                    let innerRadius = max(radius - 1.0, 0.0)
+                    let whiteRings = CGMutablePath()
                     whiteRings.addEllipse(in: CGRect(
-                        x: -innerRadius,
-                        y: -innerRadius,
-                        width: innerRadius * 2.0,
-                        height: innerRadius * 2.0
+                        x: -outerRadius,
+                        y: -outerRadius,
+                        width: outerRadius * 2.0,
+                        height: outerRadius * 2.0
                     ))
-                    dotLayer.isHidden = true
-                } else {
-                    dotLayer.fillColor = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
-                    dotLayer.path = CGPath(rect: CGRect(x: -0.5, y: -0.5, width: 1.0, height: 1.0), transform: nil)
-                    dotLayer.isHidden = false
-                }
-                cursorLayer.path = whiteRings
-                cursorLayer.strokeColor = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
-                cursorLayer.lineWidth = 1.0
-                innerLayer.path = CGPath(
-                    ellipseIn: CGRect(
+                    if innerRadius > 0.0 {
+                        whiteRings.addEllipse(in: CGRect(
+                            x: -innerRadius,
+                            y: -innerRadius,
+                            width: innerRadius * 2.0,
+                            height: innerRadius * 2.0
+                        ))
+                        dotLayer.isHidden = true
+                    } else {
+                        dotLayer.fillColor = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                        dotLayer.path = CGPath(rect: CGRect(x: -0.5, y: -0.5, width: 1.0, height: 1.0), transform: nil)
+                        dotLayer.isHidden = false
+                    }
+
+                    let blackRing = CGMutablePath()
+                    blackRing.addEllipse(in: CGRect(
                         x: -radius,
                         y: -radius,
                         width: radius * 2.0,
                         height: radius * 2.0
-                    ),
-                    transform: nil
-                )
-                innerLayer.strokeColor = CGColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
-                innerLayer.lineWidth = 1.0
-            } else if wantMode == 2 {
-                let gap: CGFloat = 3.0
-                let arm: CGFloat = 10.0
-                let cross = CGMutablePath()
-                cross.move(to: CGPoint(x: -arm, y: 0))
-                cross.addLine(to: CGPoint(x: -gap, y: 0))
-                cross.move(to: CGPoint(x: gap, y: 0))
-                cross.addLine(to: CGPoint(x: arm, y: 0))
-                cross.move(to: CGPoint(x: 0, y: -arm))
-                cross.addLine(to: CGPoint(x: 0, y: -gap))
-                cross.move(to: CGPoint(x: 0, y: gap))
-                cross.addLine(to: CGPoint(x: 0, y: arm))
-                cursorLayer.path = cross
-                cursorLayer.strokeColor = CGColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.78)
-                cursorLayer.lineWidth = 2.5
-                innerLayer.path = cross
-                innerLayer.strokeColor = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.96)
-                innerLayer.lineWidth = 1.1
-                dotLayer.fillColor = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.96)
-                dotLayer.path = CGPath(ellipseIn: CGRect(x: -1.25, y: -1.25, width: 2.5, height: 2.5), transform: nil)
-                dotLayer.isHidden = false
+                    ))
+
+                    if wantShapeKey.hasTick {
+                        let rad = CGFloat(wantShapeKey.tickAngleDegQ) * .pi / 180.0
+                        let ux = cos(rad)
+                        let uy = sin(rad)
+                        let nx = -uy
+                        let ny = ux
+                        let tickLen = min(6.0, max(3.5, radius * 0.22))
+                        let r0 = radius
+                        let r1 = radius + tickLen
+
+                        // Subtle 1px black directional tick mark with crisp 1px white flanking outline.
+                        blackRing.move(to: CGPoint(x: ux * r0, y: uy * r0))
+                        blackRing.addLine(to: CGPoint(x: ux * r1, y: uy * r1))
+
+                        let wr0 = r0 + 0.5
+                        let wr1 = r1 + 0.8
+                        let lp0 = CGPoint(x: ux * wr0 + nx, y: uy * wr0 + ny)
+                        let lp1 = CGPoint(x: ux * wr1 + nx, y: uy * wr1 + ny)
+                        let rp1 = CGPoint(x: ux * wr1 - nx, y: uy * wr1 - ny)
+                        let rp0 = CGPoint(x: ux * wr0 - nx, y: uy * wr0 - ny)
+                        whiteRings.move(to: lp0)
+                        whiteRings.addLine(to: lp1)
+                        whiteRings.addLine(to: rp1)
+                        whiteRings.addLine(to: rp0)
+                    }
+
+                    cursorLayer.path = whiteRings
+                    cursorLayer.strokeColor = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                    cursorLayer.lineWidth = 1.0
+                    innerLayer.path = blackRing
+                    innerLayer.strokeColor = CGColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
+                    innerLayer.lineWidth = 1.0
+                } else if wantMode == 2 {
+                    let gap: CGFloat = 3.0
+                    let arm: CGFloat = 10.0
+                    let cross = CGMutablePath()
+                    cross.move(to: CGPoint(x: -arm, y: 0))
+                    cross.addLine(to: CGPoint(x: -gap, y: 0))
+                    cross.move(to: CGPoint(x: gap, y: 0))
+                    cross.addLine(to: CGPoint(x: arm, y: 0))
+                    cross.move(to: CGPoint(x: 0, y: -arm))
+                    cross.addLine(to: CGPoint(x: 0, y: -gap))
+                    cross.move(to: CGPoint(x: 0, y: gap))
+                    cross.addLine(to: CGPoint(x: 0, y: arm))
+                    cursorLayer.path = cross
+                    cursorLayer.strokeColor = CGColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.78)
+                    cursorLayer.lineWidth = 2.5
+                    innerLayer.path = cross
+                    innerLayer.strokeColor = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.96)
+                    innerLayer.lineWidth = 1.1
+                    dotLayer.fillColor = CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.96)
+                    dotLayer.path = CGPath(ellipseIn: CGRect(x: -1.25, y: -1.25, width: 2.5, height: 2.5), transform: nil)
+                    dotLayer.isHidden = false
+                }
             }
+
+            if opacityChanged {
+                if wantMode == 1 && wantShapeKey.hoverZQ > 0 {
+                    let z = Float(wantShapeKey.hoverZQ) * 0.05
+                    cursorLayer.opacity = max(0.45, 1.0 - z * 0.45)
+                } else {
+                    cursorLayer.opacity = 1.0
+                }
+            }
+
             lastShapeKey = wantShapeKey
         }
 
@@ -6819,6 +6977,8 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
     private var prevMultiSpan: CGFloat = 0
     private var prevMultiAngle: CGFloat = 0
     private var isMultiTouchGestureActive = false
+    private let pencilTapFeedback = UISelectionFeedbackGenerator()
+    private let pencilSqueezeFeedback = UIImpactFeedbackGenerator(style: .light)
 
     private var currentDisplayScale: CGFloat {
         let s = traitCollection.displayScale
@@ -7339,10 +7499,95 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         renderer.draw(in: ctx, viewSize: bounds.size, scale: currentDisplayScale)
     }
 
-    // MARK: UIPencilInteractionDelegate (Apple Pencil Double-Tap -> Toggle Pen/Eraser)
+    // MARK: UIPencilInteractionDelegate (Apple Pencil Double-Tap & Apple Pencil Pro Squeeze)
 
-    func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
-        if misarin_bridge_gesture(BridgeGestureKind.pencilDoubleTap, 1.0, 0.0, 0.0, 0.0) != 0 {
+    private func mapPencilPreferredAction(_ action: UIPencilPreferredAction) -> UInt32 {
+        switch action {
+        case .switchEraser:
+            return BridgePencilAction.switchEraser
+        case .switchPrevious:
+            return BridgePencilAction.switchPrevious
+        case .showColorPalette:
+            return BridgePencilAction.toggleColorPanel
+        case .showInkAttributes:
+            return BridgePencilAction.toggleBrushWheel
+        case .ignore:
+            return BridgePencilAction.ignore
+        default:
+            if #available(iOS 17.5, *) {
+                if action == .showContextualPalette {
+                    return BridgePencilAction.toggleBrushWheel
+                }
+            }
+            return BridgePencilAction.defaultAction
+        }
+    }
+
+    @available(iOS 17.5, *)
+    private func mapPencilPhase(_ phase: UIPencilInteraction.Phase) -> UInt32 {
+        switch phase {
+        case .began:
+            return BridgePencilPhase.began
+        case .changed:
+            return BridgePencilPhase.changed
+        case .ended:
+            return BridgePencilPhase.ended
+        case .cancelled:
+            return BridgePencilPhase.cancelled
+        @unknown default:
+            return BridgePencilPhase.ended
+        }
+    }
+
+    @available(iOS 17.5, *)
+    private func extractHoverPose(_ pose: UIPencilHoverPose?) -> (
+        hasPose: UInt32,
+        x: Double,
+        y: Double,
+        hoverZ: Double,
+        altitudeDeg: Double,
+        azimuthDeg: Double,
+        barrelRotationDeg: Double
+    ) {
+        guard let pose else {
+            return (0, 0.0, 0.0, 0.0, 90.0, 0.0, 0.0)
+        }
+        let canvasPt = renderer.viewToCanvas(pose.location, viewSize: bounds.size)
+        let rawZ = Double(pose.zOffset)
+        let hoverZ = rawZ.isFinite ? min(max(rawZ, 0.0), 1.0) : 0.0
+        let rawAlt = Double(pose.altitudeAngle) * 180.0 / .pi
+        let altDeg = rawAlt.isFinite ? min(max(rawAlt, 0.0), 90.0) : 90.0
+        let rawAz = Double(pose.azimuthAngle) * 180.0 / .pi
+        let azDeg = rawAz.isFinite ? rawAz : 0.0
+        let rawRoll = Double(pose.rollAngle) * 180.0 / .pi
+        let rollDeg = rawRoll.isFinite ? rawRoll : 0.0
+        return (1, Double(canvasPt.x), Double(canvasPt.y), hoverZ, altDeg, azDeg, rollDeg)
+    }
+
+    private func dispatchPencilInteraction(
+        kind: UInt32,
+        phase: UInt32,
+        preferredAction: UInt32,
+        hasHoverPose: UInt32,
+        x: Double,
+        y: Double,
+        hoverZ: Double,
+        altitudeDeg: Double,
+        azimuthDeg: Double,
+        barrelRotationDeg: Double
+    ) {
+        if misarin_bridge_pencil_interaction(
+            kind,
+            phase,
+            preferredAction,
+            hasHoverPose,
+            x,
+            y,
+            hoverZ,
+            altitudeDeg,
+            azimuthDeg,
+            barrelRotationDeg
+        ) != 0 {
             let res = renderer.pollAndSyncDetailed(force: false)
             requestRedraw(
                 metal: res.needsMetal,
@@ -7353,7 +7598,123 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         }
     }
 
+    // Fallback for iOS 17.0–17.4 (iOS 17.5+ routes through `pencilInteraction(_:didReceiveTap:)`).
+    func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+        let action = mapPencilPreferredAction(UIPencilInteraction.preferredTapAction)
+        if action != BridgePencilAction.ignore {
+            pencilTapFeedback.selectionChanged()
+        }
+        dispatchPencilInteraction(
+            kind: BridgePencilInteraction.doubleTap,
+            phase: BridgePencilPhase.ended,
+            preferredAction: action,
+            hasHoverPose: 0,
+            x: 0.0,
+            y: 0.0,
+            hoverZ: 0.0,
+            altitudeDeg: 90.0,
+            azimuthDeg: 0.0,
+            barrelRotationDeg: 0.0
+        )
+    }
+
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
+        let action = mapPencilPreferredAction(UIPencilInteraction.preferredTapAction)
+        let pose = extractHoverPose(tap.hoverPose)
+        if action != BridgePencilAction.ignore {
+            pencilTapFeedback.selectionChanged()
+        }
+        dispatchPencilInteraction(
+            kind: BridgePencilInteraction.doubleTap,
+            phase: BridgePencilPhase.ended,
+            preferredAction: action,
+            hasHoverPose: pose.hasPose,
+            x: pose.x,
+            y: pose.y,
+            hoverZ: pose.hoverZ,
+            altitudeDeg: pose.altitudeDeg,
+            azimuthDeg: pose.azimuthDeg,
+            barrelRotationDeg: pose.barrelRotationDeg
+        )
+    }
+
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+        let phase = mapPencilPhase(squeeze.phase)
+        let action = mapPencilPreferredAction(UIPencilInteraction.preferredSqueezeAction)
+        let pose = extractHoverPose(squeeze.hoverPose)
+        if squeeze.phase == .began {
+            pencilSqueezeFeedback.prepare()
+        } else if squeeze.phase == .ended && action != BridgePencilAction.ignore {
+            pencilSqueezeFeedback.impactOccurred(intensity: 0.7)
+        }
+        dispatchPencilInteraction(
+            kind: BridgePencilInteraction.squeeze,
+            phase: phase,
+            preferredAction: action,
+            hasHoverPose: pose.hasPose,
+            x: pose.x,
+            y: pose.y,
+            hoverZ: pose.hoverZ,
+            altitudeDeg: pose.altitudeDeg,
+            azimuthDeg: pose.azimuthDeg,
+            barrelRotationDeg: pose.barrelRotationDeg
+        )
+    }
+
     // MARK: Hover Cursor (Apple Pencil Hover / iPad Trackpad)
+
+    private func hoverPoseMetrics(for recognizer: UIHoverGestureRecognizer) -> (
+        tiltX: Double,
+        tiltY: Double,
+        barrelRotationDeg: Double,
+        hoverZ: Double,
+        altitudeDeg: Double,
+        azimuthDeg: Double
+    ) {
+        var hoverZ = 0.0
+        if #available(iOS 16.1, *) {
+            let rawZ = Double(recognizer.zOffset)
+            if rawZ.isFinite {
+                hoverZ = min(max(rawZ, 0.0), 1.0)
+            }
+        }
+
+        var tiltX = 0.0
+        var tiltY = 0.0
+        var altitudeDeg = 90.0
+        var azimuthDeg = 0.0
+        if #available(iOS 16.4, *) {
+            let unit = recognizer.azimuthUnitVector(in: self)
+            let altRad = Double(recognizer.altitudeAngle)
+            let azRad = Double(recognizer.azimuthAngle(in: self))
+            let hasPose = (abs(unit.dx) > 1e-4 || abs(unit.dy) > 1e-4 || altRad > 1e-4)
+            if hasPose {
+                if altRad.isFinite {
+                    altitudeDeg = min(max(altRad * 180.0 / .pi, 0.0), 90.0)
+                    let cosAlt = cos(altRad)
+                    let tx = Double(unit.dx) * cosAlt
+                    let ty = Double(unit.dy) * cosAlt
+                    if tx.isFinite { tiltX = tx }
+                    if ty.isFinite { tiltY = ty }
+                }
+                if azRad.isFinite {
+                    azimuthDeg = azRad * 180.0 / .pi
+                }
+            }
+        }
+
+        var barrelRotationDeg = 0.0
+        if #available(iOS 17.5, *) {
+            let rollDeg = Double(recognizer.rollAngle) * 180.0 / .pi
+            if rollDeg.isFinite {
+                barrelRotationDeg = rollDeg
+            }
+        }
+
+        return (tiltX, tiltY, barrelRotationDeg, hoverZ, altitudeDeg, azimuthDeg)
+    }
 
     @objc private func handleHover(_ recognizer: UIHoverGestureRecognizer) {
         switch recognizer.state {
@@ -7361,22 +7722,27 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             let pt = recognizer.location(in: self)
             renderer.hoverViewPoint = (pt.x >= CanvasSurfaceRenderer.rulerThickness
                 && pt.y >= CanvasSurfaceRenderer.rulerThickness) ? pt : nil
-            if renderer.hasMetalBackend {
-                cursorController.sync(renderer: renderer, viewSize: bounds.size)
-            }
             let canvasPt = renderer.viewToCanvas(pt, viewSize: bounds.size)
-            _ = misarin_bridge_pointer_event(
+            let pose = hoverPoseMetrics(for: recognizer)
+            _ = misarin_bridge_pointer_event_pencil(
                 BridgePointerKind.hover,
                 Double(canvasPt.x),
                 Double(canvasPt.y),
                 0.0,
-                0.0,
-                0.0,
+                pose.tiltX,
+                pose.tiltY,
+                pose.barrelRotationDeg,
+                pose.hoverZ,
+                pose.altitudeDeg,
+                pose.azimuthDeg,
                 BridgeDeviceType.stylus,
                 0,
                 CACurrentMediaTime() * 1000.0
             )
             let ov = renderer.refreshOverlayDetailed(force: false)
+            if renderer.hasMetalBackend {
+                cursorController.sync(renderer: renderer, viewSize: bounds.size)
+            }
             if ov.overlayChanged {
                 requestRedraw(
                     metal: ov.viewportChanged,
@@ -7392,12 +7758,16 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             if renderer.hasMetalBackend {
                 cursorController.sync(renderer: renderer, viewSize: bounds.size)
             }
-            _ = misarin_bridge_pointer_event(
+            _ = misarin_bridge_pointer_event_pencil(
                 BridgePointerKind.cancel,
                 0.0,
                 0.0,
                 0.0,
                 0.0,
+                0.0,
+                0.0,
+                0.0,
+                90.0,
                 0.0,
                 BridgeDeviceType.stylus,
                 0,
@@ -7433,17 +7803,29 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         guard touch.type == .pencil else { return (0.0, 0.0) }
         let unit = touch.azimuthUnitVector(in: self)
         let cosAlt = cos(Double(touch.altitudeAngle))
-        return (Double(unit.dx) * cosAlt, Double(unit.dy) * cosAlt)
+        let tx = Double(unit.dx) * cosAlt
+        let ty = Double(unit.dy) * cosAlt
+        return (tx.isFinite ? tx : 0.0, ty.isFinite ? ty : 0.0)
+    }
+
+    private func altitudeDegrees(for touch: UITouch) -> Double {
+        guard touch.type == .pencil else { return 90.0 }
+        let deg = Double(touch.altitudeAngle) * 180.0 / .pi
+        return deg.isFinite ? min(max(deg, 0.0), 90.0) : 90.0
+    }
+
+    private func azimuthDegrees(for touch: UITouch) -> Double {
+        guard touch.type == .pencil else { return 0.0 }
+        let deg = Double(touch.azimuthAngle(in: self)) * 180.0 / .pi
+        return deg.isFinite ? deg : 0.0
     }
 
     private func barrelRotationDegrees(for touch: UITouch) -> Double {
         guard touch.type == .pencil else { return 0.0 }
-        #if os(iOS)
         if #available(iOS 17.5, *) {
             let deg = Double(touch.rollAngle) * 180.0 / .pi
             return deg.isFinite ? deg : 0.0
         }
-        #endif
         return 0.0
     }
 
@@ -7466,12 +7848,14 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         let pressure = normalizedPressure(for: touch)
         let (tiltX, tiltY) = tiltComponents(for: touch)
         let barrelRotationDeg = barrelRotationDegrees(for: touch)
+        let altitudeDeg = altitudeDegrees(for: touch)
+        let azimuthDeg = azimuthDegrees(for: touch)
         let tsMs = touch.timestamp * 1000.0
         if kind == BridgePointerKind.down || kind == BridgePointerKind.move {
             lastDispatchTsMs = tsMs
             lastDispatchMediaMs = CACurrentMediaTime() * 1000.0
         }
-        _ = misarin_bridge_pointer_event_ext(
+        _ = misarin_bridge_pointer_event_pencil(
             kind,
             Double(canvasPt.x),
             Double(canvasPt.y),
@@ -7479,10 +7863,36 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             tiltX,
             tiltY,
             barrelRotationDeg,
+            0.0,
+            altitudeDeg,
+            azimuthDeg,
             dev,
             modifiers,
             tsMs
         )
+    }
+
+    override func touchesEstimatedPropertiesUpdated(_ touches: Set<UITouch>) {
+        super.touchesEstimatedPropertiesUpdated(touches)
+        guard let stroke = activeStrokeTouch, stroke.type == .pencil else { return }
+        let updated: UITouch?
+        if touches.contains(stroke) {
+            updated = stroke
+        } else if let estIdx = stroke.estimationUpdateIndex {
+            updated = touches.first { $0.type == .pencil && $0.estimationUpdateIndex == estIdx }
+        } else {
+            updated = nil
+        }
+        guard let sample = updated,
+              sample.phase != .ended,
+              sample.phase != .cancelled
+        else { return }
+        dispatchTouchSample(sample, kind: BridgePointerKind.move, event: nil)
+        if renderer.hasMetalBackend {
+            cursorController.sync(renderer: renderer, viewSize: bounds.size)
+        }
+        pendingBridgeSync = true
+        requestRedraw(metal: true, overlay: false, ruler: false, cursor: false)
     }
 
     private func multiTouchMetrics() -> (centroid: CGPoint, span: CGFloat, angle: CGFloat)? {
@@ -7498,47 +7908,46 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for t in touches where !activeTouchOrder.contains(t) {
-            activeTouchOrder.append(t)
+        let hasActivePencil = (activeStrokeTouch?.type == .pencil)
+            || (activeToolTouch?.type == .pencil)
+            || activeTouchOrder.contains(where: { $0.type == .pencil })
+        let incomingPencil = touches.first(where: { $0.type == .pencil })
+
+        // 1) Palm rejection while Apple Pencil is active: ignore any incoming non-Pencil touches
+        //    so a resting palm/finger can never cancel the Pencil stroke or enter multi-touch gestures.
+        if hasActivePencil && incomingPencil == nil {
+            return
         }
-        _ = renderer.refreshOverlayDetailed(force: false)
 
-        let isScreenHand = (renderer.activeTool == "hand")
-        let isScreenRotate = (renderer.activeTool == "rotate")
-
-        // Two or more finger touches -> cancel any accidental finger stroke / tool nav and begin multi-touch gesture.
-        if activeTouchOrder.count >= 2 && !touches.contains(where: { $0.type == .pencil }) {
-            if let stroke = activeStrokeTouch, stroke.type != .pencil {
-                dispatchTouchSample(stroke, kind: BridgePointerKind.cancel, event: event)
+        // 2) Apple Pencil (240Hz coalesced, or screen-space Hand/Rotate when active tool is hand/rotate).
+        //    If an accidental finger/palm stroke or gesture was already active, cancel it cleanly first.
+        if let pencil = incomingPencil {
+            if let prevStroke = activeStrokeTouch, prevStroke.type != .pencil {
+                dispatchTouchSample(prevStroke, kind: BridgePointerKind.cancel, event: event)
                 activeStrokeTouch = nil
             }
-            if activeToolTouch != nil {
+            if let prevTool = activeToolTouch, prevTool.type != .pencil {
                 activeToolTouch = nil
                 toolPanning = false
                 toolRotating = false
                 renderer.suppressCursorOverlay = false
             }
-            if !isMultiTouchGestureActive {
-                isMultiTouchGestureActive = true
-                multiTouchStartTime = CACurrentMediaTime()
-                multiTouchMovedDistance = 0
+            isMultiTouchGestureActive = false
+            multiTouchMaxCount = 0
+            multiTouchMovedDistance = 0
+            activeTouchOrder.removeAll { $0.type != .pencil }
+            if !activeTouchOrder.contains(pencil) {
+                activeTouchOrder.append(pencil)
             }
-            multiTouchMaxCount = max(multiTouchMaxCount, activeTouchOrder.count)
-            if let m = multiTouchMetrics() {
-                prevMultiCentroid = m.centroid
-                prevMultiSpan = m.span
-                prevMultiAngle = m.angle
-            }
-            return
-        }
 
-        // Apple Pencil (240Hz coalesced, or screen-space Hand/Rotate when active tool is hand/rotate).
-        if let pencil = touches.first(where: { $0.type == .pencil }) {
+            _ = renderer.refreshOverlayDetailed(force: false)
+            let isScreenHand = (renderer.activeTool == "hand")
+            let isScreenRotate = (renderer.activeTool == "rotate")
+
             let pLoc = pencil.preciseLocation(in: self)
             if pLoc.x < CanvasSurfaceRenderer.rulerThickness || pLoc.y < CanvasSurfaceRenderer.rulerThickness {
                 return
             }
-            isMultiTouchGestureActive = false
             if isScreenHand || isScreenRotate {
                 activeToolTouch = pencil
                 toolPanning = isScreenHand
@@ -7563,8 +7972,44 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             return
         }
 
+        for t in touches where !activeTouchOrder.contains(t) {
+            activeTouchOrder.append(t)
+        }
+        _ = renderer.refreshOverlayDetailed(force: false)
+
+        let isScreenHand = (renderer.activeTool == "hand")
+        let isScreenRotate = (renderer.activeTool == "rotate")
+
+        // Two or more finger touches -> cancel any accidental finger stroke / tool nav and begin multi-touch gesture.
+        if activeTouchOrder.count >= 2 {
+            if let stroke = activeStrokeTouch, stroke.type != .pencil {
+                dispatchTouchSample(stroke, kind: BridgePointerKind.cancel, event: event)
+                activeStrokeTouch = nil
+            }
+            if activeToolTouch != nil {
+                activeToolTouch = nil
+                toolPanning = false
+                toolRotating = false
+                renderer.suppressCursorOverlay = false
+            }
+            if !isMultiTouchGestureActive {
+                isMultiTouchGestureActive = true
+                multiTouchStartTime = CACurrentMediaTime()
+                multiTouchMovedDistance = 0
+            }
+            multiTouchMaxCount = max(multiTouchMaxCount, activeTouchOrder.count)
+            if let m = multiTouchMetrics() {
+                prevMultiCentroid = m.centroid
+                prevMultiSpan = m.span
+                prevMultiAngle = m.angle
+            }
+            return
+        }
+
         // Single finger touch: screen-space Hand/Rotate always works (navigation, not drawing);
-        // otherwise obey `touchDrawingEnabled` (palm/finger rejection when false).
+        // otherwise obey MisaRin2's explicit `touchDrawingEnabled` preference (which defaults to true
+        // so direct touch and iOS Simulator mouse drags work immediately, while still rejecting
+        // palms/fingers whenever an Apple Pencil stroke is active above or when touch drawing is turned off).
         if let finger = activeTouchOrder.first {
             let fLoc = finger.preciseLocation(in: self)
             if fLoc.x < CanvasSurfaceRenderer.rulerThickness || fLoc.y < CanvasSurfaceRenderer.rulerThickness {
@@ -7581,7 +8026,8 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
                 }
                 return
             }
-            if finger.type == .indirectPointer || renderer.touchDrawingEnabled || renderer.activeTool == "text" {
+            let canDirectTouchDraw = renderer.touchDrawingEnabled
+            if finger.type == .indirectPointer || canDirectTouchDraw || renderer.activeTool == "text" {
                 if isCanvasTextEditingActive() && finger.tapCount >= 2 {
                     let canvasPt = renderer.viewToCanvas(fLoc, viewSize: bounds.size)
                     if misarin_bridge_text_pointer_click(

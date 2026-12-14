@@ -246,6 +246,10 @@ pub fn desktop_workspace_body(
     ui! {
         Stack(variant: darkroom_root) {
             Column(gap: 0) {
+                if !window.menu_bar {
+                    in_app_menu_bar(app: app, windows: windows)
+                    Divider
+                }
                 document_tab_bar(app: app)
                 Divider
                 tool_options_bar(app: app)
@@ -324,27 +328,14 @@ pub fn tablet_workspace(
     ui! {
         Stack(variant: darkroom_root) {
             Column(gap: 0) {
+                if !window.menu_bar {
+                    in_app_menu_bar(app: app, windows: windows)
+                    Divider
+                }
                 Stack(variant: tab_strip, height: 32) {
                     Row(gap: 4, padding_x: 6, padding_y: 0, height: 32, align: center) {
-                        if !window.menu_bar {
-                            Tooltip(
-                                content: tr! {
-                                    "zh-Hans" => "主菜单",
-                                    "zh-Hant" => "主選單",
-                                    "en" => "Main Menu",
-                                    "ja" => "メインメニュー",
-                                    "ko" => "메인 메뉴"
-                                },
-                                detail: tr! {
-                                    "zh-Hans" => "打开文件、编辑、图像、图层、滤镜与视图等完整应用菜单。",
-                                    "zh-Hant" => "開啟檔案、編輯、圖像、圖層、濾鏡與檢視等完整應用選單。",
-                                    "en" => "Open the full application menu for File, Edit, Image, Layer, Filter, and View.",
-                                    "ja" => "ファイル・編集・画像・レイヤー・フィルター・表示の全メニューを開きます。",
-                                    "ko" => "파일, 편집, 이미지, 레이어, 필터 및 보기 등 전체 앱 메뉴를 엽니다."
-                                },
-                            ) {
-                                compact_main_menu(app: app, windows: windows)
-                            }
+                        if !window.fullscreen {
+                            WindowButtons(edge: leading)
                         }
                         tablet_document_tab_bar(app: app)
                         Tooltip(

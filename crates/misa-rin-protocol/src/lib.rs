@@ -656,6 +656,27 @@ pub mod misarin {
         StylusDiagnostics,
     }
 
+    /// Apple Pencil double-tap / squeeze configurable action.
+    #[value]
+    pub enum PencilAction {
+        #[label(tr! { "zh-Hans" => "跟随系统", "zh-Hant" => "跟隨系統", "en" => "System Default", "ja" => "システム設定", "ko" => "시스템 기본값" })]
+        Default,
+        #[label(tr! { "zh-Hans" => "切换橡皮擦", "zh-Hant" => "切換橡皮擦", "en" => "Switch Eraser", "ja" => "消しゴム切替", "ko" => "지우개 전환" })]
+        SwitchEraser,
+        #[label(tr! { "zh-Hans" => "切换上一工具", "zh-Hant" => "切換上一工具", "en" => "Switch Previous Tool", "ja" => "前のツールに切替", "ko" => "이전 도구 전환" })]
+        SwitchPrevious,
+        #[label(tr! { "zh-Hans" => "开关画笔转盘", "zh-Hant" => "開關畫筆轉盤", "en" => "Toggle Brush Wheel", "ja" => "ブラシホイール切替", "ko" => "브러시 휠 전환" })]
+        ToggleBrushWheel,
+        #[label(tr! { "zh-Hans" => "开关色盘面板", "zh-Hant" => "開關色盤面板", "en" => "Toggle Color Panel", "ja" => "カラーパネル切替", "ko" => "색상 패널 전환" })]
+        ToggleColorPanel,
+        #[label(tr! { "zh-Hans" => "撤销", "zh-Hant" => "還原", "en" => "Undo", "ja" => "取り消す", "ko" => "실행 취소" })]
+        Undo,
+        #[label(tr! { "zh-Hans" => "吸管", "zh-Hant" => "吸管", "en" => "Eyedropper", "ja" => "スポイト", "ko" => "스포이드" })]
+        Eyedropper,
+        #[label(tr! { "zh-Hans" => "无操作", "zh-Hant" => "無操作", "en" => "Ignore", "ja" => "無視", "ko" => "무시" })]
+        Ignore,
+    }
+
     /// All 14 modal dialogs + filter & Bedrock bake dialog routes.
     #[value]
     pub enum DialogKind {
@@ -2453,6 +2474,39 @@ pub mod misarin {
         pub layer_id: String,
     }
 
+    /// Live Apple Pencil & stylus telemetry, hover pose, and interaction preferences.
+    #[value]
+    pub struct StylusTelemetry {
+        pub hover_active: bool,
+        pub hover_x: f64,
+        pub hover_y: f64,
+        pub hover_z: f64,
+        pub hover_tilt_x: f64,
+        pub hover_tilt_y: f64,
+        pub hover_altitude_deg: f64,
+        pub hover_azimuth_deg: f64,
+        pub hover_barrel_rotation_deg: f64,
+        #[content]
+        pub last_kind: String,
+        #[content]
+        pub last_device: String,
+        pub last_raw_pressure: f64,
+        pub last_mapped_pressure: f64,
+        pub last_tilt_x: f64,
+        pub last_tilt_y: f64,
+        pub last_altitude_deg: f64,
+        pub last_azimuth_deg: f64,
+        pub last_barrel_rotation_deg: f64,
+        pub last_timestamp_ms: f64,
+        pub sample_count: i64,
+        #[content]
+        pub last_interaction: String,
+        pub squeeze_active: bool,
+        pub double_tap_action: PencilAction,
+        pub squeeze_action: PencilAction,
+        pub hover_preview_enabled: bool,
+    }
+
     #[state]
     pub struct State {
         /// Active document display name.
@@ -2587,6 +2641,8 @@ pub mod misarin {
         pub bedrock_actions: BedrockActionsModalState,
         /// Anime 3D reference model & lighting studio state.
         pub anime_pose: AnimePoseState,
+        /// Live Apple Pencil & stylus telemetry, hover pose, and interaction preferences.
+        pub stylus_telemetry: StylusTelemetry,
     }
 
     // =========================================================================
@@ -4241,6 +4297,67 @@ pub mod misarin {
         fn host3d_anime_pose_bake_insert_to_canvas(&mut self) -> Result<(), CommandError>;
         /// Export the baked Anime Pose 3D view to a PNG file path.
         fn host3d_anime_pose_export_png(&mut self, path: String) -> Result<(), CommandError>;
+
+        // --- Apple Pencil / Stylus Live Simulation & Preferences ---
+        /// Dispatch a real-time pointer / stylus / hover event through the full painting pipeline.
+        #[allow(clippy::too_many_arguments)]
+        fn stylus_pointer_event(
+            &mut self,
+            kind: String,
+            x: f64,
+            y: f64,
+            pressure: f64,
+            tilt_x: f64,
+            tilt_y: f64,
+            barrel_rotation_deg: f64,
+            hover_z: f64,
+            altitude_deg: f64,
+            azimuth_deg: f64,
+            device: String,
+            modifiers: i64,
+            timestamp_ms: f64,
+        ) -> Result<(), CommandError>;
+        /// Simulate a complete stylus/touch stroke from a JSON sample array through the real pointer pipeline.
+        fn stylus_simulate_stroke(
+            &mut self,
+            samples_json: String,
+            device: String,
+            respect_palm_rejection: bool,
+        ) -> Result<(), CommandError>;
+        /// Dispatch an Apple Pencil double-tap or Pro squeeze interaction event with optional hover pose.
+        #[allow(clippy::too_many_arguments)]
+        fn stylus_pencil_interaction(
+            &mut self,
+            interaction: String,
+            preferred_action: String,
+            x: f64,
+            y: f64,
+            hover_z: f64,
+            altitude_deg: f64,
+            azimuth_deg: f64,
+            barrel_rotation_deg: f64,
+        ) -> Result<(), CommandError>;
+        /// Dispatch a canvas multi-touch gesture (pinch/pan/rotate, two-finger tap undo, three-finger tap redo, two-finger flick reset).
+        #[allow(clippy::too_many_arguments)]
+        fn canvas_gesture(
+            &mut self,
+            gesture: String,
+            scale: f64,
+            rotation_deg: f64,
+            dx: f64,
+            dy: f64,
+            focal_dx: f64,
+            focal_dy: f64,
+        ) -> Result<(), CommandError>;
+        /// Configure Apple Pencil double-tap/squeeze actions, hover preview, and pencil-only drawing mode.
+        #[idempotent]
+        fn set_apple_pencil_prefs(
+            &mut self,
+            double_tap_action: PencilAction,
+            squeeze_action: PencilAction,
+            hover_preview_enabled: bool,
+            pencil_only_drawing: bool,
+        ) -> Result<(), CommandError>;
     }
 
     #[queries]

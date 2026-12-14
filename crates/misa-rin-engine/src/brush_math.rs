@@ -1072,6 +1072,24 @@ fn wrap_range(v: f64, min: f64, max: f64) -> f64 {
     min + (v - min).rem_euclid(span)
 }
 
+/// Wrap any finite barrel rotation angle in degrees into `(-180.0, 180.0]`.
+/// Non-finite inputs (`NaN`, `±inf`) return `0.0`.
+#[inline]
+pub fn normalize_barrel_rotation_deg(deg: f64) -> f64 {
+    if !deg.is_finite() {
+        return 0.0;
+    }
+    let mut wrapped = (deg + 180.0).rem_euclid(360.0) - 180.0;
+    if wrapped <= -180.0 {
+        wrapped += 360.0;
+    }
+    if wrapped == 0.0 {
+        0.0
+    } else {
+        wrapped
+    }
+}
+
 #[inline]
 fn eval_single_sensor(cfg: &SensorCurveConfig, info: &StrokeSampleInfo) -> f64 {
     let raw = match cfg.sensor {
@@ -1083,7 +1101,9 @@ fn eval_single_sensor(cfg: &SensorCurveConfig, info: &StrokeSampleInfo) -> f64 {
         DynamicsSensorId::TiltDirection => {
             -1.0 + 2.0 * compute_tilt_direction(info.x_tilt_deg, info.y_tilt_deg, cfg.param)
         }
-        DynamicsSensorId::Rotation => (info.barrel_rotation_deg / 180.0).clamp(-1.0, 1.0),
+        DynamicsSensorId::Rotation => {
+            (normalize_barrel_rotation_deg(info.barrel_rotation_deg) / 180.0).clamp(-1.0, 1.0)
+        }
         DynamicsSensorId::DrawingAngle => {
             wrap_unit(0.5 + info.drawing_angle_rad / TAU + cfg.param / 360.0)
         }
@@ -1656,5 +1676,60 @@ mod tests {
         assert_eq!(green >> 24, 0xCC);
         assert_eq!((green >> 8) & 0xff, 255);
         assert_eq!((green >> 16) & 0xff, 0);
+    }
+
+    #[test]
+    fn test_normalize_barrel_rotation_deg_and_rotation_sensor_wrap() {
+        assert_eq!(normalize_barrel_rotation_deg(0.0), 0.0);
+        assert_eq!(normalize_barrel_rotation_deg(-0.0), 0.0);
+        assert_eq!(normalize_barrel_rotation_deg(90.0), 90.0);
+        assert_eq!(normalize_barrel_rotation_deg(-90.0), -90.0);
+        assert_eq!(normalize_barrel_rotation_deg(180.0), 180.0);
+        assert_eq!(normalize_barrel_rotation_deg(-180.0), 180.0);
+        assert!((normalize_barrel_rotation_deg(270.0) - (-90.0)).abs() < 1e-9);
+        assert!((normalize_barrel_rotation_deg(360.0) - 0.0).abs() < 1e-9);
+        assert!((normalize_barrel_rotation_deg(450.0) - 90.0).abs() < 1e-9);
+        assert!((normalize_barrel_rotation_deg(-270.0) - 90.0).abs() < 1e-9);
+        assert!((normalize_barrel_rotation_deg(540.0) - 180.0).abs() < 1e-9);
+        assert_eq!(normalize_barrel_rotation_deg(f64::NAN), 0.0);
+        assert_eq!(normalize_barrel_rotation_deg(f64::INFINITY), 0.0);
+        assert_eq!(normalize_barrel_rotation_deg(f64::NEG_INFINITY), 0.0);
+
+        // Verify Apple Pencil Pro 0..360 roll angles wrap smoothly instead of clamping at 180 deg.
+        let opt = DynamicsCurveOption {
+            enabled: true,
+            use_curve: true,
+            strength_value: 1.0,
+            curve_mode: CurveCombineMode::Multiply,
+            sensors: vec![SensorCurveConfig {
+                sensor: DynamicsSensorId::Rotation,
+                enabled: true,
+                curve: CubicCurve::identity(),
+                param: 0.0,
+            }],
+        };
+        let info_neg90 = StrokeSampleInfo {
+            barrel_rotation_deg: -90.0,
+            ..StrokeSampleInfo::default()
+        };
+        let info_270 = StrokeSampleInfo {
+            barrel_rotation_deg: 270.0,
+            ..StrokeSampleInfo::default()
+        };
+        let info_180 = StrokeSampleInfo {
+            barrel_rotation_deg: 180.0,
+            ..StrokeSampleInfo::default()
+        };
+        let rot_neg90 = opt.compute_rotation_rad(&info_neg90);
+        let rot_270 = opt.compute_rotation_rad(&info_270);
+        let rot_180 = opt.compute_rotation_rad(&info_180);
+        assert!(
+            (rot_270 - rot_neg90).abs() < 1e-6,
+            "270 deg roll must equal -90 deg roll: rot_270={rot_270}, rot_neg90={rot_neg90}"
+        );
+        assert!(
+            (rot_270 - rot_180).abs() > 0.5,
+            "270 deg roll must NOT clamp to 180 deg: rot_270={rot_270}, rot_180={rot_180}"
+        );
     }
 }

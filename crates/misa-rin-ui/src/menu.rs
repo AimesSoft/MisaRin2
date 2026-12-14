@@ -1,5 +1,5 @@
-//! Cascading top-left main menu for tablet/phone (`!window.menu_bar` & touch)
-//! plus the phone/tablet Command Palette search modal.
+//! In-app horizontal menu bar for iPad fullscreen (`!window.menu_bar`),
+//! cascading top-left main menu for phone (`compact`), and the Command Palette modal.
 
 use crate::state::{CommandCategory, StudioDraft};
 use crate::AppWindows;
@@ -8,8 +8,629 @@ use misa_rin_protocol::misarin::{
     self, DialogKind, FilterKind, PerspectiveMode, WorkspaceLayout,
 };
 
-/// Top-left cascading main menu shown on iPad / iPhone (and whenever no OS menu bar is present).
-/// Mirrors the 11-group desktop `MenuBar` structure cleanly with native `Menu` controls.
+/// Full horizontal in-app menu bar rendered on iPad when no system menu bar is active (`!window.menu_bar`).
+/// Automatically hides when entering iPadOS multi-window mode (`window.menu_bar == true`).
+/// Uses native `Menu` controls (`style: icon` without an icon -> flat borderless text trigger)
+/// aligned with MisaRin2's sharp monochrome darkroom aesthetic.
+#[component]
+pub fn in_app_menu_bar(
+    app: misarin::Client,
+    windows: AppWindows,
+    #[session] draft: StudioDraft,
+) -> impl View {
+    ui! {
+        Stack(variant: tab_strip, height: 28) {
+            ScrollView(axis: horizontal, indicators: hidden) {
+                Row(gap: 2, padding_x: 6, padding_y: 0, height: 28, align: center) {
+                    // 1. File
+                    Row(padding_x: 6, height: 24, align: center) {
+                        Menu(
+                            id: iamb_file,
+                            label: tr! {
+                                "zh-Hans" => "文件",
+                                "zh-Hant" => "檔案",
+                                "en" => "File",
+                                "ja" => "ファイル",
+                                "ko" => "파일"
+                            },
+                            style: icon,
+                            height: 24,
+                        ) {
+                            MenuItem(
+                                id: iamb_new,
+                                label: tr! { "zh-Hans" => "新建画布…", "zh-Hant" => "新建畫布…", "en" => "New Canvas…", "ja" => "新規キャンバス…", "ko" => "새 캔버스…" },
+                                icon: "assets/icons/layer_new.svg",
+                            ) => app.open_dialog(DialogKind::NewCanvas)
+                            MenuItem(
+                                id: iamb_open,
+                                label: tr! { "zh-Hans" => "打开文件…", "zh-Hant" => "開啟檔案…", "en" => "Open File…", "ja" => "ファイルを開く…", "ko" => "파일 열기…" },
+                                icon: "assets/icons/folder.svg",
+                                pick: draft.open_file,
+                                files: ".rin .psd .sai2 picture .svg .gpl .ase .aseprite",
+                            ) => draft.open_pick_trigger.add(1)
+                            MenuItem(
+                                id: iamb_recent,
+                                label: tr! { "zh-Hans" => "最近项目…", "zh-Hant" => "最近專案…", "en" => "Recent Projects…", "ja" => "最近使った項目…", "ko" => "최근 프로젝트…" },
+                                icon: "assets/icons/clock_history.svg",
+                            ) => app.open_dialog(DialogKind::RecentProjects)
+                            MenuItem(
+                                id: iamb_autosave,
+                                label: tr! { "zh-Hans" => "自动保存管理器…", "zh-Hant" => "自動儲存管理…", "en" => "Autosave Manager…", "ja" => "自動保存管理…", "ko" => "자동 저장 관리…" },
+                                icon: "assets/icons/archive.svg",
+                            ) => app.open_dialog(DialogKind::AutosaveManager)
+                            Divider
+                            MenuItem(
+                                id: iamb_save,
+                                label: tr! { "zh-Hans" => "保存工程 (.rin)", "zh-Hant" => "儲存專案 (.rin)", "en" => "Save (.rin)", "ja" => "保存 (.rin)", "ko" => "저장 (.rin)" },
+                                icon: "assets/icons/save_disk.svg",
+                            ) => app.save_project()
+                            MenuItem(
+                                id: iamb_save_as,
+                                label: tr! { "zh-Hans" => "另存为 (.rin)…", "zh-Hant" => "另存新檔 (.rin)…", "en" => "Save As (.rin)…", "ja" => "別名で保存 (.rin)…", "ko" => "다른 이름으로 저장 (.rin)…" },
+                                save: draft.save_project_path,
+                                suggested_name: tr! { "zh-Hans" => "project.rin", "zh-Hant" => "project.rin", "en" => "project.rin", "ja" => "project.rin", "ko" => "project.rin" },
+                            ) => app.save_project_as(draft.save_project_path)
+                            MenuItem(
+                                id: iamb_export,
+                                label: tr! { "zh-Hans" => "导出作品…", "zh-Hant" => "匯出作品…", "en" => "Export Artwork…", "ja" => "書き出し…", "ko" => "내보내기…" },
+                                icon: "assets/icons/export.svg",
+                            ) => app.open_dialog(DialogKind::Export)
+                            MenuItem(
+                                id: iamb_export_psd,
+                                label: tr! { "zh-Hans" => "导出 PSD…", "zh-Hant" => "匯出 PSD…", "en" => "Export PSD…", "ja" => "PSD 書き出し…", "ko" => "PSD 내보내기…" },
+                                save: draft.export_psd_path,
+                                suggested_name: tr! { "zh-Hans" => "artwork.psd", "zh-Hant" => "artwork.psd", "en" => "artwork.psd", "ja" => "artwork.psd", "ko" => "artwork.psd" },
+                            ) => app.export_psd(draft.export_psd_path)
+                            MenuItem(
+                                id: iamb_export_sai2,
+                                label: tr! { "zh-Hans" => "导出 SAI2…", "zh-Hant" => "匯出 SAI2…", "en" => "Export SAI2…", "ja" => "SAI2 書き出し…", "ko" => "SAI2 내보내기…" },
+                                save: draft.export_sai2_path,
+                                suggested_name: tr! { "zh-Hans" => "artwork.sai2", "zh-Hant" => "artwork.sai2", "en" => "artwork.sai2", "ja" => "artwork.sai2", "ko" => "artwork.sai2" },
+                            ) => app.export_sai2(draft.export_sai2_path)
+                            Divider
+                            MenuItem(
+                                id: iamb_batch,
+                                label: tr! { "zh-Hans" => "批处理…", "zh-Hant" => "批次處理…", "en" => "Batch…", "ja" => "バッチ…", "ko" => "일괄 처리…" },
+                                icon: "assets/icons/play.svg",
+                            ) => app.open_dialog(DialogKind::BatchProcess)
+                            Divider
+                            MenuItem(
+                                id: iamb_close_tab,
+                                label: tr! { "zh-Hans" => "关闭当前标签", "zh-Hant" => "關閉目前分頁", "en" => "Close Tab", "ja" => "タブを閉じる", "ko" => "탭 닫기" },
+                            ) => app.close_tab(app.active_tab_id)
+                        }
+                    }
+
+                    // 2. Edit
+                    Row(padding_x: 6, height: 24, align: center) {
+                        Menu(
+                            id: iamb_edit,
+                            label: tr! {
+                                "zh-Hans" => "编辑",
+                                "zh-Hant" => "編輯",
+                                "en" => "Edit",
+                                "ja" => "編集",
+                                "ko" => "편집"
+                            },
+                            style: icon,
+                            height: 24,
+                        ) {
+                            MenuItem(
+                                id: iamb_undo,
+                                label: tr! { "zh-Hans" => "撤销", "zh-Hant" => "還原", "en" => "Undo", "ja" => "取り消す", "ko" => "실행 취소" },
+                                icon: "assets/icons/undo.svg",
+                                enabled: app.can_undo,
+                            ) => app.undo()
+                            MenuItem(
+                                id: iamb_redo,
+                                label: tr! { "zh-Hans" => "重做", "zh-Hant" => "重做", "en" => "Redo", "ja" => "やり直す", "ko" => "다시 실행" },
+                                icon: "assets/icons/redo.svg",
+                                enabled: app.can_redo,
+                            ) => app.redo()
+                            Divider
+                            MenuItem(
+                                id: iamb_cut,
+                                label: tr! { "zh-Hans" => "剪切", "zh-Hant" => "剪下", "en" => "Cut", "ja" => "切り取り", "ko" => "잘라내기" },
+                                icon: "assets/icons/scissors.svg",
+                                enabled: !app.text_tool.session_active,
+                            ) => app.cut_selection()
+                            MenuItem(
+                                id: iamb_copy,
+                                label: tr! { "zh-Hans" => "复制", "zh-Hant" => "複製", "en" => "Copy", "ja" => "コピー", "ko" => "복사" },
+                                icon: "assets/icons/layer_duplicate.svg",
+                                enabled: !app.text_tool.session_active,
+                            ) => app.copy_selection()
+                            MenuItem(
+                                id: iamb_paste,
+                                label: tr! { "zh-Hans" => "粘贴为新图层", "zh-Hant" => "貼上為新圖層", "en" => "Paste as New Layer", "ja" => "新規レイヤーに貼り付け", "ko" => "새 레이어로 붙여넣기" },
+                                enabled: !app.text_tool.session_active,
+                            ) => app.paste_as_new_layer()
+                            MenuItem(
+                                id: iamb_del_sel,
+                                label: tr! { "zh-Hans" => "删除选区像素", "zh-Hant" => "刪除選區像素", "en" => "Delete Selection Pixels", "ja" => "選択範囲を削除", "ko" => "선택 영역 삭제" },
+                                enabled: app.selection.has_selection && !app.text_tool.session_active,
+                            ) => app.delete_selection_pixels()
+                            Divider
+                            MenuItem(
+                                id: iamb_free_transform,
+                                label: tr! { "zh-Hans" => "自由变换", "zh-Hant" => "自由變形", "en" => "Free Transform", "ja" => "自由変形", "ko" => "자유 변형" },
+                                enabled: !app.text_tool.session_active,
+                            ) => app.begin_free_transform()
+                            Divider
+                            MenuItem(
+                                id: iamb_edit_prefs,
+                                label: tr! { "zh-Hans" => "偏好设置…", "zh-Hant" => "偏好設定…", "en" => "Preferences…", "ja" => "環境設定…", "ko" => "환경설정…" },
+                                icon: "assets/icons/settings.svg",
+                            ) => app.open_dialog(DialogKind::Preferences)
+                        }
+                    }
+
+                    // 3. Image
+                    Row(padding_x: 6, height: 24, align: center) {
+                        Menu(
+                            id: iamb_image,
+                            label: tr! {
+                                "zh-Hans" => "图像",
+                                "zh-Hant" => "圖像",
+                                "en" => "Image",
+                                "ja" => "画像",
+                                "ko" => "이미지"
+                            },
+                            style: icon,
+                            height: 24,
+                        ) {
+                            MenuItem(
+                                id: iamb_cvs_size,
+                                label: tr! { "zh-Hans" => "画布大小…", "zh-Hant" => "畫布大小…", "en" => "Canvas Size…", "ja" => "キャンバスサイズ…", "ko" => "캔버스 크기…" },
+                            ) => app.open_dialog(DialogKind::CanvasSize)
+                            MenuItem(
+                                id: iamb_img_size,
+                                label: tr! { "zh-Hans" => "图像大小…", "zh-Hant" => "圖像大小…", "en" => "Image Size…", "ja" => "画像解像度…", "ko" => "이미지 크기…" },
+                            ) => app.open_dialog(DialogKind::ImageSize)
+                            Divider
+                            MenuItem(
+                                id: iamb_rot_90_cw,
+                                label: tr! { "zh-Hans" => "顺时针旋转 90°", "zh-Hant" => "順時針旋轉 90°", "en" => "Rotate 90° CW", "ja" => "時計回りに 90° 回転", "ko" => "시계 방향 90° 회전" },
+                            ) => app.rotate_canvas_90_cw()
+                            MenuItem(
+                                id: iamb_rot_90_ccw,
+                                label: tr! { "zh-Hans" => "逆时针旋转 90°", "zh-Hant" => "逆時針旋轉 90°", "en" => "Rotate 90° CCW", "ja" => "反時計回りに 90° 回転", "ko" => "반시계 방향 90° 회전" },
+                            ) => app.rotate_canvas_90_ccw()
+                            MenuItem(
+                                id: iamb_rot_180,
+                                label: tr! { "zh-Hans" => "旋转 180°", "zh-Hant" => "旋轉 180°", "en" => "Rotate 180°", "ja" => "180° 回転", "ko" => "180° 회전" },
+                            ) => app.rotate_canvas_180()
+                            Divider
+                            MenuItem(
+                                id: iamb_flip_h,
+                                label: tr! { "zh-Hans" => "水平翻转画布", "zh-Hant" => "水平翻轉畫布", "en" => "Flip Canvas Horizontal", "ja" => "キャンバスを左右反転", "ko" => "캔버스 가로 뒤집기" },
+                            ) => app.flip_canvas_horizontal()
+                            MenuItem(
+                                id: iamb_flip_v,
+                                label: tr! { "zh-Hans" => "垂直翻转画布", "zh-Hant" => "垂直翻轉畫布", "en" => "Flip Canvas Vertical", "ja" => "キャンバスを上下反転", "ko" => "캔버스 세로 뒤집기" },
+                            ) => app.flip_canvas_vertical()
+                        }
+                    }
+
+                    // 4. Layer
+                    Row(padding_x: 6, height: 24, align: center) {
+                        Menu(
+                            id: iamb_layer,
+                            label: tr! {
+                                "zh-Hans" => "图层",
+                                "zh-Hant" => "圖層",
+                                "en" => "Layer",
+                                "ja" => "レイヤー",
+                                "ko" => "레이어"
+                            },
+                            style: icon,
+                            height: 24,
+                        ) {
+                            MenuItem(
+                                id: iamb_add_layer,
+                                label: tr! { "zh-Hans" => "新建图层", "zh-Hant" => "新建圖層", "en" => "New Layer", "ja" => "新規レイヤー", "ko" => "새 레이어" },
+                                icon: "assets/icons/layer_new.svg",
+                            ) => app.add_layer()
+                            MenuItem(
+                                id: iamb_dup_layer,
+                                label: tr! { "zh-Hans" => "复制图层", "zh-Hant" => "複製圖層", "en" => "Duplicate Layer", "ja" => "レイヤー複製", "ko" => "레이어 복제" },
+                                icon: "assets/icons/layer_duplicate.svg",
+                            ) => app.duplicate_layer(app.selected_layer_id)
+                            MenuItem(
+                                id: iamb_merge_down,
+                                label: tr! { "zh-Hans" => "向下合并", "zh-Hant" => "向下合併", "en" => "Merge Down", "ja" => "下のレイヤーと結合", "ko" => "아래로 병합" },
+                            ) => app.merge_layer_down(app.selected_layer_id)
+                            MenuItem(
+                                id: iamb_rast_txt,
+                                label: tr! { "zh-Hans" => "栅格化文本图层", "zh-Hant" => "柵格化文字圖層", "en" => "Rasterize Text Layer", "ja" => "テキストレイヤーをラスタライズ", "ko" => "텍스트 레이어 래스터화" },
+                            ) => app.rasterize_text_layer(app.selected_layer_id)
+                            Divider
+                            MenuItem(
+                                id: iamb_fill_layer,
+                                label: tr! { "zh-Hans" => "用前景色填充", "zh-Hant" => "以前景色填滿", "en" => "Fill with Primary Color", "ja" => "描画色で塗りつぶし", "ko" => "전경색으로 채우기" },
+                            ) => app.fill_layer(app.selected_layer_id)
+                            MenuItem(
+                                id: iamb_clear_layer,
+                                label: tr! { "zh-Hans" => "清空图层", "zh-Hant" => "清空圖層", "en" => "Clear Layer", "ja" => "レイヤーを消去", "ko" => "레이어 지우기" },
+                            ) => app.clear_layer(app.selected_layer_id)
+                            MenuItem(
+                                id: iamb_del_layer,
+                                label: tr! { "zh-Hans" => "删除图层", "zh-Hant" => "刪除圖層", "en" => "Delete Layer", "ja" => "レイヤーを削除", "ko" => "레이어 삭제" },
+                                role: destructive,
+                            ) => app.delete_layer(app.selected_layer_id)
+                            Divider
+                            MenuItem(
+                                id: iamb_layer_clip,
+                                label: tr! { "zh-Hans" => "剪贴蒙版", "zh-Hant" => "剪裁遮色片", "en" => "Clipping Mask", "ja" => "クリッピング", "ko" => "클리핑 마스크" },
+                                checked: app.active_layer_clipping_mask,
+                                enabled: app.has_active_layer,
+                            ) => app.set_layer_clipping_mask(app.active_layer_id, !app.active_layer_clipping_mask)
+                            MenuItem(
+                                id: iamb_layer_alpha_lock,
+                                label: tr! { "zh-Hans" => "透明锁定", "zh-Hant" => "透明像素鎖定", "en" => "Alpha Lock", "ja" => "透明ピクセルをロック", "ko" => "투명 픽셀 잠금" },
+                                checked: app.active_layer_alpha_lock,
+                                enabled: app.has_active_layer,
+                            ) => app.set_layer_alpha_lock(app.active_layer_id, !app.active_layer_alpha_lock)
+                            MenuItem(
+                                id: iamb_layer_lock,
+                                label: tr! { "zh-Hans" => "锁定图层", "zh-Hant" => "鎖定圖層", "en" => "Lock Layer", "ja" => "レイヤーをロック", "ko" => "레이어 잠금" },
+                                checked: app.active_layer_locked,
+                                enabled: app.has_active_layer,
+                            ) => app.set_layer_locked(app.active_layer_id, !app.active_layer_locked)
+                        }
+                    }
+
+                    // 5. Select
+                    Row(padding_x: 6, height: 24, align: center) {
+                        Menu(
+                            id: iamb_select,
+                            label: tr! {
+                                "zh-Hans" => "选区",
+                                "zh-Hant" => "選區",
+                                "en" => "Select",
+                                "ja" => "選択範囲",
+                                "ko" => "선택"
+                            },
+                            style: icon,
+                            height: 24,
+                        ) {
+                            MenuItem(
+                                id: iamb_sel_all,
+                                label: tr! { "zh-Hans" => "全选", "zh-Hant" => "全選", "en" => "Select All", "ja" => "すべて選択", "ko" => "모두 선택" },
+                                enabled: !app.text_tool.session_active,
+                            ) => app.select_all()
+                            MenuItem(
+                                id: iamb_desel,
+                                label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "選択を解除", "ko" => "선택 해제" },
+                                enabled: app.selection.has_selection && !app.text_tool.session_active,
+                            ) => app.deselect()
+                            MenuItem(
+                                id: iamb_inv_sel,
+                                label: tr! { "zh-Hans" => "反选", "zh-Hant" => "反選", "en" => "Invert Selection", "ja" => "選択範囲を反転", "ko" => "선택 반전" },
+                                enabled: app.selection.has_selection && !app.text_tool.session_active,
+                            ) => app.invert_selection()
+                            Divider
+                            MenuItem(
+                                id: iamb_sel_del,
+                                label: tr! { "zh-Hans" => "删除选区像素", "zh-Hant" => "刪除選區像素", "en" => "Delete Selection Pixels", "ja" => "選択範囲を削除", "ko" => "선택 영역 삭제" },
+                                enabled: app.selection.has_selection && !app.text_tool.session_active,
+                            ) => app.delete_selection_pixels()
+                        }
+                    }
+
+                    // 6. Filter
+                    Row(padding_x: 6, height: 24, align: center) {
+                        Menu(
+                            id: iamb_filter,
+                            label: tr! {
+                                "zh-Hans" => "滤镜",
+                                "zh-Hant" => "濾鏡",
+                                "en" => "Filter",
+                                "ja" => "フィルター",
+                                "ko" => "필터"
+                            },
+                            style: icon,
+                            height: 24,
+                        ) {
+                            MenuItem(id: iamb_f_soften, label: tr! { "zh-Hans" => "边缘柔化…", "zh-Hant" => "邊緣柔化…", "en" => "Edge Softening…", "ja" => "エッジの滑らか化…", "ko" => "가장자리 부드럽게…" }) => app.begin_filter(FilterKind::EdgeSoftening)
+                            MenuItem(id: iamb_f_narrow, label: tr! { "zh-Hans" => "线条收窄…", "zh-Hant" => "線條收窄…", "en" => "Line Narrow…", "ja" => "線幅修正(細く)…", "ko" => "선 가늘게…" }) => app.begin_filter(FilterKind::LineNarrow)
+                            MenuItem(id: iamb_f_expand, label: tr! { "zh-Hans" => "填色扩展…", "zh-Hant" => "填色擴展…", "en" => "Fill Expand…", "ja" => "塗り拡張…", "ko" => "채우기 확장…" }) => app.begin_filter(FilterKind::FillExpand)
+                            MenuItem(id: iamb_f_leak, label: tr! { "zh-Hans" => "去除漏色…", "zh-Hant" => "去除漏色…", "en" => "Leak Removal…", "ja" => "塗り残し除去…", "ko" => "빈틈 채우기…" }) => app.begin_filter(FilterKind::LeakRemoval)
+                            MenuItem(id: iamb_f_blur, label: tr! { "zh-Hans" => "高斯模糊…", "zh-Hant" => "高斯模糊…", "en" => "Gaussian Blur…", "ja" => "ガウスぼかし…", "ko" => "가우시안 블러…" }) => app.begin_filter(FilterKind::GaussianBlur)
+                            Divider
+                            MenuItem(id: iamb_f_hsl, label: tr! { "zh-Hans" => "色相/饱和度…", "zh-Hant" => "色相/飽和度…", "en" => "Hue / Saturation…", "ja" => "色相・彩度…", "ko" => "색조/채도…" }) => app.begin_filter(FilterKind::HueSaturation)
+                            MenuItem(id: iamb_f_bc, label: tr! { "zh-Hans" => "亮度/对比度…", "zh-Hant" => "亮度/對比度…", "en" => "Brightness / Contrast…", "ja" => "明るさ・コントラスト…", "ko" => "밝기/대비…" }) => app.begin_filter(FilterKind::BrightnessContrast)
+                            MenuItem(id: iamb_f_cr, label: tr! { "zh-Hans" => "色彩范围减色…", "zh-Hant" => "色彩範圍減色…", "en" => "Color Range…", "ja" => "減色…", "ko" => "색상 범위 축소…" }) => app.begin_filter(FilterKind::ColorRange)
+                            MenuItem(id: iamb_f_bw, label: tr! { "zh-Hans" => "黑白调整…", "zh-Hant" => "黑白調整…", "en" => "Black & White…", "ja" => "白黒調整…", "ko" => "흑백 조정…" }) => app.begin_filter(FilterKind::BlackWhite)
+                            MenuItem(id: iamb_f_bin, label: tr! { "zh-Hans" => "二值化…", "zh-Hant" => "二值化…", "en" => "Binarize…", "ja" => "二値化…", "ko" => "이진화…" }) => app.begin_filter(FilterKind::Binarize)
+                            MenuItem(id: iamb_f_scan, label: tr! { "zh-Hans" => "提取线稿（扫描纸绘）…", "zh-Hant" => "擷取線稿（掃描紙繪）…", "en" => "Extract Line Art (Scan Paper)…", "ja" => "線画抽出（紙スキャン）…", "ko" => "선화 추출 (스캔 종이)…" }) => app.begin_filter(FilterKind::ScanPaperDrawing)
+                            MenuItem(id: iamb_f_inv, label: tr! { "zh-Hans" => "颜色反相", "zh-Hant" => "顏色反相", "en" => "Invert Colors", "ja" => "階調の反転", "ko" => "색상 반전" }) => app.apply_invert_immediately()
+                        }
+                    }
+
+                    // 7. Tools
+                    Row(padding_x: 6, height: 24, align: center) {
+                        Menu(
+                            id: iamb_tools,
+                            label: tr! {
+                                "zh-Hans" => "工具",
+                                "zh-Hant" => "工具",
+                                "en" => "Tools",
+                                "ja" => "ツール",
+                                "ko" => "도구"
+                            },
+                            style: icon,
+                            height: 24,
+                        ) {
+                            MenuItem(
+                                id: iamb_brush_lib,
+                                label: tr! { "zh-Hans" => "笔刷库…", "zh-Hant" => "筆刷庫…", "en" => "Brush Library…", "ja" => "ブラシライブラリ…", "ko" => "브러시 라이브러리…" },
+                                icon: "assets/icons/tool_pen.svg",
+                            ) => app.open_dialog(DialogKind::BrushLibrary)
+                            MenuItem(
+                                id: iamb_brush_ed,
+                                label: tr! { "zh-Hans" => "笔刷编辑器…", "zh-Hant" => "筆刷編輯器…", "en" => "Brush Editor…", "ja" => "ブラシエディター…", "ko" => "브러시 편집기…" },
+                            ) => app.begin_edit_brush(app.selected_brush_id)
+                            MenuItem(
+                                id: iamb_font_pick,
+                                label: tr! { "zh-Hans" => "系统字体选择…", "zh-Hant" => "系統字體選擇…", "en" => "Font Picker…", "ja" => "フォント選択…", "ko" => "글꼴 선택…" },
+                            ) => app.open_dialog(DialogKind::FontPicker)
+                            Divider
+                            MenuItem(
+                                id: iamb_actions_panel,
+                                label: tr! { "zh-Hans" => "动作面板", "zh-Hant" => "動作面板", "en" => "Actions Panel", "ja" => "アクションパネル", "ko" => "액션 패널" },
+                                icon: "assets/icons/sliders.svg",
+                            ) => app.open_actions_panel()
+                            MenuItem(
+                                id: iamb_plugin_mgr,
+                                label: tr! { "zh-Hans" => "插件管理…", "zh-Hant" => "外掛管理…", "en" => "Plugin Manager…", "ja" => "プラグイン管理…", "ko" => "플러그인 관리…" },
+                                icon: "assets/icons/plugin.svg",
+                            ) => app.open_dialog(DialogKind::PluginManager)
+                            Divider
+                            MenuItem(
+                                id: iamb_ref_open,
+                                label: tr! { "zh-Hans" => "参考图像浮窗", "zh-Hant" => "參考圖像浮動視窗", "en" => "Reference Window", "ja" => "参照画像ウィンドウ", "ko" => "레퍼런스 창" },
+                            ) => windows.reference_window.open()
+                            MenuItem(
+                                id: iamb_ref_snap,
+                                label: tr! { "zh-Hans" => "创建参考图像", "zh-Hant" => "建立參考圖像", "en" => "Create Reference Image", "ja" => "参照画像を作成", "ko" => "레퍼런스 이미지 만들기" },
+                                icon: "assets/icons/camera.svg",
+                            ) => app.add_reference_from_canvas()
+                            MenuItem(
+                                id: iamb_ref_import,
+                                label: tr! { "zh-Hans" => "导入参考图像…", "zh-Hant" => "匯入參考圖像…", "en" => "Import Reference Image…", "ja" => "参照画像を読み込み…", "ko" => "레퍼런스 이미지 가져오기…" },
+                                icon: "assets/icons/folder.svg",
+                                pick: draft.ref_image_file,
+                                files: "picture",
+                            ) => draft.ref_pick_trigger.add(1)
+                            Divider
+                            MenuItem(
+                                id: iamb_pal_win,
+                                label: tr! { "zh-Hans" => "浮动调色盘", "zh-Hant" => "浮動調色盤", "en" => "Floating Palette", "ja" => "フローティングパレット", "ko" => "플로팅 팔레트" },
+                                icon: "assets/icons/palette.svg",
+                            ) => windows.palette_window.open()
+                            MenuItem(
+                                id: iamb_pal_extract,
+                                label: tr! { "zh-Hans" => "取色当前画布生成调色盘…", "zh-Hant" => "取色目前畫布產生調色盤…", "en" => "Extract Palette from Canvas…", "ja" => "キャンバスからパレットを抽出…", "ko" => "현재 캔버스에서 팔레트 추출…" },
+                                icon: "assets/icons/tool_eyedropper.svg",
+                            ) => app.extract_palette_from_canvas(8)
+                            MenuItem(
+                                id: iamb_pal_gradient,
+                                label: tr! { "zh-Hans" => "主色渐变调色盘", "zh-Hant" => "主色漸層調色盤", "en" => "Gradient Palette", "ja" => "グラデーションパレット", "ko" => "그라데이션 팔레트" },
+                                icon: "assets/icons/sparkles.svg",
+                            ) => app.generate_gradient_palette()
+                            MenuItem(
+                                id: iamb_pal_import,
+                                label: tr! { "zh-Hans" => "导入调色盘…", "zh-Hant" => "匯入調色盤…", "en" => "Import Palette…", "ja" => "パレットを読み込み…", "ko" => "팔레트 가져오기…" },
+                                icon: "assets/icons/folder.svg",
+                                pick: draft.palette_import_file,
+                                files: ".gpl .ase .aseprite .json",
+                            ) => draft.palette_pick_trigger.add(1)
+                            MenuItem(
+                                id: iamb_pal_mgr,
+                                label: tr! { "zh-Hans" => "调色盘管理…", "zh-Hant" => "調色盤管理…", "en" => "Palette Manager…", "ja" => "パレット管理…", "ko" => "팔레트 관리…" },
+                            ) => draft.palette_dialog_open.set(true)
+                            Divider
+                            MenuItem(
+                                id: iamb_cmd_pal,
+                                label: tr! { "zh-Hans" => "命令搜索…", "zh-Hant" => "命令搜尋…", "en" => "Command Search…", "ja" => "コマンド検索…", "ko" => "명령 검색…" },
+                                icon: "assets/icons/search.svg",
+                            ) => draft.command_palette_open.set(true)
+                        }
+                    }
+
+                    // 8. View
+                    Row(padding_x: 6, height: 24, align: center) {
+                        Menu(
+                            id: iamb_view,
+                            label: tr! {
+                                "zh-Hans" => "视图",
+                                "zh-Hant" => "檢視",
+                                "en" => "View",
+                                "ja" => "表示",
+                                "ko" => "보기"
+                            },
+                            style: icon,
+                            height: 24,
+                        ) {
+                            MenuItem(
+                                id: iamb_zoom_in,
+                                label: tr! { "zh-Hans" => "放大", "zh-Hant" => "放大", "en" => "Zoom In", "ja" => "拡大", "ko" => "확대" },
+                            ) => app.set_view_zoom(
+                                if app.view.zoom < 0.5 {
+                                    0.5
+                                } else {
+                                    if app.view.zoom < 1.0 {
+                                        1.0
+                                    } else {
+                                        if app.view.zoom < 2.0 {
+                                            2.0
+                                        } else {
+                                            4.0
+                                        }
+                                    }
+                                }
+                            )
+                            MenuItem(
+                                id: iamb_zoom_out,
+                                label: tr! { "zh-Hans" => "缩小", "zh-Hant" => "縮小", "en" => "Zoom Out", "ja" => "縮小", "ko" => "축소" },
+                            ) => app.set_view_zoom(
+                                if app.view.zoom > 4.0 {
+                                    2.0
+                                } else {
+                                    if app.view.zoom > 1.5 {
+                                        1.0
+                                    } else {
+                                        if app.view.zoom > 0.6 {
+                                            0.5
+                                        } else {
+                                            0.25
+                                        }
+                                    }
+                                }
+                            )
+                            MenuItem(
+                                id: iamb_actual_px,
+                                label: tr! { "zh-Hans" => "实际像素 (100%)", "zh-Hant" => "實際像素 (100%)", "en" => "Actual Pixels (100%)", "ja" => "ピクセル等倍 (100%)", "ko" => "실제 픽셀 (100%)" },
+                            ) => app.set_view_zoom(1.0)
+                            MenuItem(
+                                id: iamb_reset_view,
+                                label: tr! { "zh-Hans" => "重置视图", "zh-Hant" => "重設檢視", "en" => "Reset View", "ja" => "表示をリセット", "ko" => "보기 초기화" },
+                            ) => app.reset_view()
+                            Divider
+                            MenuItem(
+                                id: iamb_pixel_grid,
+                                label: tr! { "zh-Hans" => "像素网格", "zh-Hant" => "像素網格", "en" => "Pixel Grid", "ja" => "ピクセルグリッド", "ko" => "픽셀 격자" },
+                                checked: app.view.pixel_grid_visible,
+                            ) => app.toggle_pixel_grid()
+                            MenuItem(
+                                id: iamb_mirror,
+                                label: tr! { "zh-Hans" => "水平镜像", "zh-Hant" => "水平鏡像", "en" => "Mirror Preview", "ja" => "左右反転表示", "ko" => "좌우 반전 보기" },
+                                checked: app.view.mirror_preview,
+                            ) => app.toggle_mirror_preview()
+                            MenuItem(
+                                id: iamb_bw_proof,
+                                label: tr! { "zh-Hans" => "黑白校色", "zh-Hant" => "黑白校色", "en" => "Black & White Proof", "ja" => "グレースケール校正", "ko" => "흑백 교정" },
+                                checked: app.view.black_white_preview,
+                            ) => app.toggle_black_white_preview()
+                            MenuItem(
+                                id: iamb_tile,
+                                label: tr! { "zh-Hans" => "无缝平铺预览", "zh-Hant" => "無縫平鋪預覽", "en" => "Tile Preview", "ja" => "タイリング表示", "ko" => "타일 미리보기" },
+                                checked: app.view.tile_preview,
+                            ) => app.toggle_tile_preview()
+                            Divider
+                            MenuItem(
+                                id: iamb_p_off,
+                                label: tr! { "zh-Hans" => "透视辅助线：关闭", "zh-Hant" => "透視輔助線：關閉", "en" => "Perspective Ruler: Off", "ja" => "パース定規：オフ", "ko" => "투시 자: 끄기" },
+                                checked: app.perspective.mode == PerspectiveMode::Off,
+                            ) => app.set_perspective_mode(PerspectiveMode::Off)
+                            MenuItem(
+                                id: iamb_p_1,
+                                label: tr! { "zh-Hans" => "透视辅助线：一点透视", "zh-Hant" => "透視輔助線：一點透視", "en" => "Perspective Ruler: 1-Point", "ja" => "パース定規：1点透視", "ko" => "투시 자: 1점 투시" },
+                                checked: app.perspective.mode == PerspectiveMode::OnePoint,
+                            ) => app.set_perspective_mode(PerspectiveMode::OnePoint)
+                            MenuItem(
+                                id: iamb_p_2,
+                                label: tr! { "zh-Hans" => "透视辅助线：两点透视", "zh-Hant" => "透視輔助線：兩點透視", "en" => "Perspective Ruler: 2-Point", "ja" => "パース定規：2点透視", "ko" => "투시 자: 2점 투시" },
+                                checked: app.perspective.mode == PerspectiveMode::TwoPoint,
+                            ) => app.set_perspective_mode(PerspectiveMode::TwoPoint)
+                            MenuItem(
+                                id: iamb_p_3,
+                                label: tr! { "zh-Hans" => "透视辅助线：三点透视", "zh-Hant" => "透視輔助線：三點透視", "en" => "Perspective Ruler: 3-Point", "ja" => "パース定規：3点透視", "ko" => "투시 자: 3점 투시" },
+                                checked: app.perspective.mode == PerspectiveMode::ThreePoint,
+                            ) => app.set_perspective_mode(PerspectiveMode::ThreePoint)
+                            Divider
+                            MenuItem(
+                                id: iamb_perf_hud,
+                                label: tr! { "zh-Hans" => "性能与延迟浮层", "zh-Hant" => "效能與延遲浮層", "en" => "Performance HUD", "ja" => "パフォーマンス表示", "ko" => "성능 오버레이" },
+                                checked: app.canvas_controls.perf_overlay_enabled,
+                            ) => app.set_perf_overlay(!app.canvas_controls.perf_overlay_enabled)
+                        }
+                    }
+
+                    // 9. Workspace
+                    Row(padding_x: 6, height: 24, align: center) {
+                        Menu(
+                            id: iamb_workspace,
+                            label: tr! {
+                                "zh-Hans" => "工作区",
+                                "zh-Hant" => "工作區",
+                                "en" => "Workspace",
+                                "ja" => "ワークスペース",
+                                "ko" => "작업 공간"
+                            },
+                            style: icon,
+                            height: 24,
+                        ) {
+                            MenuItem(
+                                id: iamb_ws_flt,
+                                label: tr! { "zh-Hans" => "浮动工作区", "zh-Hant" => "浮動工作區", "en" => "Floating Layout", "ja" => "フローティング", "ko" => "플로팅 레이아웃" },
+                                checked: app.panels.layout == WorkspaceLayout::Floating,
+                            ) => app.set_workspace_layout(WorkspaceLayout::Floating)
+                            MenuItem(
+                                id: iamb_ws_sai,
+                                label: tr! { "zh-Hans" => "SAI2 布局", "zh-Hant" => "SAI2 版面", "en" => "SAI2 Layout", "ja" => "SAI2 レイアウト", "ko" => "SAI2 레이아웃" },
+                                checked: app.panels.layout == WorkspaceLayout::Sai2,
+                            ) => app.set_workspace_layout(WorkspaceLayout::Sai2)
+                            MenuItem(
+                                id: iamb_ws_csp,
+                                label: tr! { "zh-Hans" => "CSP 布局", "zh-Hant" => "CSP 版面", "en" => "CSP Layout", "ja" => "CSP レイアウト", "ko" => "CSP 레이아웃" },
+                                checked: app.panels.layout == WorkspaceLayout::Csp,
+                            ) => app.set_workspace_layout(WorkspaceLayout::Csp)
+                            Divider
+                            MenuItem(
+                                id: iamb_p_left,
+                                label: tr! { "zh-Hans" => "左侧工具栏", "zh-Hant" => "左側工具列", "en" => "Left Tool Rail", "ja" => "左ツールバー", "ko" => "왼쪽 도구 모음" },
+                                checked: app.panels.left_panel_open,
+                            ) => app.toggle_panel("left")
+                            MenuItem(
+                                id: iamb_p_right,
+                                label: tr! { "zh-Hans" => "右侧面板", "zh-Hant" => "右側面板", "en" => "Right Inspector Dock", "ja" => "右インスペクタ", "ko" => "오른쪽 패널" },
+                                checked: app.panels.right_panel_open,
+                            ) => app.toggle_panel("right")
+                            MenuItem(
+                                id: iamb_p_nav,
+                                label: tr! { "zh-Hans" => "导航器", "zh-Hant" => "導覽器", "en" => "Navigator", "ja" => "ナビゲーター", "ko" => "내비게이터" },
+                                checked: app.panels.navigator_open,
+                            ) => app.toggle_panel("navigator")
+                        }
+                    }
+
+                    // 10. Help / About
+                    Row(padding_x: 6, height: 24, align: center) {
+                        Menu(
+                            id: iamb_help,
+                            label: tr! {
+                                "zh-Hans" => "帮助",
+                                "zh-Hant" => "說明",
+                                "en" => "Help",
+                                "ja" => "ヘルプ",
+                                "ko" => "도움말"
+                            },
+                            style: icon,
+                            height: 24,
+                        ) {
+                            MenuItem(
+                                id: iamb_help_prefs,
+                                label: tr! { "zh-Hans" => "偏好设置…", "zh-Hant" => "偏好設定…", "en" => "Preferences…", "ja" => "環境設定…", "ko" => "환경설정…" },
+                                icon: "assets/icons/settings.svg",
+                            ) => app.open_dialog(DialogKind::Preferences)
+                            Divider
+                            MenuItem(
+                                id: iamb_about,
+                                label: tr! { "zh-Hans" => "关于 MisaRin2", "zh-Hant" => "關於 MisaRin2", "en" => "About MisaRin2", "ja" => "MisaRin2 について", "ko" => "MisaRin2 정보" },
+                                icon: "assets/icons/info.svg",
+                            ) => app.open_dialog(DialogKind::About)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Top-left cascading main menu shown on phone (`compact`).
+/// Mirrors the desktop `MenuBar` structure cleanly with native `Menu` controls.
 #[component]
 pub fn compact_main_menu(
     app: misarin::Client,

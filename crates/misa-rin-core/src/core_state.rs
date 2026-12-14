@@ -26,7 +26,8 @@ use misa_rin_creative::{gpu_pathtracer::gpu_safe_batch_spp, GpuPathTracerContext
 use misa_rin_creative::{GpuPathTraceScenePacket, ProgressiveBakeSession};
 use misa_rin_engine::{
     brush_math::{
-        apply_hsv_jitter, directional_spacing, pixel_rand01, StrokeSampleInfo, StrokeSpeedSmoother,
+        apply_hsv_jitter, directional_spacing, normalize_barrel_rotation_deg, pixel_rand01,
+        StrokeSampleInfo, StrokeSpeedSmoother,
     },
     cpu_brush::{
         cpu_brush_sample_segment_points_with_residual, cpu_brush_single_stamp_point, BrushDab,
@@ -66,12 +67,12 @@ use misa_rin_protocol::misarin::{
     BrushShapeKind, CanvasFilterMode, CanvasTool, ColorPickerMode, ColorState, Cube3dTextState,
     CubeExportFormat, CubeMaterialFace, DarkThemeTone, DialogKind, ExportDialogState,
     ExportModeKind, FilterKind, FilterSessionState, FloatingCardActionState, FloatingCardState,
-    NamedOption, PaletteCardInfo, PaletteSwatchInfo, PerfMetrics, PluginModalFieldKind,
-    PluginModalFieldState, PluginModalState, PreferenceItemId, PreferencesState, PreferencesTab,
-    ProjectRecordInfo, ReferenceCardInfo, ResampleMode, SelectionPenMode, SelectionShape,
-    ShapeVariant, SprayMode, State, StrokeSliderRange, SwallowColorLineMode, SymmetryMode,
-    SymmetryState, TextAlign, TextLayerGuardState, TextOrientation, TextToolState, ToolSettings,
-    VectorPenMode,
+    NamedOption, PaletteCardInfo, PaletteSwatchInfo, PencilAction, PerfMetrics,
+    PluginModalFieldKind, PluginModalFieldState, PluginModalState, PreferenceItemId,
+    PreferencesState, PreferencesTab, ProjectRecordInfo, ReferenceCardInfo, ResampleMode,
+    SelectionPenMode, SelectionShape, ShapeVariant, SprayMode, State, StrokeSliderRange,
+    StylusTelemetry, SwallowColorLineMode, SymmetryMode, SymmetryState, TextAlign,
+    TextLayerGuardState, TextOrientation, TextToolState, ToolSettings, VectorPenMode,
     ViewTransformState, WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
 };
 use serde_json::{json, Value};
@@ -175,6 +176,92 @@ pub const GESTURE_TWO_FINGER_TAP_UNDO: u32 = 1;
 pub const GESTURE_TWO_FINGER_FLICK_RESET: u32 = 2;
 pub const GESTURE_PENCIL_DOUBLE_TAP: u32 = 3;
 pub const GESTURE_THREE_FINGER_TAP_REDO: u32 = 4;
+pub const GESTURE_PENCIL_SQUEEZE: u32 = 5;
+
+pub const PENCIL_INTERACTION_DOUBLE_TAP: u32 = 0;
+pub const PENCIL_INTERACTION_SQUEEZE: u32 = 1;
+
+pub const PENCIL_PHASE_BEGAN: u32 = 0;
+pub const PENCIL_PHASE_CHANGED: u32 = 1;
+pub const PENCIL_PHASE_ENDED: u32 = 2;
+pub const PENCIL_PHASE_CANCELLED: u32 = 3;
+
+pub const PENCIL_ACTION_DEFAULT: u32 = 0;
+pub const PENCIL_ACTION_SWITCH_ERASER: u32 = 1;
+pub const PENCIL_ACTION_SWITCH_PREVIOUS: u32 = 2;
+pub const PENCIL_ACTION_TOGGLE_BRUSH_WHEEL: u32 = 3;
+pub const PENCIL_ACTION_TOGGLE_COLOR_PANEL: u32 = 4;
+pub const PENCIL_ACTION_UNDO: u32 = 5;
+pub const PENCIL_ACTION_EYEDROPPER: u32 = 6;
+pub const PENCIL_ACTION_IGNORE: u32 = 7;
+
+/// Convert stylus altitude (`0°` = flat on screen, `90°` = vertical) and azimuth (`0°..360°`)
+/// in degrees to normalized tilt `(tilt_x, tilt_y)` in `[-1.0, 1.0]`.
+#[inline]
+pub fn altitude_azimuth_to_tilt(altitude_deg: f64, azimuth_deg: f64) -> (f64, f64) {
+    if !altitude_deg.is_finite() {
+        return (0.0, 0.0);
+    }
+    let alt_rad = altitude_deg.clamp(0.0, 90.0).to_radians();
+    let az_rad = if azimuth_deg.is_finite() {
+        azimuth_deg.to_radians()
+    } else {
+        0.0
+    };
+    let cos_alt = alt_rad.cos();
+    (
+        (cos_alt * az_rad.cos()).clamp(-1.0, 1.0),
+        (cos_alt * az_rad.sin()).clamp(-1.0, 1.0),
+    )
+}
+
+/// Convert normalized stylus tilt `(tilt_x, tilt_y)` in `[-1.0, 1.0]` back into
+/// `(altitude_deg, azimuth_deg)` (`altitude_deg` in `[0.0, 90.0]`, `azimuth_deg` in `[0.0, 360.0)`).
+#[inline]
+pub fn tilt_to_altitude_azimuth(tilt_x: f64, tilt_y: f64) -> (f64, f64) {
+    let tx = if tilt_x.is_finite() {
+        tilt_x.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+    let ty = if tilt_y.is_finite() {
+        tilt_y.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+    let mag = tx.hypot(ty).clamp(0.0, 1.0);
+    let altitude_deg = mag.acos().to_degrees().clamp(0.0, 90.0);
+    let azimuth_deg = if mag <= 1e-6 {
+        0.0
+    } else {
+        let wrapped = ty.atan2(tx).to_degrees().rem_euclid(360.0);
+        if wrapped >= 360.0 { 0.0 } else { wrapped }
+    };
+    (altitude_deg, azimuth_deg)
+}
+
+#[inline]
+fn pointer_kind_name(kind: u32) -> &'static str {
+    match kind {
+        POINTER_DOWN => "down",
+        POINTER_MOVE => "move",
+        POINTER_UP => "up",
+        POINTER_CANCEL => "cancel",
+        POINTER_HOVER => "hover",
+        _ => "unknown",
+    }
+}
+
+#[inline]
+fn device_type_name(device_type: u32) -> &'static str {
+    match device_type {
+        DEVICE_MOUSE => "mouse",
+        DEVICE_STYLUS => "stylus",
+        DEVICE_TOUCH => "touch",
+        DEVICE_STYLUS_ERASER => "stylus_eraser",
+        _ => "unknown",
+    }
+}
 
 /// Internal clipboard buffer holding copied/cut ARGB pixels.
 #[derive(Clone)]
@@ -3016,6 +3103,7 @@ pub struct CoreState {
     pub(crate) shortcut_conflict: String,
     pub(crate) shortcut_query: String,
     pub active_tool: CanvasTool,
+    pub previous_tool: CanvasTool,
     pub previous_non_eraser_tool: CanvasTool,
     pub shape_variant: ShapeVariant,
     pub selection_shape: SelectionShape,
@@ -3090,6 +3178,28 @@ pub struct CoreState {
     pub hover_x: f64,
     pub hover_y: f64,
     pub hover_active: bool,
+    pub hover_z: f64,
+    pub hover_tilt_x: f64,
+    pub hover_tilt_y: f64,
+    pub hover_altitude_deg: f64,
+    pub hover_azimuth_deg: f64,
+    pub hover_barrel_rotation_deg: f64,
+    pub stylus_last_kind: String,
+    pub stylus_last_device: String,
+    pub stylus_last_raw_pressure: f64,
+    pub stylus_last_mapped_pressure: f64,
+    pub stylus_last_tilt_x: f64,
+    pub stylus_last_tilt_y: f64,
+    pub stylus_last_altitude_deg: f64,
+    pub stylus_last_azimuth_deg: f64,
+    pub stylus_last_barrel_rotation_deg: f64,
+    pub stylus_last_timestamp_ms: f64,
+    pub stylus_sample_count: i64,
+    pub stylus_last_interaction: String,
+    pub stylus_squeeze_active: bool,
+    pub apple_pencil_double_tap_action: PencilAction,
+    pub apple_pencil_squeeze_action: PencilAction,
+    pub apple_pencil_hover_preview_enabled: bool,
     /// Main canvas logical viewport width/height (including rulers) and ruler thickness in logical px.
     pub canvas_view_w: f64,
     pub canvas_view_h: f64,
@@ -3521,6 +3631,7 @@ impl CoreState {
             active_doc_index: 0,
             clipboard: None,
             active_tool: CanvasTool::Pen,
+            previous_tool: CanvasTool::Pen,
             previous_non_eraser_tool: CanvasTool::Pen,
             shape_variant: ShapeVariant::Rectangle,
             selection_shape: SelectionShape::Rectangle,
@@ -3583,6 +3694,28 @@ impl CoreState {
             hover_x: 0.0,
             hover_y: 0.0,
             hover_active: false,
+            hover_z: 0.0,
+            hover_tilt_x: 0.0,
+            hover_tilt_y: 0.0,
+            hover_altitude_deg: 90.0,
+            hover_azimuth_deg: 0.0,
+            hover_barrel_rotation_deg: 0.0,
+            stylus_last_kind: String::new(),
+            stylus_last_device: String::new(),
+            stylus_last_raw_pressure: 0.0,
+            stylus_last_mapped_pressure: 0.0,
+            stylus_last_tilt_x: 0.0,
+            stylus_last_tilt_y: 0.0,
+            stylus_last_altitude_deg: 90.0,
+            stylus_last_azimuth_deg: 0.0,
+            stylus_last_barrel_rotation_deg: 0.0,
+            stylus_last_timestamp_ms: 0.0,
+            stylus_sample_count: 0,
+            stylus_last_interaction: String::new(),
+            stylus_squeeze_active: false,
+            apple_pencil_double_tap_action: PencilAction::SwitchEraser,
+            apple_pencil_squeeze_action: PencilAction::ToggleBrushWheel,
+            apple_pencil_hover_preview_enabled: true,
             canvas_view_w: 960.0,
             canvas_view_h: 640.0,
             canvas_ruler_px: 18.0,
@@ -8109,19 +8242,44 @@ impl CoreState {
         modifiers: u32,
         timestamp_ms: f64,
     ) -> (bool, bool, bool) {
-        let barrel_rot = if barrel_rotation_deg.is_finite() {
-            barrel_rotation_deg
-        } else {
-            0.0
-        };
-        #[cfg(not(target_family = "wasm"))]
-        let t0 = MonotonicInstant::now();
-        #[cfg(target_family = "wasm")]
-        let t0 = crate::clock::performance_now_ms();
-        self.hover_x = x;
-        self.hover_y = y;
-        self.hover_active = kind != POINTER_CANCEL;
+        self.handle_pointer_event_detailed_pencil(
+            kind,
+            x,
+            y,
+            pressure,
+            tilt_x,
+            tilt_y,
+            barrel_rotation_deg,
+            0.0,
+            -1.0,
+            -1.0,
+            device_type,
+            modifiers,
+            timestamp_ms,
+        )
+    }
 
+    /// Full Apple Pencil & stylus pointer handler supporting hover height (`hover_z`),
+    /// altitude/azimuth angles (`altitude_deg`, `azimuth_deg`), normalized barrel rotation,
+    /// live telemetry, and hover-pose overlay invalidation.
+    /// Returns `(changed, should_wake_ui, overlay_changed)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_pointer_event_detailed_pencil(
+        &mut self,
+        kind: u32,
+        x: f64,
+        y: f64,
+        pressure: f64,
+        tilt_x: f64,
+        tilt_y: f64,
+        barrel_rotation_deg: f64,
+        hover_z: f64,
+        altitude_deg: f64,
+        azimuth_deg: f64,
+        device_type: u32,
+        modifiers: u32,
+        timestamp_ms: f64,
+    ) -> (bool, bool, bool) {
         // Ignore touch drawing when disabled (except view pan/hover).
         if device_type == DEVICE_TOUCH
             && !self.prefs.touch_drawing_enabled
@@ -8129,6 +8287,113 @@ impl CoreState {
         {
             return (false, false, false);
         }
+
+        let barrel_rot = normalize_barrel_rotation_deg(barrel_rotation_deg);
+        let mut tilt_x = if tilt_x.is_finite() {
+            tilt_x.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        let mut tilt_y = if tilt_y.is_finite() {
+            tilt_y.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        let has_altitude = altitude_deg.is_finite() && altitude_deg >= 0.0;
+        let (eff_alt, eff_az) = if has_altitude {
+            let alt = altitude_deg.clamp(0.0, 90.0);
+            let az = if azimuth_deg.is_finite() {
+                let wrapped = azimuth_deg.rem_euclid(360.0);
+                if wrapped >= 360.0 { 0.0 } else { wrapped }
+            } else {
+                0.0
+            };
+            if tilt_x.abs() <= 1e-6 && tilt_y.abs() <= 1e-6 {
+                let (dx, dy) = altitude_azimuth_to_tilt(alt, az);
+                tilt_x = dx;
+                tilt_y = dy;
+            }
+            (alt, az)
+        } else {
+            tilt_to_altitude_azimuth(tilt_x, tilt_y)
+        };
+        let eff_hover_z = if kind == POINTER_CANCEL {
+            0.0
+        } else if hover_z.is_finite() {
+            hover_z.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
+        #[cfg(not(target_family = "wasm"))]
+        let t0 = MonotonicInstant::now();
+        #[cfg(target_family = "wasm")]
+        let t0 = crate::clock::performance_now_ms();
+
+        let prev_hover_active = self.hover_active;
+        let prev_hover_x = self.hover_x;
+        let prev_hover_y = self.hover_y;
+        let prev_hover_z = self.hover_z;
+        let prev_hover_tilt_x = self.hover_tilt_x;
+        let prev_hover_tilt_y = self.hover_tilt_y;
+        let prev_hover_alt = self.hover_altitude_deg;
+        let prev_hover_az = self.hover_azimuth_deg;
+        let prev_hover_roll = self.hover_barrel_rotation_deg;
+
+        self.hover_x = x;
+        self.hover_y = y;
+        self.hover_active = kind != POINTER_CANCEL;
+        if kind == POINTER_CANCEL {
+            self.hover_z = 0.0;
+        } else {
+            self.hover_z = eff_hover_z;
+            self.hover_tilt_x = tilt_x;
+            self.hover_tilt_y = tilt_y;
+            self.hover_altitude_deg = eff_alt;
+            self.hover_azimuth_deg = eff_az;
+            self.hover_barrel_rotation_deg = barrel_rot;
+        }
+
+        let hover_pose_changed = (self.hover_z - prev_hover_z).abs() > 1e-4
+            || (self.hover_tilt_x - prev_hover_tilt_x).abs() > 1e-4
+            || (self.hover_tilt_y - prev_hover_tilt_y).abs() > 1e-4
+            || (self.hover_altitude_deg - prev_hover_alt).abs() > 1e-3
+            || (self.hover_azimuth_deg - prev_hover_az).abs() > 1e-3
+            || (self.hover_barrel_rotation_deg - prev_hover_roll).abs() > 1e-3
+            || (matches!(device_type, DEVICE_STYLUS | DEVICE_STYLUS_ERASER)
+                && (prev_hover_active != self.hover_active
+                    || (self.hover_x - prev_hover_x).abs() > 1e-4
+                    || (self.hover_y - prev_hover_y).abs() > 1e-4));
+
+        let raw_p_init = if kind == POINTER_HOVER || !pressure.is_finite() {
+            0.0
+        } else {
+            pressure.clamp(0.0, 1.0)
+        };
+        let mapped_p_init = if kind == POINTER_HOVER {
+            0.0
+        } else if matches!(device_type, DEVICE_STYLUS | DEVICE_STYLUS_ERASER)
+            && self.prefs.stylus_pressure_enabled
+        {
+            self.map_pressure(raw_p_init)
+        } else {
+            raw_p_init
+        };
+        self.stylus_last_kind = pointer_kind_name(kind).to_string();
+        self.stylus_last_device = device_type_name(device_type).to_string();
+        self.stylus_last_raw_pressure = raw_p_init;
+        self.stylus_last_mapped_pressure = mapped_p_init;
+        self.stylus_last_tilt_x = tilt_x;
+        self.stylus_last_tilt_y = tilt_y;
+        self.stylus_last_altitude_deg = eff_alt;
+        self.stylus_last_azimuth_deg = eff_az;
+        self.stylus_last_barrel_rotation_deg = barrel_rot;
+        self.stylus_last_timestamp_ms = if timestamp_ms.is_finite() {
+            timestamp_ms
+        } else {
+            0.0
+        };
+        self.stylus_sample_count = self.stylus_sample_count.saturating_add(1);
 
         if let Some(result) = self.handle_brush_resize(kind, Point2::new(x, y), device_type, modifiers) {
             return result;
@@ -8139,13 +8404,16 @@ impl CoreState {
             && matches!(kind, POINTER_DOWN | POINTER_UP)
         {
             let tag = if kind == POINTER_DOWN { "DOWN" } else { "UP" };
-            let entry = format!(
-                "{tag} ({x:.1},{y:.1}) p={pressure:.3} tilt=({tilt_x:.2},{tilt_y:.2}) t={timestamp_ms:.0}ms"
-            );
-            self.stylus_diagnostics_log.push(entry);
-            if self.stylus_diagnostics_log.len() > 64 {
-                self.stylus_diagnostics_log.remove(0);
-            }
+            let entry = if has_altitude || eff_hover_z > 1e-4 {
+                format!(
+                    "{tag} ({x:.1},{y:.1}) p={raw_p_init:.3} tilt=({tilt_x:.2},{tilt_y:.2}) alt={eff_alt:.1}° az={eff_az:.1}° roll={barrel_rot:.1}° t={timestamp_ms:.0}ms"
+                )
+            } else {
+                format!(
+                    "{tag} ({x:.1},{y:.1}) p={raw_p_init:.3} tilt=({tilt_x:.2},{tilt_y:.2}) roll={barrel_rot:.1}° t={timestamp_ms:.0}ms"
+                )
+            };
+            self.push_stylus_diagnostic(&entry);
         }
 
         if kind == POINTER_HOVER {
@@ -8220,6 +8488,10 @@ impl CoreState {
                     self.active_doc_mut().mark_overlay_changed();
                     return (true, guard_unhovered, true);
                 }
+                if hover_pose_changed {
+                    self.active_doc_mut().mark_overlay_changed();
+                    return (true, guard_unhovered, true);
+                }
                 return (guard_unhovered, guard_unhovered, false);
             }
             // Active text session hover: resolve Photoshop-grade cursor (rotate / 8 resize handles / border move / interior ibeam or Cmd+move).
@@ -8231,6 +8503,10 @@ impl CoreState {
                         .resolve_hover_cursor(pos, zoom, modifiers, dx, dy);
                 if new_cursor != self.text_editor.hover_cursor {
                     self.text_editor.hover_cursor = new_cursor;
+                    self.active_doc_mut().mark_overlay_changed();
+                    return (true, guard_unhovered, true);
+                }
+                if hover_pose_changed {
                     self.active_doc_mut().mark_overlay_changed();
                     return (true, guard_unhovered, true);
                 }
@@ -8246,6 +8522,10 @@ impl CoreState {
                 }
             } else if self.hover_text_layer_id.is_some() {
                 self.hover_text_layer_id = None;
+                self.active_doc_mut().mark_overlay_changed();
+                return (true, guard_unhovered, true);
+            }
+            if hover_pose_changed {
                 self.active_doc_mut().mark_overlay_changed();
                 return (true, guard_unhovered, true);
             }
@@ -8339,6 +8619,16 @@ impl CoreState {
             }
         }
         let mapped_pressure = if uses_pressure { self.map_pressure(raw_p) } else { 1.0 };
+        self.stylus_last_raw_pressure = raw_p;
+        self.stylus_last_mapped_pressure = if matches!(kind, POINTER_UP | POINTER_CANCEL) {
+            if uses_pressure {
+                mapped_pressure
+            } else {
+                0.0
+            }
+        } else {
+            mapped_pressure
+        };
 
         let is_eyedropper = effective_tool == CanvasTool::Eyedropper;
         let is_painting_tool_down = matches!(
@@ -8508,7 +8798,14 @@ impl CoreState {
             _ => false,
         };
 
-        let changed = changed || contact_changed;
+        let hover_cancel_cleared = kind == POINTER_CANCEL
+            && (prev_hover_z > 1e-4
+                || (matches!(device_type, DEVICE_STYLUS | DEVICE_STYLUS_ERASER)
+                    && prev_hover_active));
+        if hover_cancel_cleared {
+            self.active_doc_mut().mark_overlay_changed();
+        }
+        let changed = changed || contact_changed || hover_cancel_cleared;
         if kind == POINTER_UP {
             if changed {
                 self.actions.finish_stroke_capture(Some(Point2::new(x, y)));
@@ -13151,16 +13448,30 @@ impl CoreState {
                 self.status_notice = "视图已复位".to_string();
                 true
             }
-            GESTURE_PENCIL_DOUBLE_TAP => {
-                if self.active_tool == CanvasTool::Eraser {
-                    self.active_tool = self.previous_non_eraser_tool.clone();
-                } else {
-                    self.previous_non_eraser_tool = self.active_tool.clone();
-                    self.active_tool = CanvasTool::Eraser;
-                }
-                self.active_doc_mut().mark_overlay_changed();
-                true
-            }
+            GESTURE_PENCIL_DOUBLE_TAP => self.handle_pencil_interaction(
+                PENCIL_INTERACTION_DOUBLE_TAP,
+                PENCIL_PHASE_ENDED,
+                PENCIL_ACTION_DEFAULT,
+                false,
+                self.hover_x,
+                self.hover_y,
+                self.hover_z,
+                -1.0,
+                -1.0,
+                self.hover_barrel_rotation_deg,
+            ),
+            GESTURE_PENCIL_SQUEEZE => self.handle_pencil_interaction(
+                PENCIL_INTERACTION_SQUEEZE,
+                PENCIL_PHASE_ENDED,
+                PENCIL_ACTION_DEFAULT,
+                false,
+                self.hover_x,
+                self.hover_y,
+                self.hover_z,
+                -1.0,
+                -1.0,
+                self.hover_barrel_rotation_deg,
+            ),
             _ => false,
         };
         if changed {
@@ -13172,6 +13483,229 @@ impl CoreState {
             }
         }
         changed
+    }
+
+    /// Map a protocol `PencilAction` to its numeric FFI code.
+    pub fn pencil_action_to_code(action: &PencilAction) -> u32 {
+        match action {
+            PencilAction::Default => PENCIL_ACTION_DEFAULT,
+            PencilAction::SwitchEraser => PENCIL_ACTION_SWITCH_ERASER,
+            PencilAction::SwitchPrevious => PENCIL_ACTION_SWITCH_PREVIOUS,
+            PencilAction::ToggleBrushWheel => PENCIL_ACTION_TOGGLE_BRUSH_WHEEL,
+            PencilAction::ToggleColorPanel => PENCIL_ACTION_TOGGLE_COLOR_PANEL,
+            PencilAction::Undo => PENCIL_ACTION_UNDO,
+            PencilAction::Eyedropper => PENCIL_ACTION_EYEDROPPER,
+            PencilAction::Ignore => PENCIL_ACTION_IGNORE,
+        }
+    }
+
+    /// Map a numeric FFI code to a protocol `PencilAction`.
+    pub fn pencil_action_from_code(code: u32) -> PencilAction {
+        match code {
+            PENCIL_ACTION_SWITCH_ERASER => PencilAction::SwitchEraser,
+            PENCIL_ACTION_SWITCH_PREVIOUS => PencilAction::SwitchPrevious,
+            PENCIL_ACTION_TOGGLE_BRUSH_WHEEL => PencilAction::ToggleBrushWheel,
+            PENCIL_ACTION_TOGGLE_COLOR_PANEL => PencilAction::ToggleColorPanel,
+            PENCIL_ACTION_UNDO => PencilAction::Undo,
+            PENCIL_ACTION_EYEDROPPER => PencilAction::Eyedropper,
+            PENCIL_ACTION_IGNORE => PencilAction::Ignore,
+            _ => PencilAction::Default,
+        }
+    }
+
+    /// Handle Apple Pencil 2nd-gen Double-Tap and Apple Pencil Pro Squeeze interactions,
+    /// optionally updating hover pose first.
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_pencil_interaction(
+        &mut self,
+        interaction_kind: u32,
+        phase: u32,
+        preferred_action: u32,
+        has_hover_pose: bool,
+        x: f64,
+        y: f64,
+        hover_z: f64,
+        altitude_deg: f64,
+        azimuth_deg: f64,
+        barrel_rotation_deg: f64,
+    ) -> bool {
+        let kind_str = match interaction_kind {
+            PENCIL_INTERACTION_DOUBLE_TAP => "double_tap",
+            PENCIL_INTERACTION_SQUEEZE => "squeeze",
+            _ => return false,
+        };
+        let phase_str = match phase {
+            PENCIL_PHASE_BEGAN => "began",
+            PENCIL_PHASE_CHANGED => "changed",
+            PENCIL_PHASE_ENDED => "ended",
+            PENCIL_PHASE_CANCELLED => "cancelled",
+            _ => return false,
+        };
+
+        if has_hover_pose {
+            if x.is_finite() && y.is_finite() {
+                self.hover_x = x;
+                self.hover_y = y;
+                self.hover_active = true;
+                self.last_hover_canvas_pos = Some(Point2::new(x, y));
+            }
+            if hover_z.is_finite() {
+                self.hover_z = hover_z.clamp(0.0, 1.0);
+            }
+            if altitude_deg.is_finite() && altitude_deg >= 0.0 {
+                let eff_alt = altitude_deg.clamp(0.0, 90.0);
+                let eff_az = if azimuth_deg.is_finite() {
+                    let wrapped = azimuth_deg.rem_euclid(360.0);
+                    if wrapped >= 360.0 { 0.0 } else { wrapped }
+                } else {
+                    0.0
+                };
+                let (tx, ty) = altitude_azimuth_to_tilt(eff_alt, eff_az);
+                self.hover_altitude_deg = eff_alt;
+                self.hover_azimuth_deg = eff_az;
+                self.hover_tilt_x = tx;
+                self.hover_tilt_y = ty;
+            }
+            if barrel_rotation_deg.is_finite() {
+                self.hover_barrel_rotation_deg =
+                    normalize_barrel_rotation_deg(barrel_rotation_deg);
+            }
+        }
+
+        let explicit_action = Self::pencil_action_from_code(preferred_action);
+        let resolved_action = match interaction_kind {
+            PENCIL_INTERACTION_DOUBLE_TAP => {
+                if explicit_action == PencilAction::Default {
+                    match &self.apple_pencil_double_tap_action {
+                        PencilAction::Default => PencilAction::SwitchEraser,
+                        other => other.clone(),
+                    }
+                } else {
+                    explicit_action
+                }
+            }
+            PENCIL_INTERACTION_SQUEEZE => {
+                if explicit_action == PencilAction::Default {
+                    match &self.apple_pencil_squeeze_action {
+                        PencilAction::Default => PencilAction::ToggleBrushWheel,
+                        other => other.clone(),
+                    }
+                } else {
+                    explicit_action
+                }
+            }
+            _ => return false,
+        };
+
+        let should_execute = match interaction_kind {
+            PENCIL_INTERACTION_DOUBLE_TAP => phase == PENCIL_PHASE_ENDED,
+            PENCIL_INTERACTION_SQUEEZE => match phase {
+                PENCIL_PHASE_BEGAN | PENCIL_PHASE_CHANGED => {
+                    self.stylus_squeeze_active = true;
+                    false
+                }
+                PENCIL_PHASE_ENDED => {
+                    self.stylus_squeeze_active = false;
+                    true
+                }
+                PENCIL_PHASE_CANCELLED => {
+                    self.stylus_squeeze_active = false;
+                    false
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+
+        if should_execute {
+            match resolved_action {
+                PencilAction::Default | PencilAction::Ignore => {}
+                PencilAction::SwitchEraser => {
+                    if self.active_tool == CanvasTool::Eraser {
+                        self.previous_tool = CanvasTool::Eraser;
+                        self.active_tool = self.previous_non_eraser_tool.clone();
+                    } else {
+                        self.previous_tool = self.active_tool.clone();
+                        self.previous_non_eraser_tool = self.active_tool.clone();
+                        self.active_tool = CanvasTool::Eraser;
+                    }
+                }
+                PencilAction::SwitchPrevious => {
+                    if self.previous_tool != self.active_tool {
+                        let next = self.previous_tool.clone();
+                        self.previous_tool = self.active_tool.clone();
+                        if next != CanvasTool::Eraser {
+                            self.previous_non_eraser_tool = next.clone();
+                        }
+                        self.active_tool = next;
+                    } else if self.active_tool == CanvasTool::Eraser {
+                        self.previous_tool = CanvasTool::Eraser;
+                        self.active_tool = self.previous_non_eraser_tool.clone();
+                    } else {
+                        self.previous_tool = self.active_tool.clone();
+                        self.previous_non_eraser_tool = self.active_tool.clone();
+                        self.active_tool = CanvasTool::Eraser;
+                    }
+                }
+                PencilAction::ToggleBrushWheel => {
+                    self.panels.brush_wheel_open = !self.panels.brush_wheel_open;
+                }
+                PencilAction::ToggleColorPanel => {
+                    self.panels.color_panel_open = !self.panels.color_panel_open;
+                }
+                PencilAction::Undo => {
+                    let _ = self.perform_undo();
+                }
+                PencilAction::Eyedropper => {
+                    let doc_w = self.active_doc().width as f64;
+                    let doc_h = self.active_doc().height as f64;
+                    let in_bounds = has_hover_pose
+                        && self.hover_x.is_finite()
+                        && self.hover_y.is_finite()
+                        && self.hover_x >= 0.0
+                        && self.hover_y >= 0.0
+                        && self.hover_x < doc_w
+                        && self.hover_y < doc_h;
+                    if in_bounds {
+                        let _ = self.sample_eyedropper_at(Point2::new(self.hover_x, self.hover_y));
+                    } else if self.active_tool != CanvasTool::Eyedropper {
+                        self.previous_tool = self.active_tool.clone();
+                        if self.active_tool != CanvasTool::Eraser {
+                            self.previous_non_eraser_tool = self.active_tool.clone();
+                        }
+                        self.active_tool = CanvasTool::Eyedropper;
+                    } else {
+                        let next = self.previous_tool.clone();
+                        self.previous_tool = CanvasTool::Eyedropper;
+                        self.active_tool = next;
+                    }
+                }
+            }
+        }
+
+        let action_str = match resolved_action {
+            PencilAction::Default => "default",
+            PencilAction::SwitchEraser => "switch_eraser",
+            PencilAction::SwitchPrevious => "switch_previous",
+            PencilAction::ToggleBrushWheel => "toggle_brush_wheel",
+            PencilAction::ToggleColorPanel => "toggle_color_panel",
+            PencilAction::Undo => "undo",
+            PencilAction::Eyedropper => "eyedropper",
+            PencilAction::Ignore => "ignore",
+        };
+        self.stylus_last_interaction = format!("{kind_str}:{phase_str}:{action_str}");
+        let diag = if has_hover_pose {
+            format!(
+                "PENCIL {kind_str} {phase_str} -> {action_str} ({:.1},{:.1}) z={:.2} roll={:.1}°",
+                self.hover_x, self.hover_y, self.hover_z, self.hover_barrel_rotation_deg
+            )
+        } else {
+            format!("PENCIL {kind_str} {phase_str} -> {action_str}")
+        };
+        self.push_stylus_diagnostic(&diag);
+        self.bridge_mutated = true;
+        self.active_doc_mut().mark_overlay_changed();
+        true
     }
 
     /// Build lightweight JSON overlay drawing instructions for 120Hz `NativeView` rendering:
@@ -13520,6 +14054,13 @@ impl CoreState {
                 "resizing": resizing,
                 "diameter": cursor_diameter,
                 "kind": cursor_kind_str,
+                "hover_z": self.hover_z,
+                "tilt_x": self.hover_tilt_x,
+                "tilt_y": self.hover_tilt_y,
+                "altitude_deg": self.hover_altitude_deg,
+                "azimuth_deg": self.hover_azimuth_deg,
+                "barrel_rotation_deg": self.hover_barrel_rotation_deg,
+                "hover_preview_enabled": self.apple_pencil_hover_preview_enabled,
             },
             "selection_polygons": ants,
             "selection_fill_alpha": Self::selection_fill_alpha(&self.active_tool),
@@ -15405,6 +15946,33 @@ impl CoreState {
                 .build_protocol_state(&self.floating_cards, &self.plugin_modal),
             bedrock_actions: self.bedrock_actions_state.clone(),
             anime_pose: self.anime_pose_state.clone(),
+            stylus_telemetry: StylusTelemetry {
+                hover_active: self.hover_active,
+                hover_x: self.hover_x,
+                hover_y: self.hover_y,
+                hover_z: self.hover_z,
+                hover_tilt_x: self.hover_tilt_x,
+                hover_tilt_y: self.hover_tilt_y,
+                hover_altitude_deg: self.hover_altitude_deg,
+                hover_azimuth_deg: self.hover_azimuth_deg,
+                hover_barrel_rotation_deg: self.hover_barrel_rotation_deg,
+                last_kind: self.stylus_last_kind.clone(),
+                last_device: self.stylus_last_device.clone(),
+                last_raw_pressure: self.stylus_last_raw_pressure,
+                last_mapped_pressure: self.stylus_last_mapped_pressure,
+                last_tilt_x: self.stylus_last_tilt_x,
+                last_tilt_y: self.stylus_last_tilt_y,
+                last_altitude_deg: self.stylus_last_altitude_deg,
+                last_azimuth_deg: self.stylus_last_azimuth_deg,
+                last_barrel_rotation_deg: self.stylus_last_barrel_rotation_deg,
+                last_timestamp_ms: self.stylus_last_timestamp_ms,
+                sample_count: self.stylus_sample_count,
+                last_interaction: self.stylus_last_interaction.clone(),
+                squeeze_active: self.stylus_squeeze_active,
+                double_tap_action: self.apple_pencil_double_tap_action.clone(),
+                squeeze_action: self.apple_pencil_squeeze_action.clone(),
+                hover_preview_enabled: self.apple_pencil_hover_preview_enabled,
+            },
         }
     }
 

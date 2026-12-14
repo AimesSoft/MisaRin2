@@ -1314,6 +1314,7 @@ dependencies = [
  "image",
  "jni-sys",
  "js-sys",
+ "libc",
  "log",
  "misa-rin-creative",
  "misa-rin-engine",

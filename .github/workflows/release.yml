@@ -1,4 +1,4 @@
-# Builds installable desktop packages for macOS, Windows, and Linux.
+# Builds installable desktop packages (macOS, Windows, Linux) and the Web (WASM) bundle.
 # Pushing a tag like v0.1.0 publishes all packages and SHA256SUMS.txt as a
 # GitHub Release; manual workflow_dispatch runs keep them as workflow artifacts.
 
@@ -31,6 +31,7 @@ jobs:
           - { name: Windows arm64, os: windows-11-arm, target: windows, key: windows-arm64 }
           - { name: Linux x64, os: ubuntu-24.04, target: linux, key: linux-x64 }
           - { name: Linux arm64, os: ubuntu-24.04-arm, target: linux, key: linux-arm64 }
+          - { name: Web (WASM), os: ubuntu-24.04, target: web, key: web }
     steps:
       - uses: actions/checkout@v4
 
@@ -56,12 +57,38 @@ jobs:
           key: ${{ matrix.key }}
           workspaces: . -> target
 
-      # GTK 4, libadwaita, libsoup, and D-Bus development libraries for Linux.
+      # GTK 4, libadwaita, libsoup, and D-Bus development libraries for Linux desktop builds.
       - name: Linux libraries
-        if: runner.os == 'Linux'
+        if: matrix.target == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libdbus-1-dev libgtk-4-dev libadwaita-1-dev libsoup-3.0-dev libssl-dev
+
+      # WebAssembly target and matching wasm-bindgen CLI (version read from Cargo.lock).
+      - name: WebAssembly toolchain
+        if: matrix.target == 'web'
+        shell: bash
+        run: |
+          rustup target add wasm32-unknown-unknown
+          wb_ver=$(awk '
+            /^\[\[package\]\]/ { pkg="" }
+            /^name = "wasm-bindgen"$/ { pkg="wasm-bindgen" }
+            pkg=="wasm-bindgen" && /^version = "/ {
+              gsub(/^version = "|"$/, "", $0)
+              print
+              exit
+            }
+          ' Cargo.lock)
+          test -n "$wb_ver"
+          mkdir -p "$HOME/.cargo/bin"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          url="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${wb_ver}/wasm-bindgen-${wb_ver}-x86_64-unknown-linux-musl.tar.gz"
+          if curl -fsSL "$url" | tar -xz --strip-components=1 -C "$HOME/.cargo/bin" "wasm-bindgen-${wb_ver}-x86_64-unknown-linux-musl/wasm-bindgen"; then
+            chmod +x "$HOME/.cargo/bin/wasm-bindgen"
+          else
+            cargo install --locked --force wasm-bindgen-cli --version "$wb_ver"
+          fi
+          "$HOME/.cargo/bin/wasm-bindgen" --version
 
       # Keep bern-cli on the exact framework revision pinned by Cargo.toml.
       - name: Bern
@@ -98,6 +125,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      web_asset: ${{ steps.publish.outputs.web_asset }}
+      web_sha256: ${{ steps.publish.outputs.web_sha256 }}
     steps:
       - uses: actions/checkout@v4
 
@@ -116,14 +146,128 @@ jobs:
           merge-multiple: true
 
       - name: Publish
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          shopt -s nullglob
+          assets=(dist/*)
           (cd dist && sha256sum * > SHA256SUMS.txt)
+          web_line=$(grep -E '[[:space:]]misarin2-.*-web\.(tar\.gz|zip)$' dist/SHA256SUMS.txt | head -1)
+          if [ -z "$web_line" ]; then
+            echo "::error::Missing web bundle in dist/SHA256SUMS.txt"
+            exit 1
+          fi
+          web_sha256=$(awk '{print $1}' <<< "$web_line")
+          web_asset=$(awk '{print $2}' <<< "$web_line")
+          echo "web_asset=$web_asset" >> "$GITHUB_OUTPUT"
+          echo "web_sha256=$web_sha256" >> "$GITHUB_OUTPUT"
           notes_args=(--generate-notes)
           if [ -s ".github/release-notes/${GITHUB_REF_NAME}.md" ]; then
             notes_args=(--notes-file ".github/release-notes/${GITHUB_REF_NAME}.md")
           fi
-          gh release create "$GITHUB_REF_NAME" dist/* \
+          # Upload packages first and SHA256SUMS.txt last so the pull-deployer sees a complete release.
+          gh release create "$GITHUB_REF_NAME" "${assets[@]}" dist/SHA256SUMS.txt \
             --title "MisaRin2 ${GITHUB_REF_NAME#v}" \
             "${notes_args[@]}"
+
+  verify-web-deploy:
+    name: Verify Web Deploy
+    needs: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Wait for misarin.aimes-soft.com deployment
+        env:
+          SITE_URL: https://misarin.aimes-soft.com
+          EXPECTED_TAG: ${{ github.ref_name }}
+          EXPECTED_ASSET: ${{ needs.release.outputs.web_asset }}
+          EXPECTED_SHA256: ${{ needs.release.outputs.web_sha256 }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+
+          site = os.environ["SITE_URL"].rstrip("/")
+          expected_tag = os.environ["EXPECTED_TAG"]
+          expected_asset = os.environ["EXPECTED_ASSET"]
+          expected_sha = os.environ["EXPECTED_SHA256"].lower()
+          deadline = time.monotonic() + 360
+          last_seen = "no response yet"
+
+          print(
+              f"Waiting for {site} to deploy {expected_tag} "
+              f"({expected_asset}, sha256={expected_sha[:12]}...)",
+              flush=True,
+          )
+
+          while time.monotonic() < deadline:
+              meta_url = f"{site}/deploy-meta.json?t={int(time.time())}"
+              req = urllib.request.Request(
+                  meta_url,
+                  headers={
+                      "User-Agent": "misarin-release-verify/1.0",
+                      "Cache-Control": "no-cache",
+                  },
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=15) as resp:
+                      meta = json.loads(resp.read().decode("utf-8"))
+                  last_seen = json.dumps(meta, ensure_ascii=False)
+                  if (
+                      meta.get("tag") == expected_tag
+                      and meta.get("asset") == expected_asset
+                      and str(meta.get("sha256", "")).lower() == expected_sha
+                  ):
+                      print(f"deploy-meta.json matched: {last_seen}", flush=True)
+                      break
+                  print(f"Still serving previous version: {last_seen}", flush=True)
+              except urllib.error.HTTPError as exc:
+                  last_seen = f"HTTP {exc.code}"
+                  print(f"Polling {meta_url}: {last_seen}", flush=True)
+              except Exception as exc:
+                  last_seen = str(exc)
+                  print(f"Polling {meta_url} failed: {last_seen}", flush=True)
+              time.sleep(10)
+          else:
+              print(
+                  f"::error::Timed out waiting for {site} to deploy {expected_tag} "
+                  f"({expected_sha}). Last seen: {last_seen}",
+                  flush=True,
+              )
+              sys.exit(1)
+
+          index_req = urllib.request.Request(
+              f"{site}/?t={int(time.time())}",
+              headers={
+                  "User-Agent": "misarin-release-verify/1.0",
+                  "Cache-Control": "no-cache",
+              },
+          )
+          with urllib.request.urlopen(index_req, timeout=15) as resp:
+              body = resp.read().decode("utf-8", errors="replace")
+              if resp.status != 200 or "app.js" not in body:
+                  print(f"::error::Unexpected index.html response (HTTP {resp.status})", flush=True)
+                  sys.exit(1)
+
+          for path in ("/app.js", "/app.wasm", "/bern.js", "/bern.css"):
+              req = urllib.request.Request(
+                  f"{site}{path}",
+                  method="HEAD",
+                  headers={
+                      "User-Agent": "misarin-release-verify/1.0",
+                      "Cache-Control": "no-cache",
+                  },
+              )
+              with urllib.request.urlopen(req, timeout=15) as resp:
+                  if resp.status != 200:
+                      print(f"::error::{site}{path} returned HTTP {resp.status}", flush=True)
+                      sys.exit(1)
+
+          print(f"Verified live web deployment at {site} for {expected_tag}.", flush=True)
+          PY

@@ -585,6 +585,7 @@ pub struct PluginPollResult {
 pub struct PluginManager {
     bundled_dir: PathBuf,
     user_plugins_dir: PathBuf,
+    store_cache_dir: PathBuf,
     state_file_path: PathBuf,
     persisted: PersistedPluginsState,
     plugins: Vec<LoadedPlugin>,
@@ -606,6 +607,7 @@ impl PluginManager {
     pub fn initialize(user_data_dir: &Path) -> Self {
         let bundled_dir = discover_bundled_plugins_dir();
         let user_plugins_dir = user_data_dir.join("plugins");
+        let store_cache_dir = user_data_dir.join("store_cache");
         let state_file_path = user_data_dir.join("plugins_state.json");
         #[cfg(not(target_family = "wasm"))]
         let _ = std::fs::create_dir_all(&user_plugins_dir);
@@ -614,6 +616,7 @@ impl PluginManager {
         let mut mgr = Self {
             bundled_dir,
             user_plugins_dir,
+            store_cache_dir: store_cache_dir.clone(),
             state_file_path,
             persisted,
             plugins: Vec::new(),
@@ -622,7 +625,7 @@ impl PluginManager {
             pending_evals: Vec::new(),
             pending_brush_imports: Vec::new(),
             locale: "zh-Hans".to_string(),
-            store: PluginStoreClient::new(),
+            store: PluginStoreClient::with_cache_dir(store_cache_dir),
             detail: PluginDetailLoader::new(),
             last_notice: String::new(),
             brush_upload_busy: false,
@@ -713,8 +716,26 @@ impl PluginManager {
         std::mem::take(&mut self.pending_brush_imports)
     }
 
+    pub fn hydrate_store_from_cache(&mut self) {
+        let icons = self.store.hydrate_from_disk_cache();
+        for icon in icons {
+            let url = load_icon_bytes_to_slot(
+                &format!("plugin/store-icon/{}", icon.plugin_id),
+                &icon.rel_name,
+                &icon.bytes,
+            );
+            self.store.icon_urls.insert(icon.plugin_id, url);
+        }
+    }
+
     pub fn refresh_store(&mut self) {
+        self.hydrate_store_from_cache();
         self.store.start_refresh();
+    }
+
+    pub fn refresh_store_silent(&mut self) {
+        self.hydrate_store_from_cache();
+        self.store.start_refresh_silent();
     }
 
     fn build_detail_fetch_request(&self, plugin_id: &str) -> DetailFetchRequest {
@@ -785,13 +806,22 @@ impl PluginManager {
         } else {
             String::new()
         };
+        let version = listing
+            .map(|l| l.version.clone())
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| installed.map(|p| p.manifest.version.clone()))
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "latest".to_string());
 
         DetailFetchRequest {
             plugin_id: plugin_id.to_string(),
+            version,
             base_url,
             plugin_path,
             readme_rel,
             local_dir,
+            cache_dir: Some(self.store_cache_dir.join("detail")),
+            bypass_cache: false,
             media,
         }
     }
@@ -801,13 +831,16 @@ impl PluginManager {
         if trimmed.is_empty() {
             return Err("插件 ID 不能为空".to_string());
         }
+        if self.store.listings.is_empty() {
+            self.hydrate_store_from_cache();
+        }
         let exists_installed = self.plugins.iter().any(|p| p.manifest.id == trimmed);
         let exists_store = self.store.listings.iter().any(|l| l.id == trimmed);
         if !exists_installed && !exists_store {
             return Err(format!("未找到插件: {trimmed}"));
         }
         if !exists_store && !self.store.loaded && !self.store.loading {
-            self.store.start_refresh();
+            self.store.start_refresh_silent();
         }
         let req = self.build_detail_fetch_request(trimmed);
         self.detail.open_plugin(req, false);
@@ -819,7 +852,8 @@ impl PluginManager {
             return;
         }
         let id = self.detail.active_plugin_id.clone();
-        let req = self.build_detail_fetch_request(&id);
+        let mut req = self.build_detail_fetch_request(&id);
+        req.bypass_cache = true;
         self.detail.open_plugin(req, true);
     }
 
@@ -1608,9 +1642,14 @@ impl PluginManager {
                     listings,
                     base_url,
                     icons,
+                    etag,
+                    revision,
+                    icons_pending: _,
                 } => {
                     self.store.listings = listings;
                     self.store.base_url = base_url;
+                    self.store.cached_etag = etag;
+                    self.store.cached_revision = revision;
                     self.store.loading = false;
                     self.store.loaded = true;
                     self.store.error.clear();
@@ -1634,10 +1673,32 @@ impl PluginManager {
                         self.detail.open_plugin(req, true);
                     }
                 }
-                StoreJobEvent::IndexFailed { error } => {
+                StoreJobEvent::IconsLoaded { icons } => {
+                    for icon in icons {
+                        let url = load_icon_bytes_to_slot(
+                            &format!("plugin/store-icon/{}", icon.plugin_id),
+                            &icon.rel_name,
+                            &icon.bytes,
+                        );
+                        self.store.icon_urls.insert(icon.plugin_id, url);
+                    }
+                }
+                StoreJobEvent::IndexNotModified { base_url } => {
+                    if !base_url.trim().is_empty() {
+                        self.store.base_url = base_url;
+                    }
                     self.store.loading = false;
-                    self.store.error = error.clone();
-                    self.last_notice = format!("获取插件商店列表失败: {error}");
+                    self.store.loaded = true;
+                    self.store.error.clear();
+                }
+                StoreJobEvent::IndexFailed { error, silent } => {
+                    self.store.loading = false;
+                    if silent && !self.store.listings.is_empty() {
+                        log::warn!("插件商店后台校验失败（沿用本地缓存）: {error}");
+                    } else {
+                        self.store.error = error.clone();
+                        self.last_notice = format!("获取插件商店列表失败: {error}");
+                    }
                 }
                 StoreJobEvent::PackageDownloaded { listing, bytes } => {
                     self.store.installing_id = None;

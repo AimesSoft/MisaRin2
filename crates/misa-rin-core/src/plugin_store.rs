@@ -1,44 +1,268 @@
-//! Official MisaRin2 plugin store client with GitHub China mirror fallback.
+//! Official MisaRin2 plugin store client with dual-node accelerated mirrors,
+//! Ed25519 signature verification, single-request `v1/bootstrap.json`, sticky healthy
+//! origin memory, shared HTTP connection pooling, and stale-while-revalidate disk caching.
 //!
-//! Mirror & security design aligned with Enji / Erika:
-//! - Strict URL allowlist: only official `AimesSoft/misarin2_plugin` raw URLs may use mirrors.
-//! - 5-tier serial fallback: origin -> jsDelivr CDN -> gh-proxy.com -> ghfast.top -> ghproxy.net.
-//! - Anti-hijack validation: reject HTML error pages, enforce size caps, validate index JSON
-//!   structure, and verify `.msr` SHA-256 + ZIP integrity before installation.
-//! - Uses lightweight `ureq` with OS native TLS (zero heavy rustls/aws-lc/tokio bloat).
+//! Architecture & security design:
+//! - Dual accelerated official origins:
+//!   - Mainland China HTTP mirror (desktop/mobile): `http://43.142.85.190/misarin-plugins/`
+//!     (mandatory Ed25519 signature verification on `/plugins.json` and `/v1/bootstrap.json`)
+//!   - Japan HTTPS mirror (all 6 platforms incl. Web): `https://plugins.aimes-soft.com/`
+//!     (Ed25519 signature verification when `X-MisaRin-Signature` is present)
+//!   - Public HTTPS fallbacks: jsDelivr CDN, GitHub raw, ghfast.top.
+//! - Sticky mirror memory (`PREFERRED_ORIGIN`): remembers the last healthy origin so icons,
+//!   READMEs, screenshots/GIFs, and `.msr` downloads hit the fastest healthy node first.
+//! - Single-request `v1/bootstrap.json` + `ETag`/`If-None-Match` (`304 Not Modified`):
+//!   fetches full catalog + inline base64 icons in 1 round-trip; falls back gracefully to
+//!   `plugins.json` + non-blocking concurrent icon fetching.
+//! - Anti-hijack validation: reject HTML error pages, enforce size caps, verify Ed25519
+//!   signatures on plaintext HTTP (and signed HTTPS), and verify `.msr` SHA-256 + magic headers.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{OnceLock, RwLock};
 
+use base64::Engine as _;
 use bern::media::MediaSource;
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 
 use crate::mem_images;
 use crate::native_bridge;
 
-/// Default official plugin store index URL.
+/// Default official plugin store index URL (kept for backwards compatibility and GitHub URL derivation).
 pub const DEFAULT_STORE_INDEX_URL: &str =
     "https://raw.githubusercontent.com/AimesSoft/misarin2_plugin/main/plugins.json";
 
-/// Official repository raw prefix allowed to fall back through China mirrors.
+/// Mainland China accelerated HTTP origin (desktop/mobile only; Ed25519 signature mandatory).
+pub const CN_MIRROR_ORIGIN: &str = "http://43.142.85.190/misarin-plugins/";
+/// Japan accelerated HTTPS origin (all 6 platforms including Web WASM).
+pub const JP_MIRROR_ORIGIN: &str = "https://plugins.aimes-soft.com/";
+/// jsDelivr public CDN mirror origin.
+pub const JSDELIVR_ORIGIN: &str =
+    "https://cdn.jsdelivr.net/gh/AimesSoft/misarin2_plugin@main/";
+/// Official GitHub raw main branch origin.
+pub const GITHUB_RAW_ORIGIN: &str =
+    "https://raw.githubusercontent.com/AimesSoft/misarin2_plugin/main/";
+/// ghfast.top public HTTPS fallback origin.
+pub const GHFAST_ORIGIN: &str =
+    "https://ghfast.top/https://raw.githubusercontent.com/AimesSoft/misarin2_plugin/main/";
+
+/// Built-in Ed25519 verifying key (32-byte lowercase hex) for official plugin mirror signatures.
+pub const STORE_VERIFYING_KEY_HEX: &str =
+    "520cc2a885ea5d1bd911c5c912d35bd7b5aa8526e3f4fcff8e48190ca9ef1159";
+
+/// Official repository raw prefix allowed to use mirrors.
 const OFFICIAL_RAW_PREFIX: &str =
     "https://raw.githubusercontent.com/AimesSoft/misarin2_plugin/";
-const OFFICIAL_RAW_MAIN_PREFIX: &str =
-    "https://raw.githubusercontent.com/AimesSoft/misarin2_plugin/main/";
-const OFFICIAL_JSDELIVR_MAIN_PREFIX: &str =
-    "https://cdn.jsdelivr.net/gh/AimesSoft/misarin2_plugin@main/";
-
-const CHINA_MIRRORS: &[&str] = &[
-    "https://gh-proxy.com/",
-    "https://ghfast.top/",
-    "https://ghproxy.net/",
-];
 
 const MAX_INDEX_BYTES: usize = 1024 * 1024; // 1 MiB
+const MAX_BOOTSTRAP_BYTES: usize = 4 * 1024 * 1024; // 4 MiB (catalog + inline icons)
 const MAX_PACKAGE_BYTES: usize = 32 * 1024 * 1024; // 32 MiB
 const MAX_ICON_BYTES: usize = 512 * 1024; // 512 KiB
+#[cfg(not(target_family = "wasm"))]
+const ICON_FETCH_CONCURRENCY: usize = 6;
 
-#[derive(Clone, Debug, Deserialize)]
+#[cfg(not(target_family = "wasm"))]
+const HEADER_SIGNATURE: &str = "x-misarin-signature";
+#[cfg(not(target_family = "wasm"))]
+const HEADER_REVISION: &str = "x-misarin-revision";
+
+/// Global sticky healthy origin remembered across index, icon, detail, and package requests.
+static PREFERRED_ORIGIN: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+
+fn preferred_origin_lock() -> &'static RwLock<Option<String>> {
+    PREFERRED_ORIGIN.get_or_init(|| RwLock::new(None))
+}
+
+/// Normalize an origin base URL so it always ends with `/`.
+pub fn normalize_origin(origin: &str) -> String {
+    let trimmed = origin.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.ends_with('/') {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/")
+    }
+}
+
+/// Return the currently remembered healthy origin (ending with `/`), if any.
+pub fn preferred_origin() -> Option<String> {
+    preferred_origin_lock()
+        .read()
+        .ok()
+        .and_then(|g| g.clone())
+}
+
+/// Explicitly set or clear the remembered healthy origin.
+pub fn set_preferred_origin(origin: Option<String>) {
+    if let Ok(mut g) = preferred_origin_lock().write() {
+        *g = origin
+            .map(|o| normalize_origin(&o))
+            .filter(|o| !o.is_empty());
+    }
+}
+
+fn record_preferred_origin(origin: &str) {
+    let norm = normalize_origin(origin);
+    if !norm.is_empty() {
+        set_preferred_origin(Some(norm));
+    }
+}
+
+/// Describes a candidate store mirror origin and whether it supports `/v1/bootstrap.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreOrigin {
+    pub base_url: String,
+    pub supports_bootstrap: bool,
+}
+
+impl StoreOrigin {
+    pub fn new(base_url: impl Into<String>, supports_bootstrap: bool) -> Self {
+        Self {
+            base_url: normalize_origin(&base_url.into()),
+            supports_bootstrap,
+        }
+    }
+}
+
+/// Default ordered candidate origins for desktop & mobile platforms.
+pub fn default_desktop_origins() -> Vec<StoreOrigin> {
+    vec![
+        StoreOrigin::new(CN_MIRROR_ORIGIN, true),
+        StoreOrigin::new(JP_MIRROR_ORIGIN, true),
+        StoreOrigin::new(JSDELIVR_ORIGIN, false),
+        StoreOrigin::new(GITHUB_RAW_ORIGIN, false),
+        StoreOrigin::new(GHFAST_ORIGIN, false),
+    ]
+}
+
+/// Default ordered candidate origins for Web (`wasm32`) platforms.
+pub fn default_web_origins(same_origin: Option<&str>) -> Vec<StoreOrigin> {
+    let mut out = vec![StoreOrigin::new(JP_MIRROR_ORIGIN, true)];
+    if let Some(so) = same_origin.map(normalize_origin).filter(|s| !s.is_empty()) {
+        if !out.iter().any(|o| o.base_url == so) {
+            out.push(StoreOrigin::new(so, false));
+        }
+    }
+    out.push(StoreOrigin::new(JSDELIVR_ORIGIN, false));
+    out.push(StoreOrigin::new(GITHUB_RAW_ORIGIN, false));
+    out
+}
+
+/// Reorder `origins` so the sticky `PREFERRED_ORIGIN` (if present in `origins`) is tried first.
+pub fn ordered_origins(origins: Vec<StoreOrigin>) -> Vec<StoreOrigin> {
+    let Some(pref) = preferred_origin() else {
+        return origins;
+    };
+    let Some(pos) = origins.iter().position(|o| o.base_url == pref) else {
+        return origins;
+    };
+    if pos == 0 {
+        return origins;
+    }
+    let mut reordered = Vec::with_capacity(origins.len());
+    reordered.push(origins[pos].clone());
+    for (idx, item) in origins.into_iter().enumerate() {
+        if idx != pos {
+            reordered.push(item);
+        }
+    }
+    reordered
+}
+
+/// Decode a 32-byte hex string into `[u8; 32]`.
+fn decode_hex_32(hex_str: &str) -> Result<[u8; 32], String> {
+    let s = hex_str.trim();
+    if s.len() != 64 {
+        return Err(format!("Ed25519 公钥 hex 长度无效 ({})", s.len()));
+    }
+    let bytes = s.as_bytes();
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        let hi = hex_nibble(bytes[i * 2])
+            .ok_or_else(|| "Ed25519 公钥包含非法 hex 字符".to_string())?;
+        let lo = hex_nibble(bytes[i * 2 + 1])
+            .ok_or_else(|| "Ed25519 公钥包含非法 hex 字符".to_string())?;
+        out[i] = (hi << 4) | lo;
+    }
+    Ok(out)
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Resolve the active Ed25519 verifying key hex (supports env override `MISARIN_PLUGIN_VERIFYING_KEY`).
+pub fn resolve_verifying_key_hex(override_hex: Option<&str>) -> String {
+    if let Some(k) = override_hex.map(str::trim).filter(|s| !s.is_empty()) {
+        return k.to_string();
+    }
+    #[cfg(not(target_family = "wasm"))]
+    if let Ok(val) = std::env::var("MISARIN_PLUGIN_VERIFYING_KEY") {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    STORE_VERIFYING_KEY_HEX.to_string()
+}
+
+/// Strictly verify an Ed25519 signature (standard base64 of 64 bytes) against raw body bytes.
+pub fn verify_ed25519_signature(
+    body: &[u8],
+    sig_b64: &str,
+    pubkey_hex: &str,
+) -> Result<(), String> {
+    let pk_bytes = decode_hex_32(pubkey_hex)?;
+    let verifying_key = VerifyingKey::from_bytes(&pk_bytes)
+        .map_err(|e| format!("无效 Ed25519 公钥: {e}"))?;
+    let sig_raw = base64::engine::general_purpose::STANDARD
+        .decode(sig_b64.trim())
+        .map_err(|e| format!("Ed25519 签名 base64 解码失败: {e}"))?;
+    let sig_arr: [u8; 64] = sig_raw
+        .try_into()
+        .map_err(|v: Vec<u8>| format!("Ed25519 签名长度错误 ({} bytes, 期望 64)", v.len()))?;
+    let signature = Signature::from_bytes(&sig_arr);
+    verifying_key
+        .verify_strict(body, &signature)
+        .map_err(|_| "Ed25519 签名校验失败，响应已被拦截".to_string())
+}
+
+/// Enforce transport + signature security policy for `/plugins.json` and `/v1/bootstrap.json`:
+/// - Plaintext `http://` MUST include a valid `X-MisaRin-Signature` verified by `pubkey_hex`.
+/// - `https://` MUST verify `X-MisaRin-Signature` whenever the header is present;
+///   third-party HTTPS mirrors without that header pass under TLS trust.
+pub fn verify_index_response_security(
+    url: &str,
+    body: &[u8],
+    signature_header: Option<&str>,
+    pubkey_hex: &str,
+) -> Result<(), String> {
+    let sig = signature_header.map(str::trim).filter(|s| !s.is_empty());
+    if url.starts_with("http://") {
+        let Some(sig_b64) = sig else {
+            return Err("明文 HTTP 节点缺少 X-MisaRin-Signature 签名头，已拒绝".to_string());
+        };
+        verify_ed25519_signature(body, sig_b64, pubkey_hex)
+    } else if url.starts_with("https://") {
+        if let Some(sig_b64) = sig {
+            verify_ed25519_signature(body, sig_b64, pubkey_hex)?;
+        }
+        Ok(())
+    } else {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct StoreIndex {
     #[serde(default = "default_index_version")]
     pub version: u32,
@@ -50,8 +274,57 @@ fn default_index_version() -> u32 {
     1
 }
 
+/// Inline base64 icon entry returned inside `/v1/bootstrap.json`.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct BootstrapIconEntry {
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub base64: String,
+}
+
+/// Combined catalog + inline icons payload returned by `/v1/bootstrap.json`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct StoreBootstrapPayload {
+    #[serde(default = "default_index_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub revision: String,
+    #[serde(default)]
+    pub synced_at: String,
+    pub index: StoreIndex,
+    #[serde(default)]
+    pub icons: BTreeMap<String, BootstrapIconEntry>,
+}
+
+/// Persisted disk/storage cache for stale-while-revalidate instant store opening.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct StoreIndexCache {
+    #[serde(default = "default_index_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub cache_key: String,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub revision: Option<String>,
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default)]
+    pub base_url: String,
+    pub index: StoreIndex,
+    /// `plugin_id` -> original icon filename (e.g. `icon.svg`) for rasterizer dispatch.
+    #[serde(default)]
+    pub icon_names: BTreeMap<String, String>,
+    /// Web-only inline icon cache (`plugin_id` -> base64 bytes) for 0ms localStorage restore.
+    #[serde(default)]
+    pub inline_icons_b64: BTreeMap<String, String>,
+}
+
 /// Media entry (screenshot or animated GIF) declared in `pack.json` / `plugins.json`.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct PluginMediaManifest {
     pub src: String,
     #[serde(default)]
@@ -210,7 +483,7 @@ pub(crate) fn lookup_media_caption_in_meta<'a>(
 }
 
 /// Menu declaration stored in `plugins.json` / `pack.json`.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct StoreMenuManifest {
     pub id: String,
     pub label: String,
@@ -220,7 +493,7 @@ pub struct StoreMenuManifest {
     pub menu: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct StoreListing {
     pub id: String,
     #[serde(default)]
@@ -396,9 +669,19 @@ pub enum StoreJobEvent {
         listings: Vec<StoreListing>,
         base_url: String,
         icons: Vec<StoreIconPayload>,
+        etag: Option<String>,
+        revision: Option<String>,
+        icons_pending: bool,
+    },
+    IconsLoaded {
+        icons: Vec<StoreIconPayload>,
+    },
+    IndexNotModified {
+        base_url: String,
     },
     IndexFailed {
         error: String,
+        silent: bool,
     },
     PackageDownloaded {
         listing: StoreListing,
@@ -423,6 +706,11 @@ pub struct PluginStoreClient {
     pub installing_id: Option<String>,
     pub item_errors: HashMap<String, String>,
     pub icon_urls: HashMap<String, MediaSource>,
+    pub cached_etag: Option<String>,
+    pub cached_revision: Option<String>,
+    cache_dir: Option<PathBuf>,
+    origins_override: Option<Vec<StoreOrigin>>,
+    verifying_key_hex: Option<String>,
     tx: Sender<StoreJobEvent>,
     rx: Receiver<StoreJobEvent>,
 }
@@ -435,23 +723,147 @@ impl Default for PluginStoreClient {
 
 impl PluginStoreClient {
     pub fn new() -> Self {
+        Self::create(None)
+    }
+
+    pub fn with_cache_dir(cache_dir: PathBuf) -> Self {
+        Self::create(Some(cache_dir))
+    }
+
+    fn create(cache_dir: Option<PathBuf>) -> Self {
         let (tx, rx) = mpsc::channel();
+        let initial_base = if let Some(custom) = resolved_index_url_override() {
+            base_url_from_index(&custom)
+        } else {
+            preferred_origin().unwrap_or_else(|| {
+                #[cfg(target_family = "wasm")]
+                {
+                    JP_MIRROR_ORIGIN.to_string()
+                }
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    CN_MIRROR_ORIGIN.to_string()
+                }
+            })
+        };
         Self {
             listings: Vec::new(),
-            base_url: base_url_from_index(&resolved_index_url()),
+            base_url: initial_base,
             loading: false,
             loaded: false,
             error: String::new(),
             installing_id: None,
             item_errors: HashMap::new(),
             icon_urls: HashMap::new(),
+            cached_etag: None,
+            cached_revision: None,
+            cache_dir,
+            origins_override: None,
+            verifying_key_hex: None,
             tx,
             rx,
         }
     }
 
+    pub fn cache_dir(&self) -> Option<&Path> {
+        self.cache_dir.as_deref()
+    }
+
+    pub fn set_origins_override(&mut self, origins: Option<Vec<StoreOrigin>>) {
+        self.origins_override = origins;
+    }
+
+    pub fn set_verifying_key_hex(&mut self, key_hex: Option<String>) {
+        self.verifying_key_hex = key_hex;
+    }
+
     pub fn has_active_jobs(&self) -> bool {
         self.loading || self.installing_id.is_some()
+    }
+
+    fn active_cache_key(&self) -> String {
+        if self.origins_override.is_some() {
+            return "custom_origins".to_string();
+        }
+        if let Some(custom) = resolved_index_url_override() {
+            if !is_official_default_index(&custom) {
+                return format!("custom:{custom}");
+            }
+        }
+        "default".to_string()
+    }
+
+    /// Synchronously hydrate catalog listings & cached icons from local disk/browser cache
+    /// (Stale-While-Revalidate). Does zero network I/O. Returns decoded icon payloads ready
+    /// for rasterization into `icon_urls`.
+    pub fn hydrate_from_disk_cache(&mut self) -> Vec<StoreIconPayload> {
+        if !self.listings.is_empty() {
+            return Vec::new();
+        }
+        let expected_key = self.active_cache_key();
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let Some(ref dir) = self.cache_dir else {
+                return Vec::new();
+            };
+            let Some(cache) = load_disk_index_cache(dir, &expected_key) else {
+                return Vec::new();
+            };
+            if cache.index.plugins.is_empty() {
+                return Vec::new();
+            }
+            self.listings = cache.index.plugins;
+            if !cache.base_url.trim().is_empty() {
+                self.base_url = normalize_origin(&cache.base_url);
+            }
+            self.cached_etag = cache.etag;
+            self.cached_revision = cache.revision;
+            if !cache.origin.trim().is_empty() && preferred_origin().is_none() {
+                record_preferred_origin(&cache.origin);
+            }
+            load_disk_cached_icons(dir, &cache.icon_names)
+        }
+
+        #[cfg(target_family = "wasm")]
+        {
+            let Some(raw) = crate::web_plugin_bridge::store_cache_get() else {
+                return Vec::new();
+            };
+            let Ok(cache) = serde_json::from_str::<StoreIndexCache>(&raw) else {
+                return Vec::new();
+            };
+            if cache.cache_key != expected_key || cache.index.plugins.is_empty() {
+                return Vec::new();
+            }
+            self.listings = cache.index.plugins;
+            if !cache.base_url.trim().is_empty() {
+                self.base_url = normalize_origin(&cache.base_url);
+            }
+            self.cached_etag = cache.etag;
+            self.cached_revision = cache.revision;
+            if !cache.origin.trim().is_empty() && preferred_origin().is_none() {
+                record_preferred_origin(&cache.origin);
+            }
+            let mut icons = Vec::new();
+            for (plugin_id, b64) in &cache.inline_icons_b64 {
+                if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
+                    if !bytes.is_empty() && bytes.len() <= MAX_ICON_BYTES {
+                        let rel_name = cache
+                            .icon_names
+                            .get(plugin_id)
+                            .cloned()
+                            .unwrap_or_else(|| "icon.png".to_string());
+                        icons.push(StoreIconPayload {
+                            plugin_id: plugin_id.clone(),
+                            rel_name,
+                            bytes,
+                        });
+                    }
+                }
+            }
+            icons
+        }
     }
 
     pub fn start_restore_persisted(&mut self) {
@@ -473,199 +885,121 @@ impl PluginStoreClient {
     }
 
     pub fn start_refresh(&mut self) {
+        self.start_refresh_ex(false);
+    }
+
+    pub fn start_refresh_silent(&mut self) {
+        self.start_refresh_ex(true);
+    }
+
+    fn start_refresh_ex(&mut self, silent: bool) {
         if self.loading {
             return;
         }
+        self.loading = true;
+        if !silent || self.listings.is_empty() {
+            self.error.clear();
+        }
+
+        let if_none_match = if !self.listings.is_empty() {
+            self.cached_etag.clone()
+        } else {
+            None
+        };
+        let has_cached_listings = !self.listings.is_empty();
+        let cache_key = self.active_cache_key();
+        let pubkey_hex = resolve_verifying_key_hex(self.verifying_key_hex.as_deref());
+
         #[cfg(target_family = "wasm")]
         {
-            self.loading = true;
-            self.error.clear();
-            let mut candidates = Vec::new();
-            if let Some(same_origin) = crate::web_plugin_bridge::same_origin_store_base() {
-                candidates.push(format!("{same_origin}plugins.json"));
-            }
-            for url in mirror_candidates(DEFAULT_STORE_INDEX_URL) {
-                if !candidates.contains(&url) {
-                    candidates.push(url);
-                }
-            }
+            let same_origin = crate::web_plugin_bridge::same_origin_store_base();
+            let origins = ordered_origins(
+                self.origins_override
+                    .clone()
+                    .unwrap_or_else(|| default_web_origins(same_origin.as_deref())),
+            );
             let tx = self.tx.clone();
             let wake = bern::wake::waker();
-            crate::web_plugin_bridge::fetch_first_ok(
-                &candidates,
-                MAX_INDEX_BYTES,
-                10_000,
-                move |res| match res {
-                    Err(error) => {
-                        let _ = tx.send(StoreJobEvent::IndexFailed { error });
-                        if let Some(w) = wake {
-                            w.wake();
-                        }
-                        native_bridge::wake_ui();
-                    }
-                    Ok((raw, matched_url)) => {
-                        let parsed_val: Result<serde_json::Value, _> = serde_json::from_slice(&raw);
-                        let is_valid = matches!(
-                            parsed_val,
-                            Ok(ref v) if v.get("plugins").is_some_and(|p| p.is_array())
-                        );
-                        if !is_valid {
-                            let _ = tx.send(StoreJobEvent::IndexFailed {
-                                error: "插件商店索引格式无效".to_string(),
-                            });
-                            if let Some(w) = wake {
-                                w.wake();
-                            }
-                            native_bridge::wake_ui();
-                            return;
-                        }
-                        let index: StoreIndex = match serde_json::from_slice(&raw) {
-                            Ok(idx) => idx,
-                            Err(e) => {
-                                let _ = tx.send(StoreJobEvent::IndexFailed {
-                                    error: format!("解析插件商店索引失败: {e}"),
-                                });
-                                if let Some(w) = wake {
-                                    w.wake();
-                                }
-                                native_bridge::wake_ui();
-                                return;
-                            }
-                        };
-                        let base_url = base_url_from_index(&matched_url);
-                        let official_base = base_url_from_index(DEFAULT_STORE_INDEX_URL);
-                        let mut icon_jobs: Vec<(String, String, Vec<String>)> = Vec::new();
-                        for item in &index.plugins {
-                            let Some(ref icon_rel) = item.icon else {
-                                continue;
-                            };
-                            let rel = if item.path.is_empty() {
-                                icon_rel.clone()
-                            } else {
-                                format!("{}/{}", item.path.trim_end_matches('/'), icon_rel)
-                            };
-                            let mut urls = Vec::new();
-                            if let Some(primary) = resolve_relative_url(&base_url, &rel) {
-                                for u in mirror_candidates(&primary) {
-                                    if !urls.contains(&u) {
-                                        urls.push(u);
-                                    }
-                                }
-                            }
-                            if let Some(official) = resolve_relative_url(&official_base, &rel) {
-                                for u in mirror_candidates(&official) {
-                                    if !urls.contains(&u) {
-                                        urls.push(u);
-                                    }
-                                }
-                            }
-                            if !urls.is_empty() {
-                                icon_jobs.push((item.id.clone(), icon_rel.clone(), urls));
-                            }
-                        }
-                        let listings = index.plugins;
-                        if icon_jobs.is_empty() {
-                            let _ = tx.send(StoreJobEvent::IndexLoaded {
-                                listings,
-                                base_url,
-                                icons: Vec::new(),
-                            });
-                            if let Some(w) = wake {
-                                w.wake();
-                            }
-                            native_bridge::wake_ui();
-                        } else {
-                            crate::web_plugin_bridge::fetch_icons(
-                                &icon_jobs,
-                                MAX_ICON_BYTES,
-                                8_000,
-                                move |fetched| {
-                                    let icons = fetched
-                                        .into_iter()
-                                        .map(|(plugin_id, rel_name, bytes)| StoreIconPayload {
-                                            plugin_id,
-                                            rel_name,
-                                            bytes,
-                                        })
-                                        .collect();
-                                    let _ = tx.send(StoreJobEvent::IndexLoaded {
-                                        listings,
-                                        base_url,
-                                        icons,
-                                    });
-                                    if let Some(w) = wake {
-                                        w.wake();
-                                    }
-                                    native_bridge::wake_ui();
-                                },
-                            );
-                        }
-                    }
-                },
+            wasm_fetch_origins_chain(
+                0,
+                origins,
+                if_none_match,
+                has_cached_listings,
+                cache_key,
+                pubkey_hex,
+                silent,
+                Vec::new(),
+                tx,
+                wake,
             );
         }
+
         #[cfg(not(target_family = "wasm"))]
         {
-            self.loading = true;
-            self.error.clear();
-            let index_url = resolved_index_url();
-            let base_url = base_url_from_index(&index_url);
+            let cache_dir = self.cache_dir.clone();
+            let origins_override = self.origins_override.clone();
+            let env_index_override = if origins_override.is_some() {
+                None
+            } else {
+                resolved_index_url_override()
+            };
             let tx = self.tx.clone();
             let wake = bern::wake::waker();
             std::thread::Builder::new()
                 .name("misarin-plugin-store-index".into())
                 .spawn(move || {
-                    let event = match fetch_index_and_icons(&index_url, &base_url) {
-                        Ok((listings, icons)) => StoreJobEvent::IndexLoaded {
-                            listings,
-                            base_url,
-                            icons,
-                        },
-                        Err(error) => StoreJobEvent::IndexFailed { error },
-                    };
-                    let _ = tx.send(event);
-                    if let Some(w) = wake {
-                        w.wake();
-                    }
-                    native_bridge::wake_ui();
+                    run_native_store_refresh(
+                        origins_override,
+                        env_index_override,
+                        cache_dir,
+                        cache_key,
+                        if_none_match,
+                        has_cached_listings,
+                        pubkey_hex,
+                        silent,
+                        tx,
+                        wake,
+                    );
                 })
                 .ok();
         }
     }
 
     pub fn start_install(&mut self, plugin_id: &str) -> Result<(), String> {
+        if let Some(ref active) = self.installing_id {
+            return Err(format!("正在安装插件 {active}，请稍候"));
+        }
+        let listing = self
+            .listings
+            .iter()
+            .find(|item| item.id == plugin_id)
+            .cloned()
+            .ok_or_else(|| format!("插件商店中未找到: {plugin_id}"))?;
+        if let Some(ref min_ver) = listing.min_host_version {
+            if !host_meets_min_version(env!("CARGO_PKG_VERSION"), min_ver) {
+                return Err(format!(
+                    "插件 {} 需要 MisaRin2 v{} 及以上版本",
+                    listing.display_title(),
+                    min_ver
+                ));
+            }
+        }
+        let package_url = resolve_relative_url(&self.base_url, &listing.package)
+            .ok_or_else(|| format!("插件包地址无效: {}", listing.package))?;
+
         #[cfg(target_family = "wasm")]
         {
-            if let Some(ref active) = self.installing_id {
-                return Err(format!("正在安装插件 {active}，请稍候"));
-            }
-            let listing = self
-                .listings
-                .iter()
-                .find(|item| item.id == plugin_id)
-                .cloned()
-                .ok_or_else(|| format!("插件商店中未找到: {plugin_id}"))?;
-            if let Some(ref min_ver) = listing.min_host_version {
-                if !host_meets_min_version(env!("CARGO_PKG_VERSION"), min_ver) {
-                    return Err(format!(
-                        "插件 {} 需要 MisaRin2 v{} 及以上版本",
-                        listing.display_title(),
-                        min_ver
-                    ));
-                }
-            }
-            let package_url = resolve_relative_url(&self.base_url, &listing.package)
-                .ok_or_else(|| format!("插件包地址无效: {}", listing.package))?;
+            let has_sha256 = !listing.sha256.trim().is_empty();
             let mut candidates = Vec::new();
-            for u in mirror_candidates(&package_url) {
-                if !candidates.contains(&u) {
+            for u in mirror_candidates_for_package(&package_url, has_sha256) {
+                if !u.starts_with("http://") && !candidates.contains(&u) {
                     candidates.push(u);
                 }
             }
             let official_base = base_url_from_index(DEFAULT_STORE_INDEX_URL);
             if let Some(official_pkg) = resolve_relative_url(&official_base, &listing.package) {
-                for u in mirror_candidates(&official_pkg) {
-                    if !candidates.contains(&u) {
+                for u in mirror_candidates_for_package(&official_pkg, has_sha256) {
+                    if !u.starts_with("http://") && !candidates.contains(&u) {
                         candidates.push(u);
                     }
                 }
@@ -685,7 +1019,10 @@ impl PluginStoreClient {
                             plugin_id: listing.id,
                             error,
                         },
-                        Ok((bytes, _matched_url)) => {
+                        Ok((bytes, matched_url)) => {
+                            if let Some(origin) = extract_origin_from_url(&matched_url) {
+                                record_preferred_origin(&origin);
+                            }
                             match validate_package_bytes(&bytes, &listing) {
                                 Ok(()) => StoreJobEvent::PackageDownloaded { listing, bytes },
                                 Err(error) => StoreJobEvent::PackageFailed {
@@ -706,27 +1043,6 @@ impl PluginStoreClient {
         }
         #[cfg(not(target_family = "wasm"))]
         {
-            if let Some(ref active) = self.installing_id {
-                return Err(format!("正在安装插件 {active}，请稍候"));
-            }
-            let listing = self
-                .listings
-                .iter()
-                .find(|item| item.id == plugin_id)
-                .cloned()
-                .ok_or_else(|| format!("插件商店中未找到: {plugin_id}"))?;
-            if let Some(ref min_ver) = listing.min_host_version {
-                if !host_meets_min_version(env!("CARGO_PKG_VERSION"), min_ver) {
-                    return Err(format!(
-                        "插件 {} 需要 MisaRin2 v{} 及以上版本",
-                        listing.display_title(),
-                        min_ver
-                    ));
-                }
-            }
-            let package_url = resolve_relative_url(&self.base_url, &listing.package)
-                .ok_or_else(|| format!("插件包地址无效: {}", listing.package))?;
-
             self.installing_id = Some(listing.id.clone());
             self.item_errors.remove(&listing.id);
             let tx = self.tx.clone();
@@ -782,17 +1098,32 @@ pub fn format_size_label(bytes: u64) -> String {
     }
 }
 
-pub fn resolved_index_url() -> String {
+fn resolved_index_url_override() -> Option<String> {
     std::env::var("MISARIN_PLUGIN_INDEX")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| DEFAULT_STORE_INDEX_URL.to_string())
+}
+
+fn is_official_default_index(url: &str) -> bool {
+    url == DEFAULT_STORE_INDEX_URL
+        || url == format!("{CN_MIRROR_ORIGIN}plugins.json")
+        || url == format!("{CN_MIRROR_ORIGIN}v1/bootstrap.json")
+        || url == format!("{JP_MIRROR_ORIGIN}plugins.json")
+        || url == format!("{JP_MIRROR_ORIGIN}v1/bootstrap.json")
+        || url == format!("{JSDELIVR_ORIGIN}plugins.json")
+        || url == format!("{GHFAST_ORIGIN}plugins.json")
+}
+
+pub fn resolved_index_url() -> String {
+    resolved_index_url_override().unwrap_or_else(|| DEFAULT_STORE_INDEX_URL.to_string())
 }
 
 pub fn base_url_from_index(index_url: &str) -> String {
     if let Some((base, _)) = index_url.rsplit_once('/') {
-        format!("{base}/")
+        // Handle `/v1/bootstrap.json` -> strip trailing `/v1` to get origin root.
+        let root = base.strip_suffix("/v1").unwrap_or(base);
+        format!("{root}/")
     } else if let Some((base, _)) = index_url.rsplit_once('\\') {
         format!("{base}/")
     } else {
@@ -800,9 +1131,25 @@ pub fn base_url_from_index(index_url: &str) -> String {
     }
 }
 
-/// Derive a browsable GitHub `tree/<branch>/<plugin_path>` URL from a raw GitHub base URL
-/// (e.g. `https://raw.githubusercontent.com/AimesSoft/misarin2_plugin/main/`).
+/// Derive a browsable GitHub `tree/<branch>/<plugin_path>` URL from a store base URL
+/// (official mirrors or raw GitHub URLs).
 pub fn derive_github_tree_url(base_url: &str, plugin_path: &str) -> Option<String> {
+    let norm = normalize_origin(base_url);
+    if norm == CN_MIRROR_ORIGIN
+        || norm == JP_MIRROR_ORIGIN
+        || norm == JSDELIVR_ORIGIN
+        || norm == GHFAST_ORIGIN
+    {
+        let clean_path = plugin_path.trim().trim_matches('/');
+        return if clean_path.is_empty() {
+            Some("https://github.com/AimesSoft/misarin2_plugin".to_string())
+        } else {
+            Some(format!(
+                "https://github.com/AimesSoft/misarin2_plugin/tree/main/{clean_path}"
+            ))
+        };
+    }
+
     let rest = base_url.strip_prefix("https://raw.githubusercontent.com/")?;
     let mut parts = rest.trim_matches('/').splitn(3, '/');
     let owner = parts.next()?.trim();
@@ -815,12 +1162,18 @@ pub fn derive_github_tree_url(base_url: &str, plugin_path: &str) -> Option<Strin
     if clean_path.is_empty() {
         Some(format!("https://github.com/{owner}/{repo}"))
     } else {
-        Some(format!("https://github.com/{owner}/{repo}/tree/{branch}/{clean_path}"))
+        Some(format!(
+            "https://github.com/{owner}/{repo}/tree/{branch}/{clean_path}"
+        ))
     }
 }
 
 /// Resolve an asset path relative to a plugin's directory inside the store repo (or an absolute `https://` URL).
-pub fn resolve_plugin_asset_url(base_url: &str, plugin_path: &str, rel_or_url: &str) -> Option<String> {
+pub fn resolve_plugin_asset_url(
+    base_url: &str,
+    plugin_path: &str,
+    rel_or_url: &str,
+) -> Option<String> {
     let trimmed = rel_or_url.trim();
     if trimmed.is_empty() {
         return None;
@@ -844,15 +1197,15 @@ pub fn resolve_plugin_asset_url(base_url: &str, plugin_path: &str, rel_or_url: &
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn local_path_from_url_or_path(raw: &str) -> Option<std::path::PathBuf> {
+fn local_path_from_url_or_path(raw: &str) -> Option<PathBuf> {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("file://") {
-        return Some(std::path::PathBuf::from(rest));
+        return Some(PathBuf::from(rest));
     }
     if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
         return None;
     }
-    let p = std::path::Path::new(trimmed);
+    let p = Path::new(trimmed);
     if p.is_absolute() {
         Some(p.to_path_buf())
     } else {
@@ -861,8 +1214,9 @@ fn local_path_from_url_or_path(raw: &str) -> Option<std::path::PathBuf> {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn read_local_bounded(path: &std::path::Path, max_bytes: usize) -> Result<Vec<u8>, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("无法读取本地文件 {}: {e}", path.display()))?;
+fn read_local_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let meta =
+        std::fs::metadata(path).map_err(|e| format!("无法读取本地文件 {}: {e}", path.display()))?;
     if meta.len() as usize > max_bytes {
         return Err(format!("文件超出上限 ({max_bytes} bytes)"));
     }
@@ -878,7 +1232,8 @@ pub(crate) fn fetch_store_asset_bytes(
     if let Some(local) = local_path_from_url_or_path(url) {
         return read_local_bounded(&local, max_bytes);
     }
-    fetch_with_fallback(url, timeout_secs, max_bytes, |bytes| {
+    let candidates = mirror_candidates(url);
+    fetch_candidates_with_fallback(&candidates, timeout_secs, max_bytes, |bytes| {
         if bytes.is_empty() {
             return Err("响应内容为空".to_string());
         }
@@ -901,15 +1256,15 @@ pub fn resolve_relative_url(base_url: &str, rel: &str) -> Option<String> {
     if clean.is_empty() {
         return None;
     }
-    Some(format!("{base_url}{clean}"))
+    let base = if base_url.ends_with('/') || base_url.ends_with('\\') || base_url.is_empty() {
+        base_url.to_string()
+    } else {
+        format!("{base_url}/")
+    };
+    Some(format!("{base}{clean}"))
 }
 
-/// Strictly validate whether a URL is an official `AimesSoft/misarin2_plugin` raw URL
-/// eligible to use the China mirror fallback chain.
-pub fn is_mirror_eligible(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix(OFFICIAL_RAW_PREFIX) else {
-        return false;
-    };
+fn is_safe_relative_repo_path(rest: &str) -> bool {
     if rest.is_empty()
         || rest.contains('%')
         || rest.contains('\\')
@@ -927,20 +1282,124 @@ pub fn is_mirror_eligible(url: &str) -> bool {
     true
 }
 
-/// Build the ordered candidate URL list for a given asset URL.
+/// Extract the official repo relative path (under `main/`) if `url` belongs to any known official
+/// `AimesSoft/misarin2_plugin` origin.
+fn extract_official_main_rel_path(url: &str) -> Option<&str> {
+    for prefix in [
+        CN_MIRROR_ORIGIN,
+        JP_MIRROR_ORIGIN,
+        JSDELIVR_ORIGIN,
+        GITHUB_RAW_ORIGIN,
+        GHFAST_ORIGIN,
+    ] {
+        if let Some(rest) = url.strip_prefix(prefix) {
+            if is_safe_relative_repo_path(rest) {
+                return Some(rest);
+            }
+            return None;
+        }
+    }
+    None
+}
+
+fn extract_origin_from_url(url: &str) -> Option<String> {
+    for prefix in [
+        CN_MIRROR_ORIGIN,
+        JP_MIRROR_ORIGIN,
+        JSDELIVR_ORIGIN,
+        GITHUB_RAW_ORIGIN,
+        GHFAST_ORIGIN,
+    ] {
+        if url.starts_with(prefix) {
+            return Some(prefix.to_string());
+        }
+    }
+    None
+}
+
+/// Strictly validate whether a URL is an official `AimesSoft/misarin2_plugin` URL
+/// eligible to use the official mirror fallback chain.
+pub fn is_mirror_eligible(url: &str) -> bool {
+    if extract_official_main_rel_path(url).is_some() {
+        return true;
+    }
+    let Some(rest) = url.strip_prefix(OFFICIAL_RAW_PREFIX) else {
+        return false;
+    };
+    is_safe_relative_repo_path(rest)
+}
+
+/// Build the ordered candidate URL list for a given asset URL, honoring `PREFERRED_ORIGIN`.
 /// Non-official URLs never use third-party mirrors.
 pub fn mirror_candidates(url: &str) -> Vec<String> {
-    let mut out = vec![url.to_string()];
-    if !is_mirror_eligible(url) {
+    if let Some(rel) = extract_official_main_rel_path(url) {
+        #[cfg(target_family = "wasm")]
+        let origins = ordered_origins(default_web_origins(
+            crate::web_plugin_bridge::same_origin_store_base().as_deref(),
+        ));
+        #[cfg(not(target_family = "wasm"))]
+        let origins = ordered_origins(default_desktop_origins());
+
+        let mut out = Vec::with_capacity(origins.len());
+        for origin in origins {
+            let candidate = format!("{}{}", origin.base_url, rel);
+            if !out.contains(&candidate) {
+                out.push(candidate);
+            }
+        }
         return out;
     }
-    if let Some(rest) = url.strip_prefix(OFFICIAL_RAW_MAIN_PREFIX) {
-        out.push(format!("{OFFICIAL_JSDELIVR_MAIN_PREFIX}{rest}"));
+
+    if !is_mirror_eligible(url) {
+        return vec![url.to_string()];
     }
-    for mirror in CHINA_MIRRORS {
-        out.push(format!("{mirror}{url}"));
+
+    // Official repo on a non-main branch: direct raw URL + ghfast fallback.
+    vec![url.to_string(), format!("https://ghfast.top/{url}")]
+}
+
+/// Candidate URLs for `.msr`/brush package downloads.
+/// When a package lacks a `sha256` digest, plaintext `http://` mirrors are skipped for safety.
+pub fn mirror_candidates_for_package(url: &str, has_sha256: bool) -> Vec<String> {
+    let all = mirror_candidates(url);
+    if has_sha256 {
+        return all;
     }
-    out
+    let https_only: Vec<String> = all
+        .into_iter()
+        .filter(|u| !u.starts_with("http://") || is_loopback_http(u))
+        .collect();
+    if https_only.is_empty() {
+        vec![url.to_string()]
+    } else {
+        https_only
+    }
+}
+
+fn is_loopback_http(url: &str) -> bool {
+    url.starts_with("http://127.0.0.1:")
+        || url.starts_with("http://127.0.0.1/")
+        || url.starts_with("http://localhost:")
+        || url.starts_with("http://localhost/")
+        || url.starts_with("http://[::1]:")
+}
+
+/// Decide whether a URL is allowed to use plaintext HTTP on a per-request basis.
+/// Prevents arbitrary `http://` URLs or HTTPS->HTTP downgrade redirects.
+#[cfg(not(target_family = "wasm"))]
+fn is_allowed_http_url(url: &str) -> bool {
+    if url.starts_with(CN_MIRROR_ORIGIN) || is_loopback_http(url) {
+        return true;
+    }
+    if let Some(custom) = resolved_index_url_override() {
+        if custom.starts_with("http://") {
+            let custom_base = base_url_from_index(&custom);
+            if url == custom || (!custom_base.is_empty() && url.starts_with(&custom_base)) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub fn parse_semver(v: &str) -> Option<(u64, u64, u64)> {
@@ -980,27 +1439,213 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-#[cfg(not(target_family = "wasm"))]
-fn build_agent(timeout_secs: u64) -> ureq::Agent {
-    let mut builder = ureq::Agent::config_builder()
-        .timeout_connect(Some(std::time::Duration::from_secs(5)))
-        .timeout_global(Some(std::time::Duration::from_secs(timeout_secs)))
-        .https_only(true);
-    #[cfg(not(target_os = "android"))]
+fn infer_icon_rel_name(
+    listing: Option<&StoreListing>,
+    entry: &BootstrapIconEntry,
+) -> String {
+    if let Some(fname) = entry
+        .path
+        .trim()
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty() && s.contains('.'))
     {
-        builder = builder.tls_config(
-            ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::NativeTls)
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                .build(),
-        );
+        return fname.to_string();
     }
-    builder.build().into()
+    if let Some(icon) = listing
+        .and_then(|l| l.icon.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return icon.to_string();
+    }
+    let mime = entry.mime.trim().to_ascii_lowercase();
+    if mime.contains("svg") {
+        "icon.svg".to_string()
+    } else if mime.contains("webp") {
+        "icon.webp".to_string()
+    } else if mime.contains("jpeg") || mime.contains("jpg") {
+        "icon.jpg".to_string()
+    } else {
+        "icon.png".to_string()
+    }
+}
+
+fn decode_bootstrap_icons(
+    payload: &StoreBootstrapPayload,
+) -> Vec<StoreIconPayload> {
+    let listing_map: HashMap<&str, &StoreListing> = payload
+        .index
+        .plugins
+        .iter()
+        .map(|l| (l.id.as_str(), l))
+        .collect();
+    let mut icons = Vec::with_capacity(payload.icons.len());
+    for (plugin_id, entry) in &payload.icons {
+        if entry.base64.trim().is_empty() {
+            continue;
+        }
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(entry.base64.trim())
+        else {
+            continue;
+        };
+        if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES {
+            continue;
+        }
+        let rel_name = infer_icon_rel_name(listing_map.get(plugin_id.as_str()).copied(), entry);
+        icons.push(StoreIconPayload {
+            plugin_id: plugin_id.clone(),
+            rel_name,
+            bytes,
+        });
+    }
+    icons
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn fetch_with_fallback<F>(
+fn sanitize_cache_filename(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len().min(64));
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' || ch == '.' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+        if out.len() >= 64 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches('.');
+    if trimmed.is_empty() {
+        "item".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Native (desktop / mobile) HTTP client, disk cache, and bootstrap runner
+// ---------------------------------------------------------------------------
+
+#[cfg(not(target_family = "wasm"))]
+static SHARED_HTTP_AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn shared_http_agent() -> &'static ureq::Agent {
+    SHARED_HTTP_AGENT.get_or_init(|| {
+        let mut builder = ureq::Agent::config_builder()
+            .timeout_connect(Some(std::time::Duration::from_millis(2500)))
+            .timeout_global(Some(std::time::Duration::from_secs(20)))
+            .http_status_as_error(false)
+            .https_only(false);
+        #[cfg(not(target_os = "android"))]
+        {
+            builder = builder.tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::NativeTls)
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            );
+        }
+        builder.build().into()
+    })
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct HttpFetchResponse {
+    status: u16,
+    bytes: Vec<u8>,
+    etag: Option<String>,
+    signature: Option<String>,
+    revision: Option<String>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn fetch_http_meta(
     url: &str,
+    if_none_match: Option<&str>,
+    timeout_secs: u64,
+    max_bytes: usize,
+) -> Result<HttpFetchResponse, String> {
+    let allow_http = is_allowed_http_url(url);
+    if url.starts_with("http://") && !allow_http {
+        return Err("已禁止未授权的明文 HTTP 请求".to_string());
+    }
+
+    let agent = shared_http_agent();
+    let mut req = agent
+        .get(url)
+        .header("User-Agent", concat!("MisaRin2/", env!("CARGO_PKG_VERSION")));
+    if let Some(etag) = if_none_match.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.header("If-None-Match", etag);
+    }
+
+    let mut response = req
+        .config()
+        .timeout_global(Some(std::time::Duration::from_secs(timeout_secs)))
+        .http_status_as_error(false)
+        .https_only(!allow_http)
+        .build()
+        .call()
+        .map_err(|e| format!("请求失败: {e}"))?;
+
+    let status = response.status().as_u16();
+    let header_str = |name: &str| -> Option<String> {
+        response
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+    };
+    let etag = header_str("etag");
+    let signature = header_str(HEADER_SIGNATURE);
+    let revision = header_str(HEADER_REVISION);
+
+    if status == 304 {
+        return Ok(HttpFetchResponse {
+            status,
+            bytes: Vec::new(),
+            etag,
+            signature,
+            revision,
+        });
+    }
+
+    if status != 200 {
+        return Err(format!("HTTP {status}"));
+    }
+
+    if let Some(ct) = header_str("content-type") {
+        let lower = ct.to_ascii_lowercase();
+        if lower.contains("text/html") || lower.contains("application/xhtml+xml") {
+            return Err(format!("返回了非预期页面 ({ct})"));
+        }
+    }
+
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit((max_bytes + 1) as u64)
+        .read_to_vec()
+        .map_err(|e| format!("读取响应失败: {e}"))?;
+    if bytes.len() > max_bytes {
+        return Err(format!("文件超出上限 ({max_bytes} bytes)"));
+    }
+
+    Ok(HttpFetchResponse {
+        status,
+        bytes,
+        etag,
+        signature,
+        revision,
+    })
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn fetch_candidates_with_fallback<F>(
+    candidates: &[String],
     timeout_secs: u64,
     max_bytes: usize,
     validate: F,
@@ -1008,14 +1653,16 @@ fn fetch_with_fallback<F>(
 where
     F: Fn(&[u8]) -> Result<(), String>,
 {
-    let candidates = mirror_candidates(url);
-    let agent = build_agent(timeout_secs);
     let mut errors = Vec::new();
-
-    for candidate in &candidates {
-        match fetch_once(&agent, candidate, max_bytes) {
-            Ok(bytes) => match validate(&bytes) {
-                Ok(()) => return Ok(bytes),
+    for candidate in candidates {
+        match fetch_http_meta(candidate, None, timeout_secs, max_bytes) {
+            Ok(resp) => match validate(&resp.bytes) {
+                Ok(()) => {
+                    if let Some(origin) = extract_origin_from_url(candidate) {
+                        record_preferred_origin(&origin);
+                    }
+                    return Ok(resp.bytes);
+                }
                 Err(reason) => errors.push(format!("{candidate}: {reason}")),
             },
             Err(reason) => errors.push(format!("{candidate}: {reason}")),
@@ -1033,64 +1680,147 @@ where
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn fetch_once(agent: &ureq::Agent, url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
-    let mut response = agent
-        .get(url)
-        .header("User-Agent", concat!("MisaRin2/", env!("CARGO_PKG_VERSION")))
-        .call()
-        .map_err(|e| format!("请求失败: {e}"))?;
-
-    let status = response.status().as_u16();
-    if status != 200 {
-        return Err(format!("HTTP {status}"));
-    }
-
-    if let Some(ct) = response
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-    {
-        let lower = ct.to_ascii_lowercase();
-        if lower.contains("text/html") || lower.contains("application/xhtml+xml") {
-            return Err(format!("返回了非预期页面 ({ct})"));
-        }
-    }
-
-    let bytes = response
-        .body_mut()
-        .with_config()
-        .limit((max_bytes + 1) as u64)
-        .read_to_vec()
-        .map_err(|e| format!("读取响应失败: {e}"))?;
-    if bytes.len() > max_bytes {
-        return Err(format!("文件超出上限 ({} bytes)", max_bytes));
-    }
-    Ok(bytes)
+fn disk_index_cache_path(cache_dir: &Path) -> PathBuf {
+    cache_dir.join("index_cache.json")
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn fetch_index_and_icons(
-    index_url: &str,
-    base_url: &str,
-) -> Result<(Vec<StoreListing>, Vec<StoreIconPayload>), String> {
-    let raw = if let Some(local) = local_path_from_url_or_path(index_url) {
-        read_local_bounded(&local, MAX_INDEX_BYTES)?
-    } else {
-        fetch_with_fallback(index_url, 10, MAX_INDEX_BYTES, |bytes| {
-            let parsed: serde_json::Value =
-                serde_json::from_slice(bytes).map_err(|e| format!("索引 JSON 解析失败: {e}"))?;
-            if !parsed.get("plugins").is_some_and(|v| v.is_array()) {
-                return Err("索引缺少 plugins 数组".to_string());
+fn disk_icon_cache_path(cache_dir: &Path, plugin_id: &str, rel_name: &str) -> PathBuf {
+    let ext = Path::new(rel_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(sanitize_cache_filename)
+        .filter(|e| !e.is_empty())
+        .unwrap_or_else(|| "bin".to_string());
+    let safe_id = sanitize_cache_filename(plugin_id);
+    cache_dir.join("icons").join(format!("{safe_id}.{ext}"))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn atomic_write_bytes(path: &Path, bytes: &[u8]) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension(format!(
+        "tmp.{}",
+        std::process::id()
+    ));
+    if std::fs::write(&tmp, bytes).is_ok() {
+        if std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::write(path, bytes);
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn load_disk_index_cache(cache_dir: &Path, expected_key: &str) -> Option<StoreIndexCache> {
+    let raw = std::fs::read(disk_index_cache_path(cache_dir)).ok()?;
+    let cache: StoreIndexCache = serde_json::from_slice(&raw).ok()?;
+    if cache.cache_key != expected_key {
+        return None;
+    }
+    Some(cache)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn load_disk_cached_icons(
+    cache_dir: &Path,
+    icon_names: &BTreeMap<String, String>,
+) -> Vec<StoreIconPayload> {
+    let mut out = Vec::new();
+    for (plugin_id, rel_name) in icon_names {
+        let p = disk_icon_cache_path(cache_dir, plugin_id, rel_name);
+        if let Ok(bytes) = read_local_bounded(&p, MAX_ICON_BYTES) {
+            if !bytes.is_empty() {
+                out.push(StoreIconPayload {
+                    plugin_id: plugin_id.clone(),
+                    rel_name: rel_name.clone(),
+                    bytes,
+                });
             }
-            Ok(())
-        })?
+        }
+    }
+    out
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn save_disk_index_and_icons(
+    cache_dir: &Path,
+    cache_key: &str,
+    etag: Option<String>,
+    revision: Option<String>,
+    origin: &str,
+    base_url: &str,
+    index: &StoreIndex,
+    icons: &[StoreIconPayload],
+) {
+    let mut icon_names = load_disk_index_cache(cache_dir, cache_key)
+        .map(|c| c.icon_names)
+        .unwrap_or_default();
+    for icon in icons {
+        let p = disk_icon_cache_path(cache_dir, &icon.plugin_id, &icon.rel_name);
+        atomic_write_bytes(&p, &icon.bytes);
+        icon_names.insert(icon.plugin_id.clone(), icon.rel_name.clone());
+    }
+    let cache = StoreIndexCache {
+        version: 1,
+        cache_key: cache_key.to_string(),
+        etag,
+        revision,
+        origin: normalize_origin(origin),
+        base_url: normalize_origin(base_url),
+        index: index.clone(),
+        icon_names,
+        inline_icons_b64: BTreeMap::new(),
     };
+    if let Ok(raw) = serde_json::to_vec(&cache) {
+        atomic_write_bytes(&disk_index_cache_path(cache_dir), &raw);
+    }
+}
 
-    let index: StoreIndex =
-        serde_json::from_slice(&raw).map_err(|e| format!("解析插件商店索引失败: {e}"))?;
+#[cfg(not(target_family = "wasm"))]
+fn save_disk_extra_icons(cache_dir: &Path, cache_key: &str, icons: &[StoreIconPayload]) {
+    if icons.is_empty() {
+        return;
+    }
+    for icon in icons {
+        let p = disk_icon_cache_path(cache_dir, &icon.plugin_id, &icon.rel_name);
+        atomic_write_bytes(&p, &icon.bytes);
+    }
+    if let Some(mut cache) = load_disk_index_cache(cache_dir, cache_key) {
+        for icon in icons {
+            cache
+                .icon_names
+                .insert(icon.plugin_id.clone(), icon.rel_name.clone());
+        }
+        if let Ok(raw) = serde_json::to_vec(&cache) {
+            atomic_write_bytes(&disk_index_cache_path(cache_dir), &raw);
+        }
+    }
+}
 
-    let mut icons = Vec::new();
-    for item in &index.plugins {
+#[cfg(not(target_family = "wasm"))]
+fn notify_wake(wake: &Option<bern::wake::Waker>) {
+    if let Some(w) = wake {
+        w.wake();
+    }
+    native_bridge::wake_ui();
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn collect_missing_icon_jobs(
+    listings: &[StoreListing],
+    have_icons: &[StoreIconPayload],
+    base_url: &str,
+) -> Vec<(String, String, Vec<String>)> {
+    let have_ids: std::collections::HashSet<&str> =
+        have_icons.iter().map(|i| i.plugin_id.as_str()).collect();
+    let mut jobs = Vec::new();
+    for item in listings {
+        if have_ids.contains(item.id.as_str()) {
+            continue;
+        }
         let Some(ref icon_rel) = item.icon else {
             continue;
         };
@@ -1102,26 +1832,641 @@ fn fetch_index_and_icons(
         let Some(icon_url) = resolve_relative_url(base_url, &rel) else {
             continue;
         };
-        let fetched = if let Some(local) = local_path_from_url_or_path(&icon_url) {
-            read_local_bounded(&local, MAX_ICON_BYTES)
-        } else {
-            fetch_with_fallback(&icon_url, 8, MAX_ICON_BYTES, |b| {
-                if b.is_empty() {
-                    return Err("图标为空".to_string());
+        let candidates = mirror_candidates(&icon_url);
+        jobs.push((item.id.clone(), icon_rel.clone(), candidates));
+    }
+    jobs
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn fetch_icons_concurrently(jobs: Vec<(String, String, Vec<String>)>) -> Vec<StoreIconPayload> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    if jobs.is_empty() {
+        return Vec::new();
+    }
+    let next = AtomicUsize::new(0);
+    let results: Mutex<Vec<StoreIconPayload>> = Mutex::new(Vec::new());
+    let worker_count = jobs.len().min(ICON_FETCH_CONCURRENCY);
+
+    std::thread::scope(|s| {
+        for _ in 0..worker_count {
+            let jobs_ref = &jobs;
+            let next_ref = &next;
+            let res_ref = &results;
+            s.spawn(move || loop {
+                let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                let Some((plugin_id, rel_name, candidates)) = jobs_ref.get(idx) else {
+                    break;
+                };
+                if let Ok(bytes) = fetch_candidates_with_fallback(
+                    candidates,
+                    6,
+                    MAX_ICON_BYTES,
+                    |b| {
+                        if b.is_empty() {
+                            Err("图标为空".to_string())
+                        } else {
+                            Ok(())
+                        }
+                    },
+                ) {
+                    if let Ok(mut guard) = res_ref.lock() {
+                        guard.push(StoreIconPayload {
+                            plugin_id: plugin_id.clone(),
+                            rel_name: rel_name.clone(),
+                            bytes,
+                        });
+                    }
                 }
-                Ok(())
-            })
-        };
-        if let Ok(bytes) = fetched {
-            icons.push(StoreIconPayload {
-                plugin_id: item.id.clone(),
-                rel_name: icon_rel.clone(),
-                bytes,
             });
+        }
+    });
+
+    results.into_inner().unwrap_or_default()
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[allow(clippy::too_many_arguments)]
+fn run_native_store_refresh(
+    origins_override: Option<Vec<StoreOrigin>>,
+    env_index_override: Option<String>,
+    cache_dir: Option<PathBuf>,
+    cache_key: String,
+    if_none_match: Option<String>,
+    has_cached_listings: bool,
+    pubkey_hex: String,
+    silent: bool,
+    tx: Sender<StoreJobEvent>,
+    wake: Option<bern::wake::Waker>,
+) {
+    // 1. Handle local file path override (used by local integration tests and offline bundles).
+    if let Some(ref custom_url) = env_index_override {
+        if let Some(local_path) = local_path_from_url_or_path(custom_url) {
+            let base_url = base_url_from_index(custom_url);
+            match read_local_bounded(&local_path, MAX_INDEX_BYTES).and_then(|raw| {
+                let index: StoreIndex = serde_json::from_slice(&raw)
+                    .map_err(|e| format!("解析插件商店索引失败: {e}"))?;
+                let mut icons = Vec::new();
+                for item in &index.plugins {
+                    let Some(ref icon_rel) = item.icon else {
+                        continue;
+                    };
+                    let rel = if item.path.is_empty() {
+                        icon_rel.clone()
+                    } else {
+                        format!("{}/{}", item.path.trim_end_matches('/'), icon_rel)
+                    };
+                    if let Some(icon_url) = resolve_relative_url(&base_url, &rel) {
+                        if let Some(lp) = local_path_from_url_or_path(&icon_url) {
+                            if let Ok(bytes) = read_local_bounded(&lp, MAX_ICON_BYTES) {
+                                icons.push(StoreIconPayload {
+                                    plugin_id: item.id.clone(),
+                                    rel_name: icon_rel.clone(),
+                                    bytes,
+                                });
+                            }
+                        }
+                    }
+                }
+                Ok((index.plugins, icons))
+            }) {
+                Ok((listings, icons)) => {
+                    let _ = tx.send(StoreJobEvent::IndexLoaded {
+                        listings,
+                        base_url,
+                        icons,
+                        etag: None,
+                        revision: None,
+                        icons_pending: false,
+                    });
+                }
+                Err(error) => {
+                    let _ = tx.send(StoreJobEvent::IndexFailed { error, silent });
+                }
+            }
+            notify_wake(&wake);
+            return;
         }
     }
 
-    Ok((index.plugins, icons))
+    // 2. Build ordered candidate origins (respecting explicit override or Sticky Mirror order).
+    let (origins, explicit_single_url) = if let Some(custom_origins) = origins_override {
+        (ordered_origins(custom_origins), None)
+    } else if let Some(ref custom_url) = env_index_override {
+        if is_official_default_index(custom_url) {
+            (ordered_origins(default_desktop_origins()), None)
+        } else {
+            let base = base_url_from_index(custom_url);
+            let supports_bootstrap = custom_url.ends_with("/v1/bootstrap.json");
+            (
+                vec![StoreOrigin::new(base, supports_bootstrap)],
+                Some(custom_url.clone()),
+            )
+        }
+    } else {
+        (ordered_origins(default_desktop_origins()), None)
+    };
+
+    let mut errors: Vec<String> = Vec::new();
+
+    for origin in &origins {
+        // First try `/v1/bootstrap.json` on bootstrap-capable mirror nodes.
+        if origin.supports_bootstrap {
+            let url = explicit_single_url
+                .as_deref()
+                .filter(|u| u.ends_with("/v1/bootstrap.json"))
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("{}v1/bootstrap.json", origin.base_url));
+
+            match fetch_http_meta(&url, if_none_match.as_deref(), 8, MAX_BOOTSTRAP_BYTES) {
+                Ok(resp) if resp.status == 304 => {
+                    if has_cached_listings {
+                        record_preferred_origin(&origin.base_url);
+                        let _ = tx.send(StoreJobEvent::IndexNotModified {
+                            base_url: origin.base_url.clone(),
+                        });
+                        notify_wake(&wake);
+                        return;
+                    }
+                    errors.push(format!("{url}: 收到 304 但本地无缓存"));
+                    continue;
+                }
+                Ok(resp) => {
+                    if let Err(sec_err) = verify_index_response_security(
+                        &url,
+                        &resp.bytes,
+                        resp.signature.as_deref(),
+                        &pubkey_hex,
+                    ) {
+                        errors.push(format!("{url}: {sec_err}"));
+                        // Reject entire compromised/unsigned origin immediately; move to next node.
+                        continue;
+                    }
+                    match serde_json::from_slice::<StoreBootstrapPayload>(&resp.bytes) {
+                        Ok(payload) => {
+                            let icons = decode_bootstrap_icons(&payload);
+                            let revision = resp.revision.clone().or_else(|| {
+                                let r = payload.revision.trim();
+                                (!r.is_empty()).then(|| r.to_string())
+                            });
+                            record_preferred_origin(&origin.base_url);
+
+                            if let Some(ref dir) = cache_dir {
+                                save_disk_index_and_icons(
+                                    dir,
+                                    &cache_key,
+                                    resp.etag.clone(),
+                                    revision.clone(),
+                                    &origin.base_url,
+                                    &origin.base_url,
+                                    &payload.index,
+                                    &icons,
+                                );
+                            }
+
+                            let missing_jobs = collect_missing_icon_jobs(
+                                &payload.index.plugins,
+                                &icons,
+                                &origin.base_url,
+                            );
+                            let icons_pending = !missing_jobs.is_empty();
+
+                            let _ = tx.send(StoreJobEvent::IndexLoaded {
+                                listings: payload.index.plugins,
+                                base_url: origin.base_url.clone(),
+                                icons,
+                                etag: resp.etag,
+                                revision,
+                                icons_pending,
+                            });
+                            notify_wake(&wake);
+
+                            if icons_pending {
+                                let extra_icons = fetch_icons_concurrently(missing_jobs);
+                                if !extra_icons.is_empty() {
+                                    if let Some(ref dir) = cache_dir {
+                                        save_disk_extra_icons(dir, &cache_key, &extra_icons);
+                                    }
+                                    let _ = tx.send(StoreJobEvent::IconsLoaded {
+                                        icons: extra_icons,
+                                    });
+                                    notify_wake(&wake);
+                                }
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            errors.push(format!("{url}: 解析 bootstrap JSON 失败: {e}"));
+                            continue;
+                        }
+                    }
+                }
+                Err(err) => {
+                    errors.push(format!("{url}: {err}"));
+                    // Only fall back to `/plugins.json` on the same node if `/v1/bootstrap.json` returned 404.
+                    if !err.contains("HTTP 404") {
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // Standard `/plugins.json` path (public CDN / GitHub / legacy or custom index).
+        let url = explicit_single_url
+            .clone()
+            .unwrap_or_else(|| format!("{}plugins.json", origin.base_url));
+        match fetch_http_meta(&url, if_none_match.as_deref(), 10, MAX_INDEX_BYTES) {
+            Ok(resp) if resp.status == 304 => {
+                if has_cached_listings {
+                    record_preferred_origin(&origin.base_url);
+                    let _ = tx.send(StoreJobEvent::IndexNotModified {
+                        base_url: origin.base_url.clone(),
+                    });
+                    notify_wake(&wake);
+                    return;
+                }
+                errors.push(format!("{url}: 收到 304 但本地无缓存"));
+            }
+            Ok(resp) => {
+                if let Err(sec_err) = verify_index_response_security(
+                    &url,
+                    &resp.bytes,
+                    resp.signature.as_deref(),
+                    &pubkey_hex,
+                ) {
+                    errors.push(format!("{url}: {sec_err}"));
+                    continue;
+                }
+                let parsed_val: Result<serde_json::Value, _> = serde_json::from_slice(&resp.bytes);
+                if !matches!(
+                    parsed_val,
+                    Ok(ref v) if v.get("plugins").is_some_and(|p| p.is_array())
+                ) {
+                    errors.push(format!("{url}: 索引缺少 plugins 数组"));
+                    continue;
+                }
+                let index: StoreIndex = match serde_json::from_slice(&resp.bytes) {
+                    Ok(idx) => idx,
+                    Err(e) => {
+                        errors.push(format!("{url}: 解析插件商店索引失败: {e}"));
+                        continue;
+                    }
+                };
+
+                record_preferred_origin(&origin.base_url);
+
+                // Reuse any icons already cached on disk so listings render immediately with icons.
+                let cached_icons = cache_dir
+                    .as_deref()
+                    .and_then(|dir| load_disk_index_cache(dir, &cache_key))
+                    .map(|c| load_disk_cached_icons(cache_dir.as_deref().unwrap(), &c.icon_names))
+                    .unwrap_or_default();
+
+                if let Some(ref dir) = cache_dir {
+                    save_disk_index_and_icons(
+                        dir,
+                        &cache_key,
+                        resp.etag.clone(),
+                        resp.revision.clone(),
+                        &origin.base_url,
+                        &origin.base_url,
+                        &index,
+                        &[],
+                    );
+                }
+
+                let missing_jobs =
+                    collect_missing_icon_jobs(&index.plugins, &cached_icons, &origin.base_url);
+                let icons_pending = !missing_jobs.is_empty();
+
+                // Emit catalog immediately without blocking on icon downloads!
+                let _ = tx.send(StoreJobEvent::IndexLoaded {
+                    listings: index.plugins,
+                    base_url: origin.base_url.clone(),
+                    icons: cached_icons,
+                    etag: resp.etag,
+                    revision: resp.revision,
+                    icons_pending,
+                });
+                notify_wake(&wake);
+
+                if icons_pending {
+                    let extra_icons = fetch_icons_concurrently(missing_jobs);
+                    if !extra_icons.is_empty() {
+                        if let Some(ref dir) = cache_dir {
+                            save_disk_extra_icons(dir, &cache_key, &extra_icons);
+                        }
+                        let _ = tx.send(StoreJobEvent::IconsLoaded { icons: extra_icons });
+                        notify_wake(&wake);
+                    }
+                }
+                return;
+            }
+            Err(err) => {
+                errors.push(format!("{url}: {err}"));
+            }
+        }
+    }
+
+    let summary = format!(
+        "所有下载节点均失败（共尝试 {} 个）: {}",
+        origins.len(),
+        errors
+            .last()
+            .cloned()
+            .unwrap_or_else(|| "网络不可用".to_string())
+    );
+    let _ = tx.send(StoreJobEvent::IndexFailed {
+        error: summary,
+        silent,
+    });
+    notify_wake(&wake);
+}
+
+// ---------------------------------------------------------------------------
+// Web (WASM) async bootstrap / fallback chain with Ed25519 + 304 + localStorage cache
+// ---------------------------------------------------------------------------
+
+#[cfg(target_family = "wasm")]
+fn wasm_save_store_cache(
+    cache_key: &str,
+    etag: Option<String>,
+    revision: Option<String>,
+    origin: &str,
+    base_url: &str,
+    index: &StoreIndex,
+    icons: &[StoreIconPayload],
+) {
+    let mut icon_names = BTreeMap::new();
+    let mut inline_icons_b64 = BTreeMap::new();
+    for icon in icons {
+        icon_names.insert(icon.plugin_id.clone(), icon.rel_name.clone());
+        // Keep localStorage payload compact: only inline icons <= 64 KiB each.
+        if icon.bytes.len() <= 64 * 1024 {
+            inline_icons_b64.insert(
+                icon.plugin_id.clone(),
+                base64::engine::general_purpose::STANDARD.encode(&icon.bytes),
+            );
+        }
+    }
+    let cache = StoreIndexCache {
+        version: 1,
+        cache_key: cache_key.to_string(),
+        etag,
+        revision,
+        origin: normalize_origin(origin),
+        base_url: normalize_origin(base_url),
+        index: index.clone(),
+        icon_names,
+        inline_icons_b64,
+    };
+    if let Ok(json) = serde_json::to_string(&cache) {
+        crate::web_plugin_bridge::store_cache_set(&json);
+    }
+}
+
+#[cfg(target_family = "wasm")]
+#[allow(clippy::too_many_arguments)]
+fn wasm_fetch_origins_chain(
+    idx: usize,
+    origins: Vec<StoreOrigin>,
+    if_none_match: Option<String>,
+    has_cached_listings: bool,
+    cache_key: String,
+    pubkey_hex: String,
+    silent: bool,
+    mut errors: Vec<String>,
+    tx: Sender<StoreJobEvent>,
+    wake: Option<bern::wake::Waker>,
+) {
+    if idx >= origins.len() {
+        let summary = format!(
+            "所有下载节点均失败（共尝试 {} 个）: {}",
+            origins.len(),
+            errors
+                .last()
+                .cloned()
+                .unwrap_or_else(|| "网络不可用".to_string())
+        );
+        let _ = tx.send(StoreJobEvent::IndexFailed {
+            error: summary,
+            silent,
+        });
+        if let Some(w) = wake {
+            w.wake();
+        }
+        native_bridge::wake_ui();
+        return;
+    }
+
+    let origin = origins[idx].clone();
+    let use_bootstrap = origin.supports_bootstrap;
+    let url = if use_bootstrap {
+        format!("{}v1/bootstrap.json", origin.base_url)
+    } else {
+        format!("{}plugins.json", origin.base_url)
+    };
+    let max_bytes = if use_bootstrap {
+        MAX_BOOTSTRAP_BYTES
+    } else {
+        MAX_INDEX_BYTES
+    };
+    let timeout_ms = if use_bootstrap { 8_000 } else { 10_000 };
+
+    let url_clone = url.clone();
+    let if_none_match_clone = if_none_match.clone();
+    crate::web_plugin_bridge::fetch_one_with_meta(
+        &url,
+        if_none_match.as_deref(),
+        max_bytes,
+        timeout_ms,
+        move |res| match res {
+            Ok(resp) if resp.status == 304 && has_cached_listings => {
+                record_preferred_origin(&origin.base_url);
+                let _ = tx.send(StoreJobEvent::IndexNotModified {
+                    base_url: origin.base_url,
+                });
+                if let Some(w) = wake {
+                    w.wake();
+                }
+                native_bridge::wake_ui();
+            }
+            Ok(resp) => {
+                let raw = resp.bytes.unwrap_or_default();
+                if let Err(sec_err) = verify_index_response_security(
+                    &url_clone,
+                    &raw,
+                    resp.signature.as_deref(),
+                    &pubkey_hex,
+                ) {
+                    errors.push(format!("{url_clone}: {sec_err}"));
+                    wasm_fetch_origins_chain(
+                        idx + 1,
+                        origins,
+                        if_none_match_clone,
+                        has_cached_listings,
+                        cache_key,
+                        pubkey_hex,
+                        silent,
+                        errors,
+                        tx,
+                        wake,
+                    );
+                    return;
+                }
+
+                let parsed: Result<(StoreIndex, Vec<StoreIconPayload>, Option<String>), String> =
+                    if use_bootstrap {
+                        serde_json::from_slice::<StoreBootstrapPayload>(&raw)
+                            .map(|p| {
+                                let icons = decode_bootstrap_icons(&p);
+                                let rev = resp.revision.clone().or_else(|| {
+                                    let r = p.revision.trim();
+                                    (!r.is_empty()).then(|| r.to_string())
+                                });
+                                (p.index, icons, rev)
+                            })
+                            .map_err(|e| format!("解析 bootstrap JSON 失败: {e}"))
+                    } else {
+                        let parsed_val: Result<serde_json::Value, _> =
+                            serde_json::from_slice(&raw);
+                        if !matches!(
+                            parsed_val,
+                            Ok(ref v) if v.get("plugins").is_some_and(|p| p.is_array())
+                        ) {
+                            Err("插件商店索引格式无效".to_string())
+                        } else {
+                            serde_json::from_slice::<StoreIndex>(&raw)
+                                .map(|idx| (idx, Vec::new(), resp.revision.clone()))
+                                .map_err(|e| format!("解析插件商店索引失败: {e}"))
+                        }
+                    };
+
+                match parsed {
+                    Ok((index, icons, revision)) => {
+                        record_preferred_origin(&origin.base_url);
+                        wasm_save_store_cache(
+                            &cache_key,
+                            resp.etag.clone(),
+                            revision.clone(),
+                            &origin.base_url,
+                            &origin.base_url,
+                            &index,
+                            &icons,
+                        );
+
+                        let have_ids: std::collections::HashSet<&str> =
+                            icons.iter().map(|i| i.plugin_id.as_str()).collect();
+                        let official_base = base_url_from_index(DEFAULT_STORE_INDEX_URL);
+                        let mut icon_jobs: Vec<(String, String, Vec<String>)> = Vec::new();
+                        for item in &index.plugins {
+                            if have_ids.contains(item.id.as_str()) {
+                                continue;
+                            }
+                            let Some(ref icon_rel) = item.icon else {
+                                continue;
+                            };
+                            let rel = if item.path.is_empty() {
+                                icon_rel.clone()
+                            } else {
+                                format!("{}/{}", item.path.trim_end_matches('/'), icon_rel)
+                            };
+                            let mut urls = Vec::new();
+                            if let Some(primary) = resolve_relative_url(&origin.base_url, &rel) {
+                                for u in mirror_candidates(&primary) {
+                                    if !u.starts_with("http://") && !urls.contains(&u) {
+                                        urls.push(u);
+                                    }
+                                }
+                            }
+                            if let Some(official) = resolve_relative_url(&official_base, &rel) {
+                                for u in mirror_candidates(&official) {
+                                    if !u.starts_with("http://") && !urls.contains(&u) {
+                                        urls.push(u);
+                                    }
+                                }
+                            }
+                            if !urls.is_empty() {
+                                icon_jobs.push((item.id.clone(), icon_rel.clone(), urls));
+                            }
+                        }
+
+                        let icons_pending = !icon_jobs.is_empty();
+                        // Emit catalog immediately without blocking on missing icons!
+                        let _ = tx.send(StoreJobEvent::IndexLoaded {
+                            listings: index.plugins,
+                            base_url: origin.base_url,
+                            icons,
+                            etag: resp.etag,
+                            revision,
+                            icons_pending,
+                        });
+                        if let Some(ref w) = wake {
+                            w.wake();
+                        }
+                        native_bridge::wake_ui();
+
+                        if icons_pending {
+                            crate::web_plugin_bridge::fetch_icons(
+                                &icon_jobs,
+                                MAX_ICON_BYTES,
+                                8_000,
+                                move |fetched| {
+                                    let extra: Vec<StoreIconPayload> = fetched
+                                        .into_iter()
+                                        .map(|(plugin_id, rel_name, bytes)| StoreIconPayload {
+                                            plugin_id,
+                                            rel_name,
+                                            bytes,
+                                        })
+                                        .collect();
+                                    if !extra.is_empty() {
+                                        let _ = tx.send(StoreJobEvent::IconsLoaded { icons: extra });
+                                        if let Some(w) = wake {
+                                            w.wake();
+                                        }
+                                        native_bridge::wake_ui();
+                                    }
+                                },
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        errors.push(format!("{url_clone}: {err}"));
+                        wasm_fetch_origins_chain(
+                            idx + 1,
+                            origins,
+                            if_none_match_clone,
+                            has_cached_listings,
+                            cache_key,
+                            pubkey_hex,
+                            silent,
+                            errors,
+                            tx,
+                            wake,
+                        );
+                    }
+                }
+            }
+            Err(err) => {
+                errors.push(format!("{url_clone}: {err}"));
+                wasm_fetch_origins_chain(
+                    idx + 1,
+                    origins,
+                    if_none_match_clone,
+                    has_cached_listings,
+                    cache_key,
+                    pubkey_hex,
+                    silent,
+                    errors,
+                    tx,
+                    wake,
+                );
+            }
+        },
+    );
 }
 
 fn looks_like_html_page(bytes: &[u8]) -> bool {
@@ -1191,7 +2536,9 @@ fn fetch_verified_package(package_url: &str, listing: &StoreListing) -> Result<V
         validate_package_bytes(&bytes, listing)?;
         return Ok(bytes);
     }
-    fetch_with_fallback(package_url, 45, MAX_PACKAGE_BYTES, |bytes| {
+    let has_sha256 = !listing.sha256.trim().is_empty();
+    let candidates = mirror_candidates_for_package(package_url, has_sha256);
+    fetch_candidates_with_fallback(&candidates, 45, MAX_PACKAGE_BYTES, |bytes| {
         validate_package_bytes(bytes, listing)
     })
 }
@@ -1202,25 +2549,18 @@ pub fn post_brush_pack_upload(
     url: &str,
     payload: &serde_json::Value,
 ) -> Result<String, String> {
-    let mut builder = ureq::Agent::config_builder()
-        .timeout_connect(Some(std::time::Duration::from_secs(10)))
-        .timeout_global(Some(std::time::Duration::from_secs(60)))
-        .https_only(false);
-    #[cfg(not(target_os = "android"))]
-    {
-        builder = builder.tls_config(
-            ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::NativeTls)
-                .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-                .build(),
-        );
-    }
-    let agent: ureq::Agent = builder.build().into();
+    let agent = shared_http_agent();
     let body = serde_json::to_vec(payload).map_err(|e| format!("序列化上传载荷失败: {e}"))?;
     let mut response = agent
         .post(url)
         .header("User-Agent", concat!("MisaRin2/", env!("CARGO_PKG_VERSION")))
         .header("Content-Type", "application/json")
+        .config()
+        .timeout_connect(Some(std::time::Duration::from_secs(10)))
+        .timeout_global(Some(std::time::Duration::from_secs(60)))
+        .http_status_as_error(false)
+        .https_only(false)
+        .build()
         .send(body.as_slice())
         .map_err(|e| format!("上传请求失败: {e}"))?;
     let status = response.status().as_u16();
@@ -1239,21 +2579,27 @@ pub fn post_brush_pack_upload(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
 
     #[test]
-    fn mirror_candidates_only_apply_to_official_repo() {
+    fn mirror_candidates_prioritize_cn_jp_and_sticky_origin() {
+        set_preferred_origin(None);
         let official =
             "https://raw.githubusercontent.com/AimesSoft/misarin2_plugin/main/plugins.json";
         let cands = mirror_candidates(official);
         assert_eq!(cands.len(), 5);
-        assert_eq!(cands[0], official);
-        assert_eq!(
-            cands[1],
-            "https://cdn.jsdelivr.net/gh/AimesSoft/misarin2_plugin@main/plugins.json"
-        );
-        assert!(cands[2].starts_with("https://gh-proxy.com/"));
-        assert!(cands[3].starts_with("https://ghfast.top/"));
-        assert!(cands[4].starts_with("https://ghproxy.net/"));
+        assert_eq!(cands[0], format!("{CN_MIRROR_ORIGIN}plugins.json"));
+        assert_eq!(cands[1], format!("{JP_MIRROR_ORIGIN}plugins.json"));
+        assert_eq!(cands[2], format!("{JSDELIVR_ORIGIN}plugins.json"));
+        assert_eq!(cands[3], format!("{GITHUB_RAW_ORIGIN}plugins.json"));
+        assert_eq!(cands[4], format!("{GHFAST_ORIGIN}plugins.json"));
+
+        // Sticky healthy origin moves to position 0
+        set_preferred_origin(Some(JP_MIRROR_ORIGIN.to_string()));
+        let sticky_cands = mirror_candidates(official);
+        assert_eq!(sticky_cands[0], format!("{JP_MIRROR_ORIGIN}plugins.json"));
+        assert_eq!(sticky_cands[1], format!("{CN_MIRROR_ORIGIN}plugins.json"));
+        set_preferred_origin(None);
 
         let custom = "https://example.com/plugins.json";
         assert_eq!(mirror_candidates(custom), vec![custom.to_string()]);
@@ -1261,6 +2607,86 @@ mod tests {
         let traversal = "https://raw.githubusercontent.com/AimesSoft/misarin2_plugin/main/../secret";
         assert!(!is_mirror_eligible(traversal));
         assert_eq!(mirror_candidates(traversal), vec![traversal.to_string()]);
+    }
+
+    #[test]
+    fn ed25519_signature_verification_and_http_policy() {
+        let sk = SigningKey::from_bytes(&[7u8; 32]);
+        let pk_hex: String = sk
+            .verifying_key()
+            .to_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let body = br#"{"version":1,"plugins":[]}"#;
+        let sig = sk.sign(body);
+        let sig_b64 = base64::engine::general_purpose::STANDARD.encode(sig.to_bytes());
+
+        // Plaintext HTTP: missing signature -> rejected
+        assert!(verify_index_response_security(
+            "http://43.142.85.190/misarin-plugins/v1/bootstrap.json",
+            body,
+            None,
+            &pk_hex
+        )
+        .is_err());
+
+        // Plaintext HTTP: invalid signature -> rejected
+        assert!(verify_index_response_security(
+            "http://43.142.85.190/misarin-plugins/v1/bootstrap.json",
+            body,
+            Some("AAAA"),
+            &pk_hex
+        )
+        .is_err());
+
+        // Plaintext HTTP: tampered body -> rejected
+        assert!(verify_index_response_security(
+            "http://43.142.85.190/misarin-plugins/v1/bootstrap.json",
+            br#"{"version":1,"plugins":[{"id":"evil"}]}"#,
+            Some(&sig_b64),
+            &pk_hex
+        )
+        .is_err());
+
+        // Plaintext HTTP: valid signature -> accepted
+        assert!(verify_index_response_security(
+            "http://43.142.85.190/misarin-plugins/v1/bootstrap.json",
+            body,
+            Some(&sig_b64),
+            &pk_hex
+        )
+        .is_ok());
+
+        // HTTPS: no signature header (e.g. jsDelivr/GitHub) -> accepted
+        assert!(verify_index_response_security(
+            "https://cdn.jsdelivr.net/gh/AimesSoft/misarin2_plugin@main/plugins.json",
+            body,
+            None,
+            &pk_hex
+        )
+        .is_ok());
+
+        // HTTPS: bad signature header -> rejected
+        assert!(verify_index_response_security(
+            "https://plugins.aimes-soft.com/v1/bootstrap.json",
+            body,
+            Some("AAAA"),
+            &pk_hex
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn package_candidates_skip_plaintext_http_when_sha256_missing() {
+        set_preferred_origin(None);
+        let pkg_url = format!("{CN_MIRROR_ORIGIN}dist/demo.msr");
+        let with_sha = mirror_candidates_for_package(&pkg_url, true);
+        assert!(with_sha[0].starts_with("http://43.142.85.190/"));
+
+        let without_sha = mirror_candidates_for_package(&pkg_url, false);
+        assert!(without_sha.iter().all(|u| u.starts_with("https://")));
+        assert_eq!(without_sha[0], format!("{JP_MIRROR_ORIGIN}dist/demo.msr"));
     }
 
     #[test]

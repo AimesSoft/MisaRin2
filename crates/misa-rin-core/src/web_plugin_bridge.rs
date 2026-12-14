@@ -178,6 +178,70 @@ function idbLoadAll(callback) {
     .catch(() => callback([]));
 }
 
+async function fetchOneWithMeta(url, ifNoneMatch, maxBytes, timeoutMs, callback) {
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const headers = {};
+    if (ifNoneMatch && typeof ifNoneMatch === "string") {
+      headers["If-None-Match"] = ifNoneMatch;
+    }
+    const resp = await fetch(url, {
+      cache: "no-cache",
+      headers,
+      signal: controller ? controller.signal : undefined,
+    });
+    const etag = resp.headers.get("etag") || "";
+    const sig = resp.headers.get("x-misarin-signature") || "";
+    const rev = resp.headers.get("x-misarin-revision") || "";
+    if (resp.status === 304) {
+      callback(304, null, etag, sig, rev, "");
+      return;
+    }
+    if (!resp.ok || resp.status !== 200) {
+      callback(resp.status, null, etag, sig, rev, `HTTP ${resp.status}`);
+      return;
+    }
+    const ct = (resp.headers.get("content-type") || "").toLowerCase();
+    if (ct.includes("text/html") || ct.includes("application/xhtml+xml")) {
+      callback(resp.status, null, etag, sig, rev, `返回了非预期页面 (${ct})`);
+      return;
+    }
+    const buf = await resp.arrayBuffer();
+    if (buf.byteLength > maxBytes) {
+      callback(resp.status, null, etag, sig, rev, `文件超出上限 (${maxBytes} bytes)`);
+      return;
+    }
+    callback(200, new Uint8Array(buf), etag, sig, rev, "");
+  } catch (err) {
+    const msg = err && err.name === "AbortError" ? "请求超时" : String(err?.message || err);
+    callback(0, null, "", "", "", msg);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+const STORE_CACHE_KEY = "misarin2_plugin_store_cache_v1";
+
+function storeCacheGet() {
+  try {
+    if (typeof globalThis.localStorage !== "undefined") {
+      return globalThis.localStorage.getItem(STORE_CACHE_KEY) || "";
+    }
+  } catch {}
+  return "";
+}
+
+function storeCacheSet(jsonStr) {
+  try {
+    if (typeof globalThis.localStorage !== "undefined") {
+      globalThis.localStorage.setItem(STORE_CACHE_KEY, jsonStr);
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
 function openExternalUrl(url) {
   try {
     if (typeof url === "string" && url.startsWith("https://") && typeof globalThis.open === "function") {
@@ -191,7 +255,10 @@ function openExternalUrl(url) {
 const host = {
   sameOriginStoreBase,
   fetchFirstOk,
+  fetchOneWithMeta,
   fetchIcons,
+  storeCacheGet,
+  storeCacheSet,
   idbPut,
   idbDelete,
   idbLoadAll,
@@ -343,6 +410,88 @@ where
     let args = Array::new();
     args.push(&cb);
     let _ = call_host_method("idbLoadAll", &args);
+}
+
+/// Result metadata returned by `fetch_one_with_meta`.
+pub struct WebFetchMetaResponse {
+    pub status: u16,
+    pub bytes: Option<Vec<u8>>,
+    pub etag: Option<String>,
+    pub signature: Option<String>,
+    pub revision: Option<String>,
+}
+
+/// Fetch a single URL with optional `If-None-Match` and return HTTP status + response headers + bytes.
+pub fn fetch_one_with_meta<F>(
+    url: &str,
+    if_none_match: Option<&str>,
+    max_bytes: usize,
+    timeout_ms: u32,
+    on_done: F,
+) where
+    F: FnOnce(Result<WebFetchMetaResponse, String>) + 'static,
+{
+    let cb = Closure::once_into_js(
+        move |status_f: f64,
+              bytes_val: JsValue,
+              etag: String,
+              sig: String,
+              rev: String,
+              err: String| {
+            let status = status_f as u16;
+            if !err.is_empty() {
+                on_done(Err(err));
+                return;
+            }
+            let bytes = if bytes_val.is_null() || bytes_val.is_undefined() {
+                None
+            } else {
+                Some(Uint8Array::new(&bytes_val).to_vec())
+            };
+            let opt = |s: String| {
+                let t = s.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_string())
+                }
+            };
+            on_done(Ok(WebFetchMetaResponse {
+                status,
+                bytes,
+                etag: opt(etag),
+                signature: opt(sig),
+                revision: opt(rev),
+            }));
+        },
+    );
+    let args = Array::new();
+    args.push(&JsValue::from_str(url));
+    args.push(&JsValue::from_str(if_none_match.unwrap_or("")));
+    args.push(&JsValue::from_f64(max_bytes as f64));
+    args.push(&JsValue::from_f64(timeout_ms as f64));
+    args.push(&cb);
+    if call_host_method("fetchOneWithMeta", &args).is_none() {
+        // Fallback error if bridge unavailable.
+    }
+}
+
+pub fn store_cache_get() -> Option<String> {
+    let val = call_host_method("storeCacheGet", &Array::new())?;
+    let s = val.as_string().unwrap_or_default();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+pub fn store_cache_set(json: &str) -> bool {
+    let args = Array::new();
+    args.push(&JsValue::from_str(json));
+    call_host_method("storeCacheSet", &args)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
 }
 
 pub fn open_external_url(url: &str) -> bool {

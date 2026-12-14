@@ -1206,7 +1206,7 @@ impl misarin::Commands for MisaRinEngine {
                 }
                 DialogKind::PluginManager => {
                     if !core.plugins.store.loaded && !core.plugins.store.loading {
-                        core.plugins.refresh_store();
+                        core.plugins.refresh_store_silent();
                     }
                     AsyncDialogTask::None
                 }

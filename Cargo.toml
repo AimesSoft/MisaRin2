@@ -8,7 +8,7 @@ members = [
     "crates/misa-rin-core",
     "crates/misa-rin-ui",
 ]
-exclude = ["third_party/psd"]
+exclude = ["third_party/psd", "server/plugin-mirror"]
 
 [workspace.package]
 version = "0.7.2"

@@ -29,10 +29,13 @@ const MAX_GIF_FRAMES: usize = 160;
 #[derive(Clone, Debug)]
 pub struct DetailFetchRequest {
     pub plugin_id: String,
+    pub version: String,
     pub base_url: String,
     pub plugin_path: String,
     pub readme_rel: String,
     pub local_dir: Option<PathBuf>,
+    pub cache_dir: Option<PathBuf>,
+    pub bypass_cache: bool,
     pub media: Vec<PluginMediaManifest>,
 }
 
@@ -218,7 +221,8 @@ impl PluginDetailLoader {
     }
 
     pub fn reload_current(&mut self) {
-        if let Some(req) = self.last_request.clone() {
+        if let Some(mut req) = self.last_request.clone() {
+            req.bypass_cache = true;
             self.start_load(req);
         }
     }
@@ -602,6 +606,65 @@ fn wake_ui() {
 }
 
 #[cfg(not(target_family = "wasm"))]
+fn sanitize_cache_segment(raw: &str, fallback: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    let trimmed = cleaned.trim_matches('.');
+    if trimmed.is_empty() || trimmed.contains("..") {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn detail_cache_file_path(req: &DetailFetchRequest, rel_or_url: &str) -> Option<PathBuf> {
+    let root = req.cache_dir.as_ref()?;
+    let safe_id = sanitize_cache_segment(&req.plugin_id, "unknown");
+    let safe_ver = if req.version.trim().is_empty() {
+        "latest".to_string()
+    } else {
+        sanitize_cache_segment(&req.version, "latest")
+    };
+    let hash = plugin_store::sha256_hex(rel_or_url.trim().as_bytes());
+    let basename = rel_or_url
+        .trim()
+        .rsplit('/')
+        .next()
+        .map(|s| sanitize_cache_segment(s, "asset"))
+        .unwrap_or_else(|| "asset".to_string());
+    let filename = format!("{}_{}", &hash[..16], basename);
+    Some(root.join(safe_id).join(safe_ver).join(filename))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn write_detail_cache_atomic(path: &std::path::Path, bytes: &[u8]) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp.{}.{seq}", std::process::id()));
+    if std::fs::write(&tmp, bytes).is_ok() {
+        if std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::write(path, bytes);
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn fetch_asset_local_or_remote(
     req: &DetailFetchRequest,
     rel_or_url: &str,
@@ -612,14 +675,7 @@ fn fetch_asset_local_or_remote(
         return Err("路径为空".to_string());
     }
 
-    let remote_url = if !req.base_url.is_empty() {
-        resolve_plugin_asset_url(&req.base_url, &req.plugin_path, trimmed)
-    } else if trimmed.starts_with("https://") {
-        Some(trimmed.to_string())
-    } else {
-        None
-    };
-
+    // 1. Prefer installed local plugin files first (0 ms, zero network I/O).
     let local_candidate = req.local_dir.as_ref().and_then(|dir| {
         if trimmed.starts_with("https://")
             || trimmed.starts_with("http://")
@@ -633,20 +689,45 @@ fn fetch_asset_local_or_remote(
         path.is_file().then_some(path)
     });
 
-    if let Some(url) = remote_url {
-        match plugin_store::fetch_store_asset_bytes(&url, 20, max_bytes) {
-            Ok(bytes) => return Ok(bytes),
-            Err(remote_err) => {
-                if let Some(local_path) = local_candidate {
-                    if let Ok(bytes) = std::fs::read(&local_path) {
-                        if bytes.len() <= max_bytes {
-                            return Ok(bytes);
-                        }
-                    }
-                }
-                return Err(remote_err);
+    if let Some(ref local_path) = local_candidate {
+        if let Ok(bytes) = std::fs::read(local_path) {
+            if !bytes.is_empty() && bytes.len() <= max_bytes {
+                return Ok(bytes);
             }
         }
+    }
+
+    // 2. Check persisted detail disk cache (`store_cache/detail/<plugin_id>/<version>/`).
+    let cache_path = detail_cache_file_path(req, trimmed);
+    if !req.bypass_cache {
+        if let Some(ref cp) = cache_path {
+            if cp.is_file() {
+                if let Ok(bytes) = std::fs::read(cp) {
+                    if !bytes.is_empty() && bytes.len() <= max_bytes {
+                        return Ok(bytes);
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Fall back to network via shared `ureq::Agent` + Sticky healthy mirror.
+    let remote_url = if !req.base_url.is_empty() {
+        resolve_plugin_asset_url(&req.base_url, &req.plugin_path, trimmed)
+    } else if trimmed.starts_with("https://") {
+        Some(trimmed.to_string())
+    } else {
+        None
+    };
+
+    if let Some(url) = remote_url {
+        let bytes = plugin_store::fetch_store_asset_bytes(&url, 15, max_bytes)?;
+        if let Some(ref cp) = cache_path {
+            if !bytes.is_empty() {
+                write_detail_cache_atomic(cp, &bytes);
+            }
+        }
+        return Ok(bytes);
     }
 
     if let Some(local_path) = local_candidate {
@@ -685,112 +766,155 @@ fn readme_fetch_candidates(primary: &str) -> Vec<String> {
 
 #[cfg(not(target_family = "wasm"))]
 fn spawn_detail_fetch(generation: u64, req: DetailFetchRequest, tx: Sender<DetailJobEvent>) {
-    std::thread::spawn(move || {
-        // 1. Fetch & parse localized README first, automatically falling back to default README.md.
-        let candidates = readme_fetch_candidates(&req.readme_rel);
-        let mut inline_image_srcs: Vec<String> = Vec::new();
-        let mut loaded_readme: Option<(String, Vec<u8>)> = None;
-        let mut last_err = String::new();
-        for cand in &candidates {
-            match fetch_asset_local_or_remote(&req, cand, MAX_README_BYTES) {
-                Ok(bytes) => {
-                    loaded_readme = Some((cand.clone(), bytes));
-                    break;
-                }
-                Err(err) => {
-                    last_err = err;
-                }
-            }
-        }
-        match loaded_readme {
-            Some((readme_path, bytes)) => {
-                let text = String::from_utf8_lossy(&bytes).into_owned();
-                let blocks = parse_markdown_blocks(&text);
-                for b in &blocks {
-                    if b.kind == PluginDetailBlockKind::Image
-                        && !b.image_src.is_empty()
-                        && !inline_image_srcs.contains(&b.image_src)
-                    {
-                        inline_image_srcs.push(b.image_src.clone());
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    std::thread::Builder::new()
+        .name("misarin-plugin-detail".into())
+        .spawn(move || {
+            let req_ref = &req;
+            let tx_ref = &tx;
+            let next_media = AtomicUsize::new(0);
+
+            // Run README (+ inline images) and gallery screenshots/GIFs concurrently!
+            std::thread::scope(|s| {
+                // Worker A: README + concurrent inline Markdown images/GIFs.
+                s.spawn(move || {
+                    let candidates = readme_fetch_candidates(&req_ref.readme_rel);
+                    let mut inline_image_srcs: Vec<String> = Vec::new();
+                    let mut loaded_readme: Option<(String, Vec<u8>)> = None;
+                    let mut last_err = String::new();
+                    for cand in &candidates {
+                        match fetch_asset_local_or_remote(req_ref, cand, MAX_README_BYTES) {
+                            Ok(bytes) => {
+                                loaded_readme = Some((cand.clone(), bytes));
+                                break;
+                            }
+                            Err(err) => {
+                                last_err = err;
+                            }
+                        }
+                    }
+                    match loaded_readme {
+                        Some((readme_path, bytes)) => {
+                            let text = String::from_utf8_lossy(&bytes).into_owned();
+                            let blocks = parse_markdown_blocks(&text);
+                            for b in &blocks {
+                                if b.kind == PluginDetailBlockKind::Image
+                                    && !b.image_src.is_empty()
+                                    && !inline_image_srcs.contains(&b.image_src)
+                                {
+                                    inline_image_srcs.push(b.image_src.clone());
+                                }
+                            }
+                            let _ = tx_ref.send(DetailJobEvent::ReadmeLoaded {
+                                generation,
+                                readme_path,
+                                blocks,
+                            });
+                            wake_ui();
+                        }
+                        None => {
+                            let missing = last_err.contains("HTTP 404")
+                                || last_err.contains("未找到可用资源路径");
+                            let _ = tx_ref.send(DetailJobEvent::ReadmeFailed {
+                                generation,
+                                error: last_err,
+                                missing,
+                            });
+                            wake_ui();
+                        }
+                    }
+
+                    // Fetch inline Markdown images/GIFs concurrently (up to 4 workers).
+                    if !inline_image_srcs.is_empty() {
+                        let next_inline = AtomicUsize::new(0);
+                        let inline_workers = inline_image_srcs.len().min(4);
+                        std::thread::scope(|inner| {
+                            for _ in 0..inline_workers {
+                                let srcs = &inline_image_srcs;
+                                let next_ref = &next_inline;
+                                inner.spawn(move || loop {
+                                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                                    let Some(src) = srcs.get(idx) else {
+                                        break;
+                                    };
+                                    let payload = fetch_asset_local_or_remote(
+                                        req_ref,
+                                        src,
+                                        MAX_MEDIA_BYTES,
+                                    )
+                                    .and_then(|bytes| {
+                                        decode_media_for_preview(
+                                            &bytes,
+                                            MAX_PREVIEW_WIDTH,
+                                            MAX_PREVIEW_HEIGHT,
+                                            MAX_GIF_FRAMES,
+                                        )
+                                        .map(|decoded| DecodedMediaPayload::Frames {
+                                            is_gif: decoded.is_gif,
+                                            frames: decoded.frames,
+                                        })
+                                        .map_err(|e| e.to_string())
+                                    });
+                                    if tx_ref
+                                        .send(DetailJobEvent::InlineImageReady {
+                                            generation,
+                                            src: src.clone(),
+                                            payload,
+                                        })
+                                        .is_err()
+                                    {
+                                        return;
+                                    }
+                                    wake_ui();
+                                });
+                            }
+                        });
+                    }
+                });
+
+                // Worker B: Gallery screenshots & GIFs fetched concurrently (up to 4 workers).
+                if !req_ref.media.is_empty() {
+                    let media_workers = req_ref.media.len().min(4);
+                    for _ in 0..media_workers {
+                        let next_ref = &next_media;
+                        s.spawn(move || loop {
+                            let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                            let Some(item) = req_ref.media.get(idx) else {
+                                break;
+                            };
+                            let payload =
+                                fetch_asset_local_or_remote(req_ref, &item.src, MAX_MEDIA_BYTES)
+                                    .and_then(|bytes| {
+                                        decode_media_for_preview(
+                                            &bytes,
+                                            MAX_PREVIEW_WIDTH,
+                                            MAX_PREVIEW_HEIGHT,
+                                            MAX_GIF_FRAMES,
+                                        )
+                                        .map(|decoded| DecodedMediaPayload::Frames {
+                                            is_gif: decoded.is_gif,
+                                            frames: decoded.frames,
+                                        })
+                                        .map_err(|e| e.to_string())
+                                    });
+                            if tx_ref
+                                .send(DetailJobEvent::GalleryMediaReady {
+                                    generation,
+                                    index: idx,
+                                    payload,
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                            wake_ui();
+                        });
                     }
                 }
-                let _ = tx.send(DetailJobEvent::ReadmeLoaded {
-                    generation,
-                    readme_path,
-                    blocks,
-                });
-                wake_ui();
-            }
-            None => {
-                let missing = last_err.contains("HTTP 404") || last_err.contains("未找到可用资源路径");
-                let _ = tx.send(DetailJobEvent::ReadmeFailed {
-                    generation,
-                    error: last_err,
-                    missing,
-                });
-                wake_ui();
-            }
-        }
-
-        // 2. Fetch gallery screenshots & GIFs.
-        for (idx, item) in req.media.iter().enumerate() {
-            let payload = fetch_asset_local_or_remote(&req, &item.src, MAX_MEDIA_BYTES).and_then(
-                |bytes| {
-                    decode_media_for_preview(
-                        &bytes,
-                        MAX_PREVIEW_WIDTH,
-                        MAX_PREVIEW_HEIGHT,
-                        MAX_GIF_FRAMES,
-                    )
-                    .map(|decoded| DecodedMediaPayload::Frames {
-                        is_gif: decoded.is_gif,
-                        frames: decoded.frames,
-                    })
-                    .map_err(|e| e.to_string())
-                },
-            );
-            if tx
-                .send(DetailJobEvent::GalleryMediaReady {
-                    generation,
-                    index: idx,
-                    payload,
-                })
-                .is_err()
-            {
-                return;
-            }
-            wake_ui();
-        }
-
-        // 3. Fetch inline Markdown images/GIFs.
-        for src in inline_image_srcs {
-            let payload =
-                fetch_asset_local_or_remote(&req, &src, MAX_MEDIA_BYTES).and_then(|bytes| {
-                    decode_media_for_preview(
-                        &bytes,
-                        MAX_PREVIEW_WIDTH,
-                        MAX_PREVIEW_HEIGHT,
-                        MAX_GIF_FRAMES,
-                    )
-                    .map(|decoded| DecodedMediaPayload::Frames {
-                        is_gif: decoded.is_gif,
-                        frames: decoded.frames,
-                    })
-                    .map_err(|e| e.to_string())
-                });
-            if tx
-                .send(DetailJobEvent::InlineImageReady {
-                    generation,
-                    src,
-                    payload,
-                })
-                .is_err()
-            {
-                return;
-            }
-            wake_ui();
-        }
-    });
+            });
+        })
+        .ok();
 }
 
 #[cfg(target_family = "wasm")]
@@ -801,7 +925,7 @@ fn wasm_asset_candidates(req: &DetailFetchRequest, rel_or_url: &str) -> Vec<Stri
         if let Some(primary) = resolve_plugin_asset_url(&req.base_url, &req.plugin_path, rel_or_url)
         {
             for u in plugin_store::mirror_candidates(&primary) {
-                if !urls.contains(&u) {
+                if !u.starts_with("http://") && !urls.contains(&u) {
                     urls.push(u);
                 }
             }
@@ -809,7 +933,7 @@ fn wasm_asset_candidates(req: &DetailFetchRequest, rel_or_url: &str) -> Vec<Stri
     }
     if let Some(official) = resolve_plugin_asset_url(&official_base, &req.plugin_path, rel_or_url) {
         for u in plugin_store::mirror_candidates(&official) {
-            if !urls.contains(&u) {
+            if !u.starts_with("http://") && !urls.contains(&u) {
                 urls.push(u);
             }
         }
@@ -1395,10 +1519,13 @@ mod tests {
         loader.open_plugin(
             DetailFetchRequest {
                 plugin_id: "demo-fallback".to_string(),
+                version: "1.0.0".to_string(),
                 base_url: String::new(),
                 plugin_path: String::new(),
                 readme_rel: "README.ko.md".to_string(),
                 local_dir: Some(dir.clone()),
+                cache_dir: None,
+                bypass_cache: false,
                 media: Vec::new(),
             },
             true,

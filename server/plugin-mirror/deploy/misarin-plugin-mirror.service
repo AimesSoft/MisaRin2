@@ -1,0 +1,26 @@
+[Unit]
+Description=MisaRin2 Plugin Store Acceleration Mirror
+Documentation=https://github.com/AimesSoft/MisaRin2
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=misarin-mirror
+Group=misarin-mirror
+EnvironmentFile=/etc/misarin-plugin-mirror.env
+ExecStart=/usr/local/bin/misarin-plugin-mirror
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/misarin-plugin-mirror
+ReadOnlyPaths=/etc/misarin-plugin-mirror
+
+[Install]
+WantedBy=multi-user.target

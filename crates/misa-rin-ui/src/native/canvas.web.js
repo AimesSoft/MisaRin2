@@ -3715,6 +3715,22 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   // ===========================================================================
 
   let rafId = 0;
+  let frameClockPaused = typeof document !== "undefined" && Boolean(document.hidden);
+
+  function resetFrameClock(bridge) {
+    if (bridge && typeof bridge.resetFrameClock === "function") {
+      bridge.resetFrameClock();
+    }
+  }
+
+  function onVisibilityChange() {
+    const hidden = typeof document !== "undefined" && Boolean(document.hidden);
+    frameClockPaused = hidden;
+    resetFrameClock(getBridge());
+  }
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onVisibilityChange);
+  }
 
   function hasRemoteBridgeChange(bridge) {
     if (typeof bridge.pixelRevision === "function" && bridge.pixelRevision() !== state.lastPixelRev) {
@@ -3741,7 +3757,19 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
     const bridge = getBridge();
     if (bridge) {
-      bridge.frameTick(now);
+      const hidden = typeof document !== "undefined" && Boolean(document.hidden);
+      if (hidden) {
+        if (!frameClockPaused) {
+          frameClockPaused = true;
+          resetFrameClock(bridge);
+        }
+      } else {
+        if (frameClockPaused) {
+          frameClockPaused = false;
+          resetFrameClock(bridge);
+        }
+        bridge.frameTick(now);
+      }
       // Continuous spray emission while holding pointer down
       if ((state.activeDrawing && activeTool() === "spray") || state.isSpraying) {
         if (typeof bridge.sprayTick === "function" && bridge.sprayTick(nowMs())) {
@@ -3796,6 +3824,10 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
   onCleanup(() => {
     state.destroyed = true;
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    }
+    resetFrameClock(getBridge());
     if (rafId) {
       cancelAnimationFrame(rafId);
       rafId = 0;

@@ -1498,6 +1498,7 @@ impl misarin::Commands for MisaRinEngine {
     fn set_perf_overlay(&mut self, enabled: bool) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.prefs.show_fps_overlay = enabled;
+            native_bridge::set_cpu_sampling_enabled(enabled);
             core.save_preferences_best_effort();
             Ok(())
         })
@@ -7316,6 +7317,7 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(false, |core| {
             core.save_shortcut_profile(Default::default())?;
             core.prefs = AppPreferences::default();
+            native_bridge::set_cpu_sampling_enabled(core.prefs.show_fps_overlay);
             core.appearance_tuning = AppearanceTuning::default();
             core.refresh_runtime_palette_cache();
             core.save_preferences_best_effort();
@@ -7338,6 +7340,7 @@ impl misarin::Commands for MisaRinEngine {
                 core.preferences_snapshot = None;
                 core.prefs = snapshot.prefs;
                 core.prefs.show_fps_overlay = snapshot.perf_overlay_enabled;
+                native_bridge::set_cpu_sampling_enabled(core.prefs.show_fps_overlay);
                 core.appearance_tuning = snapshot.appearance_tuning;
                 core.refresh_runtime_palette_cache();
                 let draft_id = core.brush_editor_draft.id.clone();

@@ -15314,11 +15314,16 @@ impl CoreState {
 
     pub(crate) fn perf_metrics(&self, canvas_revision: i64) -> PerfMetrics {
         let (fps_x10, interval_us) = crate::native_bridge::live_sample();
+        let cpu_percent = if self.prefs.show_fps_overlay {
+            crate::native_bridge::live_cpu_percent()
+        } else {
+            0.0
+        };
         PerfMetrics {
             enabled: self.prefs.show_fps_overlay,
             fps: f64::from(fps_x10) / 10.0,
             frame_interval_ms: f64::from(crate::native_bridge::frame_interval_tenths_ms(interval_us)) / 10.0,
-            cpu_percent: 0.0,
+            cpu_percent,
             stroke_latency_ms: self.last_stroke_latency_ms.unwrap_or_default(),
             stroke_latency_label: match self.last_stroke_latency_ms {
                 None => "—".into(),

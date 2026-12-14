@@ -186,6 +186,9 @@ private func misarin_bridge_read_viewport(
 @discardableResult
 private func misarin_bridge_frame_tick(_ timestampMs: Double) -> UInt32
 
+@_silgen_name("misarin_bridge_reset_frame_clock")
+private func misarin_bridge_reset_frame_clock()
+
 // MARK: - Direct Canvas Text Editing C ABI (`misa-rin-core/src/native_bridge.rs`)
 
 @_silgen_name("misarin_bridge_text_is_editing")
@@ -5145,7 +5148,9 @@ private final class MacCanvasSurfaceView: NSView {
     private nonisolated(unsafe) var displayLink: CADisplayLink?
     private nonisolated(unsafe) var caretBlinkTimer: Timer?
     private nonisolated(unsafe) var screenChangeObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var occlusionObserver: NSObjectProtocol?
     private nonisolated(unsafe) var localKeyMonitor: Any?
+    private var frameClockPaused: Bool = false
     private var metalLayer: CanvasMetalLayer?
     private var overlayLayer: CanvasOverlayLayer?
     private let cursorController = CanvasCursorLayerController()
@@ -5385,6 +5390,10 @@ private final class MacCanvasSurfaceView: NSView {
         if let observer = screenChangeObserver {
             NotificationCenter.default.removeObserver(observer)
             screenChangeObserver = nil
+        }
+        if let observer = occlusionObserver {
+            NotificationCenter.default.removeObserver(observer)
+            occlusionObserver = nil
         }
         if let monitor = localKeyMonitor {
             NSEvent.removeMonitor(monitor)
@@ -5649,12 +5658,28 @@ private final class MacCanvasSurfaceView: NSView {
                 self.requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
             }
         }
+        occlusionObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification,
+            object: win,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let visible = self.window?.occlusionState.contains(.visible) ?? false
+                self.frameClockPaused = !visible
+                misarin_bridge_reset_frame_clock()
+            }
+        }
     }
 
     private func detachScreenObserver() {
         if let observer = screenChangeObserver {
             NotificationCenter.default.removeObserver(observer)
             screenChangeObserver = nil
+        }
+        if let observer = occlusionObserver {
+            NotificationCenter.default.removeObserver(observer)
+            occlusionObserver = nil
         }
     }
 
@@ -5673,6 +5698,8 @@ private final class MacCanvasSurfaceView: NSView {
     private func installDisplayLink() {
         teardownDisplayLink()
         guard window != nil else { return }
+        misarin_bridge_reset_frame_clock()
+        frameClockPaused = !(window?.occlusionState.contains(.visible) ?? true)
         let link = self.displayLink(target: self, selector: #selector(onMacDisplayLink(_:)))
         updateDisplayLinkFrameRate(link)
         link.add(to: .main, forMode: .common)
@@ -5683,6 +5710,7 @@ private final class MacCanvasSurfaceView: NSView {
     private func teardownDisplayLink() {
         displayLink?.invalidate()
         displayLink = nil
+        misarin_bridge_reset_frame_clock()
     }
 
     func resumeDisplayLink() {
@@ -5837,7 +5865,18 @@ private final class MacCanvasSurfaceView: NSView {
     }
 
     @objc private func onMacDisplayLink(_ link: CADisplayLink) {
-        guard window != nil, bounds.width >= 1.0, bounds.height >= 1.0 else { return }
+        guard let win = window, bounds.width >= 1.0, bounds.height >= 1.0 else { return }
+        if !win.occlusionState.contains(.visible) {
+            if !frameClockPaused {
+                frameClockPaused = true
+                misarin_bridge_reset_frame_clock()
+            }
+            return
+        }
+        if frameClockPaused {
+            frameClockPaused = false
+            misarin_bridge_reset_frame_clock()
+        }
 
         misarin_bridge_frame_tick(link.timestamp * 1000.0)
         let frameStart = CACurrentMediaTime()
@@ -6937,6 +6976,8 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
 
     private nonisolated(unsafe) var displayLink: CADisplayLink?
     private nonisolated(unsafe) var caretBlinkTimer: Timer?
+    private nonisolated(unsafe) var lifecycleObservers: [NSObjectProtocol] = []
+    private var frameClockPaused: Bool = false
     private var metalLayer: CanvasMetalLayer?
     private var overlayLayer: CanvasOverlayLayer?
     private let cursorController = CanvasCursorLayerController()
@@ -7157,18 +7198,63 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         displayLink = nil
         caretBlinkTimer?.invalidate()
         caretBlinkTimer = nil
+        for observer in lifecycleObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        lifecycleObservers.removeAll()
+    }
+
+    private func attachLifecycleObservers() {
+        detachLifecycleObservers()
+        let center = NotificationCenter.default
+        let pauseNames: [Notification.Name] = [
+            UIApplication.willResignActiveNotification,
+            UIApplication.didEnterBackgroundNotification,
+        ]
+        for name in pauseNames {
+            lifecycleObservers.append(
+                center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        self?.frameClockPaused = true
+                        misarin_bridge_reset_frame_clock()
+                    }
+                }
+            )
+        }
+        lifecycleObservers.append(
+            center.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.frameClockPaused = false
+                    misarin_bridge_reset_frame_clock()
+                }
+            }
+        )
+    }
+
+    private func detachLifecycleObservers() {
+        for observer in lifecycleObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        lifecycleObservers.removeAll()
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil {
+            attachLifecycleObservers()
             startDisplayLink()
             _ = syncLayerFrames()
             pendingBridgeSync = true
             requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
         } else {
+            detachLifecycleObservers()
             displayLink?.invalidate()
             displayLink = nil
+            misarin_bridge_reset_frame_clock()
             stopCaretBlinkTimer()
         }
     }
@@ -7343,6 +7429,8 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
 
     private func startDisplayLink() {
         displayLink?.invalidate()
+        misarin_bridge_reset_frame_clock()
+        frameClockPaused = false
         let link = CADisplayLink(target: self, selector: #selector(onDisplayLinkTick(_:)))
         let rawMax = window?.windowScene?.screen.maximumFramesPerSecond
             ?? UIScreen.main.maximumFramesPerSecond
@@ -7401,6 +7489,9 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
 
     @objc private func onDisplayLinkTick(_ link: CADisplayLink) {
         guard window != nil, bounds.width >= 1.0, bounds.height >= 1.0 else { return }
+        if frameClockPaused {
+            return
+        }
         misarin_bridge_frame_tick(link.timestamp * 1000.0)
 
         let hasGesture = hasPendingViewportGesture

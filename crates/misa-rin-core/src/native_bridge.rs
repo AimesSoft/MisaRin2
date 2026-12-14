@@ -16,6 +16,7 @@
 //! - `misarin_bridge_read_viewport(out_vp) -> i32`
 //! - `misarin_bridge_frame_tick(timestamp_ms) -> fps_x10`
 //! - `misarin_bridge_reset_frame_clock()`
+//! - `misarin_bridge_set_render_backend(platform_ptr, platform_len, backend_ptr, backend_len)`
 //! - `misarin_bridge_report_perf(fps_x10, frame_time_us)`
 //!
 //! Android JNI Exports (`#[cfg(target_os = "android")]`):
@@ -27,6 +28,7 @@
 //! - `nativeRevision`
 //! - `nativeFrameTick`
 //! - `nativeResetFrameClock`
+//! - `nativeSetRenderBackend`
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -67,9 +69,12 @@ pub use frame_stats::{frame_tick, reset_frame_clock};
 
 // Pack both measurements so the status bar never mixes consecutive windows.
 static LIVE_PERF: AtomicU64 = AtomicU64::new(0);
-// Explicit switch for HUD CPU sampling so hidden HUDs incur zero OS syscalls.
+// Explicit switch for HUD / diagnostics CPU sampling so hidden panels incur zero OS syscalls.
 static CPU_SAMPLING_ENABLED: AtomicBool = AtomicBool::new(false);
 static LIVE_CPU_X10: AtomicU32 = AtomicU32::new(0);
+// Platform + native presentation backend reported by the active canvas surface.
+static RENDER_BACKEND_INFO: OnceLock<RwLock<(String, String)>> = OnceLock::new();
+static RENDER_BACKEND_GENERATION: AtomicU64 = AtomicU64::new(0);
 // Input and undo commit synchronously. Coalesce UI notifications at the
 // display boundary so a pen-up cannot start a layout pass just before vsync.
 const FRAME_SIZE: u32 = 1;
@@ -176,9 +181,13 @@ fn waker_slot() -> &'static RwLock<Option<Waker>> {
     ACTIVE_WAKER.get_or_init(|| RwLock::new(None))
 }
 
+fn render_backend_slot() -> &'static RwLock<(String, String)> {
+    RENDER_BACKEND_INFO.get_or_init(|| RwLock::new((String::new(), String::new())))
+}
+
 /// Register the active `CoreState` instance for the in-process `NativeView` bridge.
 pub fn register_core(core: Arc<Mutex<CoreState>>) {
-    let (dark_brightness, text_editing, has_live_ref, show_fps_overlay) = {
+    let (dark_brightness, text_editing, has_live_ref, sample_cpu) = {
         let guard = core
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
@@ -191,18 +200,28 @@ pub fn register_core(core: Arc<Mutex<CoreState>>) {
             guard.appearance_tuning.dark_brightness,
             guard.is_text_editing_active(),
             has_live,
-            guard.prefs.show_fps_overlay,
+            guard.should_sample_cpu(),
         )
     };
     sync_dark_palette_colors(dark_brightness);
     frame_stats::reset();
     process_stats::reset();
+    {
+        let mut slot = render_backend_slot()
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if !slot.0.is_empty() || !slot.1.is_empty() {
+            slot.0.clear();
+            slot.1.clear();
+            RENDER_BACKEND_GENERATION.fetch_add(1, Ordering::AcqRel);
+        }
+    }
     FRAME_REQUESTS.store(0, Ordering::Release);
     SIZE_READY.store(false, Ordering::Release);
     LIVE_PERF.store(0, Ordering::Release);
     LIVE_CPU_X10.store(0, Ordering::Release);
-    CPU_SAMPLING_ENABLED.store(show_fps_overlay, Ordering::Release);
-    if show_fps_overlay {
+    CPU_SAMPLING_ENABLED.store(sample_cpu, Ordering::Release);
+    if sample_cpu {
         process_stats::prime();
     }
     PERF_WAKE_PENDING.store(false, Ordering::Release);
@@ -421,6 +440,45 @@ pub fn live_cpu_percent() -> f64 {
         return 0.0;
     }
     f64::from(LIVE_CPU_X10.load(Ordering::Acquire)) / 10.0
+}
+
+/// Record the active platform label and native presentation backend reported by a canvas surface.
+///
+/// Only bumps the generation counter and wakes the engine when either string actually changes.
+pub fn set_render_backend_info(platform: &str, backend: &str) {
+    let platform = platform.trim();
+    let backend = backend.trim();
+    let changed = {
+        let mut slot = render_backend_slot()
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if slot.0 == platform && slot.1 == backend {
+            false
+        } else {
+            slot.0.clear();
+            slot.0.push_str(platform);
+            slot.1.clear();
+            slot.1.push_str(backend);
+            RENDER_BACKEND_GENERATION.fetch_add(1, Ordering::AcqRel);
+            true
+        }
+    };
+    if changed {
+        wake_engine();
+    }
+}
+
+/// Read the latest `(platform, backend)` reported by the native canvas surface.
+pub fn render_backend_info() -> (String, String) {
+    let slot = render_backend_slot()
+        .read()
+        .unwrap_or_else(|poison| poison.into_inner());
+    (slot.0.clone(), slot.1.clone())
+}
+
+/// Monotonic generation counter incremented whenever `set_render_backend_info` changes values.
+pub fn render_backend_generation() -> u64 {
+    RENDER_BACKEND_GENERATION.load(Ordering::Acquire)
 }
 
 pub(crate) fn frame_interval_tenths_ms(us: u32) -> u32 {
@@ -1914,6 +1972,33 @@ pub extern "C" fn misarin_bridge_reset_frame_clock() {
     reset_frame_clock();
 }
 
+/// Report the active platform label and native presentation backend from Swift/C++ canvas surfaces.
+///
+/// # Safety
+/// If `platform_len > 0`, `platform_ptr` must be valid for `platform_len` bytes.
+/// If `backend_len > 0`, `backend_ptr` must be valid for `backend_len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn misarin_bridge_set_render_backend(
+    platform_ptr: *const u8,
+    platform_len: usize,
+    backend_ptr: *const u8,
+    backend_len: usize,
+) {
+    let platform = if !platform_ptr.is_null() && platform_len > 0 {
+        let bytes = unsafe { std::slice::from_raw_parts(platform_ptr, platform_len) };
+        String::from_utf8_lossy(bytes)
+    } else {
+        std::borrow::Cow::Borrowed("")
+    };
+    let backend = if !backend_ptr.is_null() && backend_len > 0 {
+        let bytes = unsafe { std::slice::from_raw_parts(backend_ptr, backend_len) };
+        String::from_utf8_lossy(bytes)
+    } else {
+        std::borrow::Cow::Borrowed("")
+    };
+    set_render_backend_info(platform.as_ref(), backend.as_ref());
+}
+
 /// Compatibility entry point for hosts supplying precomputed samples.
 #[unsafe(no_mangle)]
 pub extern "C" fn misarin_bridge_report_perf(fps_x10: u32, frame_time_us: u32) {
@@ -2851,8 +2936,25 @@ mod android_jni {
     use super::*;
     use jni_sys::{
         JNIEnv, jbyte, jbyteArray, jdouble, jdoubleArray, jint, jintArray, jlong, jlongArray,
-        jobject, jsize,
+        jobject, jsize, jstring,
     };
+
+    unsafe fn jni_read_jstring(env: *mut JNIEnv, s: jstring) -> String {
+        if s.is_null() {
+            return String::new();
+        }
+        unsafe {
+            let chars = ((**env).v1_6.GetStringUTFChars)(env, s, std::ptr::null_mut());
+            if chars.is_null() {
+                return String::new();
+            }
+            let result = std::ffi::CStr::from_ptr(chars)
+                .to_string_lossy()
+                .into_owned();
+            ((**env).v1_6.ReleaseStringUTFChars)(env, s, chars);
+            result
+        }
+    }
 
     unsafe fn jni_read_utf8_bytes(env: *mut JNIEnv, arr: jbyteArray) -> Option<String> {
         if arr.is_null() {
@@ -3017,6 +3119,7 @@ mod android_jni {
             $pixel_rev_fn:ident,
             $frame_tick_fn:ident,
             $reset_frame_clock_fn:ident,
+            $set_render_backend_fn:ident,
             $text_is_editing_fn:ident,
             $text_insert_fn:ident,
             $text_set_preedit_fn:ident,
@@ -3119,6 +3222,18 @@ mod android_jni {
                 _this: jobject,
             ) {
                 reset_frame_clock();
+            }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $set_render_backend_fn(
+                env: *mut JNIEnv,
+                _this: jobject,
+                platform: jstring,
+                backend: jstring,
+            ) {
+                let platform = unsafe { jni_read_jstring(env, platform) };
+                let backend = unsafe { jni_read_jstring(env, backend) };
+                set_render_backend_info(&platform, &backend);
             }
 
             #[unsafe(no_mangle)]
@@ -3261,6 +3376,7 @@ mod android_jni {
         Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
         Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeFrameTick,
         Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeResetFrameClock,
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeSetRenderBackend,
         Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
         Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
         Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
@@ -3283,6 +3399,7 @@ mod android_jni {
         Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
         Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeFrameTick,
         Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeResetFrameClock,
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeSetRenderBackend,
         Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
         Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
         Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
@@ -3305,6 +3422,7 @@ mod android_jni {
         Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
         Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeFrameTick,
         Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeResetFrameClock,
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeSetRenderBackend,
         Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
         Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
         Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
@@ -3327,6 +3445,7 @@ mod android_jni {
         Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
         Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeFrameTick,
         Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeResetFrameClock,
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeSetRenderBackend,
         Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
         Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
         Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
@@ -3349,6 +3468,7 @@ mod android_jni {
         Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
         Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeFrameTick,
         Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeResetFrameClock,
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeSetRenderBackend,
         Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
         Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
         Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
@@ -3371,6 +3491,7 @@ mod android_jni {
         Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
         Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeFrameTick,
         Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeResetFrameClock,
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeSetRenderBackend,
         Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
         Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
         Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
@@ -3393,6 +3514,7 @@ mod android_jni {
         Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
         Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeFrameTick,
         Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeResetFrameClock,
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeSetRenderBackend,
         Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
         Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
         Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
@@ -3415,6 +3537,7 @@ mod android_jni {
         Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativePixelRevision,
         Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeFrameTick,
         Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeResetFrameClock,
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeSetRenderBackend,
         Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextIsEditing,
         Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextInsert,
         Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetPreedit,
@@ -4601,6 +4724,11 @@ pub mod wasm_bridge {
         #[wasm_bindgen(js_name = "resetFrameClock")]
         pub fn reset_frame_clock(&self) {
             super::reset_frame_clock();
+        }
+
+        #[wasm_bindgen(js_name = "setRenderBackend")]
+        pub fn set_render_backend(&self, platform: &str, backend: &str) {
+            super::set_render_backend_info(platform, backend);
         }
 
         #[wasm_bindgen(js_name = "reportPerf")]

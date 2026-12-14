@@ -419,6 +419,16 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
   container.dataset.renderer = useWebGL2 ? "webgl2" : "2d";
 
+  let reportedRenderBackend = "";
+  function reportRenderBackend(bridge) {
+    if (!bridge || typeof bridge.setRenderBackend !== "function") return;
+    const backend = useWebGL2 ? "WebGL 2" : "Canvas 2D";
+    if (reportedRenderBackend === backend) return;
+    bridge.setRenderBackend("Web", backend);
+    reportedRenderBackend = backend;
+  }
+  reportRenderBackend(getBridge());
+
   // Layer 2: Lightweight on-demand 2D vector overlay & rulers canvas (used in WebGL 2 mode)
   let overlayCanvas = null;
   let overlayCtx = null;
@@ -3757,6 +3767,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
     const bridge = getBridge();
     if (bridge) {
+      reportRenderBackend(bridge);
       const hidden = typeof document !== "undefined" && Boolean(document.hidden);
       if (hidden) {
         if (!frameClockPaused) {

@@ -654,6 +654,8 @@ pub mod misarin {
         AutosaveStorageUsage,
         #[label(tr! { "zh-Hans" => "手写板诊断", "zh-Hant" => "手寫板診斷", "en" => "Stylus Diagnostics", "ja" => "ペンタブレット診断", "ko" => "태블릿 진단" })]
         StylusDiagnostics,
+        #[label(tr! { "zh-Hans" => "渲染诊断", "zh-Hant" => "渲染診斷", "en" => "Rendering Diagnostics", "ja" => "レンダリング診断", "ko" => "렌더링 진단" })]
+        RenderDiagnostics,
     }
 
     /// Apple Pencil double-tap / squeeze configurable action.
@@ -973,6 +975,17 @@ pub mod misarin {
         #[content]
         pub stroke_latency_label: String,
         pub canvas_revision: i64,
+    }
+
+    /// Rendering platform and native presentation backend identity.
+    #[value]
+    pub struct RenderDiag {
+        /// Platform family (`macOS`, `iOS`, `iPadOS`, `Windows`, `Linux`, `Android`, `Web`).
+        #[content]
+        pub platform: String,
+        /// Active native presentation backend (empty until reported by the canvas surface).
+        #[content]
+        pub backend: String,
     }
 
     /// Stable inputs for native canvases, key bindings and tool menus. Bern
@@ -2547,6 +2560,8 @@ pub mod misarin {
         pub panels: WorkspacePanelsState,
         /// Performance & stroke latency telemetry.
         pub perf: PerfMetrics,
+        /// Render diagnostics panel strings.
+        pub render_diag: RenderDiag,
         /// Observed separately so FPS updates never invalidate native canvas props.
         pub canvas_revision: i64,
         pub canvas_controls: CanvasControls,
@@ -3715,6 +3730,8 @@ pub mod misarin {
         fn clear_stylus_diagnostics(&mut self) -> Result<(), CommandError>;
         /// Append a non-empty stylus diagnostic event entry (capped at 64 entries with length truncation).
         fn append_stylus_diagnostic(&mut self, entry: String) -> Result<(), CommandError>;
+        /// Copy a plain-text rendering diagnostics summary to the system clipboard.
+        fn copy_render_diagnostics(&mut self) -> Result<(), CommandError>;
         fn reset_preferences_to_default(&mut self) -> Result<(), CommandError>;
         /// Close the Preferences dialog and roll back all changes made since it was opened.
         fn cancel_preferences(&mut self) -> Result<(), CommandError>;

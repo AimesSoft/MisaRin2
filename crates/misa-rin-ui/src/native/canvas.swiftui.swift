@@ -189,6 +189,29 @@ private func misarin_bridge_frame_tick(_ timestampMs: Double) -> UInt32
 @_silgen_name("misarin_bridge_reset_frame_clock")
 private func misarin_bridge_reset_frame_clock()
 
+@_silgen_name("misarin_bridge_set_render_backend")
+private func misarin_bridge_set_render_backend(
+    _ platformPtr: UnsafePointer<UInt8>?,
+    _ platformLen: Int,
+    _ backendPtr: UnsafePointer<UInt8>?,
+    _ backendLen: Int
+)
+
+private func reportRenderBackendToBridge(platform: String, backend: String) {
+    let pBytes = Array(platform.utf8)
+    let bBytes = Array(backend.utf8)
+    pBytes.withUnsafeBufferPointer { pBuf in
+        bBytes.withUnsafeBufferPointer { bBuf in
+            misarin_bridge_set_render_backend(
+                pBuf.baseAddress,
+                pBuf.count,
+                bBuf.baseAddress,
+                bBuf.count
+            )
+        }
+    }
+}
+
 // MARK: - Direct Canvas Text Editing C ABI (`misa-rin-core/src/native_bridge.rs`)
 
 @_silgen_name("misarin_bridge_text_is_editing")
@@ -5229,7 +5252,10 @@ private final class MacCanvasSurfaceView: NSView {
     }
 
     private func setupLayers() {
-        guard renderer.hasMetalBackend, let rootLayer = layer else { return }
+        guard let metal = renderer.metalBackend, let rootLayer = layer else {
+            reportRenderBackendToBridge(platform: "macOS", backend: "CGContext (Software)")
+            return
+        }
         let scale = currentBackingScale
 
         // `MacCanvasSurfaceView.isFlipped == true` means AppKit's backing `rootLayer` already has
@@ -5239,7 +5265,7 @@ private final class MacCanvasSurfaceView: NSView {
         // so `topRulerLayer` / `leftRulerLayer` / `CanvasBorderLayerController` are not attached.
         let ml = CanvasMetalLayer()
         ml.renderer = renderer
-        ml.device = renderer.metalBackend?.device
+        ml.device = metal.device
         ml.pixelFormat = .bgra8Unorm
         ml.framebufferOnly = true
         ml.presentsWithTransaction = false
@@ -5250,6 +5276,11 @@ private final class MacCanvasSurfaceView: NSView {
         ml.contentsScale = scale
         rootLayer.addSublayer(ml)
         metalLayer = ml
+        let gpuName = metal.device.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        reportRenderBackendToBridge(
+            platform: "macOS",
+            backend: gpuName.isEmpty ? "Metal (CAMetalLayer)" : "Metal (\(gpuName))"
+        )
 
         let ol = CanvasOverlayLayer()
         ol.renderer = renderer
@@ -7044,13 +7075,17 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
     }
 
     private func setupLayers() {
-        guard renderer.hasMetalBackend else { return }
+        let applePlatform = UIDevice.current.userInterfaceIdiom == .pad ? "iPadOS" : "iOS"
+        guard let metal = renderer.metalBackend else {
+            reportRenderBackendToBridge(platform: applePlatform, backend: "CGContext (Software)")
+            return
+        }
         let scale = currentDisplayScale
 
         // Rulers & 1px canvas border are rendered directly inside the single Metal pass.
         let ml = CanvasMetalLayer()
         ml.renderer = renderer
-        ml.device = renderer.metalBackend?.device
+        ml.device = metal.device
         ml.pixelFormat = .bgra8Unorm
         ml.framebufferOnly = true
         ml.presentsWithTransaction = false
@@ -7061,6 +7096,11 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         ml.contentsScale = scale
         layer.addSublayer(ml)
         metalLayer = ml
+        let gpuName = metal.device.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        reportRenderBackendToBridge(
+            platform: applePlatform,
+            backend: gpuName.isEmpty ? "Metal (CAMetalLayer)" : "Metal (\(gpuName))"
+        )
 
         let ol = CanvasOverlayLayer()
         ol.renderer = renderer

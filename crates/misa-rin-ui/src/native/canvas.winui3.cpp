@@ -91,6 +91,7 @@ int32_t misarin_bridge_gesture_at(
 );
 int32_t misarin_bridge_spray_tick(double timestamp_ms);
 int32_t misarin_bridge_fit_view(double view_w, double view_h);
+void misarin_bridge_set_canvas_viewport(double view_w, double view_h, double ruler_px);
 int32_t misarin_bridge_overlay_json(uint8_t* out_buf, size_t buf_len);
 uint64_t misarin_bridge_revision();
 uint64_t misarin_bridge_pixel_revision();
@@ -569,6 +570,9 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     bool autoFitted = false;
     uint32_t lastAutoFitW = 0;
     uint32_t lastAutoFitH = 0;
+    double lastReportedViewportW = -1.0;
+    double lastReportedViewportH = -1.0;
+    double lastReportedViewportRuler = -1.0;
 
     // Render-thread authoritative viewport & display state.
     bool hasViewportData = false;
@@ -1654,7 +1658,22 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         return D2D1::Point2F(vx, vy);
     }
 
+    void ReportCanvasViewportIfNeededRenderThread(double vw, double vh) {
+        if (!std::isfinite(vw) || !std::isfinite(vh) || vw < 1.0 || vh < 1.0) return;
+        double r = RenderRulerSize();
+        if (std::fabs(vw - lastReportedViewportW) > 1e-3 ||
+            std::fabs(vh - lastReportedViewportH) > 1e-3 ||
+            std::fabs(r - lastReportedViewportRuler) > 1e-3)
+        {
+            lastReportedViewportW = vw;
+            lastReportedViewportH = vh;
+            lastReportedViewportRuler = r;
+            misarin_bridge_set_canvas_viewport(vw, vh, r);
+        }
+    }
+
     bool MaybeAutoFitViewportRenderThread(double vw, double vh) {
+        ReportCanvasViewportIfNeededRenderThread(vw, vh);
         double r = RenderRulerSize();
         double paintW = vw - r;
         double paintH = vh - r;
@@ -4090,6 +4109,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         if (!EnsureSwapChainRenderThread(vw, vh, scaleX, scaleY)) return FrameResult::SkippedOrLost;
 
         SyncViewportFastRenderThread();
+        ReportCanvasViewportIfNeededRenderThread(vw, vh);
         SyncCanvasPixelsIfDirty();
 
         bool caretTrans = false;

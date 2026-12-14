@@ -101,6 +101,13 @@ private func misarin_bridge_fit_view(
     _ viewH: Double
 ) -> Int32
 
+@_silgen_name("misarin_bridge_set_canvas_viewport")
+private func misarin_bridge_set_canvas_viewport(
+    _ viewW: Double,
+    _ viewH: Double,
+    _ rulerPx: Double
+)
+
 @_silgen_name("misarin_bridge_overlay_json")
 private func misarin_bridge_overlay_json(
     _ outBuf: UnsafeMutablePointer<UInt8>?,
@@ -2581,6 +2588,9 @@ private final class CanvasSurfaceRenderer {
     private var lastAutoFitDocId: String = ""
     private var lastAutoFitWidth: Int = 0
     private var lastAutoFitHeight: Int = 0
+    private var lastReportedViewportW: Double = -1.0
+    private var lastReportedViewportH: Double = -1.0
+    private var lastReportedViewportR: Double = -1.0
 
     var cachedImage: CGImage?
     var canvasWidth: Int = 1024
@@ -2921,11 +2931,30 @@ private final class CanvasSurfaceRenderer {
         cachedImage = makeZeroCopyBgraPremulCGImage(from: buf)
     }
 
+    /// Report the full logical canvas view size and ruler thickness to Rust Core
+    /// only when dimensions or ruler thickness change (zero per-frame overhead).
+    func reportViewportSizeIfNeeded(viewSize: CGSize) {
+        let vw = Double(viewSize.width)
+        let vh = Double(viewSize.height)
+        guard vw.isFinite, vh.isFinite, vw >= 1.0, vh >= 1.0 else { return }
+        let r = Self.rulerThicknessDouble
+        if abs(vw - lastReportedViewportW) > 1e-3
+            || abs(vh - lastReportedViewportH) > 1e-3
+            || abs(r - lastReportedViewportR) > 1e-3
+        {
+            lastReportedViewportW = vw
+            lastReportedViewportH = vh
+            lastReportedViewportR = r
+            misarin_bridge_set_canvas_viewport(vw, vh, r)
+        }
+    }
+
     /// On first valid viewport layout (or when switching documents / canvas dimensions),
     /// ask Rust to compute and store the authoritative Fit-to-Viewport zoom for the
     /// paintable area inside the 18px pixel rulers so status bar, scroll zoom, and
     /// viewToCanvas / canvasToView stay 100% single-source-of-truth.
     func maybeAutoFitViewport(viewSize: CGSize) -> Bool {
+        reportViewportSizeIfNeeded(viewSize: viewSize)
         let vw = Double(viewSize.width) - Self.rulerThicknessDouble
         let vh = Double(viewSize.height) - Self.rulerThicknessDouble
         guard vw > 64.0, vh > 64.0 else { return false }
@@ -3250,6 +3279,7 @@ private final class CanvasSurfaceRenderer {
     /// Map a point in view coordinates (top-left origin, logical points) into canvas pixel coordinates,
     /// aligned strictly to the paintable viewport inside the 18px top & left pixel rulers.
     func viewToCanvas(_ point: CGPoint, viewSize: CGSize) -> CGPoint {
+        reportViewportSizeIfNeeded(viewSize: viewSize)
         let r = Self.rulerThicknessDouble
         let paintW = max(1.0, Double(viewSize.width) - r)
         let paintH = max(1.0, Double(viewSize.height) - r)
@@ -5745,6 +5775,7 @@ private final class MacCanvasSurfaceView: NSView {
     override func layout() {
         super.layout()
         guard bounds.width >= 1.0, bounds.height >= 1.0 else { return }
+        renderer.reportViewportSizeIfNeeded(viewSize: bounds.size)
         let layoutChanged = syncLayerFrames()
         guard layoutChanged || !hasRenderedOnce else { return }
         let fitted = renderer.maybeAutoFitViewport(viewSize: bounds.size)
@@ -5758,6 +5789,7 @@ private final class MacCanvasSurfaceView: NSView {
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         guard newSize.width >= 1.0, newSize.height >= 1.0 else { return }
+        renderer.reportViewportSizeIfNeeded(viewSize: newSize)
         let layoutChanged = syncLayerFrames()
         guard layoutChanged || !hasRenderedOnce else { return }
         let fitted = renderer.maybeAutoFitViewport(viewSize: newSize)
@@ -7281,6 +7313,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
     override func layoutSubviews() {
         super.layoutSubviews()
         guard bounds.width >= 1.0, bounds.height >= 1.0 else { return }
+        renderer.reportViewportSizeIfNeeded(viewSize: bounds.size)
         let layoutChanged = syncLayerFrames()
         guard layoutChanged || !hasRenderedOnce else { return }
         let fitted = renderer.maybeAutoFitViewport(viewSize: bounds.size)

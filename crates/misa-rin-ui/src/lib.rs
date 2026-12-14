@@ -823,6 +823,47 @@ style! {
         pressed: background(selection.background) + foreground(selection.foreground),
         disabled: foreground(disabled.foreground),
     }
+
+    // --- Direction A: Darkroom Split-Cell Text Layer Guard HUD ---
+    Stack.text_guard_hud {
+        background: color(light: "#1B1B1E", dark: "#1B1B1E"),
+        foreground: color(light: "#EAEAEF", dark: "#EAEAEF"),
+        border: color(light: "#45454D", dark: "#45454D"),
+        corner: 2,
+        shadow: shadow(16, y: 6, opacity: 0.34),
+    }
+    Stack.text_guard_icon {
+        foreground: color(light: "#B6B6C0", dark: "#B6B6C0"),
+    }
+    Stack.text_guard_sep {
+        background: color(light: "#45454D", dark: "#45454D"),
+        corner: 0,
+    }
+    Stack.text_guard_notch_light {
+        background: color(light: "#F2F2F5", dark: "#F2F2F5"),
+        corner: 0,
+    }
+    Stack.text_guard_notch_dark {
+        background: color(light: "#141416", dark: "#141416"),
+        corner: 0,
+    }
+    Stack.text_guard_track {
+        background: color(light: "#34343A", dark: "#34343A"),
+        corner: 0,
+    }
+    Stack.text_guard_fill {
+        background: color(light: "#F2F2F5", dark: "#F2F2F5"),
+        corner: 0,
+    }
+    Button.text_guard_act {
+        background: color(light: "#F2F2F5", dark: "#F2F2F5"),
+        foreground: color(light: "#0D0D0F", dark: "#0D0D0F"),
+        corner: 0,
+        padding: 0,
+        hover: background(color(light: "#FFFFFF", dark: "#FFFFFF")) + foreground(color(light: "#0D0D0F", dark: "#0D0D0F")),
+        pressed: background(color(light: "#D4D4DC", dark: "#D4D4DC")) + foreground(color(light: "#0D0D0F", dark: "#0D0D0F")),
+        disabled: background(color(light: "#D4D4DC", dark: "#D4D4DC")) + foreground(color(light: "#6E6E78", dark: "#6E6E78")),
+    }
 }
 
 #[component]

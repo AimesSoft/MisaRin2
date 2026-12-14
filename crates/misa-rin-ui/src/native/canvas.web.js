@@ -619,6 +619,9 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     lastPropRot: -9999,
     lastAutoFitW: 0,
     lastAutoFitH: 0,
+    lastReportedViewportW: -1,
+    lastReportedViewportH: -1,
+    lastReportedViewportR: -1,
 
     overlay: null,
     marchingPhase: 0,
@@ -1251,6 +1254,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       state.canvasH = ch;
     }
     state.showRulers = showRulers;
+    reportViewportSizeIfNeeded(bridge);
     state.showPixelGrid = showPixelGrid;
     state.mirrorPreview = mirrorPreview;
     state.blackWhitePreview = blackWhitePreview;
@@ -1385,7 +1389,33 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     return glChanged || overlayChanged;
   }
 
+  function reportViewportSizeIfNeeded(bridge) {
+    if (!bridge) return;
+    const fn =
+      typeof bridge.set_canvas_viewport === "function"
+        ? bridge.set_canvas_viewport
+        : typeof bridge.setCanvasViewport === "function"
+          ? bridge.setCanvasViewport
+          : null;
+    if (!fn) return;
+    const vw = state.viewW;
+    const vh = state.viewH;
+    if (!Number.isFinite(vw) || !Number.isFinite(vh) || vw < 1 || vh < 1) return;
+    const r = rulerSize();
+    if (
+      Math.abs(vw - state.lastReportedViewportW) > 1e-3 ||
+      Math.abs(vh - state.lastReportedViewportH) > 1e-3 ||
+      Math.abs(r - state.lastReportedViewportR) > 1e-3
+    ) {
+      state.lastReportedViewportW = vw;
+      state.lastReportedViewportH = vh;
+      state.lastReportedViewportR = r;
+      fn.call(bridge, vw, vh, r);
+    }
+  }
+
   function maybeAutoFit(bridge) {
+    reportViewportSizeIfNeeded(bridge);
     if (!bridge || typeof bridge.fitView !== "function") return false;
     const r = rulerSize();
     const paintW = state.viewW - r;
@@ -2693,6 +2723,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       state.needsOverlayDraw = true;
       updateCompositorCursorAndHairlines();
     }
+    reportViewportSizeIfNeeded(getBridge());
   }
 
   const invalidateCanvasRect = () => {

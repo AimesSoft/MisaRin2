@@ -2437,6 +2437,22 @@ pub mod misarin {
     // 3. Application State
     // =========================================================================
 
+    /// Frozen cursor-adjacent Darkroom Split-Cell HUD shown when a disallowed pixel
+    /// operation is attempted on an editable text layer (Direction A).
+    #[value]
+    pub struct TextLayerGuardState {
+        pub visible: bool,
+        pub x: f64,
+        pub y: f64,
+        pub width: f64,
+        pub height: f64,
+        pub flipped_left: bool,
+        pub notch_x: f64,
+        pub progress_width: f64,
+        #[content]
+        pub layer_id: String,
+    }
+
     #[state]
     pub struct State {
         /// Active document display name.
@@ -2465,6 +2481,8 @@ pub mod misarin {
         /// Latest status bar notice.
         #[content]
         pub status_notice: String,
+        /// Cursor-adjacent frozen warning & quick-rasterize HUD for editable text layers.
+        pub text_layer_guard: TextLayerGuardState,
         /// Active modal dialog route.
         pub active_dialog: DialogKind,
         /// SVG rasterization longest-edge pixels when importing SVG.
@@ -2998,6 +3016,14 @@ pub mod misarin {
         fn merge_layer_down(&mut self, layer_id: String) -> Result<(), CommandError>;
         /// Rasterize a vector text layer into plain bitmap pixels.
         fn rasterize_text_layer(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Rasterize the active text layer directly from the cursor-adjacent guard HUD and dismiss it.
+        fn rasterize_text_layer_from_guard(&mut self) -> Result<(), CommandError>;
+        /// Dismiss the cursor-adjacent text layer guard HUD.
+        #[idempotent]
+        fn dismiss_text_layer_guard(&mut self) -> Result<(), CommandError>;
+        /// Pause or resume the auto-dismiss countdown when the pointer hovers the guard HUD.
+        #[idempotent]
+        fn set_text_layer_guard_hovered(&mut self, hovered: bool) -> Result<(), CommandError>;
         /// Select the active painting layer.
         #[idempotent]
         fn select_layer(&mut self, layer_id: String) -> Result<(), CommandError>;

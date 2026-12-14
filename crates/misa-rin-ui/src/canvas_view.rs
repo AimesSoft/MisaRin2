@@ -230,6 +230,9 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
             if window.touch {
                 plugin_floating_cards_overlay(app: app)
             }
+
+            // 7. Direction A: Cursor-adjacent frozen Darkroom Split-Cell text-layer guard HUD
+            text_layer_guard_hud(app: app)
         }
     }
 }
@@ -1126,6 +1129,152 @@ pub fn quick_brush_wheel(app: misarin::Client) -> impl View {
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Direction A: Cursor-adjacent frozen Darkroom Split-Cell HUD shown when attempting
+/// to paint on an editable text layer. Left dark cell warns that painting is blocked;
+/// right solid inverted white cell offers one-click Rasterize; cursor-side 3×12px
+/// calibration notch adapts contrast when mirrored left; bottom 2px bar counts down
+/// auto-dismiss and pauses on hover.
+#[component]
+pub fn text_layer_guard_hud(app: misarin::Client) -> impl View {
+    ui! {
+        if app.text_layer_guard.visible {
+            Positioned(
+                x: app.text_layer_guard.x,
+                y: app.text_layer_guard.y,
+                width: app.text_layer_guard.width,
+                height: app.text_layer_guard.height,
+            ) {
+                Stack(
+                    variant: text_guard_hud,
+                    align: top_leading,
+                    width: app.text_layer_guard.width,
+                    height: app.text_layer_guard.height,
+                ) {
+                    Hover(delay: 0.0) => app.set_text_layer_guard_hovered(true)
+
+                    Row(
+                        gap: 0,
+                        width: app.text_layer_guard.width,
+                        height: app.text_layer_guard.height,
+                        align: center,
+                    ) {
+                        // Left cell: darkroom charcoal ban icon + crisp single-line notice
+                        Row(gap: 6, padding_x: 10, padding_y: 0, align: center) {
+                            Stack(variant: text_guard_icon) {
+                                Label(
+                                    title: tr! {
+                                        "zh-Hans" => "禁止绘制",
+                                        "zh-Hant" => "禁止繪製",
+                                        "en" => "Painting blocked",
+                                        "ja" => "描画不可",
+                                        "ko" => "그리기 불가"
+                                    },
+                                    icon: "assets/icons/ban.svg",
+                                    font_size: 14,
+                                    display: icon,
+                                )
+                            }
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "文字图层不可绘制",
+                                    "zh-Hant" => "文字圖層不可繪製",
+                                    "en" => "Text layer can't paint",
+                                    "ja" => "テキスト層は描画不可",
+                                    "ko" => "텍스트 레이어 그리기 불가"
+                                },
+                                font_size: 12,
+                                lines: 1,
+                            )
+                        }
+
+                        Spacer
+
+                        // Center 1px vertical separator
+                        Stack(
+                            variant: text_guard_sep,
+                            width: 1,
+                            height: app.text_layer_guard.height,
+                        ) {}
+
+                        // Right cell: solid inverted white one-click Rasterize button
+                        Button(
+                            id: text_guard_rasterize_btn,
+                            label: tr! {
+                                "zh-Hans" => "栅格化",
+                                "zh-Hant" => "點陣化",
+                                "en" => "Rasterize",
+                                "ja" => "ラスタライズ",
+                                "ko" => "래스터화"
+                            },
+                            height: app.text_layer_guard.height,
+                            cursor: pointer,
+                            variant: text_guard_act,
+                        ) {
+                            Row(
+                                gap: 5,
+                                padding_x: 10,
+                                padding_y: 0,
+                                height: app.text_layer_guard.height,
+                                align: center,
+                            ) {
+                                Label(
+                                    title: tr! {
+                                        "zh-Hans" => "栅格化",
+                                        "zh-Hant" => "點陣化",
+                                        "en" => "Rasterize",
+                                        "ja" => "ラスタライズ",
+                                        "ko" => "래스터화"
+                                    },
+                                    icon: "assets/icons/layer_rasterize.svg",
+                                    font_size: 13,
+                                    display: icon,
+                                )
+                                Text(
+                                    content: tr! {
+                                        "zh-Hans" => "栅格化",
+                                        "zh-Hant" => "點陣化",
+                                        "en" => "Rasterize",
+                                        "ja" => "ラスタライズ",
+                                        "ko" => "래스터화"
+                                    },
+                                    font_size: 12,
+                                    bold: true,
+                                    lines: 1,
+                                )
+                            }
+                        } => app.rasterize_text_layer_from_guard()
+                    }
+
+                    // Cursor-side 3×12px contrast calibration notch
+                    Positioned(x: app.text_layer_guard.notch_x, y: 10, width: 3, height: 12) {
+                        if app.text_layer_guard.flipped_left {
+                            Stack(variant: text_guard_notch_dark, width: 3, height: 12) {}
+                        } else {
+                            Stack(variant: text_guard_notch_light, width: 3, height: 12) {}
+                        }
+                    }
+
+                    // Bottom 2px auto-dismiss countdown progress track & foreground fill
+                    Positioned(x: 0, y: 30, width: app.text_layer_guard.width, height: 2) {
+                        Stack(
+                            variant: text_guard_track,
+                            width: app.text_layer_guard.width,
+                            height: 2,
+                        ) {}
+                    }
+                    Positioned(x: 0, y: 30, width: app.text_layer_guard.progress_width, height: 2) {
+                        Stack(
+                            variant: text_guard_fill,
+                            width: app.text_layer_guard.progress_width,
+                            height: 2,
+                        ) {}
                     }
                 }
             }

@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(not(target_family = "wasm"))]
-use std::sync::{Condvar, OnceLock};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::Condvar;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use bern::resources::Resources;
@@ -70,7 +70,8 @@ use misa_rin_protocol::misarin::{
     PluginModalFieldState, PluginModalState, PreferenceItemId, PreferencesState, PreferencesTab,
     ProjectRecordInfo, ReferenceCardInfo, ResampleMode, SelectionPenMode, SelectionShape,
     ShapeVariant, SprayMode, State, StrokeSliderRange, SwallowColorLineMode, SymmetryMode,
-    SymmetryState, TextAlign, TextOrientation, TextToolState, ToolSettings, VectorPenMode,
+    SymmetryState, TextAlign, TextLayerGuardState, TextOrientation, TextToolState, ToolSettings,
+    VectorPenMode,
     ViewTransformState, WorkspaceLayout, WorkspacePanelsState, WorkspaceTabSummary,
 };
 use serde_json::{json, Value};
@@ -2966,6 +2967,29 @@ pub(crate) struct PreferencesSnapshot {
     pub perf_overlay_enabled: bool,
 }
 
+/// Monotonic wall-clock milliseconds relative to a process-wide epoch (works on native & WASM).
+#[inline]
+fn monotonic_now_ms() -> f64 {
+    static EPOCH: OnceLock<MonotonicInstant> = OnceLock::new();
+    EPOCH.get_or_init(MonotonicInstant::now).elapsed().as_secs_f64() * 1000.0
+}
+
+/// Cursor-adjacent frozen HUD runtime state for editable text layer rasterization guard.
+#[derive(Debug, Clone)]
+pub struct TextLayerGuardRuntime {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub flipped_left: bool,
+    pub layer_id: String,
+    pub total_ms: f64,
+    pub remaining_ms: f64,
+    pub last_tick_ms: f64,
+    pub hovered: bool,
+    pub generation: u64,
+}
+
 /// Complete mutable core engine state shared between `MisaRinEngine` and `native_bridge`.
 pub struct CoreState {
     pub assets_dir: PathBuf,
@@ -3066,6 +3090,17 @@ pub struct CoreState {
     pub hover_x: f64,
     pub hover_y: f64,
     pub hover_active: bool,
+    /// Main canvas logical viewport width/height (including rulers) and ruler thickness in logical px.
+    pub canvas_view_w: f64,
+    pub canvas_view_h: f64,
+    pub canvas_ruler_px: f64,
+    canvas_viewport_explicit: bool,
+    /// Most recent canvas-space pointer position observed via `POINTER_HOVER`.
+    pub last_hover_canvas_pos: Option<Point2>,
+    /// Active cursor-adjacent text-layer rasterize guard HUD runtime state.
+    pub text_layer_guard: Option<TextLayerGuardRuntime>,
+    /// Monotonic generation counter for text-layer guard sessions.
+    pub text_layer_guard_gen: u64,
     /// Last diameter actually handed to the native cursor cache.
     pub(crate) presented_cursor_diameter: Option<f64>,
     /// Layer id currently hovered under `CanvasTool::Text` while no text session is active.
@@ -3548,6 +3583,13 @@ impl CoreState {
             hover_x: 0.0,
             hover_y: 0.0,
             hover_active: false,
+            canvas_view_w: 960.0,
+            canvas_view_h: 640.0,
+            canvas_ruler_px: 18.0,
+            canvas_viewport_explicit: false,
+            last_hover_canvas_pos: None,
+            text_layer_guard: None,
+            text_layer_guard_gen: 0,
             presented_cursor_diameter: None,
             hover_text_layer_id: None,
             text_drag_start_origin: Point2::ZERO,
@@ -8108,6 +8150,22 @@ impl CoreState {
 
         if kind == POINTER_HOVER {
             let pos = Point2::new(x, y);
+            self.last_hover_canvas_pos = Some(pos);
+            let mut guard_unhovered = false;
+            if let Some(g) = self.text_layer_guard.as_ref() {
+                if g.hovered {
+                    let (vx, vy) = self.canvas_to_view(pos);
+                    let outside = vx < g.x - 6.0
+                        || vx > g.x + g.width + 6.0
+                        || vy < g.y - 6.0
+                        || vy > g.y + g.height + 6.0;
+                    if outside {
+                        self.set_text_layer_guard_hovered(false);
+                        self.bridge_mutated = true;
+                        guard_unhovered = true;
+                    }
+                }
+            }
             // Update rubber-band polygon selection preview while hovering.
             if self.active_tool == CanvasTool::Selection
                 && self.selection_shape == SelectionShape::Polygon
@@ -8129,7 +8187,7 @@ impl CoreState {
                     hover: Some(pos),
                 });
                 doc.mark_overlay_changed();
-                return (true, false, true);
+                return (true, guard_unhovered, true);
             }
             // Update 2-click PerspectivePen alignment preview while hovering.
             if self.active_tool == CanvasTool::PerspectivePen {
@@ -8147,7 +8205,7 @@ impl CoreState {
                         valid,
                     });
                     doc.mark_overlay_changed();
-                    return (true, false, true);
+                    return (true, guard_unhovered, true);
                 }
             }
             // Update PS-style VectorPen hover cursor hints & rubber-band preview while hovering.
@@ -8160,9 +8218,9 @@ impl CoreState {
                     .update_hover(pos, zoom, modifiers, auto_add_delete);
                 if changed {
                     self.active_doc_mut().mark_overlay_changed();
-                    return (true, false, true);
+                    return (true, guard_unhovered, true);
                 }
-                return (false, false, false);
+                return (guard_unhovered, guard_unhovered, false);
             }
             // Active text session hover: resolve Photoshop-grade cursor (rotate / 8 resize handles / border move / interior ibeam or Cmd+move).
             if self.active_tool == CanvasTool::Text && self.text_tool.session_active {
@@ -8174,9 +8232,9 @@ impl CoreState {
                 if new_cursor != self.text_editor.hover_cursor {
                     self.text_editor.hover_cursor = new_cursor;
                     self.active_doc_mut().mark_overlay_changed();
-                    return (true, false, true);
+                    return (true, guard_unhovered, true);
                 }
-                return (false, false, false);
+                return (guard_unhovered, guard_unhovered, false);
             }
             // Hover-highlight unlocked text layers when Text tool is idle (no active session).
             if self.active_tool == CanvasTool::Text && !self.text_tool.session_active {
@@ -8184,14 +8242,14 @@ impl CoreState {
                 if hit != self.hover_text_layer_id {
                     self.hover_text_layer_id = hit;
                     self.active_doc_mut().mark_overlay_changed();
-                    return (true, false, true);
+                    return (true, guard_unhovered, true);
                 }
             } else if self.hover_text_layer_id.is_some() {
                 self.hover_text_layer_id = None;
                 self.active_doc_mut().mark_overlay_changed();
-                return (true, false, true);
+                return (true, guard_unhovered, true);
             }
-            return (false, false, false);
+            return (guard_unhovered, guard_unhovered, false);
         }
 
         // Temporary hold shortcuts:
@@ -8323,6 +8381,7 @@ impl CoreState {
         }
 
         let prev_overlay_rev = self.active_doc().overlay_revision;
+        let prev_guard_gen = self.text_layer_guard_gen;
         let prev_notice = if kind != POINTER_MOVE {
             Some(self.status_notice.clone())
         } else {
@@ -8474,6 +8533,7 @@ impl CoreState {
         let notice_changed = prev_notice
             .as_deref()
             .is_some_and(|prev| prev != self.status_notice.as_str());
+        let guard_changed = self.text_layer_guard_gen != prev_guard_gen;
         let should_wake_ui = match kind {
             POINTER_MOVE => {
                 if changed && is_eyedropper {
@@ -8489,7 +8549,7 @@ impl CoreState {
                 }
             }
             POINTER_DOWN => {
-                if notice_changed {
+                if notice_changed || guard_changed {
                     true
                 } else if changed && (is_painting_tool_down || is_viewport_tool) {
                     false
@@ -8502,7 +8562,7 @@ impl CoreState {
                     self.last_eyedropper_wake_ms = timestamp_ms;
                     true
                 } else {
-                    changed || notice_changed
+                    changed || notice_changed || guard_changed
                 }
             }
             _ => false,
@@ -9081,9 +9141,7 @@ impl CoreState {
                     return false;
                 }
                 if is_text {
-                    self.status_notice =
-                        crate::i18n::notice_text_layer_rasterize_required(self.effective_locale_tag())
-                            .to_string();
+                    self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
                 if !self.active_doc().is_point_inside_selection(pos) {
@@ -9193,9 +9251,7 @@ impl CoreState {
                     return false;
                 }
                 if is_text {
-                    self.status_notice =
-                        crate::i18n::notice_text_layer_rasterize_required(self.effective_locale_tag())
-                            .to_string();
+                    self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
                 if !self.active_doc().is_point_inside_selection(pos) {
@@ -9412,9 +9468,7 @@ impl CoreState {
                     return false;
                 }
                 if is_text {
-                    self.status_notice =
-                        crate::i18n::notice_text_layer_rasterize_required(self.effective_locale_tag())
-                            .to_string();
+                    self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
                 let current_anchor = self.active_doc().curve_pen_state.anchor;
@@ -10044,9 +10098,7 @@ impl CoreState {
                     return false;
                 }
                 if is_text {
-                    self.status_notice =
-                        crate::i18n::notice_text_layer_rasterize_required(self.effective_locale_tag())
-                            .to_string();
+                    self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
                 if !self.active_doc().is_point_inside_selection(pos) {
@@ -10103,9 +10155,7 @@ impl CoreState {
                     return false;
                 }
                 if is_text {
-                    self.status_notice =
-                        crate::i18n::notice_text_layer_rasterize_required(self.effective_locale_tag())
-                            .to_string();
+                    self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
                 if !self.active_doc().is_point_inside_selection(pos) {
@@ -11936,10 +11986,7 @@ impl CoreState {
                         .selected_layer()
                         .is_some_and(|l| l.text.is_some())
                     {
-                        self.status_notice = crate::i18n::notice_text_layer_rasterize_required(
-                            self.effective_locale_tag(),
-                        )
-                        .to_string();
+                        self.trigger_text_layer_guard(Some(pos));
                     }
                 }
                 self.active_doc_mut().mark_overlay_changed();
@@ -12826,11 +12873,181 @@ impl CoreState {
         }
     }
 
+    /// Record the main canvas logical viewport size (including rulers) and ruler thickness.
+    pub fn set_canvas_viewport(&mut self, view_w: f64, view_h: f64, ruler_px: f64) {
+        if !view_w.is_finite() || !view_h.is_finite() || view_w <= 0.0 || view_h <= 0.0 {
+            return;
+        }
+        self.canvas_view_w = view_w;
+        self.canvas_view_h = view_h;
+        if ruler_px.is_finite() && ruler_px >= 0.0 {
+            self.canvas_ruler_px = ruler_px;
+        }
+        self.canvas_viewport_explicit = true;
+    }
+
+    /// Map a canvas-space point `(x, y)` to main canvas viewport logical coordinates,
+    /// matching all five native/web hosts (rulers, mirror preview, zoom, pan, rotation).
+    pub fn canvas_to_view(&self, pos: Point2) -> (f64, f64) {
+        let doc = self.active_doc();
+        let r = self.canvas_ruler_px;
+        let paint_w = (self.canvas_view_w - r).max(1.0);
+        let paint_h = (self.canvas_view_h - r).max(1.0);
+        let lx = if doc.mirror_preview {
+            doc.width as f64 - pos.x
+        } else {
+            pos.x
+        };
+        let ox = (lx - doc.width as f64 * 0.5) * doc.view_zoom;
+        let oy = (pos.y - doc.height as f64 * 0.5) * doc.view_zoom;
+        let rad = doc.view_rotation_deg.to_radians();
+        let (sin_r, cos_r) = rad.sin_cos();
+        let vx = r + paint_w * 0.5 + doc.view_pan_x + (ox * cos_r - oy * sin_r);
+        let vy = r + paint_h * 0.5 + doc.view_pan_y + (ox * sin_r + oy * cos_r);
+        (vx, vy)
+    }
+
+    /// Trigger the cursor-adjacent frozen text-layer guard HUD for the currently selected text layer.
+    pub fn trigger_text_layer_guard(&mut self, canvas_pos: Option<Point2>) {
+        let locale = self.effective_locale_tag();
+        self.status_notice = crate::i18n::notice_text_layer_rasterize_required(locale).to_string();
+        let Some(layer_id) = self
+            .active_doc()
+            .selected_layer()
+            .filter(|l| l.text.is_some())
+            .map(|l| l.id.clone())
+        else {
+            return;
+        };
+        self.trigger_text_layer_guard_for_layer(layer_id, canvas_pos);
+    }
+
+    /// Trigger the cursor-adjacent frozen text-layer guard HUD targeting a specific text layer id.
+    pub fn trigger_text_layer_guard_for_layer(
+        &mut self,
+        layer_id: String,
+        canvas_pos: Option<Point2>,
+    ) {
+        let locale = self.effective_locale_tag();
+        self.status_notice = crate::i18n::notice_text_layer_rasterize_required(locale).to_string();
+        let width = match locale {
+            "en" => 264.0,
+            "ko" => 256.0,
+            "ja" => 240.0,
+            _ => 216.0,
+        };
+        let height = 32.0;
+        let gap = 16.0;
+        let pad = 10.0;
+        let r = self.canvas_ruler_px;
+
+        let (cx, cy) = if let Some(pos) = canvas_pos.or(self.last_hover_canvas_pos) {
+            self.canvas_to_view(pos)
+        } else {
+            (self.canvas_view_w * 0.5, self.canvas_view_h * 0.45)
+        };
+
+        let mut flipped_left = false;
+        let mut left = cx + gap;
+        if left + width + pad > self.canvas_view_w {
+            flipped_left = true;
+            left = (cx - gap - width).max(r + pad);
+        }
+        let min_left = r + pad;
+        let max_left = (self.canvas_view_w - width - pad).max(min_left);
+        left = left.clamp(min_left, max_left).round();
+
+        let min_top = r + pad;
+        let max_top = (self.canvas_view_h - height - pad).max(min_top);
+        let top = (cy - height * 0.5).clamp(min_top, max_top).round();
+
+        self.text_layer_guard_gen = self.text_layer_guard_gen.wrapping_add(1);
+        let generation = self.text_layer_guard_gen;
+        self.text_layer_guard = Some(TextLayerGuardRuntime {
+            x: left,
+            y: top,
+            width,
+            height,
+            flipped_left,
+            layer_id,
+            total_ms: 3800.0,
+            remaining_ms: 3800.0,
+            last_tick_ms: monotonic_now_ms(),
+            hovered: false,
+            generation,
+        });
+        self.bridge_mutated = true;
+        crate::native_bridge::start_text_layer_guard_ticker(generation);
+    }
+
+    /// Advance the countdown timer for the active text-layer guard HUD.
+    /// Returns `true` if still visible, or `false` if absent, superseded, or just expired.
+    pub fn tick_text_layer_guard(&mut self, expected_gen: Option<u64>) -> bool {
+        let Some(g) = self.text_layer_guard.as_mut() else {
+            return false;
+        };
+        if let Some(expected) = expected_gen {
+            if g.generation != expected {
+                return false;
+            }
+        }
+        let now = monotonic_now_ms();
+        let dt = (now - g.last_tick_ms).clamp(0.0, 250.0);
+        g.last_tick_ms = now;
+        if !g.hovered {
+            g.remaining_ms = (g.remaining_ms - dt).max(0.0);
+        }
+        if g.remaining_ms <= 0.0 {
+            self.text_layer_guard = None;
+            return false;
+        }
+        true
+    }
+
+    /// Immediately dismiss the cursor-adjacent text-layer guard HUD.
+    pub fn dismiss_text_layer_guard(&mut self) {
+        self.text_layer_guard = None;
+    }
+
+    /// Dismiss the guard HUD if the active document's selected layer no longer matches it.
+    pub fn dismiss_text_layer_guard_if_layer_changed(&mut self) {
+        let selected_id = self.active_doc().selected_layer_id.as_str();
+        if self
+            .text_layer_guard
+            .as_ref()
+            .is_some_and(|g| g.layer_id != selected_id)
+        {
+            self.text_layer_guard = None;
+        }
+    }
+
+    /// Pause/resume the text-layer guard countdown when the pointer enters/leaves the HUD.
+    pub fn set_text_layer_guard_hovered(&mut self, hovered: bool) {
+        let Some(g) = self.text_layer_guard.as_mut() else {
+            return;
+        };
+        let was_hovered = g.hovered;
+        g.hovered = hovered;
+        g.last_tick_ms = monotonic_now_ms();
+        if was_hovered && !hovered {
+            g.remaining_ms = g.remaining_ms.max(1600.0);
+        }
+    }
+
     /// Automatically fit the active document centered inside `(view_w, view_h)` on first open
     /// or canvas dimension change, without overriding any user-initiated zoom/pan/rotate.
     pub fn fit_active_view_to_viewport(&mut self, view_w: f64, view_h: f64) -> bool {
         if !view_w.is_finite() || !view_h.is_finite() || view_w <= 64.0 || view_h <= 64.0 {
             return false;
+        }
+        let next_w = view_w + self.canvas_ruler_px;
+        let next_h = view_h + self.canvas_ruler_px;
+        if !self.canvas_viewport_explicit
+            || (self.canvas_view_w - next_w).abs() > 0.5
+            || (self.canvas_view_h - next_h).abs() > 0.5
+        {
+            self.canvas_view_w = next_w;
+            self.canvas_view_h = next_h;
         }
         let doc = self.active_doc_mut();
         if doc.view_user_adjusted || doc.view_auto_fitted {
@@ -14881,6 +15098,41 @@ impl CoreState {
         let active_layer_alpha_lock = active_layer.map(|l| l.alpha_lock).unwrap_or(false);
         let active_layer_is_text = active_layer.map(|l| l.is_text).unwrap_or(false);
 
+        let text_layer_guard = if let Some(g) = self.text_layer_guard.as_ref() {
+            let ratio = if g.total_ms > 0.0 {
+                (g.remaining_ms / g.total_ms).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            TextLayerGuardState {
+                visible: true,
+                x: g.x,
+                y: g.y,
+                width: g.width,
+                height: g.height,
+                flipped_left: g.flipped_left,
+                notch_x: if g.flipped_left {
+                    (g.width - 3.0).max(0.0)
+                } else {
+                    0.0
+                },
+                progress_width: (g.width * ratio).round(),
+                layer_id: g.layer_id.clone(),
+            }
+        } else {
+            TextLayerGuardState {
+                visible: false,
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 0.0,
+                flipped_left: false,
+                notch_x: 0.0,
+                progress_width: 0.0,
+                layer_id: String::new(),
+            }
+        };
+
         let tools = self.tool_settings();
         State {
             document_title: doc.title.clone(),
@@ -14895,6 +15147,7 @@ impl CoreState {
             undo_count: doc.undo_stack.len() as i64,
             redo_count: doc.redo_stack.len() as i64,
             status_notice: self.status_notice.clone(),
+            text_layer_guard,
             active_dialog: self.active_dialog.clone(),
             svg_raster_size_px: self.svg_raster_size_px,
             pending_svg_path: self.pending_svg_path.clone(),

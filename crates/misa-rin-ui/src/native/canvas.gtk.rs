@@ -1054,6 +1054,7 @@ struct CanvasState {
     canvas_width: u32,
     canvas_height: u32,
     last_auto_fit_dims: (u32, u32),
+    last_reported_viewport: (f64, f64, f64),
     hover_view_pos: Option<(f64, f64)>,
     hover_canvas_pos: Option<(f64, f64)>,
     zoom: f64,
@@ -1124,6 +1125,7 @@ impl CanvasState {
             canvas_width: 1024,
             canvas_height: 1024,
             last_auto_fit_dims: (0, 0),
+            last_reported_viewport: (-1.0, -1.0, -1.0),
             hover_view_pos: None,
             hover_canvas_pos: None,
             zoom: 1.0,
@@ -1456,7 +1458,20 @@ impl CanvasState {
         (vx, vy)
     }
 
+    fn report_viewport_size_if_needed(&mut self, vw: f64, vh: f64) {
+        if !vw.is_finite() || !vh.is_finite() || vw < 1.0 || vh < 1.0 {
+            return;
+        }
+        let r = RULER_SIZE;
+        let (lw, lh, lr) = self.last_reported_viewport;
+        if (vw - lw).abs() > 1e-3 || (vh - lh).abs() > 1e-3 || (r - lr).abs() > 1e-3 {
+            self.last_reported_viewport = (vw, vh, r);
+            native_bridge::dispatch_canvas_viewport_size(vw, vh, r);
+        }
+    }
+
     fn maybe_auto_fit_viewport(&mut self, vw: f64, vh: f64) {
+        self.report_viewport_size_if_needed(vw, vh);
         let paint_w = vw - RULER_SIZE;
         let paint_h = vh - RULER_SIZE;
         if paint_w <= 64.0 || paint_h <= 64.0 {
@@ -3055,6 +3070,16 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             let scale_factor = da.scale_factor().max(1) as f64;
             st.draw(cr, w, h, scale_factor);
             st.update_im_cursor_location(&im_draw, w as f64, h as f64);
+        });
+    }
+    {
+        let state = state.clone();
+        area.connect_resize(move |_, w, h| {
+            if w >= 1 && h >= 1 {
+                state
+                    .borrow_mut()
+                    .report_viewport_size_if_needed(w as f64, h as f64);
+            }
         });
     }
 

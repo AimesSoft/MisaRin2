@@ -131,6 +131,7 @@ internal object MisaRinCanvasBridge {
         focalDy: Double,
     ): Int
     external fun nativeSprayTick(timestampMs: Double): Int
+    external fun nativeSetCanvasViewport(viewW: Double, viewH: Double, rulerPx: Double)
     external fun nativeOverlayJson(): ByteArray
     external fun nativeFrameTick(timestampMs: Double)
     external fun nativeRevision(): Long
@@ -166,6 +167,18 @@ internal object MisaRinCanvasBridge {
 
     @Volatile
     private var textBridgeLinked: Boolean = true
+
+    @Volatile
+    private var setCanvasViewportLinked: Boolean = true
+
+    fun setCanvasViewport(viewW: Double, viewH: Double, rulerPx: Double) {
+        if (!setCanvasViewportLinked) return
+        try {
+            nativeSetCanvasViewport(viewW, viewH, rulerPx)
+        } catch (_: UnsatisfiedLinkError) {
+            setCanvasViewportLinked = false
+        }
+    }
 
     /**
      * Dispatch a pointer event with barrel rotation via `nativePointerEventExt` when exported
@@ -699,6 +712,22 @@ private class CanvasSurfaceHolder {
     var hasOverlay: Boolean = false
     var lastOverlayJsonBytes: ByteArray? = null
     var overlay: OverlayState = OverlayState()
+    private var lastReportedViewportW: Double = -1.0
+    private var lastReportedViewportH: Double = -1.0
+    private var lastReportedViewportR: Double = -1.0
+
+    fun reportViewportSizeIfNeeded(viewW: Double, viewH: Double, rulerDp: Double) {
+        if (!viewW.isFinite() || !viewH.isFinite() || viewW < 1.0 || viewH < 1.0) return
+        if (abs(viewW - lastReportedViewportW) > 1e-3 ||
+            abs(viewH - lastReportedViewportH) > 1e-3 ||
+            abs(rulerDp - lastReportedViewportR) > 1e-3
+        ) {
+            lastReportedViewportW = viewW
+            lastReportedViewportH = viewH
+            lastReportedViewportR = rulerDp
+            MisaRinCanvasBridge.setCanvasViewport(viewW, viewH, rulerDp)
+        }
+    }
 
     fun syncIfNeeded(force: Boolean): Boolean {
         val rev = runCatching { MisaRinCanvasBridge.nativeRevision() }.getOrElse { return false }
@@ -2229,6 +2258,13 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
 
         val ov = holder.overlay
         val d = density.density.coerceAtLeast(1f)
+        if (size.width >= 1f && size.height >= 1f) {
+            holder.reportViewportSizeIfNeeded(
+                viewW = (size.width / d).toDouble(),
+                viewH = (size.height / d).toDouble(),
+                rulerDp = 18.0,
+            )
+        }
         val paintW = max(1f, size.width - rulerPx)
         val paintH = max(1f, size.height - rulerPx)
         val cw = holder.canvasWidth.coerceAtLeast(1).toFloat()

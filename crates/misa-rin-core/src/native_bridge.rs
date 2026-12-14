@@ -681,6 +681,78 @@ pub fn dispatch_fit_view(view_w: f64, view_h: f64) -> bool {
     }
 }
 
+/// Record the main canvas host's logical viewport dimensions (including rulers) and ruler thickness.
+pub fn dispatch_canvas_viewport_size(view_w: f64, view_h: f64, ruler_px: f64) {
+    if !view_w.is_finite() || !view_h.is_finite() || view_w <= 0.0 || view_h <= 0.0 {
+        return;
+    }
+    let Some(core_arc) = active_core() else {
+        return;
+    };
+    let mut guard = core_arc
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    guard.set_canvas_viewport(view_w, view_h, ruler_px);
+}
+
+/// Spawn a lightweight background ticker thread (native only) driving the cursor-adjacent
+/// text-layer guard countdown at ~20 Hz (50ms) until it expires, is dismissed, or is superseded.
+pub fn start_text_layer_guard_ticker(generation: u64) {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let Some(core_arc) = active_core() else {
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("misarin-text-guard-tick".to_string())
+            .spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(50));
+                if !active_core().is_some_and(|cur| Arc::ptr_eq(&cur, &core_arc)) {
+                    break;
+                }
+                let (keep_running, should_wake) = {
+                    let mut guard = core_arc
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner());
+                    let prev_rem = guard
+                        .text_layer_guard
+                        .as_ref()
+                        .filter(|g| g.generation == generation)
+                        .map(|g| g.remaining_ms.to_bits());
+                    if let Some(prev_bits) = prev_rem {
+                        let alive = guard.tick_text_layer_guard(Some(generation));
+                        if !alive {
+                            guard.bridge_mutated = true;
+                            (false, true)
+                        } else {
+                            let next_bits = guard
+                                .text_layer_guard
+                                .as_ref()
+                                .map(|g| g.remaining_ms.to_bits());
+                            let changed = next_bits != Some(prev_bits);
+                            if changed {
+                                guard.bridge_mutated = true;
+                            }
+                            (true, changed)
+                        }
+                    } else {
+                        (false, false)
+                    }
+                };
+                if should_wake {
+                    wake_ui();
+                }
+                if !keep_running {
+                    break;
+                }
+            });
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = generation;
+    }
+}
+
 /// Update the active primary color from HSV (`h`: 0–360, `s`: 0–1, `v`: 0–1) and wake the UI loop
 /// (throttled to ~70ms with a trailing flush so 120Hz wheel dragging stays silky smooth).
 pub fn dispatch_set_hsv(h: f64, s: f64, v: f64) -> bool {
@@ -1520,6 +1592,12 @@ pub extern "C" fn misarin_bridge_fit_view(view_w: f64, view_h: f64) -> i32 {
     } else {
         0
     }
+}
+
+/// Record the main canvas host's logical viewport size (including rulers) and ruler thickness.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_set_canvas_viewport(view_w: f64, view_h: f64, ruler_px: f64) {
+    dispatch_canvas_viewport_size(view_w, view_h, ruler_px);
 }
 
 /// Update the active primary color from HSV (`h`: 0–360, `s`: 0–1, `v`: 0–1) at 120Hz
@@ -2721,7 +2799,8 @@ mod android_jni {
             $text_copy_sel_fn:ident,
             $text_get_content_fn:ident,
             $text_set_sel_utf16_fn:ident,
-            $text_get_ime_state_fn:ident
+            $text_get_ime_state_fn:ident,
+            $set_canvas_viewport_fn:ident
         ) => {
             #[unsafe(no_mangle)]
             pub unsafe extern "system" fn $dim_fn(
@@ -2921,6 +3000,17 @@ mod android_jni {
             ) -> jdoubleArray {
                 unsafe { jni_text_get_ime_state(env) }
             }
+
+            #[unsafe(no_mangle)]
+            pub unsafe extern "system" fn $set_canvas_viewport_fn(
+                _env: *mut JNIEnv,
+                _this: jobject,
+                view_w: jdouble,
+                view_h: jdouble,
+                ruler_px: jdouble,
+            ) {
+                misarin_bridge_set_canvas_viewport(view_w, view_h, ruler_px);
+            }
         };
     }
 
@@ -2944,7 +3034,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeTextCopySelection,
         Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetContent,
         Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetSelectionUtf16,
-        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState,
+        Java_com_misarin_studio_native_1canvas_1surface_MisaRinCanvasBridge_nativeSetCanvasViewport
     );
     export_jni_bridge_for_class!(
         Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeCanvasDimensions,
@@ -2964,7 +3055,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeTextCopySelection,
         Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetContent,
         Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetSelectionUtf16,
-        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState,
+        Java_com_misarin_studio_native_1canvas_1stage_1canvas_1surface_MisaRinCanvasBridge_nativeSetCanvasViewport
     );
     export_jni_bridge_for_class!(
         Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeCanvasDimensions,
@@ -2984,7 +3076,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeTextCopySelection,
         Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetContent,
         Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetSelectionUtf16,
-        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState,
+        Java_com_misarin_studio_native_1main_1canvas_1surface_MisaRinCanvasBridge_nativeSetCanvasViewport
     );
     export_jni_bridge_for_class!(
         Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeCanvasDimensions,
@@ -3004,7 +3097,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeTextCopySelection,
         Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetContent,
         Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetSelectionUtf16,
-        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState,
+        Java_com_misarin_studio_native_1app_1canvas_1surface_MisaRinCanvasBridge_nativeSetCanvasViewport
     );
     export_jni_bridge_for_class!(
         Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeCanvasDimensions,
@@ -3024,7 +3118,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeTextCopySelection,
         Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetContent,
         Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetSelectionUtf16,
-        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState,
+        Java_com_misarin_studio_native_1workspace_1canvas_1surface_MisaRinCanvasBridge_nativeSetCanvasViewport
     );
     export_jni_bridge_for_class!(
         Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeCanvasDimensions,
@@ -3044,7 +3139,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeTextCopySelection,
         Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetContent,
         Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetSelectionUtf16,
-        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState,
+        Java_com_misarin_studio_native_1canvas_1canvas_1surface_MisaRinCanvasBridge_nativeSetCanvasViewport
     );
     export_jni_bridge_for_class!(
         Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeCanvasDimensions,
@@ -3064,7 +3160,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeTextCopySelection,
         Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetContent,
         Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetSelectionUtf16,
-        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState,
+        Java_com_misarin_studio_native_1studio_1canvas_1surface_MisaRinCanvasBridge_nativeSetCanvasViewport
     );
     export_jni_bridge_for_class!(
         Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeCanvasDimensions,
@@ -3084,7 +3181,8 @@ mod android_jni {
         Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextCopySelection,
         Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetContent,
         Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextSetSelectionUtf16,
-        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeTextGetImeState,
+        Java_com_misarin_studio_native_1editor_1canvas_1surface_MisaRinCanvasBridge_nativeSetCanvasViewport
     );
 
     macro_rules! export_jni_pointer_ext_for_class {
@@ -4189,6 +4287,11 @@ pub mod wasm_bridge {
             } else {
                 0
             }
+        }
+
+        #[wasm_bindgen(js_name = "setCanvasViewport")]
+        pub fn set_canvas_viewport(&self, view_w: f64, view_h: f64, ruler_px: f64) {
+            super::dispatch_canvas_viewport_size(view_w, view_h, ruler_px);
         }
 
         #[wasm_bindgen(js_name = "setHsv")]

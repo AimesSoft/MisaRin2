@@ -398,6 +398,7 @@ impl MisaRinEngine {
             if res.is_ok() {
                 let doc_switched = guard.active_doc().id != prev_doc_id;
                 if doc_switched {
+                    guard.dismiss_text_layer_guard();
                     guard.invalidate_filter_jobs();
                     guard.requeue_active_filter_if_pending();
                     guard.active_doc_mut().mark_present_full_dirty();
@@ -466,6 +467,7 @@ impl MisaRinEngine {
                 let doc = LiveDocument::from_project_document(project);
                 core.documents.push(doc);
                 core.active_doc_index = core.documents.len() - 1;
+                core.dismiss_text_layer_guard();
                 core.refresh_project_lists();
                 core.status_notice = format!("已打开工程: {display_name}");
                 Ok(())
@@ -477,6 +479,7 @@ impl MisaRinEngine {
                 let doc = LiveDocument::from_project_document(project);
                 core.documents.push(doc);
                 core.active_doc_index = core.documents.len() - 1;
+                core.dismiss_text_layer_guard();
                 core.status_notice = format!("已导入 PSD: {display_name}");
                 Ok(())
             }
@@ -487,6 +490,7 @@ impl MisaRinEngine {
                 let doc = LiveDocument::from_project_document(project);
                 core.documents.push(doc);
                 core.active_doc_index = core.documents.len() - 1;
+                core.dismiss_text_layer_guard();
                 core.status_notice = format!("已导入 SAI2: {display_name}");
                 Ok(())
             }
@@ -644,6 +648,7 @@ impl MisaRinEngine {
                 let doc = LiveDocument::from_project_document(project);
                 core.documents.push(doc);
                 core.active_doc_index = core.documents.len() - 1;
+                core.dismiss_text_layer_guard();
                 core.status_notice = format!("已打开图像: {display_name}");
                 Ok(())
             }
@@ -696,6 +701,19 @@ impl misarin::Engine for MisaRinEngine {
             let mut changed = guard.bridge_mutated;
             guard.bridge_mutated = false;
 
+            let guard_before = guard
+                .text_layer_guard
+                .as_ref()
+                .map(|g| (g.generation, g.remaining_ms.to_bits()));
+            let _ = guard.tick_text_layer_guard(None);
+            let guard_after = guard
+                .text_layer_guard
+                .as_ref()
+                .map(|g| (g.generation, g.remaining_ms.to_bits()));
+            if guard_before != guard_after {
+                changed = true;
+            }
+
             let cur_ui_lang = bern::platform::ui_language();
             if cur_ui_lang != guard.last_ui_language {
                 guard.last_ui_language = cur_ui_lang;
@@ -739,6 +757,7 @@ impl misarin::Engine for MisaRinEngine {
                 changed = true;
                 let doc_switched = guard.active_doc().id != prev_doc_id;
                 if doc_switched {
+                    guard.dismiss_text_layer_guard();
                     guard.invalidate_filter_jobs();
                     guard.requeue_active_filter_if_pending();
                     guard.active_doc_mut().mark_present_full_dirty();
@@ -904,6 +923,7 @@ impl misarin::Commands for MisaRinEngine {
             );
             core.documents.push(doc);
             core.active_doc_index = core.documents.len() - 1;
+            core.dismiss_text_layer_guard();
             core.reset_symmetry_axis_to_active_doc();
             core.export_options.width = width;
             core.export_options.height = height;
@@ -946,6 +966,7 @@ impl misarin::Commands for MisaRinEngine {
                 .position(|d| d.id == tab_id)
                 .ok_or_else(|| CommandError::new("not_found", "未找到目标标签页"))?;
             core.active_doc_index = pos;
+            core.dismiss_text_layer_guard();
             let (dw, dh) = {
                 let doc = core.active_doc();
                 (doc.width as i64, doc.height as i64)
@@ -963,6 +984,7 @@ impl misarin::Commands for MisaRinEngine {
                 return Err(CommandError::new("not_found", "未找到目标标签页"));
             };
             core.freeze_reference_cards_for_doc(&tab_id);
+            core.dismiss_text_layer_guard();
             core.invalidate_filter_jobs();
             if core.documents.len() == 1 {
                 let locale = core.effective_locale_tag();
@@ -1491,6 +1513,9 @@ impl misarin::Commands for MisaRinEngine {
             let leaving_vector_pen =
                 core.active_tool == CanvasTool::VectorPen && tool != CanvasTool::VectorPen;
             let tool_name = actions::canvas_tool_name(&tool);
+            if tool == CanvasTool::Text {
+                core.dismiss_text_layer_guard();
+            }
             core.active_tool = tool;
             let doc = core.active_doc_mut();
             doc.selection_preview = None;
@@ -2096,10 +2121,7 @@ impl misarin::Commands for MisaRinEngine {
                     return Ok(());
                 }
                 if layer.text.is_some() {
-                    core.status_notice = crate::i18n::notice_text_layer_rasterize_required(
-                        core.effective_locale_tag(),
-                    )
-                    .to_string();
+                    core.trigger_text_layer_guard(None);
                     return Ok(());
                 }
             }
@@ -2132,10 +2154,7 @@ impl misarin::Commands for MisaRinEngine {
                     return Ok(());
                 }
                 if layer.text.is_some() {
-                    core.status_notice = crate::i18n::notice_text_layer_rasterize_required(
-                        core.effective_locale_tag(),
-                    )
-                    .to_string();
+                    core.trigger_text_layer_guard(None);
                     return Ok(());
                 }
             }
@@ -2173,11 +2192,7 @@ impl misarin::Commands for MisaRinEngine {
                             return Ok(());
                         }
                         if layer.text.is_some() {
-                            core.status_notice =
-                                crate::i18n::notice_text_layer_rasterize_required(
-                                    core.effective_locale_tag(),
-                                )
-                                .to_string();
+                            core.trigger_text_layer_guard(None);
                             return Ok(());
                         }
                     }
@@ -3105,22 +3120,39 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(true, |core| {
             let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
-            let doc = core.active_doc_mut();
-            let Some(idx) = doc.layer_index(&layer_id) else {
-                return Err(CommandError::new("not_found", "未找到图层"));
+            let is_text = {
+                let doc = core.active_doc();
+                let Some(idx) = doc.layer_index(&layer_id) else {
+                    return Err(CommandError::new("not_found", "未找到图层"));
+                };
+                doc.layers[idx].text.is_some()
             };
-            if doc.layers[idx].text.is_none() {
+            if !is_text {
+                if core
+                    .text_layer_guard
+                    .as_ref()
+                    .is_some_and(|g| g.layer_id == layer_id)
+                {
+                    core.dismiss_text_layer_guard();
+                }
                 return Ok(());
             }
-            doc.push_undo(limit);
-            doc.layers[idx].text = None;
-            doc.layers[idx].text_box_size = None;
-            doc.layers[idx].thumb_dirty = true;
-            doc.mark_changed(true);
+            {
+                let doc = core.active_doc_mut();
+                let Some(idx) = doc.layer_index(&layer_id) else {
+                    return Err(CommandError::new("not_found", "未找到图层"));
+                };
+                doc.push_undo(limit);
+                doc.layers[idx].text = None;
+                doc.layers[idx].text_box_size = None;
+                doc.layers[idx].thumb_dirty = true;
+                doc.mark_changed(true);
+            }
             core.schedule_thumbnail_refresh();
             if core.text_tool.editing_layer_id.as_deref() == Some(layer_id.as_str()) {
                 core.cancel_text_session();
             }
+            core.dismiss_text_layer_guard();
             core.status_notice = "已栅格化文本图层".to_string();
             core.actions.record_command(
                 "misarin.rasterize_text_layer",
@@ -3135,16 +3167,56 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn rasterize_text_layer_from_guard(&mut self) -> Result<(), CommandError> {
+        let target_layer_id = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.text_layer_guard
+                .as_ref()
+                .map(|guard| guard.layer_id.as_str())
+                .filter(|id| !id.is_empty() && g.active_doc().layer_index(id).is_some())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| g.active_doc().selected_layer_id.clone())
+        };
+        let res = self.rasterize_text_layer(target_layer_id);
+        let _ = self.with_core(false, |core| {
+            core.dismiss_text_layer_guard();
+            Ok(())
+        });
+        res
+    }
+
+    fn dismiss_text_layer_guard(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.dismiss_text_layer_guard();
+            Ok(())
+        })
+    }
+
+    fn set_text_layer_guard_hovered(&mut self, hovered: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.set_text_layer_guard_hovered(hovered);
+            Ok(())
+        })
+    }
+
     fn select_layer(&mut self, layer_id: String) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            let doc = core.active_doc_mut();
-            let Some(idx) = doc.layer_index(&layer_id) else {
-                return Err(CommandError::new("not_found", "未找到图层"));
+            let (changed, target_name) = {
+                let doc = core.active_doc_mut();
+                let Some(idx) = doc.layer_index(&layer_id) else {
+                    return Err(CommandError::new("not_found", "未找到图层"));
+                };
+                let target_name = doc.layers[idx].name.clone();
+                if doc.selected_layer_id != layer_id {
+                    doc.selected_layer_id = layer_id;
+                    doc.invalidate_tier_cache();
+                    (true, target_name)
+                } else {
+                    (false, target_name)
+                }
             };
-            let target_name = doc.layers[idx].name.clone();
-            if doc.selected_layer_id != layer_id {
-                doc.selected_layer_id = layer_id;
-                doc.invalidate_tier_cache();
+            core.dismiss_text_layer_guard_if_layer_changed();
+            if changed {
                 core.actions.record_command(
                     "misarin.select_layer_by_name",
                     json!({ "name": target_name }),
@@ -3228,13 +3300,24 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(true, |core| {
             let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
+            let (locked, is_text) = {
+                let doc = core.active_doc();
+                let Some(idx) = doc.layer_index(&layer_id) else {
+                    return Err(CommandError::new("not_found", "未找到图层"));
+                };
+                (doc.layers[idx].locked, doc.layers[idx].text.is_some())
+            };
+            if locked {
+                return Err(CommandError::new("layer_locked", "图层已锁定"));
+            }
+            if is_text {
+                core.trigger_text_layer_guard_for_layer(layer_id, None);
+                return Ok(());
+            }
             let doc = core.active_doc_mut();
             let Some(idx) = doc.layer_index(&layer_id) else {
                 return Err(CommandError::new("not_found", "未找到图层"));
             };
-            if doc.layers[idx].locked {
-                return Err(CommandError::new("layer_locked", "图层已锁定"));
-            }
             doc.push_undo(limit);
             let sel = doc.selection_mask.clone();
             if let Some(mask) = sel {
@@ -3270,13 +3353,24 @@ impl misarin::Commands for MisaRinEngine {
             let layer_target = actions::resolve_layer_target_for_recording(core.active_doc(), &layer_id);
             let limit = core.prefs.history_limit as usize;
             let color = core.prefs.primary_color;
+            let (locked, is_text) = {
+                let doc = core.active_doc();
+                let Some(idx) = doc.layer_index(&layer_id) else {
+                    return Err(CommandError::new("not_found", "未找到图层"));
+                };
+                (doc.layers[idx].locked, doc.layers[idx].text.is_some())
+            };
+            if locked {
+                return Err(CommandError::new("layer_locked", "图层已锁定"));
+            }
+            if is_text {
+                core.trigger_text_layer_guard_for_layer(layer_id, None);
+                return Ok(());
+            }
             let doc = core.active_doc_mut();
             let Some(idx) = doc.layer_index(&layer_id) else {
                 return Err(CommandError::new("not_found", "未找到图层"));
             };
-            if doc.layers[idx].locked {
-                return Err(CommandError::new("layer_locked", "图层已锁定"));
-            }
             doc.push_undo(limit);
             let sel = doc.selection_mask.clone();
             if let Some(mask) = sel {
@@ -3824,6 +3918,18 @@ impl misarin::Commands for MisaRinEngine {
     }
 
     fn cut_selection(&mut self) -> Result<(), CommandError> {
+        let is_editable_text = {
+            let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.active_doc()
+                .selected_layer()
+                .is_some_and(|l| !l.locked && l.text.is_some())
+        };
+        if is_editable_text {
+            return self.with_core(false, |core| {
+                core.trigger_text_layer_guard(None);
+                Ok(())
+            });
+        }
         self.copy_selection()?;
         self.delete_selection_pixels()
     }
@@ -4037,6 +4143,14 @@ impl misarin::Commands for MisaRinEngine {
 
     fn begin_free_transform(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            if core
+                .active_doc()
+                .selected_layer()
+                .is_some_and(|l| !l.locked && l.text.is_some())
+            {
+                core.trigger_text_layer_guard(None);
+                return Ok(());
+            }
             core.active_doc_mut()
                 .begin_free_transform()
                 .map_err(|e| CommandError::new("transform_failed", e))?;
@@ -4325,6 +4439,14 @@ impl misarin::Commands for MisaRinEngine {
             return self.apply_invert_immediately();
         }
         self.with_core(false, |core| {
+            if core
+                .active_doc()
+                .selected_layer()
+                .is_some_and(|l| !l.locked && l.text.is_some())
+            {
+                core.trigger_text_layer_guard(None);
+                return Ok(());
+            }
             core.begin_filter_async(kind)
                 .map_err(|e| CommandError::new("filter_failed", e))?;
             // Live filter uses a non-modal floating canvas overlay instead of a blocking dialog.
@@ -4475,6 +4597,14 @@ impl misarin::Commands for MisaRinEngine {
 
     fn apply_invert_immediately(&mut self) -> Result<(), CommandError> {
         self.with_core(true, |core| {
+            if core
+                .active_doc()
+                .selected_layer()
+                .is_some_and(|l| !l.locked && l.text.is_some())
+            {
+                core.trigger_text_layer_guard(None);
+                return Ok(());
+            }
             core.invalidate_filter_jobs();
             let limit = core.prefs.history_limit as usize;
             core.active_doc_mut()
@@ -5693,6 +5823,7 @@ impl misarin::Commands for MisaRinEngine {
             core.begin_edit_text_layer(&layer_id)
                 .map_err(|e| CommandError::new("edit_text_failed", e))?;
             core.active_tool = CanvasTool::Text;
+            core.dismiss_text_layer_guard();
             Ok(())
         })
     }
@@ -6741,6 +6872,7 @@ impl misarin::Commands for MisaRinEngine {
             let doc = LiveDocument::from_project_document(project);
             core.documents.push(doc);
             core.active_doc_index = core.documents.len() - 1;
+            core.dismiss_text_layer_guard();
             core.active_dialog = DialogKind::None;
             core.status_notice = format!("已栅格化导入 SVG ({size}px)");
             Ok(())
@@ -7469,11 +7601,14 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(false, |core| {
             let lid = actions::resolve_layer_id_for_playback(core.active_doc(), &target_ref)
                 .ok_or_else(|| CommandError::new("not_found", "未找到目标图层"))?;
-            let doc = core.active_doc_mut();
-            if doc.selected_layer_id != lid {
-                doc.selected_layer_id = lid;
-                doc.invalidate_tier_cache();
+            {
+                let doc = core.active_doc_mut();
+                if doc.selected_layer_id != lid {
+                    doc.selected_layer_id = lid;
+                    doc.invalidate_tier_cache();
+                }
             }
+            core.dismiss_text_layer_guard_if_layer_changed();
             core.actions.record_command(
                 "misarin.select_relative_layer",
                 json!({ "direction": direction }),
@@ -7494,11 +7629,14 @@ impl misarin::Commands for MisaRinEngine {
                 .ok_or_else(|| {
                     CommandError::new("not_found", format!("未找到名为 \"{name}\" 的图层"))
                 })?;
-            let doc = core.active_doc_mut();
-            if doc.selected_layer_id != lid {
-                doc.selected_layer_id = lid;
-                doc.invalidate_tier_cache();
+            {
+                let doc = core.active_doc_mut();
+                if doc.selected_layer_id != lid {
+                    doc.selected_layer_id = lid;
+                    doc.invalidate_tier_cache();
+                }
             }
+            core.dismiss_text_layer_guard_if_layer_changed();
             core.actions.record_command(
                 "misarin.select_layer_by_name",
                 json!({ "name": name }),

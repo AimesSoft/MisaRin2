@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -134,6 +135,7 @@ internal object MisaRinCanvasBridge {
     external fun nativeSetCanvasViewport(viewW: Double, viewH: Double, rulerPx: Double)
     external fun nativeOverlayJson(): ByteArray
     external fun nativeFrameTick(timestampMs: Double)
+    external fun nativeResetFrameClock()
     external fun nativeRevision(): Long
     external fun nativePixelRevision(): Long
     external fun nativeOverlayRevision(): Long
@@ -170,6 +172,18 @@ internal object MisaRinCanvasBridge {
 
     @Volatile
     private var setCanvasViewportLinked: Boolean = true
+
+    @Volatile
+    private var resetFrameClockLinked: Boolean = true
+
+    fun resetFrameClock() {
+        if (!resetFrameClockLinked) return
+        try {
+            nativeResetFrameClock()
+        } catch (_: UnsatisfiedLinkError) {
+            resetFrameClockLinked = false
+        }
+    }
 
     fun setCanvasViewport(viewW: Double, viewH: Double, rulerPx: Double) {
         if (!setCanvasViewportLinked) return
@@ -1384,11 +1398,40 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
         }
     }
 
+    // Reset frame clock on lifecycle pause/stop/resume/dispose so background gaps never skew FPS.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var lifecycleResumed by remember {
+        mutableStateOf(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    lifecycleResumed = true
+                    MisaRinCanvasBridge.resetFrameClock()
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE,
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
+                    lifecycleResumed = false
+                    MisaRinCanvasBridge.resetFrameClock()
+                }
+                else -> {}
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            MisaRinCanvasBridge.resetFrameClock()
+        }
+    }
+
     // 60-120Hz Choreographer dirty-frame, 0.53s caret blink & continuous spray tick polling loop.
     LaunchedEffect(Unit) {
         while (true) {
             withFrameNanos { frameTimeNanos ->
-                MisaRinCanvasBridge.nativeFrameTick(frameTimeNanos / 1_000_000.0)
+                if (lifecycleResumed) {
+                    MisaRinCanvasBridge.nativeFrameTick(frameTimeNanos / 1_000_000.0)
+                }
                 var sprayDirty = false
                 if (sprayState.active && holder.overlay.activeTool == "spray") {
                     val nowMs = System.nanoTime() / 1_000_000.0

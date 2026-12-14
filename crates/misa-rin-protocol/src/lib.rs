@@ -597,8 +597,6 @@ pub mod misarin {
         BrushStylus,
         #[label(tr! { "zh-Hans" => "存储与诊断", "zh-Hant" => "儲存與診斷", "en" => "Storage & Diagnostics", "ja" => "ストレージ・診断", "ko" => "저장소 및 진단" })]
         StorageDiagnostics,
-        #[label(tr! { "zh-Hans" => "渲染诊断", "zh-Hant" => "渲染診斷", "en" => "Rendering", "ja" => "レンダリング診断", "ko" => "렌더링 진단" })]
-        RenderDiagnostics,
         #[label(tr! { "zh-Hans" => "快捷键", "zh-Hant" => "快捷鍵", "en" => "Shortcuts", "ja" => "ショートカット", "ko" => "단축키" })]
         Shortcuts,
     }
@@ -656,6 +654,8 @@ pub mod misarin {
         AutosaveStorageUsage,
         #[label(tr! { "zh-Hans" => "手写板诊断", "zh-Hant" => "手寫板診斷", "en" => "Stylus Diagnostics", "ja" => "ペンタブレット診断", "ko" => "태블릿 진단" })]
         StylusDiagnostics,
+        #[label(tr! { "zh-Hans" => "渲染诊断", "zh-Hant" => "渲染診斷", "en" => "Rendering Diagnostics", "ja" => "レンダリング診断", "ko" => "렌더링 진단" })]
+        RenderDiagnostics,
     }
 
     /// Apple Pencil double-tap / squeeze configurable action.
@@ -977,30 +977,15 @@ pub mod misarin {
         pub canvas_revision: i64,
     }
 
-    /// Render diagnostics panel (Settings → 渲染诊断).
-    ///
-    /// Filled from the shared `PerfMetrics` and active document so every
-    /// platform shows the same rows without a native bridge.
+    /// Rendering platform and native presentation backend identity.
     #[value]
     pub struct RenderDiag {
-        /// Platform family (Linux / Windows / macOS / Web / Android).
+        /// Platform family (`macOS`, `iOS`, `iPadOS`, `Windows`, `Linux`, `Android`, `Web`).
         #[content]
         pub platform: String,
-        /// Presentation path currently used by the platform.
+        /// Active native presentation backend (empty until reported by the canvas surface).
         #[content]
         pub backend: String,
-        /// Document size and zoom.
-        #[content]
-        pub surface: String,
-        /// Frame rate and frame interval.
-        #[content]
-        pub frames: String,
-        /// Stroke latency and canvas revision.
-        #[content]
-        pub engine: String,
-        /// Cross-platform compatibility note.
-        #[content]
-        pub notes: String,
     }
 
     /// Stable inputs for native canvases, key bindings and tool menus. Bern
@@ -3745,6 +3730,8 @@ pub mod misarin {
         fn clear_stylus_diagnostics(&mut self) -> Result<(), CommandError>;
         /// Append a non-empty stylus diagnostic event entry (capped at 64 entries with length truncation).
         fn append_stylus_diagnostic(&mut self, entry: String) -> Result<(), CommandError>;
+        /// Copy a plain-text rendering diagnostics summary to the system clipboard.
+        fn copy_render_diagnostics(&mut self) -> Result<(), CommandError>;
         fn reset_preferences_to_default(&mut self) -> Result<(), CommandError>;
         /// Close the Preferences dialog and roll back all changes made since it was opened.
         fn cancel_preferences(&mut self) -> Result<(), CommandError>;

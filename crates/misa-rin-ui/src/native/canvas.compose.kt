@@ -136,6 +136,7 @@ internal object MisaRinCanvasBridge {
     external fun nativeOverlayJson(): ByteArray
     external fun nativeFrameTick(timestampMs: Double)
     external fun nativeResetFrameClock()
+    external fun nativeSetRenderBackend(platform: String, backend: String)
     external fun nativeRevision(): Long
     external fun nativePixelRevision(): Long
     external fun nativeOverlayRevision(): Long
@@ -176,12 +177,24 @@ internal object MisaRinCanvasBridge {
     @Volatile
     private var resetFrameClockLinked: Boolean = true
 
+    @Volatile
+    private var setRenderBackendLinked: Boolean = true
+
     fun resetFrameClock() {
         if (!resetFrameClockLinked) return
         try {
             nativeResetFrameClock()
         } catch (_: UnsatisfiedLinkError) {
             resetFrameClockLinked = false
+        }
+    }
+
+    fun setRenderBackend(platform: String, backend: String) {
+        if (!setRenderBackendLinked) return
+        try {
+            nativeSetRenderBackend(platform, backend)
+        } catch (_: UnsatisfiedLinkError) {
+            setRenderBackendLinked = false
         }
     }
 
@@ -1427,6 +1440,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
 
     // 60-120Hz Choreographer dirty-frame, 0.53s caret blink & continuous spray tick polling loop.
     LaunchedEffect(Unit) {
+        MisaRinCanvasBridge.setRenderBackend("Android", "Compose Canvas (ImageBitmap)")
         while (true) {
             withFrameNanos { frameTimeNanos ->
                 if (lifecycleResumed) {

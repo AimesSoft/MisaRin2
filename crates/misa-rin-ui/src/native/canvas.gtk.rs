@@ -2945,6 +2945,24 @@ impl CanvasState {
     }
 }
 
+fn report_gtk_render_backend(da: &gtk::DrawingArea) {
+    let gsk_env = std::env::var("GSK_RENDERER")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    let renderer_name = da
+        .native()
+        .and_then(|n| n.renderer())
+        .map(|r| r.type_().name().to_string());
+    let backend = match (renderer_name, gsk_env) {
+        (Some(name), Some(env)) => format!("Cairo · {name} (GSK_RENDERER={env})"),
+        (Some(name), None) => format!("Cairo · {name}"),
+        (None, Some(env)) => format!("Cairo · GSK_RENDERER={env}"),
+        (None, None) => "Cairo".to_string(),
+    };
+    native_bridge::set_render_backend_info("Linux", &backend);
+}
+
 pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Widget> {
     let area = gtk::DrawingArea::new();
     area.set_hexpand(true);
@@ -2953,6 +2971,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
     area.set_can_focus(true);
     area.set_content_width(320);
     area.set_content_height(240);
+    report_gtk_render_backend(&area);
 
     let state = Rc::new(RefCell::new(CanvasState::new()));
 
@@ -3016,6 +3035,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let im_realize = im.clone();
         area.connect_realize(move |da| {
             im_realize.set_client_widget(Some(da));
+            report_gtk_render_backend(da);
         });
         let state_unrealize = state.clone();
         let im_unrealize = im.clone();
@@ -4458,6 +4478,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let toplevel_slot_map = toplevel_state_sig.clone();
         area.connect_map(move |da| {
             native_bridge::reset_frame_clock();
+            report_gtk_render_backend(da);
             if let Some((old_top, old_id)) = toplevel_slot_map.borrow_mut().take() {
                 old_top.disconnect(old_id);
             }

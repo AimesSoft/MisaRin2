@@ -102,6 +102,12 @@ uint64_t misarin_bridge_viewport_revision();
 int32_t  misarin_bridge_read_viewport(MisarinBridgeViewport* out_vp);
 uint32_t misarin_bridge_frame_tick(double timestamp_ms);
 void     misarin_bridge_reset_frame_clock();
+void     misarin_bridge_set_render_backend(
+    uint8_t const* platform_ptr,
+    size_t platform_len,
+    uint8_t const* backend_ptr,
+    size_t backend_len
+);
 int32_t  misarin_bridge_text_is_editing();
 int32_t  misarin_bridge_text_insert(uint8_t const* utf8_ptr, size_t utf8_len);
 int32_t  misarin_bridge_text_set_preedit(
@@ -1768,12 +1774,14 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         }
 
         UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+        bool usedWarp = false;
         HRESULT hr = D3D11CreateDevice(
             nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
             nullptr, 0, D3D11_SDK_VERSION, d3dDevice.put(), nullptr, nullptr
         );
         if (FAILED(hr)) {
             d3dDevice = nullptr;
+            usedWarp = true;
             hr = D3D11CreateDevice(
                 nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags,
                 nullptr, 0, D3D11_SDK_VERSION, d3dDevice.put(), nullptr, nullptr
@@ -1950,6 +1958,18 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         selectionGeometriesDirty = true;
         misarin_bridge_invalidate_present();
         lastPixelRev = 0;
+        {
+            char const* platform = "Windows";
+            char const* backend = usedWarp
+                ? "Direct3D 11 (WARP) \xC2\xB7 Direct2D 1.1"
+                : "Direct3D 11 (Hardware) \xC2\xB7 Direct2D 1.1";
+            misarin_bridge_set_render_backend(
+                reinterpret_cast<uint8_t const*>(platform),
+                std::strlen(platform),
+                reinterpret_cast<uint8_t const*>(backend),
+                std::strlen(backend)
+            );
+        }
         return true;
     }
 

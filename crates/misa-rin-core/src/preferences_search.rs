@@ -32,7 +32,7 @@ struct SettingCatalogEntry {
 
 const SHORTCUT_ID_PREFIX: &str = "shortcut:";
 
-const TAB_LABELS: [(PreferencesTab, [&str; 5]); 6] = [
+const TAB_LABELS: [(PreferencesTab, [&str; 5]); 5] = [
     (
         PreferencesTab::General,
         ["常规", "一般", "General", "一般", "일반"],
@@ -63,16 +63,6 @@ const TAB_LABELS: [(PreferencesTab, [&str; 5]); 6] = [
             "Storage & Diagnostics",
             "ストレージ・診断",
             "저장소 및 진단",
-        ],
-    ),
-    (
-        PreferencesTab::RenderDiagnostics,
-        [
-            "渲染诊断",
-            "渲染診斷",
-            "Rendering Diagnostics",
-            "レンダリング診断",
-            "렌더링 진단",
         ],
     ),
 ];
@@ -357,6 +347,19 @@ const SETTING_CATALOG: &[SettingCatalogEntry] = &[
             "태블릿 진단",
         ],
         keywords: "手写板 数位板 壓感 压感 诊断 診斷 日志 日誌 清空日志 终端 调试 事件 wacom huion xp-pen tablet stylus pen diagnostics log terminal debug",
+    },
+    SettingCatalogEntry {
+        id: "storage.render_diagnostics",
+        item: PreferenceItemId::RenderDiagnostics,
+        tab: PreferencesTab::StorageDiagnostics,
+        titles: [
+            "渲染诊断",
+            "渲染診斷",
+            "Rendering Diagnostics",
+            "レンダリング診断",
+            "렌더링 진단",
+        ],
+        keywords: "渲染 诊断 診斷 平台 呈现后端 呈現後端 后端 後端 帧率 幀率 帧间隔 幀間隔 笔迹延迟 筆跡延遲 画布修订 畫布修訂 缩放 縮放 cpu fps gpu metal direct3d d3d11 d2d webgl cairo gsk canvas render rendering presentation backend frame interval latency revision diagnostics debug レンダリング プラットフォーム バックエンド フレームレート 遅延 렌더링 플랫폼 백엔드 프레임 지연",
     },
 ];
 
@@ -740,6 +743,39 @@ mod tests {
                 assert_eq!(label, "橡皮擦");
             }
             _ => panic!("expected shortcut target"),
+        }
+
+        match resolve_preference_target("storage.render_diagnostics", "zh-Hans", &profile) {
+            Some(ResolvedPreferenceTarget::Setting { tab, item }) => {
+                assert_eq!(tab, PreferencesTab::StorageDiagnostics);
+                assert_eq!(item, PreferenceItemId::RenderDiagnostics);
+            }
+            _ => panic!("expected StorageDiagnostics / RenderDiagnostics"),
+        }
+    }
+
+    #[test]
+    fn searches_render_diagnostics_across_locales_and_keywords() {
+        let profile = ShortcutProfile::default();
+        for (locale, query) in [
+            ("zh-Hans", "渲染诊断"),
+            ("en", "render"),
+            ("en", "backend"),
+            ("en", "fps"),
+            ("ja", "レンダリング診断"),
+            ("ko", "렌더링 진단"),
+        ] {
+            let res = search_preferences(locale, query, &profile);
+            let hit = res
+                .setting_hits
+                .iter()
+                .find(|h| h.item == PreferenceItemId::RenderDiagnostics);
+            assert!(
+                hit.is_some(),
+                "searching ({locale}, {query:?}) should hit RenderDiagnostics, got: {:?}",
+                res.setting_hits.iter().map(|h| &h.id).collect::<Vec<_>>()
+            );
+            assert_eq!(hit.unwrap().tab, PreferencesTab::StorageDiagnostics);
         }
     }
 }

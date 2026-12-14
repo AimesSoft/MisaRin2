@@ -84,6 +84,7 @@ pub struct MisaRinEngine {
     state: State,
     last_wake_quiet: bool,
     synced_fonts_revision: u64,
+    synced_render_backend_gen: u64,
 }
 
 impl Default for MisaRinEngine {
@@ -111,6 +112,7 @@ impl MisaRinEngine {
         let inner = Arc::new(Mutex::new(core));
         // Reset the active frame clock before taking the first UI snapshot.
         native_bridge::register_core(inner.clone());
+        let synced_render_backend_gen = native_bridge::render_backend_generation();
         let state = {
             let guard = inner
                 .lock()
@@ -123,6 +125,7 @@ impl MisaRinEngine {
             state,
             last_wake_quiet: false,
             synced_fonts_revision,
+            synced_render_backend_gen,
         }
     }
 
@@ -431,6 +434,8 @@ impl MisaRinEngine {
                 viewport_changed = doc_switched || ViewportFingerprint::capture(&guard) != viewport_before;
                 #[cfg(target_family = "wasm")]
                 guard.flush_pending_thumbnails_sync();
+                guard.sync_cpu_sampling_enabled();
+                self.synced_render_backend_gen = native_bridge::render_backend_generation();
                 self.state = guard.build_protocol_state_reusing(
                     Some(&mut self.state),
                     &mut self.synced_fonts_revision,
@@ -709,6 +714,7 @@ impl misarin::Engine for MisaRinEngine {
         let opened = bern::files::take_opened();
         let perf_updated = native_bridge::take_perf_wake_pending();
         let size_updated = native_bridge::take_brush_size_frame();
+        let backend_gen = native_bridge::render_backend_generation();
         let mut opened_any = false;
         let mut actions_pixels_changed = false;
         let mut actions_overlay_changed = false;
@@ -793,6 +799,8 @@ impl misarin::Engine for MisaRinEngine {
             // debounce (`bridge.flushThumbnails()`) so rapid continuous sketching never stalls on
             // pointerup; non-stroke UI commands still flush immediately inside `mutate()`.
             if changed {
+                guard.sync_cpu_sampling_enabled();
+                self.synced_render_backend_gen = backend_gen;
                 self.state = guard.build_protocol_state_reusing(
                     Some(&mut self.state),
                     &mut self.synced_fonts_revision,
@@ -820,7 +828,10 @@ impl misarin::Engine for MisaRinEngine {
                         self.state.perf = perf;
                         self.last_wake_quiet = false;
                     }
-                    let render_diag = guard.render_diag(self.state.canvas_revision);
+                }
+                if backend_gen != self.synced_render_backend_gen {
+                    self.synced_render_backend_gen = backend_gen;
+                    let render_diag = guard.render_diag();
                     if self.state.render_diag != render_diag {
                         self.state.render_diag = render_diag;
                         self.last_wake_quiet = false;
@@ -1146,6 +1157,7 @@ impl misarin::Commands for MisaRinEngine {
                 core.highlighted_shortcut_id.clear();
             }
             core.active_dialog = dialog.clone();
+            core.sync_cpu_sampling_enabled();
 
             let task = match dialog {
                 DialogKind::Cube3dText => {
@@ -1490,6 +1502,7 @@ impl misarin::Commands for MisaRinEngine {
                 core.flush_preferences_sync();
             }
             core.active_dialog = DialogKind::None;
+            core.sync_cpu_sampling_enabled();
             core.actions.on_dialog_cancelled(None);
             Ok(())
         })
@@ -1498,7 +1511,7 @@ impl misarin::Commands for MisaRinEngine {
     fn set_perf_overlay(&mut self, enabled: bool) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.prefs.show_fps_overlay = enabled;
-            native_bridge::set_cpu_sampling_enabled(enabled);
+            core.sync_cpu_sampling_enabled();
             core.save_preferences_best_effort();
             Ok(())
         })
@@ -7158,6 +7171,7 @@ impl misarin::Commands for MisaRinEngine {
             core.preferences_search_query.clear();
             core.highlighted_pref_item = PreferenceItemId::None;
             core.highlighted_shortcut_id.clear();
+            core.sync_cpu_sampling_enabled();
             Ok(())
         })
     }
@@ -7170,6 +7184,7 @@ impl misarin::Commands for MisaRinEngine {
             core.preferences_search_query = query;
             core.highlighted_pref_item = PreferenceItemId::None;
             core.highlighted_shortcut_id.clear();
+            core.sync_cpu_sampling_enabled();
             Ok(())
         })
     }
@@ -7200,6 +7215,7 @@ impl misarin::Commands for MisaRinEngine {
                         core.highlighted_shortcut_id = shortcut_id;
                     }
                 }
+                core.sync_cpu_sampling_enabled();
             }
             Ok(())
         })
@@ -7313,11 +7329,35 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn copy_render_diagnostics(&mut self) -> Result<(), CommandError> {
+        let text = {
+            let guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            guard.format_render_diagnostics_text()
+        };
+        bern::platform::copy_text(&text)?;
+        self.with_core(false, |core| {
+            let locale = core.effective_locale_tag();
+            core.status_notice = crate::i18n::t5(
+                locale,
+                "已复制渲染诊断信息",
+                "已複製渲染診斷資訊",
+                "Copied rendering diagnostics",
+                "レンダリング診断情報をコピーしました",
+                "렌더링 진단 정보를 복사했습니다",
+            )
+            .to_string();
+            Ok(())
+        })
+    }
+
     fn reset_preferences_to_default(&mut self) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.save_shortcut_profile(Default::default())?;
             core.prefs = AppPreferences::default();
-            native_bridge::set_cpu_sampling_enabled(core.prefs.show_fps_overlay);
+            core.sync_cpu_sampling_enabled();
             core.appearance_tuning = AppearanceTuning::default();
             core.refresh_runtime_palette_cache();
             core.save_preferences_best_effort();
@@ -7340,7 +7380,6 @@ impl misarin::Commands for MisaRinEngine {
                 core.preferences_snapshot = None;
                 core.prefs = snapshot.prefs;
                 core.prefs.show_fps_overlay = snapshot.perf_overlay_enabled;
-                native_bridge::set_cpu_sampling_enabled(core.prefs.show_fps_overlay);
                 core.appearance_tuning = snapshot.appearance_tuning;
                 core.refresh_runtime_palette_cache();
                 let draft_id = core.brush_editor_draft.id.clone();
@@ -7359,6 +7398,7 @@ impl misarin::Commands for MisaRinEngine {
                 core.shortcut_offer = None;
             }
             core.active_dialog = DialogKind::None;
+            core.sync_cpu_sampling_enabled();
             core.actions.on_dialog_cancelled(None);
             Ok(())
         })

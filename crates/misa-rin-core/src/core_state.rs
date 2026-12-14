@@ -15261,11 +15261,10 @@ impl CoreState {
         }
     }
 
-    /// Build the render diagnostics panel from the shared performance sample.
-    pub(crate) fn render_diag(&self, canvas_revision: i64) -> RenderDiag {
-        let perf = self.perf_metrics(canvas_revision);
-        let doc = self.active_doc();
-        let platform = if cfg!(target_family = "wasm") {
+    /// Compile-time default platform label before the native canvas reports a refined identity
+    /// (such as distinguishing `iPadOS` from `iOS`).
+    pub(crate) fn default_render_platform() -> &'static str {
+        if cfg!(target_family = "wasm") {
             "Web"
         } else if cfg!(target_os = "windows") {
             "Windows"
@@ -15279,42 +15278,98 @@ impl CoreState {
             "Linux"
         } else {
             "Desktop"
-        };
-        let backend = if cfg!(target_os = "linux") {
-            let gsk = std::env::var("GSK_RENDERER").unwrap_or_else(|_| "默认".to_string());
-            format!("CPU cairo · GSK {gsk}")
+        }
+    }
+
+    /// Build the minimal render diagnostics identity from native-bridge reports.
+    pub(crate) fn render_diag(&self) -> RenderDiag {
+        let (reported_platform, reported_backend) = crate::native_bridge::render_backend_info();
+        let platform = if reported_platform.is_empty() {
+            Self::default_render_platform().to_string()
         } else {
-            "平台 presenter".to_string()
-        };
-        let cpu = if perf.cpu_percent > 0.0 {
-            format!("CPU {:.1}% · ", perf.cpu_percent)
-        } else {
-            String::new()
+            reported_platform
         };
         RenderDiag {
-            platform: platform.to_string(),
-            backend,
-            surface: format!(
-                "文档 {}×{} · 缩放 {:.0}%",
-                doc.width,
-                doc.height,
-                doc.view_zoom * 100.0
-            ),
-            frames: format!(
-                "{:.1} fps · 帧间隔 {:.1} ms",
-                perf.fps, perf.frame_interval_ms
-            ),
-            engine: format!(
-                "{cpu}笔迹延迟 {} · 画布修订 {canvas_revision}",
-                perf.stroke_latency_label
-            ),
-            notes: "跨平台兼容诊断：各端共享同一面板，这里汇总现有的帧率、画布与引擎采样。原生 presenter 的细粒度指标（p50/p95、上传、GPU/显示器）会在各端接入后显示。".to_string(),
+            platform,
+            backend: reported_backend,
         }
+    }
+
+    /// Whether the Rendering Diagnostics section is currently visible in the Preferences modal.
+    pub(crate) fn is_render_diagnostics_visible(&self) -> bool {
+        if self.active_dialog != DialogKind::Preferences {
+            return false;
+        }
+        let trimmed = self.preferences_search_query.trim();
+        if trimmed.is_empty() {
+            self.preferences_tab == PreferencesTab::StorageDiagnostics
+        } else {
+            let locale = self.effective_locale_tag();
+            let out = crate::preferences_search::search_preferences(
+                locale,
+                trimmed,
+                &self.shortcut_profile,
+            );
+            out.setting_hits
+                .iter()
+                .any(|h| h.item == PreferenceItemId::RenderDiagnostics)
+        }
+    }
+
+    /// Whether OS process CPU sampling should currently be enabled (HUD or visible diagnostics).
+    pub(crate) fn should_sample_cpu(&self) -> bool {
+        self.prefs.show_fps_overlay || self.is_render_diagnostics_visible()
+    }
+
+    /// Synchronize the lock-free `native_bridge` CPU sampling switch with current UI visibility.
+    pub(crate) fn sync_cpu_sampling_enabled(&self) {
+        crate::native_bridge::set_cpu_sampling_enabled(self.should_sample_cpu());
+    }
+
+    /// Format a structured plain-text rendering diagnostics summary for clipboard copy.
+    pub(crate) fn format_render_diagnostics_text(&self) -> String {
+        let doc = self.active_doc();
+        let diag = self.render_diag();
+        let perf = self.perf_metrics(doc.revision as i64);
+        let zoom_pct = (doc.view_zoom * 100.0).round().max(1.0) as i64;
+        let backend = if diag.backend.is_empty() {
+            "—"
+        } else {
+            diag.backend.as_str()
+        };
+        let frames = if perf.fps > 0.0 {
+            format!("{:.1} FPS ({:.1} ms)", perf.fps, perf.frame_interval_ms)
+        } else {
+            "—".to_string()
+        };
+        let cpu = if perf.cpu_percent > 0.0 {
+            format!("{:.1}%", perf.cpu_percent)
+        } else {
+            "—".to_string()
+        };
+        let latency = if perf.stroke_latency_label.is_empty() {
+            "—"
+        } else {
+            perf.stroke_latency_label.as_str()
+        };
+        format!(
+            "MisaRin2 {} Rendering Diagnostics\nPlatform: {}\nBackend: {}\nCanvas: {} × {} px ({}%)\nFrames: {}\nCPU: {}\nStroke Latency: {}\nCanvas Revision: {}",
+            env!("CARGO_PKG_VERSION"),
+            diag.platform,
+            backend,
+            doc.width,
+            doc.height,
+            zoom_pct,
+            frames,
+            cpu,
+            latency,
+            perf.canvas_revision,
+        )
     }
 
     pub(crate) fn perf_metrics(&self, canvas_revision: i64) -> PerfMetrics {
         let (fps_x10, interval_us) = crate::native_bridge::live_sample();
-        let cpu_percent = if self.prefs.show_fps_overlay {
+        let cpu_percent = if self.should_sample_cpu() {
             crate::native_bridge::live_cpu_percent()
         } else {
             0.0
@@ -15750,7 +15805,7 @@ impl CoreState {
             pending_svg_path: self.pending_svg_path.clone(),
             panels: self.panels.clone(),
             perf: self.perf_metrics(doc.revision as i64),
-            render_diag: self.render_diag(doc.revision as i64),
+            render_diag: self.render_diag(),
             canvas_revision: doc.revision as i64,
             canvas_controls: misa_rin_protocol::misarin::CanvasControls {
                 active_tool: self.active_tool.clone(),

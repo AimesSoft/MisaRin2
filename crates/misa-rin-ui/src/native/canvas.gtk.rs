@@ -1060,6 +1060,48 @@ fn char_idx_to_utf16(s: &str, char_idx: i32) -> u32 {
     utf16
 }
 
+/// Box-filter `src` region into `dst` at exactly 0.5 scale. Cairo's bilinear
+/// sampling at 0.5 lands between the 2x2 taps, so this is a cheap box downsample
+/// without the pyramid rebuild cost of `cairo::Filter::Good`.
+fn downsample_canvas_half(
+    src: &cairo::ImageSurface,
+    dst: &cairo::ImageSurface,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+) -> bool {
+    if w == 0 || h == 0 {
+        return true;
+    }
+    let dx = x / 2;
+    let dy = y / 2;
+    let dw = w.div_ceil(2);
+    let dh = h.div_ceil(2);
+    let Ok(cr) = cairo::Context::new(dst) else {
+        return false;
+    };
+    // Clip in destination pixel space so odd source edges still cover whole
+    // destination pixels; clipping in scaled source space leaves the last edge
+    // pixel partially covered and makes incremental updates blend with old data.
+    cr.rectangle(dx as f64, dy as f64, dw as f64, dh as f64);
+    cr.clip();
+    cr.scale(0.5, 0.5);
+    let pattern = cairo::SurfacePattern::create(src);
+    pattern.set_extend(cairo::Extend::Pad);
+    pattern.set_filter(cairo::Filter::Bilinear);
+    cr.set_operator(cairo::Operator::Source);
+    if cr.set_source(&pattern).is_err() || cr.paint().is_err() {
+        return false;
+    }
+    drop(cr);
+    dst.mark_dirty_rectangle(dx as i32, dy as i32, dw as i32, dh as i32);
+    true
+}
+
+/// Largest cached mip level kept for qualitative canvas downscaling (1/16).
+const MAX_CANVAS_MIP_LEVEL: u32 = 4;
+
 fn resolve_canvas_filter_tier(
     mode: i64,
     effective_scale: f64,
@@ -2068,6 +2110,16 @@ struct CanvasState {
     dirty_buf: Vec<u8>,
     surface: Option<cairo::ImageSurface>,
     checker_surface: Option<cairo::ImageSurface>,
+    /// Cached box-filtered mip chain (`mip_chain[i]` = 1/(2^(i+1)) of the canvas).
+    /// Cairo's `Filter::Good` rebuilds its own pyramid on every paint once the source
+    /// surface is dirty, which costs tens of milliseconds per frame during strokes.
+    /// Keeping our own chain lets us paint with cheap `Bilinear` sampling instead.
+    mip_chain: Vec<cairo::ImageSurface>,
+    mip_level: u32,
+    mip_src_w: u32,
+    mip_src_h: u32,
+    mip_invalid: bool,
+    mip_dirty: Option<(u32, u32, u32, u32)>,
     surface_w: u32,
     surface_h: u32,
     last_bridge_rev: u64,
@@ -2153,6 +2205,12 @@ impl CanvasState {
             dirty_buf: Vec::new(),
             surface: None,
             checker_surface: None,
+            mip_chain: Vec::new(),
+            mip_level: 0,
+            mip_src_w: 0,
+            mip_src_h: 0,
+            mip_invalid: true,
+            mip_dirty: None,
             surface_w: 0,
             surface_h: 0,
             last_bridge_rev: 0,
@@ -3290,6 +3348,145 @@ impl CanvasState {
                 copy_h as i32,
             );
         }
+
+        if needs_new || is_full || copy_w == 0 || copy_h == 0 {
+            self.mark_canvas_mip_dirty(None);
+        } else {
+            self.mark_canvas_mip_dirty(Some((
+                copy_x as u32,
+                copy_y as u32,
+                copy_w as u32,
+                copy_h as u32,
+            )));
+        }
+    }
+
+    /// Record a freshly uploaded canvas region (or a full canvas repaint) for mip upkeep.
+    fn mark_canvas_mip_dirty(&mut self, rect: Option<(u32, u32, u32, u32)>) {
+        match rect {
+            None => {
+                self.mip_invalid = true;
+                self.mip_dirty = None;
+            }
+            Some((x, y, w, h)) => {
+                if w == 0 || h == 0 {
+                    return;
+                }
+                self.mip_dirty = Some(match self.mip_dirty {
+                    None => (x, y, w, h),
+                    Some((ox, oy, ow, oh)) => {
+                        let x0 = ox.min(x);
+                        let y0 = oy.min(y);
+                        let x1 = (ox + ow).max(x + w);
+                        let y1 = (oy + oh).max(y + h);
+                        (x0, y0, x1 - x0, y1 - y0)
+                    }
+                });
+            }
+        }
+    }
+
+    fn canvas_mip_dim(len: u32, level: u32) -> u32 {
+        ((len.max(1) + (1 << level) - 1) >> level).max(1)
+    }
+
+    fn rebuild_canvas_mip_chain(&mut self, level: u32) -> bool {
+        let Some(src) = self.surface.clone() else {
+            return false;
+        };
+        let (sw, sh) = (self.surface_w, self.surface_h);
+        if sw == 0 || sh == 0 || level == 0 {
+            return false;
+        }
+        let mut chain: Vec<cairo::ImageSurface> = Vec::with_capacity(level as usize);
+        for l in 1..=level {
+            let mw = Self::canvas_mip_dim(sw, l);
+            let mh = Self::canvas_mip_dim(sh, l);
+            let Ok(dst) = cairo::ImageSurface::create(cairo::Format::ARgb32, mw as i32, mh as i32)
+            else {
+                return false;
+            };
+            let pw = Self::canvas_mip_dim(sw, l - 1);
+            let ph = Self::canvas_mip_dim(sh, l - 1);
+            let prev = chain.last().unwrap_or(&src);
+            if !downsample_canvas_half(prev, &dst, 0, 0, pw, ph) {
+                return false;
+            }
+            chain.push(dst);
+        }
+        self.mip_chain = chain;
+        self.mip_level = level;
+        self.mip_src_w = sw;
+        self.mip_src_h = sh;
+        self.mip_invalid = false;
+        self.mip_dirty = None;
+        true
+    }
+
+    fn update_canvas_mip_chain(&mut self, rect: (u32, u32, u32, u32)) -> bool {
+        let Some(src) = self.surface.clone() else {
+            return false;
+        };
+        let level = self.mip_level;
+        if level == 0 || self.mip_chain.len() != level as usize {
+            return false;
+        }
+        let mut cur = rect;
+        let mut prev = src;
+        let mut prev_w = self.mip_src_w;
+        let mut prev_h = self.mip_src_h;
+        for l in 1..=level {
+            let dst = self.mip_chain[(l - 1) as usize].clone();
+            let x0 = (cur.0 & !1).min(prev_w);
+            let y0 = (cur.1 & !1).min(prev_h);
+            let x1 = ((cur.0.saturating_add(cur.2).saturating_add(1)) & !1).min(prev_w);
+            let y1 = ((cur.1.saturating_add(cur.3).saturating_add(1)) & !1).min(prev_h);
+            if x1 <= x0 || y1 <= y0 {
+                return true;
+            }
+            if !downsample_canvas_half(&prev, &dst, x0, y0, x1 - x0, y1 - y0) {
+                return false;
+            }
+            // Use ceil division: a dirty rect ending on an odd edge touches the
+            // half-covered last pixel of the next mip level, which must be
+            // propagated to deeper levels as well.
+            cur = (
+                x0 / 2,
+                y0 / 2,
+                (x1 - x0).div_ceil(2),
+                (y1 - y0).div_ceil(2),
+            );
+            prev = dst;
+            prev_w = Self::canvas_mip_dim(self.mip_src_w, l);
+            prev_h = Self::canvas_mip_dim(self.mip_src_h, l);
+        }
+        true
+    }
+
+    /// Return the cached mip surface for `level`, rebuilding/refreshing it as needed.
+    fn ensure_canvas_mip(&mut self, level: u32) -> Option<cairo::ImageSurface> {
+        let level = level.min(MAX_CANVAS_MIP_LEVEL);
+        if level == 0 || self.surface.is_none() {
+            return None;
+        }
+        let (sw, sh) = (self.surface_w, self.surface_h);
+        let stale = self.mip_level != level
+            || self.mip_src_w != sw
+            || self.mip_src_h != sh
+            || self.mip_chain.len() != level as usize;
+        if stale || self.mip_invalid {
+            if !self.rebuild_canvas_mip_chain(level) {
+                return None;
+            }
+        } else if let Some(rect) = self.mip_dirty.take() {
+            if !self.update_canvas_mip_chain(rect) {
+                self.mip_invalid = true;
+                if !self.rebuild_canvas_mip_chain(level) {
+                    return None;
+                }
+            }
+        }
+        self.mip_chain.get(level as usize - 1).cloned()
     }
 
     /// Pull localized dirty BGRA8 Premul pixels directly from `misa-rin-core` and
@@ -3568,7 +3765,8 @@ impl CanvasState {
         }
 
         // Composited RGBA canvas image (Smart / Smooth / Nearest viewport filtering)
-        if let Some(ref surface) = self.surface {
+        let canvas_surface = self.surface.clone();
+        if let Some(surface) = canvas_surface {
             let effective_scale = z * scale_factor.max(1.0);
             let tier = resolve_canvas_filter_tier(
                 self.canvas_filter_mode,
@@ -3577,15 +3775,40 @@ impl CanvasState {
                 self.canvas_height.max(1),
                 self.rotation_deg,
             );
-            let filter = match tier {
-                0 => cairo::Filter::Nearest,
-                2 => cairo::Filter::Good,
-                _ => cairo::Filter::Bilinear,
-            };
-            let _ = cr.set_source_surface(surface, 0.0, 0.0);
-            let pattern = cr.source();
-            pattern.set_filter(filter);
-            let _ = cr.paint();
+            let mut painted = false;
+            // Quality downscaling for the Cairo fallback: sample a cached box-filtered
+            // mip so the remaining scale stays in [0.5, 1.0). Using `Filter::Good` here
+            // makes cairo/pixman rebuild its own pyramid whenever the source is dirty.
+            if tier == 2 && effective_scale > 0.0 {
+                let mut level = 0u32;
+                let mut remaining = effective_scale;
+                while remaining <= 0.5 && level < MAX_CANVAS_MIP_LEVEL {
+                    remaining *= 2.0;
+                    level += 1;
+                }
+                if level > 0 {
+                    if let Some(mip) = self.ensure_canvas_mip(level) {
+                        let inv = 1.0 / f64::from(1u32 << level);
+                        let pattern = cairo::SurfacePattern::create(&mip);
+                        pattern.set_filter(cairo::Filter::Bilinear);
+                        pattern.set_matrix(cairo::Matrix::new(inv, 0.0, 0.0, inv, 0.0, 0.0));
+                        let _ = cr.set_source(&pattern);
+                        let _ = cr.paint();
+                        painted = true;
+                    }
+                }
+            }
+            if !painted {
+                let filter = match tier {
+                    0 => cairo::Filter::Nearest,
+                    2 => cairo::Filter::Good,
+                    _ => cairo::Filter::Bilinear,
+                };
+                let _ = cr.set_source_surface(&surface, 0.0, 0.0);
+                let pattern = cr.source();
+                pattern.set_filter(filter);
+                let _ = cr.paint();
+            }
         }
 
         // Viewport-culled pixel grid when zoomed >= 4x
@@ -6987,5 +7210,193 @@ mod cursor_tests {
         st.active_drawing = false;
         st.hover_view_pos = hover_pos_in_paint_area(w + 25.0, 100.0, w, h);
         assert_eq!(st.desired_cursor_name(), None);
+    }
+}
+
+#[cfg(test)]
+mod mip_tests {
+    use super::*;
+
+    fn make_surface(w: u32, h: u32) -> cairo::ImageSurface {
+        let mut surface =
+            cairo::ImageSurface::create(cairo::Format::ARgb32, w as i32, h as i32).unwrap();
+        write_pattern(&mut surface, 0);
+        surface
+    }
+
+    fn write_pattern(surface: &mut cairo::ImageSurface, seed: u32) {
+        let w = surface.width() as usize;
+        let h = surface.height() as usize;
+        let stride = surface.stride() as usize;
+        let mut data = surface.data().unwrap();
+        for y in 0..h {
+            for x in 0..w {
+                let off = y * stride + x * 4;
+                let x = x as u32;
+                let y = y as u32;
+                data[off] = ((x * 37 + y * 17 + seed * 11) % 256) as u8;
+                data[off + 1] = ((x * 13 + y * 53 + seed * 7) % 256) as u8;
+                data[off + 2] = ((x * 7 + y * 29 + seed * 5) % 256) as u8;
+                data[off + 3] = 255;
+            }
+        }
+        drop(data);
+        surface.mark_dirty();
+    }
+
+    fn mutate_rect(
+        surface: &mut cairo::ImageSurface,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+        seed: u32,
+    ) {
+        let stride = surface.stride() as usize;
+        let mut data = surface.data().unwrap();
+        for yy in y..y + h {
+            for xx in x..x + w {
+                let off = yy as usize * stride + xx as usize * 4;
+                data[off] = ((xx * 31 + yy * 19 + seed * 13) % 256) as u8;
+                data[off + 1] = ((xx * 43 + yy * 11 + seed * 17) % 256) as u8;
+                data[off + 2] = ((xx * 23 + yy * 47 + seed * 19) % 256) as u8;
+                data[off + 3] = 255;
+            }
+        }
+        drop(data);
+        surface.mark_dirty_rectangle(x as i32, y as i32, w as i32, h as i32);
+    }
+
+    fn clear_rect(surface: &mut cairo::ImageSurface, x: u32, y: u32, w: u32, h: u32) {
+        let stride = surface.stride() as usize;
+        let mut data = surface.data().unwrap();
+        for yy in y..y + h {
+            for xx in x..x + w {
+                let off = yy as usize * stride + xx as usize * 4;
+                data[off..off + 4].fill(0);
+            }
+        }
+        drop(data);
+        surface.mark_dirty_rectangle(x as i32, y as i32, w as i32, h as i32);
+    }
+
+    fn surface_pixels(surface: &cairo::ImageSurface) -> Vec<u8> {
+        let w = surface.width();
+        let h = surface.height();
+        let mut copy = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).unwrap();
+        {
+            let cr = cairo::Context::new(&copy).unwrap();
+            let _ = cr.set_source_surface(surface, 0.0, 0.0);
+            let _ = cr.paint();
+        }
+        let w = w as usize;
+        let h = h as usize;
+        let stride = copy.stride() as usize;
+        let data = copy.data().unwrap();
+        let mut out = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            out.extend_from_slice(&data[y * stride..y * stride + w * 4]);
+        }
+        out
+    }
+
+    fn copy_surface(surface: &cairo::ImageSurface) -> cairo::ImageSurface {
+        let w = surface.width();
+        let h = surface.height();
+        let dst = cairo::ImageSurface::create(cairo::Format::ARgb32, w, h).unwrap();
+        {
+            let cr = cairo::Context::new(&dst).unwrap();
+            let _ = cr.set_source_surface(surface, 0.0, 0.0);
+            let _ = cr.paint();
+        }
+        dst
+    }
+
+    fn state_with_surface(w: u32, h: u32, surface: cairo::ImageSurface) -> CanvasState {
+        let mut st = CanvasState::new();
+        st.surface = Some(surface);
+        st.surface_w = w;
+        st.surface_h = h;
+        st.mip_invalid = true;
+        st.mip_chain.clear();
+        st.mip_level = 0;
+        st
+    }
+
+    #[test]
+    fn mip_dimensions_handle_odd_and_tiny_sizes() {
+        assert_eq!(CanvasState::canvas_mip_dim(17, 1), 9);
+        assert_eq!(CanvasState::canvas_mip_dim(17, 2), 5);
+        assert_eq!(CanvasState::canvas_mip_dim(17, 3), 3);
+        assert_eq!(CanvasState::canvas_mip_dim(17, 4), 2);
+        assert_eq!(CanvasState::canvas_mip_dim(1, 4), 1);
+    }
+
+    #[test]
+    fn incremental_mip_update_matches_full_rebuild() {
+        let (w, h) = (17u32, 13u32);
+        let source = make_surface(w, h);
+        let mut incremental = state_with_surface(w, h, source);
+        let level = 4;
+        let initial = incremental.ensure_canvas_mip(level).unwrap();
+        let initial_pixels = surface_pixels(&initial);
+
+        let edits = [(3u32, 2u32, 5u32, 4u32), (10, 7, 1, 1), (0, 11, 17, 2)];
+        {
+            let src = incremental.surface.as_mut().unwrap();
+            for (idx, (x, y, rw, rh)) in edits.into_iter().enumerate() {
+                mutate_rect(src, x, y, rw, rh, idx as u32 + 1);
+            }
+        }
+        for (x, y, rw, rh) in edits {
+            incremental.mark_canvas_mip_dirty(Some((x, y, rw, rh)));
+        }
+        let updated = incremental.ensure_canvas_mip(level).unwrap();
+        let updated_pixels = surface_pixels(&updated);
+
+        let source_copy = copy_surface(incremental.surface.as_ref().unwrap());
+        let mut fresh = state_with_surface(w, h, source_copy);
+        let rebuilt = fresh.ensure_canvas_mip(level).unwrap();
+        assert_eq!(updated_pixels, surface_pixels(&rebuilt));
+        assert_ne!(updated_pixels, initial_pixels);
+    }
+
+    #[test]
+    fn incremental_mip_update_clears_transparent_erasures() {
+        let (w, h) = (16u32, 12u32);
+        let source = make_surface(w, h);
+        let mut st = state_with_surface(w, h, source);
+        let level = 3;
+        let before = st.ensure_canvas_mip(level).unwrap();
+        let before_pixels = surface_pixels(&before);
+
+        clear_rect(st.surface.as_mut().unwrap(), 4, 4, 4, 4);
+        st.mark_canvas_mip_dirty(Some((4, 4, 4, 4)));
+        let updated = st.ensure_canvas_mip(level).unwrap();
+        let updated_pixels = surface_pixels(&updated);
+
+        let source_copy = copy_surface(st.surface.as_ref().unwrap());
+        let mut fresh = state_with_surface(w, h, source_copy);
+        let rebuilt = fresh.ensure_canvas_mip(level).unwrap();
+        assert_eq!(updated_pixels, surface_pixels(&rebuilt));
+        assert_ne!(updated_pixels, before_pixels);
+    }
+
+    #[test]
+    fn full_dirty_rebuild_refreshes_all_mip_levels() {
+        let (w, h) = (19u32, 11u32);
+        let source = make_surface(w, h);
+        let mut st = state_with_surface(w, h, source);
+        let level = 3;
+        let before = st.ensure_canvas_mip(level).unwrap();
+        let before_pixels = surface_pixels(&before);
+
+        mutate_rect(st.surface.as_mut().unwrap(), 0, 0, w, h, 9);
+        st.mark_canvas_mip_dirty(None);
+        let after = st.ensure_canvas_mip(level).unwrap();
+        let after_pixels = surface_pixels(&after);
+        assert_ne!(before_pixels, after_pixels);
+        assert_eq!(after.width(), CanvasState::canvas_mip_dim(w, level) as i32);
+        assert_eq!(after.height(), CanvasState::canvas_mip_dim(h, level) as i32);
     }
 }

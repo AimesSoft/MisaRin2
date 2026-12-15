@@ -27,7 +27,11 @@ pub const RIN_MIN_VERSION: u16 = 4;
 const COMPRESSION_RAW: u8 = 0;
 const COMPRESSION_ZLIB: u8 = 1;
 const SCENE_3D_CHUNK_TAG: &[u8; 4] = b"SC3D";
-const SCENE_3D_CHUNK_VERSION: u16 = 1;
+const SCENE_3D_CHUNK_VERSION: u16 = 2;
+
+fn default_true() -> bool {
+    true
+}
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -525,6 +529,8 @@ pub struct CanvasScene3dData {
     pub show_outline: bool,
     pub outline_width: f32,
     pub show_base_texture: bool,
+    #[serde(default = "default_true")]
+    pub show_shading: bool,
     pub view_morph_enabled: bool,
     pub view_morph_strength: f32,
     // 作画参考线与对称
@@ -1251,6 +1257,7 @@ fn write_scene_3d_data(writer: &mut BigEndianWriter, data: &CanvasScene3dData) -
     writer.write_bool(data.show_outline);
     writer.write_f32(data.outline_width);
     writer.write_bool(data.show_base_texture);
+    writer.write_bool(data.show_shading);
     writer.write_bool(data.view_morph_enabled);
     writer.write_f32(data.view_morph_strength);
 
@@ -1277,7 +1284,10 @@ fn write_scene_3d_data(writer: &mut BigEndianWriter, data: &CanvasScene3dData) -
     Ok(())
 }
 
-fn read_scene_3d_data(reader: &mut BigEndianReader<'_>) -> Result<CanvasScene3dData> {
+fn read_scene_3d_data(
+    reader: &mut BigEndianReader<'_>,
+    sub_version: u16,
+) -> Result<CanvasScene3dData> {
     // 资产定位与兜底
     let asset_id = reader.read_string()?;
     let plugin_id = read_opt_string(reader)?;
@@ -1305,6 +1315,11 @@ fn read_scene_3d_data(reader: &mut BigEndianReader<'_>) -> Result<CanvasScene3dD
     let show_outline = reader.read_bool()?;
     let outline_width = reader.read_f32()?;
     let show_base_texture = reader.read_bool()?;
+    let show_shading = if sub_version >= 2 {
+        reader.read_bool()?
+    } else {
+        true
+    };
     let view_morph_enabled = reader.read_bool()?;
     let view_morph_strength = reader.read_f32()?;
 
@@ -1360,6 +1375,7 @@ fn read_scene_3d_data(reader: &mut BigEndianReader<'_>) -> Result<CanvasScene3dD
         show_outline,
         outline_width,
         show_base_texture,
+        show_shading,
         view_morph_enabled,
         view_morph_strength,
         guide_mode,
@@ -1405,7 +1421,7 @@ fn write_scene_3d_chunk(writer: &mut BigEndianWriter, layers: &[CanvasLayerData]
 fn read_scene_3d_chunk(payload: &[u8], layers: &mut [CanvasLayerData]) -> Result<()> {
     let mut reader = BigEndianReader::new(payload);
     let sub_version = reader.read_u16()?;
-    if sub_version != SCENE_3D_CHUNK_VERSION {
+    if sub_version != 1 && sub_version != SCENE_3D_CHUNK_VERSION {
         return Err(FormatError::Unsupported(format!(
             "不支持的 3D 图层扩展块版本：{sub_version}"
         )));
@@ -1413,7 +1429,7 @@ fn read_scene_3d_chunk(payload: &[u8], layers: &mut [CanvasLayerData]) -> Result
     let count = reader.read_u32()? as usize;
     for _ in 0..count {
         let layer_index = reader.read_u32()? as usize;
-        let scene = read_scene_3d_data(&mut reader)?;
+        let scene = read_scene_3d_data(&mut reader, sub_version)?;
         if let Some(layer) = layers.get_mut(layer_index) {
             layer.scene_3d = Some(scene);
         }
@@ -1682,6 +1698,7 @@ mod tests {
             show_outline: true,
             outline_width: 1.75,
             show_base_texture: true,
+            show_shading: true,
             view_morph_enabled: true,
             view_morph_strength: 0.65,
             guide_mode: 3,
@@ -1740,6 +1757,7 @@ mod tests {
             show_outline: false,
             outline_width: 0.0,
             show_base_texture: false,
+            show_shading: false,
             view_morph_enabled: false,
             view_morph_strength: 0.0,
             guide_mode: 1,
@@ -1786,5 +1804,118 @@ mod tests {
         let decoded_with_unknown =
             decode(&with_unknown, None).expect("decode .rin with trailing unknown TLV");
         assert_eq!(decoded_with_unknown, doc);
+    }
+
+    #[test]
+    fn scene_3d_chunk_v1_backward_compat_defaults_show_shading_true() {
+        let mut doc = ProjectDocument::new_project(CanvasSettings::default(), "Scene3D V1 Compat");
+        let mut layer = CanvasLayerData::new("layer_3d_v1", "旧版3D层");
+        layer.scene_3d = Some(CanvasScene3dData {
+            asset_id: "anime_head_v1".into(),
+            plugin_id: Some("anime-head-3d".into()),
+            asset_rel_path: Some("anime_female_head.glb".into()),
+            asset_sha256: None,
+            asset_display_name: "旧版人头".into(),
+            embedded_glb: None,
+            embedded_meta_json: None,
+            yaw_deg: 15.0,
+            pitch_deg: -5.0,
+            roll_deg: 0.0,
+            fov_deg: 35.0,
+            distance: 2.6,
+            pan_x: 0.0,
+            pan_y: 0.0,
+            model_scale: 1.0,
+            shading_mode: 0,
+            light_preset: 1,
+            light_azimuth_deg: 36.0,
+            light_elevation_deg: 28.0,
+            show_outline: true,
+            outline_width: 1.35,
+            show_base_texture: false,
+            show_shading: true,
+            view_morph_enabled: true,
+            view_morph_strength: 1.0,
+            guide_mode: 1,
+            guide_opacity: 0.65,
+            guide_above_paint: true,
+            symmetry_x: false,
+            active_paint_layer_id: "sub_0".into(),
+            paint_layers: vec![CanvasScene3dPaintLayer {
+                id: "sub_0".into(),
+                name: "草稿".into(),
+                visible: true,
+                opacity: 1.0,
+                width: 2,
+                height: 2,
+                rgba: vec![0u8; 16],
+            }],
+        });
+        doc.layers.push(layer);
+
+        // 先用无 SC3D 的基线文档编码，再手工拼入严格 v1 格式（无 show_shading 字节）的 SC3D 块
+        let mut base_doc = doc.clone();
+        base_doc.layers.last_mut().unwrap().scene_3d = None;
+        let mut encoded_v1 = encode(&base_doc).expect("encode base .rin");
+
+        let s = doc.layers.last().unwrap().scene_3d.as_ref().unwrap();
+        let mut payload = BigEndianWriter::new();
+        payload.write_u16(1); // sub_version = 1
+        payload.write_u32(1); // count = 1
+        payload.write_u32((doc.layers.len() - 1) as u32);
+        payload.write_string(&s.asset_id).unwrap();
+        write_opt_string(&mut payload, s.plugin_id.as_deref()).unwrap();
+        write_opt_string(&mut payload, s.asset_rel_path.as_deref()).unwrap();
+        write_opt_string(&mut payload, s.asset_sha256.as_deref()).unwrap();
+        payload.write_string(&s.asset_display_name).unwrap();
+        write_opt_maybe_zlib(&mut payload, s.embedded_glb.as_deref()).unwrap();
+        write_opt_maybe_zlib(&mut payload, s.embedded_meta_json.as_deref()).unwrap();
+        payload.write_f32(s.yaw_deg);
+        payload.write_f32(s.pitch_deg);
+        payload.write_f32(s.roll_deg);
+        payload.write_f32(s.fov_deg);
+        payload.write_f32(s.distance);
+        payload.write_f32(s.pan_x);
+        payload.write_f32(s.pan_y);
+        payload.write_f32(s.model_scale);
+        payload.write_u8(s.shading_mode);
+        payload.write_u8(s.light_preset);
+        payload.write_f32(s.light_azimuth_deg);
+        payload.write_f32(s.light_elevation_deg);
+        payload.write_bool(s.show_outline);
+        payload.write_f32(s.outline_width);
+        payload.write_bool(s.show_base_texture);
+        // v1 不写 show_shading，直接写 view_morph_enabled
+        payload.write_bool(s.view_morph_enabled);
+        payload.write_f32(s.view_morph_strength);
+        payload.write_u8(s.guide_mode);
+        payload.write_f32(s.guide_opacity);
+        payload.write_bool(s.guide_above_paint);
+        payload.write_bool(s.symmetry_x);
+        payload.write_string(&s.active_paint_layer_id).unwrap();
+        payload.write_u32(s.paint_layers.len() as u32);
+        for pl in &s.paint_layers {
+            payload.write_string(&pl.id).unwrap();
+            payload.write_string(&pl.name).unwrap();
+            payload.write_bool(pl.visible);
+            payload.write_f32(pl.opacity);
+            payload.write_u32(pl.width);
+            payload.write_u32(pl.height);
+            write_maybe_zlib(&mut payload, &pl.rgba).unwrap();
+        }
+        let payload_bytes = payload.into_bytes();
+        encoded_v1.extend_from_slice(SCENE_3D_CHUNK_TAG);
+        encoded_v1.extend_from_slice(&(payload_bytes.len() as u32).to_be_bytes());
+        encoded_v1.extend_from_slice(&payload_bytes);
+
+        let decoded = decode(&encoded_v1, None).expect("decode v1 SC3D .rin");
+        let decoded_s3d = decoded
+            .layers
+            .last()
+            .and_then(|l| l.scene_3d.as_ref())
+            .expect("decoded v1 scene_3d");
+        assert!(decoded_s3d.show_shading, "v1 SC3D 应默认 show_shading == true");
+        assert!(!decoded_s3d.show_base_texture);
+        assert_eq!(decoded, doc);
     }
 }

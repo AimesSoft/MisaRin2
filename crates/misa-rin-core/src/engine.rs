@@ -9614,6 +9614,13 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn scene3d_set_shading(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_set_shading(enabled)
+                .map_err(|e| CommandError::new("scene3d_param_failed", e))
+        })
+    }
+
     fn scene3d_set_view_morph(&mut self, enabled: bool, strength: f64) -> Result<(), CommandError> {
         self.with_core(true, |core| {
             core.scene3d_set_view_morph(enabled, strength)
@@ -10541,6 +10548,9 @@ fn dispatch_plugin_cli_on_core(
             .map(|()| json!({ "ok": true })),
         "misarin.scene3d_set_base_texture" => core
             .scene3d_set_base_texture(bool_param("enabled", true))
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_set_shading" => core
+            .scene3d_set_shading(bool_param("enabled", true))
             .map(|()| json!({ "ok": true })),
         "misarin.scene3d_set_view_morph" => core
             .scene3d_set_view_morph(bool_param("enabled", true), f64_param("strength", 1.0))

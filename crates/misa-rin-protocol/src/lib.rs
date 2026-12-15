@@ -1353,6 +1353,7 @@ pub mod misarin {
         pub show_outline: bool,
         pub outline_width: f64,
         pub show_base_texture: bool,
+        pub show_shading: bool,
         pub view_morph_enabled: bool,
         pub view_morph_strength: f64,
         pub guide_mode: i64,
@@ -4505,6 +4506,8 @@ pub mod misarin {
         fn scene3d_set_outline(&mut self, enabled: bool, width: f64) -> Result<(), CommandError>;
         /// Toggle showing the model's base color texture.
         fn scene3d_set_base_texture(&mut self, enabled: bool) -> Result<(), CommandError>;
+        /// Toggle 3D lighting and shading (turn off for a flat unshaded model).
+        fn scene3d_set_shading(&mut self, enabled: bool) -> Result<(), CommandError>;
         /// Toggle anime view-dependent morph correction and configure its strength.
         fn scene3d_set_view_morph(
             &mut self,

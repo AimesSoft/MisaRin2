@@ -102,6 +102,9 @@ fn default_camera_distance() -> f32 {
 fn default_model_scale() -> f32 {
     1.0
 }
+fn default_true() -> bool {
+    true
+}
 
 /// 3D 相机视角预设
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1498,6 +1501,8 @@ pub struct Scene3dRenderParams {
     pub outline_width: f32,
     pub outline_argb: u32,
     pub show_base_texture: bool,
+    #[serde(default = "default_true")]
+    pub show_shading: bool,
     pub view_morph_enabled: bool,
     pub view_morph_strength: f32,
     pub guide_mode: Scene3dGuideMode,
@@ -1523,6 +1528,7 @@ impl Default for Scene3dRenderParams {
             outline_width: 1.35,
             outline_argb: 0xFF26212B,
             show_base_texture: true,
+            show_shading: true,
             view_morph_enabled: true,
             view_morph_strength: 1.0,
             guide_mode: Scene3dGuideMode::Off,
@@ -2232,8 +2238,18 @@ pub fn render_scene3d_frame(
                         let hmask = v0.head_mask * b0 + v1.head_mask * b1 + v2.head_mask * b2;
 
                         // 底模反照率
-                        let default_clay = Vec3::new(0.955, 0.942, 0.935);
-                        let albedo = if params.shading_mode == Scene3dShadingMode::Sketch {
+                        let default_clay = Vec3::ONE;
+                        let albedo = if !params.show_shading {
+                            if params.show_base_texture {
+                                if let Some(t) = tex {
+                                    (t.sample_bilinear_rgb(uv) * bcf).clamp(Vec3::ZERO, Vec3::ONE)
+                                } else {
+                                    (default_clay * bcf).clamp(Vec3::ZERO, Vec3::ONE)
+                                }
+                            } else {
+                                Vec3::ONE
+                            }
+                        } else if params.shading_mode == Scene3dShadingMode::Sketch {
                             Vec3::new(0.96, 0.965, 0.975)
                         } else if params.show_base_texture {
                             if let Some(t) = tex {
@@ -2282,75 +2298,79 @@ pub fn render_scene3d_frame(
                         };
 
                         // 将着色拆分为线性乘性光 light_rgb 与加性光 add_rgb，确保 G-Buffer 重合成完全一致
-                        let (light_rgb, add_rgb) = match params.shading_mode {
-                            Scene3dShadingMode::Cel => {
-                                let body_lit = smoothstep(
-                                    lighting.cel_threshold - 0.06,
-                                    lighting.cel_threshold + 0.06,
-                                    ndl,
-                                );
-                                let combined_lit = if face_front > 1e-3 {
-                                    let face_u = (hnp.x * 0.55 + 0.5).clamp(0.0, 1.0);
-                                    let face_v = (hnp.y * 0.50 + 0.52).clamp(0.0, 1.0);
-                                    let sdf_u = if r_dot_l > 0.0 { face_u } else { 1.0 - face_u };
-                                    let sdf_thr = sample_face_sdf(
-                                        &asset.face_sdf,
-                                        asset.face_sdf_size,
-                                        sdf_u,
-                                        face_v,
+                        let (light_rgb, add_rgb) = if !params.show_shading {
+                            (Vec3::ONE, Vec3::ZERO)
+                        } else {
+                            match params.shading_mode {
+                                Scene3dShadingMode::Cel => {
+                                    let body_lit = smoothstep(
+                                        lighting.cel_threshold - 0.06,
+                                        lighting.cel_threshold + 0.06,
+                                        ndl,
                                     );
-                                    let face_lit =
-                                        smoothstep(sdf_edge - 0.045, sdf_edge + 0.045, sdf_thr);
-                                    body_lit + (face_lit - body_lit) * face_front
-                                } else {
-                                    body_lit
-                                };
-                                let dark_l =
-                                    lighting.shadow_color * (0.90 + 0.16 * (n_raw.y * 0.5 + 0.5));
-                                let mul = dark_l.lerp(lighting.key_color, combined_lit);
-                                let add = lighting.rim_color
-                                    * rim_mask
-                                    * (1.0 - face_front * 0.52)
-                                    + lighting.secondary_rim_color
-                                        * sec_rim
-                                        * (1.0 - face_front * 0.45);
-                                (mul, add)
-                            }
-                            Scene3dShadingMode::Sketch => {
-                                let soft = smoothstep(-0.7, 0.85, ndl) * 0.14 + 0.86;
-                                let edge = (1.0 - ndotv).powf(2.5);
-                                let mul = Vec3::splat(soft);
-                                let add = -Vec3::new(0.06, 0.07, 0.09) * edge;
-                                (mul, add)
-                            }
-                            Scene3dShadingMode::Sculpt => {
-                                let half_l = ndl * 0.5 + 0.5;
-                                let term = smoothstep(0.32, 0.68, half_l);
-                                let cool = lighting
-                                    .shadow_color
-                                    .lerp(Vec3::new(0.55, 0.58, 0.68), 0.4);
-                                let mul = cool.lerp(lighting.key_color, term);
-                                let bounce =
-                                    Vec3::new(0.10, 0.09, 0.11) * (-n_raw.y).clamp(0.0, 1.0);
-                                let add = bounce
-                                    + lighting.rim_color * rim_mask * 0.45
-                                    + lighting.secondary_rim_color * sec_rim * 0.40;
-                                (mul, add)
-                            }
-                            Scene3dShadingMode::Shaded => {
-                                let diff = ndl.max(0.0);
-                                let hemi = n_raw.y * 0.5 + 0.5;
-                                let amb_c = lighting
-                                    .shadow_color
-                                    .lerp(Vec3::new(0.88, 0.90, 0.94), hemi * 0.45)
-                                    * (0.35 + 0.45 * params.ambient_strength.clamp(0.0, 1.0));
-                                let mul = amb_c + lighting.key_color * (diff * 0.88);
-                                let half_v = (lighting.key_dir + view_v).normalize_or_zero();
-                                let spec = n_raw.dot(half_v).max(0.0).powf(32.0) * 0.18;
-                                let add = lighting.key_color * spec
-                                    + lighting.rim_color * rim_mask * 0.35
-                                    + lighting.secondary_rim_color * sec_rim * 0.30;
-                                (mul, add)
+                                    let combined_lit = if face_front > 1e-3 {
+                                        let face_u = (hnp.x * 0.55 + 0.5).clamp(0.0, 1.0);
+                                        let face_v = (hnp.y * 0.50 + 0.52).clamp(0.0, 1.0);
+                                        let sdf_u = if r_dot_l > 0.0 { face_u } else { 1.0 - face_u };
+                                        let sdf_thr = sample_face_sdf(
+                                            &asset.face_sdf,
+                                            asset.face_sdf_size,
+                                            sdf_u,
+                                            face_v,
+                                        );
+                                        let face_lit =
+                                            smoothstep(sdf_edge - 0.045, sdf_edge + 0.045, sdf_thr);
+                                        body_lit + (face_lit - body_lit) * face_front
+                                    } else {
+                                        body_lit
+                                    };
+                                    let dark_l =
+                                        lighting.shadow_color * (0.90 + 0.16 * (n_raw.y * 0.5 + 0.5));
+                                    let mul = dark_l.lerp(lighting.key_color, combined_lit);
+                                    let add = lighting.rim_color
+                                        * rim_mask
+                                        * (1.0 - face_front * 0.52)
+                                        + lighting.secondary_rim_color
+                                            * sec_rim
+                                            * (1.0 - face_front * 0.45);
+                                    (mul, add)
+                                }
+                                Scene3dShadingMode::Sketch => {
+                                    let soft = smoothstep(-0.7, 0.85, ndl) * 0.14 + 0.86;
+                                    let edge = (1.0 - ndotv).powf(2.5);
+                                    let mul = Vec3::splat(soft);
+                                    let add = -Vec3::new(0.06, 0.07, 0.09) * edge;
+                                    (mul, add)
+                                }
+                                Scene3dShadingMode::Sculpt => {
+                                    let half_l = ndl * 0.5 + 0.5;
+                                    let term = smoothstep(0.32, 0.68, half_l);
+                                    let cool = lighting
+                                        .shadow_color
+                                        .lerp(Vec3::new(0.55, 0.58, 0.68), 0.4);
+                                    let mul = cool.lerp(lighting.key_color, term);
+                                    let bounce =
+                                        Vec3::new(0.10, 0.09, 0.11) * (-n_raw.y).clamp(0.0, 1.0);
+                                    let add = bounce
+                                        + lighting.rim_color * rim_mask * 0.45
+                                        + lighting.secondary_rim_color * sec_rim * 0.40;
+                                    (mul, add)
+                                }
+                                Scene3dShadingMode::Shaded => {
+                                    let diff = ndl.max(0.0);
+                                    let hemi = n_raw.y * 0.5 + 0.5;
+                                    let amb_c = lighting
+                                        .shadow_color
+                                        .lerp(Vec3::new(0.88, 0.90, 0.94), hemi * 0.45)
+                                        * (0.35 + 0.45 * params.ambient_strength.clamp(0.0, 1.0));
+                                    let mul = amb_c + lighting.key_color * (diff * 0.88);
+                                    let half_v = (lighting.key_dir + view_v).normalize_or_zero();
+                                    let spec = n_raw.dot(half_v).max(0.0).powf(32.0) * 0.18;
+                                    let add = lighting.key_color * spec
+                                        + lighting.rim_color * rim_mask * 0.35
+                                        + lighting.secondary_rim_color * sec_rim * 0.30;
+                                    (mul, add)
+                                }
                             }
                         };
 
@@ -4822,5 +4842,47 @@ mod tests {
         let g = (c >> 8) & 0xFF;
         let b = c & 0xFF;
         assert!(b > g + 60, "above_paint blue should dominate green proxy: 0x{c:08X}");
+    }
+
+    #[test]
+    fn unshaded_white_clay_produces_strict_pure_white_across_all_modes() {
+        let glb = build_minimal_transformed_quad_glb();
+        let asset = Scene3dAsset::from_glb_bytes(&glb, None).unwrap();
+        let cw = 128u32;
+        let ch = 128u32;
+
+        for mode in [
+            Scene3dShadingMode::Cel,
+            Scene3dShadingMode::Sketch,
+            Scene3dShadingMode::Sculpt,
+            Scene3dShadingMode::Shaded,
+        ] {
+            let mut params = Scene3dRenderParams::default();
+            params.shading_mode = mode;
+            params.show_base_texture = false;
+            params.show_shading = false;
+            params.show_outline = false;
+
+            let frame = render_scene3d_frame(&asset, None, 64, 64, &params, cw, ch);
+            let mut interior_count = 0usize;
+            for py in 0..ch {
+                for px in 0..cw {
+                    if let Some(g) = frame.gbuffer.get(px, py) {
+                        if g.hit != 0 && g.is_outline == 0 {
+                            interior_count += 1;
+                            let pixel = frame.canvas_argb[(py * cw + px) as usize];
+                            assert_eq!(
+                                pixel, 0xFFFF_FFFF,
+                                "mode={mode:?} at ({px},{py}) must be pure #FFFFFF, got 0x{pixel:08X}"
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(
+                interior_count > 100,
+                "mode={mode:?} should render interior surface pixels"
+            );
+        }
     }
 }

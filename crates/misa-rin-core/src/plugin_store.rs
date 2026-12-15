@@ -1012,7 +1012,7 @@ impl PluginStoreClient {
             crate::web_plugin_bridge::fetch_first_ok(
                 &candidates,
                 MAX_PACKAGE_BYTES,
-                45_000,
+                120_000,
                 move |res| {
                     let event = match res {
                         Err(error) => StoreJobEvent::PackageFailed {
@@ -1580,11 +1580,17 @@ fn fetch_http_meta(
         req = req.header("If-None-Match", etag);
     }
 
-    let mut response = req
+    let mut cfg = req
         .config()
         .timeout_global(Some(std::time::Duration::from_secs(timeout_secs)))
         .http_status_as_error(false)
-        .https_only(!allow_http)
+        .https_only(!allow_http);
+    if timeout_secs >= 60 {
+        cfg = cfg
+            .timeout_connect(Some(std::time::Duration::from_secs(6)))
+            .timeout_recv_response(Some(std::time::Duration::from_secs(15)));
+    }
+    let mut response = cfg
         .build()
         .call()
         .map_err(|e| format!("请求失败: {e}"))?;
@@ -1643,6 +1649,29 @@ fn fetch_http_meta(
     })
 }
 
+fn extract_host_from_url(url: &str) -> &str {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url);
+    rest.split('/')
+        .next()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(url)
+}
+
+fn summarize_candidate_failures(candidates_len: usize, errors: &[(String, String)]) -> String {
+    if errors.is_empty() {
+        return format!("所有下载节点均失败（共尝试 {candidates_len} 个）: 网络不可用");
+    }
+    let summary = errors
+        .iter()
+        .map(|(url, reason)| format!("{}: {}", extract_host_from_url(url), reason))
+        .collect::<Vec<_>>()
+        .join("；");
+    format!("所有下载节点均失败（共尝试 {candidates_len} 个）: {summary}")
+}
+
 #[cfg(not(target_family = "wasm"))]
 fn fetch_candidates_with_fallback<F>(
     candidates: &[String],
@@ -1653,7 +1682,7 @@ fn fetch_candidates_with_fallback<F>(
 where
     F: Fn(&[u8]) -> Result<(), String>,
 {
-    let mut errors = Vec::new();
+    let mut errors: Vec<(String, String)> = Vec::new();
     for candidate in candidates {
         match fetch_http_meta(candidate, None, timeout_secs, max_bytes) {
             Ok(resp) => match validate(&resp.bytes) {
@@ -1663,20 +1692,13 @@ where
                     }
                     return Ok(resp.bytes);
                 }
-                Err(reason) => errors.push(format!("{candidate}: {reason}")),
+                Err(reason) => errors.push((candidate.clone(), reason)),
             },
-            Err(reason) => errors.push(format!("{candidate}: {reason}")),
+            Err(reason) => errors.push((candidate.clone(), reason)),
         }
     }
 
-    Err(format!(
-        "所有下载节点均失败（共尝试 {} 个）: {}",
-        candidates.len(),
-        errors
-            .last()
-            .cloned()
-            .unwrap_or_else(|| "网络不可用".to_string())
-    ))
+    Err(summarize_candidate_failures(candidates.len(), &errors))
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -2538,7 +2560,7 @@ fn fetch_verified_package(package_url: &str, listing: &StoreListing) -> Result<V
     }
     let has_sha256 = !listing.sha256.trim().is_empty();
     let candidates = mirror_candidates_for_package(package_url, has_sha256);
-    fetch_candidates_with_fallback(&candidates, 45, MAX_PACKAGE_BYTES, |bytes| {
+    fetch_candidates_with_fallback(&candidates, 120, MAX_PACKAGE_BYTES, |bytes| {
         validate_package_bytes(bytes, listing)
     })
 }
@@ -2766,5 +2788,45 @@ mod tests {
             listing.localized_media_caption("media/demo.gif", "默认图注", "ko"),
             "English GIF"
         );
+    }
+
+    #[test]
+    fn summarize_candidate_failures_preserves_all_nodes() {
+        let errors = vec![
+            (
+                "http://43.142.85.190/misarin-plugins/v1/dist/demo.msr".to_string(),
+                "读取响应失败: timed out".to_string(),
+            ),
+            (
+                "https://plugins.aimes-soft.com/v1/dist/demo.msr".to_string(),
+                "HTTP 504".to_string(),
+            ),
+            (
+                "https://cdn.jsdelivr.net/gh/AimesSoft/misarin2_plugin@main/dist/demo.msr"
+                    .to_string(),
+                "HTTP 403".to_string(),
+            ),
+            (
+                "https://raw.githubusercontent.com/AimesSoft/misarin2_plugin/main/dist/demo.msr"
+                    .to_string(),
+                "请求失败: connection reset".to_string(),
+            ),
+            (
+                "https://ghfast.top/https://raw.githubusercontent.com/AimesSoft/misarin2_plugin/main/dist/demo.msr"
+                    .to_string(),
+                "HTTP 502".to_string(),
+            ),
+        ];
+        let msg = summarize_candidate_failures(errors.len(), &errors);
+        assert!(msg.contains("共尝试 5 个"), "msg={msg}");
+        assert!(msg.contains("43.142.85.190: 读取响应失败: timed out"), "msg={msg}");
+        assert!(msg.contains("plugins.aimes-soft.com: HTTP 504"), "msg={msg}");
+        assert!(msg.contains("cdn.jsdelivr.net: HTTP 403"), "msg={msg}");
+        assert!(
+            msg.contains("raw.githubusercontent.com: 请求失败: connection reset"),
+            "msg={msg}"
+        );
+        assert!(msg.contains("ghfast.top: HTTP 502"), "msg={msg}");
+        assert_eq!(msg.matches('；').count(), 4, "5 个节点应以 4 个中文分号拼接: {msg}");
     }
 }

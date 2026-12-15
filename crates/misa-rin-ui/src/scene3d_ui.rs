@@ -753,18 +753,33 @@ fn scene3d_inspector_panel(app: misarin::Client, #[session] draft: StudioDraft) 
                             }
                         }
 
-                        Switch(
-                            id: s3d_base_tex_sw,
-                            label: tr! {
-                                "zh-Hans" => "底模贴图",
-                                "zh-Hant" => "底模貼圖",
-                                "en" => "Base Texture",
-                                "ja" => "ベーステクスチャ",
-                                "ko" => "기본 텍스처"
-                            },
-                            checked: app.active_scene3d.show_base_texture,
-                            style: checkbox,
-                        ) => app.scene3d_set_base_texture(app.active_scene3d.show_base_texture)
+                        Flow(gap: 8) {
+                            Switch(
+                                id: s3d_base_tex_sw,
+                                label: tr! {
+                                    "zh-Hans" => "底模贴图",
+                                    "zh-Hant" => "底模貼圖",
+                                    "en" => "Base Texture",
+                                    "ja" => "ベーステクスチャ",
+                                    "ko" => "기본 텍스처"
+                                },
+                                checked: app.active_scene3d.show_base_texture,
+                                style: checkbox,
+                            ) => app.scene3d_set_base_texture(app.active_scene3d.show_base_texture)
+
+                            Switch(
+                                id: s3d_shading_sw,
+                                label: tr! {
+                                    "zh-Hans" => "阴影光照",
+                                    "zh-Hant" => "陰影光照",
+                                    "en" => "Shading",
+                                    "ja" => "陰影・照明",
+                                    "ko" => "음영 및 조명"
+                                },
+                                checked: app.active_scene3d.show_shading,
+                                style: checkbox,
+                            ) => app.scene3d_set_shading(app.active_scene3d.show_shading)
+                        }
 
                         if app.active_scene3d.has_view_morphs {
                             Row(gap: 6, align: center) {

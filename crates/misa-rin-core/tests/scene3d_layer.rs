@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 
 use misa_rin_core::MisaRinEngine;
 use misa_rin_formats::rin;
-use misa_rin_protocol::misarin::{CanvasTool, Commands, Engine, PerspectiveMode};
+use misa_rin_protocol::misarin::{
+    CanvasTool, Commands, Engine, PerspectiveMode, SwallowColorLineMode,
+};
 
 static SCENE3D_TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -845,5 +847,223 @@ fn anime_head_3d_real_msr_bundle_install_icon_guides_and_insert() {
     assert!(
         diff > 500,
         "enabling structure + planes guide textures should visibly update rendered pixels (diff={diff})"
+    );
+}
+
+#[test]
+fn scene3d_head_defaults_white_clay_unshaded_toggle_bucket_fill_and_orbit_drag() {
+    let _guard = SCENE3D_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("white_clay_bucket_orbit");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir));
+
+    engine.new_canvas(512, 512).unwrap();
+    engine
+        .import_glb_as_3d_layer(anime_head_glb_path().to_string_lossy().into_owned())
+        .unwrap();
+
+    // 1. 验证人头默认纯白白模：show_base_texture == false 且 show_shading == true
+    {
+        let st = engine.state();
+        assert!(
+            !st.active_scene3d.show_base_texture,
+            "3D 人头应默认关闭底模皮肤与脸贴图"
+        );
+        assert!(
+            st.active_scene3d.show_shading,
+            "3D 人头应默认开启阴影光照"
+        );
+    }
+
+    // 关闭阴影光照后，白模内部每个非描边表面像素都应严格等于 0xFFFF_FFFF
+    engine.scene3d_set_shading(false).unwrap();
+    assert!(!engine.state().active_scene3d.show_shading);
+    {
+        let core = engine.shared_core();
+        let guard = core.lock().unwrap();
+        let doc = guard.active_doc();
+        let layer = doc.selected_layer().unwrap();
+        let s3d = layer.scene_3d.as_deref().unwrap();
+        let gb = s3d.gbuffer.as_ref().unwrap();
+        let (bx, by, bw, bh) = gb.bbox;
+        let mut checked = 0usize;
+        for py in by..by + bh {
+            for px in bx..bx + bw {
+                if let Some(g) = gb.get(px, py) {
+                    if g.hit != 0 && g.is_outline == 0 {
+                        checked += 1;
+                        let argb = layer.pixels[(py * doc.width + px) as usize];
+                        assert_eq!(
+                            argb, 0xFFFF_FFFF,
+                            "关闭阴影光照后的白模表面像素应严格为 #FFFFFF，({px},{py}) 实际=0x{argb:08X}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(checked > 2000, "应检查足够多的人头表面像素，实际={checked}");
+    }
+
+    // 2. 验证 3D 图层油漆桶直接 UV 空间 100% 全模填色 & 一键二次换肤 & 保留另一子层五官
+    let skin_sub_id = engine.state().active_scene3d.active_paint_layer_id.clone();
+    let (hx, hy) = find_face_hit_point(&engine, 0.0);
+
+    // 点击模型外空白处（左上角 2, 2）不应填色
+    let outside_filled = {
+        let core = engine.shared_core();
+        let mut guard = core.lock().unwrap();
+        guard.active_doc_mut().apply_bucket_fill(
+            2,
+            2,
+            0xFFFF_DEC8,
+            0,
+            0,
+            0,
+            false,
+            true,
+            false,
+            SwallowColorLineMode::All,
+            32,
+        )
+    };
+    assert!(!outside_filled, "点击模型外空白区域不应触发 3D UV 填色");
+
+    // 点击人头表面填肤色 A：100% UV 应被完全覆盖
+    let skin_a = 0xFFFF_DEC8u32;
+    let filled_a = {
+        let core = engine.shared_core();
+        let mut guard = core.lock().unwrap();
+        guard.active_doc_mut().apply_bucket_fill(
+            hx as i32,
+            hy as i32,
+            skin_a,
+            0,
+            0,
+            0,
+            false,
+            true,
+            false,
+            SwallowColorLineMode::All,
+            32,
+        )
+    };
+    assert!(filled_a, "点击人头表面应成功执行 UV 空间油漆桶填色");
+    {
+        let core = engine.shared_core();
+        let guard = core.lock().unwrap();
+        let s3d = guard
+            .active_doc()
+            .selected_layer()
+            .unwrap()
+            .scene_3d
+            .as_deref()
+            .unwrap();
+        let sub = s3d
+            .paint_layers
+            .iter()
+            .find(|p| p.id == skin_sub_id)
+            .unwrap();
+        let total = (s3d.paint_width as usize) * (s3d.paint_height as usize);
+        let matched = sub.pixels.iter().filter(|&&p| p == skin_a).count();
+        assert_eq!(
+            matched, total,
+            "空白 3D 白模油漆桶填色应 100% 填满整张 UV（零背面漏白）"
+        );
+        // 在无阴影状态下，画布上点击处像素也应精确等于肤色 A
+        let canvas_px = guard.active_doc().selected_layer().unwrap().pixels
+            [(hy as usize) * (guard.active_doc().width as usize) + (hx as usize)];
+        assert_eq!(canvas_px, skin_a);
+    }
+
+    // 换肤色 B 再次点击（单层取样）：应一键全模切换为肤色 B
+    let skin_b = 0xFFE6_B99Au32;
+    let filled_b = {
+        let core = engine.shared_core();
+        let mut guard = core.lock().unwrap();
+        guard.active_doc_mut().apply_bucket_fill(
+            hx as i32,
+            hy as i32,
+            skin_b,
+            0,
+            0,
+            0,
+            false,
+            true,
+            false,
+            SwallowColorLineMode::All,
+            32,
+        )
+    };
+    assert!(filled_b, "二次油漆桶换肤应成功");
+    {
+        let core = engine.shared_core();
+        let guard = core.lock().unwrap();
+        let s3d = guard
+            .active_doc()
+            .selected_layer()
+            .unwrap()
+            .scene_3d
+            .as_deref()
+            .unwrap();
+        let sub = s3d
+            .paint_layers
+            .iter()
+            .find(|p| p.id == skin_sub_id)
+            .unwrap();
+        assert!(
+            sub.pixels.iter().all(|&p| p == skin_b),
+            "二次点击应将整张 UV 完整切换为肤色 B"
+        );
+    }
+
+    // Undo 应精准回退到肤色 A
+    engine.undo().unwrap();
+    {
+        let core = engine.shared_core();
+        let guard = core.lock().unwrap();
+        let s3d = guard
+            .active_doc()
+            .selected_layer()
+            .unwrap()
+            .scene_3d
+            .as_deref()
+            .unwrap();
+        let sub = s3d
+            .paint_layers
+            .iter()
+            .find(|p| p.id == skin_sub_id)
+            .unwrap();
+        assert!(
+            sub.pixels.iter().all(|&p| p == skin_a),
+            "Undo 应恢复为换肤前的肤色 A"
+        );
+    }
+
+    // 3. 验证 3D 拖拽旋转方向（右拖 yaw_deg 减小）与 view_zoom 无关的温和灵敏度
+    engine
+        .scene3d_apply_camera_preset("front".into())
+        .unwrap();
+    engine.select_tool(CanvasTool::LayerAdjust).unwrap();
+    engine.set_view_zoom(1.0).unwrap();
+    let yaw0 = engine.state().active_scene3d.yaw_deg;
+    send_mouse_stroke(&mut engine, &[(150.0, 200.0), (250.0, 200.0)], 0);
+    let yaw_zoom1 = engine.state().active_scene3d.yaw_deg;
+    let delta_zoom1 = yaw_zoom1 - yaw0;
+    assert!(
+        delta_zoom1 < -15.0 && delta_zoom1 > -30.0,
+        "右拖 100 屏幕像素应使 yaw 减小约 22°（右转方向），实际 delta={delta_zoom1} ({yaw0} -> {yaw_zoom1})"
+    );
+
+    // 将视口缩小到 0.25x，拖动等效 100 屏幕像素（即 400 画布像素）：旋转角度应几乎一致
+    engine
+        .scene3d_apply_camera_preset("front".into())
+        .unwrap();
+    engine.set_view_zoom(0.25).unwrap();
+    let yaw0_z = engine.state().active_scene3d.yaw_deg;
+    send_mouse_stroke(&mut engine, &[(50.0, 200.0), (450.0, 200.0)], 0);
+    let yaw_zoom025 = engine.state().active_scene3d.yaw_deg;
+    let delta_zoom025 = yaw_zoom025 - yaw0_z;
+    assert!(
+        (delta_zoom025 - delta_zoom1).abs() < 0.5,
+        "不同 view_zoom 下相同屏幕拖动距离应产生一致的温和旋转幅度: zoom=1.0 -> {delta_zoom1}, zoom=0.25 -> {delta_zoom025}"
     );
 }

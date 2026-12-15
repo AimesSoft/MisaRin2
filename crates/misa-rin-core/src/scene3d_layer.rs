@@ -366,10 +366,12 @@ impl Scene3dLayerState {
         if let Some(first_preset) = asset.camera_presets.first() {
             params.camera = Scene3dCamera::from_preset(first_preset);
         }
-        // 非人头/无视角形变的普通静态 GLB 默认使用 Shaded 更自然，人头/动漫模型默认 Cel
+        // 非人头/无视角形变的普通静态 GLB 默认使用 Shaded 更自然；人头/动漫模型默认纯白白模（关闭底模贴图）+ Cel
         if !asset.has_view_morphs && !asset.head_info.has_head {
             params.shading_mode = Scene3dShadingMode::Shaded;
             params.view_morph_enabled = false;
+        } else {
+            params.show_base_texture = false;
         }
         let composited_paint = Arc::new(vec![0u32; (res as usize) * (res as usize)]);
 
@@ -545,6 +547,7 @@ impl Scene3dLayerState {
             show_outline: self.params.show_outline,
             outline_width: self.params.outline_width,
             show_base_texture: self.params.show_base_texture,
+            show_shading: self.params.show_shading,
             view_morph_enabled: self.params.view_morph_enabled,
             view_morph_strength: self.params.view_morph_strength,
             guide_mode: guide_mode_to_u8(self.params.guide_mode),
@@ -624,6 +627,7 @@ impl Scene3dLayerState {
         params.show_outline = data.show_outline;
         params.outline_width = data.outline_width.clamp(0.0, 6.0);
         params.show_base_texture = data.show_base_texture;
+        params.show_shading = data.show_shading;
         params.view_morph_enabled = data.view_morph_enabled;
         params.view_morph_strength = data.view_morph_strength.clamp(0.0, 1.5);
         params.guide_mode = guide_mode_from_u8(data.guide_mode);
@@ -841,6 +845,7 @@ impl Scene3dLayerState {
             show_outline: self.params.show_outline,
             outline_width: round_2dp(self.params.outline_width as f64),
             show_base_texture: self.params.show_base_texture,
+            show_shading: self.params.show_shading,
             view_morph_enabled: self.params.view_morph_enabled,
             view_morph_strength: round_2dp(self.params.view_morph_strength as f64),
             guide_mode: guide_mode_to_u8(self.params.guide_mode) as i64,
@@ -881,6 +886,7 @@ pub fn empty_active_scene3d_state(orbit_mode: bool, panel_expanded: bool) -> Act
         show_outline: true,
         outline_width: 1.35,
         show_base_texture: true,
+        show_shading: true,
         view_morph_enabled: true,
         view_morph_strength: 1.0,
         guide_mode: 0,
@@ -911,6 +917,7 @@ pub fn params_require_gbuffer_rebuild(a: &Scene3dRenderParams, b: &Scene3dRender
         || (a.outline_width - b.outline_width).abs() > 1e-5
         || a.outline_argb != b.outline_argb
         || a.show_base_texture != b.show_base_texture
+        || a.show_shading != b.show_shading
         || a.view_morph_enabled != b.view_morph_enabled
         || (a.view_morph_strength - b.view_morph_strength).abs() > 1e-5
         || a.guide_mode != b.guide_mode
@@ -1513,6 +1520,17 @@ impl crate::core_state::CoreState {
                 false
             } else {
                 p.show_base_texture = enabled;
+                true
+            }
+        })
+    }
+
+    pub fn scene3d_set_shading(&mut self, enabled: bool) -> Result<(), String> {
+        self.mutate_active_scene3d_params(true, false, |p| {
+            if p.show_shading == enabled {
+                false
+            } else {
+                p.show_shading = enabled;
                 true
             }
         })

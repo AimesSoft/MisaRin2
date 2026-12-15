@@ -5776,10 +5776,200 @@ impl LiveDocument {
                 return false;
             }
         }
+        let swallow_colors = if swallow_color_line {
+            Some(match swallow_mode {
+                SwallowColorLineMode::All => vec![0xFFFF_0000, 0xFF00_FF00, 0xFF00_00FF],
+                SwallowColorLineMode::Red => vec![0xFFFF_0000],
+                SwallowColorLineMode::Green => vec![0xFF00_FF00],
+                SwallowColorLineMode::Blue => vec![0xFF00_00FF],
+            })
+        } else {
+            None
+        };
+
+        // 3D 图层无 2D 选区时，直接在 UV 自绘贴图空间执行泛洪填充，
+        // 让整颗模型（正面/侧面/背面/耳朵/脖子）零接缝全覆盖换肤，且避免被 3D 光照阴影打断。
+        if is_3d_layer && self.selection_mask.is_none() {
+            let doc_w = self.width;
+            let doc_h = self.height;
+            if start_x < 0
+                || start_y < 0
+                || (start_x as u32) >= doc_w
+                || (start_y as u32) >= doc_h
+            {
+                return false;
+            }
+            let uv_fill_prep = {
+                let Some(s3d) = self.layers[idx].scene_3d.as_deref_mut() else {
+                    return false;
+                };
+                if s3d.gbuffer.is_none() {
+                    let _ = s3d.render_full(doc_w, doc_h);
+                }
+                let Some(gb) = s3d.gbuffer.as_ref() else {
+                    return false;
+                };
+                let hit_uv = gb.get(start_x as u32, start_y as u32).and_then(|g| {
+                    if g.hit == 0 {
+                        return None;
+                    }
+                    if g.is_outline == 0 {
+                        return Some((g.u, g.v));
+                    }
+                    // 恰好点在描边像素上：在 3x3 邻域找最近的模型表面像素
+                    let mut best: Option<(i32, f32, f32)> = None;
+                    for dy in -1..=1i32 {
+                        for dx in -1..=1i32 {
+                            if dx == 0 && dy == 0 {
+                                continue;
+                            }
+                            let nx = start_x + dx;
+                            let ny = start_y + dy;
+                            if nx < 0 || ny < 0 {
+                                continue;
+                            }
+                            if let Some(ng) = gb.get(nx as u32, ny as u32) {
+                                if ng.hit != 0 && ng.is_outline == 0 {
+                                    let dist2 = dx * dx + dy * dy;
+                                    if best.is_none_or(|(bd, _, _)| dist2 < bd) {
+                                        best = Some((dist2, ng.u, ng.v));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    best.map(|(_, u, v)| (u, v))
+                });
+                let Some((hit_u, hit_v)) = hit_uv else {
+                    return false;
+                };
+                let Some(sub_idx) = s3d.active_sublayer_index() else {
+                    return false;
+                };
+                let paint_w = s3d.paint_width;
+                let paint_h = s3d.paint_height;
+                if paint_w == 0 || paint_h == 0 {
+                    return false;
+                }
+                // 与 scene3d::sample_argb_bilinear_premul 完全一致的 UV 坐标换算
+                let uu = hit_u.rem_euclid(1.0);
+                let vv = hit_v.rem_euclid(1.0);
+                let uv_x = (uu * (paint_w - 1).max(1) as f32)
+                    .round()
+                    .clamp(0.0, (paint_w - 1) as f32) as i32;
+                let uv_y = (vv * (paint_h - 1).max(1) as f32)
+                    .round()
+                    .clamp(0.0, (paint_h - 1) as f32) as i32;
+                let sublayer_pixels = (*s3d.paint_layers[sub_idx].pixels).clone();
+                let sample_pixels = if sample_all_layers {
+                    Some((*s3d.composited_paint).clone())
+                } else {
+                    None
+                };
+                (sub_idx, paint_w, paint_h, uv_x, uv_y, sublayer_pixels, sample_pixels)
+            };
+
+            let (sub_idx, paint_w, paint_h, uv_x, uv_y, sublayer_pixels, sample_pixels) =
+                uv_fill_prep;
+            let patch = flood_fill_patch(
+                paint_w as i32,
+                paint_h as i32,
+                sublayer_pixels,
+                sample_pixels,
+                uv_x,
+                uv_y,
+                fill_color_argb,
+                None,
+                contiguous,
+                tolerance.clamp(0, 255),
+                fill_gap.clamp(0, 64),
+                None,
+                swallow_colors,
+                antialias_level.clamp(0, 9),
+            );
+            if patch.width <= 0 || patch.height <= 0 || patch.pixels.is_empty() {
+                return false;
+            }
+            let alpha_lock = self.layers[idx].alpha_lock;
+            let pw = paint_w as usize;
+            let ph = paint_h as usize;
+            if alpha_lock {
+                let cur_uv = self.layers[idx]
+                    .scene_3d
+                    .as_deref()
+                    .map(|s| s.paint_layers[sub_idx].pixels.as_slice())
+                    .unwrap_or(&[]);
+                let mut would_change = false;
+                'alpha_check: for py in 0..patch.height as usize {
+                    let cy = patch.top + py as i32;
+                    if cy < 0 || cy >= ph as i32 {
+                        continue;
+                    }
+                    for px in 0..patch.width as usize {
+                        let cx = patch.left + px as i32;
+                        if cx < 0 || cx >= pw as i32 {
+                            continue;
+                        }
+                        let di = (cy as usize) * pw + (cx as usize);
+                        let dst = cur_uv[di];
+                        let dst_a = dst & 0xFF00_0000;
+                        if dst_a == 0 {
+                            continue;
+                        }
+                        let src = patch.pixels[py * (patch.width as usize) + px];
+                        let next = if (src >> 24) == 0 {
+                            dst
+                        } else {
+                            dst_a | (src & 0x00FF_FFFF)
+                        };
+                        if next != dst {
+                            would_change = true;
+                            break 'alpha_check;
+                        }
+                    }
+                }
+                if !would_change {
+                    return false;
+                }
+            }
+
+            self.push_undo(history_limit);
+            if let Some(s3d) = self.layers[idx].scene_3d.as_deref_mut() {
+                let dst_uv = Arc::make_mut(&mut s3d.paint_layers[sub_idx].pixels);
+                for py in 0..patch.height as usize {
+                    let cy = patch.top + py as i32;
+                    if cy < 0 || cy >= ph as i32 {
+                        continue;
+                    }
+                    for px in 0..patch.width as usize {
+                        let cx = patch.left + px as i32;
+                        if cx < 0 || cx >= pw as i32 {
+                            continue;
+                        }
+                        let di = (cy as usize) * pw + (cx as usize);
+                        let src = patch.pixels[py * (patch.width as usize) + px];
+                        if alpha_lock {
+                            let dst_a = dst_uv[di] & 0xFF00_0000;
+                            if dst_a == 0 {
+                                continue;
+                            }
+                            if (src >> 24) != 0 {
+                                dst_uv[di] = dst_a | (src & 0x00FF_FFFF);
+                            }
+                        } else {
+                            dst_uv[di] = src;
+                        }
+                    }
+                }
+            }
+            self.layers[idx].overflow = None;
+            return self.recomposite_3d_layer_paint(&layer_id, true);
+        }
+
         let sample_pixels = if sample_all_layers {
             Some(self.composite_argb())
         } else if is_3d_layer {
-            // 3D 图层单层取样时，基于激活自绘子层的无光照投影判定边界，避免被光照二分阴影割裂填色区域
+            // 3D 图层在存在 2D 选区时走代理投影路径，基于激活自绘子层的无光照投影判定边界
             let w = self.width;
             let h = self.height;
             let mut unlit = vec![0u32; (w as usize).saturating_mul(h as usize)];
@@ -5798,16 +5988,6 @@ impl LiveDocument {
                 }
             }
             Some(unlit)
-        } else {
-            None
-        };
-        let swallow_colors = if swallow_color_line {
-            Some(match swallow_mode {
-                SwallowColorLineMode::All => vec![0xFFFF_0000, 0xFF00_FF00, 0xFF00_00FF],
-                SwallowColorLineMode::Red => vec![0xFFFF_0000],
-                SwallowColorLineMode::Green => vec![0xFF00_FF00],
-                SwallowColorLineMode::Blue => vec![0xFF00_00FF],
-            })
         } else {
             None
         };

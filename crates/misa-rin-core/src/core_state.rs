@@ -11057,17 +11057,20 @@ impl CoreState {
             drag.last_pos = pos;
             let mut changed = false;
             if ddx.abs() > 1e-4 || ddy.abs() > 1e-4 {
+                let view_zoom = self.active_doc().view_zoom.clamp(0.05, 16.0) as f32;
+                let screen_dx = (ddx as f32) * view_zoom;
+                let screen_dy = (ddy as f32) * view_zoom;
                 if let Some(idx) = self.active_doc().layer_index(&drag.layer_id) {
                     if let Some(s3d) = self.active_doc_mut().layers[idx].scene_3d.as_deref_mut() {
                         if (modifiers & MOD_SHIFT) != 0 {
                             s3d.params.camera.pan_x += ddx as f32;
                             s3d.params.camera.pan_y += ddy as f32;
                         } else if (modifiers & MOD_ALT) != 0 {
-                            let factor = (1.0 + (ddy as f32) * 0.005).clamp(0.5, 2.0);
+                            let factor = (1.0 + screen_dy * 0.005).clamp(0.5, 2.0);
                             s3d.params.camera.distance =
                                 (s3d.params.camera.distance * factor).clamp(0.45, 20.0);
                         } else {
-                            let mut yaw = s3d.params.camera.yaw_deg + (ddx as f32) * 0.45;
+                            let mut yaw = s3d.params.camera.yaw_deg - screen_dx * 0.22;
                             while yaw > 180.0 {
                                 yaw -= 360.0;
                             }
@@ -11076,7 +11079,7 @@ impl CoreState {
                             }
                             s3d.params.camera.yaw_deg = yaw;
                             s3d.params.camera.pitch_deg =
-                                (s3d.params.camera.pitch_deg - (ddy as f32) * 0.45)
+                                (s3d.params.camera.pitch_deg - screen_dy * 0.22)
                                     .clamp(-84.0, 84.0);
                         }
                         drag.moved = true;

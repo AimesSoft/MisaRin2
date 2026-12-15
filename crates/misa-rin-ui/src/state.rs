@@ -167,6 +167,10 @@ pub struct StudioDraft {
     pub cube3d_mat_pick_trigger: i64,
     pub cube3d_texture_file: Option<MediaSource>,
     pub cube3d_texture_pick_trigger: i64,
+    pub scene3d_glb_file: Option<MediaSource>,
+    pub scene3d_glb_pick_trigger: i64,
+    pub scene3d_sublayer_png_file: Option<MediaSource>,
+    pub scene3d_sublayer_png_pick_trigger: i64,
     pub pick_trigger: bool,
     pub save_project_path: String,
     pub export_artwork_path: String,
@@ -177,6 +181,7 @@ pub struct StudioDraft {
     pub export_bedrock_path: String,
     pub export_cube3d_path: String,
     pub export_cube3d_json_path: String,
+    pub scene3d_export_sublayer_png_path: String,
     pub drop_hover: bool,
 
     // --- Workspace shell & adaptive UI state ---
@@ -364,6 +369,12 @@ pub struct StudioDraft {
     #[initial(0.0)]
     pub scrub_ft_rot: f64,
     pub scrub_ft_rot_active: bool,
+    #[initial(38.0)]
+    pub scrub_scene3d_fov: f64,
+    pub scrub_scene3d_fov_active: bool,
+    #[initial(3.0)]
+    pub scrub_scene3d_dist: f64,
+    pub scrub_scene3d_dist_active: bool,
 
     // --- Non-modal filter floating panel ---
     pub filter_panel_collapsed: bool,

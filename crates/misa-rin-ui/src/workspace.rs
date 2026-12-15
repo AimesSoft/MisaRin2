@@ -117,6 +117,12 @@ pub fn studio_workspace(
             if let Some(src) = draft.import_actions_file {
                 Watch(value: draft.actions_import_pick_trigger) => app.import_actions_file(src.url)
             }
+            if let Some(src) = draft.scene3d_glb_file {
+                Watch(value: draft.scene3d_glb_pick_trigger) => app.import_glb_as_3d_layer(src.url)
+            }
+            if let Some(src) = draft.scene3d_sublayer_png_file {
+                Watch(value: draft.scene3d_sublayer_png_pick_trigger) => app.scene3d_import_paint_sublayer_png(src.url)
+            }
 
             // Actions panel reveal & modal prefill draft synchronization
             if app.actions.panel_open_revision > 0 {

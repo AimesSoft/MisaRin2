@@ -2127,6 +2127,8 @@ pub fn layer_row_content(app: misarin::Client, layer: LayerSummary, #[session] d
                 MenuItem(id: cm_merge, label: tr! { "zh-Hans" => "向下合并", "zh-Hant" => "向下合併", "en" => "Merge Down", "ja" => "下に結合", "ko" => "아래로 병합" }) => app.merge_layer_down(layer.id)
                 MenuItem(id: cm_edit_txt, label: tr! { "zh-Hans" => "编辑文本", "zh-Hant" => "編輯文字", "en" => "Edit Text", "ja" => "テキスト編集", "ko" => "텍스트 편집" }, enabled: layer.is_text) => app.edit_text_layer(layer.id)
                 MenuItem(id: cm_rast, label: tr! { "zh-Hans" => "栅格化文本", "zh-Hant" => "柵格化文字", "en" => "Rasterize Text", "ja" => "ラスタライズ", "ko" => "래스터화" }, enabled: layer.is_text) => app.rasterize_text_layer(layer.id)
+                MenuItem(id: cm_scene3d_persp, label: tr! { "zh-Hans" => "从 3D 生成透视尺", "zh-Hant" => "從 3D 產生透視尺", "en" => "Perspective Ruler from 3D", "ja" => "3Dからパース定規を作成", "ko" => "3D에서 투시 자 생성" }, enabled: layer.is_3d && !layer.scene3d_missing_asset) => app.scene3d_sync_perspective_guide()
+                MenuItem(id: cm_scene3d_rast, label: tr! { "zh-Hans" => "栅格化 3D 图层", "zh-Hant" => "柵格化 3D 圖層", "en" => "Rasterize 3D Layer", "ja" => "3Dレイヤーをラスタライズ", "ko" => "3D 레이어 래스터화" }, enabled: layer.is_3d) => app.scene3d_rasterize_layer(layer.id)
                 Divider
                 MenuItem(id: cm_fill, label: tr! { "zh-Hans" => "填充前景色", "zh-Hant" => "填滿前景色", "en" => "Fill Primary", "ja" => "描画色で塗る", "ko" => "전경색 채우기" }) => app.fill_layer(layer.id)
                 MenuItem(id: cm_clear, label: tr! { "zh-Hans" => "清空图层", "zh-Hant" => "清空圖層", "en" => "Clear Layer", "ja" => "消去", "ko" => "지우기" }) => app.clear_layer(layer.id)
@@ -2200,6 +2202,31 @@ pub fn layer_row_body(layer: LayerSummary) -> impl View {
                                     emphasis: secondary,
                                     lines: 1,
                                 )
+                            }
+                        }
+                    }
+                    if layer.is_3d {
+                        if layer.scene3d_missing_asset {
+                            Stack(variant: sharp_tag_warning) {
+                                Row(padding_x: 4, padding_y: 1, align: center) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "3D!", "zh-Hant" => "3D!", "en" => "3D!", "ja" => "3D!", "ko" => "3D!" },
+                                        style: caption2,
+                                        bold: true,
+                                        lines: 1,
+                                    )
+                                }
+                            }
+                        } else {
+                            Stack(variant: sharp_tag) {
+                                Row(padding_x: 4, padding_y: 1, align: center) {
+                                    Text(
+                                        content: tr! { "zh-Hans" => "3D", "zh-Hant" => "3D", "en" => "3D", "ja" => "3D", "ko" => "3D" },
+                                        style: caption2,
+                                        emphasis: secondary,
+                                        lines: 1,
+                                    )
+                                }
                             }
                         }
                     }

@@ -19,6 +19,7 @@ pub mod plugin_detail;
 pub mod plugin_manager;
 pub mod plugin_store;
 pub(crate) mod preferences_search;
+pub mod scene3d_layer;
 mod shortcuts;
 pub mod text_editor;
 pub mod vector_pen;

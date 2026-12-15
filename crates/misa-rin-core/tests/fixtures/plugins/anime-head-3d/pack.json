@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "id": "anime-head-3d",
+  "name": "二次元 3D 人头绘制参考",
+  "title": "二次元 3D 人头绘制参考",
+  "description": "保留完整 6×7 视角形变的二次元 3D 头部模型：一键插入可绘制 3D 图层，支持全笔刷表面直绘、3D 左右对称、多自绘子层与双风格面部作画参考线。",
+  "version": "1.0.0",
+  "author": "MisaRin",
+  "category": "3d",
+  "minHostVersion": "0.7.2",
+  "icon": "icon.png",
+  "main": "main.js",
+  "entry": "main.js",
+  "default_enabled": true,
+  "permissions": [
+    "canvas.scene3d"
+  ],
+  "menus": [
+    {
+      "id": "insert_head_layer",
+      "label": "新建 3D 人头图层",
+      "menu": "layer",
+      "submenu": "3D 人头参考"
+    },
+    {
+      "id": "insert_head_reference",
+      "label": "插入 3D 人头到画布",
+      "menu": "reference",
+      "submenu": "3D 人头参考"
+    }
+  ]
+}

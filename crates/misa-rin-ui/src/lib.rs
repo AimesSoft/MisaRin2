@@ -18,6 +18,7 @@ pub mod plugin_detail_window;
 pub mod plugin_ui;
 pub mod preferences_ui;
 pub mod reference_window;
+pub mod scene3d_ui;
 pub mod state;
 pub mod tool_bar;
 pub mod workspace;
@@ -1207,6 +1208,23 @@ pub fn app(
                     ) => app.rasterize_text_layer(app.selected_layer_id)
                     Divider
                     CommandItem(
+                        id: mb_import_3d_glb,
+                        label: tr! { "zh-Hans" => "导入 3D 模型 (.glb)…", "zh-Hant" => "匯入 3D 模型 (.glb)…", "en" => "Import 3D Model (.glb)…", "ja" => "3Dモデルを読み込み (.glb)…", "ko" => "3D 모델 가져오기 (.glb)…" },
+                        pick: draft.scene3d_glb_file,
+                        files: ".glb",
+                    ) => draft.scene3d_glb_pick_trigger.add(1)
+                    CommandItem(
+                        id: mb_scene3d_persp,
+                        label: tr! { "zh-Hans" => "从 3D 图层生成透视尺", "zh-Hant" => "從 3D 圖層產生透視尺", "en" => "Perspective Ruler from 3D Layer", "ja" => "3Dレイヤーからパース定規を作成", "ko" => "3D 레이어에서 투시 자 생성" },
+                        enabled: app.active_layer_is_3d && !app.active_scene3d.missing_asset,
+                    ) => app.scene3d_sync_perspective_guide()
+                    CommandItem(
+                        id: mb_scene3d_rast,
+                        label: tr! { "zh-Hans" => "栅格化 3D 图层", "zh-Hant" => "柵格化 3D 圖層", "en" => "Rasterize 3D Layer", "ja" => "3Dレイヤーをラスタライズ", "ko" => "3D 레이어 래스터화" },
+                        enabled: app.active_layer_is_3d,
+                    ) => app.scene3d_rasterize_layer(app.selected_layer_id)
+                    Divider
+                    CommandItem(
                         id: mb_fill_layer,
                         label: tr! { "zh-Hans" => "用前景色填充", "zh-Hant" => "以前景色填滿", "en" => "Fill with Primary Color", "ja" => "描画色で塗りつぶし", "ko" => "전경색으로 채우기" },
                     ) => app.fill_layer(app.selected_layer_id)
@@ -1417,23 +1435,12 @@ pub fn app(
                     }
                 }
 
-                // 9. Plugins menu (manager & uncategorized external plugins)
+                // 9. Plugins menu (manager only — plugin actions register into native host menus)
                 CommandMenu(label: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Plugins", "ja" => "プラグイン", "ko" => "플러그인" }) {
                     CommandItem(
                         id: mb_plugin_manager,
                         label: tr! { "zh-Hans" => "插件管理…", "zh-Hant" => "外掛管理…", "en" => "Plugin Manager…", "ja" => "プラグイン管理…", "ko" => "플러그인 관리…" },
                     ) => app.open_dialog(DialogKind::PluginManager)
-                    if app.plugins.has_menu_plugins {
-                        Divider
-                        ForEach(items: app.plugins.enabled_menus, key: id) |item| {
-                            if item.target_menu == "plugins" {
-                                CommandItem(
-                                    id: mb_plugin_item,
-                                    label: item.label,
-                                ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
-                            }
-                        }
-                    }
                 }
 
                 // 10. View menu

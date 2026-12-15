@@ -8,7 +8,7 @@
   "author": "MisaRin",
   "category": "3d",
   "minHostVersion": "0.5.0",
-  "icon": "icon.svg",
+  "icon": "icon.png",
   "main": "main.js",
   "entry": "main.js",
   "default_enabled": true,

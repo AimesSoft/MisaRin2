@@ -37,12 +37,14 @@ fn parallel_dirty_region(width: usize, height: usize) -> bool {
 
 use bern::media::MediaSource;
 use misa_rin_creative::{
-    CanvasBounds, CanvasTextAlign as CreativeTextAlign, CanvasTextData as CreativeTextData,
-    CanvasTextOrientation as CreativeTextOrientation, CurveControlPoint, CurveInterpolationMode,
-    CurvePenPath, FreeTransformState, PerspectiveGuide,
+    bake_screen_proxy_to_paint_sublayer, composite_paint_sublayers,
+    composite_stroke_proxy_with_gbuffer, compute_perspective_guide_from_camera,
+    project_paint_sublayer_unlit_to_canvas, CanvasBounds, CanvasTextAlign as CreativeTextAlign,
+    CanvasTextData as CreativeTextData, CanvasTextOrientation as CreativeTextOrientation,
+    CurveControlPoint, CurveInterpolationMode, CurvePenPath, FreeTransformState, PerspectiveGuide,
     PerspectiveGuideMode as CreativePerspectiveMode, Point2, Rect2D, RenderedTextBitmap,
-    ShapeGenerator, ShapeToolVariant, SplatterSprayEngine, SplatterSpraySettings, StrokeStabilizer,
-    TextEngine, TextLayoutGeometry, VirtualPressure,
+    Scene3dProxyMode, ShapeGenerator, ShapeToolVariant, SplatterSprayEngine,
+    SplatterSpraySettings, StrokeStabilizer, TextEngine, TextLayoutGeometry, VirtualPressure,
 };
 use misa_rin_engine::{
     api::{
@@ -81,6 +83,10 @@ use misa_rin_protocol::misarin::{
 };
 
 use crate::mem_images;
+use crate::scene3d_layer::{
+    extract_changed_uv_tiles, params_require_gbuffer_rebuild, union_xywh, Active3dStrokeProxy,
+    Scene3dLayerState, Scene3dMetaDelta, Scene3dMetaSnapshot, Scene3dPaintTileDelta,
+};
 use crate::vector_pen::VectorPenState;
 
 /// Non-destructive off-canvas pixel buffer preserved when `layer_adjust_crop_outside` is false.
@@ -112,6 +118,8 @@ pub struct LiveLayer {
     pub text: Option<RinTextData>,
     /// Cached logical layout box `(width, height)` recorded when text was rasterized.
     pub text_box_size: Option<(f32, f32)>,
+    /// Optional universal 3D layer runtime state (GLB asset, G-Buffer, UV paint sublayers).
+    pub scene_3d: Option<Box<Scene3dLayerState>>,
     pub thumbnail_url: MediaSource,
     pub thumb_dirty: bool,
     /// Conservative half-open bounding box `(x0, y0, x1, y1)` of non-transparent pixels (`alpha > 0`).
@@ -139,6 +147,7 @@ impl LiveLayer {
             overflow: None,
             text: None,
             text_box_size: None,
+            scene_3d: None,
             thumbnail_url: mem_images::blank_placeholder(),
             thumb_dirty: true,
             content_bbox: None,
@@ -594,6 +603,8 @@ pub enum HistoryEntry {
     LayerMeta(LayerMetaDelta),
     Selection(SelectionDelta),
     Perspective(PerspectiveDelta),
+    Scene3dMeta(Scene3dMetaDelta),
+    Scene3dPaintTiles(Scene3dPaintTileDelta),
 }
 
 // A presentation-only fork of the active stroke recorder. Only tiles touched by
@@ -811,6 +822,7 @@ pub struct LayerHistoryData {
     pub overflow: Option<LayerOverflowBuffer>,
     pub text: Option<RinTextData>,
     pub text_box_size: Option<(f32, f32)>,
+    pub scene_3d: Option<Box<Scene3dLayerState>>,
 }
 
 /// Zero-copy live preview state while dragging a layer with `CanvasTool::LayerAdjust`.
@@ -1264,11 +1276,40 @@ impl LiveDocument {
     }
 
     pub fn from_project_document_localized(project: ProjectDocument, locale_tag: &str) -> Self {
+        Self::from_project_document_with_resolver(project, locale_tag, &mut |_, _| None)
+    }
+
+    pub fn from_project_document_with_resolver<F>(
+        project: ProjectDocument,
+        locale_tag: &str,
+        resolve_plugin_file: &mut F,
+    ) -> Self
+    where
+        F: FnMut(&str, &str) -> Option<Vec<u8>>,
+    {
         let width = (project.settings.width.round() as i64).clamp(1, 16000) as u32;
         let height = (project.settings.height.round() as i64).clamp(1, 16000) as u32;
         let mut layers = Vec::with_capacity(project.layers.len().max(1));
         for layer_data in project.layers {
-            let pixels = build_layer_argb(&layer_data, width as usize, height as usize);
+            let mut pixels = build_layer_argb(&layer_data, width as usize, height as usize);
+            let mut content_bbox = None;
+            let mut content_bbox_dirty = true;
+            let scene_3d = layer_data.scene_3d.map(|s3d_data| {
+                let mut s3d = Scene3dLayerState::from_rin_data(s3d_data, resolve_plugin_file);
+                if !s3d.missing_asset {
+                    if let Some((rendered, bbox)) = s3d.render_full(width, height) {
+                        pixels = rendered;
+                        if bbox.2 > 0 && bbox.3 > 0 {
+                            content_bbox = Some((bbox.0, bbox.1, bbox.0 + bbox.2, bbox.1 + bbox.3));
+                            content_bbox_dirty = false;
+                        } else {
+                            content_bbox = None;
+                            content_bbox_dirty = false;
+                        }
+                    }
+                }
+                Box::new(s3d)
+            });
             layers.push(LiveLayer {
                 id: if layer_data.id.is_empty() {
                     generate_layer_id()
@@ -1286,10 +1327,11 @@ impl LiveDocument {
                 overflow: None,
                 text: layer_data.text,
                 text_box_size: None,
+                scene_3d,
                 thumbnail_url: mem_images::blank_placeholder(),
                 thumb_dirty: true,
-                content_bbox: None,
-                content_bbox_dirty: true,
+                content_bbox,
+                content_bbox_dirty,
                 pixel_gen: alloc_pixel_gen(),
             });
         }
@@ -1424,6 +1466,7 @@ impl LiveDocument {
                 bitmap_left: Some(0),
                 bitmap_top: Some(0),
                 text: l.text.clone(),
+                scene_3d: l.scene_3d.as_ref().map(|s| s.to_rin_data()),
             })
             .collect();
 
@@ -1758,6 +1801,7 @@ impl LiveDocument {
                     overflow: l.overflow.clone(),
                     text: l.text.clone(),
                     text_box_size: l.text_box_size,
+                    scene_3d: l.scene_3d.as_ref().map(|s| Box::new(s.clone_for_history())),
                 })
                 .collect(),
             selected_layer_id: self.selected_layer_id.clone(),
@@ -2161,6 +2205,70 @@ impl LiveDocument {
         true
     }
 
+    /// Return the union canvas bounding rectangle `(x, y, w, h)` of all 64×64 tiles touched in the
+    /// active `StrokeTileRecorder`. Used by 3D stroke proxy commit to localize UV projection baking.
+    pub fn tile_undo_dirty_canvas_rect(&self) -> Option<(u32, u32, u32, u32)> {
+        let rec = self.tile_undo_recorder.as_ref()?;
+        if rec.tiles.is_empty() {
+            return None;
+        }
+        let mut x0 = self.width;
+        let mut y0 = self.height;
+        let mut x1 = 0u32;
+        let mut y1 = 0u32;
+        for t in &rec.tiles {
+            let px0 = t.tx * UNDO_TILE_SIZE;
+            let py0 = t.ty * UNDO_TILE_SIZE;
+            x0 = x0.min(px0);
+            y0 = y0.min(py0);
+            x1 = x1.max(px0.saturating_add(t.w).min(self.width));
+            y1 = y1.max(py0.saturating_add(t.h).min(self.height));
+        }
+        if x0 < x1 && y0 < y1 {
+            Some((x0, y0, x1 - x0, y1 - y0))
+        } else {
+            None
+        }
+    }
+
+    /// Discard the active `StrokeTileRecorder` WITHOUT restoring pixels and WITHOUT pushing a 2D
+    /// `PixelTiles` undo entry (used when committing a 3D stroke proxy whose undo lives in
+    /// `HistoryEntry::Scene3dPaintTiles`).
+    pub fn discard_tile_undo(&mut self) {
+        if self.brush_preview.is_some() {
+            self.end_brush_preview();
+        }
+        self.tile_undo_recorder = None;
+    }
+
+    /// Push a lightweight 3D metadata / camera / sublayer-stack delta onto `undo_stack`.
+    pub fn push_scene3d_meta_undo(
+        &mut self,
+        layer_id: String,
+        before: Scene3dMetaSnapshot,
+        history_limit: usize,
+    ) {
+        let delta = Scene3dMetaDelta {
+            layer_id,
+            meta: before,
+            revision: self.history_revision,
+        };
+        self.push_history_entry(HistoryEntry::Scene3dMeta(delta), history_limit);
+    }
+
+    /// Push an incremental 64×64 UV paint-tile delta onto `undo_stack`.
+    pub fn push_scene3d_paint_tiles_undo(
+        &mut self,
+        mut delta: Scene3dPaintTileDelta,
+        history_limit: usize,
+    ) {
+        if delta.tiles.is_empty() {
+            return;
+        }
+        delta.revision = self.history_revision;
+        self.push_history_entry(HistoryEntry::Scene3dPaintTiles(delta), history_limit);
+    }
+
     /// In-place swap a `PixelTileDelta` with the target layer's pixels and mark only the
     /// union dirty rect of the touched tiles (`< 0.2ms`, keeping `Arc::strong_count == 1`).
     /// Returns `Err(delta)` untouched if the target layer is missing or dimensions mismatch
@@ -2307,6 +2415,706 @@ impl LiveDocument {
         delta
     }
 
+    /// In-place swap a `Scene3dMetaDelta` (camera/lighting/shading/guide/sublayer stack) and re-render.
+    fn apply_scene3d_meta_delta(
+        &mut self,
+        mut delta: Scene3dMetaDelta,
+    ) -> Result<Scene3dMetaDelta, Scene3dMetaDelta> {
+        let Some(idx) = self.layer_index(&delta.layer_id) else {
+            return Err(delta);
+        };
+        if self.layers[idx].scene_3d.is_none() {
+            return Err(delta);
+        }
+        let doc_w = self.width;
+        let doc_h = self.height;
+        let dirty_rect = {
+            let layer = &mut self.layers[idx];
+            let s3d = layer.scene_3d.as_deref_mut().unwrap();
+            s3d.active_proxy = None;
+            let old_bbox = s3d.gbuffer.as_ref().map(|g| g.bbox);
+            let need_gbuffer = params_require_gbuffer_rebuild(&s3d.params, &delta.meta.params);
+            let paint_stack_changed = s3d.paint_layers.len() != delta.meta.paint_layers.len()
+                || s3d
+                    .paint_layers
+                    .iter()
+                    .zip(delta.meta.paint_layers.iter())
+                    .any(|(a, b)| {
+                        a.id != b.id
+                            || a.visible != b.visible
+                            || (a.opacity - b.opacity).abs() > 1e-5
+                            || !Arc::ptr_eq(&a.pixels, &b.pixels)
+                    });
+
+            std::mem::swap(&mut s3d.params, &mut delta.meta.params);
+            std::mem::swap(&mut s3d.paint_layers, &mut delta.meta.paint_layers);
+            std::mem::swap(
+                &mut s3d.active_paint_layer_id,
+                &mut delta.meta.active_paint_layer_id,
+            );
+            s3d.ensure_valid_active_sublayer();
+
+            if paint_stack_changed {
+                s3d.recomposite_paint_layers(None);
+            }
+
+            let new_bbox = if !s3d.missing_asset {
+                if need_gbuffer || s3d.gbuffer.is_none() {
+                    if let Some((rendered, bbox)) = s3d.render_full(doc_w, doc_h) {
+                        layer.pixels = Arc::new(rendered);
+                        layer.content_bbox = if bbox.2 > 0 && bbox.3 > 0 {
+                            Some((bbox.0, bbox.1, bbox.0 + bbox.2, bbox.1 + bbox.3))
+                        } else {
+                            None
+                        };
+                        layer.content_bbox_dirty = false;
+                        Some(bbox)
+                    } else {
+                        old_bbox
+                    }
+                } else {
+                    let pixels = Arc::make_mut(&mut layer.pixels);
+                    layer.pixel_gen = alloc_pixel_gen();
+                    s3d.recomposite_from_gbuffer(pixels, None)
+                }
+            } else {
+                old_bbox
+            };
+            layer.thumb_dirty = true;
+            union_xywh(old_bbox, new_bbox)
+        };
+
+        std::mem::swap(&mut self.history_revision, &mut delta.revision);
+        if let Some((x, y, w, h)) = dirty_rect {
+            self.mark_layer_changed_rect(
+                &delta.layer_id,
+                x as i32,
+                y as i32,
+                (x + w) as i32,
+                (y + h) as i32,
+                false,
+            );
+        } else {
+            self.revision = self.revision.saturating_add(1);
+            self.updated_at_micros = now_micros();
+        }
+        self.sync_dirty_from_revision();
+        Ok(delta)
+    }
+
+    /// In-place swap a 64×64 UV paint-tile delta on a 3D layer's paint sublayer and recomposite
+    /// the 3D layer from its cached G-Buffer in microseconds.
+    fn apply_scene3d_paint_tile_delta(
+        &mut self,
+        mut delta: Scene3dPaintTileDelta,
+    ) -> Result<Scene3dPaintTileDelta, Scene3dPaintTileDelta> {
+        let Some(idx) = self.layer_index(&delta.layer_id) else {
+            return Err(delta);
+        };
+        let doc_w = self.width;
+        let doc_h = self.height;
+        let dirty_canvas = {
+            let layer = &mut self.layers[idx];
+            let Some(s3d) = layer.scene_3d.as_deref_mut() else {
+                return Err(delta);
+            };
+            s3d.active_proxy = None;
+            let Some(sub_idx) = s3d
+                .paint_layers
+                .iter()
+                .position(|p| p.id == delta.sublayer_id)
+            else {
+                return Err(delta);
+            };
+            if s3d.paint_layers[sub_idx].width != delta.width
+                || s3d.paint_layers[sub_idx].height != delta.height
+            {
+                return Err(delta);
+            }
+            let pw = delta.width;
+            let ph = delta.height;
+            let stride = pw as usize;
+            let mut ux0 = pw;
+            let mut uy0 = ph;
+            let mut ux1 = 0u32;
+            let mut uy1 = 0u32;
+            {
+                let sub_pixels = Arc::make_mut(&mut s3d.paint_layers[sub_idx].pixels);
+                if sub_pixels.len() < (pw as usize).saturating_mul(ph as usize) {
+                    return Err(delta);
+                }
+                for tile in &mut delta.tiles {
+                    let px0 = tile.tx * UNDO_TILE_SIZE;
+                    let py0 = tile.ty * UNDO_TILE_SIZE;
+                    if px0 >= pw || py0 >= ph {
+                        continue;
+                    }
+                    let tw = tile.w.min(pw - px0) as usize;
+                    let th = tile.h.min(ph - py0) as usize;
+                    ux0 = ux0.min(px0);
+                    uy0 = uy0.min(py0);
+                    ux1 = ux1.max(px0 + tw as u32);
+                    uy1 = uy1.max(py0 + th as u32);
+                    let tile_stride = tile.w as usize;
+                    for row in 0..th {
+                        let dst_start = (py0 as usize + row) * stride + (px0 as usize);
+                        let tile_start = row * tile_stride;
+                        sub_pixels[dst_start..dst_start + tw]
+                            .swap_with_slice(&mut tile.pixels[tile_start..tile_start + tw]);
+                    }
+                }
+            }
+            if ux0 < ux1 && uy0 < uy1 {
+                s3d.recomposite_paint_layers(Some((ux0, uy0, ux1 - ux0, uy1 - uy0)));
+            }
+            let canvas_rect = if !s3d.missing_asset {
+                if s3d.gbuffer.is_some() {
+                    let pixels = Arc::make_mut(&mut layer.pixels);
+                    layer.pixel_gen = alloc_pixel_gen();
+                    s3d.recomposite_from_gbuffer(pixels, None)
+                } else if let Some((rendered, bbox)) = s3d.render_full(doc_w, doc_h) {
+                    layer.pixels = Arc::new(rendered);
+                    layer.content_bbox = if bbox.2 > 0 && bbox.3 > 0 {
+                        Some((bbox.0, bbox.1, bbox.0 + bbox.2, bbox.1 + bbox.3))
+                    } else {
+                        None
+                    };
+                    layer.content_bbox_dirty = false;
+                    Some(bbox)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            layer.thumb_dirty = true;
+            canvas_rect
+        };
+
+        std::mem::swap(&mut self.history_revision, &mut delta.revision);
+        if let Some((x, y, w, h)) = dirty_canvas {
+            self.mark_layer_changed_rect(
+                &delta.layer_id,
+                x as i32,
+                y as i32,
+                (x + w) as i32,
+                (y + h) as i32,
+                false,
+            );
+        } else {
+            self.mark_changed(false);
+        }
+        self.sync_dirty_from_revision();
+        Ok(delta)
+    }
+
+    // -------------------------------------------------------------------------
+    // Universal 3D Layer Runtime Operations & Screen-Space Stroke Proxy
+    // -------------------------------------------------------------------------
+
+    /// 尝试解析文档中所有缺资产或未建 G-Buffer 的 3D 图层，返回本次成功恢复的图层数。
+    pub fn resolve_scene3d_assets<F>(&mut self, resolve_plugin_file: &mut F) -> usize
+    where
+        F: FnMut(&str, &str) -> Option<Vec<u8>>,
+    {
+        let doc_w = self.width;
+        let doc_h = self.height;
+        let mut resolved = 0usize;
+        for layer in &mut self.layers {
+            let Some(s3d) = layer.scene_3d.as_deref_mut() else {
+                continue;
+            };
+            let was_missing = s3d.missing_asset || s3d.gbuffer.is_none();
+            if was_missing && s3d.try_resolve_asset(resolve_plugin_file) {
+                if let Some((rendered, bbox)) = s3d.render_full(doc_w, doc_h) {
+                    layer.pixels = Arc::new(rendered);
+                    layer.content_bbox = if bbox.2 > 0 && bbox.3 > 0 {
+                        Some((bbox.0, bbox.1, bbox.0 + bbox.2, bbox.1 + bbox.3))
+                    } else {
+                        None
+                    };
+                    layer.content_bbox_dirty = false;
+                    layer.thumb_dirty = true;
+                    resolved += 1;
+                }
+            }
+        }
+        if resolved > 0 {
+            self.mark_changed(false);
+        }
+        resolved
+    }
+
+    /// 在当前选中图层上方插入一个通用 3D 图层并渲染首帧（压入 Full Undo）。
+    pub fn insert_3d_layer(
+        &mut self,
+        name: impl Into<String>,
+        mut state: Scene3dLayerState,
+        history_limit: usize,
+    ) -> String {
+        self.push_undo(history_limit);
+        let doc_w = self.width;
+        let doc_h = self.height;
+        let mut layer = LiveLayer::blank(name, doc_w, doc_h);
+        if let Some((rendered, bbox)) = state.render_full(doc_w, doc_h) {
+            layer.pixels = Arc::new(rendered);
+            layer.content_bbox = if bbox.2 > 0 && bbox.3 > 0 {
+                Some((bbox.0, bbox.1, bbox.0 + bbox.2, bbox.1 + bbox.3))
+            } else {
+                None
+            };
+            layer.content_bbox_dirty = false;
+        }
+        layer.scene_3d = Some(Box::new(state));
+        layer.thumb_dirty = true;
+        let new_id = layer.id.clone();
+        let insert_pos = self
+            .selected_layer_index()
+            .map(|i| i + 1)
+            .unwrap_or(self.layers.len());
+        self.layers.insert(insert_pos, layer);
+        self.selected_layer_id = new_id.clone();
+        self.mark_changed(true);
+        new_id
+    }
+
+    /// 完整重渲染指定 3D 图层（当相机/光照/描边/参考线/视角形变变化时调用），并返回前后 bbox 并集。
+    pub fn rerender_3d_layer_full(&mut self, layer_id: &str, bump_dirty: bool) -> bool {
+        let Some(idx) = self.layer_index(layer_id) else {
+            return false;
+        };
+        let doc_w = self.width;
+        let doc_h = self.height;
+        let dirty = {
+            let layer = &mut self.layers[idx];
+            let Some(s3d) = layer.scene_3d.as_deref_mut() else {
+                return false;
+            };
+            if s3d.missing_asset {
+                return false;
+            }
+            let old_bbox = s3d.gbuffer.as_ref().map(|g| g.bbox);
+            let Some((rendered, new_bbox)) = s3d.render_full(doc_w, doc_h) else {
+                return false;
+            };
+            layer.pixels = Arc::new(rendered);
+            layer.content_bbox = if new_bbox.2 > 0 && new_bbox.3 > 0 {
+                Some((
+                    new_bbox.0,
+                    new_bbox.1,
+                    new_bbox.0 + new_bbox.2,
+                    new_bbox.1 + new_bbox.3,
+                ))
+            } else {
+                None
+            };
+            layer.content_bbox_dirty = false;
+            layer.thumb_dirty = true;
+            union_xywh(old_bbox, Some(new_bbox))
+        };
+        if let Some((x, y, w, h)) = dirty {
+            self.mark_layer_changed_rect(
+                layer_id,
+                x as i32,
+                y as i32,
+                (x + w) as i32,
+                (y + h) as i32,
+                bump_dirty,
+            );
+        } else {
+            self.mark_changed(bump_dirty);
+        }
+        true
+    }
+
+    /// 仅重合成指定 3D 图层的自绘子层栈并走 G-Buffer 微秒级刷新画布像素。
+    pub fn recomposite_3d_layer_paint(&mut self, layer_id: &str, bump_dirty: bool) -> bool {
+        let Some(idx) = self.layer_index(layer_id) else {
+            return false;
+        };
+        let doc_w = self.width;
+        let doc_h = self.height;
+        let dirty = {
+            let layer = &mut self.layers[idx];
+            let Some(s3d) = layer.scene_3d.as_deref_mut() else {
+                return false;
+            };
+            if s3d.missing_asset {
+                return false;
+            }
+            s3d.recomposite_paint_layers(None);
+            let rect = if s3d.gbuffer.is_some() {
+                let pixels = Arc::make_mut(&mut layer.pixels);
+                layer.pixel_gen = alloc_pixel_gen();
+                s3d.recomposite_from_gbuffer(pixels, None)
+            } else if let Some((rendered, bbox)) = s3d.render_full(doc_w, doc_h) {
+                layer.pixels = Arc::new(rendered);
+                layer.content_bbox = if bbox.2 > 0 && bbox.3 > 0 {
+                    Some((bbox.0, bbox.1, bbox.0 + bbox.2, bbox.1 + bbox.3))
+                } else {
+                    None
+                };
+                layer.content_bbox_dirty = false;
+                Some(bbox)
+            } else {
+                None
+            };
+            layer.thumb_dirty = true;
+            rect
+        };
+        if let Some((x, y, w, h)) = dirty {
+            self.mark_layer_changed_rect(
+                layer_id,
+                x as i32,
+                y as i32,
+                (x + w) as i32,
+                (y + h) as i32,
+                bump_dirty,
+            );
+        } else {
+            self.mark_changed(bump_dirty);
+        }
+        true
+    }
+
+    /// 从当前选中 3D 图层的相机一键生成/同步 MisaRin2 透视尺并设为可见与启用（入 Undo 栈）。
+    pub fn sync_perspective_from_active_3d(&mut self, history_limit: usize) -> Result<u8, String> {
+        let Some(layer) = self.selected_layer() else {
+            return Err("当前没有选中图层".to_string());
+        };
+        let Some(s3d) = layer.scene_3d.as_deref() else {
+            return Err("当前选中图层不是 3D 图层".to_string());
+        };
+        let synced = compute_perspective_guide_from_camera(
+            &s3d.params.camera,
+            self.width,
+            self.height,
+        );
+        let before = sanitize_perspective_guide(&self.perspective);
+        self.perspective.mode = match synced.mode {
+            1 => CreativePerspectiveMode::OnePoint,
+            2 => CreativePerspectiveMode::TwoPoint,
+            _ => CreativePerspectiveMode::ThreePoint,
+        };
+        self.perspective.horizon_y = synced.horizon_y;
+        self.perspective.vp1 = Point2::new(synced.vp1.0, synced.vp1.1);
+        self.perspective.vp2 = synced.vp2.map(|(x, y)| Point2::new(x, y));
+        self.perspective.vp3 = synced.vp3.map(|(x, y)| Point2::new(x, y));
+        self.perspective.visible = true;
+        self.perspective.enabled = true;
+        self.perspective.reset_lock();
+        self.push_perspective_undo(before, history_limit);
+        self.mark_overlay_changed();
+        Ok(synced.mode)
+    }
+
+    /// 栅格化指定 3D 图层为普通像素图层（保留当前渲染像素，移除 `scene_3d`，压入 Full Undo）。
+    pub fn rasterize_3d_layer(
+        &mut self,
+        layer_id: &str,
+        history_limit: usize,
+    ) -> Result<(), String> {
+        let Some(idx) = self.layer_index(layer_id) else {
+            return Err("未找到目标图层".to_string());
+        };
+        if self.layers[idx].scene_3d.is_none() {
+            return Err("目标图层不是 3D 图层".to_string());
+        }
+        if self.layers[idx].locked {
+            return Err("图层已锁定，无法栅格化".to_string());
+        }
+        self.push_undo(history_limit);
+        if let Some(layer) = self.layers.get_mut(idx) {
+            if let Some(s3d) = layer.scene_3d.as_deref_mut() {
+                if let Some(proxy) = s3d.active_proxy.take() {
+                    layer.pixels = proxy.saved_rendered_pixels;
+                }
+            }
+            layer.scene_3d = None;
+            layer.thumb_dirty = true;
+        }
+        self.mark_changed(true);
+        Ok(())
+    }
+
+    /// 检查指定图层是否处于活动 3D 屏幕空间代理绘制状态。
+    pub fn has_active_3d_stroke_proxy(&self, layer_id: &str) -> bool {
+        self.layer_index(layer_id)
+            .and_then(|i| self.layers[i].scene_3d.as_deref())
+            .is_some_and(|s| s.active_proxy.is_some())
+    }
+
+    /// 启动 3D 图层落笔屏幕空间代理绘制会话：
+    /// - `Overlay`：将 `layer.pixels` 替换为透明临时画布，原有激活子层并入 `other_below_paint`；
+    /// - `Replace`：将激活自绘子层无光照投影写入 `layer.pixels` 并保存 `proxy_base_argb`。
+    pub fn begin_3d_stroke_proxy(&mut self, layer_id: &str, mode: Scene3dProxyMode) -> bool {
+        let Some(idx) = self.layer_index(layer_id) else {
+            return false;
+        };
+        let doc_w = self.width;
+        let doc_h = self.height;
+        let canvas_len = (doc_w as usize).saturating_mul(doc_h as usize);
+        if canvas_len == 0 {
+            return false;
+        }
+
+        let layer = &mut self.layers[idx];
+        let Some(s3d) = layer.scene_3d.as_deref_mut() else {
+            return false;
+        };
+        if s3d.missing_asset || s3d.asset.is_none() {
+            return false;
+        }
+        if s3d.active_proxy.is_some() {
+            return true;
+        }
+        if s3d.gbuffer.is_none() {
+            if let Some((rendered, bbox)) = s3d.render_full(doc_w, doc_h) {
+                layer.pixels = Arc::new(rendered);
+                layer.content_bbox = if bbox.2 > 0 && bbox.3 > 0 {
+                    Some((bbox.0, bbox.1, bbox.0 + bbox.2, bbox.1 + bbox.3))
+                } else {
+                    None
+                };
+                layer.content_bbox_dirty = false;
+            }
+        }
+        let Some(gb) = s3d.gbuffer.clone() else {
+            return false;
+        };
+        s3d.ensure_valid_active_sublayer();
+        let Some(active_idx) = s3d.active_sublayer_index() else {
+            return false;
+        };
+        let pw = s3d.paint_width;
+        let ph = s3d.paint_height;
+        let sublayer_id = s3d.paint_layers[active_idx].id.clone();
+
+        let mut other_below_paint = Vec::new();
+        let mut other_above_paint = Vec::new();
+        let saved_rendered_pixels = layer.pixels.clone();
+        let preview_argb = (*saved_rendered_pixels).clone();
+
+        let (proxy_pixels, proxy_base_argb) = match mode {
+            Scene3dProxyMode::Overlay => {
+                composite_paint_sublayers(
+                    &s3d.paint_layers[0..=active_idx],
+                    pw,
+                    ph,
+                    None,
+                    &mut other_below_paint,
+                );
+                composite_paint_sublayers(
+                    &s3d.paint_layers[(active_idx + 1)..],
+                    pw,
+                    ph,
+                    None,
+                    &mut other_above_paint,
+                );
+                (vec![0u32; canvas_len], None)
+            }
+            Scene3dProxyMode::Replace => {
+                composite_paint_sublayers(
+                    &s3d.paint_layers[0..active_idx],
+                    pw,
+                    ph,
+                    None,
+                    &mut other_below_paint,
+                );
+                composite_paint_sublayers(
+                    &s3d.paint_layers[(active_idx + 1)..],
+                    pw,
+                    ph,
+                    None,
+                    &mut other_above_paint,
+                );
+                let mut unlit = vec![0u32; canvas_len];
+                project_paint_sublayer_unlit_to_canvas(
+                    &gb,
+                    s3d.paint_layers[active_idx].pixels.as_slice(),
+                    pw,
+                    ph,
+                    &mut unlit,
+                );
+                let base = unlit.clone();
+                (unlit, Some(base))
+            }
+        };
+
+        layer.pixels = Arc::new(proxy_pixels);
+        layer.content_bbox = None;
+        layer.content_bbox_dirty = true;
+        s3d.active_proxy = Some(Box::new(Active3dStrokeProxy {
+            mode,
+            sublayer_id,
+            saved_rendered_pixels,
+            other_below_paint,
+            other_above_paint,
+            proxy_base_argb,
+            preview_argb,
+        }));
+        true
+    }
+
+    /// 抬笔/提交 3D 代理笔划：
+    /// 1. 将 `layer.pixels` 中的屏幕空间代理笔划回投到激活 UV 自绘子层（含 3D 模型空间对称 `symmetry_x`）；
+    /// 2. 提取实际改动的 64×64 UV 瓦片压入 `HistoryEntry::Scene3dPaintTiles`；
+    /// 3. 局部重合成 `composited_paint`，用 G-Buffer 微秒级刷新 `layer.pixels` 并标脏。
+    pub fn commit_3d_stroke_proxy(
+        &mut self,
+        layer_id: &str,
+        dirty_canvas_rect: Option<(u32, u32, u32, u32)>,
+        history_limit: usize,
+    ) -> bool {
+        let Some(idx) = self.layer_index(layer_id) else {
+            return false;
+        };
+        let (tile_delta_opt, refresh_rect) = {
+            let layer = &mut self.layers[idx];
+            let Some(s3d) = layer.scene_3d.as_deref_mut() else {
+                return false;
+            };
+            let Some(proxy) = s3d.active_proxy.take() else {
+                return false;
+            };
+            let proxy_argb = std::mem::replace(&mut layer.pixels, proxy.saved_rendered_pixels);
+            let Some(gb) = s3d.gbuffer.clone() else {
+                return false;
+            };
+            let Some(sub_idx) = s3d
+                .paint_layers
+                .iter()
+                .position(|p| p.id == proxy.sublayer_id)
+                .or_else(|| s3d.active_sublayer_index())
+            else {
+                return false;
+            };
+            let pw = s3d.paint_width;
+            let ph = s3d.paint_height;
+            let sublayer_id = s3d.paint_layers[sub_idx].id.clone();
+            let symmetry_x = s3d.params.symmetry_x;
+
+            let before_sub_pixels = s3d.paint_layers[sub_idx].pixels.clone();
+            let uv_dirty = {
+                let target = Arc::make_mut(&mut s3d.paint_layers[sub_idx].pixels);
+                bake_screen_proxy_to_paint_sublayer(
+                    &gb,
+                    proxy_argb.as_slice(),
+                    proxy.proxy_base_argb.as_deref(),
+                    proxy.mode,
+                    dirty_canvas_rect.or(Some(gb.bbox)),
+                    symmetry_x,
+                    target,
+                    pw,
+                    ph,
+                )
+            };
+
+            let tiles = if let Some(uv_rect) = uv_dirty {
+                extract_changed_uv_tiles(
+                    before_sub_pixels.as_slice(),
+                    s3d.paint_layers[sub_idx].pixels.as_slice(),
+                    pw,
+                    ph,
+                    uv_rect,
+                )
+            } else {
+                Vec::new()
+            };
+            drop(before_sub_pixels);
+
+            if !tiles.is_empty() {
+                if let Some(uv_rect) = uv_dirty {
+                    s3d.recomposite_paint_layers(Some(uv_rect));
+                } else {
+                    s3d.recomposite_paint_layers(None);
+                }
+                let pixels = Arc::make_mut(&mut layer.pixels);
+                layer.pixel_gen = alloc_pixel_gen();
+                let rect = s3d.recomposite_from_gbuffer(pixels, Some(gb.bbox));
+                layer.content_bbox = if gb.bbox.2 > 0 && gb.bbox.3 > 0 {
+                    Some((
+                        gb.bbox.0,
+                        gb.bbox.1,
+                        gb.bbox.0 + gb.bbox.2,
+                        gb.bbox.1 + gb.bbox.3,
+                    ))
+                } else {
+                    None
+                };
+                layer.content_bbox_dirty = false;
+                layer.thumb_dirty = true;
+                (
+                    Some(Scene3dPaintTileDelta {
+                        layer_id: layer_id.to_string(),
+                        sublayer_id,
+                        width: pw,
+                        height: ph,
+                        tiles,
+                        revision: 0,
+                    }),
+                    rect.or(Some(gb.bbox)),
+                )
+            } else {
+                // 笔划未落在模型上或未产生像素变化：已还原原渲染像素
+                (None, dirty_canvas_rect.or(Some(gb.bbox)))
+            }
+        };
+
+        let committed = if let Some(delta) = tile_delta_opt {
+            self.push_scene3d_paint_tiles_undo(delta, history_limit);
+            true
+        } else {
+            false
+        };
+        if let Some((x, y, w, h)) = refresh_rect {
+            if w > 0 && h > 0 {
+                self.mark_layer_changed_rect(
+                    layer_id,
+                    x as i32,
+                    y as i32,
+                    (x + w) as i32,
+                    (y + h) as i32,
+                    committed,
+                );
+            }
+        }
+        committed
+    }
+
+    /// 取消进行中的 3D 代理笔划，无损恢复落笔前的渲染帧像素。
+    pub fn cancel_3d_stroke_proxy(&mut self, layer_id: &str) -> bool {
+        let Some(idx) = self.layer_index(layer_id) else {
+            return false;
+        };
+        let refresh_rect = {
+            let layer = &mut self.layers[idx];
+            let Some(s3d) = layer.scene_3d.as_deref_mut() else {
+                return false;
+            };
+            let Some(proxy) = s3d.active_proxy.take() else {
+                return false;
+            };
+            layer.pixels = proxy.saved_rendered_pixels;
+            s3d.gbuffer.as_ref().map(|g| g.bbox)
+        };
+        if let Some((x, y, w, h)) = refresh_rect {
+            if w > 0 && h > 0 {
+                self.mark_layer_changed_rect(
+                    layer_id,
+                    x as i32,
+                    y as i32,
+                    (x + w) as i32,
+                    (y + h) as i32,
+                    false,
+                );
+            }
+        } else {
+            self.mark_changed(false);
+        }
+        true
+    }
+
     pub fn restore_snapshot(&mut self, snap: HistorySnapshot) {
         self.tile_undo_recorder = None;
         let dim_changed = self.width != snap.width || self.height != snap.height;
@@ -2332,6 +3140,7 @@ impl LiveDocument {
                 overflow: l.overflow,
                 text: l.text,
                 text_box_size: l.text_box_size,
+                scene_3d: l.scene_3d,
                 thumbnail_url: mem_images::blank_placeholder(),
                 thumb_dirty: true,
                 content_bbox: None,
@@ -2394,6 +3203,23 @@ impl LiveDocument {
                 let _ = self.apply_perspective_delta(delta);
                 true
             }
+            HistoryEntry::Scene3dMeta(delta) => match self.apply_scene3d_meta_delta(delta) {
+                Ok(_) => true,
+                Err(unapplied) => {
+                    self.undo_stack.push_back(HistoryEntry::Scene3dMeta(unapplied));
+                    false
+                }
+            },
+            HistoryEntry::Scene3dPaintTiles(delta) => {
+                match self.apply_scene3d_paint_tile_delta(delta) {
+                    Ok(_) => true,
+                    Err(unapplied) => {
+                        self.undo_stack
+                            .push_back(HistoryEntry::Scene3dPaintTiles(unapplied));
+                        false
+                    }
+                }
+            }
         }
     }
 
@@ -2438,6 +3264,23 @@ impl LiveDocument {
             HistoryEntry::Perspective(delta) => {
                 let swapped = self.apply_perspective_delta(delta);
                 HistoryEntry::Perspective(swapped)
+            }
+            HistoryEntry::Scene3dMeta(delta) => match self.apply_scene3d_meta_delta(delta) {
+                Ok(swapped) => HistoryEntry::Scene3dMeta(swapped),
+                Err(unapplied) => {
+                    self.undo_stack.push_back(HistoryEntry::Scene3dMeta(unapplied));
+                    return false;
+                }
+            },
+            HistoryEntry::Scene3dPaintTiles(delta) => {
+                match self.apply_scene3d_paint_tile_delta(delta) {
+                    Ok(swapped) => HistoryEntry::Scene3dPaintTiles(swapped),
+                    Err(unapplied) => {
+                        self.undo_stack
+                            .push_back(HistoryEntry::Scene3dPaintTiles(unapplied));
+                        return false;
+                    }
+                }
             }
         };
         self.redo_stack.push(redo_entry);
@@ -2488,6 +3331,23 @@ impl LiveDocument {
                 let swapped = self.apply_perspective_delta(delta);
                 HistoryEntry::Perspective(swapped)
             }
+            HistoryEntry::Scene3dMeta(delta) => match self.apply_scene3d_meta_delta(delta) {
+                Ok(swapped) => HistoryEntry::Scene3dMeta(swapped),
+                Err(unapplied) => {
+                    self.redo_stack.push(HistoryEntry::Scene3dMeta(unapplied));
+                    return false;
+                }
+            },
+            HistoryEntry::Scene3dPaintTiles(delta) => {
+                match self.apply_scene3d_paint_tile_delta(delta) {
+                    Ok(swapped) => HistoryEntry::Scene3dPaintTiles(swapped),
+                    Err(unapplied) => {
+                        self.redo_stack
+                            .push(HistoryEntry::Scene3dPaintTiles(unapplied));
+                        return false;
+                    }
+                }
+            }
         };
         self.undo_stack.push_back(undo_entry);
         while self.undo_stack.len() > limit {
@@ -2507,7 +3367,13 @@ impl LiveDocument {
         height: u32,
         l: &'a LiveLayer,
     ) -> PreparedLayer<'a> {
-        let source = if let Some(tp) = active_text_preview.as_ref() {
+        let source = if let Some(proxy) = l
+            .scene_3d
+            .as_ref()
+            .and_then(|s| s.active_proxy.as_deref())
+        {
+            LayerPixelSource::Direct(proxy.preview_argb.as_slice())
+        } else if let Some(tp) = active_text_preview.as_ref() {
             if tp.editing_layer_id.as_deref() == Some(l.id.as_str()) {
                 LayerPixelSource::TextBitmap {
                     bitmap: &tp.bitmap,
@@ -2875,6 +3741,29 @@ impl LiveDocument {
         let y1 = (ry1 as usize).min(h);
 
         if x0 < x1 && y0 < y1 {
+            // 若存在正在 3D 代理绘制中的图层，仅在脏矩形内用 G-Buffer 即时合成实时预览缓冲。
+            let dirty_u32 = (x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32);
+            for l in &mut self.layers {
+                if let Some(s3d) = l.scene_3d.as_deref_mut() {
+                    if let (Some(gb), Some(proxy)) =
+                        (s3d.gbuffer.as_ref(), s3d.active_proxy.as_deref_mut())
+                    {
+                        composite_stroke_proxy_with_gbuffer(
+                            gb,
+                            l.pixels.as_slice(),
+                            proxy.mode,
+                            Some(proxy.other_below_paint.as_slice()),
+                            Some(proxy.other_above_paint.as_slice()),
+                            s3d.paint_width,
+                            s3d.paint_height,
+                            &s3d.params,
+                            &mut proxy.preview_argb,
+                            Some(dirty_u32),
+                        );
+                    }
+                }
+            }
+
             let dirty_w = x1 - x0;
             let dirty_h = y1 - y0;
             let use_parallel = parallel_dirty_region(dirty_w, dirty_h);
@@ -2889,7 +3778,13 @@ impl LiveDocument {
                     .active_text_preview
                     .as_ref()
                     .and_then(|tp| tp.editing_layer_id.as_deref())
-                    .is_some_and(|id| id != self.selected_layer_id);
+                    .is_some_and(|id| id != self.selected_layer_id)
+                || self.layers.iter().any(|l| {
+                    l.id != self.selected_layer_id
+                        && l.scene_3d
+                            .as_ref()
+                            .is_some_and(|s| s.active_proxy.is_some())
+                });
 
             let tier_active_idx = if preview_on_other_layer {
                 None
@@ -4870,8 +5765,39 @@ impl LiveDocument {
         if self.layers[idx].locked {
             return false;
         }
+        let is_3d_layer = self.layers[idx].scene_3d.is_some();
+        let layer_id = self.layers[idx].id.clone();
+        if is_3d_layer {
+            if self.layers[idx]
+                .scene_3d
+                .as_ref()
+                .is_some_and(|s| s.missing_asset || s.asset.is_none())
+            {
+                return false;
+            }
+        }
         let sample_pixels = if sample_all_layers {
             Some(self.composite_argb())
+        } else if is_3d_layer {
+            // 3D 图层单层取样时，基于激活自绘子层的无光照投影判定边界，避免被光照二分阴影割裂填色区域
+            let w = self.width;
+            let h = self.height;
+            let mut unlit = vec![0u32; (w as usize).saturating_mul(h as usize)];
+            if let Some(s3d) = self.layers[idx].scene_3d.as_deref_mut() {
+                if s3d.gbuffer.is_none() {
+                    let _ = s3d.render_full(w, h);
+                }
+                if let (Some(gb), Some(sub_idx)) = (s3d.gbuffer.as_ref(), s3d.active_sublayer_index()) {
+                    project_paint_sublayer_unlit_to_canvas(
+                        gb,
+                        s3d.paint_layers[sub_idx].pixels.as_slice(),
+                        s3d.paint_width,
+                        s3d.paint_height,
+                        &mut unlit,
+                    );
+                }
+            }
+            Some(unlit)
         } else {
             None
         };
@@ -4885,6 +5811,10 @@ impl LiveDocument {
         } else {
             None
         };
+
+        if is_3d_layer && !self.begin_3d_stroke_proxy(&layer_id, Scene3dProxyMode::Overlay) {
+            return false;
+        }
 
         let patch = flood_fill_patch(
             self.width as i32,
@@ -4903,9 +5833,14 @@ impl LiveDocument {
             antialias_level.clamp(0, 9),
         );
         if patch.width <= 0 || patch.height <= 0 || patch.pixels.is_empty() {
+            if is_3d_layer {
+                self.cancel_3d_stroke_proxy(&layer_id);
+            }
             return false;
         }
-        self.push_undo(history_limit);
+        if !is_3d_layer {
+            self.push_undo(history_limit);
+        }
         let w = self.width as usize;
         let dst_pixels = self.layers[idx].pixels_mut();
         for py in 0..patch.height as usize {
@@ -4921,6 +5856,18 @@ impl LiveDocument {
                 dst_pixels[(cy as usize) * w + (cx as usize)] =
                     patch.pixels[py * (patch.width as usize) + px];
             }
+        }
+        if is_3d_layer {
+            let px0 = patch.left.max(0) as u32;
+            let py0 = patch.top.max(0) as u32;
+            let px1 = (patch.left + patch.width).clamp(0, self.width as i32) as u32;
+            let py1 = (patch.top + patch.height).clamp(0, self.height as i32) as u32;
+            let dirty = if px0 < px1 && py0 < py1 {
+                Some((px0, py0, px1 - px0, py1 - py0))
+            } else {
+                None
+            };
+            return self.commit_3d_stroke_proxy(&layer_id, dirty, history_limit);
         }
         self.layers[idx].overflow = None;
         self.layers[idx].thumb_dirty = true;
@@ -4991,13 +5938,24 @@ impl LiveDocument {
         shift_constrained: bool,
         history_limit: usize,
     ) -> bool {
-        let Some(layer_id) = self
+        let Some((layer_id, is_3d_layer, missing_3d)) = self
             .selected_layer()
             .filter(|l| !l.locked && l.text.is_none())
-            .map(|l| l.id.clone())
+            .map(|l| {
+                (
+                    l.id.clone(),
+                    l.scene_3d.is_some(),
+                    l.scene_3d
+                        .as_ref()
+                        .is_some_and(|s| s.missing_asset || s.asset.is_none()),
+                )
+            })
         else {
             return false;
         };
+        if missing_3d {
+            return false;
+        }
         let creative_variant = match variant {
             ShapeVariant::Rectangle => ShapeToolVariant::Rectangle,
             ShapeVariant::Ellipse => ShapeToolVariant::Ellipse,
@@ -5013,7 +5971,18 @@ impl LiveDocument {
         if check_pts.len() < 2 {
             return false;
         }
-        self.push_undo(history_limit);
+        if is_3d_layer {
+            let mode = if erase {
+                Scene3dProxyMode::Replace
+            } else {
+                Scene3dProxyMode::Overlay
+            };
+            if !self.begin_3d_stroke_proxy(&layer_id, mode) {
+                return false;
+            }
+        } else {
+            self.push_undo(history_limit);
+        }
         if filled && variant != ShapeVariant::Line {
             let poly = ShapeGenerator::build_fill_polygon(start, effective_end, creative_variant, false);
             if poly.len() >= 3 {
@@ -5047,6 +6016,14 @@ impl LiveDocument {
                             sel_len,
                         ) != 0
                     };
+                    if is_3d_layer {
+                        if ok {
+                            return self.commit_3d_stroke_proxy(&layer_id, None, history_limit);
+                        } else {
+                            self.cancel_3d_stroke_proxy(&layer_id);
+                            return false;
+                        }
+                    }
                     self.layers[idx].overflow = None;
                     self.layers[idx].thumb_dirty = true;
                     self.mark_active_layer_changed(true);
@@ -5083,6 +6060,9 @@ impl LiveDocument {
             );
         }
         self.draw_brush_points_with_hollow(&layer_id, &batch, color_argb, params, erase, None);
+        if is_3d_layer {
+            return self.commit_3d_stroke_proxy(&layer_id, None, history_limit);
+        }
         true
     }
 
@@ -5099,16 +6079,42 @@ impl LiveDocument {
             self.curve_pen.clear();
             return false;
         }
-        let Some(layer_id) = self.selected_layer().filter(|l| !l.locked).map(|l| l.id.clone()) else {
+        let Some((layer_id, is_3d_layer, missing_3d)) = self
+            .selected_layer()
+            .filter(|l| !l.locked)
+            .map(|l| {
+                (
+                    l.id.clone(),
+                    l.scene_3d.is_some(),
+                    l.scene_3d
+                        .as_ref()
+                        .is_some_and(|s| s.missing_asset || s.asset.is_none()),
+                )
+            })
+        else {
             return false;
         };
+        if missing_3d {
+            return false;
+        }
         let bounds = CanvasBounds::new(self.width as f64, self.height as f64);
         let sampled = self.curve_pen.sample_path(Some(bounds));
         if sampled.len() < 2 {
             self.curve_pen.clear();
             return false;
         }
-        self.push_undo(history_limit);
+        if is_3d_layer {
+            let mode = if erase {
+                Scene3dProxyMode::Replace
+            } else {
+                Scene3dProxyMode::Overlay
+            };
+            if !self.begin_3d_stroke_proxy(&layer_id, mode) {
+                return false;
+            }
+        } else {
+            self.push_undo(history_limit);
+        }
         let base_r = (stroke_width * 0.5).max(0.5);
         let params = BrushDrawParams::from_preset(preset);
         let mut batch = Vec::new();
@@ -5139,6 +6145,9 @@ impl LiveDocument {
         }
         self.draw_brush_points_with_hollow(&layer_id, &batch, color_argb, params, erase, None);
         self.curve_pen.clear();
+        if is_3d_layer {
+            return self.commit_3d_stroke_proxy(&layer_id, None, history_limit);
+        }
         true
     }
 
@@ -5154,19 +6163,41 @@ impl LiveDocument {
         if self.vector_pen.anchors.len() < 2 {
             return false;
         }
-        let Some(layer_id) = self
+        let Some((layer_id, is_3d_layer, missing_3d)) = self
             .selected_layer()
             .filter(|l| !l.locked && l.text.is_none())
-            .map(|l| l.id.clone())
+            .map(|l| {
+                (
+                    l.id.clone(),
+                    l.scene_3d.is_some(),
+                    l.scene_3d
+                        .as_ref()
+                        .is_some_and(|s| s.missing_asset || s.asset.is_none()),
+                )
+            })
         else {
             return false;
         };
+        if missing_3d {
+            return false;
+        }
         let step = (stroke_width * 0.25).clamp(1.0, 3.0);
         let pts = self.vector_pen.sample_path_points(step);
         if pts.len() < 2 {
             return false;
         }
-        self.push_undo(history_limit);
+        if is_3d_layer {
+            let mode = if erase {
+                Scene3dProxyMode::Replace
+            } else {
+                Scene3dProxyMode::Overlay
+            };
+            if !self.begin_3d_stroke_proxy(&layer_id, mode) {
+                return false;
+            }
+        } else {
+            self.push_undo(history_limit);
+        }
         let radius = (stroke_width * 0.5).max(0.5) as f32;
         let params = BrushDrawParams::from_preset(preset);
         let mut batch = Vec::new();
@@ -5194,6 +6225,9 @@ impl LiveDocument {
             );
         }
         self.draw_brush_points_with_hollow(&layer_id, &batch, color_argb, params, erase, None);
+        if is_3d_layer {
+            return self.commit_3d_stroke_proxy(&layer_id, None, history_limit);
+        }
         true
     }
 
@@ -5209,20 +6243,42 @@ impl LiveDocument {
         if self.vector_pen.anchors.len() < 3 {
             return false;
         }
-        let Some(layer_id) = self
+        let Some((layer_id, is_3d_layer, missing_3d)) = self
             .selected_layer()
             .filter(|l| !l.locked && l.text.is_none())
-            .map(|l| l.id.clone())
+            .map(|l| {
+                (
+                    l.id.clone(),
+                    l.scene_3d.is_some(),
+                    l.scene_3d
+                        .as_ref()
+                        .is_some_and(|s| s.missing_asset || s.asset.is_none()),
+                )
+            })
         else {
             return false;
         };
+        if missing_3d {
+            return false;
+        }
         let mut temp = self.vector_pen.clone();
         temp.closed = true;
         let poly = temp.sample_path_points(1.5);
         if poly.len() < 3 {
             return false;
         }
-        self.push_undo(history_limit);
+        if is_3d_layer {
+            let mode = if erase {
+                Scene3dProxyMode::Replace
+            } else {
+                Scene3dProxyMode::Overlay
+            };
+            if !self.begin_3d_stroke_proxy(&layer_id, mode) {
+                return false;
+            }
+        } else {
+            self.push_undo(history_limit);
+        }
         let mut verts = Vec::with_capacity(poly.len() * 2);
         for p in poly {
             verts.push(p.x as f32);
@@ -5253,6 +6309,14 @@ impl LiveDocument {
                     sel_len,
                 ) != 0
             };
+            if is_3d_layer {
+                if ok {
+                    return self.commit_3d_stroke_proxy(&layer_id, None, history_limit);
+                } else {
+                    self.cancel_3d_stroke_proxy(&layer_id);
+                    return false;
+                }
+            }
             self.layers[idx].overflow = None;
             self.layers[idx].thumb_dirty = true;
             self.mark_active_layer_changed(true);
@@ -7008,6 +8072,8 @@ impl LiveDocument {
                 clipping_mask: l.clipping_mask,
                 blend_mode: l.blend_mode.clone(),
                 is_text: l.text.is_some(),
+                is_3d: l.scene_3d.is_some(),
+                scene3d_missing_asset: l.scene_3d.as_ref().is_some_and(|s| s.missing_asset),
                 thumbnail_url: l.thumbnail_url.clone(),
             })
             .collect()

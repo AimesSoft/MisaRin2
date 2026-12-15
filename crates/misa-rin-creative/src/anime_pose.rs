@@ -753,7 +753,7 @@ pub struct DecodedTexture {
 
 impl DecodedTexture {
     #[inline]
-    fn sample_bilinear_rgb(&self, uv: Vec2) -> Vec3 {
+    pub(crate) fn sample_bilinear_rgb(&self, uv: Vec2) -> Vec3 {
         if self.width == 0 || self.height == 0 || self.rgba.is_empty() {
             return Vec3::ONE;
         }
@@ -784,12 +784,61 @@ impl DecodedTexture {
         let c1 = c01.lerp(c11, tx);
         c0.lerp(c1, ty)
     }
+
+    #[inline]
+    pub(crate) fn sample_bilinear_rgba(&self, uv: Vec2) -> [f32; 4] {
+        if self.width == 0 || self.height == 0 || self.rgba.is_empty() {
+            return [0.0, 0.0, 0.0, 0.0];
+        }
+        let u = uv.x.rem_euclid(1.0);
+        let v = uv.y.rem_euclid(1.0);
+        let fx = u * (self.width as f32 - 1.0);
+        let fy = v * (self.height as f32 - 1.0);
+        let x0 = (fx.floor() as u32).min(self.width - 1);
+        let y0 = (fy.floor() as u32).min(self.height - 1);
+        let x1 = (x0 + 1).min(self.width - 1);
+        let y1 = (y0 + 1).min(self.height - 1);
+        let tx = fx - x0 as f32;
+        let ty = fy - y0 as f32;
+
+        let fetch = |x: u32, y: u32| -> [f32; 4] {
+            let idx = ((y * self.width + x) * 4) as usize;
+            let a = self.rgba[idx + 3] as f32 / 255.0;
+            [
+                (self.rgba[idx] as f32 / 255.0) * a,
+                (self.rgba[idx + 1] as f32 / 255.0) * a,
+                (self.rgba[idx + 2] as f32 / 255.0) * a,
+                a,
+            ]
+        };
+        let c00 = fetch(x0, y0);
+        let c10 = fetch(x1, y0);
+        let c01 = fetch(x0, y1);
+        let c11 = fetch(x1, y1);
+        let mut p = [0.0f32; 4];
+        for i in 0..4 {
+            let r0 = c00[i] + (c10[i] - c00[i]) * tx;
+            let r1 = c01[i] + (c11[i] - c01[i]) * tx;
+            p[i] = r0 + (r1 - r0) * ty;
+        }
+        if p[3] > 1e-5 {
+            let inv = 1.0 / p[3];
+            [
+                (p[0] * inv).clamp(0.0, 1.0),
+                (p[1] * inv).clamp(0.0, 1.0),
+                (p[2] * inv).clamp(0.0, 1.0),
+                p[3].clamp(0.0, 1.0),
+            ]
+        } else {
+            [0.0, 0.0, 0.0, 0.0]
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
-struct MorphTargetData {
-    positions: Vec<Vec3>,
-    normals: Vec<Vec3>,
+pub(crate) struct MorphTargetData {
+    pub(crate) positions: Vec<Vec3>,
+    pub(crate) normals: Vec<Vec3>,
 }
 
 fn is_body_morph(name: &str) -> bool {
@@ -934,14 +983,14 @@ struct SkeletonNode {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct DualQuat {
-    real: Quat,
-    dual: Quat,
+pub(crate) struct DualQuat {
+    pub(crate) real: Quat,
+    pub(crate) dual: Quat,
 }
 
 impl DualQuat {
     #[inline]
-    fn from_rigid_mat4(m: Mat4) -> Self {
+    pub(crate) fn from_rigid_mat4(m: Mat4) -> Self {
         let r = Quat::from_mat4(&m).normalize();
         let t = m.w_axis.truncate();
         let qt = Quat::from_xyzw(t.x, t.y, t.z, 0.0);
@@ -950,7 +999,7 @@ impl DualQuat {
     }
 
     #[inline]
-    fn transform_point_and_normal(self, p: Vec3, n: Vec3) -> (Vec3, Vec3) {
+    pub(crate) fn transform_point_and_normal(self, p: Vec3, n: Vec3) -> (Vec3, Vec3) {
         let tq = self.dual * self.real.conjugate();
         let t = Vec3::new(tq.x, tq.y, tq.z) * 2.0;
         let wp = self.real.mul_vec3(p) + t;
@@ -960,7 +1009,7 @@ impl DualQuat {
 }
 
 #[inline]
-fn is_rigid_mat4(m: &Mat4) -> bool {
+pub(crate) fn is_rigid_mat4(m: &Mat4) -> bool {
     let c0 = m.x_axis.truncate();
     let c1 = m.y_axis.truncate();
     let c2 = m.z_axis.truncate();
@@ -973,7 +1022,7 @@ fn is_rigid_mat4(m: &Mat4) -> bool {
 }
 
 #[inline]
-fn blend_dual_quats(dqs: &[DualQuat], joints: [u16; 4], weights: [f32; 4]) -> DualQuat {
+pub(crate) fn blend_dual_quats(dqs: &[DualQuat], joints: [u16; 4], weights: [f32; 4]) -> DualQuat {
     let len = dqs.len();
     let mut ref_idx = 0usize;
     let mut max_w = -1.0f32;
@@ -2020,7 +2069,7 @@ pub fn resolve_anime_lighting(
 }
 
 #[inline]
-fn light_dir_from_angles(az_deg: f32, el_deg: f32) -> Vec3 {
+pub(crate) fn light_dir_from_angles(az_deg: f32, el_deg: f32) -> Vec3 {
     let az = az_deg.to_radians();
     let el = el_deg.to_radians();
     let ce = el.cos();
@@ -2728,7 +2777,7 @@ fn render_anime_pose_rgba_internal(
 }
 
 #[inline]
-fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+pub(crate) fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     if (e1 - e0).abs() < 1e-8 {
         return if x >= e1 { 1.0 } else { 0.0 };
     }
@@ -2762,7 +2811,7 @@ fn locate_desc_interval(axis: &[f32], value: f32) -> (usize, usize, f32) {
     (last, last, 0.0)
 }
 
-fn evaluate_grid_6x7_weights(
+pub(crate) fn evaluate_grid_6x7_weights(
     yaw_deg: f32,
     pitch_deg: f32,
     strength: f32,
@@ -2800,7 +2849,7 @@ fn evaluate_grid_6x7_weights(
     }
 }
 
-fn evaluate_classic_rbf_weights(
+pub(crate) fn evaluate_classic_rbf_weights(
     yaw_deg: f32,
     pitch_deg: f32,
     sigma_deg: f32,
@@ -2841,7 +2890,7 @@ fn evaluate_classic_rbf_weights(
     }
 }
 
-fn evaluate_anime_feature_weights(
+pub(crate) fn evaluate_anime_feature_weights(
     yaw_deg: f32,
     strength: f32,
     eye_counter_persp: f32,
@@ -2866,7 +2915,7 @@ fn evaluate_anime_feature_weights(
 }
 
 /// 1:1 复刻 `algorithms.js:createProceduralFaceSdfTexture`（256×256 单通道阈值图）
-fn build_procedural_face_sdf(size: u32) -> Vec<f32> {
+pub(crate) fn build_procedural_face_sdf(size: u32) -> Vec<f32> {
     let mut data = vec![0.5f32; (size * size) as usize];
     for iy in 0..size {
         let v = iy as f32 / (size - 1) as f32;
@@ -2896,6 +2945,17 @@ fn build_procedural_face_sdf(size: u32) -> Vec<f32> {
         }
     }
     data
+}
+
+#[inline]
+pub(crate) fn sample_face_sdf(sdf: &[f32], size: u32, u: f32, v: f32) -> f32 {
+    if size == 0 || sdf.is_empty() {
+        return 0.5;
+    }
+    let s = size as f32;
+    let x = (u.clamp(0.0, 1.0) * (s - 1.0)) as u32;
+    let y = (v.clamp(0.0, 1.0) * (s - 1.0)) as u32;
+    sdf[(y * size + x) as usize]
 }
 
 // --- GLB 二进制访问器解析辅助 ---

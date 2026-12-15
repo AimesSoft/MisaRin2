@@ -4,6 +4,7 @@
 
 use crate::dialogs::{filter_params_controls, filter_params_controls_props};
 use crate::plugin_ui::{plugin_floating_cards_overlay, plugin_floating_cards_overlay_props};
+use crate::scene3d_ui::{scene3d_overlay_bar, scene3d_overlay_bar_props};
 use crate::state::StudioDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{self, CanvasTool, FilterKind};
@@ -212,6 +213,11 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                 Watch(value: app.filter_session.active) => draft.filter_panel_collapsed.set(false)
                 if app.filter_session.active {
                     filter_floating_panel(app: app)
+                }
+
+                // 3.5 Generic 3D Layer contextual launcher strip & collapsible inspector
+                if app.active_scene3d.active && !app.free_transform.active && !app.filter_session.active {
+                    scene3d_overlay_bar(app: app)
                 }
 
                 // 4. Manga Horizontal / Vertical Text Tool lightweight WYSIWYG session strip

@@ -130,10 +130,13 @@ fn plugin_discovery_icons_persistence_and_install_uninstall() {
             .expect("cube-3d-text SVG 图标应光栅化为 PNG 并注册到 mem_images");
         assert!(cube_icon.starts_with(b"\x89PNG"));
 
-        // Verify seamless menu slot integration (reference + text, NOT dumped in plugins)
+        // Verify seamless menu slot integration (reference + text, NEVER dumped in "plugins")
         assert!(plugins.has_menu_reference, "MC 3D 插件应集成到参考图像菜单与面板");
         assert!(plugins.has_menu_text, "3D 艺术字插件应集成到文本工具栏与工具菜单");
-        assert!(!plugins.has_menu_plugins, "官方插件不应塞入「插件」菜单");
+        assert!(
+            plugins.enabled_menus.iter().all(|m| m.target_menu != "plugins"),
+            "任何插件都不应塞入「插件」菜单"
+        );
         assert!(
             plugins
                 .enabled_menus
@@ -237,7 +240,16 @@ globalThis.__misarinPlugins["sample-ext"] = {
         assert_eq!(installed.source, PluginSource::User);
         assert!(installed.enabled);
         assert!(!mem_images::is_blank_placeholder(&installed.icon_url));
-        assert!(engine.state().plugins.has_menu_plugins, "未指定 target_menu 的插件应默认回退至插件菜单");
+        assert!(
+            engine.state().plugins.has_menu_tools
+                && engine
+                    .state()
+                    .plugins
+                    .enabled_menus
+                    .iter()
+                    .all(|m| m.target_menu != "plugins"),
+            "未指定 target_menu 的插件应无缝归入「工具」菜单，而非「插件」菜单"
+        );
 
         // Uninstall user plugin cleanly.
         engine.uninstall_plugin("sample-ext".into()).unwrap();
@@ -801,7 +813,7 @@ fn live_plugin_store_fetch_install_and_hot_reload() {
     let plugins = &engine.state().plugins;
     assert!(plugins.has_menu_reference);
     assert!(plugins.has_menu_text);
-    assert!(!plugins.has_menu_plugins);
+    assert!(plugins.enabled_menus.iter().all(|m| m.target_menu != "plugins"));
     assert!(
         engine.state().bedrock.animations.len() == 42,
         "安装 MC 3D 插件后应立即热重载 42 组内置动作"

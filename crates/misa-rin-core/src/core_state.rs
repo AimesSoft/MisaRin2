@@ -17,7 +17,7 @@ use misa_rin_creative::{
     next_word_offset, prev_char_offset, prev_word_offset, utf16_offset_to_utf8,
     utf8_offset_to_utf16, word_bounds_at, CanvasBounds, CurvePenPath,
     PerspectiveGuide, PerspectiveGuideMode as CreativePerspectiveMode, Point2, Rect2D,
-    RenderedTextBitmap, ShapeGenerator, ShapeToolVariant, SplatterSprayEngine,
+    RenderedTextBitmap, Scene3dProxyMode, ShapeGenerator, ShapeToolVariant, SplatterSprayEngine,
     StrokeStabilizer, TextEngine, TextHandleKind, TextLayoutGeometry, VirtualPressure,
 };
 #[cfg(not(target_family = "wasm"))]
@@ -105,6 +105,9 @@ use crate::{
         is_valid_plugin_id, sanitize_brush_pack_id, PendingBrushPackageImport, PluginManager,
     },
     plugin_store::sha256_hex,
+    scene3d_layer::{
+        empty_active_scene3d_state, Scene3dCameraDragSession, Scene3dMetaSnapshot,
+    },
     text_editor::{
         handle_kind_str, is_corner_handle, normalize_rotation_deg, resize_anchor_local,
         solve_origin_for_fixed_anchor, TextBoxHit, TextDraftSnapshot, TextEditorState,
@@ -3244,6 +3247,14 @@ pub struct CoreState {
     pub pending_perspective_undo: Option<PendingPerspectiveTransaction>,
     /// Active continuous text style/rotation slider drag transaction.
     pub pending_text_draft_undo: Option<PendingTextDraftTransaction>,
+    /// 3D 图层画布悬浮条「旋转视角 / 绘制模式」开关。
+    pub scene3d_orbit_mode: bool,
+    /// 3D 图层画布悬浮条的详情/子层抽屉展开开关。
+    pub scene3d_panel_expanded: bool,
+    /// 当前正在进行的 3D 图层相机拖拽会话（`LayerAdjust` 或 `scene3d_orbit_mode`）。
+    pub scene3d_camera_drag: Option<Scene3dCameraDragSession>,
+    /// 3D 相机滑块预览起始快照（`scene3d_preview_camera` -> `scene3d_commit_camera` 合并为单条 Undo）。
+    pub scene3d_preview_initial_meta: Option<(String, Scene3dMetaSnapshot)>,
     /// Photoshop-style Actions library, recorder, async playback & batch runtime.
     pub actions: crate::actions::ActionsRuntime,
     /// External plugins manager & sandboxed JS runtime.
@@ -3747,6 +3758,10 @@ impl CoreState {
             pending_opacity_undo: None,
             pending_perspective_undo: None,
             pending_text_draft_undo: None,
+            scene3d_orbit_mode: false,
+            scene3d_panel_expanded: false,
+            scene3d_camera_drag: None,
+            scene3d_preview_initial_meta: None,
             actions,
             plugins,
             floating_cards: Vec::new(),
@@ -8534,13 +8549,32 @@ impl CoreState {
 
         // Temporary hold shortcuts:
         // - Space -> Hand (except while repositioning a VectorPen anchor during drag)
-        // - Alt -> Eyedropper (disabled for VectorPen Convert Point & SelectionPen Add/Erase toggle)
+        // - Alt -> Eyedropper (disabled for VectorPen Convert Point, SelectionPen Add/Erase toggle,
+        //   and 3D layer camera orbit/zoom mode where Alt adjusts camera distance)
         let vector_pen_dragging = self.active_tool == CanvasTool::VectorPen
             && self.active_doc().vector_pen.drag.is_some();
+        let active_is_3d_layer = self
+            .active_doc()
+            .selected_layer()
+            .is_some_and(|l| l.scene_3d.is_some());
+        let scene3d_camera_mode = self.scene3d_camera_drag.is_some()
+            || (active_is_3d_layer
+                && (self.active_tool == CanvasTool::LayerAdjust
+                    || (self.scene3d_orbit_mode
+                        && !matches!(
+                            self.active_tool,
+                            CanvasTool::Hand
+                                | CanvasTool::Rotate
+                                | CanvasTool::Eyedropper
+                                | CanvasTool::Selection
+                                | CanvasTool::SelectionPen
+                                | CanvasTool::MagicWand
+                                | CanvasTool::Text
+                        ))));
         let alt_reserved_by_tool = matches!(
             self.active_tool,
             CanvasTool::VectorPen | CanvasTool::SelectionPen
-        );
+        ) || scene3d_camera_mode;
         let effective_tool = if (modifiers & MOD_SPACE) != 0 && !vector_pen_dragging {
             CanvasTool::Hand
         } else if (modifiers & MOD_ALT) != 0 && !alt_reserved_by_tool {
@@ -8572,7 +8606,9 @@ impl CoreState {
         };
         let mut uses_pressure = source.enabled();
         let mut promoted_start = None;
-        if matches!(effective_tool, CanvasTool::Pen | CanvasTool::Eraser) {
+        if matches!(effective_tool, CanvasTool::Pen | CanvasTool::Eraser)
+            && !(scene3d_camera_mode && (modifiers & MOD_SPACE) == 0)
+        {
             let position = Point2::new(x, y);
             if kind == POINTER_DOWN
                 && matches!(device_type, DEVICE_MOUSE | DEVICE_TOUCH)
@@ -8816,7 +8852,8 @@ impl CoreState {
 
         if kind != POINTER_MOVE {
             let active_now = self.active_doc().active_stroke.is_some()
-                || self.active_doc().layer_adjust_preview.is_some();
+                || self.active_doc().layer_adjust_preview.is_some()
+                || self.scene3d_camera_drag.is_some();
             self.thumb_debouncer.set_stroke_active(active_now);
         }
 
@@ -9310,6 +9347,61 @@ impl CoreState {
         drew
     }
 
+    #[inline]
+    fn scene3d_proxy_mode_for_tool(
+        tool: &CanvasTool,
+        is_erase: bool,
+        smudge_enabled: bool,
+    ) -> Scene3dProxyMode {
+        if is_erase
+            || matches!(
+                tool,
+                CanvasTool::Eraser | CanvasTool::Smudge | CanvasTool::Liquify
+            )
+            || (*tool == CanvasTool::Pen && smudge_enabled)
+        {
+            Scene3dProxyMode::Replace
+        } else {
+            Scene3dProxyMode::Overlay
+        }
+    }
+
+    fn finish_stroke_undo_or_3d_proxy(
+        &mut self,
+        layer_id: &str,
+        tile_undo_active: bool,
+        history_limit: usize,
+    ) {
+        let doc = self.active_doc_mut();
+        if doc.has_active_3d_stroke_proxy(layer_id) {
+            let dirty = doc.tile_undo_dirty_canvas_rect();
+            doc.discard_tile_undo();
+            doc.commit_3d_stroke_proxy(layer_id, dirty, history_limit);
+        } else if tile_undo_active {
+            doc.commit_tile_undo(history_limit);
+        }
+    }
+
+    fn cancel_stroke_undo_or_3d_proxy(
+        &mut self,
+        layer_id: &str,
+        tile_undo_active: bool,
+        history_pushed: bool,
+    ) {
+        let is_3d_proxy = self.active_doc().has_active_3d_stroke_proxy(layer_id);
+        if is_3d_proxy {
+            let doc = self.active_doc_mut();
+            doc.discard_tile_undo();
+            doc.cancel_3d_stroke_proxy(layer_id);
+        } else if tile_undo_active {
+            let _ = self.active_doc_mut().cancel_tile_undo();
+        } else if history_pushed {
+            if self.active_doc_mut().rollback_last_undo() {
+                self.schedule_thumbnail_refresh();
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn pointer_down_impl(
         &mut self,
@@ -9361,6 +9453,57 @@ impl CoreState {
                 self.active_doc_mut().mark_overlay_changed();
                 return true;
             }
+        }
+
+        // 3D 图层相机操控：当活动图层是 3D 图层且（LayerAdjust 工具 或 悬浮条旋转模式）时接管拖拽
+        let wants_scene3d_camera = self
+            .active_doc()
+            .selected_layer()
+            .is_some_and(|l| l.scene_3d.is_some())
+            && (tool == CanvasTool::LayerAdjust
+                || (self.scene3d_orbit_mode
+                    && !matches!(
+                        tool,
+                        CanvasTool::Hand
+                            | CanvasTool::Rotate
+                            | CanvasTool::Eyedropper
+                            | CanvasTool::Selection
+                            | CanvasTool::SelectionPen
+                            | CanvasTool::MagicWand
+                            | CanvasTool::Text
+                    )));
+        if wants_scene3d_camera {
+            let Some((layer_id, locked)) = self
+                .active_doc()
+                .selected_layer()
+                .map(|l| (l.id.clone(), l.locked))
+            else {
+                return false;
+            };
+            if locked {
+                return false;
+            }
+            if self.guard_active_scene3d_missing() {
+                return true;
+            }
+            self.scene3d_preview_initial_meta = None;
+            let Some((initial_camera, initial_meta)) = self
+                .active_doc()
+                .layer_index(&layer_id)
+                .and_then(|i| self.active_doc().layers[i].scene_3d.as_deref())
+                .map(|s| (s.params.camera, s.meta_snapshot()))
+            else {
+                return false;
+            };
+            self.scene3d_camera_drag = Some(Scene3dCameraDragSession {
+                layer_id,
+                start_pos: pos,
+                last_pos: pos,
+                initial_camera,
+                initial_meta,
+                moved: false,
+            });
+            return true;
         }
 
         match tool {
@@ -9439,6 +9582,9 @@ impl CoreState {
                 }
                 if is_text {
                     self.trigger_text_layer_guard(Some(pos));
+                    return true;
+                }
+                if self.guard_active_scene3d_missing() {
                     return true;
                 }
                 if !self.active_doc().is_point_inside_selection(pos) {
@@ -9551,6 +9697,9 @@ impl CoreState {
                     self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
+                if self.guard_active_scene3d_missing() {
+                    return true;
+                }
                 if !self.active_doc().is_point_inside_selection(pos) {
                     return false;
                 }
@@ -9620,6 +9769,18 @@ impl CoreState {
                         };
                         let max_seg = (self.prefs.pen_stroke_width * 0.5).clamp(2.0, 6.0);
                         let pts = ShapeGenerator::densify_polyline(&[anchor, snapped], max_seg);
+                        let is_3d_layer = self
+                            .active_doc()
+                            .layer_index(&layer_id)
+                            .is_some_and(|i| self.active_doc().layers[i].scene_3d.is_some());
+                        if is_3d_layer {
+                            let mode = if is_erase {
+                                Scene3dProxyMode::Replace
+                            } else {
+                                Scene3dProxyMode::Overlay
+                            };
+                            self.active_doc_mut().begin_3d_stroke_proxy(&layer_id, mode);
+                        }
                         self.active_doc_mut().begin_tile_undo(&layer_id, history_limit);
                         if pts.len() < 2 {
                             self.draw_brush_stamp_sym(
@@ -9710,8 +9871,8 @@ impl CoreState {
                                 }
                             }
                         }
+                        self.finish_stroke_undo_or_3d_proxy(&layer_id, true, history_limit);
                         let doc = self.active_doc_mut();
-                        doc.commit_tile_undo(history_limit);
                         doc.perspective_pen_preview = None;
                         doc.last_brush_anchor = Some(snapped);
                         doc.mark_overlay_changed();
@@ -9768,6 +9929,9 @@ impl CoreState {
                     self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
+                if self.guard_active_scene3d_missing() {
+                    return true;
+                }
                 let current_anchor = self.active_doc().curve_pen_state.anchor;
                 self.active_doc_mut().perspective.reset_lock();
                 let snapped = self
@@ -9782,20 +9946,35 @@ impl CoreState {
                     // 1st click: place anchor and stamp initial dot.
                     let custom_mask = self.resolve_active_custom_brush_mask();
                     let start_r = (base_r * pressure.clamp(0.05, 1.0)).max(0.5) as f32;
+                    let is_3d_layer = self
+                        .active_doc()
+                        .layer_index(&layer_id)
+                        .is_some_and(|i| self.active_doc().layers[i].scene_3d.is_some());
+                    {
+                        let doc = self.active_doc_mut();
+                        if is_3d_layer {
+                            let mode = if is_erase {
+                                Scene3dProxyMode::Replace
+                            } else {
+                                Scene3dProxyMode::Overlay
+                            };
+                            doc.begin_3d_stroke_proxy(&layer_id, mode);
+                        }
+                        doc.begin_tile_undo(&layer_id, history_limit);
+                        doc.draw_brush_stamp_params(
+                            &layer_id,
+                            snapped.x as f32,
+                            snapped.y as f32,
+                            start_r,
+                            primary_color,
+                            params,
+                            is_erase,
+                            custom_mask.as_ref(),
+                            1,
+                        );
+                    }
+                    self.finish_stroke_undo_or_3d_proxy(&layer_id, true, history_limit);
                     let doc = self.active_doc_mut();
-                    doc.begin_tile_undo(&layer_id, history_limit);
-                    doc.draw_brush_stamp_params(
-                        &layer_id,
-                        snapped.x as f32,
-                        snapped.y as f32,
-                        start_r,
-                        primary_color,
-                        params,
-                        is_erase,
-                        custom_mask.as_ref(),
-                        1,
-                    );
-                    doc.commit_tile_undo(history_limit);
                     doc.curve_pen_state = CurvePenInteractiveState {
                         anchor: Some(snapped),
                         pending_end: None,
@@ -10398,6 +10577,9 @@ impl CoreState {
                     self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
+                if self.guard_active_scene3d_missing() {
+                    return true;
+                }
                 if !self.active_doc().is_point_inside_selection(pos) {
                     return false;
                 }
@@ -10455,6 +10637,13 @@ impl CoreState {
                     self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
+                if self.guard_active_scene3d_missing() {
+                    return true;
+                }
+                let is_3d_layer = self
+                    .active_doc()
+                    .layer_index(&layer_id)
+                    .is_some_and(|i| self.active_doc().layers[i].scene_3d.is_some());
                 if !self.active_doc().is_point_inside_selection(pos) {
                     return false;
                 }
@@ -10496,6 +10685,14 @@ impl CoreState {
                         };
                         let max_seg = (base_diam * 0.5).clamp(2.0, 6.0);
                         let pts = ShapeGenerator::densify_polyline(&[anchor, pos], max_seg);
+                        if is_3d_layer {
+                            let mode = Self::scene3d_proxy_mode_for_tool(
+                                &tool,
+                                is_erase,
+                                params.smudge_enabled,
+                            );
+                            self.active_doc_mut().begin_3d_stroke_proxy(&layer_id, mode);
+                        }
                         self.active_doc_mut().begin_tile_undo(&layer_id, history_limit);
                         if pts.len() < 2 {
                             self.draw_brush_stamp_sym(
@@ -10586,9 +10783,8 @@ impl CoreState {
                                 }
                             }
                         }
-                        let doc = self.active_doc_mut();
-                        doc.commit_tile_undo(history_limit);
-                        doc.last_brush_anchor = Some(pos);
+                        self.finish_stroke_undo_or_3d_proxy(&layer_id, true, history_limit);
+                        self.active_doc_mut().last_brush_anchor = Some(pos);
                         self.schedule_thumbnail_refresh();
                         return true;
                     }
@@ -10623,6 +10819,12 @@ impl CoreState {
                 let streamline_enabled = matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
                     && self.prefs.streamline_strength > 0.0;
 
+                // 3D 图层落笔时无缝启用屏幕空间代理绘制，保证全笔刷 100% 兼容并抬笔精确回投到 UV 自绘子层
+                if is_3d_layer {
+                    let mode =
+                        Self::scene3d_proxy_mode_for_tool(&tool, is_erase, params.smudge_enabled);
+                    self.active_doc_mut().begin_3d_stroke_proxy(&layer_id, mode);
+                }
                 // Start incremental 64×64 tile-delta undo instead of cloning the full 8–33MB layer!
                 let tile_undo_started = self.active_doc_mut().begin_tile_undo(&layer_id, history_limit);
                 self.active_doc_mut().perspective.reset_lock();
@@ -10846,6 +11048,48 @@ impl CoreState {
             self.active_doc_mut().perspective.pointer_move(pos);
             self.active_doc_mut().mark_overlay_changed();
             return true;
+        }
+
+        // Active 3D layer camera orbit / pan / zoom drag.
+        if let Some(mut drag) = self.scene3d_camera_drag.take() {
+            let ddx = pos.x - drag.last_pos.x;
+            let ddy = pos.y - drag.last_pos.y;
+            drag.last_pos = pos;
+            let mut changed = false;
+            if ddx.abs() > 1e-4 || ddy.abs() > 1e-4 {
+                if let Some(idx) = self.active_doc().layer_index(&drag.layer_id) {
+                    if let Some(s3d) = self.active_doc_mut().layers[idx].scene_3d.as_deref_mut() {
+                        if (modifiers & MOD_SHIFT) != 0 {
+                            s3d.params.camera.pan_x += ddx as f32;
+                            s3d.params.camera.pan_y += ddy as f32;
+                        } else if (modifiers & MOD_ALT) != 0 {
+                            let factor = (1.0 + (ddy as f32) * 0.005).clamp(0.5, 2.0);
+                            s3d.params.camera.distance =
+                                (s3d.params.camera.distance * factor).clamp(0.45, 20.0);
+                        } else {
+                            let mut yaw = s3d.params.camera.yaw_deg + (ddx as f32) * 0.45;
+                            while yaw > 180.0 {
+                                yaw -= 360.0;
+                            }
+                            while yaw < -180.0 {
+                                yaw += 360.0;
+                            }
+                            s3d.params.camera.yaw_deg = yaw;
+                            s3d.params.camera.pitch_deg =
+                                (s3d.params.camera.pitch_deg - (ddy as f32) * 0.45)
+                                    .clamp(-84.0, 84.0);
+                        }
+                        drag.moved = true;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    self.active_doc_mut()
+                        .rerender_3d_layer_full(&drag.layer_id, false);
+                }
+            }
+            self.scene3d_camera_drag = Some(drag);
+            return changed;
         }
 
         // PerspectivePen alignment preview updates even without an active_stroke session.
@@ -11817,6 +12061,35 @@ impl CoreState {
             }
             return true;
         }
+        if let Some(drag) = self.scene3d_camera_drag.take() {
+            if cancelled {
+                if let Some(idx) = self.active_doc().layer_index(&drag.layer_id) {
+                    if let Some(s3d) = self.active_doc_mut().layers[idx].scene_3d.as_deref_mut() {
+                        s3d.params.camera = drag.initial_camera;
+                    }
+                }
+                self.active_doc_mut()
+                    .rerender_3d_layer_full(&drag.layer_id, false);
+                return true;
+            }
+            if drag.moved {
+                let camera_changed = self
+                    .active_doc()
+                    .layer_index(&drag.layer_id)
+                    .and_then(|i| self.active_doc().layers[i].scene_3d.as_deref())
+                    .is_some_and(|s| s.params.camera != drag.initial_camera);
+                if camera_changed {
+                    self.active_doc_mut().push_scene3d_meta_undo(
+                        drag.layer_id,
+                        drag.initial_meta,
+                        history_limit,
+                    );
+                    self.schedule_thumbnail_refresh();
+                    return true;
+                }
+            }
+            return false;
+        }
         if cancelled {
             if tool == CanvasTool::PerspectivePen
                 && self.active_doc().perspective_pen_preview.is_some()
@@ -11900,13 +12173,11 @@ impl CoreState {
                 self.active_doc_mut().mark_overlay_changed();
                 return true;
             }
-            if session.tile_undo_active {
-                let _ = self.active_doc_mut().cancel_tile_undo();
-            } else if session.history_pushed {
-                if self.active_doc_mut().rollback_last_undo() {
-                    self.schedule_thumbnail_refresh();
-                }
-            }
+            self.cancel_stroke_undo_or_3d_proxy(
+                &session.layer_id,
+                session.tile_undo_active,
+                session.history_pushed,
+            );
             return true;
         }
 
@@ -12089,10 +12360,12 @@ impl CoreState {
                     self.flush_stroke_end_stamp(&mut session, params, pressed);
                 }
                 self.stroke_smoother.reset();
+                self.finish_stroke_undo_or_3d_proxy(
+                    &session.layer_id,
+                    session.tile_undo_active,
+                    history_limit,
+                );
                 let doc = self.active_doc_mut();
-                if session.tile_undo_active {
-                    doc.commit_tile_undo(history_limit);
-                }
                 doc.perspective.reset_lock();
                 doc.last_brush_anchor = Some(session.last_point);
                 self.schedule_thumbnail_refresh();
@@ -12148,6 +12421,18 @@ impl CoreState {
                         .unwrap_or(0),
                 };
                 let layer_id = session.layer_id.clone();
+                let is_3d_layer = self
+                    .active_doc()
+                    .layer_index(&layer_id)
+                    .is_some_and(|i| self.active_doc().layers[i].scene_3d.is_some());
+                if is_3d_layer {
+                    let mode = if is_erase {
+                        Scene3dProxyMode::Replace
+                    } else {
+                        Scene3dProxyMode::Overlay
+                    };
+                    self.active_doc_mut().begin_3d_stroke_proxy(&layer_id, mode);
+                }
 
                 self.active_doc_mut().begin_tile_undo(&layer_id, history_limit);
                 if sampled.len() >= 2 {
@@ -12242,8 +12527,8 @@ impl CoreState {
                         }
                     }
                 }
+                self.finish_stroke_undo_or_3d_proxy(&layer_id, true, history_limit);
                 let doc = self.active_doc_mut();
-                doc.commit_tile_undo(history_limit);
                 // Advance anchor to `end` for continuous multi-segment curve drawing.
                 doc.curve_pen_state = CurvePenInteractiveState {
                     anchor: Some(end),
@@ -12520,9 +12805,11 @@ impl CoreState {
             }
             CanvasTool::Hand | CanvasTool::Rotate => false,
             _ => {
-                if session.tile_undo_active {
-                    self.active_doc_mut().commit_tile_undo(history_limit);
-                }
+                self.finish_stroke_undo_or_3d_proxy(
+                    &session.layer_id,
+                    session.tile_undo_active,
+                    history_limit,
+                );
                 self.schedule_thumbnail_refresh();
                 true
             }
@@ -15749,6 +16036,23 @@ impl CoreState {
         let active_layer_locked = active_layer.map(|l| l.locked).unwrap_or(false);
         let active_layer_alpha_lock = active_layer.map(|l| l.alpha_lock).unwrap_or(false);
         let active_layer_is_text = active_layer.map(|l| l.is_text).unwrap_or(false);
+        let active_layer_is_3d = active_layer.map(|l| l.is_3d).unwrap_or(false);
+        let is_zh = self.last_ui_language.starts_with("zh") || self.last_ui_language.is_empty();
+        let active_scene3d = doc
+            .selected_layer()
+            .and_then(|l| {
+                l.scene_3d.as_deref().map(|s| {
+                    s.build_active_state(
+                        &l.id,
+                        self.scene3d_orbit_mode,
+                        self.scene3d_panel_expanded,
+                        is_zh,
+                    )
+                })
+            })
+            .unwrap_or_else(|| {
+                empty_active_scene3d_state(self.scene3d_orbit_mode, self.scene3d_panel_expanded)
+            });
 
         let text_layer_guard = if let Some(g) = self.text_layer_guard.as_ref() {
             let ratio = if g.total_ms > 0.0 {
@@ -15861,6 +16165,8 @@ impl CoreState {
             active_layer_locked,
             active_layer_alpha_lock,
             active_layer_is_text,
+            active_layer_is_3d,
+            active_scene3d,
             selection: doc.selection_state(),
             free_transform: doc.free_transform_view(),
             filter_session,

@@ -7,6 +7,7 @@ pub mod bedrock_renderer;
 pub mod cube_text;
 pub mod geometry;
 pub mod gpu_pathtracer;
+pub mod scene3d;
 pub mod stroke_dynamics;
 pub mod text_engine;
 pub mod virtual_pressure;
@@ -58,6 +59,16 @@ pub use geometry::{
     FreeTransformHandle, FreeTransformParams, FreeTransformState, GuideLineSegment,
     PerspectiveGuide, PerspectiveGuideMode, PerspectiveHandle, PerspectiveSnapResult, Rect2D,
     ShapeGenerator, ShapeToolVariant,
+};
+pub use scene3d::{
+    bake_screen_proxy_to_paint_sublayer, composite_paint_sublayers,
+    composite_stroke_proxy_with_gbuffer, compute_perspective_guide_from_camera,
+    default_scene3d_camera_presets, project_paint_sublayer_unlit_to_canvas,
+    recomposite_scene3d_from_gbuffer, render_scene3d_frame, Scene3dAsset, Scene3dCamera,
+    Scene3dCameraPreset, Scene3dError, Scene3dFrameOutput, Scene3dGBuffer, Scene3dGBufferPixel,
+    Scene3dGuideMode, Scene3dHeadInfo, Scene3dMeta, Scene3dPaintSublayer, Scene3dProxyMode,
+    Scene3dRenderParams, Scene3dShadingMode, SyncedPerspectiveGuide, TransformedPrimitiveCache,
+    TransformedSurfaceCache,
 };
 pub use stroke_dynamics::{
     apply_stylus_pressure_curve, clamp_stylus_pressure_curve,

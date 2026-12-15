@@ -1295,7 +1295,76 @@ pub mod misarin {
         pub clipping_mask: bool,
         pub blend_mode: BlendMode,
         pub is_text: bool,
+        pub is_3d: bool,
+        pub scene3d_missing_asset: bool,
         pub thumbnail_url: MediaSource,
+    }
+
+    /// Summary of a single UV-space 2D paint sublayer inside a 3D layer.
+    #[value]
+    pub struct Scene3dPaintSublayerSummary {
+        #[content]
+        pub id: String,
+        #[content]
+        pub name: String,
+        pub visible: bool,
+        pub opacity: f64,
+        pub opacity_pct: i64,
+        pub is_active: bool,
+    }
+
+    /// Summary of a camera preset exposed by a 3D layer.
+    #[value]
+    pub struct Scene3dCameraPresetSummary {
+        #[content]
+        pub id: String,
+        #[content]
+        pub label: String,
+        pub yaw_deg: f64,
+        pub pitch_deg: f64,
+        pub fov_deg: f64,
+    }
+
+    /// Mirrored state of the currently active 3D layer (for canvas floating HUD & controls).
+    #[value]
+    pub struct ActiveScene3dState {
+        pub active: bool,
+        #[content]
+        pub layer_id: String,
+        #[content]
+        pub asset_display_name: String,
+        pub missing_asset: bool,
+        #[content]
+        pub missing_plugin_id: String,
+        pub orbit_mode: bool,
+        pub has_view_morphs: bool,
+        pub yaw_deg: f64,
+        pub pitch_deg: f64,
+        pub roll_deg: f64,
+        pub fov_deg: f64,
+        pub distance: f64,
+        pub pan_x: f64,
+        pub pan_y: f64,
+        pub model_scale: f64,
+        pub shading_mode: i64,
+        pub light_preset: i64,
+        pub light_azimuth_deg: f64,
+        pub light_elevation_deg: f64,
+        pub show_outline: bool,
+        pub outline_width: f64,
+        pub show_base_texture: bool,
+        pub view_morph_enabled: bool,
+        pub view_morph_strength: f64,
+        pub guide_mode: i64,
+        pub guide_opacity: f64,
+        pub guide_opacity_pct: i64,
+        pub guide_above_paint: bool,
+        pub symmetry_x: bool,
+        pub panel_expanded: bool,
+        #[content]
+        pub active_paint_layer_id: String,
+        pub paint_layers: Vec<Scene3dPaintSublayerSummary>,
+        pub camera_presets: Vec<Scene3dCameraPresetSummary>,
     }
 
     /// Active selection mask summary.
@@ -2446,7 +2515,6 @@ pub mod misarin {
         pub has_menu_view: bool,
         pub has_menu_workspace: bool,
         pub has_menu_window: bool,
-        pub has_menu_plugins: bool,
         pub floating_cards: Vec<FloatingCardState>,
         pub active_modal: PluginModalState,
         #[content]
@@ -2604,6 +2672,9 @@ pub mod misarin {
         pub active_layer_locked: bool,
         pub active_layer_alpha_lock: bool,
         pub active_layer_is_text: bool,
+        pub active_layer_is_3d: bool,
+        /// Active 3D layer state mirrored for floating toolbar & inspector controls.
+        pub active_scene3d: ActiveScene3dState,
         /// Active selection state.
         pub selection: SelectionState,
         /// Active 10-handle free transform state.
@@ -4375,6 +4446,117 @@ pub mod misarin {
             hover_preview_enabled: bool,
             pencil_only_drawing: bool,
         ) -> Result<(), CommandError>;
+
+        // --- Universal 3D Layer & Full-Brush 3D Projection Painting ---
+        /// Import a local `.glb` file as a new 3D layer (embedding GLB bytes into `.rin`).
+        fn import_glb_as_3d_layer(&mut self, path: String) -> Result<(), CommandError>;
+        /// Insert a 3D layer from an installed plugin's `assets/` directory or VFS.
+        fn scene3d_insert_layer_from_plugin(
+            &mut self,
+            plugin_id: String,
+            asset_rel_path: String,
+            meta_rel_path: String,
+            layer_name: String,
+        ) -> Result<(), CommandError>;
+        /// Toggle 3D floating toolbar orbit mode (`true` = orbit/pan/zoom camera, `false` = paint).
+        #[idempotent]
+        fn scene3d_set_orbit_mode(&mut self, enabled: bool) -> Result<(), CommandError>;
+        /// Toggle expanded detail / paint-sublayer drawer on the 3D floating toolbar.
+        #[idempotent]
+        fn scene3d_toggle_panel_expanded(&mut self) -> Result<(), CommandError>;
+        /// Apply a built-in (`front`/`three_quarter`/`profile`/`low_angle`/`high_angle`/`reset`) or custom camera preset.
+        fn scene3d_apply_camera_preset(&mut self, preset_id: String) -> Result<(), CommandError>;
+        /// Preview 3D camera transform interactively without pushing an Undo entry.
+        #[allow(clippy::too_many_arguments)]
+        #[idempotent]
+        fn scene3d_preview_camera(
+            &mut self,
+            yaw_deg: f64,
+            pitch_deg: f64,
+            roll_deg: f64,
+            fov_deg: f64,
+            distance: f64,
+            pan_x: f64,
+            pan_y: f64,
+        ) -> Result<(), CommandError>;
+        /// Commit 3D camera transform and push a single Undo entry.
+        #[allow(clippy::too_many_arguments)]
+        fn scene3d_commit_camera(
+            &mut self,
+            yaw_deg: f64,
+            pitch_deg: f64,
+            roll_deg: f64,
+            fov_deg: f64,
+            distance: f64,
+            pan_x: f64,
+            pan_y: f64,
+        ) -> Result<(), CommandError>;
+        /// Set 3D shading mode (`0=Cel, 1=Sketch, 2=Sculpt, 3=Shaded`).
+        fn scene3d_set_shading_mode(&mut self, mode: i64) -> Result<(), CommandError>;
+        /// Set 3D lighting preset (`0..=5`).
+        fn scene3d_set_light_preset(&mut self, preset: i64) -> Result<(), CommandError>;
+        /// Set custom 3D light azimuth and elevation angles (degrees).
+        fn scene3d_set_light_angles(
+            &mut self,
+            azimuth_deg: f64,
+            elevation_deg: f64,
+        ) -> Result<(), CommandError>;
+        /// Toggle inverted-hull outline and configure its width.
+        fn scene3d_set_outline(&mut self, enabled: bool, width: f64) -> Result<(), CommandError>;
+        /// Toggle showing the model's base color texture.
+        fn scene3d_set_base_texture(&mut self, enabled: bool) -> Result<(), CommandError>;
+        /// Toggle anime view-dependent morph correction and configure its strength.
+        fn scene3d_set_view_morph(
+            &mut self,
+            enabled: bool,
+            strength: f64,
+        ) -> Result<(), CommandError>;
+        /// Configure 3D guide overlay (`0=Off, 1=StructureLines, 2=ColorPlanes, 3=Both`), opacity and order.
+        fn scene3d_set_guide(
+            &mut self,
+            mode: i64,
+            opacity: f64,
+            above_paint: bool,
+        ) -> Result<(), CommandError>;
+        /// Toggle 3D model-space X-axis symmetry painting.
+        fn scene3d_set_symmetry_x(&mut self, enabled: bool) -> Result<(), CommandError>;
+        /// Synchronize the document's 1/2/3-point perspective ruler from the active 3D layer's camera.
+        fn scene3d_sync_perspective_guide(&mut self) -> Result<(), CommandError>;
+        /// Rasterize a 3D layer into a regular pixel layer (undoable).
+        fn scene3d_rasterize_layer(&mut self, layer_id: String) -> Result<(), CommandError>;
+        /// Add a new empty UV paint sublayer to the active 3D layer.
+        fn scene3d_add_paint_sublayer(&mut self, name: String) -> Result<(), CommandError>;
+        /// Select an existing UV paint sublayer on the active 3D layer.
+        fn scene3d_select_paint_sublayer(&mut self, sublayer_id: String) -> Result<(), CommandError>;
+        /// Toggle visibility of a UV paint sublayer on the active 3D layer.
+        fn scene3d_toggle_paint_sublayer_visible(
+            &mut self,
+            sublayer_id: String,
+        ) -> Result<(), CommandError>;
+        /// Set opacity (`0.0..=1.0`) of a UV paint sublayer on the active 3D layer.
+        fn scene3d_set_paint_sublayer_opacity(
+            &mut self,
+            sublayer_id: String,
+            opacity: f64,
+        ) -> Result<(), CommandError>;
+        /// Rename a UV paint sublayer on the active 3D layer.
+        fn scene3d_rename_paint_sublayer(
+            &mut self,
+            sublayer_id: String,
+            name: String,
+        ) -> Result<(), CommandError>;
+        /// Clear all pixels in a UV paint sublayer on the active 3D layer.
+        fn scene3d_clear_paint_sublayer(&mut self, sublayer_id: String) -> Result<(), CommandError>;
+        /// Delete a UV paint sublayer (keeping at least one sublayer).
+        fn scene3d_delete_paint_sublayer(&mut self, sublayer_id: String) -> Result<(), CommandError>;
+        /// Export a UV paint sublayer as a transparent PNG file.
+        fn scene3d_export_paint_sublayer_png(
+            &mut self,
+            sublayer_id: String,
+            path: String,
+        ) -> Result<(), CommandError>;
+        /// Import a PNG file as a new UV paint sublayer on the active 3D layer.
+        fn scene3d_import_paint_sublayer_png(&mut self, path: String) -> Result<(), CommandError>;
     }
 
     #[queries]

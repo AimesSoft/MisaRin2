@@ -26,6 +26,8 @@ pub const RIN_MIN_VERSION: u16 = 4;
 
 const COMPRESSION_RAW: u8 = 0;
 const COMPRESSION_ZLIB: u8 = 1;
+const SCENE_3D_CHUNK_TAG: &[u8; 4] = b"SC3D";
+const SCENE_3D_CHUNK_VERSION: u16 = 1;
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -481,7 +483,62 @@ impl Default for CanvasSettings {
     }
 }
 
-/// 单图层持久化数据（RGBA8888 位图、纯色填充、文本层、偏移量、混合属性）。
+/// 3D 图层内部的单个 2D 自绘子层（UV 纹理空间上的直通 RGBA8888 像素）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CanvasScene3dPaintLayer {
+    pub id: String,
+    pub name: String,
+    pub visible: bool,
+    pub opacity: f32,
+    pub width: u32,
+    pub height: u32,
+    /// 直通 RGBA8888 像素（`.rin` 二进制序列化时按需使用 zlib 压缩）
+    pub rgba: Vec<u8>,
+}
+
+/// 通用 3D 图层持久化数据（资产定位、相机、渲染光照、参考线与多自绘子层）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CanvasScene3dData {
+    // 资产定位与兜底
+    pub asset_id: String,
+    pub plugin_id: Option<String>,
+    pub asset_rel_path: Option<String>,
+    pub asset_sha256: Option<String>,
+    pub asset_display_name: String,
+    /// 仅本地直接导入 `.glb` 时内嵌，插件资产为 `None` 以免工程膨胀
+    pub embedded_glb: Option<Vec<u8>>,
+    pub embedded_meta_json: Option<Vec<u8>>,
+    // 相机参数
+    pub yaw_deg: f32,
+    pub pitch_deg: f32,
+    pub roll_deg: f32,
+    pub fov_deg: f32,
+    pub distance: f32,
+    pub pan_x: f32,
+    pub pan_y: f32,
+    pub model_scale: f32,
+    // 渲染与光照
+    pub shading_mode: u8,
+    pub light_preset: u8,
+    pub light_azimuth_deg: f32,
+    pub light_elevation_deg: f32,
+    pub show_outline: bool,
+    pub outline_width: f32,
+    pub show_base_texture: bool,
+    pub view_morph_enabled: bool,
+    pub view_morph_strength: f32,
+    // 作画参考线与对称
+    /// `0=Off, 1=Structure, 2=Planes, 3=Both`
+    pub guide_mode: u8,
+    pub guide_opacity: f32,
+    pub guide_above_paint: bool,
+    pub symmetry_x: bool,
+    // 多自绘子层
+    pub active_paint_layer_id: String,
+    pub paint_layers: Vec<CanvasScene3dPaintLayer>,
+}
+
+/// 单图层持久化数据（RGBA8888 位图、纯色填充、文本层、3D 场景层、偏移量、混合属性）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CanvasLayerData {
     pub id: String,
@@ -502,6 +559,8 @@ pub struct CanvasLayerData {
     pub bitmap_left: Option<i32>,
     pub bitmap_top: Option<i32>,
     pub text: Option<CanvasTextData>,
+    #[serde(default)]
+    pub scene_3d: Option<CanvasScene3dData>,
 }
 
 impl CanvasLayerData {
@@ -522,6 +581,7 @@ impl CanvasLayerData {
             bitmap_left: None,
             bitmap_top: None,
             text: None,
+            scene_3d: None,
         }
     }
 
@@ -655,6 +715,11 @@ pub fn encode(document: &ProjectDocument) -> Result<Vec<u8>> {
         }
     }
 
+    // 通用尾部 TLV 扩展块：仅当至少有一个 3D 图层时写出 `SC3D`
+    if document.layers.iter().any(|l| l.scene_3d.is_some()) {
+        write_scene_3d_chunk(&mut writer, &document.layers)?;
+    }
+
     Ok(writer.into_bytes())
 }
 
@@ -745,6 +810,7 @@ pub fn decode(bytes: &[u8], path: Option<String>) -> Result<ProjectDocument> {
             bitmap_left: if has_bmp { Some(bitmap_left) } else { None },
             bitmap_top: if has_bmp { Some(bitmap_top) } else { None },
             text,
+            scene_3d: None,
         });
     }
 
@@ -768,6 +834,21 @@ pub fn decode(bytes: &[u8], path: Option<String>) -> Result<ProjectDocument> {
             let locked_alpha = reader.read_bool()?;
             if let Some(layer) = layers.get_mut(i) {
                 layer.alpha_lock = locked_alpha;
+            }
+        }
+    }
+
+    // 通用尾部 TLV 扩展块循环：tag (4B) + payload_len (u32 BE) + payload
+    while reader.remaining() >= 8 {
+        let tag = reader.read_bytes(4)?;
+        let payload_len = reader.read_u32()? as usize;
+        let payload = reader.read_bytes(payload_len)?;
+        match tag {
+            b"SC3D" => {
+                read_scene_3d_chunk(payload, &mut layers)?;
+            }
+            _ => {
+                // 遇到未来未知 4B 扩展块，按 payload_len 已安全跳过
             }
         }
     }
@@ -1100,6 +1181,246 @@ fn read_perspective_guide(
     })
 }
 
+fn write_opt_string(writer: &mut BigEndianWriter, value: Option<&str>) -> Result<()> {
+    match value {
+        Some(s) => {
+            writer.write_bool(true);
+            writer.write_string(s)?;
+        }
+        None => {
+            writer.write_bool(false);
+        }
+    }
+    Ok(())
+}
+
+fn read_opt_string(reader: &mut BigEndianReader<'_>) -> Result<Option<String>> {
+    if reader.read_bool()? {
+        Ok(Some(reader.read_string()?))
+    } else {
+        Ok(None)
+    }
+}
+
+fn write_opt_maybe_zlib(writer: &mut BigEndianWriter, value: Option<&[u8]>) -> Result<()> {
+    match value {
+        Some(bytes) => {
+            writer.write_bool(true);
+            write_maybe_zlib(writer, bytes)?;
+        }
+        None => {
+            writer.write_bool(false);
+        }
+    }
+    Ok(())
+}
+
+fn read_opt_maybe_zlib(reader: &mut BigEndianReader<'_>) -> Result<Option<Vec<u8>>> {
+    if reader.read_bool()? {
+        Ok(Some(read_maybe_zlib(reader)?))
+    } else {
+        Ok(None)
+    }
+}
+
+fn write_scene_3d_data(writer: &mut BigEndianWriter, data: &CanvasScene3dData) -> Result<()> {
+    // 资产定位与兜底
+    writer.write_string(&data.asset_id)?;
+    write_opt_string(writer, data.plugin_id.as_deref())?;
+    write_opt_string(writer, data.asset_rel_path.as_deref())?;
+    write_opt_string(writer, data.asset_sha256.as_deref())?;
+    writer.write_string(&data.asset_display_name)?;
+    write_opt_maybe_zlib(writer, data.embedded_glb.as_deref())?;
+    write_opt_maybe_zlib(writer, data.embedded_meta_json.as_deref())?;
+
+    // 相机参数
+    writer.write_f32(data.yaw_deg);
+    writer.write_f32(data.pitch_deg);
+    writer.write_f32(data.roll_deg);
+    writer.write_f32(data.fov_deg);
+    writer.write_f32(data.distance);
+    writer.write_f32(data.pan_x);
+    writer.write_f32(data.pan_y);
+    writer.write_f32(data.model_scale);
+
+    // 渲染与光照
+    writer.write_u8(data.shading_mode);
+    writer.write_u8(data.light_preset);
+    writer.write_f32(data.light_azimuth_deg);
+    writer.write_f32(data.light_elevation_deg);
+    writer.write_bool(data.show_outline);
+    writer.write_f32(data.outline_width);
+    writer.write_bool(data.show_base_texture);
+    writer.write_bool(data.view_morph_enabled);
+    writer.write_f32(data.view_morph_strength);
+
+    // 作画参考线与对称
+    writer.write_u8(data.guide_mode);
+    writer.write_f32(data.guide_opacity);
+    writer.write_bool(data.guide_above_paint);
+    writer.write_bool(data.symmetry_x);
+
+    // 多自绘子层
+    writer.write_string(&data.active_paint_layer_id)?;
+    let paint_count = u32::try_from(data.paint_layers.len())
+        .map_err(|_| FormatError::InvalidData("3D 自绘子层数量超出 u32 范围".into()))?;
+    writer.write_u32(paint_count);
+    for paint_layer in &data.paint_layers {
+        writer.write_string(&paint_layer.id)?;
+        writer.write_string(&paint_layer.name)?;
+        writer.write_bool(paint_layer.visible);
+        writer.write_f32(paint_layer.opacity);
+        writer.write_u32(paint_layer.width);
+        writer.write_u32(paint_layer.height);
+        write_maybe_zlib(writer, &paint_layer.rgba)?;
+    }
+    Ok(())
+}
+
+fn read_scene_3d_data(reader: &mut BigEndianReader<'_>) -> Result<CanvasScene3dData> {
+    // 资产定位与兜底
+    let asset_id = reader.read_string()?;
+    let plugin_id = read_opt_string(reader)?;
+    let asset_rel_path = read_opt_string(reader)?;
+    let asset_sha256 = read_opt_string(reader)?;
+    let asset_display_name = reader.read_string()?;
+    let embedded_glb = read_opt_maybe_zlib(reader)?;
+    let embedded_meta_json = read_opt_maybe_zlib(reader)?;
+
+    // 相机参数
+    let yaw_deg = reader.read_f32()?;
+    let pitch_deg = reader.read_f32()?;
+    let roll_deg = reader.read_f32()?;
+    let fov_deg = reader.read_f32()?;
+    let distance = reader.read_f32()?;
+    let pan_x = reader.read_f32()?;
+    let pan_y = reader.read_f32()?;
+    let model_scale = reader.read_f32()?;
+
+    // 渲染与光照
+    let shading_mode = reader.read_u8()?;
+    let light_preset = reader.read_u8()?;
+    let light_azimuth_deg = reader.read_f32()?;
+    let light_elevation_deg = reader.read_f32()?;
+    let show_outline = reader.read_bool()?;
+    let outline_width = reader.read_f32()?;
+    let show_base_texture = reader.read_bool()?;
+    let view_morph_enabled = reader.read_bool()?;
+    let view_morph_strength = reader.read_f32()?;
+
+    // 作画参考线与对称
+    let guide_mode = reader.read_u8()?;
+    let guide_opacity = reader.read_f32()?;
+    let guide_above_paint = reader.read_bool()?;
+    let symmetry_x = reader.read_bool()?;
+
+    // 多自绘子层
+    let active_paint_layer_id = reader.read_string()?;
+    let paint_count = reader.read_u32()? as usize;
+    let mut paint_layers = Vec::with_capacity(paint_count.min(256));
+    for _ in 0..paint_count {
+        let id = reader.read_string()?;
+        let name = reader.read_string()?;
+        let visible = reader.read_bool()?;
+        let opacity = reader.read_f32()?;
+        let width = reader.read_u32()?;
+        let height = reader.read_u32()?;
+        let rgba = read_maybe_zlib(reader)?;
+        paint_layers.push(CanvasScene3dPaintLayer {
+            id,
+            name,
+            visible,
+            opacity,
+            width,
+            height,
+            rgba,
+        });
+    }
+
+    Ok(CanvasScene3dData {
+        asset_id,
+        plugin_id,
+        asset_rel_path,
+        asset_sha256,
+        asset_display_name,
+        embedded_glb,
+        embedded_meta_json,
+        yaw_deg,
+        pitch_deg,
+        roll_deg,
+        fov_deg,
+        distance,
+        pan_x,
+        pan_y,
+        model_scale,
+        shading_mode,
+        light_preset,
+        light_azimuth_deg,
+        light_elevation_deg,
+        show_outline,
+        outline_width,
+        show_base_texture,
+        view_morph_enabled,
+        view_morph_strength,
+        guide_mode,
+        guide_opacity,
+        guide_above_paint,
+        symmetry_x,
+        active_paint_layer_id,
+        paint_layers,
+    })
+}
+
+fn write_scene_3d_chunk(writer: &mut BigEndianWriter, layers: &[CanvasLayerData]) -> Result<()> {
+    let entries: Vec<(u32, &CanvasScene3dData)> = layers
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, layer)| {
+            layer
+                .scene_3d
+                .as_ref()
+                .map(|scene| (idx as u32, scene))
+        })
+        .collect();
+    let count = u32::try_from(entries.len())
+        .map_err(|_| FormatError::InvalidData("3D 图层数量超出 u32 范围".into()))?;
+
+    let mut payload_writer = BigEndianWriter::new();
+    payload_writer.write_u16(SCENE_3D_CHUNK_VERSION);
+    payload_writer.write_u32(count);
+    for (layer_index, scene) in entries {
+        payload_writer.write_u32(layer_index);
+        write_scene_3d_data(&mut payload_writer, scene)?;
+    }
+
+    let payload = payload_writer.into_bytes();
+    let payload_len = u32::try_from(payload.len())
+        .map_err(|_| FormatError::InvalidData("3D 扩展块长度超出 u32 范围".into()))?;
+    writer.write_bytes(SCENE_3D_CHUNK_TAG);
+    writer.write_u32(payload_len);
+    writer.write_bytes(&payload);
+    Ok(())
+}
+
+fn read_scene_3d_chunk(payload: &[u8], layers: &mut [CanvasLayerData]) -> Result<()> {
+    let mut reader = BigEndianReader::new(payload);
+    let sub_version = reader.read_u16()?;
+    if sub_version != SCENE_3D_CHUNK_VERSION {
+        return Err(FormatError::Unsupported(format!(
+            "不支持的 3D 图层扩展块版本：{sub_version}"
+        )));
+    }
+    let count = reader.read_u32()? as usize;
+    for _ in 0..count {
+        let layer_index = reader.read_u32()? as usize;
+        let scene = read_scene_3d_data(&mut reader)?;
+        if let Some(layer) = layers.get_mut(layer_index) {
+            layer.scene_3d = Some(scene);
+        }
+    }
+    Ok(())
+}
+
 struct BigEndianWriter {
     buf: Vec<u8>,
 }
@@ -1300,5 +1621,170 @@ mod tests {
         }"#;
         let parsed: CanvasLayerData = serde_json::from_str(legacy_json).expect("legacy json");
         assert!(!parsed.alpha_lock);
+        assert!(parsed.scene_3d.is_none());
+    }
+
+    #[test]
+    fn rin_pure_2d_document_omits_sc3d_chunk() {
+        let doc = ProjectDocument::new_project(CanvasSettings::default(), "Pure 2D");
+        let encoded = encode(&doc).expect("encode pure 2D .rin");
+        assert!(
+            !encoded.windows(4).any(|w| w == b"SC3D"),
+            "纯 2D 文档不应写出 SC3D 扩展块"
+        );
+        let decoded = decode(&encoded, None).expect("decode pure 2D .rin");
+        assert_eq!(decoded, doc);
+
+        let summary = decode_summary(&encoded, "/tmp/pure2d.rin", None).expect("decode_summary");
+        assert_eq!(summary.name, "Pure 2D");
+    }
+
+    #[test]
+    fn rin_scene_3d_roundtrip_with_alck_and_unknown_tlv() {
+        let mut doc = ProjectDocument::new_project(CanvasSettings::default(), "Scene3D Project");
+        doc.preview_bytes = Some(vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3]);
+        // 在背景层之上开启 alpha_lock，确保 ALCK 与 SC3D 共存
+        doc.layers[1].alpha_lock = true;
+
+        // 1) 插件引用模式 3D 图层（embedded_glb = None，多自绘子层含全透明与彩色像素）
+        let transparent_rgba = vec![0u8; 8 * 8 * 4];
+        let mut colored_rgba = vec![0u8; 16 * 16 * 4];
+        for (i, px) in colored_rgba.chunks_exact_mut(4).enumerate() {
+            px[0] = ((i * 7) % 256) as u8;
+            px[1] = ((i * 13) % 256) as u8;
+            px[2] = ((i * 29) % 256) as u8;
+            px[3] = if i % 3 == 0 { 0 } else { 220 };
+        }
+        let mut plugin_3d_layer = CanvasLayerData::new("layer_3d_plugin", "3D 头模（插件）");
+        plugin_3d_layer.alpha_lock = true;
+        plugin_3d_layer.scene_3d = Some(CanvasScene3dData {
+            asset_id: "anime_head_v1".into(),
+            plugin_id: Some("com.aimessoft.head3d".into()),
+            asset_rel_path: Some("models/anime_head_v1.glb".into()),
+            asset_sha256: Some(
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
+            ),
+            asset_display_name: "日系标准头模".into(),
+            embedded_glb: None,
+            embedded_meta_json: None,
+            yaw_deg: -22.5,
+            pitch_deg: 11.25,
+            roll_deg: 3.5,
+            fov_deg: 38.0,
+            distance: 2.75,
+            pan_x: -0.15,
+            pan_y: 0.25,
+            model_scale: 1.12,
+            shading_mode: 2,
+            light_preset: 1,
+            light_azimuth_deg: 45.0,
+            light_elevation_deg: 32.5,
+            show_outline: true,
+            outline_width: 1.75,
+            show_base_texture: true,
+            view_morph_enabled: true,
+            view_morph_strength: 0.65,
+            guide_mode: 3,
+            guide_opacity: 0.72,
+            guide_above_paint: true,
+            symmetry_x: true,
+            active_paint_layer_id: "paint_lineart".into(),
+            paint_layers: vec![
+                CanvasScene3dPaintLayer {
+                    id: "paint_base".into(),
+                    name: "底色透明层".into(),
+                    visible: true,
+                    opacity: 0.85,
+                    width: 8,
+                    height: 8,
+                    rgba: transparent_rgba,
+                },
+                CanvasScene3dPaintLayer {
+                    id: "paint_lineart".into(),
+                    name: "五官草稿".into(),
+                    visible: false,
+                    opacity: 1.0,
+                    width: 16,
+                    height: 16,
+                    rgba: colored_rgba,
+                },
+            ],
+        });
+
+        // 2) 本地嵌入式 .glb 模式 3D 图层（embedded_glb & embedded_meta_json 非空）
+        let fake_glb = [b"glTF".as_slice(), &[2, 0, 0, 0], &[0xAB; 512]].concat();
+        let fake_meta = br#"{"schema":1,"unit":"meter","rig":"none"}"#.to_vec();
+        let mut embedded_3d_layer = CanvasLayerData::new("layer_3d_local", "本地导入手办");
+        embedded_3d_layer.scene_3d = Some(CanvasScene3dData {
+            asset_id: "local_figure_01".into(),
+            plugin_id: None,
+            asset_rel_path: None,
+            asset_sha256: Some(
+                "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210".into(),
+            ),
+            asset_display_name: "本地手办.glb".into(),
+            embedded_glb: Some(fake_glb),
+            embedded_meta_json: Some(fake_meta),
+            yaw_deg: 180.0,
+            pitch_deg: -15.0,
+            roll_deg: 0.0,
+            fov_deg: 50.0,
+            distance: 4.2,
+            pan_x: 0.0,
+            pan_y: -0.05,
+            model_scale: 0.9,
+            shading_mode: 0,
+            light_preset: 3,
+            light_azimuth_deg: -120.0,
+            light_elevation_deg: 60.0,
+            show_outline: false,
+            outline_width: 0.0,
+            show_base_texture: false,
+            view_morph_enabled: false,
+            view_morph_strength: 0.0,
+            guide_mode: 1,
+            guide_opacity: 0.4,
+            guide_above_paint: false,
+            symmetry_x: false,
+            active_paint_layer_id: "paint_only".into(),
+            paint_layers: vec![CanvasScene3dPaintLayer {
+                id: "paint_only".into(),
+                name: "细节".into(),
+                visible: true,
+                opacity: 0.95,
+                width: 2,
+                height: 2,
+                rgba: vec![
+                    255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 64, 255, 255, 255, 0,
+                ],
+            }],
+        });
+
+        doc.layers.push(plugin_3d_layer);
+        doc.layers.push(embedded_3d_layer);
+
+        let encoded = encode(&doc).expect("encode .rin with SC3D + ALCK");
+        assert!(encoded.windows(4).any(|w| w == b"ALCK"));
+        assert!(encoded.windows(4).any(|w| w == b"SC3D"));
+
+        let decoded = decode(&encoded, None).expect("decode .rin with SC3D + ALCK");
+        assert_eq!(decoded, doc);
+
+        // `decode_summary` 不受 SC3D 扩展块影响
+        let summary = decode_summary(&encoded, "/tmp/scene3d.rin", Some(12345))
+            .expect("decode_summary with SC3D");
+        assert_eq!(summary.id, doc.id);
+        assert_eq!(summary.name, "Scene3D Project");
+        assert_eq!(summary.preview_bytes, doc.preview_bytes);
+        assert_eq!(summary.last_opened_micros, 12345);
+
+        // 尾部追加未知 TLV 扩展块时应能安全跳过并完整还原
+        let mut with_unknown = encoded.clone();
+        with_unknown.extend_from_slice(b"FUTR");
+        with_unknown.extend_from_slice(&5u32.to_be_bytes());
+        with_unknown.extend_from_slice(&[1, 2, 3, 4, 5]);
+        let decoded_with_unknown =
+            decode(&with_unknown, None).expect("decode .rin with trailing unknown TLV");
+        assert_eq!(decoded_with_unknown, doc);
     }
 }

@@ -246,6 +246,26 @@ pub fn in_app_menu_bar(
                             ) => app.rasterize_text_layer(app.selected_layer_id)
                             Divider
                             MenuItem(
+                                id: iamb_import_3d_glb,
+                                label: tr! { "zh-Hans" => "导入 3D 模型 (.glb)…", "zh-Hant" => "匯入 3D 模型 (.glb)…", "en" => "Import 3D Model (.glb)…", "ja" => "3Dモデルを読み込み (.glb)…", "ko" => "3D 모델 가져오기 (.glb)…" },
+                                icon: "assets/icons/folder.svg",
+                                pick: draft.scene3d_glb_file,
+                                files: ".glb",
+                            ) => draft.scene3d_glb_pick_trigger.add(1)
+                            MenuItem(
+                                id: iamb_scene3d_persp,
+                                label: tr! { "zh-Hans" => "从 3D 图层生成透视尺", "zh-Hant" => "從 3D 圖層產生透視尺", "en" => "Perspective Ruler from 3D Layer", "ja" => "3Dレイヤーからパース定規を作成", "ko" => "3D 레이어에서 투시 자 생성" },
+                                icon: "assets/icons/perspective.svg",
+                                enabled: app.active_layer_is_3d && !app.active_scene3d.missing_asset,
+                            ) => app.scene3d_sync_perspective_guide()
+                            MenuItem(
+                                id: iamb_scene3d_rast,
+                                label: tr! { "zh-Hans" => "栅格化 3D 图层", "zh-Hant" => "柵格化 3D 圖層", "en" => "Rasterize 3D Layer", "ja" => "3Dレイヤーをラスタライズ", "ko" => "3D 레이어 래스터화" },
+                                icon: "assets/icons/layer_rasterize.svg",
+                                enabled: app.active_layer_is_3d,
+                            ) => app.scene3d_rasterize_layer(app.selected_layer_id)
+                            Divider
+                            MenuItem(
                                 id: iamb_fill_layer,
                                 label: tr! { "zh-Hans" => "用前景色填充", "zh-Hant" => "以前景色填滿", "en" => "Fill with Primary Color", "ja" => "描画色で塗りつぶし", "ko" => "전경색으로 채우기" },
                             ) => app.fill_layer(app.selected_layer_id)
@@ -728,6 +748,27 @@ pub fn compact_main_menu(
                 enabled: app.selection.has_selection,
             ) => app.invert_selection()
             Divider
+            // 3D Layer
+            MenuItem(
+                id: tm_import_3d_glb,
+                label: tr! { "zh-Hans" => "导入 3D 模型 (.glb)…", "zh-Hant" => "匯入 3D 模型 (.glb)…", "en" => "Import 3D Model (.glb)…", "ja" => "3Dモデルを読み込み (.glb)…", "ko" => "3D 모델 가져오기 (.glb)…" },
+                icon: "assets/icons/folder.svg",
+                pick: draft.scene3d_glb_file,
+                files: ".glb",
+            ) => draft.scene3d_glb_pick_trigger.add(1)
+            MenuItem(
+                id: tm_scene3d_persp,
+                label: tr! { "zh-Hans" => "从 3D 图层生成透视尺", "zh-Hant" => "從 3D 圖層產生透視尺", "en" => "Perspective Ruler from 3D Layer", "ja" => "3Dレイヤーからパース定規を作成", "ko" => "3D 레이어에서 투시 자 생성" },
+                icon: "assets/icons/perspective.svg",
+                enabled: app.active_layer_is_3d && !app.active_scene3d.missing_asset,
+            ) => app.scene3d_sync_perspective_guide()
+            MenuItem(
+                id: tm_scene3d_rast,
+                label: tr! { "zh-Hans" => "栅格化 3D 图层", "zh-Hant" => "柵格化 3D 圖層", "en" => "Rasterize 3D Layer", "ja" => "3Dレイヤーをラスタライズ", "ko" => "3D 레이어 래스터화" },
+                icon: "assets/icons/layer_rasterize.svg",
+                enabled: app.active_layer_is_3d,
+            ) => app.scene3d_rasterize_layer(app.selected_layer_id)
+            Divider
             // Image & Canvas Geometry
             MenuItem(
                 id: tm_image_size,
@@ -910,6 +951,9 @@ pub fn command_palette_modal(
                                     Button(id: cp_merge_down, label: tr! { "zh-Hans" => "向下合并", "zh-Hant" => "向下合併", "en" => "Merge Down", "ja" => "下のレイヤーと結合", "ko" => "아래로 병합" }, variant: sharp_btn) => app.merge_layer_down(app.selected_layer_id)
                                     Button(id: cp_fill_layer, label: tr! { "zh-Hans" => "前景色填充", "zh-Hant" => "前景色填滿", "en" => "Fill Primary", "ja" => "描画色で塗る", "ko" => "전경색 채우기" }, variant: sharp_btn) => app.fill_layer(app.selected_layer_id)
                                     Button(id: cp_clear_layer, label: tr! { "zh-Hans" => "清空图层", "zh-Hant" => "清空圖層", "en" => "Clear Layer", "ja" => "レイヤー消去", "ko" => "레이어 지우기" }, variant: sharp_btn) => app.clear_layer(app.selected_layer_id)
+                                    Button(id: cp_import_3d_glb, label: tr! { "zh-Hans" => "导入 3D 模型 (.glb)…", "zh-Hant" => "匯入 3D 模型 (.glb)…", "en" => "Import 3D Model (.glb)…", "ja" => "3Dモデル読込 (.glb)…", "ko" => "3D 모델 가져오기 (.glb)…" }, pick: draft.scene3d_glb_file, files: ".glb", variant: sharp_btn) => draft.scene3d_glb_pick_trigger.add(1)
+                                    Button(id: cp_scene3d_persp, label: tr! { "zh-Hans" => "从 3D 图层生成透视尺", "zh-Hant" => "從 3D 圖層產生透視尺", "en" => "Perspective from 3D", "ja" => "3Dからパース定規", "ko" => "3D에서 투시 자 생성" }, enabled: app.active_layer_is_3d && !app.active_scene3d.missing_asset, variant: sharp_btn) => app.scene3d_sync_perspective_guide()
+                                    Button(id: cp_scene3d_rast, label: tr! { "zh-Hans" => "栅格化 3D 图层", "zh-Hant" => "柵格化 3D 圖層", "en" => "Rasterize 3D Layer", "ja" => "3Dレイヤーをラスタライズ", "ko" => "3D 레이어 래스터화" }, enabled: app.active_layer_is_3d, variant: sharp_btn) => app.scene3d_rasterize_layer(app.selected_layer_id)
                                     Button(id: cp_ft, label: tr! { "zh-Hans" => "自由变换", "zh-Hant" => "自由變形", "en" => "Free Transform", "ja" => "自由変形", "ko" => "자유 변형" }, variant: sharp_btn) => app.begin_free_transform()
                                     Button(id: cp_sel_all, label: tr! { "zh-Hans" => "全选", "zh-Hant" => "全選", "en" => "Select All", "ja" => "すべて選択", "ko" => "모두 선택" }, variant: sharp_btn) => app.select_all()
                                     Button(id: cp_desel, label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "選択解除", "ko" => "선택 해제" }, variant: sharp_btn) => app.deselect()
@@ -1008,17 +1052,6 @@ pub fn command_palette_modal(
                             Section(title: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Plugins", "ja" => "プラグイン", "ko" => "플러그인" }) {
                                 Flow(gap: 6) {
                                     Button(id: cp_plugin_mgr, label: tr! { "zh-Hans" => "插件管理…", "zh-Hant" => "外掛管理…", "en" => "Plugin Manager…", "ja" => "プラグイン管理…", "ko" => "플러그인 관리…" }, variant: sharp_btn) => app.open_dialog(DialogKind::PluginManager)
-                                    if app.plugins.has_menu_plugins {
-                                        ForEach(items: app.plugins.enabled_menus, key: id) |item| {
-                                            if item.target_menu == "plugins" {
-                                                Button(
-                                                    id: cp_plugin_item,
-                                                    label: item.label,
-                                                    variant: sharp_btn,
-                                                ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
-                                            }
-                                        }
-                                    }
                                 }
                             }
                         }

@@ -62,7 +62,9 @@ pub fn normalize_target_menu(raw: Option<&str>) -> &'static str {
         Some("view") => "view",
         Some("workspace") => "workspace",
         Some("window") => "window",
-        _ => "plugins",
+        // Plugins always register into native host menus to blend seamlessly with the app,
+        // never into the top-level "Plugins" manager menu.
+        _ => "tools",
     }
 }
 
@@ -503,6 +505,9 @@ pub fn build_plugin_cli_policy(plugin_id: &str, permissions: &[String]) -> bern:
                     "misarin.close_dialog",
                 ]);
             }
+            "canvas.scene3d" => {
+                policy = policy.allow("misarin.scene3d_insert_layer_from_plugin");
+            }
             "canvas.read_texture" => {
                 policy = policy.allow("misarin.host3d_bedrock_card_refresh_texture");
             }
@@ -909,6 +914,47 @@ impl PluginManager {
             .iter()
             .find(|p| p.manifest.id == plugin_id)
             .and_then(|p| p.assets_vfs.clone())
+    }
+
+    /// 安全读取指定插件 `assets/` 下相对路径的文件字节（兼容桌面目录与 WASM/ZIP 内存 VFS）。
+    /// 自动剔除可选前缀 `assets/` 并阻止路径穿越（`..` 或绝对路径）。
+    pub fn read_plugin_asset_bytes(&self, plugin_id: &str, rel_path: &str) -> Option<Vec<u8>> {
+        let normalized = rel_path.trim().replace('\\', "/");
+        if normalized.is_empty() || normalized.starts_with('/') {
+            return None;
+        }
+        let trimmed = normalized
+            .strip_prefix("assets/")
+            .unwrap_or(normalized.as_str());
+        if trimmed.is_empty()
+            || trimmed
+                .split('/')
+                .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        {
+            return None;
+        }
+
+        // 1. 优先查内存 VFS（ZIP / Web 插件包）
+        if let Some(vfs) = self.plugin_assets_vfs(plugin_id) {
+            if let Some(bytes) = vfs
+                .get(trimmed)
+                .or_else(|| vfs.get(&format!("assets/{trimmed}")))
+            {
+                return Some(bytes.clone());
+            }
+        }
+
+        // 2. 查桌面插件目录下的 `assets/`
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(assets_dir) = self.plugin_assets_dir(plugin_id) {
+            let candidate = assets_dir.join(trimmed);
+            if candidate.is_file() {
+                if let Ok(bytes) = std::fs::read(&candidate) {
+                    return Some(bytes);
+                }
+            }
+        }
+        None
     }
 
     pub fn is_enabled(&self, plugin_id: &str) -> bool {
@@ -1967,7 +2013,6 @@ impl PluginManager {
             has_menu_view: has_slot("view"),
             has_menu_workspace: has_slot("workspace"),
             has_menu_window: has_slot("window"),
-            has_menu_plugins: has_slot("plugins"),
             enabled_menus,
             has_installed_plugins,
             has_store_items,
@@ -2940,7 +2985,7 @@ mod vfs_tests {
               "readme": "README.md",
               "brush_i18n": "brush_lang.json",
               "media": [{"src": "media/demo.png", "kind": "image", "caption": "默认图注"}],
-              "menus": [{"id": "open", "label": "默认菜单", "menu": "plugins"}],
+              "menus": [{"id": "open", "label": "默认菜单", "menu": "tools"}],
               "i18n": {
                 "zh-Hans": {
                   "title": "经典笔刷包",

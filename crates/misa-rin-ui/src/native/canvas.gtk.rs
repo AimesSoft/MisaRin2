@@ -1036,6 +1036,36 @@ fn normalize_gdk_rotation_deg(raw: f64) -> f64 {
     }
 }
 
+const TRANSPARENT_CURSOR_BYTES: [u8; 4] = [0, 0, 0, 0];
+
+fn transparent_cursor_texture() -> gdk::MemoryTexture {
+    let bytes = glib::Bytes::from_static(&TRANSPARENT_CURSOR_BYTES);
+    gdk::MemoryTexture::new(
+        1,
+        1,
+        gdk::MemoryFormat::R8g8b8a8Premultiplied,
+        &bytes,
+        4,
+    )
+}
+
+/// Resolve the invisible cursor, using `named_none` when GDK/the theme provides
+/// it and otherwise a transparent 1x1 texture so the OS pointer never overlaps
+/// the canvas-drawn brush ring or crosshair.
+fn hidden_cursor_with_named(named_none: Option<gdk::Cursor>) -> gdk::Cursor {
+    named_none.unwrap_or_else(|| {
+        let texture = transparent_cursor_texture();
+        gdk::Cursor::from_texture(&texture, 0, 0, None)
+    })
+}
+
+/// Invisible GTK cursor used where the canvas renders its own tool cursor.
+/// GDK's named `"none"` cursor is preferred; if a theme/backend cannot provide
+/// it, fall back to a transparent 1x1 texture.
+fn hidden_cursor() -> Option<gdk::Cursor> {
+    Some(hidden_cursor_with_named(gdk::Cursor::from_name("none", None)))
+}
+
 fn char_idx_to_utf16(s: &str, char_idx: i32) -> u32 {
     if char_idx <= 0 {
         return 0;
@@ -2441,7 +2471,23 @@ impl CanvasState {
                     Some("text")
                 }
             }
-            "crosshair" | "eyedropper" | "bucket" | "wand" => Some("crosshair"),
+            "brush" | "crosshair" | "eyedropper" | "bucket" | "wand" => {
+                // These tools draw their own cursor overlay (brush ring / crosshair)
+                // on the canvas. Hide the OS pointer while it is over the paint area
+                // (the rulers still show the default cursor) so it does not sit on top
+                // of the tool cursor.
+                let on_canvas = self.hover_view_pos.is_some()
+                    || self.active_drawing
+                    || self
+                        .overlay
+                        .as_ref()
+                        .is_some_and(|o| o.cursor_resizing);
+                if on_canvas {
+                    Some("none")
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     }
@@ -2455,6 +2501,9 @@ impl CanvasState {
                     let cursor = gdk::Cursor::from_name("vertical-text", None)
                         .or_else(|| gdk::Cursor::from_name("text", None));
                     area.set_cursor(cursor.as_ref());
+                }
+                Some("none") => {
+                    area.set_cursor(hidden_cursor().as_ref());
                 }
                 Some(name) => {
                     let cursor = gdk::Cursor::from_name(name, None);
@@ -6773,4 +6822,106 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
     }
 
     root
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+    use gdk::prelude::TextureExtManual;
+
+    const SELF_DRAWN_CURSOR_KINDS: [&str; 5] =
+        ["brush", "crosshair", "eyedropper", "bucket", "wand"];
+
+    fn state_with_cursor_kind(kind: &str) -> CanvasState {
+        let mut st = CanvasState::new();
+        st.overlay = OverlayData::parse_json(&format!(r#"{{"cursor_kind":"{kind}"}}"#));
+        assert!(st.overlay.is_some(), "overlay JSON should parse");
+        st
+    }
+
+    #[test]
+    fn self_drawn_cursor_tools_hide_pointer_inside_canvas() {
+        for kind in SELF_DRAWN_CURSOR_KINDS {
+            let mut st = state_with_cursor_kind(kind);
+            st.hover_view_pos = Some((120.0, 140.0));
+            assert_eq!(
+                st.desired_cursor_name(),
+                Some("none"),
+                "{kind} should hide the OS pointer over the paint area"
+            );
+        }
+    }
+
+    #[test]
+    fn self_drawn_cursor_tools_restore_default_cursor_on_ruler() {
+        for kind in SELF_DRAWN_CURSOR_KINDS {
+            let mut st = state_with_cursor_kind(kind);
+            st.hover_view_pos = Some((120.0, 140.0));
+            assert_eq!(st.desired_cursor_name(), Some("none"), "{kind} on canvas");
+
+            st.hover_view_pos = None;
+            assert_eq!(
+                st.desired_cursor_name(),
+                None,
+                "{kind} on ruler should restore the default OS cursor"
+            );
+        }
+    }
+
+    #[test]
+    fn self_drawn_cursor_stays_hidden_while_drawing_or_resizing() {
+        let mut st = state_with_cursor_kind("brush");
+        st.hover_view_pos = None;
+
+        st.active_drawing = true;
+        assert_eq!(st.desired_cursor_name(), Some("none"));
+
+        st.active_drawing = false;
+        st.overlay.as_mut().unwrap().cursor_resizing = true;
+        assert_eq!(st.desired_cursor_name(), Some("none"));
+
+        st.overlay.as_mut().unwrap().cursor_resizing = false;
+        assert_eq!(st.desired_cursor_name(), None);
+    }
+
+    #[test]
+    fn system_cursor_tools_keep_their_semantic_cursors() {
+        for (kind, expected) in [
+            ("hand", Some("grab")),
+            ("rotate", Some("grab")),
+            ("text", Some("text")),
+        ] {
+            let mut st = state_with_cursor_kind(kind);
+            st.hover_view_pos = Some((120.0, 140.0));
+            assert_eq!(st.desired_cursor_name(), expected, "cursor kind {kind}");
+        }
+
+        let mut st = state_with_cursor_kind("brush");
+        st.space_pressed = true;
+        assert_eq!(st.desired_cursor_name(), Some("grab"));
+
+        st.space_pressed = false;
+        st.view_panning = true;
+        assert_eq!(st.desired_cursor_name(), Some("grabbing"));
+    }
+
+    #[test]
+    fn transparent_fallback_cursor_uses_1x1_fully_transparent_texture() {
+        let texture = transparent_cursor_texture();
+        assert_eq!((texture.width(), texture.height()), (1, 1));
+
+        let mut pixels = [0xffu8; 4];
+        texture.download(&mut pixels, 4);
+        assert_eq!(pixels, [0, 0, 0, 0]);
+
+        // Simulate a theme/backend that fails to provide GDK's named "none".
+        let cursor = hidden_cursor_with_named(None);
+        assert_eq!((cursor.hotspot_x(), cursor.hotspot_y()), (0, 0));
+        let cursor_texture = cursor.texture().expect("fallback cursor has a texture");
+        assert_eq!((cursor_texture.width(), cursor_texture.height()), (1, 1));
+
+        let mut cursor_pixels = [0xffu8; 4];
+        cursor_texture.download(&mut cursor_pixels, 4);
+        assert_eq!(cursor_pixels, [0, 0, 0, 0]);
+    }
 }

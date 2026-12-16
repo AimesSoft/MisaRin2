@@ -8,6 +8,12 @@ pub mod cube_text;
 pub mod geometry;
 pub mod gpu_pathtracer;
 pub mod scene3d;
+pub mod scene3d_graph;
+pub mod scene3d_lt;
+pub mod scene3d_morph;
+pub(crate) mod scene3d_shadow;
+#[cfg(test)]
+mod scene3d_v2_tests;
 pub mod stroke_dynamics;
 pub mod text_engine;
 pub mod virtual_pressure;
@@ -67,9 +73,25 @@ pub use scene3d::{
     recomposite_scene3d_from_gbuffer, render_scene3d_frame,
     render_scene3d_frame_interactive_into, Scene3dAsset, Scene3dCamera,
     Scene3dCameraPreset, Scene3dError, Scene3dFrameOutput, Scene3dGBuffer, Scene3dGBufferPixel,
-    Scene3dGuideMode, Scene3dHeadInfo, Scene3dMeta, Scene3dPaintSublayer, Scene3dProxyMode,
-    Scene3dRenderParams, Scene3dShadingMode, SyncedPerspectiveGuide, TransformedPrimitiveCache,
-    TransformedSurfaceCache,
+    Scene3dGuideMode, Scene3dHeadInfo, Scene3dMaterialOverride, Scene3dMeta,
+    Scene3dPaintSublayer, Scene3dProxyMode, Scene3dRenderParams, Scene3dShadingMode,
+    SyncedPerspectiveGuide, TransformedPrimitiveCache, TransformedSurfaceCache,
+};
+pub use scene3d_graph::{
+    render_scene3d_quad_view, render_scene3d_scene_graph,
+    render_scene3d_scene_graph_interactive_into, resolve_attach_anchor_matrix,
+    resolve_scene_graph_world_matrices, Scene3dAttachAnchor, Scene3dCompositeNode,
+    Scene3dGizmoMode, Scene3dNodeTransform, Scene3dQuadViewPane,
+};
+pub use scene3d_lt::{
+    extract_scene3d_lt_layers, Scene3dLtOutput, Scene3dLtParams, Scene3dToneDotStyle,
+};
+pub use scene3d_morph::{
+    Scene3dBrowFeatures, Scene3dBrowSideParams, Scene3dEarFeatures, Scene3dEarSideParams,
+    Scene3dEyeFeatures, Scene3dEyeSideParams, Scene3dFaceMixer, Scene3dFacialFeatures,
+    Scene3dFeaturePart, Scene3dFeatureSide, Scene3dHeadDirection, Scene3dHeadFeatures,
+    Scene3dMouthFeatures, Scene3dNeckFeatures, Scene3dNoseFeatures, FACE_MIXER_MORPH_NAMES,
+    FACE_MIXER_STYLE_KEYS,
 };
 pub use stroke_dynamics::{
     apply_stylus_pressure_curve, clamp_stylus_pressure_curve,

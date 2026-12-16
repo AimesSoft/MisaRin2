@@ -27,7 +27,7 @@ pub const RIN_MIN_VERSION: u16 = 4;
 const COMPRESSION_RAW: u8 = 0;
 const COMPRESSION_ZLIB: u8 = 1;
 const SCENE_3D_CHUNK_TAG: &[u8; 4] = b"SC3D";
-const SCENE_3D_CHUNK_VERSION: u16 = 2;
+const SCENE_3D_CHUNK_VERSION: u16 = 3;
 
 fn default_true() -> bool {
     true
@@ -494,13 +494,17 @@ pub struct CanvasScene3dPaintLayer {
     pub name: String,
     pub visible: bool,
     pub opacity: f32,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
+    pub base_locked: bool,
     pub width: u32,
     pub height: u32,
     /// 直通 RGBA8888 像素（`.rin` 二进制序列化时按需使用 zlib 压缩）
     pub rgba: Vec<u8>,
 }
 
-/// 通用 3D 图层持久化数据（资产定位、相机、渲染光照、参考线与多自绘子层）。
+/// 通用 3D 图层持久化数据（资产定位、相机、渲染光照、参考线、多自绘子层与 V2 扩展参数/场景图）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CanvasScene3dData {
     // 资产定位与兜底
@@ -542,6 +546,15 @@ pub struct CanvasScene3dData {
     // 多自绘子层
     pub active_paint_layer_id: String,
     pub paint_layers: Vec<CanvasScene3dPaintLayer>,
+    /// V2 完整渲染参数 JSON（Face Mixer / 7 部位五官 / 双光源 / 自阴影 / PBR / 漫画透视 / 参考线细分）
+    #[serde(default)]
+    pub params_json: Option<String>,
+    /// V2 多节点场景图与全身人偶挂接元数据 JSON
+    #[serde(default)]
+    pub attachments_json: Option<String>,
+    /// V2 本地直接挂载的外部附件 `.glb` 内嵌字节表 `(node_id, glb_bytes)`
+    #[serde(default)]
+    pub embedded_attachments: Vec<(String, Vec<u8>)>,
 }
 
 /// 单图层持久化数据（RGBA8888 位图、纯色填充、文本层、3D 场景层、偏移量、混合属性）。
@@ -1280,6 +1293,19 @@ fn write_scene_3d_data(writer: &mut BigEndianWriter, data: &CanvasScene3dData) -
         writer.write_u32(paint_layer.width);
         writer.write_u32(paint_layer.height);
         write_maybe_zlib(writer, &paint_layer.rgba)?;
+        writer.write_bool(paint_layer.locked);
+        writer.write_bool(paint_layer.base_locked);
+    }
+
+    // V3 扩展：完整渲染参数 JSON、场景图元数据 JSON、本地内嵌附件 GLB
+    write_opt_string(writer, data.params_json.as_deref())?;
+    write_opt_string(writer, data.attachments_json.as_deref())?;
+    let emb_att_count = u32::try_from(data.embedded_attachments.len())
+        .map_err(|_| FormatError::InvalidData("3D 内嵌附件数量超出 u32 范围".into()))?;
+    writer.write_u32(emb_att_count);
+    for (node_id, glb) in &data.embedded_attachments {
+        writer.write_string(node_id)?;
+        write_maybe_zlib(writer, glb)?;
     }
     Ok(())
 }
@@ -1341,16 +1367,38 @@ fn read_scene_3d_data(
         let width = reader.read_u32()?;
         let height = reader.read_u32()?;
         let rgba = read_maybe_zlib(reader)?;
+        let (locked, base_locked) = if sub_version >= 3 {
+            (reader.read_bool()?, reader.read_bool()?)
+        } else {
+            (false, false)
+        };
         paint_layers.push(CanvasScene3dPaintLayer {
             id,
             name,
             visible,
             opacity,
+            locked,
+            base_locked,
             width,
             height,
             rgba,
         });
     }
+
+    let (params_json, attachments_json, embedded_attachments) = if sub_version >= 3 {
+        let pj = read_opt_string(reader)?;
+        let aj = read_opt_string(reader)?;
+        let emb_count = reader.read_u32()? as usize;
+        let mut embs = Vec::with_capacity(emb_count.min(64));
+        for _ in 0..emb_count {
+            let node_id = reader.read_string()?;
+            let glb = read_maybe_zlib(reader)?;
+            embs.push((node_id, glb));
+        }
+        (pj, aj, embs)
+    } else {
+        (None, None, Vec::new())
+    };
 
     Ok(CanvasScene3dData {
         asset_id,
@@ -1384,6 +1432,9 @@ fn read_scene_3d_data(
         symmetry_x,
         active_paint_layer_id,
         paint_layers,
+        params_json,
+        attachments_json,
+        embedded_attachments,
     })
 }
 
@@ -1421,7 +1472,7 @@ fn write_scene_3d_chunk(writer: &mut BigEndianWriter, layers: &[CanvasLayerData]
 fn read_scene_3d_chunk(payload: &[u8], layers: &mut [CanvasLayerData]) -> Result<()> {
     let mut reader = BigEndianReader::new(payload);
     let sub_version = reader.read_u16()?;
-    if sub_version != 1 && sub_version != SCENE_3D_CHUNK_VERSION {
+    if !(1..=SCENE_3D_CHUNK_VERSION).contains(&sub_version) {
         return Err(FormatError::Unsupported(format!(
             "不支持的 3D 图层扩展块版本：{sub_version}"
         )));
@@ -1712,6 +1763,8 @@ mod tests {
                     name: "底色透明层".into(),
                     visible: true,
                     opacity: 0.85,
+                    locked: true,
+                    base_locked: true,
                     width: 8,
                     height: 8,
                     rgba: transparent_rgba,
@@ -1721,11 +1774,16 @@ mod tests {
                     name: "五官草稿".into(),
                     visible: false,
                     opacity: 1.0,
+                    locked: false,
+                    base_locked: false,
                     width: 16,
                     height: 16,
                     rgba: colored_rgba,
                 },
             ],
+            params_json: Some(r#"{"face_mixer":{"chibi":0.5}}"#.into()),
+            attachments_json: Some(r#"{"show_parent_figure_head":false,"nodes":[]}"#.into()),
+            embedded_attachments: vec![("att_1".into(), vec![1, 2, 3, 4])],
         });
 
         // 2) 本地嵌入式 .glb 模式 3D 图层（embedded_glb & embedded_meta_json 非空）
@@ -1770,12 +1828,17 @@ mod tests {
                 name: "细节".into(),
                 visible: true,
                 opacity: 0.95,
+                locked: false,
+                base_locked: false,
                 width: 2,
                 height: 2,
                 rgba: vec![
                     255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 64, 255, 255, 255, 0,
                 ],
             }],
+            params_json: None,
+            attachments_json: None,
+            embedded_attachments: Vec::new(),
         });
 
         doc.layers.push(plugin_3d_layer);
@@ -1846,10 +1909,15 @@ mod tests {
                 name: "草稿".into(),
                 visible: true,
                 opacity: 1.0,
+                locked: false,
+                base_locked: false,
                 width: 2,
                 height: 2,
                 rgba: vec![0u8; 16],
             }],
+            params_json: None,
+            attachments_json: None,
+            embedded_attachments: Vec::new(),
         });
         doc.layers.push(layer);
 

@@ -1296,6 +1296,8 @@ pub mod misarin {
         pub blend_mode: BlendMode,
         pub is_text: bool,
         pub is_3d: bool,
+        pub is_vector: bool,
+        pub vector_stroke_count: i64,
         pub scene3d_missing_asset: bool,
         pub thumbnail_url: MediaSource,
     }
@@ -1311,6 +1313,8 @@ pub mod misarin {
         pub opacity: f64,
         pub opacity_pct: i64,
         pub is_active: bool,
+        pub locked: bool,
+        pub base_locked: bool,
     }
 
     /// Summary of a camera preset exposed by a 3D layer.
@@ -1323,6 +1327,48 @@ pub mod misarin {
         pub yaw_deg: f64,
         pub pitch_deg: f64,
         pub fov_deg: f64,
+    }
+
+    /// Summary of a saved 3D character template in the local template library.
+    #[value]
+    pub struct Scene3dTemplateSummary {
+        #[content]
+        pub id: String,
+        #[content]
+        pub name: String,
+        #[content]
+        pub asset_display_name: String,
+        pub thumb_url: MediaSource,
+        #[content]
+        pub thumb_path: String,
+    }
+
+    /// Summary of a node in the active 3D layer's multi-node scene graph.
+    #[value]
+    pub struct Scene3dNodeSummary {
+        #[content]
+        pub id: String,
+        #[content]
+        pub name: String,
+        /// `"body_figure"` | `"head"` | `"attachment"`
+        #[content]
+        pub kind: String,
+        /// Parent node id (empty string if root).
+        #[content]
+        pub parent_id: String,
+        /// `"root"` | `"head"` | `"crown"` | `"nose"` | `"left_ear"` | `"right_ear"` | `"neck"` | `"bone:<name>"`
+        #[content]
+        pub attach_anchor: String,
+        pub visible: bool,
+        pub tx: f64,
+        pub ty: f64,
+        pub tz: f64,
+        pub rx_deg: f64,
+        pub ry_deg: f64,
+        pub rz_deg: f64,
+        pub sx: f64,
+        pub sy: f64,
+        pub sz: f64,
     }
 
     /// Mirrored state of the currently active 3D layer (for canvas floating HUD & controls).
@@ -1338,6 +1384,8 @@ pub mod misarin {
         pub missing_plugin_id: String,
         pub orbit_mode: bool,
         pub has_view_morphs: bool,
+        pub has_style_morphs: bool,
+        pub has_feature_morphs: bool,
         pub yaw_deg: f64,
         pub pitch_deg: f64,
         pub roll_deg: f64,
@@ -1346,10 +1394,38 @@ pub mod misarin {
         pub pan_x: f64,
         pub pan_y: f64,
         pub model_scale: f64,
+        pub manga_perspective: f64,
+        /// `0=Cel, 1=Sketch, 2=Sculpt, 3=Shaded, 4=Gouraud, 5=Phong, 6=Realistic`
         pub shading_mode: i64,
+        /// `"cel"|"sketch"|"sculpt"|"shaded"|"gouraud"|"phong"|"realistic"`
+        #[content]
+        pub shading_mode_name: String,
         pub light_preset: i64,
         pub light_azimuth_deg: f64,
         pub light_elevation_deg: f64,
+        pub key_light_enabled: bool,
+        #[content]
+        pub key_light_color: String,
+        pub key_light_intensity: f64,
+        pub fill_light_enabled: bool,
+        pub fill_light_azimuth_deg: f64,
+        pub fill_light_elevation_deg: f64,
+        #[content]
+        pub fill_light_color: String,
+        pub fill_light_intensity: f64,
+        pub cast_shadows: bool,
+        pub shadow_softness: f64,
+        pub shadow_strength: f64,
+        #[content]
+        pub mat_base_color: String,
+        pub mat_opacity: f64,
+        pub mat_roughness: f64,
+        pub mat_metallic: f64,
+        #[content]
+        pub mat_glow_color: String,
+        pub mat_glow_strength: f64,
+        pub mat_ao_strength: f64,
+        pub mat_normal_strength: f64,
         pub show_outline: bool,
         pub outline_width: f64,
         pub show_base_texture: bool,
@@ -1360,8 +1436,61 @@ pub mod misarin {
         pub guide_opacity: f64,
         pub guide_opacity_pct: i64,
         pub guide_above_paint: bool,
+        pub guide_show_center_line: bool,
+        pub guide_show_plane_break: bool,
+        pub guide_show_neck_planes: bool,
         pub symmetry_x: bool,
         pub panel_expanded: bool,
+        // --- Face Mixer (9 styles + limit) ---
+        pub mix_realistic: f64,
+        pub mix_manga_soft: f64,
+        pub mix_manga_hard: f64,
+        pub mix_anime_soft: f64,
+        pub mix_anime_hard: f64,
+        pub mix_toon_soft: f64,
+        pub mix_tough: f64,
+        pub mix_chibi: f64,
+        pub limit_face_mixer: bool,
+        // --- 7-part Facial Features + Independent Head/Neck Direction ---
+        /// `"head"|"direction"|"eyebrows"|"eyes"|"nose"|"mouth"|"ears"|"neck"`
+        #[content]
+        pub selected_feature_part: String,
+        /// `"both"|"left"|"right"`
+        #[content]
+        pub selected_feature_side: String,
+        /// Active part+side scalar sliders (0..6 values depending on `selected_feature_part`).
+        pub feat_v0: f64,
+        pub feat_v1: f64,
+        pub feat_v2: f64,
+        pub feat_v3: f64,
+        pub feat_v4: f64,
+        pub feat_v5: f64,
+        pub head_scale_x: f64,
+        pub head_scale_y: f64,
+        pub head_scale_z: f64,
+        pub head_dir_tilt_deg: f64,
+        pub head_dir_angle_deg: f64,
+        pub head_dir_side_tilt_deg: f64,
+        #[content]
+        pub facial_features_json: String,
+        // --- Quad View (All Sides View) ---
+        pub quad_view_open: bool,
+        pub quad_view_version: i64,
+        pub quad_view_current_url: MediaSource,
+        pub quad_view_front_url: MediaSource,
+        pub quad_view_side_url: MediaSource,
+        pub quad_view_top_url: MediaSource,
+        // --- Canvas 3D Gizmo ---
+        /// `"none"|"rotate"|"scale"|"translate"`
+        #[content]
+        pub gizmo_mode: String,
+        // --- Multi-Node Scene Graph & Body Figure Attachment ---
+        pub attached_to_body_figure: bool,
+        pub show_parent_figure_head: bool,
+        pub nodes: Vec<Scene3dNodeSummary>,
+        // --- Character Templates ---
+        pub templates: Vec<Scene3dTemplateSummary>,
+        // --- Paint Sublayers & Camera Presets ---
         #[content]
         pub active_paint_layer_id: String,
         pub paint_layers: Vec<Scene3dPaintSublayerSummary>,
@@ -4560,6 +4689,225 @@ pub mod misarin {
         ) -> Result<(), CommandError>;
         /// Import a PNG file as a new UV paint sublayer on the active 3D layer.
         fn scene3d_import_paint_sublayer_png(&mut self, path: String) -> Result<(), CommandError>;
+        /// Lock or unlock a UV paint sublayer on the active 3D layer.
+        fn scene3d_set_paint_sublayer_locked(
+            &mut self,
+            sublayer_id: String,
+            locked: bool,
+        ) -> Result<(), CommandError>;
+
+        // --- 3D Head V2: Face Mixer (9 styles + limit) ---
+        /// Update Face Mixer style weights and optional normalization limit (`commit = false` for live preview).
+        #[allow(clippy::too_many_arguments)]
+        fn scene3d_set_face_mixer(
+            &mut self,
+            realistic: f64,
+            manga_soft: f64,
+            manga_hard: f64,
+            anime_soft: f64,
+            anime_hard: f64,
+            toon_soft: f64,
+            tough: f64,
+            chibi: f64,
+            limit_face_mixer: bool,
+            commit: bool,
+        ) -> Result<(), CommandError>;
+        /// Apply one of the 9 built-in Face Mixer style presets (`"basic"` or any of the 8 styles).
+        fn scene3d_apply_style_preset(&mut self, preset_id: String) -> Result<(), CommandError>;
+        /// Reset all Face Mixer style weights back to the `"basic"` baseline.
+        fn scene3d_reset_face_mixer(&mut self) -> Result<(), CommandError>;
+
+        // --- 3D Head V2: 7-Part Facial Features & Independent Head/Neck Direction ---
+        /// Select active facial feature part (`head|direction|eyebrows|eyes|nose|mouth|ears|neck`) and side (`both|left|right`).
+        #[idempotent]
+        fn scene3d_select_feature_part(
+            &mut self,
+            part: String,
+            side: String,
+        ) -> Result<(), CommandError>;
+        /// Set a single facial feature parameter (`commit = false` previews interactively; `commit = true` commits Undo + full G-Buffer).
+        fn scene3d_set_facial_feature(
+            &mut self,
+            part: String,
+            side: String,
+            param: String,
+            value: f64,
+            commit: bool,
+        ) -> Result<(), CommandError>;
+        /// Reset a facial feature part (or `"all"`) on the given side (`"both"|"left"|"right"`).
+        fn scene3d_reset_facial_feature(
+            &mut self,
+            part: String,
+            side: String,
+        ) -> Result<(), CommandError>;
+        /// Set non-uniform 3D head scale (`sx, sy, sz`).
+        fn scene3d_set_head_scale_xyz(
+            &mut self,
+            sx: f64,
+            sy: f64,
+            sz: f64,
+            commit: bool,
+        ) -> Result<(), CommandError>;
+        /// Set independent head/neck rotation (`tilt`, `angle`, `side_tilt` in degrees).
+        fn scene3d_set_head_direction(
+            &mut self,
+            tilt: f64,
+            angle: f64,
+            side_tilt: f64,
+            commit: bool,
+        ) -> Result<(), CommandError>;
+
+        // --- 3D Head V2: Shaders, Dual Lights, Self-Shadows, PBR Material, Manga Perspective & Guides ---
+        /// Set 3D shading mode by name (`cel|gouraud|phong|realistic|sketch|sculpt|shaded`).
+        fn scene3d_set_shading_mode_name(&mut self, mode: String) -> Result<(), CommandError>;
+        /// Set manga perspective intensity (`0.0..=1.0`).
+        fn scene3d_set_manga_perspective(
+            &mut self,
+            strength: f64,
+            commit: bool,
+        ) -> Result<(), CommandError>;
+        /// Configure key directional light (`enabled`, hex color `"#RRGGBB"`, `intensity`).
+        fn scene3d_set_key_light(
+            &mut self,
+            enabled: bool,
+            color_hex: String,
+            intensity: f64,
+            commit: bool,
+        ) -> Result<(), CommandError>;
+        /// Configure fill directional light (`enabled`, `azimuth_deg`, `elevation_deg`, hex color, `intensity`).
+        fn scene3d_set_fill_light(
+            &mut self,
+            enabled: bool,
+            azimuth_deg: f64,
+            elevation_deg: f64,
+            color_hex: String,
+            intensity: f64,
+            commit: bool,
+        ) -> Result<(), CommandError>;
+        /// Configure 512x512 orthographic self-shadow map (`enabled`, `softness`, `strength`).
+        fn scene3d_set_shadows(
+            &mut self,
+            enabled: bool,
+            softness: f64,
+            strength: f64,
+            commit: bool,
+        ) -> Result<(), CommandError>;
+        /// Configure PBR / general material overrides (`base_color_hex`, `opacity`, `roughness`, `metallic`, `glow_color_hex`, `glow_strength`, `ao_strength`, `normal_strength`).
+        #[allow(clippy::too_many_arguments)]
+        fn scene3d_set_material(
+            &mut self,
+            base_color_hex: String,
+            opacity: f64,
+            roughness: f64,
+            metallic: f64,
+            glow_color_hex: String,
+            glow_strength: f64,
+            ao_strength: f64,
+            normal_strength: f64,
+            commit: bool,
+        ) -> Result<(), CommandError>;
+        /// Configure guide sub-toggles (`show_center_line`, `show_plane_break`, `show_neck_planes`).
+        fn scene3d_set_guide_options(
+            &mut self,
+            show_center_line: bool,
+            show_plane_break: bool,
+            show_neck_planes: bool,
+        ) -> Result<(), CommandError>;
+
+        // --- 3D Head V2: Character Template Library ---
+        /// Save the active 3D layer's params, asset reference, composited base paint, and 256x256 thumbnail as a reusable character template.
+        fn scene3d_save_template(&mut self, name: String) -> Result<(), CommandError>;
+        /// Refresh the list of saved 3D character templates from local storage.
+        #[idempotent]
+        fn scene3d_list_templates(&mut self) -> Result<(), CommandError>;
+        /// Load a saved character template (locking its base paint sublayer and adding a fresh editable top sublayer).
+        fn scene3d_load_template(
+            &mut self,
+            template_id: String,
+            insert_as_new_layer: bool,
+        ) -> Result<(), CommandError>;
+        /// Delete a saved character template by id.
+        fn scene3d_delete_template(&mut self, template_id: String) -> Result<(), CommandError>;
+
+        // --- 3D Head V2: Quad View (All Sides View) ---
+        /// Open or close the synchronized 4-pane All Sides View panel.
+        #[idempotent]
+        fn scene3d_set_quad_view_open(&mut self, open: bool) -> Result<(), CommandError>;
+        /// Re-render all 4 panes of the All Sides View panel.
+        #[idempotent]
+        fn scene3d_refresh_quad_view(&mut self) -> Result<(), CommandError>;
+        /// Orbit the main 3D camera by dragging inside one of the 4 quad-view panes (`current|front|side|top`).
+        #[idempotent]
+        fn scene3d_quad_view_orbit(
+            &mut self,
+            pane: String,
+            dx: f64,
+            dy: f64,
+        ) -> Result<(), CommandError>;
+
+        // --- 3D Head V2: Canvas 3D Gizmo ---
+        /// Set canvas 3D Gizmo interaction mode (`"none"|"rotate"|"scale"|"translate"`).
+        #[idempotent]
+        fn scene3d_set_gizmo_mode(&mut self, mode: String) -> Result<(), CommandError>;
+
+        // --- 3D Head V2: Multi-Node Scene Graph & Body Figure Attachment ---
+        /// Attach the active 3D head layer as a child of the installed `anime-pose-3d` full-body figure (or a custom `.glb` path).
+        fn scene3d_attach_body_figure(
+            &mut self,
+            hide_figure_head: bool,
+            custom_glb_path: String,
+        ) -> Result<(), CommandError>;
+        /// Detach the active 3D head layer from its parent full-body figure.
+        fn scene3d_detach_body_figure(&mut self) -> Result<(), CommandError>;
+        /// Toggle whether the parent body figure's original head mesh remains visible.
+        fn scene3d_set_show_parent_figure_head(&mut self, show: bool) -> Result<(), CommandError>;
+        /// Attach an external `.glb` accessory (glasses, hat, hair ornament, etc.) to a head/body anchor (`head|crown|nose|left_ear|right_ear|neck|root`).
+        fn scene3d_add_attachment_glb(
+            &mut self,
+            path: String,
+            name: String,
+            anchor: String,
+        ) -> Result<(), CommandError>;
+        /// Update local TRS transform of a scene graph attachment node (`commit = false` previews interactively).
+        #[allow(clippy::too_many_arguments)]
+        fn scene3d_update_attachment_transform(
+            &mut self,
+            node_id: String,
+            tx: f64,
+            ty: f64,
+            tz: f64,
+            rx: f64,
+            ry: f64,
+            rz: f64,
+            sx: f64,
+            sy: f64,
+            sz: f64,
+            commit: bool,
+        ) -> Result<(), CommandError>;
+        /// Toggle visibility of a scene graph attachment node.
+        fn scene3d_set_attachment_visible(
+            &mut self,
+            node_id: String,
+            visible: bool,
+        ) -> Result<(), CommandError>;
+        /// Remove a scene graph attachment node by id.
+        fn scene3d_remove_attachment(&mut self, node_id: String) -> Result<(), CommandError>;
+
+        // --- 3D Head V2: One-Click G-Buffer LT Conversion (Line & Tone) ---
+        /// Extract line art (vector + raster) and halftone comic tones from the active 3D layer's G-Buffer into new layers above it (undoable).
+        #[allow(clippy::too_many_arguments)]
+        fn scene3d_convert_lt(
+            &mut self,
+            edge_threshold: f64,
+            normal_threshold: f64,
+            line_width: f64,
+            extract_vector_lines: bool,
+            extract_tone: bool,
+            tone_levels: i64,
+            tone_lpi: f64,
+            tone_angle_deg: f64,
+            tone_dot_style: String,
+        ) -> Result<(), CommandError>;
     }
 
     #[queries]

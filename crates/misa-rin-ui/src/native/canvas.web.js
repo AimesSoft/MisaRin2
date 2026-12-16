@@ -1939,6 +1939,139 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       c.restore();
     }
 
+    // 3f2. 3D Layer Gizmo (X=#FF4D5A, Y=#38D97A, Z=#4DA3FF)
+    const gz = ov.scene3d_gizmo;
+    if (
+      gz &&
+      gz.active &&
+      Array.isArray(gz.center) &&
+      gz.center.length >= 2 &&
+      gz.axes &&
+      Array.isArray(gz.axes.x) &&
+      Array.isArray(gz.axes.y) &&
+      Array.isArray(gz.axes.z)
+    ) {
+      const [cx, cy] = canvasToView(gz.center[0], gz.center[1]);
+      const [xx, xy] = canvasToView(gz.axes.x[0], gz.axes.x[1]);
+      const [yx, yy] = canvasToView(gz.axes.y[0], gz.axes.y[1]);
+      const [zx, zy] = canvasToView(gz.axes.z[0], gz.axes.z[1]);
+      const mode = gz.mode || "rotate";
+      const isScale = mode === "scale";
+      const isTranslate = mode === "translate";
+      const isRotate = !isScale && !isTranslate;
+
+      c.save();
+      c.lineCap = "round";
+      c.lineJoin = "round";
+
+      if (isRotate) {
+        const ringR = Math.max(
+          24,
+          Math.hypot(xx - cx, xy - cy),
+          Math.hypot(yx - cx, yy - cy),
+          Math.hypot(zx - cx, zy - cy)
+        );
+        c.beginPath();
+        c.arc(cx, cy, ringR, 0, Math.PI * 2);
+        c.strokeStyle = "rgba(10, 10, 15, 0.45)";
+        c.lineWidth = 2.8;
+        c.stroke();
+        c.strokeStyle = "rgba(255, 255, 255, 0.35)";
+        c.lineWidth = 1.25;
+        c.stroke();
+      }
+
+      const axes = [
+        { key: "x", ex: xx, ey: xy, rgb: "255, 77, 90" },
+        { key: "y", ex: yx, ey: yy, rgb: "56, 217, 122" },
+        { key: "z", ex: zx, ey: zy, rgb: "77, 163, 255" },
+      ];
+
+      for (let i = 0; i < axes.length; i++) {
+        const ax = axes[i];
+        const isActive = gz.active_axis === ax.key;
+        const lineW = isActive ? 3.8 : 2.2;
+        const alpha = isActive ? 1.0 : 0.9;
+        const col = `rgba(${ax.rgb}, ${alpha})`;
+
+        c.beginPath();
+        c.moveTo(cx, cy);
+        c.lineTo(ax.ex, ax.ey);
+        c.strokeStyle = "rgba(10, 10, 15, 0.72)";
+        c.lineWidth = lineW + 2.0;
+        c.stroke();
+        c.strokeStyle = col;
+        c.lineWidth = lineW;
+        c.stroke();
+
+        const dx = ax.ex - cx;
+        const dy = ax.ey - cy;
+        const len = Math.hypot(dx, dy);
+        const ux = len > 1e-3 ? dx / len : 1.0;
+        const uy = len > 1e-3 ? dy / len : 0.0;
+        const nx = -uy;
+        const ny = ux;
+
+        if (isScale) {
+          const hs = isActive ? 6.0 : 4.5;
+          c.beginPath();
+          c.rect(ax.ex - hs, ax.ey - hs, hs * 2, hs * 2);
+          c.fillStyle = col;
+          c.fill();
+          c.strokeStyle = isActive ? "#ffffff" : "rgba(12, 12, 20, 0.95)";
+          c.lineWidth = 1.4;
+          c.stroke();
+        } else if (isTranslate) {
+          const ahLen = isActive ? 13.0 : 10.5;
+          const ahHw = isActive ? 5.8 : 4.6;
+          c.beginPath();
+          c.moveTo(ax.ex + ux * (ahLen * 0.45), ax.ey + uy * (ahLen * 0.45));
+          c.lineTo(
+            ax.ex - ux * (ahLen * 0.55) + nx * ahHw,
+            ax.ey - uy * (ahLen * 0.55) + ny * ahHw
+          );
+          c.lineTo(
+            ax.ex - ux * (ahLen * 0.55) - nx * ahHw,
+            ax.ey - uy * (ahLen * 0.55) - ny * ahHw
+          );
+          c.closePath();
+          c.fillStyle = col;
+          c.fill();
+          c.strokeStyle = isActive ? "#ffffff" : "rgba(12, 12, 20, 0.90)";
+          c.lineWidth = 1.25;
+          c.stroke();
+        } else {
+          const hr = isActive ? 6.8 : 5.2;
+          c.beginPath();
+          c.arc(ax.ex, ax.ey, hr, 0, Math.PI * 2);
+          c.fillStyle = "rgba(15, 15, 23, 0.85)";
+          c.fill();
+          c.strokeStyle = col;
+          c.lineWidth = isActive ? 2.8 : 2.1;
+          c.stroke();
+          c.beginPath();
+          c.arc(ax.ex, ax.ey, isActive ? 2.4 : 1.8, 0, Math.PI * 2);
+          c.fillStyle = isActive ? "#ffffff" : col;
+          c.fill();
+        }
+      }
+
+      // White origin ring
+      c.beginPath();
+      c.arc(cx, cy, 5.5, 0, Math.PI * 2);
+      c.fillStyle = "rgba(12, 12, 20, 0.82)";
+      c.fill();
+      c.strokeStyle = "rgba(255, 255, 255, 0.98)";
+      c.lineWidth = 2.0;
+      c.stroke();
+      c.beginPath();
+      c.arc(cx, cy, 1.8, 0, Math.PI * 2);
+      c.fillStyle = "rgba(255, 255, 255, 0.98)";
+      c.fill();
+
+      c.restore();
+    }
+
     // 3g. Curve pen committed nodes & interactive preview
     if (Array.isArray(ov.curve_points) && ov.curve_points.length > 0) {
       const pts = ov.curve_points.map((pt) => canvasToView(pt.x, pt.y));

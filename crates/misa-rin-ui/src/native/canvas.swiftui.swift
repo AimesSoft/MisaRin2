@@ -652,6 +652,19 @@ private struct CanvasOverlayPayload: Decodable, Sendable {
 
     let doc_id: String?
     let revision: UInt64
+    struct Scene3dGizmoAxes: Decodable {
+        let x: [Double]
+        let y: [Double]
+        let z: [Double]
+    }
+    struct Scene3dGizmoInfo: Decodable {
+        let active: Bool
+        let mode: String?
+        let active_axis: String?
+        let center: [Double]
+        let axes: Scene3dGizmoAxes
+    }
+
     let canvas_width: Int
     let canvas_height: Int
     let active_tool: String?
@@ -671,6 +684,7 @@ private struct CanvasOverlayPayload: Decodable, Sendable {
     let vector_pen: VectorPenInfo?
     let text_hover: TextHoverInfo?
     let text_preview: TextPreviewInfo?
+    let scene3d_gizmo: Scene3dGizmoInfo?
 }
 
 // MARK: - Zero-Copy Aligned Persistent Pixel Buffer (Software Fallback)
@@ -2810,6 +2824,7 @@ private final class CanvasSurfaceRenderer {
         if ov.selection_preview != nil { return true }
         if ov.shape_preview != nil { return true }
         if let ft = ov.free_transform, ft.active, ft.corners.count == 4 { return true }
+        if let gz = ov.scene3d_gizmo, gz.active, gz.center.count >= 2 { return true }
         if let pp = ov.perspective_pen_preview, pp.anchor.count >= 2, pp.snapped.count >= 2 {
             return true
         }
@@ -3568,6 +3583,7 @@ private final class CanvasSurfaceRenderer {
             drawSelectionPreviewOverlay(in: ctx, overlay: ov, viewSize: viewSize)
             drawShapePreviewOverlay(in: ctx, overlay: ov, viewSize: viewSize)
             drawFreeTransformOverlay(in: ctx, overlay: ov, viewSize: viewSize)
+            drawScene3dGizmoOverlay(in: ctx, overlay: ov, viewSize: viewSize)
             drawPerspectivePenPreviewOverlay(in: ctx, overlay: ov, viewSize: viewSize)
             drawCurvePenOverlay(in: ctx, overlay: ov, viewSize: viewSize)
             drawVectorPenOverlay(in: ctx, overlay: ov, viewSize: viewSize)
@@ -4516,6 +4532,146 @@ private final class CanvasSurfaceRenderer {
                 ctx.stroke(box)
             }
         }
+        ctx.restoreGState()
+    }
+
+    private func drawScene3dGizmoOverlay(
+        in ctx: CGContext,
+        overlay: CanvasOverlayPayload,
+        viewSize: CGSize
+    ) {
+        guard let gz = overlay.scene3d_gizmo,
+              gz.active,
+              gz.center.count >= 2,
+              gz.axes.x.count >= 2,
+              gz.axes.y.count >= 2,
+              gz.axes.z.count >= 2 else { return }
+
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        let cPt = canvasToView(CGPoint(x: gz.center[0], y: gz.center[1]), viewSize: viewSize)
+        let xPt = canvasToView(CGPoint(x: gz.axes.x[0], y: gz.axes.x[1]), viewSize: viewSize)
+        let yPt = canvasToView(CGPoint(x: gz.axes.y[0], y: gz.axes.y[1]), viewSize: viewSize)
+        let zPt = canvasToView(CGPoint(x: gz.axes.z[0], y: gz.axes.z[1]), viewSize: viewSize)
+
+        let mode = gz.mode ?? "rotate"
+        let isScale = mode == "scale"
+        let isTranslate = mode == "translate"
+        let isRotate = !isScale && !isTranslate
+
+        if isRotate {
+            let rx = hypot(xPt.x - cPt.x, xPt.y - cPt.y)
+            let ry = hypot(yPt.x - cPt.x, yPt.y - cPt.y)
+            let rz = hypot(zPt.x - cPt.x, zPt.y - cPt.y)
+            let ringR = max(24.0, max(rx, max(ry, rz)))
+            let ringRect = CGRect(x: cPt.x - ringR, y: cPt.y - ringR, width: ringR * 2, height: ringR * 2)
+            ctx.setStrokeColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 0.45)
+            ctx.setLineWidth(2.8)
+            ctx.strokeEllipse(in: ringRect)
+            ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.35)
+            ctx.setLineWidth(1.25)
+            ctx.strokeEllipse(in: ringRect)
+        }
+
+        let axes: [(key: String, end: CGPoint, r: CGFloat, g: CGFloat, b: CGFloat)] = [
+            ("x", xPt, 1.0, 77.0 / 255.0, 90.0 / 255.0),
+            ("y", yPt, 56.0 / 255.0, 217.0 / 255.0, 122.0 / 255.0),
+            ("z", zPt, 77.0 / 255.0, 163.0 / 255.0, 1.0),
+        ]
+
+        for axis in axes {
+            let isActive = gz.active_axis == axis.key
+            let ep = axis.end
+            let lineW: CGFloat = isActive ? 3.8 : 2.2
+            let alpha: CGFloat = isActive ? 1.0 : 0.90
+
+            ctx.setStrokeColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 0.72)
+            ctx.setLineWidth(lineW + 2.0)
+            ctx.move(to: cPt)
+            ctx.addLine(to: ep)
+            ctx.strokePath()
+
+            ctx.setStrokeColor(red: axis.r, green: axis.g, blue: axis.b, alpha: alpha)
+            ctx.setLineWidth(lineW)
+            ctx.move(to: cPt)
+            ctx.addLine(to: ep)
+            ctx.strokePath()
+
+            let dx = ep.x - cPt.x
+            let dy = ep.y - cPt.y
+            let len = hypot(dx, dy)
+            let ux: CGFloat = len > 1e-3 ? dx / len : 1.0
+            let uy: CGFloat = len > 1e-3 ? dy / len : 0.0
+            let nx: CGFloat = -uy
+            let ny: CGFloat = ux
+
+            if isScale {
+                let hs: CGFloat = isActive ? 6.0 : 4.5
+                let box = CGRect(x: ep.x - hs, y: ep.y - hs, width: hs * 2, height: hs * 2)
+                ctx.setFillColor(red: axis.r, green: axis.g, blue: axis.b, alpha: alpha)
+                ctx.fill(box)
+                if isActive {
+                    ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                } else {
+                    ctx.setStrokeColor(red: 0.05, green: 0.05, blue: 0.08, alpha: 0.95)
+                }
+                ctx.setLineWidth(1.4)
+                ctx.stroke(box)
+            } else if isTranslate {
+                let ahLen: CGFloat = isActive ? 13.0 : 10.5
+                let ahHalfW: CGFloat = isActive ? 5.8 : 4.6
+                let tip = CGPoint(x: ep.x + ux * (ahLen * 0.45), y: ep.y + uy * (ahLen * 0.45))
+                let baseL = CGPoint(x: ep.x - ux * (ahLen * 0.55) + nx * ahHalfW, y: ep.y - uy * (ahLen * 0.55) + ny * ahHalfW)
+                let baseR = CGPoint(x: ep.x - ux * (ahLen * 0.55) - nx * ahHalfW, y: ep.y - uy * (ahLen * 0.55) - ny * ahHalfW)
+                let tri = CGMutablePath()
+                tri.move(to: tip)
+                tri.addLine(to: baseL)
+                tri.addLine(to: baseR)
+                tri.closeSubpath()
+                ctx.setFillColor(red: axis.r, green: axis.g, blue: axis.b, alpha: alpha)
+                ctx.addPath(tri)
+                ctx.fillPath()
+                if isActive {
+                    ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                } else {
+                    ctx.setStrokeColor(red: 0.05, green: 0.05, blue: 0.08, alpha: 0.90)
+                }
+                ctx.setLineWidth(1.25)
+                ctx.addPath(tri)
+                ctx.strokePath()
+            } else {
+                let hr: CGFloat = isActive ? 6.8 : 5.2
+                let handleRect = CGRect(x: ep.x - hr, y: ep.y - hr, width: hr * 2, height: hr * 2)
+                ctx.setFillColor(red: 0.06, green: 0.06, blue: 0.09, alpha: 0.85)
+                ctx.fillEllipse(in: handleRect)
+                ctx.setStrokeColor(red: axis.r, green: axis.g, blue: axis.b, alpha: alpha)
+                ctx.setLineWidth(isActive ? 2.8 : 2.1)
+                ctx.strokeEllipse(in: handleRect)
+                let dr: CGFloat = isActive ? 2.4 : 1.8
+                let dotRect = CGRect(x: ep.x - dr, y: ep.y - dr, width: dr * 2, height: dr * 2)
+                if isActive {
+                    ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+                } else {
+                    ctx.setFillColor(red: axis.r, green: axis.g, blue: axis.b, alpha: alpha)
+                }
+                ctx.fillEllipse(in: dotRect)
+            }
+        }
+
+        // White origin ring
+        let or: CGFloat = 5.5
+        let originRect = CGRect(x: cPt.x - or, y: cPt.y - or, width: or * 2, height: or * 2)
+        ctx.setFillColor(red: 0.05, green: 0.05, blue: 0.08, alpha: 0.82)
+        ctx.fillEllipse(in: originRect)
+        ctx.setStrokeColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.98)
+        ctx.setLineWidth(2.0)
+        ctx.strokeEllipse(in: originRect)
+        let cd: CGFloat = 1.8
+        ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.98)
+        ctx.fillEllipse(in: CGRect(x: cPt.x - cd, y: cPt.y - cd, width: cd * 2, height: cd * 2))
+
         ctx.restoreGState()
     }
 

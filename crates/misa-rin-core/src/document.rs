@@ -120,6 +120,8 @@ pub struct LiveLayer {
     pub text_box_size: Option<(f32, f32)>,
     /// Optional universal 3D layer runtime state (GLB asset, G-Buffer, UV paint sublayers).
     pub scene_3d: Option<Box<Scene3dLayerState>>,
+    /// Optional vector line polylines (e.g. from 3D G-Buffer LT conversion), in canvas pixel coordinates.
+    pub vector_strokes: Option<Arc<Vec<Vec<[f32; 2]>>>>,
     pub thumbnail_url: MediaSource,
     pub thumb_dirty: bool,
     /// Conservative half-open bounding box `(x0, y0, x1, y1)` of non-transparent pixels (`alpha > 0`).
@@ -148,6 +150,7 @@ impl LiveLayer {
             text: None,
             text_box_size: None,
             scene_3d: None,
+            vector_strokes: None,
             thumbnail_url: mem_images::blank_placeholder(),
             thumb_dirty: true,
             content_bbox: None,
@@ -823,6 +826,7 @@ pub struct LayerHistoryData {
     pub text: Option<RinTextData>,
     pub text_box_size: Option<(f32, f32)>,
     pub scene_3d: Option<Box<Scene3dLayerState>>,
+    pub vector_strokes: Option<Arc<Vec<Vec<[f32; 2]>>>>,
 }
 
 /// Zero-copy live preview state while dragging a layer with `CanvasTool::LayerAdjust`.
@@ -1328,6 +1332,7 @@ impl LiveDocument {
                 text: layer_data.text,
                 text_box_size: None,
                 scene_3d,
+                vector_strokes: None,
                 thumbnail_url: mem_images::blank_placeholder(),
                 thumb_dirty: true,
                 content_bbox,
@@ -1802,6 +1807,7 @@ impl LiveDocument {
                     text: l.text.clone(),
                     text_box_size: l.text_box_size,
                     scene_3d: l.scene_3d.as_ref().map(|s| Box::new(s.clone_for_history())),
+                    vector_strokes: l.vector_strokes.clone(),
                 })
                 .collect(),
             selected_layer_id: self.selected_layer_id.clone(),
@@ -2435,7 +2441,22 @@ impl LiveDocument {
             let old_bbox = s3d
                 .last_rendered_bbox
                 .or_else(|| s3d.gbuffer.as_ref().map(|g| g.bbox));
-            let need_gbuffer = params_require_gbuffer_rebuild(&s3d.params, &delta.meta.params);
+            let scene_graph_changed = s3d.show_parent_figure_head != delta.meta.show_parent_figure_head
+                || s3d.head_attach_transform != delta.meta.head_attach_transform
+                || s3d.extra_nodes.len() != delta.meta.extra_nodes.len()
+                || s3d
+                    .extra_nodes
+                    .iter()
+                    .zip(delta.meta.extra_nodes.iter())
+                    .any(|(a, b)| {
+                        a.record.id != b.record.id
+                            || a.record.visible != b.record.visible
+                            || a.record.attach_anchor != b.record.attach_anchor
+                            || a.record.transform != b.record.transform
+                            || a.record.parent_id != b.record.parent_id
+                    });
+            let need_gbuffer = scene_graph_changed
+                || params_require_gbuffer_rebuild(&s3d.params, &delta.meta.params);
             let paint_stack_changed = s3d.paint_layers.len() != delta.meta.paint_layers.len()
                 || s3d
                     .paint_layers
@@ -2453,6 +2474,15 @@ impl LiveDocument {
             std::mem::swap(
                 &mut s3d.active_paint_layer_id,
                 &mut delta.meta.active_paint_layer_id,
+            );
+            std::mem::swap(&mut s3d.extra_nodes, &mut delta.meta.extra_nodes);
+            std::mem::swap(
+                &mut s3d.show_parent_figure_head,
+                &mut delta.meta.show_parent_figure_head,
+            );
+            std::mem::swap(
+                &mut s3d.head_attach_transform,
+                &mut delta.meta.head_attach_transform,
             );
             s3d.ensure_valid_active_sublayer();
 
@@ -2678,6 +2708,54 @@ impl LiveDocument {
         self.selected_layer_id = new_id.clone();
         self.mark_changed(true);
         new_id
+    }
+
+    /// 在指定 3D 图层上方一次性原子插入 LT 转换生成的「3D 网点阴影」与「3D 线稿（矢量）」图层（单条 Undo）。
+    /// 返回 `(line_layer_id, tone_layer_id)`。
+    pub fn insert_scene3d_lt_layers_above(
+        &mut self,
+        source_layer_id: &str,
+        line_layer_name: String,
+        line_pixels: Vec<u32>,
+        vector_strokes: Option<Vec<Vec<[f32; 2]>>>,
+        tone_layer: Option<(String, Vec<u32>)>,
+        history_limit: usize,
+    ) -> Option<(String, Option<String>)> {
+        let base_idx = self.layer_index(source_layer_id)?;
+        let doc_w = self.width;
+        let doc_h = self.height;
+        let expected = (doc_w as usize).saturating_mul(doc_h as usize);
+        if expected == 0 || line_pixels.len() < expected {
+            return None;
+        }
+        self.push_undo(history_limit);
+
+        let mut insert_at = base_idx + 1;
+        let mut tone_id = None;
+        if let Some((tone_name, tone_px)) = tone_layer {
+            if tone_px.len() >= expected {
+                let mut tlayer = LiveLayer::blank(tone_name, doc_w, doc_h);
+                tlayer.pixels = Arc::new(tone_px);
+                tlayer.content_bbox_dirty = true;
+                tlayer.ensure_content_bbox(doc_w, doc_h);
+                tlayer.thumb_dirty = true;
+                tone_id = Some(tlayer.id.clone());
+                self.layers.insert(insert_at, tlayer);
+                insert_at += 1;
+            }
+        }
+
+        let mut llayer = LiveLayer::blank(line_layer_name, doc_w, doc_h);
+        llayer.pixels = Arc::new(line_pixels);
+        llayer.vector_strokes = vector_strokes.map(Arc::new);
+        llayer.content_bbox_dirty = true;
+        llayer.ensure_content_bbox(doc_w, doc_h);
+        llayer.thumb_dirty = true;
+        let line_id = llayer.id.clone();
+        self.layers.insert(insert_at, llayer);
+        self.selected_layer_id = line_id.clone();
+        self.mark_changed(true);
+        Some((line_id, tone_id))
     }
 
     /// 完整重渲染指定 3D 图层（当相机/光照/描边/参考线/视角形变变化时调用），并返回前后 bbox 并集。
@@ -2966,6 +3044,9 @@ impl LiveDocument {
         let Some(active_idx) = s3d.active_sublayer_index() else {
             return false;
         };
+        if s3d.paint_layers[active_idx].locked || s3d.paint_layers[active_idx].base_locked {
+            return false;
+        }
         let pw = s3d.paint_width;
         let ph = s3d.paint_height;
         let sublayer_id = s3d.paint_layers[active_idx].id.clone();
@@ -3069,6 +3150,9 @@ impl LiveDocument {
             else {
                 return false;
             };
+            if s3d.paint_layers[sub_idx].locked || s3d.paint_layers[sub_idx].base_locked {
+                return false;
+            }
             let pw = s3d.paint_width;
             let ph = s3d.paint_height;
             let sublayer_id = s3d.paint_layers[sub_idx].id.clone();
@@ -3221,6 +3305,7 @@ impl LiveDocument {
                 text: l.text,
                 text_box_size: l.text_box_size,
                 scene_3d: l.scene_3d,
+                vector_strokes: l.vector_strokes,
                 thumbnail_url: mem_images::blank_placeholder(),
                 thumb_dirty: true,
                 content_bbox: None,
@@ -8341,6 +8426,12 @@ impl LiveDocument {
                 blend_mode: l.blend_mode.clone(),
                 is_text: l.text.is_some(),
                 is_3d: l.scene_3d.is_some(),
+                is_vector: l.vector_strokes.is_some(),
+                vector_stroke_count: l
+                    .vector_strokes
+                    .as_ref()
+                    .map(|v| v.len() as i64)
+                    .unwrap_or(0),
                 scene3d_missing_asset: l.scene_3d.as_ref().is_some_and(|s| s.missing_asset),
                 thumbnail_url: l.thumbnail_url.clone(),
             })

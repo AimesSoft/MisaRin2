@@ -452,6 +452,15 @@ struct TextPreviewData {
 }
 
 #[derive(Clone, Debug)]
+struct Scene3dGizmoData {
+    mode: String,
+    active_axis: Option<String>,
+    center: (f64, f64),
+    axis_x: (f64, f64),
+    axis_y: (f64, f64),
+    axis_z: (f64, f64),
+}
+
 struct OverlayData {
     canvas_width: u32,
     canvas_height: u32,
@@ -487,6 +496,7 @@ struct OverlayData {
     vector_pen: VectorPenData,
     text_hover: Option<TextHoverData>,
     text_preview: Option<TextPreviewData>,
+    scene3d_gizmo: Option<Scene3dGizmoData>,
 }
 
 impl OverlayData {
@@ -696,6 +706,37 @@ impl OverlayData {
                 }
             }
         }
+
+        let scene3d_gizmo = root
+            .get("scene3d_gizmo")
+            .filter(|v| !v.is_null())
+            .and_then(|gz| {
+                if !gz.get("active").and_then(JsonVal::as_bool).unwrap_or(false) {
+                    return None;
+                }
+                let center = gz.get("center")?.as_pt2()?;
+                let axes = gz.get("axes")?;
+                let axis_x = axes.get("x")?.as_pt2()?;
+                let axis_y = axes.get("y")?.as_pt2()?;
+                let axis_z = axes.get("z")?.as_pt2()?;
+                let mode = gz
+                    .get("mode")
+                    .and_then(JsonVal::as_str)
+                    .unwrap_or("rotate")
+                    .to_string();
+                let active_axis = gz
+                    .get("active_axis")
+                    .and_then(JsonVal::as_str)
+                    .map(|s| s.to_string());
+                Some(Scene3dGizmoData {
+                    mode,
+                    active_axis,
+                    center,
+                    axis_x,
+                    axis_y,
+                    axis_z,
+                })
+            });
 
         let mut curve_points = Vec::new();
         if let Some(cp_arr) = root.get("curve_points").and_then(JsonVal::as_arr) {
@@ -966,6 +1007,7 @@ impl OverlayData {
             vector_pen,
             text_hover,
             text_preview,
+            scene3d_gizmo,
         })
     }
 }
@@ -2817,6 +2859,7 @@ impl CanvasState {
             || ov.vector_pen.active
             || ov.text_hover.is_some()
             || ov.text_preview.is_some()
+            || ov.scene3d_gizmo.is_some()
     }
 
     fn cursor_shader_params(&self, vw: f64, vh: f64) -> ((f32, f32), f32, f32) {
@@ -3966,6 +4009,126 @@ impl CanvasState {
                     cr.set_line_width(1.5);
                     let _ = cr.stroke();
                 }
+            }
+
+            // 3f2. 3D Layer Gizmo (X=#FF4D5A, Y=#38D97A, Z=#4DA3FF)
+            if let Some(ref gz) = ov.scene3d_gizmo {
+                let (cx, cy) = self.canvas_to_view(gz.center.0, gz.center.1, vw, vh);
+                let (xx, xy) = self.canvas_to_view(gz.axis_x.0, gz.axis_x.1, vw, vh);
+                let (yx, yy) = self.canvas_to_view(gz.axis_y.0, gz.axis_y.1, vw, vh);
+                let (zx, zy) = self.canvas_to_view(gz.axis_z.0, gz.axis_z.1, vw, vh);
+                let is_scale = gz.mode == "scale";
+                let is_translate = gz.mode == "translate";
+                let is_rotate = !is_scale && !is_translate;
+
+                cr.set_line_cap(cairo::LineCap::Round);
+                cr.set_line_join(cairo::LineJoin::Round);
+
+                if is_rotate {
+                    let rx = (xx - cx).hypot(xy - cy);
+                    let ry = (yx - cx).hypot(yy - cy);
+                    let rz = (zx - cx).hypot(zy - cy);
+                    let ring_r = 24.0_f64.max(rx.max(ry.max(rz)));
+                    cr.arc(cx, cy, ring_r, 0.0, std::f64::consts::TAU);
+                    cr.set_source_rgba(0.04, 0.04, 0.06, 0.45);
+                    cr.set_line_width(2.8);
+                    let _ = cr.stroke_preserve();
+                    cr.set_source_rgba(1.0, 1.0, 1.0, 0.35);
+                    cr.set_line_width(1.25);
+                    let _ = cr.stroke();
+                }
+
+                let axes = [
+                    ("x", (xx, xy), (1.0, 77.0 / 255.0, 90.0 / 255.0)),
+                    ("y", (yx, yy), (56.0 / 255.0, 217.0 / 255.0, 122.0 / 255.0)),
+                    ("z", (zx, zy), (77.0 / 255.0, 163.0 / 255.0, 1.0)),
+                ];
+                for &(key, (ex, ey), (r, g, b)) in &axes {
+                    let is_active = gz.active_axis.as_deref() == Some(key);
+                    let line_w = if is_active { 3.8 } else { 2.2 };
+                    let alpha = if is_active { 1.0 } else { 0.90 };
+
+                    cr.move_to(cx, cy);
+                    cr.line_to(ex, ey);
+                    cr.set_source_rgba(0.04, 0.04, 0.06, 0.72);
+                    cr.set_line_width(line_w + 2.0);
+                    let _ = cr.stroke_preserve();
+                    cr.set_source_rgba(r, g, b, alpha);
+                    cr.set_line_width(line_w);
+                    let _ = cr.stroke();
+
+                    let dx = ex - cx;
+                    let dy = ey - cy;
+                    let len = dx.hypot(dy);
+                    let (ux, uy) = if len > 1e-3 { (dx / len, dy / len) } else { (1.0, 0.0) };
+                    let (nx, ny) = (-uy, ux);
+
+                    if is_scale {
+                        let hs = if is_active { 6.0 } else { 4.5 };
+                        cr.rectangle(ex - hs, ey - hs, hs * 2.0, hs * 2.0);
+                        cr.set_source_rgba(r, g, b, alpha);
+                        let _ = cr.fill_preserve();
+                        if is_active {
+                            cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+                        } else {
+                            cr.set_source_rgba(0.05, 0.05, 0.08, 0.95);
+                        }
+                        cr.set_line_width(1.4);
+                        let _ = cr.stroke();
+                    } else if is_translate {
+                        let ah_len = if is_active { 13.0 } else { 10.5 };
+                        let ah_hw = if is_active { 5.8 } else { 4.6 };
+                        let tip = (ex + ux * (ah_len * 0.45), ey + uy * (ah_len * 0.45));
+                        let base_l = (
+                            ex - ux * (ah_len * 0.55) + nx * ah_hw,
+                            ey - uy * (ah_len * 0.55) + ny * ah_hw,
+                        );
+                        let base_r = (
+                            ex - ux * (ah_len * 0.55) - nx * ah_hw,
+                            ey - uy * (ah_len * 0.55) - ny * ah_hw,
+                        );
+                        cr.move_to(tip.0, tip.1);
+                        cr.line_to(base_l.0, base_l.1);
+                        cr.line_to(base_r.0, base_r.1);
+                        cr.close_path();
+                        cr.set_source_rgba(r, g, b, alpha);
+                        let _ = cr.fill_preserve();
+                        if is_active {
+                            cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+                        } else {
+                            cr.set_source_rgba(0.05, 0.05, 0.08, 0.90);
+                        }
+                        cr.set_line_width(1.25);
+                        let _ = cr.stroke();
+                    } else {
+                        let hr = if is_active { 6.8 } else { 5.2 };
+                        cr.arc(ex, ey, hr, 0.0, std::f64::consts::TAU);
+                        cr.set_source_rgba(0.06, 0.06, 0.09, 0.85);
+                        let _ = cr.fill_preserve();
+                        cr.set_source_rgba(r, g, b, alpha);
+                        cr.set_line_width(if is_active { 2.8 } else { 2.1 });
+                        let _ = cr.stroke();
+                        let dr = if is_active { 2.4 } else { 1.8 };
+                        cr.arc(ex, ey, dr, 0.0, std::f64::consts::TAU);
+                        if is_active {
+                            cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
+                        } else {
+                            cr.set_source_rgba(r, g, b, alpha);
+                        }
+                        let _ = cr.fill();
+                    }
+                }
+
+                // White origin ring
+                cr.arc(cx, cy, 5.5, 0.0, std::f64::consts::TAU);
+                cr.set_source_rgba(0.05, 0.05, 0.08, 0.82);
+                let _ = cr.fill_preserve();
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.98);
+                cr.set_line_width(2.0);
+                let _ = cr.stroke();
+                cr.arc(cx, cy, 1.8, 0.0, std::f64::consts::TAU);
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.98);
+                let _ = cr.fill();
             }
 
             // 3g. Curve pen committed nodes & interactive smooth Bezier/quadratic preview

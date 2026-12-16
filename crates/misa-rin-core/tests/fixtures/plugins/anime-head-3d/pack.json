@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "id": "anime-head-3d",
-  "name": "二次元 3D 人头绘制参考",
-  "title": "二次元 3D 人头绘制参考",
-  "description": "保留完整 6×7 视角形变的二次元 3D 头部模型：一键插入可绘制 3D 图层，支持全笔刷表面直绘、3D 左右对称、多自绘子层与双风格面部作画参考线。",
-  "version": "1.0.0",
+  "name": "3D 人头绘制参考",
+  "title": "3D 人头绘制参考",
+  "description": "净室原创九风格混合 3D 人头与经典 6×7 视角形变人头：支持 Face Mixer 风格混合、七大部位五官调节、独立头颈转向、零重叠左右独立表面直绘、多自绘子层、双参考线、双光源阴影与一键 LT 线稿网点提取。",
+  "version": "2.0.0",
   "author": "MisaRin",
   "category": "3d",
   "minHostVersion": "0.7.2",
@@ -18,7 +18,7 @@
   "menus": [
     {
       "id": "insert_head_layer",
-      "label": "新建 3D 人头图层",
+      "label": "新建 3D 人头图层（九风格净室人头）",
       "menu": "layer",
       "submenu": "3D 人头参考"
     },
@@ -26,6 +26,12 @@
       "id": "insert_head_reference",
       "label": "插入 3D 人头到画布",
       "menu": "reference",
+      "submenu": "3D 人头参考"
+    },
+    {
+      "id": "insert_classic_head_layer",
+      "label": "新建经典 6×7 视角形变人头",
+      "menu": "layer",
       "submenu": "3D 人头参考"
     }
   ]

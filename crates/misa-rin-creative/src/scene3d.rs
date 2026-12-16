@@ -12,7 +12,7 @@
 //!   掠射角柔和衰减、3D 模型空间左右对称 `symmetry_x` 与 2px UV 岛接缝外扩）；
 //! - 3D 相机向 MisaRin2 透视尺（1/2/3 点透视与地平线）的精确数学同步。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::PI;
 use std::path::Path;
 use std::sync::Arc;
@@ -30,6 +30,11 @@ use crate::anime_pose::{
     sample_face_sdf, smoothstep, AnimeLightingPreset, AnimePoseRenderParams, DecodedTexture,
     DualQuat, MorphTargetData, ResolvedAnimeLighting,
 };
+use crate::scene3d_morph::{
+    collect_face_and_feature_morph_weights, is_supported_scene3d_morph_name,
+    ParametricHeadDeformContext, Scene3dFaceMixer, Scene3dFacialFeatures,
+};
+use crate::scene3d_shadow::Scene3dShadowMap;
 
 // ============================================================================
 // 错误与基础枚举类型
@@ -65,6 +70,12 @@ pub enum Scene3dShadingMode {
     Sculpt,
     /// 通用平滑着色（适合任意外部静态 `.glb` 模型）
     Shaded,
+    /// 极速顶点着色（顶点级光照 + 像素重心插值）
+    Gouraud,
+    /// 平滑 Blinn-Phong 明暗（支持光泽/高光色与双平行光）
+    Phong,
+    /// PBR 写实着色（GGX Cook-Torrance 微表面 + Fresnel + 金属度/粗糙度/AO/自发光）
+    Realistic,
 }
 
 /// 3D 作画参考线叠加模式
@@ -104,6 +115,33 @@ fn default_model_scale() -> f32 {
 }
 fn default_true() -> bool {
     true
+}
+fn default_one() -> f32 {
+    1.0
+}
+fn default_white_rgb() -> [f32; 3] {
+    [1.0, 1.0, 1.0]
+}
+fn default_roughness() -> f32 {
+    0.55
+}
+fn default_fill_azimuth() -> f32 {
+    -55.0
+}
+fn default_fill_elevation() -> f32 {
+    12.0
+}
+fn default_fill_color() -> [f32; 3] {
+    [0.72, 0.84, 1.0]
+}
+fn default_fill_intensity() -> f32 {
+    0.45
+}
+fn default_shadow_softness() -> f32 {
+    1.0
+}
+fn default_shadow_strength() -> f32 {
+    0.65
 }
 
 /// 3D 相机视角预设
@@ -241,24 +279,24 @@ impl Default for Scene3dMaterial {
 }
 
 #[derive(Debug, Clone)]
-struct Scene3dPrimitive {
-    is_head: bool,
-    texture_index: Option<usize>,
-    base_color_factor: [f32; 4],
-    double_sided: bool,
+pub(crate) struct Scene3dPrimitive {
+    pub(crate) is_head: bool,
+    pub(crate) texture_index: Option<usize>,
+    pub(crate) base_color_factor: [f32; 4],
+    pub(crate) double_sided: bool,
     /// 已应用节点变换并归一化到统一参考尺度的基础顶点坐标
-    positions: Vec<Vec3>,
+    pub(crate) positions: Vec<Vec3>,
     /// 对应单位法线
-    normals: Vec<Vec3>,
+    pub(crate) normals: Vec<Vec3>,
     /// UV 坐标（TEXCOORD_0）
-    uvs: Vec<Vec2>,
+    pub(crate) uvs: Vec<Vec2>,
     /// 平滑描边法线（归一化空间单位向量）与描边权重
-    smooth_normals: Vec<Vec3>,
-    outline_masks: Vec<f32>,
+    pub(crate) smooth_normals: Vec<Vec3>,
+    pub(crate) outline_masks: Vec<f32>,
     /// 三角形索引
-    indices: Vec<u32>,
-    /// 视角形变 Morph（位移已同步施加节点线性变换与 `normalize_scale`）
-    morphs: HashMap<String, MorphTargetData>,
+    pub(crate) indices: Vec<u32>,
+    /// 视角/风格/五官形变 Morph（位移已同步施加节点线性变换与 `normalize_scale`）
+    pub(crate) morphs: HashMap<String, MorphTargetData>,
 }
 
 /// 头部参考坐标信息（位于归一化后的模型空间）
@@ -287,11 +325,11 @@ impl Default for Scene3dHeadInfo {
     }
 }
 
-/// 通用 3D 图层模型资产（兼容任意静态 `.glb` 与带 `vd_*` 视角形变的二次元人头/人偶 `.glb`）
+/// 通用 3D 图层模型资产（兼容任意静态 `.glb` 与带 `vd_*` / `style_*` / `feat_*` 形态键的二次元人头/人偶 `.glb`）
 #[derive(Debug, Clone)]
 pub struct Scene3dAsset {
-    primitives: Vec<Scene3dPrimitive>,
-    textures: Vec<DecodedTexture>,
+    pub(crate) primitives: Vec<Scene3dPrimitive>,
+    pub(crate) textures: Vec<DecodedTexture>,
     pub meta: Scene3dMeta,
     /// 原始模型包围盒最小点（已应用节点变换，未归一化）
     pub raw_bounds_min: Vec3,
@@ -303,7 +341,14 @@ pub struct Scene3dAsset {
     pub normalize_scale: f32,
     /// 是否检测到 `vd_g_*` / `vd_yaw_*` 等视角形变 Morph
     pub has_view_morphs: bool,
-    use_grid_6x7: bool,
+    /// 是否检测到 `style_*` 风格预设 Morph Targets
+    pub has_style_morphs: bool,
+    /// 是否检测到 `feat_*` 五官细节 Morph Targets
+    pub has_feature_morphs: bool,
+    pub(crate) available_morph_names: HashSet<String>,
+    /// 归一化模型空间下各命名骨骼/节点的世界变换（小写键名，供场景图挂点绑定）
+    pub(crate) bone_transforms: HashMap<String, Mat4>,
+    pub(crate) use_grid_6x7: bool,
     pub head_info: Scene3dHeadInfo,
     /// 可选外置结构比例参考线贴图（UV 空间）
     pub guide_structure_tex: Option<DecodedTexture>,
@@ -311,8 +356,8 @@ pub struct Scene3dAsset {
     pub guide_planes_tex: Option<DecodedTexture>,
     /// 可用机位预设列表（默认 5 组，可被 `meta_json` 覆盖）
     pub camera_presets: Vec<Scene3dCameraPreset>,
-    face_sdf: Vec<f32>,
-    face_sdf_size: u32,
+    pub(crate) face_sdf: Vec<f32>,
+    pub(crate) face_sdf_size: u32,
 }
 
 impl Scene3dAsset {
@@ -598,6 +643,9 @@ impl Scene3dAsset {
 
         let mut use_grid_6x7 = false;
         let mut has_view_morphs = false;
+        let mut has_style_morphs = false;
+        let mut has_feature_morphs = false;
+        let mut available_morph_names: HashSet<String> = HashSet::new();
         let mut parsed_meshes: Vec<Vec<RawPrimitive>> = Vec::with_capacity(mesh_arr.len());
 
         for m in mesh_arr {
@@ -724,13 +772,20 @@ impl Scene3dAsset {
                             let Some(name) = target_names.get(ti) else {
                                 continue;
                             };
-                            if !is_view_morph_name(name) {
+                            if !is_supported_scene3d_morph_name(name) {
                                 continue;
                             }
-                            has_view_morphs = true;
-                            if name.starts_with("vd_g_") {
-                                use_grid_6x7 = true;
+                            if is_view_morph_name(name) {
+                                has_view_morphs = true;
+                                if name.starts_with("vd_g_") {
+                                    use_grid_6x7 = true;
+                                }
+                            } else if name.starts_with("style_") {
+                                has_style_morphs = true;
+                            } else if name.starts_with("feat_") {
+                                has_feature_morphs = true;
                             }
+                            available_morph_names.insert(name.clone());
                             let m_pos = t_val
                                 .get("POSITION")
                                 .and_then(|v| v.as_u64())
@@ -994,7 +1049,9 @@ impl Scene3dAsset {
                 }
 
                 world_prims.push(WorldPrimitive {
-                    is_head: raw.is_head || (has_view_morphs && raw.morphs.len() > 0),
+                    is_head: raw.is_head
+                        || ((has_view_morphs || has_style_morphs || has_feature_morphs)
+                            && !raw.morphs.is_empty()),
                     texture_index: raw.texture_index,
                     base_color_factor: raw.base_color_factor,
                     double_sided: raw.double_sided,
@@ -1056,7 +1113,12 @@ impl Scene3dAsset {
             || meta.head_radius.is_some();
 
         let head_info = if has_head {
-            let (raw_center, forward, right, up, raw_radius) = if let Some(hi) = head_node_idx {
+            let all_head_prims = !primitives.is_empty() && primitives.iter().all(|p| p.is_head);
+            let use_skeleton_head_bone = head_node_idx.is_some_and(|hi| {
+                nodes[hi].mesh.is_none() && (!all_head_prims || meta.head_radius.is_some())
+            });
+            let (raw_center, forward, right, up, raw_radius) = if use_skeleton_head_bone {
+                let hi = head_node_idx.unwrap();
                 let hm = node_world_mats[hi];
                 let local_off = Vec3::from_array(
                     meta.head_local_offset_gltf
@@ -1076,7 +1138,7 @@ impl Scene3dAsset {
                     rad,
                 )
             } else {
-                // 独立人头 GLB 或无 head 骨骼节点：直接以归一化前包围盒中心为头部中心
+                // 独立人头 GLB（即便网格节点名为 "Head"）或无骨骼节点：按实际包围盒估算头部中心与半径
                 let local_off = meta
                     .head_local_offset_gltf
                     .map(Vec3::from_array)
@@ -1129,6 +1191,19 @@ impl Scene3dAsset {
         let face_sdf_size = 256u32;
         let face_sdf = build_procedural_face_sdf(face_sdf_size);
 
+        // 记录归一化模型空间中各命名骨骼/节点的世界刚体位姿（保留旋转与归一化平移，缩放归一化为 1）
+        let mut bone_transforms = HashMap::new();
+        for (ni, n) in nodes.iter().enumerate() {
+            if n.name.is_empty() {
+                continue;
+            }
+            let wm = node_world_mats[ni];
+            let (_, rot, trans) = wm.to_scale_rotation_translation();
+            let norm_t = (trans - normalize_center) * normalize_scale;
+            let norm_mat = Mat4::from_scale_rotation_translation(Vec3::ONE, rot.normalize(), norm_t);
+            bone_transforms.insert(n.name.to_ascii_lowercase(), norm_mat);
+        }
+
         Ok(Self {
             primitives,
             textures,
@@ -1138,6 +1213,10 @@ impl Scene3dAsset {
             normalize_center,
             normalize_scale,
             has_view_morphs,
+            has_style_morphs,
+            has_feature_morphs,
+            available_morph_names,
+            bone_transforms,
             use_grid_6x7,
             head_info,
             guide_structure_tex,
@@ -1200,6 +1279,20 @@ impl Scene3dAsset {
 
     pub fn primitive_count(&self) -> usize {
         self.primitives.len()
+    }
+
+    /// 按骨骼/节点名（忽略大小写）查询其在归一化模型空间中的位姿矩阵
+    pub fn bone_transform(&self, bone_name: &str) -> Option<Mat4> {
+        self.bone_transforms
+            .get(&bone_name.trim().to_ascii_lowercase())
+            .copied()
+    }
+
+    /// 返回资产中已解析到的全部 Morph Target 名称列表（已排序）
+    pub fn morph_target_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.available_morph_names.iter().cloned().collect();
+        names.sort();
+        names
     }
 }
 
@@ -1301,6 +1394,10 @@ pub struct Scene3dPaintSublayer {
     pub name: String,
     pub visible: bool,
     pub opacity: f32,
+    /// 编辑锁定标志（开启时禁止常规/橡皮擦笔刷修改）
+    pub locked: bool,
+    /// 角色模板底绘锁定标志（作为模板加载的基准底绘子层标记为 `true`）
+    pub base_locked: bool,
     pub width: u32,
     pub height: u32,
     /// ARGB8888 (`0xAARRGGBB`)，默认全透明 `0`
@@ -1320,9 +1417,32 @@ impl Scene3dPaintSublayer {
             name: name.into(),
             visible: true,
             opacity: 1.0,
+            locked: false,
+            base_locked: false,
             width,
             height,
             pixels: Arc::new(vec![0u32; len]),
+        }
+    }
+
+    /// 构造带锁定的角色模板底绘子层（`locked = true` 且 `base_locked = true`）
+    pub fn new_locked_base(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        width: u32,
+        height: u32,
+        pixels: Arc<Vec<u32>>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            visible: true,
+            opacity: 1.0,
+            locked: true,
+            base_locked: true,
+            width,
+            height,
+            pixels,
         }
     }
 }
@@ -1451,6 +1571,9 @@ pub struct Scene3dCamera {
     /// 额外模型缩放倍率（默认 1.0）
     #[serde(default = "default_model_scale")]
     pub model_scale: f32,
+    /// 漫画透视纵深夸大强度（`0.0..=1.0`，默认 `0.0`）
+    #[serde(default)]
+    pub manga_perspective: f32,
 }
 
 impl Default for Scene3dCamera {
@@ -1464,6 +1587,7 @@ impl Default for Scene3dCamera {
             pan_x: 0.0,
             pan_y: 0.0,
             model_scale: 1.0,
+            manga_perspective: 0.0,
         }
     }
 }
@@ -1479,6 +1603,46 @@ impl Scene3dCamera {
             pan_x: preset.pan_x,
             pan_y: preset.pan_y,
             model_scale: 1.0,
+            manga_perspective: 0.0,
+        }
+    }
+}
+
+/// PBR 与通用材质覆写参数（支持 `Realistic` GGX / `Phong` / `Gouraud` / `Cel` 及半透明渲染）
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Scene3dMaterialOverride {
+    #[serde(default = "default_white_rgb")]
+    pub base_color: [f32; 3],
+    #[serde(default = "default_one")]
+    pub opacity: f32,
+    #[serde(default = "default_roughness")]
+    pub roughness: f32,
+    #[serde(default)]
+    pub metallic: f32,
+    #[serde(default)]
+    pub glow_color: [f32; 3],
+    #[serde(default)]
+    pub glow_strength: f32,
+    #[serde(default = "default_one")]
+    pub ao_strength: f32,
+    #[serde(default = "default_one")]
+    pub normal_strength: f32,
+    #[serde(default = "default_white_rgb")]
+    pub specular_color: [f32; 3],
+}
+
+impl Default for Scene3dMaterialOverride {
+    fn default() -> Self {
+        Self {
+            base_color: [1.0, 1.0, 1.0],
+            opacity: 1.0,
+            roughness: 0.55,
+            metallic: 0.0,
+            glow_color: [0.0, 0.0, 0.0],
+            glow_strength: 0.0,
+            ao_strength: 1.0,
+            normal_strength: 1.0,
+            specular_color: [1.0, 1.0, 1.0],
         }
     }
 }
@@ -1509,6 +1673,49 @@ pub struct Scene3dRenderParams {
     pub guide_opacity: f32,
     pub guide_above_paint: bool,
     pub symmetry_x: bool,
+    /// 9 风格预设 Face Mixer
+    #[serde(default)]
+    pub face_mixer: Scene3dFaceMixer,
+    /// 7 部位五官精细调节与独立头颈转向
+    #[serde(default)]
+    pub facial_features: Scene3dFacialFeatures,
+    /// 主平行光开关、颜色与强度
+    #[serde(default = "default_true")]
+    pub key_light_enabled: bool,
+    #[serde(default = "default_white_rgb")]
+    pub key_light_color: [f32; 3],
+    #[serde(default = "default_one")]
+    pub key_light_intensity: f32,
+    /// 副平行光开关、方位角、仰角、颜色与强度
+    #[serde(default)]
+    pub fill_light_enabled: bool,
+    #[serde(default = "default_fill_azimuth")]
+    pub fill_light_azimuth_deg: f32,
+    #[serde(default = "default_fill_elevation")]
+    pub fill_light_elevation_deg: f32,
+    #[serde(default = "default_fill_color")]
+    pub fill_light_color: [f32; 3],
+    #[serde(default = "default_fill_intensity")]
+    pub fill_light_intensity: f32,
+    /// 局部正交 512×512 Shadow Map 自阴影开关与参数
+    #[serde(default)]
+    pub cast_shadows: bool,
+    #[serde(default = "default_shadow_softness")]
+    pub shadow_softness: f32,
+    #[serde(default = "default_shadow_strength")]
+    pub shadow_strength: f32,
+    /// PBR 与通用材质覆写
+    #[serde(default)]
+    pub material: Scene3dMaterialOverride,
+    /// 参考线细分控制：中轴线
+    #[serde(default = "default_true")]
+    pub guide_show_center_line: bool,
+    /// 参考线细分控制：正侧面交界与鼻唇块面
+    #[serde(default = "default_true")]
+    pub guide_show_plane_break: bool,
+    /// 参考线细分控制：颈部块面
+    #[serde(default = "default_true")]
+    pub guide_show_neck_planes: bool,
 }
 
 impl Default for Scene3dRenderParams {
@@ -1535,6 +1742,23 @@ impl Default for Scene3dRenderParams {
             guide_opacity: 0.65,
             guide_above_paint: true,
             symmetry_x: false,
+            face_mixer: Scene3dFaceMixer::default(),
+            facial_features: Scene3dFacialFeatures::default(),
+            key_light_enabled: true,
+            key_light_color: default_white_rgb(),
+            key_light_intensity: default_one(),
+            fill_light_enabled: false,
+            fill_light_azimuth_deg: default_fill_azimuth(),
+            fill_light_elevation_deg: default_fill_elevation(),
+            fill_light_color: default_fill_color(),
+            fill_light_intensity: default_fill_intensity(),
+            cast_shadows: false,
+            shadow_softness: default_shadow_softness(),
+            shadow_strength: default_shadow_strength(),
+            material: Scene3dMaterialOverride::default(),
+            guide_show_center_line: true,
+            guide_show_plane_break: true,
+            guide_show_neck_planes: true,
         }
     }
 }
@@ -1546,6 +1770,8 @@ pub struct Scene3dGBufferPixel {
     pub hit: u8,
     /// 0=模型表面, 1=Inverted-Hull 描边像素
     pub is_outline: u8,
+    /// 所属场景图节点索引（单节点恒为 0）
+    pub node_index: u16,
     /// 底模未受光照的 RGB8 颜色（含材质贴图/baseColorFactor/着色模式基底色）
     pub base_rgb: [u8; 3],
     /// 表面 UV 坐标
@@ -1555,9 +1781,11 @@ pub struct Scene3dGBufferPixel {
     pub depth: f32,
     /// 视线夹角余弦 `N·V`
     pub ndotv: f32,
+    /// 世界空间单位表面法线（供 G-Buffer LT 转换折痕检测使用）
+    pub normal: [f32; 3],
     /// 乘性光照因子 RGB（直接作用于 base + paint + guide）
     pub light_rgb: [f32; 3],
-    /// 加性光照分量 RGB（边缘光、高光、底面反光）
+    /// 加性光照分量 RGB（边缘光、高光、底面反光、自发光）
     pub add_rgb: [f32; 3],
     /// 已预计算（已乘 guide_opacity）的参考线 Straight-Alpha ARGB8888
     pub guide_argb: u32,
@@ -1645,25 +1873,47 @@ pub struct Scene3dFrameOutput {
 }
 
 #[derive(Clone, Copy)]
-struct CameraMatrices {
-    cam_pos: Vec3,
-    cam_dir: Vec3,
-    view: Mat4,
-    proj: Mat4,
-    view_proj: Mat4,
-    fov_rad: f32,
+pub(crate) struct CameraMatrices {
+    pub(crate) cam_pos: Vec3,
+    pub(crate) cam_dir: Vec3,
+    pub(crate) view: Mat4,
+    pub(crate) proj: Mat4,
+    pub(crate) view_proj: Mat4,
+    pub(crate) fov_rad: f32,
 }
 
-fn compute_camera_matrices(camera: &Scene3dCamera, canvas_w: u32, canvas_h: u32) -> CameraMatrices {
+pub(crate) fn compute_camera_matrices(
+    camera: &Scene3dCamera,
+    canvas_w: u32,
+    canvas_h: u32,
+) -> CameraMatrices {
     let w = canvas_w.max(1) as f32;
     let h = canvas_h.max(1) as f32;
-    let dist = camera.distance.clamp(0.35, 25.0);
+    let base_dist = camera.distance.clamp(0.35, 25.0);
+    let base_fov_deg = camera.fov_deg.clamp(15.0, 85.0);
+    let mp = camera.manga_perspective.clamp(0.0, 1.0);
+
+    let (eff_fov_rad, eff_dist, z_exag_mat) = if mp <= 1e-5 {
+        (base_fov_deg.to_radians(), base_dist, Mat4::IDENTITY)
+    } else {
+        // 漫画透视：Dolly-Zoom 广角拉焦（主体中心画面占比保持稳定，近处剧烈放大）+ 可逆视图 Z 纵深拉伸
+        let eff_fov_deg = (base_fov_deg + mp * 44.0).clamp(15.0, 118.0);
+        let base_tan = (base_fov_deg.to_radians() * 0.5).tan();
+        let eff_tan = (eff_fov_deg.to_radians() * 0.5).tan();
+        let dist_dolly = (base_dist * (base_tan / eff_tan.max(1e-4))).max(0.55);
+        let z_stretch = 1.0 + mp * 0.35;
+        let z_mat = Mat4::from_translation(Vec3::new(0.0, 0.0, -dist_dolly))
+            * Mat4::from_scale(Vec3::new(1.0, 1.0, z_stretch))
+            * Mat4::from_translation(Vec3::new(0.0, 0.0, dist_dolly));
+        (eff_fov_deg.to_radians(), dist_dolly, z_mat)
+    };
+
     let yaw_r = camera.yaw_deg.to_radians();
     let pitch_r = camera.pitch_deg.clamp(-84.0, 84.0).to_radians();
     let roll_r = camera.roll_deg.to_radians();
     let cp = pitch_r.cos();
     let cam_dir = Vec3::new(cp * yaw_r.sin(), -pitch_r.sin(), cp * yaw_r.cos()).normalize();
-    let cam_pos = cam_dir * dist;
+    let cam_pos = cam_dir * eff_dist;
 
     let right = Vec3::Y.cross(cam_dir).normalize_or_zero();
     let right = if right.length_squared() > 1e-6 {
@@ -1676,15 +1926,14 @@ fn compute_camera_matrices(camera: &Scene3dCamera, canvas_w: u32, canvas_h: u32)
 
     let view = Mat4::look_at_rh(cam_pos, Vec3::ZERO, up);
     let aspect = w / h;
-    let fov_rad = camera.fov_deg.clamp(15.0, 85.0).to_radians();
-    let base_proj = Mat4::perspective_rh(fov_rad, aspect, 0.05, 60.0);
+    let base_proj = Mat4::perspective_rh(eff_fov_rad, aspect, 0.05, 60.0);
     // 画布像素平移作为主点偏移编码进投影矩阵，确保光栅化/回投/透视尺共用严格同一 view_proj
     let pan_mat = Mat4::from_translation(Vec3::new(
         camera.pan_x * 2.0 / w,
         -camera.pan_y * 2.0 / h,
         0.0,
     ));
-    let proj = pan_mat * base_proj;
+    let proj = pan_mat * base_proj * z_exag_mat;
     let view_proj = proj * view;
 
     CameraMatrices {
@@ -1693,14 +1942,25 @@ fn compute_camera_matrices(camera: &Scene3dCamera, canvas_w: u32, canvas_h: u32)
         view,
         proj,
         view_proj,
-        fov_rad,
+        fov_rad: eff_fov_rad,
     }
 }
 
-fn resolve_scene3d_lighting(
+#[derive(Clone, Copy)]
+pub(crate) struct ResolvedDualLights {
+    pub(crate) base: ResolvedAnimeLighting,
+    pub(crate) key_enabled: bool,
+    pub(crate) key_dir: Vec3,
+    pub(crate) key_color: Vec3,
+    pub(crate) fill_enabled: bool,
+    pub(crate) fill_dir: Vec3,
+    pub(crate) fill_color: Vec3,
+}
+
+pub(crate) fn resolve_scene3d_dual_lights(
     params: &Scene3dRenderParams,
     cam_dir: Vec3,
-) -> ResolvedAnimeLighting {
+) -> ResolvedDualLights {
     let preset = match params.light_preset {
         0 => AnimeLightingPreset::Sun,
         1 => AnimeLightingPreset::Studio,
@@ -1718,44 +1978,92 @@ fn resolve_scene3d_lighting(
     ap.ambient_strength = params.ambient_strength;
     ap.rim_strength = params.rim_strength;
     ap.cel_threshold = params.cel_threshold;
-    resolve_anime_lighting(&ap, cam_dir)
+    let base = resolve_anime_lighting(&ap, cam_dir);
+
+    let key_enabled = params.key_light_enabled && params.key_light_intensity > 1e-4;
+    let key_tint = Vec3::from_array(params.key_light_color).clamp(Vec3::ZERO, Vec3::splat(4.0));
+    let key_int = params.key_light_intensity.clamp(0.0, 4.0);
+    let key_color = if key_enabled {
+        base.key_color * key_tint * key_int
+    } else {
+        Vec3::ZERO
+    };
+
+    let fill_enabled = params.fill_light_enabled && params.fill_light_intensity > 1e-4;
+    let fill_dir = if fill_enabled {
+        let az = params.fill_light_azimuth_deg.to_radians();
+        let el = params.fill_light_elevation_deg.clamp(-85.0, 85.0).to_radians();
+        let ce = el.cos();
+        let local_d = Vec3::new(ce * az.sin(), el.sin(), ce * az.cos()).normalize_or_zero();
+        if params.follow_camera_light {
+            let fwd = cam_dir.normalize_or_zero();
+            let right = Vec3::Y.cross(fwd).normalize_or_zero();
+            let right = if right.length_squared() > 1e-6 {
+                right
+            } else {
+                Vec3::X
+            };
+            let up = fwd.cross(right).normalize_or_zero();
+            (right * local_d.x + up * local_d.y + fwd * local_d.z).normalize_or_zero()
+        } else {
+            local_d
+        }
+    } else {
+        Vec3::Y
+    };
+    let fill_color = if fill_enabled {
+        Vec3::from_array(params.fill_light_color).clamp(Vec3::ZERO, Vec3::splat(4.0))
+            * params.fill_light_intensity.clamp(0.0, 4.0)
+    } else {
+        Vec3::ZERO
+    };
+
+    ResolvedDualLights {
+        base,
+        key_enabled,
+        key_dir: base.key_dir,
+        key_color,
+        fill_enabled,
+        fill_dir,
+        fill_color,
+    }
 }
 
 #[derive(Clone, Copy, Default)]
-struct RasterVert {
-    view_pos: Vec3,
-    screen_xy: Vec2,
-    inv_w: f32,
-    depth: f32,
-    local_pos: Vec3,
-    world_pos: Vec3,
-    world_normal: Vec3,
-    uv: Vec2,
-    head_norm_pos: Vec3,
-    head_mask: f32,
+pub(crate) struct RasterVert {
+    pub(crate) view_pos: Vec3,
+    pub(crate) screen_xy: Vec2,
+    pub(crate) inv_w: f32,
+    pub(crate) depth: f32,
+    pub(crate) local_pos: Vec3,
+    pub(crate) world_pos: Vec3,
+    pub(crate) world_normal: Vec3,
+    pub(crate) uv: Vec2,
+    pub(crate) head_norm_pos: Vec3,
+    pub(crate) head_mask: f32,
 }
 
 #[derive(Clone, Copy, Default)]
-struct OutlineRasterVert {
-    screen_xy: Vec2,
-    depth: f32,
-    mask: f32,
+pub(crate) struct OutlineRasterVert {
+    pub(crate) screen_xy: Vec2,
+    pub(crate) depth: f32,
+    pub(crate) mask: f32,
 }
 
-const SCENE3D_BAND_H: u32 = 16;
+pub(crate) const SCENE3D_BAND_H: u32 = 16;
 
-const VIS_MISS: u32 = u32::MAX;
-const VIS_OUTLINE: u32 = u32::MAX - 1;
+pub(crate) const VIS_MISS: u32 = u32::MAX;
+pub(crate) const VIS_OUTLINE: u32 = u32::MAX - 1;
 
-struct BandVisScratch {
-    depth: Vec<f32>,
-    tri_id: Vec<u32>,
-    w0: Vec<f32>,
-    w1: Vec<f32>,
+pub(crate) struct BandVisScratch {
+    pub(crate) depth: Vec<f32>,
+    pub(crate) tri_id: Vec<u32>,
+    pub(crate) w0: Vec<f32>,
+    pub(crate) w1: Vec<f32>,
 }
 
 impl BandVisScratch {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             depth: Vec::new(),
             tri_id: Vec::new(),
@@ -1765,7 +2073,7 @@ impl BandVisScratch {
     }
 
     #[inline]
-    fn reset(&mut self, len: usize) {
+    pub(crate) fn reset(&mut self, len: usize) {
         if self.depth.len() < len {
             self.depth.resize(len, f32::INFINITY);
             self.tri_id.resize(len, VIS_MISS);
@@ -1778,14 +2086,14 @@ impl BandVisScratch {
 }
 
 thread_local! {
-    static SCENE3D_BAND_SCRATCH: std::cell::RefCell<BandVisScratch> =
+    pub(crate) static SCENE3D_BAND_SCRATCH: std::cell::RefCell<BandVisScratch> =
         std::cell::RefCell::new(BandVisScratch::new());
 }
 
 /// 填充单个 Y-band 的 L2 驻留 Visibility Buffer：
 /// Pass 1 正面表面深度+可见性（零着色开销），Pass 2 Inverted-Hull 描边 Early-Z。
 #[inline]
-fn rasterize_band_visibility(
+pub(crate) fn rasterize_band_visibility(
     band_idx: u32,
     prepared: &PreparedScene3dFrame,
     binned: &BinnedSceneTriangles,
@@ -1898,100 +2206,199 @@ fn rasterize_band_visibility(
     band_pixels
 }
 
-struct PrimDrawData {
-    is_head: bool,
-    double_sided: bool,
-    texture_index: Option<usize>,
-    base_color_factor: [f32; 4],
-    verts: Vec<RasterVert>,
-    outline_verts: Vec<OutlineRasterVert>,
+pub(crate) struct PrimDrawData {
+    pub(crate) node_index: u16,
+    pub(crate) prim_index: usize,
+    pub(crate) is_head: bool,
+    pub(crate) double_sided: bool,
+    pub(crate) texture_index: Option<usize>,
+    pub(crate) base_color_factor: [f32; 4],
+    pub(crate) verts: Vec<RasterVert>,
+    pub(crate) outline_verts: Vec<OutlineRasterVert>,
+    /// 仅在 `Scene3dShadingMode::Gouraud` 下填充，其余模式为空切片零内存开销
+    pub(crate) gouraud_lights: Vec<Vec3>,
 }
 
-struct PreparedScene3dFrame {
-    cam: CameraMatrices,
-    lighting: ResolvedAnimeLighting,
-    head_center_world: Vec3,
-    head_forward: Vec3,
-    outline_px: f32,
-    r_dot_l: f32,
-    sdf_edge: f32,
-    guide_ys: [f32; 4],
-    guide_opacity: f32,
-    sphere_strength: f32,
-    bbox: (u32, u32, u32, u32),
-    draw_prims: Vec<PrimDrawData>,
-    surface: Option<TransformedSurfaceCache>,
-}
-
-#[derive(Clone, Copy)]
-struct BinnedSurfTri {
-    p_idx: u32,
-    i0: u32,
-    i1: u32,
-    i2: u32,
-    sx0: f32,
-    sy0: f32,
-    sx1: f32,
-    sy1: f32,
-    sx2: f32,
-    sy2: f32,
-    inv_area: f32,
-    dw0_dx: f32,
-    dw1_dx: f32,
-    normal_sign: f32,
-    min_x: i32,
-    max_x: i32,
-    min_y: i32,
-    max_y: i32,
+pub(crate) struct PreparedScene3dFrame {
+    pub(crate) cam: CameraMatrices,
+    pub(crate) dual_lights: ResolvedDualLights,
+    pub(crate) shadow_map: Option<Scene3dShadowMap>,
+    pub(crate) head_center_world: Vec3,
+    pub(crate) head_forward: Vec3,
+    pub(crate) outline_px: f32,
+    pub(crate) r_dot_l: f32,
+    pub(crate) sdf_edge: f32,
+    pub(crate) guide_ys: [f32; 4],
+    pub(crate) guide_opacity: f32,
+    pub(crate) sphere_strength: f32,
+    pub(crate) material_alpha_u32: u32,
+    pub(crate) has_material_tint: bool,
+    pub(crate) material_base_color: Vec3,
+    pub(crate) has_normal_strength: bool,
+    pub(crate) has_glow: bool,
+    pub(crate) glow_rgb: Vec3,
+    pub(crate) bbox: (u32, u32, u32, u32),
+    pub(crate) draw_prims: Vec<PrimDrawData>,
+    pub(crate) surface: Option<TransformedSurfaceCache>,
 }
 
 #[derive(Clone, Copy)]
-struct BinnedOutlineTri {
-    sx0: f32,
-    sy0: f32,
-    sx1: f32,
-    sy1: f32,
-    sx2: f32,
-    sy2: f32,
-    d0: f32,
-    d1: f32,
-    d2: f32,
-    inv_area: f32,
-    dw0_dx: f32,
-    dw1_dx: f32,
-    min_x: i32,
-    max_x: i32,
-    min_y: i32,
-    max_y: i32,
+pub(crate) struct BinnedSurfTri {
+    pub(crate) p_idx: u32,
+    pub(crate) i0: u32,
+    pub(crate) i1: u32,
+    pub(crate) i2: u32,
+    pub(crate) sx0: f32,
+    pub(crate) sy0: f32,
+    pub(crate) sx1: f32,
+    pub(crate) sy1: f32,
+    pub(crate) sx2: f32,
+    pub(crate) sy2: f32,
+    pub(crate) inv_area: f32,
+    pub(crate) dw0_dx: f32,
+    pub(crate) dw1_dx: f32,
+    pub(crate) normal_sign: f32,
+    pub(crate) min_x: i32,
+    pub(crate) max_x: i32,
+    pub(crate) min_y: i32,
+    pub(crate) max_y: i32,
 }
 
-struct BinnedSceneTriangles {
-    surf_tris: Vec<BinnedSurfTri>,
-    surf_bins: Vec<Vec<u32>>,
-    outline_tris: Vec<BinnedOutlineTri>,
-    outline_bins: Vec<Vec<u32>>,
+#[derive(Clone, Copy)]
+pub(crate) struct BinnedOutlineTri {
+    pub(crate) sx0: f32,
+    pub(crate) sy0: f32,
+    pub(crate) sx1: f32,
+    pub(crate) sy1: f32,
+    pub(crate) sx2: f32,
+    pub(crate) sy2: f32,
+    pub(crate) d0: f32,
+    pub(crate) d1: f32,
+    pub(crate) d2: f32,
+    pub(crate) inv_area: f32,
+    pub(crate) dw0_dx: f32,
+    pub(crate) dw1_dx: f32,
+    pub(crate) min_x: i32,
+    pub(crate) max_x: i32,
+    pub(crate) min_y: i32,
+    pub(crate) max_y: i32,
 }
 
-/// 预处理当前帧的相机、视角形变 Morph、光照、并行顶点变换与紧凑屏幕包围盒。
-/// 当 `build_surface == false`（交互拖拽快速路径）时完全跳过 `TransformedSurfaceCache` 分配与索引拷贝。
-fn prepare_scene3d_frame(
+pub(crate) struct BinnedSceneTriangles {
+    pub(crate) surf_tris: Vec<BinnedSurfTri>,
+    pub(crate) surf_bins: Vec<Vec<u32>>,
+    pub(crate) outline_tris: Vec<BinnedOutlineTri>,
+    pub(crate) outline_bins: Vec<Vec<u32>>,
+}
+
+#[inline]
+pub(crate) fn material_opacity_alpha_u32(params: &Scene3dRenderParams) -> u32 {
+    let op = params.material.opacity.clamp(0.0, 1.0);
+    if op >= 0.999 {
+        0xFF00_0000
+    } else {
+        let a = (op * 255.0 + 0.5).clamp(0.0, 255.0) as u32;
+        a << 24
+    }
+}
+
+#[inline]
+pub(crate) fn effective_outline_argb(params: &Scene3dRenderParams) -> u32 {
+    let op = params.material.opacity.clamp(0.0, 1.0);
+    if op >= 0.999 {
+        params.outline_argb | 0xFF00_0000
+    } else {
+        let a = (op * 255.0 + 0.5).clamp(0.0, 255.0) as u32;
+        (a << 24) | (params.outline_argb & 0x00FF_FFFF)
+    }
+}
+
+#[inline]
+fn compute_gouraud_vertex_light(
+    wn: Vec3,
+    dual: &ResolvedDualLights,
+    ambient_strength: f32,
+) -> Vec3 {
+    let hemi = wn.y * 0.5 + 0.5;
+    let amb = dual
+        .base
+        .shadow_color
+        .lerp(Vec3::new(0.88, 0.90, 0.95), hemi * 0.42)
+        * (0.34 + 0.48 * ambient_strength.clamp(0.0, 1.0));
+    let mut light = amb;
+    if dual.key_enabled {
+        let ndl = wn.dot(dual.key_dir).max(0.0);
+        light += dual.key_color * (ndl * 0.88);
+    }
+    if dual.fill_enabled {
+        let ndl2 = wn.dot(dual.fill_dir).max(0.0);
+        light += dual.fill_color * (ndl2 * 0.78);
+    }
+    light
+}
+
+/// 变换单个资产的所有可见 Primitive（支持单节点快路径与多节点场景图通用世界变换矩阵），
+/// 返回 `(min_sx, min_sy, max_sx, max_sy, world_min, world_max, eff_morph_strength)`。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn transform_asset_primitives_into(
     asset: &Scene3dAsset,
+    node_index: u16,
+    node_world_mat: Mat4,
+    uniform_scale_fast: Option<f32>,
+    hide_head_primitives: bool,
+    apply_face_deform: bool,
     params: &Scene3dRenderParams,
+    cam: &CameraMatrices,
+    dual_lights: &ResolvedDualLights,
     cw: u32,
     ch: u32,
+    outline_world_scale: f32,
+    outline_enabled: bool,
     build_surface: bool,
-) -> PreparedScene3dFrame {
-    let cam = compute_camera_matrices(&params.camera, cw, ch);
-    let model_scale = params.camera.model_scale.clamp(0.1, 10.0);
-    let model_mat = Mat4::from_scale(Vec3::splat(model_scale));
+    draw_prims: &mut Vec<PrimDrawData>,
+    surface_prims: &mut Vec<TransformedPrimitiveCache>,
+) -> (f32, f32, f32, f32, Vec3, Vec3, f32) {
+    let wf = cw as f32;
+    let hf = ch as f32;
+    let view_rot = Mat3::from_mat4(cam.view);
+    let linear_mat = Mat3::from_mat4(node_world_mat);
+    let linear_det = linear_mat.determinant();
+    let normal_mat = if uniform_scale_fast.is_some() {
+        Mat3::IDENTITY
+    } else if linear_det.abs() > 1e-8 {
+        linear_mat.inverse().transpose()
+    } else {
+        linear_mat
+    };
+    let node_scale_approx = uniform_scale_fast.unwrap_or_else(|| {
+        let sx = linear_mat.x_axis.length();
+        let sy = linear_mat.y_axis.length();
+        let sz = linear_mat.z_axis.length();
+        ((sx + sy + sz) / 3.0).max(0.05)
+    });
 
-    // 1. 计算视角形变 Morph Weights（如资产包含 vd_* 形态键）
-    let head_center_world = asset.head_info.center * model_scale;
-    let head_radius_world = (asset.head_info.radius * model_scale).max(0.05);
+    let head_center_world = if let Some(s) = uniform_scale_fast {
+        asset.head_info.center * s
+    } else {
+        node_world_mat.transform_point3(asset.head_info.center)
+    };
+    let head_radius_world = (asset.head_info.radius * node_scale_approx).max(0.05);
     let inv_head_radius = 1.0 / head_radius_world;
-    let head_forward = asset.head_info.forward.normalize_or_zero();
-    let head_right = asset.head_info.right.normalize_or_zero();
-    let head_up = asset.head_info.up.normalize_or_zero();
+    let head_forward = if uniform_scale_fast.is_some() {
+        asset.head_info.forward.normalize_or_zero()
+    } else {
+        (normal_mat * asset.head_info.forward).normalize_or_zero()
+    };
+    let head_right = if uniform_scale_fast.is_some() {
+        asset.head_info.right.normalize_or_zero()
+    } else {
+        (normal_mat * asset.head_info.right).normalize_or_zero()
+    };
+    let head_up = if uniform_scale_fast.is_some() {
+        asset.head_info.up.normalize_or_zero()
+    } else {
+        (normal_mat * asset.head_info.up).normalize_or_zero()
+    };
 
     let cam_in_head = {
         let d = cam.cam_pos - head_center_world;
@@ -2039,38 +2446,49 @@ fn prepare_scene3d_frame(
         }
     }
 
-    // 2. 光照与描边参数（将循环不变量全部提到顶点循环外）
-    let lighting = resolve_scene3d_lighting(params, cam.cam_dir);
-    let wf = cw as f32;
-    let hf = ch as f32;
-    let outline_px = if params.show_outline {
-        params.outline_width.clamp(0.0, 6.0) * (hf / 720.0).max(0.75)
+    // 2. 收集 Face Mixer (`style_*`) 与五官 (`feat_*`) Morph 权重 + 参数化变形上下文（全默认零值 fast-path 零开销）
+    let (use_style_fallback, feat_cov) = if apply_face_deform
+        && (!params.face_mixer.is_neutral() || !params.facial_features.is_neutral())
+    {
+        collect_face_and_feature_morph_weights(
+            &params.face_mixer,
+            &params.facial_features,
+            &asset.available_morph_names,
+            &mut morph_weights,
+        )
     } else {
-        0.0
+        (false, Default::default())
     };
-    let outline_enabled = outline_px > 0.05;
-    let half_fov_tan = (cam.fov_rad * 0.5).tan();
-    let outline_world_scale = if outline_enabled {
-        (2.0 * half_fov_tan * outline_px) / hf.max(1.0)
-    } else {
-        0.0
-    };
-    let view_rot = Mat3::from_mat4(cam.view);
-    let has_head = asset.head_info.has_head;
+    let deform_ctx = ParametricHeadDeformContext::build(
+        apply_face_deform && asset.head_info.has_head,
+        asset.head_info.center,
+        asset.head_info.radius,
+        asset.head_info.right,
+        asset.head_info.up,
+        asset.head_info.forward,
+        asset.head_info.face_guide_norm_ys,
+        &params.face_mixer,
+        &params.facial_features,
+        use_style_fallback,
+        feat_cov,
+    );
 
-    // 3. 变换所有顶点并同步计算紧凑屏幕包围盒 bbox（顶点数 >= 1024 时自动启用 Rayon 并行）
-    let mut draw_prims = Vec::with_capacity(asset.primitives.len());
-    let mut surface_prims = if build_surface {
-        Vec::with_capacity(asset.primitives.len())
-    } else {
-        Vec::new()
-    };
+    let has_head = asset.head_info.has_head;
+    let is_gouraud =
+        params.show_shading && params.shading_mode == Scene3dShadingMode::Gouraud;
+    let track_world_bbox = params.cast_shadows && params.show_shading && dual_lights.key_enabled;
+
     let mut min_sx = f32::INFINITY;
     let mut min_sy = f32::INFINITY;
     let mut max_sx = f32::NEG_INFINITY;
     let mut max_sy = f32::NEG_INFINITY;
+    let mut w_min = Vec3::splat(f32::INFINITY);
+    let mut w_max = Vec3::splat(f32::NEG_INFINITY);
 
-    for prim in &asset.primitives {
+    for (prim_index, prim) in asset.primitives.iter().enumerate() {
+        if hide_head_primitives && prim.is_head {
+            continue;
+        }
         let mut active_morphs: Vec<(&str, &MorphTargetData, f32)> = if morph_weights.is_empty() {
             Vec::new()
         } else {
@@ -2092,102 +2510,142 @@ fn prepare_scene3d_frame(
 
         let vcount = prim.positions.len();
         let prim_is_head = prim.is_head;
-        let transform_one = |i: usize| -> (RasterVert, OutlineRasterVert, (f32, f32, f32, f32)) {
-            let mut lp = prim.positions[i];
-            let mut ln = prim.normals[i];
-            for &(_, md, wt) in &active_morphs {
-                lp += md.positions[i] * wt;
-                ln += md.normals[i] * wt;
-            }
-            ln = ln.normalize_or_zero();
-            let wp = lp * model_scale;
-            let wn = ln; // 统一正等比缩放 model_scale，法线方向不变
+        let prim_deform_active = deform_ctx.active;
+        let transform_one =
+            |i: usize| -> (RasterVert, OutlineRasterVert, (f32, f32, f32, f32), Vec3, Vec3) {
+                let mut lp = prim.positions[i];
+                let mut ln = prim.normals[i];
+                for &(_, md, wt) in &active_morphs {
+                    lp += md.positions[i] * wt;
+                    ln += md.normals[i] * wt;
+                }
+                ln = ln.normalize_or_zero();
 
-            let head_local = {
-                let d = wp - head_center_world;
-                Vec3::new(d.dot(head_right), d.dot(head_up), d.dot(head_forward))
-            };
-            let head_norm_pos = head_local * inv_head_radius;
-            let head_mask = if !has_head {
-                0.0
-            } else if prim_is_head {
-                1.0
-            } else {
-                1.0 - smoothstep(1.05, 1.55, head_norm_pos.length())
-            };
+                // 参数化风格兜底 + 7 部位五官精细变形 + 独立头颈转向（默认零值时跳过零开销）
+                let mut sn_local = prim.smooth_normals[i];
+                if prim_deform_active {
+                    let (dlp, dln) = deform_ctx.deform_vertex(lp, ln);
+                    if deform_ctx.has_direction {
+                        // 描边平滑法线同步施加头部转向，避免转头时轮廓方向漂移
+                        let h0 = (lp - asset.head_info.center) / asset.head_info.radius.max(0.05);
+                        let rot_w = smoothstep(-1.38, -0.68, h0.y);
+                        if rot_w > 1e-4 {
+                            let q = if rot_w >= 0.9999 {
+                                deform_ctx.dir_quat
+                            } else {
+                                Quat::IDENTITY.slerp(deform_ctx.dir_quat, rot_w)
+                            };
+                            sn_local = q.mul_vec3(sn_local).normalize_or_zero();
+                        }
+                    }
+                    lp = dlp;
+                    ln = dln;
+                }
 
-            let view_pos = cam.view.transform_point3(wp);
-            let clip = cam.proj * Vec4::new(view_pos.x, view_pos.y, view_pos.z, 1.0);
-            let inv_w = if clip.w.abs() > 1e-6 {
-                1.0 / clip.w
-            } else {
-                0.0
-            };
-            let ndc_x = clip.x * inv_w;
-            let ndc_y = clip.y * inv_w;
-            let depth = clip.z * inv_w;
-            let sx = (ndc_x * 0.5 + 0.5) * wf;
-            let sy = (0.5 - ndc_y * 0.5) * hf;
+                let (wp, wn) = if let Some(s) = uniform_scale_fast {
+                    (lp * s, ln)
+                } else {
+                    (
+                        node_world_mat.transform_point3(lp),
+                        (normal_mat * ln).normalize_or_zero(),
+                    )
+                };
 
-            let mut bmin_x = f32::INFINITY;
-            let mut bmin_y = f32::INFINITY;
-            let mut bmax_x = f32::NEG_INFINITY;
-            let mut bmax_y = f32::NEG_INFINITY;
-            if view_pos.z < -0.02 && sx.is_finite() && sy.is_finite() {
-                bmin_x = sx;
-                bmin_y = sy;
-                bmax_x = sx;
-                bmax_y = sy;
-            }
+                let head_local = {
+                    let d = wp - head_center_world;
+                    Vec3::new(d.dot(head_right), d.dot(head_up), d.dot(head_forward))
+                };
+                let head_norm_pos = head_local * inv_head_radius;
+                let head_mask = if !has_head {
+                    0.0
+                } else if prim_is_head {
+                    1.0
+                } else {
+                    1.0 - smoothstep(1.05, 1.55, head_norm_pos.length())
+                };
 
-            let rv = RasterVert {
-                view_pos,
-                screen_xy: Vec2::new(sx, sy),
-                inv_w,
-                depth,
-                local_pos: lp,
-                world_pos: wp,
-                world_normal: wn,
-                uv: prim.uvs[i],
-                head_norm_pos,
-                head_mask,
-            };
-
-            let ov = if outline_enabled {
-                let omask = prim.outline_masks[i];
-                let sn_view = (view_rot * prim.smooth_normals[i]).normalize_or_zero();
-                let extrude = (-view_pos.z).max(0.15) * outline_world_scale * omask;
-                let out_view = view_pos
-                    + Vec3::new(
-                        sn_view.x * extrude,
-                        sn_view.y * extrude,
-                        sn_view.z * extrude * 0.25,
-                    );
-                let out_clip = cam.proj * Vec4::new(out_view.x, out_view.y, out_view.z, 1.0);
-                let o_inv_w = if out_clip.w.abs() > 1e-6 {
-                    1.0 / out_clip.w
+                let view_pos = cam.view.transform_point3(wp);
+                let clip = cam.proj * Vec4::new(view_pos.x, view_pos.y, view_pos.z, 1.0);
+                let inv_w = if clip.w.abs() > 1e-6 {
+                    1.0 / clip.w
                 } else {
                     0.0
                 };
-                let osx = (out_clip.x * o_inv_w * 0.5 + 0.5) * wf;
-                let osy = (0.5 - out_clip.y * o_inv_w * 0.5) * hf;
-                if out_view.z < -0.02 && osx.is_finite() && osy.is_finite() {
-                    bmin_x = bmin_x.min(osx);
-                    bmin_y = bmin_y.min(osy);
-                    bmax_x = bmax_x.max(osx);
-                    bmax_y = bmax_y.max(osy);
-                }
-                OutlineRasterVert {
-                    screen_xy: Vec2::new(osx, osy),
-                    depth: out_clip.z * o_inv_w + 0.00018,
-                    mask: omask,
-                }
-            } else {
-                OutlineRasterVert::default()
-            };
+                let ndc_x = clip.x * inv_w;
+                let ndc_y = clip.y * inv_w;
+                let depth = clip.z * inv_w;
+                let sx = (ndc_x * 0.5 + 0.5) * wf;
+                let sy = (0.5 - ndc_y * 0.5) * hf;
 
-            (rv, ov, (bmin_x, bmin_y, bmax_x, bmax_y))
-        };
+                let mut bmin_x = f32::INFINITY;
+                let mut bmin_y = f32::INFINITY;
+                let mut bmax_x = f32::NEG_INFINITY;
+                let mut bmax_y = f32::NEG_INFINITY;
+                if view_pos.z < -0.02 && sx.is_finite() && sy.is_finite() {
+                    bmin_x = sx;
+                    bmin_y = sy;
+                    bmax_x = sx;
+                    bmax_y = sy;
+                }
+
+                let rv = RasterVert {
+                    view_pos,
+                    screen_xy: Vec2::new(sx, sy),
+                    inv_w,
+                    depth,
+                    local_pos: lp,
+                    world_pos: wp,
+                    world_normal: wn,
+                    uv: prim.uvs[i],
+                    head_norm_pos,
+                    head_mask,
+                };
+
+                let ov = if outline_enabled {
+                    let omask = prim.outline_masks[i];
+                    let sn_world = if uniform_scale_fast.is_some() {
+                        sn_local
+                    } else {
+                        (normal_mat * sn_local).normalize_or_zero()
+                    };
+                    let sn_view = (view_rot * sn_world).normalize_or_zero();
+                    let extrude = (-view_pos.z).max(0.15) * outline_world_scale * omask;
+                    let out_view = view_pos
+                        + Vec3::new(
+                            sn_view.x * extrude,
+                            sn_view.y * extrude,
+                            sn_view.z * extrude * 0.25,
+                        );
+                    let out_clip = cam.proj * Vec4::new(out_view.x, out_view.y, out_view.z, 1.0);
+                    let o_inv_w = if out_clip.w.abs() > 1e-6 {
+                        1.0 / out_clip.w
+                    } else {
+                        0.0
+                    };
+                    let osx = (out_clip.x * o_inv_w * 0.5 + 0.5) * wf;
+                    let osy = (0.5 - out_clip.y * o_inv_w * 0.5) * hf;
+                    if out_view.z < -0.02 && osx.is_finite() && osy.is_finite() {
+                        bmin_x = bmin_x.min(osx);
+                        bmin_y = bmin_y.min(osy);
+                        bmax_x = bmax_x.max(osx);
+                        bmax_y = bmax_y.max(osy);
+                    }
+                    OutlineRasterVert {
+                        screen_xy: Vec2::new(osx, osy),
+                        depth: out_clip.z * o_inv_w + 0.00018,
+                        mask: omask,
+                    }
+                } else {
+                    OutlineRasterVert::default()
+                };
+
+                let (pw_min, pw_max) = if track_world_bbox {
+                    (wp, wp)
+                } else {
+                    (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY))
+                };
+                (rv, ov, (bmin_x, bmin_y, bmax_x, bmax_y), pw_min, pw_max)
+            };
 
         let mut verts = vec![RasterVert::default(); vcount];
         let mut outline_verts = if outline_enabled {
@@ -2197,7 +2655,7 @@ fn prepare_scene3d_frame(
         };
 
         #[cfg(not(target_family = "wasm"))]
-        let (p_min_x, p_min_y, p_max_x, p_max_y) = if vcount >= 1024 {
+        let (p_min_x, p_min_y, p_max_x, p_max_y, pw0, pw1) = if vcount >= 1024 {
             const CHUNK: usize = 256;
             if outline_enabled {
                 verts
@@ -2210,20 +2668,44 @@ fn prepare_scene3d_frame(
                         let mut ly0 = f32::INFINITY;
                         let mut lx1 = f32::NEG_INFINITY;
                         let mut ly1 = f32::NEG_INFINITY;
+                        let mut lwm0 = Vec3::splat(f32::INFINITY);
+                        let mut lwm1 = Vec3::splat(f32::NEG_INFINITY);
                         for k in 0..v_chunk.len() {
-                            let (rv, ov, (x0, y0, x1, y1)) = transform_one(base + k);
+                            let (rv, ov, (x0, y0, x1, y1), wm0, wm1) = transform_one(base + k);
                             v_chunk[k] = rv;
                             o_chunk[k] = ov;
                             lx0 = lx0.min(x0);
                             ly0 = ly0.min(y0);
                             lx1 = lx1.max(x1);
                             ly1 = ly1.max(y1);
+                            if track_world_bbox {
+                                lwm0 = lwm0.min(wm0);
+                                lwm1 = lwm1.max(wm1);
+                            }
                         }
-                        (lx0, ly0, lx1, ly1)
+                        (lx0, ly0, lx1, ly1, lwm0, lwm1)
                     })
                     .reduce(
-                        || (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY),
-                        |a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)),
+                        || {
+                            (
+                                f32::INFINITY,
+                                f32::INFINITY,
+                                f32::NEG_INFINITY,
+                                f32::NEG_INFINITY,
+                                Vec3::splat(f32::INFINITY),
+                                Vec3::splat(f32::NEG_INFINITY),
+                            )
+                        },
+                        |a, b| {
+                            (
+                                a.0.min(b.0),
+                                a.1.min(b.1),
+                                a.2.max(b.2),
+                                a.3.max(b.3),
+                                a.4.min(b.4),
+                                a.5.max(b.5),
+                            )
+                        },
                     )
             } else {
                 verts
@@ -2235,19 +2717,43 @@ fn prepare_scene3d_frame(
                         let mut ly0 = f32::INFINITY;
                         let mut lx1 = f32::NEG_INFINITY;
                         let mut ly1 = f32::NEG_INFINITY;
+                        let mut lwm0 = Vec3::splat(f32::INFINITY);
+                        let mut lwm1 = Vec3::splat(f32::NEG_INFINITY);
                         for k in 0..v_chunk.len() {
-                            let (rv, _, (x0, y0, x1, y1)) = transform_one(base + k);
+                            let (rv, _, (x0, y0, x1, y1), wm0, wm1) = transform_one(base + k);
                             v_chunk[k] = rv;
                             lx0 = lx0.min(x0);
                             ly0 = ly0.min(y0);
                             lx1 = lx1.max(x1);
                             ly1 = ly1.max(y1);
+                            if track_world_bbox {
+                                lwm0 = lwm0.min(wm0);
+                                lwm1 = lwm1.max(wm1);
+                            }
                         }
-                        (lx0, ly0, lx1, ly1)
+                        (lx0, ly0, lx1, ly1, lwm0, lwm1)
                     })
                     .reduce(
-                        || (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY),
-                        |a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)),
+                        || {
+                            (
+                                f32::INFINITY,
+                                f32::INFINITY,
+                                f32::NEG_INFINITY,
+                                f32::NEG_INFINITY,
+                                Vec3::splat(f32::INFINITY),
+                                Vec3::splat(f32::NEG_INFINITY),
+                            )
+                        },
+                        |a, b| {
+                            (
+                                a.0.min(b.0),
+                                a.1.min(b.1),
+                                a.2.max(b.2),
+                                a.3.max(b.3),
+                                a.4.min(b.4),
+                                a.5.max(b.5),
+                            )
+                        },
                     )
             }
         } else {
@@ -2255,8 +2761,10 @@ fn prepare_scene3d_frame(
             let mut ly0 = f32::INFINITY;
             let mut lx1 = f32::NEG_INFINITY;
             let mut ly1 = f32::NEG_INFINITY;
+            let mut lwm0 = Vec3::splat(f32::INFINITY);
+            let mut lwm1 = Vec3::splat(f32::NEG_INFINITY);
             for i in 0..vcount {
-                let (rv, ov, (x0, y0, x1, y1)) = transform_one(i);
+                let (rv, ov, (x0, y0, x1, y1), wm0, wm1) = transform_one(i);
                 verts[i] = rv;
                 if outline_enabled {
                     outline_verts[i] = ov;
@@ -2265,18 +2773,24 @@ fn prepare_scene3d_frame(
                 ly0 = ly0.min(y0);
                 lx1 = lx1.max(x1);
                 ly1 = ly1.max(y1);
+                if track_world_bbox {
+                    lwm0 = lwm0.min(wm0);
+                    lwm1 = lwm1.max(wm1);
+                }
             }
-            (lx0, ly0, lx1, ly1)
+            (lx0, ly0, lx1, ly1, lwm0, lwm1)
         };
 
         #[cfg(target_family = "wasm")]
-        let (p_min_x, p_min_y, p_max_x, p_max_y) = {
+        let (p_min_x, p_min_y, p_max_x, p_max_y, pw0, pw1) = {
             let mut lx0 = f32::INFINITY;
             let mut ly0 = f32::INFINITY;
             let mut lx1 = f32::NEG_INFINITY;
             let mut ly1 = f32::NEG_INFINITY;
+            let mut lwm0 = Vec3::splat(f32::INFINITY);
+            let mut lwm1 = Vec3::splat(f32::NEG_INFINITY);
             for i in 0..vcount {
-                let (rv, ov, (x0, y0, x1, y1)) = transform_one(i);
+                let (rv, ov, (x0, y0, x1, y1), wm0, wm1) = transform_one(i);
                 verts[i] = rv;
                 if outline_enabled {
                     outline_verts[i] = ov;
@@ -2285,14 +2799,22 @@ fn prepare_scene3d_frame(
                 ly0 = ly0.min(y0);
                 lx1 = lx1.max(x1);
                 ly1 = ly1.max(y1);
+                if track_world_bbox {
+                    lwm0 = lwm0.min(wm0);
+                    lwm1 = lwm1.max(wm1);
+                }
             }
-            (lx0, ly0, lx1, ly1)
+            (lx0, ly0, lx1, ly1, lwm0, lwm1)
         };
 
         min_sx = min_sx.min(p_min_x);
         min_sy = min_sy.min(p_min_y);
         max_sx = max_sx.max(p_max_x);
         max_sy = max_sy.max(p_max_y);
+        if track_world_bbox {
+            w_min = w_min.min(pw0);
+            w_max = w_max.max(pw1);
+        }
 
         if build_surface {
             let mut positions_local = Vec::with_capacity(vcount);
@@ -2325,44 +2847,76 @@ fn prepare_scene3d_frame(
             });
         }
 
+        let gouraud_lights = if is_gouraud {
+            verts
+                .iter()
+                .map(|rv| compute_gouraud_vertex_light(rv.world_normal, dual_lights, params.ambient_strength))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         draw_prims.push(PrimDrawData {
+            node_index,
+            prim_index,
             is_head: prim.is_head,
             double_sided: prim.double_sided,
             texture_index: prim.texture_index,
             base_color_factor: prim.base_color_factor,
             verts,
             outline_verts,
+            gouraud_lights,
         });
     }
 
-    let surface = if build_surface {
-        Some(TransformedSurfaceCache {
-            primitives: surface_prims,
-            view: cam.view,
-            proj: cam.proj,
-            view_proj: cam.view_proj,
-            model_mat,
-            cam_pos: cam.cam_pos,
-            canvas_w: cw,
-            canvas_h: ch,
-        })
+    (min_sx, min_sy, max_sx, max_sy, w_min, w_max, eff_morph_strength)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn finalize_prepared_frame(
+    head_info: Scene3dHeadInfo,
+    has_view_morphs: bool,
+    eff_morph_strength: f32,
+    head_world_mat: Mat4,
+    cam: CameraMatrices,
+    dual_lights: ResolvedDualLights,
+    shadow_map: Option<Scene3dShadowMap>,
+    outline_px: f32,
+    params: &Scene3dRenderParams,
+    cw: u32,
+    ch: u32,
+    min_sx: f32,
+    min_sy: f32,
+    max_sx: f32,
+    max_sy: f32,
+    draw_prims: Vec<PrimDrawData>,
+    surface: Option<TransformedSurfaceCache>,
+) -> PreparedScene3dFrame {
+    let wf = cw as f32;
+    let hf = ch as f32;
+    let head_center_world = head_world_mat.transform_point3(head_info.center);
+    let head_rot = Mat3::from_mat4(head_world_mat);
+    let dir_q = if !params.facial_features.direction.is_neutral() {
+        params.facial_features.direction.rotation_quat()
     } else {
-        None
+        Quat::IDENTITY
     };
+    let head_forward = (head_rot * (dir_q * head_info.forward)).normalize_or_zero();
+    let head_right = (head_rot * (dir_q * head_info.right)).normalize_or_zero();
 
     let head_fwd_xz = Vec3::new(head_forward.x, 0.0, head_forward.z + 1e-4).normalize_or_zero();
     let head_right_xz = Vec3::new(head_right.x + 1e-4, 0.0, head_right.z).normalize_or_zero();
-    let light_xz = Vec3::new(lighting.key_dir.x, 0.0, lighting.key_dir.z + 1e-4).normalize_or_zero();
+    let light_xz =
+        Vec3::new(dual_lights.key_dir.x, 0.0, dual_lights.key_dir.z + 1e-4).normalize_or_zero();
     let f_dot_l = head_fwd_xz.dot(light_xz).clamp(-1.0, 1.0);
     let r_dot_l = head_right_xz.dot(light_xz);
     let light_angle01 = f_dot_l.acos() / PI;
-    let pitch_bias = (-lighting.key_dir.y * 0.16).clamp(-0.18, 0.18);
+    let pitch_bias = (-dual_lights.key_dir.y * 0.16).clamp(-0.18, 0.18);
     let sdf_edge = light_angle01 + 0.02 + pitch_bias;
-    let guide_ys = asset.head_info.face_guide_norm_ys;
+    let guide_ys = head_info.face_guide_norm_ys;
     let guide_opacity = params.guide_opacity.clamp(0.0, 1.0);
-    let sphere_strength = if asset.head_info.has_head && params.shading_mode == Scene3dShadingMode::Cel
-    {
-        0.65 * if asset.has_view_morphs {
+    let sphere_strength = if head_info.has_head && params.shading_mode == Scene3dShadingMode::Cel {
+        0.65 * if has_view_morphs {
             eff_morph_strength.min(1.0).max(0.5)
         } else {
             0.5
@@ -2387,9 +2941,19 @@ fn prepare_scene3d_frame(
         (bx0, by0, bx1 - bx0, by1 - by0)
     };
 
+    let mat = &params.material;
+    let material_base_color = Vec3::from_array(mat.base_color).clamp(Vec3::ZERO, Vec3::ONE);
+    let has_material_tint = (material_base_color - Vec3::ONE).length_squared() > 1e-6;
+    let has_normal_strength = (mat.normal_strength - 1.0).abs() > 1e-3;
+    let glow_str = mat.glow_strength.clamp(0.0, 4.0);
+    let glow_rgb = Vec3::from_array(mat.glow_color).clamp(Vec3::ZERO, Vec3::ONE) * glow_str;
+    let has_glow = glow_rgb.length_squared() > 1e-7;
+    let material_alpha_u32 = material_opacity_alpha_u32(params);
+
     PreparedScene3dFrame {
         cam,
-        lighting,
+        dual_lights,
+        shadow_map,
         head_center_world,
         head_forward,
         outline_px,
@@ -2398,24 +2962,150 @@ fn prepare_scene3d_frame(
         guide_ys,
         guide_opacity,
         sphere_strength,
+        material_alpha_u32,
+        has_material_tint,
+        material_base_color,
+        has_normal_strength,
+        has_glow,
+        glow_rgb,
         bbox,
         draw_prims,
         surface,
     }
 }
 
-/// 单遍预处理全部可见三角形并按 32px Y-band 分桶，避免每个条带重复遍历全模型三角形。
-fn build_binned_triangles(
+/// 预处理当前帧的相机、视角/风格/五官形变 Morph、双光源、局部自阴影、并行顶点变换与紧凑屏幕包围盒。
+/// 当 `build_surface == false`（交互拖拽快速路径）时完全跳过 `TransformedSurfaceCache` 分配与索引拷贝。
+fn prepare_scene3d_frame(
     asset: &Scene3dAsset,
+    params: &Scene3dRenderParams,
+    cw: u32,
+    ch: u32,
+    build_surface: bool,
+) -> PreparedScene3dFrame {
+    let cam = compute_camera_matrices(&params.camera, cw, ch);
+    let model_scale = params.camera.model_scale.clamp(0.1, 10.0);
+    let model_mat = Mat4::from_scale(Vec3::splat(model_scale));
+
+    let dual_lights = resolve_scene3d_dual_lights(params, cam.cam_dir);
+    let hf = ch as f32;
+    let outline_px = if params.show_outline {
+        params.outline_width.clamp(0.0, 6.0) * (hf / 720.0).max(0.75)
+    } else {
+        0.0
+    };
+    let outline_enabled = outline_px > 0.05;
+    let half_fov_tan = (cam.fov_rad * 0.5).tan();
+    let outline_world_scale = if outline_enabled {
+        (2.0 * half_fov_tan * outline_px) / hf.max(1.0)
+    } else {
+        0.0
+    };
+
+    let mut draw_prims = Vec::with_capacity(asset.primitives.len());
+    let mut surface_prims = if build_surface {
+        Vec::with_capacity(asset.primitives.len())
+    } else {
+        Vec::new()
+    };
+
+    let (min_sx, min_sy, max_sx, max_sy, w_min, w_max, eff_morph_strength) =
+        transform_asset_primitives_into(
+            asset,
+            0,
+            model_mat,
+            Some(model_scale),
+            false,
+            true,
+            params,
+            &cam,
+            &dual_lights,
+            cw,
+            ch,
+            outline_world_scale,
+            outline_enabled,
+            build_surface,
+            &mut draw_prims,
+            &mut surface_prims,
+        );
+
+    let shadow_map = if params.cast_shadows && params.show_shading && dual_lights.key_enabled {
+        let tri_iter = draw_prims.iter().flat_map(|pdata| {
+            let indices = &asset.primitives[pdata.prim_index].indices;
+            let vs = &pdata.verts;
+            indices.chunks_exact(3).map(move |t| {
+                (
+                    vs[t[0] as usize].world_pos,
+                    vs[t[1] as usize].world_pos,
+                    vs[t[2] as usize].world_pos,
+                )
+            })
+        });
+        Scene3dShadowMap::build_from_world_bounds_and_tris(
+            w_min,
+            w_max,
+            dual_lights.key_dir,
+            tri_iter,
+        )
+    } else {
+        None
+    };
+
+    let surface = if build_surface {
+        Some(TransformedSurfaceCache {
+            primitives: surface_prims,
+            view: cam.view,
+            proj: cam.proj,
+            view_proj: cam.view_proj,
+            model_mat,
+            cam_pos: cam.cam_pos,
+            canvas_w: cw,
+            canvas_h: ch,
+        })
+    } else {
+        None
+    };
+
+    finalize_prepared_frame(
+        asset.head_info,
+        asset.has_view_morphs,
+        eff_morph_strength,
+        model_mat,
+        cam,
+        dual_lights,
+        shadow_map,
+        outline_px,
+        params,
+        cw,
+        ch,
+        min_sx,
+        min_sy,
+        max_sx,
+        max_sy,
+        draw_prims,
+        surface,
+    )
+}
+
+/// 单遍预处理全部可见三角形并按 16px Y-band 分桶（支持单资产或多节点场景图索引查找）。
+pub(crate) fn build_binned_triangles_with<'a, F>(
     prepared: &PreparedScene3dFrame,
-) -> BinnedSceneTriangles {
+    indices_for: F,
+) -> BinnedSceneTriangles
+where
+    F: Fn(&PrimDrawData) -> &'a [u32],
+{
     let (bx0, by0, bw, bh) = prepared.bbox;
     let bx1 = bx0 + bw;
     let by1 = by0 + bh;
     let num_bands = ((bh + SCENE3D_BAND_H - 1) / SCENE3D_BAND_H) as usize;
     let outline_enabled = prepared.outline_px > 0.05;
 
-    let total_tris: usize = asset.primitives.iter().map(|p| p.indices.len() / 3).sum();
+    let total_tris: usize = prepared
+        .draw_prims
+        .iter()
+        .map(|p| indices_for(p).len() / 3)
+        .sum();
     let mut surf_tris = Vec::with_capacity(total_tris / 2 + 16);
     let mut surf_bins = vec![Vec::<u32>::new(); num_bands];
     let mut outline_tris = if outline_enabled {
@@ -2430,7 +3120,7 @@ fn build_binned_triangles(
     };
 
     for (p_idx, pdata) in prepared.draw_prims.iter().enumerate() {
-        let indices = &asset.primitives[p_idx].indices;
+        let indices = indices_for(pdata);
         let vs = &pdata.verts;
         let ovs = &pdata.outline_verts;
         let double_sided = pdata.double_sided;
@@ -2560,25 +3250,234 @@ fn build_binned_triangles(
     }
 }
 
-/// 单像素表面属性着色求值（被完整 G-Buffer 渲染与交互快速渲染严格共用，保证逐像素 100% 一致）。
+fn build_binned_triangles(
+    asset: &Scene3dAsset,
+    prepared: &PreparedScene3dFrame,
+) -> BinnedSceneTriangles {
+    build_binned_triangles_with(prepared, |pdata| &asset.primitives[pdata.prim_index].indices)
+}
+
+#[inline(always)]
+fn eval_ggx_direct(
+    n: Vec3,
+    v: Vec3,
+    l: Vec3,
+    light_col: Vec3,
+    f0: Vec3,
+    roughness: f32,
+    metallic: f32,
+) -> (Vec3, Vec3) {
+    let ndl = n.dot(l).max(0.0);
+    if ndl <= 1e-5 {
+        return (Vec3::ZERO, Vec3::ZERO);
+    }
+    let ndv = n.dot(v).max(1e-4);
+    let h = (v + l).normalize_or_zero();
+    let ndh = n.dot(h).max(0.0);
+    let hdv = h.dot(v).clamp(0.0, 1.0);
+
+    let a = roughness * roughness;
+    let a2 = a * a;
+    let denom_d = ndh * ndh * (a2 - 1.0) + 1.0;
+    let d_ggx = a2 / (PI * denom_d * denom_d).max(1e-5);
+
+    let k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
+    let g_v = ndv / (ndv * (1.0 - k) + k).max(1e-4);
+    let g_l = ndl / (ndl * (1.0 - k) + k).max(1e-4);
+    let g_smith = g_v * g_l;
+
+    let om = 1.0 - hdv;
+    let om2 = om * om;
+    let fresnel = f0 + (Vec3::ONE - f0) * (om2 * om2 * om);
+
+    let spec = (d_ggx * g_smith / (4.0 * ndv * ndl).max(1e-4)) * fresnel * light_col * ndl;
+    let kd = (Vec3::ONE - fresnel) * (1.0 - metallic);
+    let diff = kd * light_col * ndl;
+    (diff, spec)
+}
+
+#[inline(never)]
+fn apply_normal_strength_cold(
+    has_head: bool,
+    head_center_world: Vec3,
+    wpos: Vec3,
+    view_v: Vec3,
+    n_geom: Vec3,
+    normal_strength: f32,
+) -> Vec3 {
+    let ns = normal_strength.clamp(0.0, 2.0);
+    let smooth_ref = if has_head {
+        (wpos - head_center_world).normalize_or_zero()
+    } else {
+        view_v
+    };
+    if ns <= 1.0 {
+        smooth_ref.lerp(n_geom, ns).normalize_or_zero()
+    } else {
+        (n_geom + (n_geom - smooth_ref) * (ns - 1.0) * 0.65).normalize_or_zero()
+    }
+}
+
+#[inline(never)]
+fn sample_shadow_factor_cold(
+    sm: &Scene3dShadowMap,
+    wpos: Vec3,
+    n_geom: Vec3,
+    key_dir: Vec3,
+    shadow_softness: f32,
+    shadow_strength: f32,
+) -> f32 {
+    let vis = sm.sample_visibility_pcf2x2(wpos, n_geom, key_dir, shadow_softness);
+    1.0 - (1.0 - vis) * shadow_strength.clamp(0.0, 1.0)
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn eval_phong_shading_cold(
+    params: &Scene3dRenderParams,
+    dual: &ResolvedDualLights,
+    n_raw: Vec3,
+    view_v: Vec3,
+    shadow_factor: f32,
+    rim_mask: f32,
+    sec_rim: f32,
+) -> (Vec3, Vec3) {
+    let lighting = &dual.base;
+    let mat = &params.material;
+    let rough = mat.roughness.clamp(0.04, 1.0);
+    let shininess = 8.0 + (1.0 - rough).powi(2) * 120.0;
+    let spec_col = Vec3::from_array(mat.specular_color).clamp(Vec3::ZERO, Vec3::ONE);
+    let spec_scale = (0.12 + (1.0 - rough) * 0.55).clamp(0.05, 0.85);
+    let hemi = n_raw.y * 0.5 + 0.5;
+    let amb_c = lighting
+        .shadow_color
+        .lerp(Vec3::new(0.90, 0.92, 0.96), hemi * 0.48)
+        * (0.30 + 0.48 * params.ambient_strength.clamp(0.0, 1.0));
+    let mut m = amb_c;
+    let mut a = lighting.rim_color * rim_mask * 0.28
+        + lighting.secondary_rim_color * sec_rim * 0.24;
+    if dual.key_enabled {
+        let d = n_raw.dot(dual.key_dir).max(0.0) * shadow_factor;
+        m += dual.key_color * (d * 0.92);
+        if d > 1e-4 {
+            let hv = (dual.key_dir + view_v).normalize_or_zero();
+            let nh = n_raw.dot(hv).max(0.0);
+            let sp = nh.powf(shininess) * spec_scale * shadow_factor;
+            a += dual.key_color * spec_col * sp;
+        }
+    }
+    if dual.fill_enabled {
+        let d2 = n_raw.dot(dual.fill_dir).max(0.0);
+        m += dual.fill_color * (d2 * 0.82);
+        if d2 > 1e-4 {
+            let hv2 = (dual.fill_dir + view_v).normalize_or_zero();
+            let nh2 = n_raw.dot(hv2).max(0.0);
+            let sp2 = nh2.powf(shininess) * (spec_scale * 0.65);
+            a += dual.fill_color * spec_col * sp2;
+        }
+    }
+    (m, a)
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn eval_realistic_pbr_shading_cold(
+    params: &Scene3dRenderParams,
+    dual: &ResolvedDualLights,
+    albedo: Vec3,
+    n_raw: Vec3,
+    view_v: Vec3,
+    ndotv: f32,
+    shadow_factor: f32,
+    rim_mask: f32,
+    sec_rim: f32,
+) -> (Vec3, Vec3) {
+    let lighting = &dual.base;
+    let mat = &params.material;
+    let rough = mat.roughness.clamp(0.04, 1.0);
+    let metallic = mat.metallic.clamp(0.0, 1.0);
+    let spec_tint = Vec3::from_array(mat.specular_color).clamp(Vec3::ZERO, Vec3::ONE);
+    let ao_str = mat.ao_strength.clamp(0.0, 1.5);
+    let cavity_ao = (0.58 + 0.42 * (n_raw.y * 0.5 + 0.5)) * (0.78 + 0.22 * ndotv);
+    let ao = (1.0 - (1.0 - cavity_ao) * ao_str).clamp(0.22, 1.0);
+
+    let f0 = (Vec3::splat(0.04) * spec_tint).lerp(albedo * spec_tint, metallic);
+    let hemi = n_raw.y * 0.5 + 0.5;
+    let sky_col = Vec3::new(0.86, 0.90, 0.98);
+    let ground_col = lighting.shadow_color * 0.65;
+    let env_diff = ground_col.lerp(sky_col, hemi)
+        * (0.24 + 0.52 * params.ambient_strength.clamp(0.0, 1.0))
+        * (1.0 - metallic)
+        * ao;
+
+    let refl_dir = (-view_v + n_raw * (2.0 * n_raw.dot(view_v))).normalize_or_zero();
+    let refl_hemi = refl_dir.y * 0.5 + 0.5;
+    let env_spec_col = Vec3::new(0.18, 0.20, 0.24)
+        .lerp(Vec3::new(0.82, 0.87, 0.95), smoothstep(0.15, 0.85, refl_hemi));
+    let om_nv = 1.0 - ndotv;
+    let f_env = f0
+        + (Vec3::splat((1.0 - rough).max(0.04)).max(f0) - f0)
+            * (om_nv * om_nv * om_nv * om_nv * om_nv);
+    let env_spec = env_spec_col * f_env * (1.0 - rough * 0.68) * ao * 0.65;
+
+    let mut m = env_diff;
+    let mut a = env_spec
+        + lighting.rim_color * rim_mask * 0.18 * (1.0 - rough * 0.5)
+        + lighting.secondary_rim_color * sec_rim * 0.14;
+
+    if dual.key_enabled {
+        let (d_key, s_key) = eval_ggx_direct(
+            n_raw,
+            view_v,
+            dual.key_dir,
+            dual.key_color * shadow_factor,
+            f0,
+            rough,
+            metallic,
+        );
+        m += d_key;
+        a += s_key;
+    }
+    if dual.fill_enabled {
+        let (d_fill, s_fill) = eval_ggx_direct(
+            n_raw,
+            view_v,
+            dual.fill_dir,
+            dual.fill_color,
+            f0,
+            rough,
+            metallic,
+        );
+        m += d_fill;
+        a += s_fill;
+    }
+    (m, a)
+}
+
+/// 单像素表面属性着色求值（被完整 G-Buffer 渲染、交互快速渲染与多节点场景图严格共用，保证逐像素 100% 一致）。
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn evaluate_surface_pixel(
+pub(crate) fn evaluate_surface_pixel(
     asset: &Scene3dAsset,
     params: &Scene3dRenderParams,
     prepared: &PreparedScene3dFrame,
     pdata: &PrimDrawData,
     tex: Option<&DecodedTexture>,
     bcf: Vec3,
-    v0: &RasterVert,
-    v1: &RasterVert,
-    v2: &RasterVert,
+    i0: usize,
+    i1: usize,
+    i2: usize,
     w0: f32,
     w1: f32,
     w2: f32,
     normal_sign: f32,
     need_uv: bool,
-) -> ([u8; 3], Vec2, f32, [f32; 3], [f32; 3], u32) {
+) -> ([u8; 3], Vec2, f32, Vec3, [f32; 3], [f32; 3], u32) {
+    let vs = &pdata.verts;
+    let v0 = &vs[i0];
+    let v1 = &vs[i1];
+    let v2 = &vs[i2];
+
     // 透视校正插值
     let pw0 = w0 * v0.inv_w;
     let pw1 = w1 * v1.inv_w;
@@ -2590,7 +3489,7 @@ fn evaluate_surface_pixel(
 
     let want_guide = params.guide_mode != Scene3dGuideMode::Off && prepared.guide_opacity > 1e-4;
     let wpos = v0.world_pos * b0 + v1.world_pos * b1 + v2.world_pos * b2;
-    let n_raw = ((v0.world_normal * b0 + v1.world_normal * b1 + v2.world_normal * b2)
+    let n_geom = ((v0.world_normal * b0 + v1.world_normal * b1 + v2.world_normal * b2)
         * normal_sign)
         .normalize_or_zero();
     let uv = if need_uv || want_guide || params.show_base_texture {
@@ -2607,9 +3506,9 @@ fn evaluate_surface_pixel(
         (Vec3::ZERO, 0.0)
     };
 
-    // 底模反照率
+    // 底模反照率（支持 PBR 材质 base_color 覆写；默认 [1,1,1] 走零开销快路径）
     let default_clay = Vec3::ONE;
-    let albedo = if !params.show_shading {
+    let mut albedo = if !params.show_shading {
         if params.show_base_texture {
             if let Some(t) = tex {
                 (t.sample_bilinear_rgb(uv) * bcf).clamp(Vec3::ZERO, Vec3::ONE)
@@ -2630,6 +3529,9 @@ fn evaluate_surface_pixel(
     } else {
         default_clay
     };
+    if prepared.has_material_tint && (params.show_shading || params.show_base_texture) {
+        albedo = (albedo * prepared.material_base_color).clamp(Vec3::ZERO, Vec3::ONE);
+    }
 
     // 前脸区域遮罩与 Face SDF
     let face_front = if asset.head_info.has_head
@@ -2645,13 +3547,27 @@ fn evaluate_surface_pixel(
     };
 
     let view_v = (prepared.cam.cam_pos - wpos).normalize_or_zero();
+    // 可选法线强度调节（默认 1.0 跳过零开销，冷分支不内联）
+    let n_raw = if prepared.has_normal_strength {
+        apply_normal_strength_cold(
+            asset.head_info.has_head,
+            prepared.head_center_world,
+            wpos,
+            view_v,
+            n_geom,
+            params.material.normal_strength,
+        )
+    } else {
+        n_geom
+    };
     let ndotv = n_raw.dot(view_v).clamp(0.0, 1.0);
 
     // 将着色拆分为线性乘性光 light_rgb 与加性光 add_rgb，确保 G-Buffer 重合成与交互直写完全一致
     let (light_rgb, add_rgb) = if !params.show_shading {
         (Vec3::ONE, Vec3::ZERO)
     } else {
-        let lighting = &prepared.lighting;
+        let dual = &prepared.dual_lights;
+        let lighting = &dual.base;
         let n_shade = if face_front > 1e-3 && prepared.sphere_strength > 1e-3 {
             let sphere_n = (wpos - prepared.head_center_world).normalize_or_zero();
             let anime_face_n = sphere_n
@@ -2666,19 +3582,46 @@ fn evaluate_surface_pixel(
         } else {
             n_raw
         };
-        let ndl = n_shade.dot(lighting.key_dir);
+        let ndl = n_shade.dot(dual.key_dir);
 
-        match params.shading_mode {
+        // 局部 512×512 正交 Shadow Map 2×2 PCF 阴影调制因子（未开启时恒为 1.0 零开销）
+        let shadow_factor = if let Some(ref sm) = prepared.shadow_map {
+            sample_shadow_factor_cold(
+                sm,
+                wpos,
+                n_geom,
+                dual.key_dir,
+                params.shadow_softness,
+                params.shadow_strength,
+            )
+        } else {
+            1.0
+        };
+
+        let (mut mul, mut add) = match params.shading_mode {
             Scene3dShadingMode::Sketch => {
-                let soft = smoothstep(-0.7, 0.85, ndl) * 0.14 + 0.86;
+                let eff_ndl = if dual.key_enabled { ndl * shadow_factor } else { -0.5 };
+                let soft = smoothstep(-0.7, 0.85, eff_ndl) * 0.14 + 0.86;
                 let edge = (1.0 - ndotv).powf(2.5);
-                let mul = Vec3::splat(soft);
-                let add = -Vec3::new(0.06, 0.07, 0.09) * edge;
-                (mul, add)
+                let mut m = Vec3::splat(soft);
+                if dual.fill_enabled {
+                    let f_ndl = n_shade.dot(dual.fill_dir).max(0.0);
+                    m += dual.fill_color * (f_ndl * 0.15);
+                }
+                let a = -Vec3::new(0.06, 0.07, 0.09) * edge;
+                (m, a)
+            }
+            Scene3dShadingMode::Gouraud => {
+                let gl = &pdata.gouraud_lights;
+                let mut m = gl[i0] * b0 + gl[i1] * b1 + gl[i2] * b2;
+                if shadow_factor < 0.999 {
+                    m *= 0.45 + 0.55 * shadow_factor;
+                }
+                (m, Vec3::ZERO)
             }
             mode => {
-                let ndl_rim = if lighting.rim_strength > 1e-4 {
-                    smoothstep(-0.15, 0.45, ndl) * lighting.rim_strength
+                let ndl_rim = if dual.key_enabled && lighting.rim_strength > 1e-4 {
+                    smoothstep(-0.15, 0.45, ndl) * lighting.rim_strength * shadow_factor
                 } else {
                     0.0
                 };
@@ -2702,12 +3645,16 @@ fn evaluate_surface_pixel(
 
                 match mode {
                     Scene3dShadingMode::Cel => {
-                        let body_lit = smoothstep(
-                            lighting.cel_threshold - 0.06,
-                            lighting.cel_threshold + 0.06,
-                            ndl,
-                        );
-                        let combined_lit = if face_front > 1e-3 {
+                        let body_lit = if dual.key_enabled {
+                            smoothstep(
+                                lighting.cel_threshold - 0.06,
+                                lighting.cel_threshold + 0.06,
+                                ndl,
+                            ) * shadow_factor
+                        } else {
+                            0.0
+                        };
+                        let combined_lit = if dual.key_enabled && face_front > 1e-3 {
                             let face_u = (hnp.x * 0.55 + 0.5).clamp(0.0, 1.0);
                             let face_v = (hnp.y * 0.50 + 0.52).clamp(0.0, 1.0);
                             let sdf_u = if prepared.r_dot_l > 0.0 {
@@ -2725,64 +3672,119 @@ fn evaluate_surface_pixel(
                                 prepared.sdf_edge - 0.045,
                                 prepared.sdf_edge + 0.045,
                                 sdf_thr,
-                            );
+                            ) * shadow_factor;
                             body_lit + (face_lit - body_lit) * face_front
                         } else {
                             body_lit
                         };
                         let dark_l =
                             lighting.shadow_color * (0.90 + 0.16 * (n_raw.y * 0.5 + 0.5));
-                        let mul = dark_l.lerp(lighting.key_color, combined_lit);
-                        let add = lighting.rim_color * rim_mask * (1.0 - face_front * 0.52)
+                        let mut m = dark_l.lerp(dual.key_color, combined_lit);
+                        if dual.fill_enabled {
+                            let fill_lit = smoothstep(
+                                lighting.cel_threshold - 0.08,
+                                lighting.cel_threshold + 0.14,
+                                n_shade.dot(dual.fill_dir),
+                            );
+                            m += dual.fill_color * (fill_lit * 0.45);
+                        }
+                        let a = lighting.rim_color * rim_mask * (1.0 - face_front * 0.52)
                             + lighting.secondary_rim_color * sec_rim * (1.0 - face_front * 0.45);
-                        (mul, add)
+                        (m, a)
                     }
                     Scene3dShadingMode::Sculpt => {
                         let half_l = ndl * 0.5 + 0.5;
-                        let term = smoothstep(0.32, 0.68, half_l);
+                        let term = if dual.key_enabled {
+                            smoothstep(0.32, 0.68, half_l) * shadow_factor
+                        } else {
+                            0.0
+                        };
                         let cool = lighting
                             .shadow_color
                             .lerp(Vec3::new(0.55, 0.58, 0.68), 0.4);
-                        let mul = cool.lerp(lighting.key_color, term);
+                        let mut m = cool.lerp(dual.key_color, term);
+                        if dual.fill_enabled {
+                            let fill_t = smoothstep(0.28, 0.72, n_shade.dot(dual.fill_dir) * 0.5 + 0.5);
+                            m += dual.fill_color * (fill_t * 0.42);
+                        }
                         let bounce =
                             Vec3::new(0.10, 0.09, 0.11) * (-n_raw.y).clamp(0.0, 1.0);
-                        let add = bounce
+                        let a = bounce
                             + lighting.rim_color * rim_mask * 0.45
                             + lighting.secondary_rim_color * sec_rim * 0.40;
-                        (mul, add)
+                        (m, a)
                     }
                     Scene3dShadingMode::Shaded => {
-                        let diff = ndl.max(0.0);
+                        let diff = if dual.key_enabled {
+                            ndl.max(0.0) * shadow_factor
+                        } else {
+                            0.0
+                        };
                         let hemi = n_raw.y * 0.5 + 0.5;
                         let amb_c = lighting
                             .shadow_color
                             .lerp(Vec3::new(0.88, 0.90, 0.94), hemi * 0.45)
                             * (0.35 + 0.45 * params.ambient_strength.clamp(0.0, 1.0));
-                        let mul = amb_c + lighting.key_color * (diff * 0.88);
-                        let half_v = (lighting.key_dir + view_v).normalize_or_zero();
-                        let nh = n_raw.dot(half_v).max(0.0);
-                        let nh2 = nh * nh;
-                        let nh4 = nh2 * nh2;
-                        let nh8 = nh4 * nh4;
-                        let nh16 = nh8 * nh8;
-                        let spec = (nh16 * nh16) * 0.18;
-                        let add = lighting.key_color * spec
-                            + lighting.rim_color * rim_mask * 0.35
+                        let mut m = amb_c + dual.key_color * (diff * 0.88);
+                        let mut a = Vec3::ZERO;
+                        if dual.key_enabled {
+                            let half_v = (dual.key_dir + view_v).normalize_or_zero();
+                            let nh = n_raw.dot(half_v).max(0.0);
+                            let nh2 = nh * nh;
+                            let nh4 = nh2 * nh2;
+                            let nh8 = nh4 * nh4;
+                            let nh16 = nh8 * nh8;
+                            let spec = (nh16 * nh16) * 0.18 * shadow_factor;
+                            a += dual.key_color * spec;
+                        }
+                        if dual.fill_enabled {
+                            let fill_diff = n_raw.dot(dual.fill_dir).max(0.0);
+                            m += dual.fill_color * (fill_diff * 0.75);
+                        }
+                        a += lighting.rim_color * rim_mask * 0.35
                             + lighting.secondary_rim_color * sec_rim * 0.30;
-                        (mul, add)
+                        (m, a)
                     }
-                    Scene3dShadingMode::Sketch => unreachable!(),
+                    Scene3dShadingMode::Phong => eval_phong_shading_cold(
+                        params,
+                        dual,
+                        n_raw,
+                        view_v,
+                        shadow_factor,
+                        rim_mask,
+                        sec_rim,
+                    ),
+                    Scene3dShadingMode::Realistic => eval_realistic_pbr_shading_cold(
+                        params,
+                        dual,
+                        albedo,
+                        n_raw,
+                        view_v,
+                        ndotv,
+                        shadow_factor,
+                        rim_mask,
+                        sec_rim,
+                    ),
+                    Scene3dShadingMode::Sketch | Scene3dShadingMode::Gouraud => unreachable!(),
                 }
             }
+        };
+
+        // 统一叠加自发光（glow_color * glow_strength）
+        if prepared.has_glow {
+            add += prepared.glow_rgb;
         }
+        // 避免极端多光源下乘性因子为负
+        mul = mul.max(Vec3::ZERO);
+        (mul, add)
     };
 
-    // 参考线计算（支持外置 PNG 贴图与程序化结构/块面回退）
+    // 参考线计算（支持外置 PNG 贴图、程序化结构/块面回退与中轴/交界/颈部细分过滤）
     let guide_argb = if want_guide {
         let lpos = v0.local_pos * b0 + v1.local_pos * b1 + v2.local_pos * b2;
         evaluate_guide_argb(
             asset,
-            params.guide_mode,
+            params,
             prepared.guide_opacity,
             uv,
             lpos,
@@ -2806,6 +3808,7 @@ fn evaluate_surface_pixel(
         base_rgb,
         uv,
         ndotv,
+        n_raw,
         light_rgb.to_array(),
         add_rgb.to_array(),
         guide_argb,
@@ -2813,14 +3816,18 @@ fn evaluate_surface_pixel(
 }
 
 #[inline]
-fn shade_surface_components(
+pub(crate) fn shade_surface_components(
     base_rgb: [u8; 3],
     light_rgb: [f32; 3],
     add_rgb: [f32; 3],
     guide_argb: u32,
     paint_rgba: [f32; 4],
     guide_above: bool,
+    opacity_alpha_u32: u32,
 ) -> u32 {
+    if opacity_alpha_u32 == 0 {
+        return 0;
+    }
     let mut rgb = [
         base_rgb[0] as f32 * (1.0 / 255.0),
         base_rgb[1] as f32 * (1.0 / 255.0),
@@ -2846,14 +3853,14 @@ fn shade_surface_components(
     let r = (rgb[0] * light_rgb[0] + add_rgb[0]).clamp(0.0, 1.0);
     let gr = (rgb[1] * light_rgb[1] + add_rgb[1]).clamp(0.0, 1.0);
     let b = (rgb[2] * light_rgb[2] + add_rgb[2]).clamp(0.0, 1.0);
-    0xFF00_0000
+    opacity_alpha_u32
         | (((r * 255.0 + 0.5) as u32) << 16)
         | (((gr * 255.0 + 0.5) as u32) << 8)
         | ((b * 255.0 + 0.5) as u32)
 }
 
 /// 仅清零 `prev_bbox \ new_bbox` 差集区域的旧像素（重叠区域在条带光栅化开始前由并行线程原地清零）。
-fn clear_bbox_difference(
+pub(crate) fn clear_bbox_difference(
     out_canvas_argb: &mut [u32],
     cw: u32,
     ch: u32,
@@ -2954,7 +3961,7 @@ pub fn render_scene3d_frame(
 
     let bbox = prepared.bbox;
     let binned = build_binned_triangles(asset, &prepared);
-    let outline_argb = params.outline_argb | 0xFF00_0000;
+    let outline_argb = effective_outline_argb(params);
 
     // 4. 仅按紧凑 bbox 分配 G-Buffer，并按 Y-band 复用线程局部 L2 驻留 Visibility Buffer 并行光栅化
     let mut gb_pixels = vec![Scene3dGBufferPixel::default(); (bw as usize) * (bh as usize)];
@@ -2980,16 +3987,13 @@ pub fn render_scene3d_frame(
                     let slot = &mut band_gb[di];
                     slot.hit = 1;
                     slot.is_outline = 1;
+                    slot.node_index = 0;
                     slot.depth = z;
                     slot.outline_argb = outline_argb;
                     continue;
                 }
                 let tri = &binned.surf_tris[tid as usize];
                 let pdata = &prepared.draw_prims[tri.p_idx as usize];
-                let vs = &pdata.verts;
-                let v0 = &vs[tri.i0 as usize];
-                let v1 = &vs[tri.i1 as usize];
-                let v2 = &vs[tri.i2 as usize];
                 let tex = pdata.texture_index.and_then(|ti| asset.textures.get(ti));
                 let bcf = Vec3::new(
                     pdata.base_color_factor[0],
@@ -2999,30 +4003,33 @@ pub fn render_scene3d_frame(
                 let w0 = scratch.w0[di];
                 let w1 = scratch.w1[di];
                 let w2 = 1.0 - w0 - w1;
-                let (base_rgb, uv, ndotv, light_rgb, add_rgb, guide_argb) = evaluate_surface_pixel(
-                    asset,
-                    params,
-                    &prepared,
-                    pdata,
-                    tex,
-                    bcf,
-                    v0,
-                    v1,
-                    v2,
-                    w0,
-                    w1,
-                    w2,
-                    tri.normal_sign,
-                    true,
-                );
+                let (base_rgb, uv, ndotv, n_raw, light_rgb, add_rgb, guide_argb) =
+                    evaluate_surface_pixel(
+                        asset,
+                        params,
+                        &prepared,
+                        pdata,
+                        tex,
+                        bcf,
+                        tri.i0 as usize,
+                        tri.i1 as usize,
+                        tri.i2 as usize,
+                        w0,
+                        w1,
+                        w2,
+                        tri.normal_sign,
+                        true,
+                    );
                 let slot = &mut band_gb[di];
                 slot.hit = 1;
                 slot.is_outline = 0;
+                slot.node_index = pdata.node_index;
                 slot.base_rgb = base_rgb;
                 slot.u = uv.x;
                 slot.v = uv.y;
                 slot.depth = z;
                 slot.ndotv = ndotv;
+                slot.normal = n_raw.to_array();
                 slot.light_rgb = light_rgb;
                 slot.add_rgb = add_rgb;
                 slot.guide_argb = guide_argb;
@@ -3080,7 +4087,7 @@ pub fn render_scene3d_frame(
 }
 
 /// 交互旋转/缩放/平移无损快速渲染：
-/// - 跳过 `TransformedSurfaceCache` 与 `Scene3dGBuffer`（64B/px）构建；
+/// - 跳过 `TransformedSurfaceCache` 与 `Scene3dGBuffer` 构建；
 /// - 原地复用调用方 `out_canvas_argb`，仅清零 `prev_bbox \ new_bbox` 差集并在每条 Y-band
 ///   内通过线程局部 L2 驻留 Visibility Buffer 消除 overdraw 着色、直写最终 ARGB8888 像素；
 /// - 与 `render_scene3d_frame` 共用完全一致的着色数学，逐像素 100% 无损等价；
@@ -3116,8 +4123,9 @@ pub fn render_scene3d_frame_interactive_into(
     clear_bbox_difference(out_canvas_argb, cw, ch, prev_bbox, prepared.bbox);
 
     let binned = build_binned_triangles(asset, &prepared);
-    let outline_argb = params.outline_argb | 0xFF00_0000;
+    let outline_argb = effective_outline_argb(params);
     let guide_above = params.guide_above_paint;
+    let opacity_alpha_u32 = prepared.material_alpha_u32;
     let paint_valid = paint_composited.filter(|p| {
         tex_w > 0 && tex_h > 0 && p.len() >= (tex_w as usize).saturating_mul(tex_h as usize)
     });
@@ -3160,10 +4168,6 @@ pub fn render_scene3d_frame_interactive_into(
                     }
                     let tri = &binned.surf_tris[tid as usize];
                     let pdata = &prepared.draw_prims[tri.p_idx as usize];
-                    let vs = &pdata.verts;
-                    let v0 = &vs[tri.i0 as usize];
-                    let v1 = &vs[tri.i1 as usize];
-                    let v2 = &vs[tri.i2 as usize];
                     let tex = pdata.texture_index.and_then(|ti| asset.textures.get(ti));
                     let bcf = Vec3::new(
                         pdata.base_color_factor[0],
@@ -3173,7 +4177,7 @@ pub fn render_scene3d_frame_interactive_into(
                     let w0 = band_w0[di];
                     let w1 = band_w1[di];
                     let w2 = 1.0 - w0 - w1;
-                    let (base_rgb, uv, _ndotv, light_rgb, add_rgb, guide_argb) =
+                    let (base_rgb, uv, _ndotv, _n_raw, light_rgb, add_rgb, guide_argb) =
                         evaluate_surface_pixel(
                             asset,
                             params,
@@ -3181,9 +4185,9 @@ pub fn render_scene3d_frame_interactive_into(
                             pdata,
                             tex,
                             bcf,
-                            v0,
-                            v1,
-                            v2,
+                            tri.i0 as usize,
+                            tri.i1 as usize,
+                            tri.i2 as usize,
                             w0,
                             w1,
                             w2,
@@ -3201,6 +4205,7 @@ pub fn render_scene3d_frame_interactive_into(
                         guide_argb,
                         paint_rgba,
                         guide_above,
+                        opacity_alpha_u32,
                     );
                 }
             }
@@ -3233,10 +4238,11 @@ pub fn render_scene3d_frame_interactive_into(
     prepared.bbox
 }
 
+#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn evaluate_guide_argb(
     asset: &Scene3dAsset,
-    mode: Scene3dGuideMode,
+    params: &Scene3dRenderParams,
     opacity: f32,
     uv: Vec2,
     local_pos: Vec3,
@@ -3246,59 +4252,91 @@ fn evaluate_guide_argb(
     is_head: bool,
     guide_ys: [f32; 4],
 ) -> u32 {
+    let mode = params.guide_mode;
     let want_planes = matches!(mode, Scene3dGuideMode::ColorPlanes | Scene3dGuideMode::Both);
     let want_lines = matches!(
         mode,
         Scene3dGuideMode::StructureLines | Scene3dGuideMode::Both
     );
+    let show_center = params.guide_show_center_line;
+    let show_plane_break = params.guide_show_plane_break;
+    let show_neck_planes = params.guide_show_neck_planes;
+    let is_neck_zone = asset.head_info.has_head && hnp.y < -0.78;
 
     let mut acc = 0u32;
 
-    if want_planes {
-        let plane_argb = if let Some(ref tex) = asset.guide_planes_tex {
-            let [r, g, b, a] = tex.sample_bilinear_rgba(uv);
-            pack_argb_f32(r, g, b, a * 0.55)
+    if want_planes && (show_plane_break || show_neck_planes) {
+        let allow_plane_here = if is_neck_zone {
+            show_neck_planes
         } else {
-            // 轻量程序化体块分区回退：按法线六向（顶/底/前/后/左/右）区分柔和色块
-            let ax = n_world.x.abs();
-            let ay = n_world.y.abs();
-            let az = n_world.z.abs();
-            let col = if ay >= ax && ay >= az {
-                if n_world.y >= 0.0 {
-                    Vec3::new(0.96, 0.84, 0.52) // 顶面暖黄
-                } else {
-                    Vec3::new(0.36, 0.42, 0.62) // 底面冷蓝灰
-                }
-            } else if az >= ax {
-                if n_world.z >= 0.0 {
-                    Vec3::new(0.95, 0.68, 0.66) // 正面柔红
-                } else {
-                    Vec3::new(0.54, 0.60, 0.78) // 背面冷紫
-                }
-            } else if n_world.x >= 0.0 {
-                Vec3::new(0.56, 0.82, 0.72) // 左侧青绿
-            } else {
-                Vec3::new(0.56, 0.74, 0.88) // 右侧天蓝
-            };
-            pack_argb_f32(col.x, col.y, col.z, 0.34)
+            show_plane_break
         };
-        if (plane_argb >> 24) != 0 {
-            acc = porter_duff_over_argb(acc, plane_argb, 1.0);
+        if allow_plane_here {
+            let plane_argb = if let Some(ref tex) = asset.guide_planes_tex {
+                let [r, g, b, a] = tex.sample_bilinear_rgba(uv);
+                pack_argb_f32(r, g, b, a * 0.55)
+            } else {
+                // 轻量程序化体块分区回退：按法线六向（顶/底/前/后/左/右）区分柔和色块
+                let ax = n_world.x.abs();
+                let ay = n_world.y.abs();
+                let az = n_world.z.abs();
+                let col = if ay >= ax && ay >= az {
+                    if n_world.y >= 0.0 {
+                        Vec3::new(0.96, 0.84, 0.52) // 顶面暖黄
+                    } else {
+                        Vec3::new(0.36, 0.42, 0.62) // 底面冷蓝灰
+                    }
+                } else if az >= ax {
+                    if n_world.z >= 0.0 {
+                        Vec3::new(0.95, 0.68, 0.66) // 正面柔红
+                    } else {
+                        Vec3::new(0.54, 0.60, 0.78) // 背面冷紫
+                    }
+                } else if n_world.x >= 0.0 {
+                    Vec3::new(0.56, 0.82, 0.72) // 左侧青绿
+                } else {
+                    Vec3::new(0.56, 0.74, 0.88) // 右侧天蓝
+                };
+                pack_argb_f32(col.x, col.y, col.z, 0.34)
+            };
+            if (plane_argb >> 24) != 0 {
+                acc = porter_duff_over_argb(acc, plane_argb, 1.0);
+            }
         }
     }
 
     if want_lines {
         let line_argb = if let Some(ref tex) = asset.guide_structure_tex {
-            let [r, g, b, a] = tex.sample_bilinear_rgba(uv);
-            pack_argb_f32(r, g, b, a)
+            let allow_tex = if is_neck_zone && !show_neck_planes {
+                false
+            } else if !show_center && hnp.x.abs() < 0.032 && face_front > 0.1 {
+                false
+            } else {
+                true
+            };
+            if allow_tex {
+                let [r, g, b, a] = tex.sample_bilinear_rgba(uv);
+                pack_argb_f32(r, g, b, a)
+            } else {
+                0
+            }
         } else if asset.head_info.has_head && (is_head || face_front > 0.04) && face_front > 0.04 {
-            // 二次元人头十字五官比例线（中线 + 眉/眼/鼻/口线）
-            let c_line = 1.0 - smoothstep(0.011, 0.024, hnp.x.abs());
+            // 二次元人头十字五官比例线（中轴线 + 眉/眼/鼻/口线 + 正侧面交界线）
+            let c_line = if show_center {
+                1.0 - smoothstep(0.011, 0.024, hnp.x.abs())
+            } else {
+                0.0
+            };
             let b_line = 1.0 - smoothstep(0.008, 0.020, (hnp.y - guide_ys[0]).abs());
             let e_line = 1.0 - smoothstep(0.011, 0.024, (hnp.y - guide_ys[1]).abs());
             let n_line = 1.0 - smoothstep(0.007, 0.019, (hnp.y - guide_ys[2]).abs());
             let m_line = 1.0 - smoothstep(0.007, 0.019, (hnp.y - guide_ys[3]).abs());
-            let sec_g = b_line.max(n_line).max(m_line) * face_front * 0.65;
+            let plane_break = if show_plane_break {
+                (1.0 - smoothstep(0.012, 0.028, (hnp.x.abs() - 0.60).abs())) * 0.68
+            } else {
+                0.0
+            };
+            let sec_g = b_line.max(n_line).max(m_line).max(plane_break) * face_front * 0.65;
             let pri_g = c_line.max(e_line) * face_front * 0.90;
             if pri_g >= sec_g && pri_g > 0.02 {
                 pack_argb_f32(0.88, 0.28, 0.44, pri_g)
@@ -3309,14 +4347,23 @@ fn evaluate_guide_argb(
             }
         } else {
             // 任意外部模型轻量程序化经纬网格 + 中轴红线
-            let center_line = 1.0 - smoothstep(0.006, 0.014, local_pos.x.abs());
+            let center_line = if show_center {
+                1.0 - smoothstep(0.006, 0.014, local_pos.x.abs())
+            } else {
+                0.0
+            };
             let step = 0.20f32;
             let gx = ((local_pos.x / step).fract().abs() - 0.5).abs();
             let gy = ((local_pos.y / step).fract().abs() - 0.5).abs();
             let gz = ((local_pos.z / step).fract().abs() - 0.5).abs();
             let grid_y = 1.0 - smoothstep(0.455, 0.495, gy);
-            let grid_xz = (1.0 - smoothstep(0.46, 0.495, gx)).max(1.0 - smoothstep(0.46, 0.495, gz));
-            let g_alpha = (grid_y * 0.42).max(grid_xz * 0.28);
+            let grid_xz =
+                (1.0 - smoothstep(0.46, 0.495, gx)).max(1.0 - smoothstep(0.46, 0.495, gz));
+            let g_alpha = if show_plane_break {
+                (grid_y * 0.42).max(grid_xz * 0.28)
+            } else {
+                0.0
+            };
             if center_line > 0.05 {
                 pack_argb_f32(0.88, 0.28, 0.44, center_line * 0.85)
             } else if g_alpha > 0.02 {
@@ -3383,6 +4430,7 @@ pub fn recomposite_scene3d_from_gbuffer(
         tex_w > 0 && tex_h > 0 && p.len() >= (tex_w as usize).saturating_mul(tex_h as usize)
     });
     let guide_above = params.guide_above_paint;
+    let opacity_alpha_u32 = material_opacity_alpha_u32(params);
     let cw_usize = cw as usize;
     let bw_usize = bw as usize;
 
@@ -3399,7 +4447,8 @@ pub fn recomposite_scene3d_from_gbuffer(
                     continue;
                 }
                 let paint_rgba = sample_argb_bilinear_premul(paint, tex_w, tex_h, g.u, g.v);
-                out_row[px as usize] = shade_gbuffer_pixel(g, paint_rgba, guide_above);
+                out_row[px as usize] =
+                    shade_gbuffer_pixel(g, paint_rgba, guide_above, opacity_alpha_u32);
             }
         } else {
             for px in ix0..ix1 {
@@ -3411,7 +4460,8 @@ pub fn recomposite_scene3d_from_gbuffer(
                     out_row[px as usize] = g.outline_argb;
                     continue;
                 }
-                out_row[px as usize] = shade_gbuffer_pixel(g, [0.0; 4], guide_above);
+                out_row[px as usize] =
+                    shade_gbuffer_pixel(g, [0.0; 4], guide_above, opacity_alpha_u32);
             }
         }
     };
@@ -3537,6 +4587,7 @@ pub fn composite_stroke_proxy_with_gbuffer(
     let below_valid = other_below_paint.filter(|p| tex_w > 0 && tex_h > 0 && p.len() >= tex_len);
     let above_valid = other_above_paint.filter(|p| tex_w > 0 && tex_h > 0 && p.len() >= tex_len);
     let guide_above = params.guide_above_paint;
+    let opacity_alpha_u32 = material_opacity_alpha_u32(params);
 
     for py in iy0..iy1 {
         let row = (py as usize) * (cw as usize);
@@ -3567,13 +4618,19 @@ pub fn composite_stroke_proxy_with_gbuffer(
                 }
             }
 
-            out_canvas_argb[row + px as usize] = shade_gbuffer_pixel(g, paint_rgba, guide_above);
+            out_canvas_argb[row + px as usize] =
+                shade_gbuffer_pixel(g, paint_rgba, guide_above, opacity_alpha_u32);
         }
     }
 }
 
 #[inline]
-fn shade_gbuffer_pixel(g: &Scene3dGBufferPixel, paint_rgba: [f32; 4], guide_above: bool) -> u32 {
+pub(crate) fn shade_gbuffer_pixel(
+    g: &Scene3dGBufferPixel,
+    paint_rgba: [f32; 4],
+    guide_above: bool,
+    opacity_alpha_u32: u32,
+) -> u32 {
     shade_surface_components(
         g.base_rgb,
         g.light_rgb,
@@ -3581,6 +4638,7 @@ fn shade_gbuffer_pixel(g: &Scene3dGBufferPixel, paint_rgba: [f32; 4], guide_abov
         g.guide_argb,
         paint_rgba,
         guide_above,
+        opacity_alpha_u32,
     )
 }
 
@@ -4419,7 +5477,7 @@ fn lerp_argb_premul(old_argb: u32, target_rgba: [f32; 4], t: f32) -> u32 {
 
 /// UV 空间 ARGB8888 预乘双线性采样（防透明边界黑晕）
 #[inline]
-fn sample_argb_bilinear_premul(buf: &[u32], w: u32, h: u32, u: f32, v: f32) -> [f32; 4] {
+pub(crate) fn sample_argb_bilinear_premul(buf: &[u32], w: u32, h: u32, u: f32, v: f32) -> [f32; 4] {
     let uu = if (0.0..1.0).contains(&u) {
         u
     } else {

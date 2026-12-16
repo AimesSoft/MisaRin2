@@ -692,6 +692,7 @@ fn main() {
         pan_x: -6.0,
         pan_y: 12.0,
         model_scale: 1.0,
+        manga_perspective: 0.0,
     };
     head_params.shading_mode = Scene3dShadingMode::Cel;
     head_params.light_preset = 1;

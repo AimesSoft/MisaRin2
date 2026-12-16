@@ -124,6 +124,19 @@ pub enum AnimePoseHandTarget {
     Right,
 }
 
+/// Active tab inside the 3D Layer floating workbench panel.
+#[bern::value]
+pub enum Scene3dTab {
+    #[label(tr! { "zh-Hans" => "造型", "zh-Hant" => "造型", "en" => "Sculpt", "ja" => "造形", "ko" => "조형" })]
+    Sculpt,
+    #[label(tr! { "zh-Hans" => "绘面", "zh-Hant" => "繪面", "en" => "Paint", "ja" => "ペイント", "ko" => "페인트" })]
+    Paint,
+    #[label(tr! { "zh-Hans" => "光影", "zh-Hant" => "光影", "en" => "Shading", "ja" => "照明", "ko" => "조명" })]
+    Shading,
+    #[label(tr! { "zh-Hans" => "场景", "zh-Hant" => "場景", "en" => "Scene", "ja" => "シーン", "ko" => "씬" })]
+    Scene,
+}
+
 /// Active tab inside the Plugin Manager modal.
 #[bern::value]
 pub enum PluginManagerTab {
@@ -171,6 +184,34 @@ pub struct StudioDraft {
     pub scene3d_glb_pick_trigger: i64,
     pub scene3d_sublayer_png_file: Option<MediaSource>,
     pub scene3d_sublayer_png_pick_trigger: i64,
+    pub scene3d_attach_glb_file: Option<MediaSource>,
+    pub scene3d_attach_glb_pick_trigger: i64,
+    #[initial("head")]
+    pub scene3d_attach_anchor: String,
+    pub scene3d_tab: Scene3dTab,
+    pub scene3d_template_name: String,
+    pub scene3d_pbr_open: bool,
+    pub scene3d_selected_node_id: String,
+    #[initial(0.0)]
+    pub scene3d_quad_orbit_dx: f64,
+    #[initial(0.28)]
+    pub scene3d_lt_edge_thresh: f64,
+    #[initial(0.35)]
+    pub scene3d_lt_normal_thresh: f64,
+    #[initial(1.5)]
+    pub scene3d_lt_line_width: f64,
+    #[initial(true)]
+    pub scene3d_lt_vector_lines: bool,
+    #[initial(true)]
+    pub scene3d_lt_extract_tone: bool,
+    #[initial(3)]
+    pub scene3d_lt_tone_levels: i64,
+    #[initial(60.0)]
+    pub scene3d_lt_tone_lpi: f64,
+    #[initial(45.0)]
+    pub scene3d_lt_tone_angle: f64,
+    #[initial("circle")]
+    pub scene3d_lt_dot_style: String,
     pub pick_trigger: bool,
     pub save_project_path: String,
     pub export_artwork_path: String,

@@ -816,18 +816,44 @@ fn anime_head_3d_real_msr_bundle_install_icon_guides_and_insert() {
 
     let st2 = engine.state();
     assert!(st2.active_layer_is_3d);
-    assert!(st2.active_scene3d.has_view_morphs);
     assert!(!st2.active_scene3d.missing_asset);
     assert!(st2.active_scene3d.paint_layers.len() >= 2);
     assert!(st2.active_scene3d.camera_presets.len() >= 5);
 
-    // Verify both baked 2048x2048 UV guide textures loaded and toggling guide mode visually changes pixels
+    // Verify cleanroom_head_v2.glb loaded all 18 native morph targets (8 style_* + 10 feat_*)
+    // and both 2048x2048 UV guide textures loaded and visibly update rendered pixels.
     let pixels_off = {
         let core = engine.shared_core();
         let guard = core.lock().unwrap();
         let layer = guard.active_doc().selected_layer().unwrap();
         let s3d = layer.scene_3d.as_ref().unwrap();
         let asset = s3d.asset.as_ref().unwrap();
+        assert!(asset.head_info.has_head, "cleanroom_head_v2 must be recognized as head");
+        for expected_morph in [
+            "style_realistic",
+            "style_manga_soft",
+            "style_manga_hard",
+            "style_anime_soft",
+            "style_anime_hard",
+            "style_toon_soft",
+            "style_tough",
+            "style_chibi",
+            "feat_crown_height",
+            "feat_head_width",
+            "feat_jaw_width",
+            "feat_chin_length",
+            "feat_cheek_fullness",
+            "feat_nose_bridge",
+            "feat_nose_width",
+            "feat_lip_thickness",
+            "feat_neck_thickness",
+            "feat_neck_length",
+        ] {
+            assert!(
+                asset.morph_target_names().iter().any(|n| n == expected_morph),
+                "cleanroom_head_v2.glb must contain morph target `{expected_morph}`"
+            );
+        }
         assert!(asset.guide_structure_tex.is_some(), "structure guide PNG must load");
         assert!(asset.guide_planes_tex.is_some(), "planes guide PNG must load");
         layer.pixels.as_ref().clone()
@@ -847,6 +873,40 @@ fn anime_head_3d_real_msr_bundle_install_icon_guides_and_insert() {
     assert!(
         diff > 500,
         "enabling structure + planes guide textures should visibly update rendered pixels (diff={diff})"
+    );
+
+    // Verify native Face Mixer morph visually deforms cleanroom_head_v2.glb
+    engine.scene3d_set_guide(0, 0.75, true).unwrap();
+    engine.scene3d_apply_style_preset("chibi".into()).unwrap();
+    let pixels_chibi = {
+        let core = engine.shared_core();
+        let guard = core.lock().unwrap();
+        guard.active_doc().selected_layer().unwrap().pixels.as_ref().clone()
+    };
+    let chibi_diff = pixels_off
+        .iter()
+        .zip(pixels_chibi.iter())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(
+        chibi_diff > 1000,
+        "chibi native style morph should visibly deform cleanroom_head_v2 (diff={chibi_diff})"
+    );
+
+    // Verify classic 6x7 view-morph head remains available via `insert_classic_head_layer`
+    let prev_layer_count = engine.state().layers.len();
+    engine
+        .invoke_plugin_menu(
+            "anime-head-3d".into(),
+            "insert_classic_head_layer".into(),
+            "{}".into(),
+        )
+        .expect("invoke insert_classic_head_layer");
+    assert!(
+        wait_until(&mut engine, Duration::from_millis(8_000), |e| {
+            e.state().layers.len() > prev_layer_count && e.state().active_scene3d.has_view_morphs
+        }),
+        "insert_classic_head_layer should insert classic 6x7 view-morph head"
     );
 }
 
@@ -1202,4 +1262,564 @@ fn scene3d_interactive_drag_vsync_coalescing_and_pointer_up_gbuffer_rebuild() {
         count_opaque_uv_pixels(&engine, &active_sub_id) > 50,
         "拖拽松手后第一笔应立即精准回投到 UV 自绘子层"
     );
+}
+
+fn active_layer_pixels_clone(engine: &MisaRinEngine) -> Vec<u32> {
+    let core = engine.shared_core();
+    let guard = core.lock().unwrap();
+    (*guard.active_doc().selected_layer().unwrap().pixels).clone()
+}
+
+fn anime_pose_glb_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/plugins/anime-pose-3d/assets/anime_female_6head.glb")
+}
+
+fn anime_pose_meta_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/plugins/anime-pose-3d/assets/anime_female_6head_meta.json")
+}
+
+fn build_anime_pose_plugin_msr(out_msr: &Path) {
+    let file = fs::File::create(out_msr).expect("create anime-pose-3d msr");
+    let mut zw = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default();
+
+    let pack_json = r#"{
+  "schema_version": 1,
+  "id": "anime-pose-3d",
+  "name": "二次元 3D 人偶参考",
+  "title": "二次元 3D 人偶参考",
+  "description": "全身人偶参考资产",
+  "version": "1.0.0",
+  "author": "MisaRin",
+  "category": "3d",
+  "minHostVersion": "0.5.0",
+  "main": "main.js",
+  "entry": "main.js",
+  "default_enabled": true,
+  "permissions": ["canvas.scene3d"]
+}"#;
+    zw.start_file("pack.json", opts).unwrap();
+    zw.write_all(pack_json.as_bytes()).unwrap();
+
+    zw.start_file("main.js", opts).unwrap();
+    zw.write_all(b"async function onMenuAction() { return { ok: true }; }\n")
+        .unwrap();
+
+    zw.start_file("assets/anime_female_6head.glb", opts).unwrap();
+    zw.write_all(&fs::read(anime_pose_glb_path()).expect("read anime_female_6head.glb"))
+        .unwrap();
+
+    zw.start_file("assets/anime_female_6head_meta.json", opts)
+        .unwrap();
+    zw.write_all(&fs::read(anime_pose_meta_path()).expect("read anime_female_6head_meta.json"))
+        .unwrap();
+
+    zw.finish().unwrap();
+}
+
+#[test]
+fn scene3d_v2_face_mixer_nine_styles_limit_and_undo_redo() {
+    let _lock = SCENE3D_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("v2-face-mixer");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir));
+    engine.new_canvas(320, 320).unwrap();
+    engine
+        .import_glb_as_3d_layer(anime_head_glb_path().to_string_lossy().to_string())
+        .unwrap();
+
+    let px_basic = active_layer_pixels_clone(&engine);
+    assert_eq!(engine.state().active_scene3d.mix_chibi, 0.0);
+    assert!(engine.state().active_scene3d.limit_face_mixer);
+
+    // 1. 应用单风格预设 "chibi"
+    engine.scene3d_apply_style_preset("chibi".into()).unwrap();
+    assert_eq!(engine.state().active_scene3d.mix_chibi, 1.0);
+    let px_chibi = active_layer_pixels_clone(&engine);
+    assert_ne!(px_basic, px_chibi, "应用 chibi 预设后渲染画面应发生明显形变");
+
+    // 2. 多风格混血（总权重 2.6 > 1.0）：对比限幅开启 vs 关闭
+    engine
+        .scene3d_set_face_mixer(0.9, 0.0, 0.0, 0.8, 0.0, 0.0, 0.0, 0.9, true, true)
+        .unwrap();
+    let st_lim = engine.state().active_scene3d.clone();
+    assert_eq!(st_lim.mix_realistic, 0.9);
+    assert_eq!(st_lim.mix_anime_soft, 0.8);
+    assert_eq!(st_lim.mix_chibi, 0.9);
+    assert!(st_lim.limit_face_mixer);
+    let px_limited = active_layer_pixels_clone(&engine);
+
+    engine
+        .scene3d_set_face_mixer(0.9, 0.0, 0.0, 0.8, 0.0, 0.0, 0.0, 0.9, false, true)
+        .unwrap();
+    assert!(!engine.state().active_scene3d.limit_face_mixer);
+    let px_unlimited = active_layer_pixels_clone(&engine);
+    assert_ne!(
+        px_limited, px_unlimited,
+        "关闭限幅开关后多风格超 1.0 混血结果应与限幅归一化版本不同"
+    );
+
+    // 3. 重置回 basic 基准
+    engine.scene3d_reset_face_mixer().unwrap();
+    let st_reset = engine.state().active_scene3d.clone();
+    assert_eq!(st_reset.mix_realistic, 0.0);
+    assert_eq!(st_reset.mix_anime_soft, 0.0);
+    assert_eq!(st_reset.mix_chibi, 0.0);
+
+    // 4. Undo 回到未限幅混血，再 Redo 回到重置态
+    engine.undo().unwrap();
+    assert_eq!(engine.state().active_scene3d.mix_chibi, 0.9);
+    assert!(!engine.state().active_scene3d.limit_face_mixer);
+    engine.redo().unwrap();
+    assert_eq!(engine.state().active_scene3d.mix_chibi, 0.0);
+}
+
+#[test]
+fn scene3d_v2_facial_features_independent_sides_reset_head_direction_and_gizmo() {
+    let _lock = SCENE3D_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("v2-facial-features");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir));
+    engine.new_canvas(320, 320).unwrap();
+    engine
+        .import_glb_as_3d_layer(anime_head_glb_path().to_string_lossy().to_string())
+        .unwrap();
+
+    let px_base = active_layer_pixels_clone(&engine);
+
+    // 1. 仅调节左眼 size（先预览 commit=false，再提交 commit=true）
+    engine
+        .scene3d_select_feature_part("eyes".into(), "left".into())
+        .unwrap();
+    assert_eq!(engine.state().active_scene3d.selected_feature_part, "eyes");
+    assert_eq!(engine.state().active_scene3d.selected_feature_side, "left");
+
+    engine
+        .scene3d_set_facial_feature("eyes".into(), "left".into(), "size".into(), 0.45, false)
+        .unwrap();
+    engine
+        .scene3d_set_facial_feature("eyes".into(), "left".into(), "size".into(), 0.85, true)
+        .unwrap();
+
+    let ff_json: serde_json::Value =
+        serde_json::from_str(&engine.state().active_scene3d.facial_features_json).unwrap();
+    assert!((ff_json["eyes"]["left"]["size"].as_f64().unwrap() - 0.85).abs() < 1e-3);
+    assert!((ff_json["eyes"]["right"]["size"].as_f64().unwrap() - 0.0).abs() < 1e-5);
+    assert_eq!(engine.state().active_scene3d.feat_v3, 0.85);
+
+    // 2. 仅调节右眉 angle
+    engine
+        .scene3d_set_facial_feature(
+            "eyebrows".into(),
+            "right".into(),
+            "angle".into(),
+            0.70,
+            true,
+        )
+        .unwrap();
+    let ff_json2: serde_json::Value =
+        serde_json::from_str(&engine.state().active_scene3d.facial_features_json).unwrap();
+    assert!((ff_json2["eyebrows"]["right"]["angle"].as_f64().unwrap() - 0.70).abs() < 1e-3);
+    assert!((ff_json2["eyebrows"]["left"]["angle"].as_f64().unwrap() - 0.0).abs() < 1e-5);
+
+    // 3. 单独重置左眼，确认右眉不受影响
+    engine
+        .scene3d_reset_facial_feature("eyes".into(), "left".into())
+        .unwrap();
+    let ff_json3: serde_json::Value =
+        serde_json::from_str(&engine.state().active_scene3d.facial_features_json).unwrap();
+    assert!((ff_json3["eyes"]["left"]["size"].as_f64().unwrap() - 0.0).abs() < 1e-5);
+    assert!((ff_json3["eyebrows"]["right"]["angle"].as_f64().unwrap() - 0.70).abs() < 1e-3);
+
+    // 4. 独立头颈转向（与相机分离）
+    engine
+        .scene3d_set_head_direction(18.0, 32.0, -14.0, true)
+        .unwrap();
+    let st_dir = engine.state().active_scene3d.clone();
+    assert_eq!(st_dir.head_dir_tilt_deg, 18.0);
+    assert_eq!(st_dir.head_dir_angle_deg, 32.0);
+    assert_eq!(st_dir.head_dir_side_tilt_deg, -14.0);
+    assert_eq!(st_dir.yaw_deg, 0.0, "独立转头不应改动主相机 yaw_deg");
+    assert_ne!(px_base, active_layer_pixels_clone(&engine));
+
+    // 5. 非均匀 3D 缩放 + Gizmo Overlay JSON 输出验证
+    engine
+        .scene3d_set_head_scale_xyz(1.25, 0.88, 1.05, true)
+        .unwrap();
+    let st_sc = engine.state().active_scene3d.clone();
+    assert_eq!(st_sc.head_scale_x, 1.25);
+    assert_eq!(st_sc.head_scale_y, 0.88);
+    assert_eq!(st_sc.head_scale_z, 1.05);
+
+    engine.scene3d_set_gizmo_mode("scale".into()).unwrap();
+    assert_eq!(engine.state().active_scene3d.gizmo_mode, "scale");
+    let ov_json = {
+        let core = engine.shared_core();
+        let guard = core.lock().unwrap();
+        guard.build_overlay_json()
+    };
+    let ov: serde_json::Value = serde_json::from_str(&ov_json).unwrap();
+    assert_eq!(ov["scene3d_gizmo"]["active"], true);
+    assert_eq!(ov["scene3d_gizmo"]["mode"], "scale");
+    assert!(ov["scene3d_gizmo"]["center"][0].as_f64().unwrap().is_finite());
+    assert!(ov["scene3d_gizmo"]["axes"]["x"][0].as_f64().unwrap().is_finite());
+    assert!(ov["scene3d_gizmo"]["axes"]["y"][1].as_f64().unwrap().is_finite());
+    assert!(ov["scene3d_gizmo"]["axes"]["z"][0].as_f64().unwrap().is_finite());
+
+    // 6. 扩展着色器、双光、自阴影、PBR 材质、漫画透视与参考线细分
+    engine
+        .scene3d_set_shading_mode_name("realistic".into())
+        .unwrap();
+    assert_eq!(engine.state().active_scene3d.shading_mode_name, "realistic");
+    assert_eq!(engine.state().active_scene3d.shading_mode, 6);
+    engine
+        .scene3d_set_fill_light(true, -65.0, 20.0, "#88AAFF".into(), 0.75, true)
+        .unwrap();
+    engine.scene3d_set_shadows(true, 1.2, 0.75, true).unwrap();
+    engine
+        .scene3d_set_material(
+            "#FFE8DD".into(),
+            0.95,
+            0.35,
+            0.15,
+            "#224466".into(),
+            0.2,
+            0.9,
+            1.1,
+            true,
+        )
+        .unwrap();
+    engine.scene3d_set_manga_perspective(0.65, true).unwrap();
+    engine.scene3d_set_guide_options(true, false, true).unwrap();
+
+    let st_all = engine.state().active_scene3d.clone();
+    assert!(st_all.fill_light_enabled);
+    assert!(st_all.cast_shadows);
+    assert_eq!(st_all.mat_roughness, 0.35);
+    assert_eq!(st_all.mat_metallic, 0.15);
+    assert_eq!(st_all.manga_perspective, 0.65);
+    assert!(st_all.guide_show_center_line);
+    assert!(!st_all.guide_show_plane_break);
+    assert!(st_all.guide_show_neck_planes);
+}
+
+#[test]
+fn scene3d_v2_template_library_save_load_locked_base_paint_and_eraser_guard() {
+    let _lock = SCENE3D_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("v2-template-lib");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.new_canvas(320, 320).unwrap();
+    engine
+        .import_glb_as_3d_layer(anime_head_glb_path().to_string_lossy().to_string())
+        .unwrap();
+
+    // 在原始 3D 人头上画一笔底绘并调节风格与五官
+    engine.scene3d_apply_style_preset("anime_soft".into()).unwrap();
+    engine
+        .scene3d_set_facial_feature("eyes".into(), "both".into(), "size".into(), 0.4, true)
+        .unwrap();
+    engine.select_tool(CanvasTool::Pen).unwrap();
+    engine.set_primary_color_argb(0xFFEE_2255u32 as i64).unwrap();
+    engine.set_pen_size(26.0).unwrap();
+    let orig_sub = engine.state().active_scene3d.active_paint_layer_id.clone();
+    let (hx, hy) = find_face_hit_point(&engine, 0.0);
+    send_mouse_stroke(&mut engine, &[(hx - 6.0, hy), (hx + 6.0, hy)], 0);
+    let orig_painted = count_opaque_uv_pixels(&engine, &orig_sub);
+    assert!(orig_painted > 80, "保存模板前应有非空底绘像素，实际 {orig_painted}");
+
+    // 1. 保存角色模板
+    engine.scene3d_save_template("招牌主角头模".into()).unwrap();
+    let tpls = engine.state().active_scene3d.templates.clone();
+    assert_eq!(tpls.len(), 1);
+    assert_eq!(tpls[0].name, "招牌主角头模");
+    assert!(Path::new(&tpls[0].thumb_path).is_file());
+    assert!(!tpls[0].thumb_url.url.is_empty());
+    let tpl_id = tpls[0].id.clone();
+
+    // 2. 加载模板为新 3D 图层，验证底绘子层 base_locked=true & locked=true，上方新子层可绘且激活
+    engine.scene3d_load_template(tpl_id.clone(), true).unwrap();
+    let st_loaded = engine.state().active_scene3d.clone();
+    assert_eq!(st_loaded.mix_anime_soft, 1.0);
+    assert_eq!(st_loaded.paint_layers.len(), 2);
+    // 注意 paint_layers 在 UI 摘要中是逆序（顶层在前、底层在后）
+    let top_sub = &st_loaded.paint_layers[0];
+    let base_sub = &st_loaded.paint_layers[1];
+    assert_eq!(top_sub.name, "眼神/细节层");
+    assert!(top_sub.is_active);
+    assert!(!top_sub.locked && !top_sub.base_locked);
+    assert!(base_sub.locked && base_sub.base_locked);
+    let base_id = base_sub.id.clone();
+    let top_id = top_sub.id.clone();
+
+    let loaded_base_px = count_opaque_uv_pixels(&engine, &base_id);
+    assert!(
+        loaded_base_px >= orig_painted / 2,
+        "加载模板后锁定底绘子层应完整还原底绘像素 ({loaded_base_px} vs {orig_painted})"
+    );
+
+    // 3. 切到底绘子层尝试橡皮擦/清空/删除，全部必须被拦截且底绘像素 100% 完好
+    engine
+        .scene3d_select_paint_sublayer(base_id.clone())
+        .unwrap();
+    engine.select_tool(CanvasTool::Eraser).unwrap();
+    engine.set_eraser_size(40.0).unwrap();
+    let (ehx, ehy) = find_face_hit_point(&engine, 0.0);
+    send_mouse_stroke(&mut engine, &[(ehx - 8.0, ehy), (ehx + 8.0, ehy)], 0);
+    assert_eq!(
+        count_opaque_uv_pixels(&engine, &base_id),
+        loaded_base_px,
+        "橡皮擦严禁擦除 base_locked/locked 锁定底绘子层"
+    );
+    assert!(engine.scene3d_clear_paint_sublayer(base_id.clone()).is_err());
+    assert!(engine.scene3d_delete_paint_sublayer(base_id.clone()).is_err());
+
+    // 4. 切回上方「眼神/细节层」应可正常画笔与橡皮擦
+    engine.scene3d_select_paint_sublayer(top_id.clone()).unwrap();
+    engine.select_tool(CanvasTool::Pen).unwrap();
+    engine.set_primary_color_argb(0xFF11_88FFu32 as i64).unwrap();
+    engine.set_pen_size(24.0).unwrap();
+    send_mouse_stroke(&mut engine, &[(ehx - 5.0, ehy), (ehx + 5.0, ehy)], 0);
+    let top_painted = count_opaque_uv_pixels(&engine, &top_id);
+    assert!(top_painted > 40, "上方细节子层应可正常绘制");
+
+    engine.select_tool(CanvasTool::Eraser).unwrap();
+    engine.set_eraser_size(42.0).unwrap();
+    send_mouse_stroke(&mut engine, &[(ehx - 6.0, ehy), (ehx + 6.0, ehy)], 0);
+    let top_after_erase = count_opaque_uv_pixels(&engine, &top_id);
+    assert!(
+        top_after_erase < top_painted,
+        "上方细节子层应可正常擦除 ({top_after_erase} < {top_painted})"
+    );
+    assert_eq!(
+        count_opaque_uv_pixels(&engine, &base_id),
+        loaded_base_px,
+        "擦除上方细节层时绝不影响锁定底绘层"
+    );
+
+    // 5. 手动解锁底绘层 & 删除模板
+    engine
+        .scene3d_set_paint_sublayer_locked(base_id.clone(), false)
+        .unwrap();
+    let unlocked_base = engine
+        .state()
+        .active_scene3d
+        .paint_layers
+        .iter()
+        .find(|s| s.id == base_id)
+        .unwrap()
+        .clone();
+    assert!(!unlocked_base.locked && !unlocked_base.base_locked);
+
+    engine.scene3d_delete_template(tpl_id).unwrap();
+    assert!(engine.state().active_scene3d.templates.is_empty());
+}
+
+#[test]
+fn scene3d_v2_quad_view_four_panes_and_orbit_sync() {
+    let _lock = SCENE3D_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("v2-quad-view");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir));
+    engine.new_canvas(320, 320).unwrap();
+    engine
+        .import_glb_as_3d_layer(anime_head_glb_path().to_string_lossy().to_string())
+        .unwrap();
+
+    assert!(!engine.state().active_scene3d.quad_view_open);
+    engine.scene3d_set_quad_view_open(true).unwrap();
+
+    let st1 = engine.state().active_scene3d.clone();
+    assert!(st1.quad_view_open);
+    assert!(st1.quad_view_version >= 1);
+    for url in [
+        &st1.quad_view_current_url.url,
+        &st1.quad_view_front_url.url,
+        &st1.quad_view_side_url.url,
+        &st1.quad_view_top_url.url,
+    ] {
+        assert!(!url.is_empty(), "四视图每格预览 URL 不应为空");
+        assert!(
+            misa_rin_core::mem_images::has_url(url),
+            "四视图 PNG 应驻留在 mem_images 内存服务中: {url}"
+        );
+    }
+
+    let yaw_before = st1.yaw_deg;
+    let pitch_before = st1.pitch_deg;
+    let ver_before = st1.quad_view_version;
+    let px_before = active_layer_pixels_clone(&engine);
+
+    // 在四视图中拖动旋转，应联动主画布相机并同步刷新四视图
+    engine
+        .scene3d_quad_view_orbit("front".into(), 60.0, -30.0)
+        .unwrap();
+    let st2 = engine.state().active_scene3d.clone();
+    assert_ne!(st2.yaw_deg, yaw_before, "四视图拖动应联动主相机 yaw_deg");
+    assert_ne!(st2.pitch_deg, pitch_before, "四视图拖动应联动主相机 pitch_deg");
+    assert!(st2.quad_view_version > ver_before, "四视图拖动后应刷新四视图版本号");
+    assert_ne!(px_before, active_layer_pixels_clone(&engine));
+}
+
+#[test]
+fn scene3d_v2_scene_graph_body_figure_attachments_and_rin_roundtrip() {
+    let _lock = SCENE3D_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("v2-scene-graph");
+    let pose_msr = dir.join("anime-pose-3d.msr");
+    build_anime_pose_plugin_msr(&pose_msr);
+
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine
+        .install_plugin_from_path(pose_msr.to_string_lossy().to_string())
+        .unwrap();
+    engine.new_canvas(320, 320).unwrap();
+    engine
+        .import_glb_as_3d_layer(anime_head_glb_path().to_string_lossy().to_string())
+        .unwrap();
+
+    // 挂接全身人偶（自动发现已安装的 anime-pose-3d/anime_female_6head.glb，默认隐藏原人偶头部）
+    let px_head_only = active_layer_pixels_clone(&engine);
+    engine
+        .scene3d_attach_body_figure(true, String::new())
+        .unwrap();
+    let st_body = engine.state().active_scene3d.clone();
+    assert!(st_body.attached_to_body_figure);
+    assert!(!st_body.show_parent_figure_head);
+    assert!(st_body.nodes.iter().any(|n| n.kind == "body_figure"));
+    assert!(st_body.nodes.iter().any(|n| n.kind == "head"));
+    let px_with_body_hidden_head = active_layer_pixels_clone(&engine);
+    assert_ne!(px_head_only, px_with_body_hidden_head);
+
+    // 切换显示原人偶头部
+    engine.scene3d_set_show_parent_figure_head(true).unwrap();
+    assert!(engine.state().active_scene3d.show_parent_figure_head);
+
+    // 挂接外部 GLB 配件到头顶 crown，并修改局部变换与 Face Mixer
+    engine
+        .scene3d_add_attachment_glb(
+            anime_head_glb_path().to_string_lossy().to_string(),
+            "发饰配件".into(),
+            "crown".into(),
+        )
+        .unwrap();
+    let att_id = engine
+        .state()
+        .active_scene3d
+        .nodes
+        .iter()
+        .find(|n| n.kind == "attachment" && n.name == "发饰配件")
+        .expect("应存在发饰配件节点")
+        .id
+        .clone();
+    engine
+        .scene3d_update_attachment_transform(
+            att_id.clone(),
+            0.0,
+            0.12,
+            0.04,
+            0.0,
+            15.0,
+            0.0,
+            0.25,
+            0.25,
+            0.25,
+            true,
+        )
+        .unwrap();
+    engine.scene3d_apply_style_preset("manga_soft".into()).unwrap();
+
+    // 保存为 `.rin` 并在全新引擎实例中打开，验证全部 V2 场景图与参数无损往返
+    let rin_path = dir.join("scene_graph_v2.rin");
+    engine
+        .save_project_as(rin_path.to_string_lossy().to_string())
+        .expect("save .rin with scene graph");
+    drop(engine);
+
+    let mut engine2 = MisaRinEngine::with_user_data_dir(Some(dir));
+    engine2
+        .open_file(rin_path.to_string_lossy().to_string())
+        .expect("open .rin with scene graph");
+    let st_reloaded = engine2.state().active_scene3d.clone();
+    assert!(st_reloaded.active);
+    assert_eq!(st_reloaded.mix_manga_soft, 1.0);
+    assert!(st_reloaded.attached_to_body_figure);
+    assert!(st_reloaded.show_parent_figure_head);
+    let att_reloaded = st_reloaded
+        .nodes
+        .iter()
+        .find(|n| n.id == att_id)
+        .expect(".rin 重载后应保留配件节点");
+    assert_eq!(att_reloaded.attach_anchor, "crown");
+    assert!((att_reloaded.ty - 0.12).abs() < 1e-2);
+    assert!((att_reloaded.ry_deg - 15.0).abs() < 0.2);
+}
+
+#[test]
+fn scene3d_v2_lt_conversion_vector_lines_tone_and_undo() {
+    let _lock = SCENE3D_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("v2-lt-convert");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir));
+    engine.new_canvas(320, 320).unwrap();
+    engine
+        .import_glb_as_3d_layer(anime_head_glb_path().to_string_lossy().to_string())
+        .unwrap();
+
+    let layer_count_before = engine.state().layers.len();
+    engine
+        .scene3d_convert_lt(0.28, 0.35, 1.5, true, true, 3, 60.0, 45.0, "circle".into())
+        .unwrap();
+
+    let st_after = engine.state().clone();
+    assert_eq!(
+        st_after.layers.len(),
+        layer_count_before + 2,
+        "LT 转换应自动在 3D 图层上方生成线稿层与网点阴影层"
+    );
+
+    let line_summary = st_after
+        .layers
+        .iter()
+        .find(|l| l.name == "3D 线稿（矢量）")
+        .expect("应生成「3D 线稿（矢量）」图层");
+    assert!(line_summary.is_vector, "线稿层应标记为矢量图层");
+    assert!(
+        line_summary.vector_stroke_count > 0,
+        "线稿矢量层应包含非空矢量折线"
+    );
+
+    let tone_summary = st_after
+        .layers
+        .iter()
+        .find(|l| l.name == "3D 网点阴影")
+        .expect("应生成「3D 网点阴影」图层");
+
+    {
+        let core = engine.shared_core();
+        let guard = core.lock().unwrap();
+        let doc = guard.active_doc();
+        let line_layer = doc.layers.iter().find(|l| l.id == line_summary.id).unwrap();
+        let line_opaque = line_layer.pixels.iter().filter(|&&p| (p >> 24) > 0).count();
+        assert!(line_opaque > 100, "线稿层应有非空可见像素，实际 {line_opaque}");
+        let strokes = line_layer
+            .vector_strokes
+            .as_ref()
+            .expect("LiveLayer 应保留 vector_strokes");
+        assert!(!strokes.is_empty());
+        assert!(strokes.iter().all(|poly| poly.len() >= 2));
+
+        let tone_layer = doc.layers.iter().find(|l| l.id == tone_summary.id).unwrap();
+        let tone_opaque = tone_layer.pixels.iter().filter(|&&p| (p >> 24) > 0).count();
+        assert!(tone_opaque > 100, "网点阴影层应有非空像素，实际 {tone_opaque}");
+    }
+
+    // 单步 Undo 应一次性撤销两个 LT 图层，Redo 恢复
+    engine.undo().unwrap();
+    assert_eq!(engine.state().layers.len(), layer_count_before);
+    engine.redo().unwrap();
+    assert_eq!(engine.state().layers.len(), layer_count_before + 2);
+    let restored_line = engine
+        .state()
+        .layers
+        .iter()
+        .find(|l| l.name == "3D 线稿（矢量）")
+        .unwrap();
+    assert!(restored_line.is_vector && restored_line.vector_stroke_count > 0);
 }

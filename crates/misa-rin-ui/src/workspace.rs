@@ -123,6 +123,9 @@ pub fn studio_workspace(
             if let Some(src) = draft.scene3d_sublayer_png_file {
                 Watch(value: draft.scene3d_sublayer_png_pick_trigger) => app.scene3d_import_paint_sublayer_png(src.url)
             }
+            if let Some(src) = draft.scene3d_attach_glb_file {
+                Watch(value: draft.scene3d_attach_glb_pick_trigger) => app.scene3d_add_attachment_glb(src.url, "", draft.scene3d_attach_anchor)
+            }
 
             // Actions panel reveal & modal prefill draft synchronization
             if app.actions.panel_open_revision > 0 {

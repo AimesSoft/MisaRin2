@@ -106,7 +106,9 @@ use crate::{
     },
     plugin_store::sha256_hex,
     scene3d_layer::{
-        empty_active_scene3d_state, Scene3dCameraDragSession, Scene3dMetaSnapshot,
+        compute_scene3d_gizmo_overlay, empty_active_scene3d_state, gizmo_mode_to_str,
+        hit_test_scene3d_gizmo, scan_scene3d_templates, Scene3dCameraDragSession,
+        Scene3dGizmoDragSession, Scene3dMetaSnapshot,
     },
     text_editor::{
         handle_kind_str, is_corner_handle, normalize_rotation_deg, resize_anchor_local,
@@ -3258,6 +3260,19 @@ pub struct CoreState {
     pub pending_scene3d_interactive_render: Option<(String, String)>,
     /// 3D 相机滑块预览起始快照（`scene3d_preview_camera` -> `scene3d_commit_camera` 合并为单条 Undo）。
     pub scene3d_preview_initial_meta: Option<(String, Scene3dMetaSnapshot)>,
+    /// V2 五官调节当前选中部位与左右侧。
+    pub scene3d_selected_feature_part: misa_rin_creative::Scene3dFeaturePart,
+    pub scene3d_selected_feature_side: misa_rin_creative::Scene3dFeatureSide,
+    /// V2 四视图面板（All Sides View）开关、版本号与 4 格预览 URL。
+    pub scene3d_quad_view_open: bool,
+    pub scene3d_quad_view_version: i64,
+    pub scene3d_quad_view_urls: [bern::media::MediaSource; 4],
+    /// V2 画布 3D 操纵器（Gizmo）模式、当前激活轴与拖拽会话。
+    pub scene3d_gizmo_mode: misa_rin_creative::Scene3dGizmoMode,
+    pub scene3d_gizmo_active_axis: Option<char>,
+    pub scene3d_gizmo_drag: Option<Scene3dGizmoDragSession>,
+    /// V2 本地已保存角色模板库缓存列表。
+    pub scene3d_templates: Vec<misa_rin_protocol::misarin::Scene3dTemplateSummary>,
     /// Photoshop-style Actions library, recorder, async playback & batch runtime.
     pub actions: crate::actions::ActionsRuntime,
     /// External plugins manager & sandboxed JS runtime.
@@ -3609,6 +3624,7 @@ impl CoreState {
             (init_prim & 0xff) as u8,
         );
         let actions = crate::actions::ActionsRuntime::load(&user_data_dir);
+        let scene3d_templates = scan_scene3d_templates(&user_data_dir.join("scene3d_templates"));
         let palette_library_path = user_data_dir.join("palettes").join("palettes_library.json");
         let (palette_cards, active_palette_id) = load_palette_library_cards(&palette_library_path);
         let filter_generation = Arc::new(AtomicU64::new(0));
@@ -3766,6 +3782,20 @@ impl CoreState {
             scene3d_camera_drag: None,
             pending_scene3d_interactive_render: None,
             scene3d_preview_initial_meta: None,
+            scene3d_selected_feature_part: misa_rin_creative::Scene3dFeaturePart::Head,
+            scene3d_selected_feature_side: misa_rin_creative::Scene3dFeatureSide::Both,
+            scene3d_quad_view_open: false,
+            scene3d_quad_view_version: 0,
+            scene3d_quad_view_urls: [
+                mem_images::blank_placeholder(),
+                mem_images::blank_placeholder(),
+                mem_images::blank_placeholder(),
+                mem_images::blank_placeholder(),
+            ],
+            scene3d_gizmo_mode: misa_rin_creative::Scene3dGizmoMode::None,
+            scene3d_gizmo_active_axis: None,
+            scene3d_gizmo_drag: None,
+            scene3d_templates,
             actions,
             plugins,
             floating_cards: Vec::new(),
@@ -8575,6 +8605,7 @@ impl CoreState {
             .selected_layer()
             .is_some_and(|l| l.scene_3d.is_some());
         let scene3d_camera_mode = self.scene3d_camera_drag.is_some()
+            || self.scene3d_gizmo_drag.is_some()
             || (active_is_3d_layer
                 && (self.active_tool == CanvasTool::LayerAdjust
                     || (self.scene3d_orbit_mode
@@ -8870,7 +8901,8 @@ impl CoreState {
         if kind != POINTER_MOVE {
             let active_now = self.active_doc().active_stroke.is_some()
                 || self.active_doc().layer_adjust_preview.is_some()
-                || self.scene3d_camera_drag.is_some();
+                || self.scene3d_camera_drag.is_some()
+                || self.scene3d_gizmo_drag.is_some();
             self.thumb_debouncer.set_stroke_active(active_now);
         }
 
@@ -9472,6 +9504,57 @@ impl CoreState {
             }
         }
 
+        // 3D 图层画布操纵器（Gizmo）手柄命中检测：支持 X/Y/Z 三轴非均匀缩放、单轴旋转与平移
+        if self.scene3d_gizmo_mode != misa_rin_creative::Scene3dGizmoMode::None
+            && !matches!(tool, CanvasTool::Hand | CanvasTool::Rotate | CanvasTool::Eyedropper)
+        {
+            let gizmo_hit = {
+                let doc = self.active_doc();
+                doc.selected_layer()
+                    .filter(|l| !l.locked)
+                    .and_then(|l| {
+                        let s3d = l.scene_3d.as_deref()?;
+                        let ov = compute_scene3d_gizmo_overlay(
+                            s3d,
+                            doc.width,
+                            doc.height,
+                            self.scene3d_gizmo_mode,
+                            self.scene3d_gizmo_active_axis,
+                        )?;
+                        let (axis, dir) = hit_test_scene3d_gizmo(&ov, pos, doc.view_zoom)?;
+                        Some((
+                            l.id.clone(),
+                            axis,
+                            dir,
+                            s3d.params.camera,
+                            s3d.params.facial_features.head.scale_xyz,
+                            s3d.meta_snapshot(),
+                        ))
+                    })
+            };
+            if let Some((layer_id, axis, dir, initial_camera, initial_scale_xyz, initial_meta)) =
+                gizmo_hit
+            {
+                self.scene3d_preview_initial_meta = None;
+                self.scene3d_gizmo_active_axis = Some(axis);
+                self.scene3d_gizmo_drag = Some(Scene3dGizmoDragSession {
+                    layer_id,
+                    mode: self.scene3d_gizmo_mode,
+                    axis,
+                    start_pos: pos,
+                    last_pos: pos,
+                    axis_dir_2d: dir,
+                    initial_camera,
+                    initial_scale_xyz,
+                    initial_meta,
+                    moved: false,
+                });
+                crate::native_bridge::sync_scene3d_camera_dragging_flag(true);
+                self.active_doc_mut().mark_overlay_changed();
+                return true;
+            }
+        }
+
         // 3D 图层相机操控：当活动图层是 3D 图层且（LayerAdjust 工具 或 悬浮条旋转模式）时接管拖拽
         let wants_scene3d_camera = self
             .active_doc()
@@ -9602,7 +9685,7 @@ impl CoreState {
                     self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
-                if self.guard_active_scene3d_missing() {
+                if self.guard_active_scene3d_missing() || self.guard_active_scene3d_sublayer_locked() {
                     return true;
                 }
                 if !self.active_doc().is_point_inside_selection(pos) {
@@ -9715,7 +9798,7 @@ impl CoreState {
                     self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
-                if self.guard_active_scene3d_missing() {
+                if self.guard_active_scene3d_missing() || self.guard_active_scene3d_sublayer_locked() {
                     return true;
                 }
                 if !self.active_doc().is_point_inside_selection(pos) {
@@ -9947,7 +10030,7 @@ impl CoreState {
                     self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
-                if self.guard_active_scene3d_missing() {
+                if self.guard_active_scene3d_missing() || self.guard_active_scene3d_sublayer_locked() {
                     return true;
                 }
                 let current_anchor = self.active_doc().curve_pen_state.anchor;
@@ -10595,7 +10678,7 @@ impl CoreState {
                     self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
-                if self.guard_active_scene3d_missing() {
+                if self.guard_active_scene3d_missing() || self.guard_active_scene3d_sublayer_locked() {
                     return true;
                 }
                 if !self.active_doc().is_point_inside_selection(pos) {
@@ -10655,7 +10738,7 @@ impl CoreState {
                     self.trigger_text_layer_guard(Some(pos));
                     return true;
                 }
-                if self.guard_active_scene3d_missing() {
+                if self.guard_active_scene3d_missing() || self.guard_active_scene3d_sublayer_locked() {
                     return true;
                 }
                 let is_3d_layer = self
@@ -11066,6 +11149,86 @@ impl CoreState {
             self.active_doc_mut().perspective.pointer_move(pos);
             self.active_doc_mut().mark_overlay_changed();
             return true;
+        }
+
+        // Active 3D layer Gizmo axis drag (non-uniform scale / single-axis rotate / translate).
+        if let Some(mut drag) = self.scene3d_gizmo_drag.take() {
+            let total_dx = pos.x - drag.start_pos.x;
+            let total_dy = pos.y - drag.start_pos.y;
+            let step_dx = pos.x - drag.last_pos.x;
+            let step_dy = pos.y - drag.last_pos.y;
+            drag.last_pos = pos;
+            let mut changed = false;
+            if step_dx.abs() > 1e-4 || step_dy.abs() > 1e-4 {
+                let view_zoom = self.active_doc().view_zoom.clamp(0.05, 16.0);
+                let proj_total = (total_dx * drag.axis_dir_2d[0] + total_dy * drag.axis_dir_2d[1]) * view_zoom;
+                let axis_idx = match drag.axis {
+                    'x' => 0,
+                    'y' => 1,
+                    _ => 2,
+                };
+                if let Some(idx) = self.active_doc().layer_index(&drag.layer_id) {
+                    if let Some(s3d) = self.active_doc_mut().layers[idx].scene_3d.as_deref_mut() {
+                        match drag.mode {
+                            misa_rin_creative::Scene3dGizmoMode::Scale => {
+                                let factor = (1.0 + proj_total * 0.005).clamp(0.4, 2.2) as f32;
+                                let next_s = (drag.initial_scale_xyz[axis_idx] * factor).clamp(0.4, 2.2);
+                                s3d.params.facial_features.head.scale_xyz[axis_idx] = next_s;
+                            }
+                            misa_rin_creative::Scene3dGizmoMode::Rotate => {
+                                let delta_deg = (proj_total * 0.35) as f32;
+                                match drag.axis {
+                                    'x' => {
+                                        s3d.params.camera.pitch_deg =
+                                            (drag.initial_camera.pitch_deg - delta_deg).clamp(-84.0, 84.0);
+                                    }
+                                    'y' => {
+                                        let mut yaw = drag.initial_camera.yaw_deg + delta_deg;
+                                        while yaw > 180.0 {
+                                            yaw -= 360.0;
+                                        }
+                                        while yaw < -180.0 {
+                                            yaw += 360.0;
+                                        }
+                                        s3d.params.camera.yaw_deg = yaw;
+                                    }
+                                    _ => {
+                                        s3d.params.camera.roll_deg = drag.initial_camera.roll_deg + delta_deg;
+                                    }
+                                }
+                            }
+                            misa_rin_creative::Scene3dGizmoMode::Translate => {
+                                match drag.axis {
+                                    'x' => {
+                                        s3d.params.camera.pan_x = drag.initial_camera.pan_x + total_dx as f32;
+                                    }
+                                    'y' => {
+                                        s3d.params.camera.pan_y = drag.initial_camera.pan_y + total_dy as f32;
+                                    }
+                                    _ => {
+                                        let factor = (1.0 - proj_total * 0.004).clamp(0.4, 2.5) as f32;
+                                        s3d.params.camera.distance =
+                                            (drag.initial_camera.distance * factor).clamp(0.45, 20.0);
+                                    }
+                                }
+                            }
+                            misa_rin_creative::Scene3dGizmoMode::None => {}
+                        }
+                        drag.moved = true;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let doc_id = self.active_doc().id.clone();
+                    self.pending_scene3d_interactive_render = Some((doc_id, drag.layer_id.clone()));
+                    let doc = self.active_doc_mut();
+                    doc.pixel_revision = doc.pixel_revision.saturating_add(1);
+                    doc.mark_overlay_changed();
+                    crate::native_bridge::bump_pixel_revision();
+                }
+            }
+            self.scene3d_gizmo_drag = Some(drag);
+            return changed;
         }
 
         // Active 3D layer camera orbit / pan / zoom drag.
@@ -12087,6 +12250,45 @@ impl CoreState {
             }
             return true;
         }
+        if let Some(drag) = self.scene3d_gizmo_drag.take() {
+            self.scene3d_gizmo_active_axis = None;
+            self.pending_scene3d_interactive_render = None;
+            crate::native_bridge::sync_scene3d_camera_dragging_flag(false);
+            if cancelled {
+                if let Some(idx) = self.active_doc().layer_index(&drag.layer_id) {
+                    if let Some(s3d) = self.active_doc_mut().layers[idx].scene_3d.as_deref_mut() {
+                        s3d.params.camera = drag.initial_camera;
+                        s3d.params.facial_features.head.scale_xyz = drag.initial_scale_xyz;
+                    }
+                }
+                self.active_doc_mut()
+                    .rerender_3d_layer_full(&drag.layer_id, false);
+                self.active_doc_mut().mark_overlay_changed();
+                return true;
+            }
+            if drag.moved {
+                let params_changed = self
+                    .active_doc()
+                    .layer_index(&drag.layer_id)
+                    .and_then(|i| self.active_doc().layers[i].scene_3d.as_deref())
+                    .is_some_and(|s| s.params != drag.initial_meta.params);
+                self.active_doc_mut()
+                    .rerender_3d_layer_full(&drag.layer_id, false);
+                if params_changed {
+                    self.active_doc_mut().push_scene3d_meta_undo(
+                        drag.layer_id,
+                        drag.initial_meta,
+                        history_limit,
+                    );
+                    self.schedule_thumbnail_refresh();
+                    self.maybe_refresh_scene3d_quad_view();
+                }
+                self.active_doc_mut().mark_overlay_changed();
+                return true;
+            }
+            self.active_doc_mut().mark_overlay_changed();
+            return false;
+        }
         if let Some(drag) = self.scene3d_camera_drag.take() {
             self.pending_scene3d_interactive_render = None;
             crate::native_bridge::sync_scene3d_camera_dragging_flag(false);
@@ -12116,6 +12318,7 @@ impl CoreState {
                         history_limit,
                     );
                     self.schedule_thumbnail_refresh();
+                    self.maybe_refresh_scene3d_quad_view();
                     return true;
                 }
                 return true;
@@ -14345,6 +14548,33 @@ impl CoreState {
             Vec::new()
         };
 
+        let scene3d_gizmo = if self.scene3d_gizmo_mode != misa_rin_creative::Scene3dGizmoMode::None
+        {
+            doc.selected_layer().and_then(|l| {
+                let s3d = l.scene_3d.as_deref()?;
+                let ov = compute_scene3d_gizmo_overlay(
+                    s3d,
+                    doc.width,
+                    doc.height,
+                    self.scene3d_gizmo_mode,
+                    self.scene3d_gizmo_active_axis,
+                )?;
+                Some(json!({
+                    "active": true,
+                    "mode": gizmo_mode_to_str(ov.mode),
+                    "active_axis": ov.active_axis.map(|c| c.to_string()),
+                    "center": ov.center,
+                    "axes": {
+                        "x": ov.x_end,
+                        "y": ov.y_end,
+                        "z": ov.z_end,
+                    }
+                }))
+            })
+        } else {
+            None
+        };
+
         json!({
             "doc_id": doc.id,
             "revision": doc.revision,
@@ -14406,6 +14636,7 @@ impl CoreState {
             "vector_pen": vector_pen,
             "text_preview": text_preview,
             "text_hover": text_hover,
+            "scene3d_gizmo": scene3d_gizmo,
         })
         .to_string()
     }
@@ -16079,11 +16310,28 @@ impl CoreState {
                         self.scene3d_orbit_mode,
                         self.scene3d_panel_expanded,
                         is_zh,
+                        self.scene3d_selected_feature_part,
+                        self.scene3d_selected_feature_side,
+                        self.scene3d_quad_view_open,
+                        self.scene3d_quad_view_version,
+                        &self.scene3d_quad_view_urls,
+                        self.scene3d_gizmo_mode,
+                        self.scene3d_templates.clone(),
                     )
                 })
             })
             .unwrap_or_else(|| {
-                empty_active_scene3d_state(self.scene3d_orbit_mode, self.scene3d_panel_expanded)
+                empty_active_scene3d_state(
+                    self.scene3d_orbit_mode,
+                    self.scene3d_panel_expanded,
+                    self.scene3d_selected_feature_part,
+                    self.scene3d_selected_feature_side,
+                    self.scene3d_quad_view_open,
+                    self.scene3d_quad_view_version,
+                    &self.scene3d_quad_view_urls,
+                    self.scene3d_gizmo_mode,
+                    self.scene3d_templates.clone(),
+                )
             });
 
         let text_layer_guard = if let Some(g) = self.text_layer_guard.as_ref() {

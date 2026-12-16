@@ -9741,6 +9741,408 @@ impl misarin::Commands for MisaRinEngine {
                 .map_err(|e| CommandError::new("scene3d_import_failed", e))
         })
     }
+
+    fn scene3d_set_paint_sublayer_locked(
+        &mut self,
+        sublayer_id: String,
+        locked: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.scene3d_set_paint_sublayer_locked(&sublayer_id, locked)
+                .map_err(|e| CommandError::new("scene3d_sublayer_failed", e))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scene3d_set_face_mixer(
+        &mut self,
+        realistic: f64,
+        manga_soft: f64,
+        manga_hard: f64,
+        anime_soft: f64,
+        anime_hard: f64,
+        toon_soft: f64,
+        tough: f64,
+        chibi: f64,
+        limit_face_mixer: bool,
+        commit: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_set_face_mixer(
+                realistic,
+                manga_soft,
+                manga_hard,
+                anime_soft,
+                anime_hard,
+                toon_soft,
+                tough,
+                chibi,
+                limit_face_mixer,
+                commit,
+            )
+            .map_err(|e| CommandError::new("scene3d_param_failed", e))
+        })
+    }
+
+    fn scene3d_apply_style_preset(&mut self, preset_id: String) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_apply_style_preset(&preset_id)
+                .map_err(|e| CommandError::new("scene3d_param_failed", e))
+        })
+    }
+
+    fn scene3d_reset_face_mixer(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_reset_face_mixer()
+                .map_err(|e| CommandError::new("scene3d_param_failed", e))
+        })
+    }
+
+    fn scene3d_select_feature_part(
+        &mut self,
+        part: String,
+        side: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.scene3d_select_feature_part(&part, &side);
+            Ok(())
+        })
+    }
+
+    fn scene3d_set_facial_feature(
+        &mut self,
+        part: String,
+        side: String,
+        param: String,
+        value: f64,
+        commit: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_set_facial_feature(&part, &side, &param, value, commit)
+                .map_err(|e| CommandError::new("scene3d_param_failed", e))
+        })
+    }
+
+    fn scene3d_reset_facial_feature(
+        &mut self,
+        part: String,
+        side: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_reset_facial_feature(&part, &side)
+                .map_err(|e| CommandError::new("scene3d_param_failed", e))
+        })
+    }
+
+    fn scene3d_set_head_scale_xyz(
+        &mut self,
+        sx: f64,
+        sy: f64,
+        sz: f64,
+        commit: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_set_head_scale_xyz(sx, sy, sz, commit)
+                .map_err(|e| CommandError::new("scene3d_param_failed", e))
+        })
+    }
+
+    fn scene3d_set_head_direction(
+        &mut self,
+        tilt: f64,
+        angle: f64,
+        side_tilt: f64,
+        commit: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_set_head_direction(tilt, angle, side_tilt, commit)
+                .map_err(|e| CommandError::new("scene3d_param_failed", e))
+        })
+    }
+
+    fn scene3d_set_shading_mode_name(&mut self, mode: String) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_set_shading_mode_name(&mode)
+                .map_err(|e| CommandError::new("scene3d_param_failed", e))
+        })
+    }
+
+    fn scene3d_set_manga_perspective(
+        &mut self,
+        strength: f64,
+        commit: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_set_manga_perspective(strength, commit)
+                .map_err(|e| CommandError::new("scene3d_param_failed", e))
+        })
+    }
+
+    fn scene3d_set_key_light(
+        &mut self,
+        enabled: bool,
+        color_hex: String,
+        intensity: f64,
+        commit: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_set_key_light(enabled, &color_hex, intensity, commit)
+                .map_err(|e| CommandError::new("scene3d_param_failed", e))
+        })
+    }
+
+    fn scene3d_set_fill_light(
+        &mut self,
+        enabled: bool,
+        azimuth_deg: f64,
+        elevation_deg: f64,
+        color_hex: String,
+        intensity: f64,
+        commit: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_set_fill_light(
+                enabled,
+                azimuth_deg,
+                elevation_deg,
+                &color_hex,
+                intensity,
+                commit,
+            )
+            .map_err(|e| CommandError::new("scene3d_param_failed", e))
+        })
+    }
+
+    fn scene3d_set_shadows(
+        &mut self,
+        enabled: bool,
+        softness: f64,
+        strength: f64,
+        commit: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_set_shadows(enabled, softness, strength, commit)
+                .map_err(|e| CommandError::new("scene3d_param_failed", e))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scene3d_set_material(
+        &mut self,
+        base_color_hex: String,
+        opacity: f64,
+        roughness: f64,
+        metallic: f64,
+        glow_color_hex: String,
+        glow_strength: f64,
+        ao_strength: f64,
+        normal_strength: f64,
+        commit: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_set_material(
+                &base_color_hex,
+                opacity,
+                roughness,
+                metallic,
+                &glow_color_hex,
+                glow_strength,
+                ao_strength,
+                normal_strength,
+                commit,
+            )
+            .map_err(|e| CommandError::new("scene3d_param_failed", e))
+        })
+    }
+
+    fn scene3d_set_guide_options(
+        &mut self,
+        show_center_line: bool,
+        show_plane_break: bool,
+        show_neck_planes: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_set_guide_options(show_center_line, show_plane_break, show_neck_planes)
+                .map_err(|e| CommandError::new("scene3d_param_failed", e))
+        })
+    }
+
+    fn scene3d_save_template(&mut self, name: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.scene3d_save_template(&name)
+                .map(|_| ())
+                .map_err(|e| CommandError::new("scene3d_template_failed", e))
+        })
+    }
+
+    fn scene3d_list_templates(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let _ = core.scene3d_list_templates();
+            Ok(())
+        })
+    }
+
+    fn scene3d_load_template(
+        &mut self,
+        template_id: String,
+        insert_as_new_layer: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_load_template(&template_id, insert_as_new_layer)
+                .map(|_| ())
+                .map_err(|e| CommandError::new("scene3d_template_failed", e))
+        })
+    }
+
+    fn scene3d_delete_template(&mut self, template_id: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.scene3d_delete_template(&template_id)
+                .map_err(|e| CommandError::new("scene3d_template_failed", e))
+        })
+    }
+
+    fn scene3d_set_quad_view_open(&mut self, open: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.scene3d_set_quad_view_open(open)
+                .map_err(|e| CommandError::new("scene3d_quad_view_failed", e))
+        })
+    }
+
+    fn scene3d_refresh_quad_view(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.scene3d_refresh_quad_view()
+                .map_err(|e| CommandError::new("scene3d_quad_view_failed", e))
+        })
+    }
+
+    fn scene3d_quad_view_orbit(
+        &mut self,
+        pane: String,
+        dx: f64,
+        dy: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_quad_view_orbit(&pane, dx, dy)
+                .map_err(|e| CommandError::new("scene3d_quad_view_failed", e))
+        })
+    }
+
+    fn scene3d_set_gizmo_mode(&mut self, mode: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.scene3d_set_gizmo_mode(&mode);
+            Ok(())
+        })
+    }
+
+    fn scene3d_attach_body_figure(
+        &mut self,
+        hide_figure_head: bool,
+        custom_glb_path: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_attach_body_figure(hide_figure_head, &custom_glb_path)
+                .map(|_| ())
+                .map_err(|e| CommandError::new("scene3d_graph_failed", e))
+        })
+    }
+
+    fn scene3d_detach_body_figure(&mut self) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_detach_body_figure()
+                .map_err(|e| CommandError::new("scene3d_graph_failed", e))
+        })
+    }
+
+    fn scene3d_set_show_parent_figure_head(&mut self, show: bool) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_set_show_parent_figure_head(show)
+                .map_err(|e| CommandError::new("scene3d_graph_failed", e))
+        })
+    }
+
+    fn scene3d_add_attachment_glb(
+        &mut self,
+        path: String,
+        name: String,
+        anchor: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_add_attachment_glb(&path, &name, &anchor)
+                .map(|_| ())
+                .map_err(|e| CommandError::new("scene3d_graph_failed", e))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scene3d_update_attachment_transform(
+        &mut self,
+        node_id: String,
+        tx: f64,
+        ty: f64,
+        tz: f64,
+        rx: f64,
+        ry: f64,
+        rz: f64,
+        sx: f64,
+        sy: f64,
+        sz: f64,
+        commit: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_update_attachment_transform(
+                &node_id, tx, ty, tz, rx, ry, rz, sx, sy, sz, commit,
+            )
+            .map_err(|e| CommandError::new("scene3d_graph_failed", e))
+        })
+    }
+
+    fn scene3d_set_attachment_visible(
+        &mut self,
+        node_id: String,
+        visible: bool,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_set_attachment_visible(&node_id, visible)
+                .map_err(|e| CommandError::new("scene3d_graph_failed", e))
+        })
+    }
+
+    fn scene3d_remove_attachment(&mut self, node_id: String) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_remove_attachment(&node_id)
+                .map_err(|e| CommandError::new("scene3d_graph_failed", e))
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scene3d_convert_lt(
+        &mut self,
+        edge_threshold: f64,
+        normal_threshold: f64,
+        line_width: f64,
+        extract_vector_lines: bool,
+        extract_tone: bool,
+        tone_levels: i64,
+        tone_lpi: f64,
+        tone_angle_deg: f64,
+        tone_dot_style: String,
+    ) -> Result<(), CommandError> {
+        self.with_core(true, |core| {
+            core.scene3d_convert_lt(
+                edge_threshold,
+                normal_threshold,
+                line_width,
+                extract_vector_lines,
+                extract_tone,
+                tone_levels,
+                tone_lpi,
+                tone_angle_deg,
+                &tone_dot_style,
+            )
+            .map(|_| ())
+            .map_err(|e| CommandError::new("scene3d_lt_failed", e))
+        })
+    }
 }
 
 struct SimulatedStylusSample {
@@ -10601,6 +11003,210 @@ fn dispatch_plugin_cli_on_core(
         "misarin.scene3d_import_paint_sublayer_png" => core
             .scene3d_import_paint_sublayer_png(&str_param("path"))
             .map(|id| json!({ "ok": true, "sublayer_id": id })),
+        "misarin.scene3d_set_paint_sublayer_locked" => core
+            .scene3d_set_paint_sublayer_locked(
+                &str_param("sublayer_id"),
+                bool_param("locked", true),
+            )
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_set_face_mixer" => core
+            .scene3d_set_face_mixer(
+                f64_param("realistic", 0.0),
+                f64_param("manga_soft", 0.0),
+                f64_param("manga_hard", 0.0),
+                f64_param("anime_soft", 0.0),
+                f64_param("anime_hard", 0.0),
+                f64_param("toon_soft", 0.0),
+                f64_param("tough", 0.0),
+                f64_param("chibi", 0.0),
+                bool_param("limit_face_mixer", true),
+                bool_param("commit", true),
+            )
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_apply_style_preset" => core
+            .scene3d_apply_style_preset(&str_param("preset_id"))
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_reset_face_mixer" => core
+            .scene3d_reset_face_mixer()
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_select_feature_part" => {
+            core.scene3d_select_feature_part(&str_param("part"), &str_param("side"));
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.scene3d_set_facial_feature" => core
+            .scene3d_set_facial_feature(
+                &str_param("part"),
+                &str_param("side"),
+                &str_param("param"),
+                f64_param("value", 0.0),
+                bool_param("commit", true),
+            )
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_reset_facial_feature" => core
+            .scene3d_reset_facial_feature(&str_param("part"), &str_param("side"))
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_set_head_scale_xyz" => core
+            .scene3d_set_head_scale_xyz(
+                f64_param("sx", 1.0),
+                f64_param("sy", 1.0),
+                f64_param("sz", 1.0),
+                bool_param("commit", true),
+            )
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_set_head_direction" => core
+            .scene3d_set_head_direction(
+                f64_param("tilt", 0.0),
+                f64_param("angle", 0.0),
+                f64_param("side_tilt", 0.0),
+                bool_param("commit", true),
+            )
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_set_shading_mode_name" => core
+            .scene3d_set_shading_mode_name(&str_param("mode"))
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_set_manga_perspective" => core
+            .scene3d_set_manga_perspective(
+                f64_param("strength", 0.0),
+                bool_param("commit", true),
+            )
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_set_key_light" => core
+            .scene3d_set_key_light(
+                bool_param("enabled", true),
+                &str_param("color_hex"),
+                f64_param("intensity", 1.0),
+                bool_param("commit", true),
+            )
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_set_fill_light" => core
+            .scene3d_set_fill_light(
+                bool_param("enabled", false),
+                f64_param("azimuth_deg", -55.0),
+                f64_param("elevation_deg", 12.0),
+                &str_param("color_hex"),
+                f64_param("intensity", 0.45),
+                bool_param("commit", true),
+            )
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_set_shadows" => core
+            .scene3d_set_shadows(
+                bool_param("enabled", false),
+                f64_param("softness", 1.0),
+                f64_param("strength", 0.65),
+                bool_param("commit", true),
+            )
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_set_material" => core
+            .scene3d_set_material(
+                &str_param("base_color_hex"),
+                f64_param("opacity", 1.0),
+                f64_param("roughness", 0.55),
+                f64_param("metallic", 0.0),
+                &str_param("glow_color_hex"),
+                f64_param("glow_strength", 0.0),
+                f64_param("ao_strength", 1.0),
+                f64_param("normal_strength", 1.0),
+                bool_param("commit", true),
+            )
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_set_guide_options" => core
+            .scene3d_set_guide_options(
+                bool_param("show_center_line", true),
+                bool_param("show_plane_break", true),
+                bool_param("show_neck_planes", true),
+            )
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_save_template" => core
+            .scene3d_save_template(&str_param("name"))
+            .map(|id| json!({ "ok": true, "template_id": id })),
+        "misarin.scene3d_list_templates" => {
+            let list = core.scene3d_list_templates();
+            Ok(json!({ "ok": true, "count": list.len() }))
+        }
+        "misarin.scene3d_load_template" => core
+            .scene3d_load_template(
+                &str_param("template_id"),
+                bool_param("insert_as_new_layer", true),
+            )
+            .map(|id| json!({ "ok": true, "layer_id": id })),
+        "misarin.scene3d_delete_template" => core
+            .scene3d_delete_template(&str_param("template_id"))
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_set_quad_view_open" => core
+            .scene3d_set_quad_view_open(bool_param("open", true))
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_refresh_quad_view" => core
+            .scene3d_refresh_quad_view()
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_quad_view_orbit" => core
+            .scene3d_quad_view_orbit(
+                &str_param("pane"),
+                f64_param("dx", 0.0),
+                f64_param("dy", 0.0),
+            )
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_set_gizmo_mode" => {
+            core.scene3d_set_gizmo_mode(&str_param("mode"));
+            Ok(json!({ "ok": true }))
+        }
+        "misarin.scene3d_attach_body_figure" => core
+            .scene3d_attach_body_figure(
+                bool_param("hide_figure_head", true),
+                &str_param("custom_glb_path"),
+            )
+            .map(|id| json!({ "ok": true, "node_id": id })),
+        "misarin.scene3d_detach_body_figure" => core
+            .scene3d_detach_body_figure()
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_set_show_parent_figure_head" => core
+            .scene3d_set_show_parent_figure_head(bool_param("show", false))
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_add_attachment_glb" => core
+            .scene3d_add_attachment_glb(
+                &str_param("path"),
+                &str_param("name"),
+                &str_param("anchor"),
+            )
+            .map(|id| json!({ "ok": true, "node_id": id })),
+        "misarin.scene3d_update_attachment_transform" => core
+            .scene3d_update_attachment_transform(
+                &str_param("node_id"),
+                f64_param("tx", 0.0),
+                f64_param("ty", 0.0),
+                f64_param("tz", 0.0),
+                f64_param("rx", 0.0),
+                f64_param("ry", 0.0),
+                f64_param("rz", 0.0),
+                f64_param("sx", 1.0),
+                f64_param("sy", 1.0),
+                f64_param("sz", 1.0),
+                bool_param("commit", true),
+            )
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_set_attachment_visible" => core
+            .scene3d_set_attachment_visible(
+                &str_param("node_id"),
+                bool_param("visible", true),
+            )
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_remove_attachment" => core
+            .scene3d_remove_attachment(&str_param("node_id"))
+            .map(|()| json!({ "ok": true })),
+        "misarin.scene3d_convert_lt" => core
+            .scene3d_convert_lt(
+                f64_param("edge_threshold", 0.28),
+                f64_param("normal_threshold", 0.35),
+                f64_param("line_width", 1.5),
+                bool_param("extract_vector_lines", true),
+                bool_param("extract_tone", true),
+                i64_param("tone_levels", 3),
+                f64_param("tone_lpi", 60.0),
+                f64_param("tone_angle_deg", 45.0),
+                &str_param("tone_dot_style"),
+            )
+            .map(|(line_id, tone_id)| {
+                json!({ "ok": true, "line_layer_id": line_id, "tone_layer_id": tone_id })
+            }),
         other => Err(format!("unsupported in-process test CLI target: {other}")),
     };
     core.bridge_mutated = true;

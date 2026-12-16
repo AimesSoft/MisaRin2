@@ -759,7 +759,9 @@ pub fn dispatch_pointer_event_pencil(
         let vp_after = capture_viewport_fingerprint(&guard);
         let pixel_after = guard.active_doc().pixel_revision;
         sync_text_editing_flag_value(guard.is_text_editing_active());
-        sync_scene3d_camera_dragging_flag(guard.scene3d_camera_drag.is_some());
+        sync_scene3d_camera_dragging_flag(
+            guard.scene3d_camera_drag.is_some() || guard.scene3d_gizmo_drag.is_some(),
+        );
         (
             changed,
             should_wake_ui,

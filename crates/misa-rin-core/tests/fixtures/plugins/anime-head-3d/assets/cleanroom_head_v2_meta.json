@@ -1,0 +1,136 @@
+{
+  "name": "净室原创 · 九风格人头与胸像",
+  "asset_id": "anime-head-3d:cleanroom_head_v2",
+  "head_radius": 0.115,
+  "head_local_offset_gltf": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "head_node_name": "CleanroomHead",
+  "face_guide_norm_ys": [
+    0.1478261,
+    -0.0521739,
+    -0.4782609,
+    -0.6521739
+  ],
+  "guide_structure_path": "guides/cleanroom_structure_lines.png",
+  "guide_planes_path": "guides/cleanroom_planes_color.png",
+  "default_paint_resolution": 2048,
+  "shape_keys": [
+    "style_realistic",
+    "style_manga_soft",
+    "style_manga_hard",
+    "style_anime_soft",
+    "style_anime_hard",
+    "style_toon_soft",
+    "style_tough",
+    "style_chibi",
+    "feat_crown_height",
+    "feat_head_width",
+    "feat_jaw_width",
+    "feat_chin_length",
+    "feat_cheek_fullness",
+    "feat_nose_bridge",
+    "feat_nose_width",
+    "feat_lip_thickness",
+    "feat_neck_thickness",
+    "feat_neck_length"
+  ],
+  "style_morphs": [
+    "style_realistic",
+    "style_manga_soft",
+    "style_manga_hard",
+    "style_anime_soft",
+    "style_anime_hard",
+    "style_toon_soft",
+    "style_tough",
+    "style_chibi"
+  ],
+  "feature_morphs": [
+    "feat_crown_height",
+    "feat_head_width",
+    "feat_jaw_width",
+    "feat_chin_length",
+    "feat_cheek_fullness",
+    "feat_nose_bridge",
+    "feat_nose_width",
+    "feat_lip_thickness",
+    "feat_neck_thickness",
+    "feat_neck_length"
+  ],
+  "camera_presets": [
+    {
+      "id": "front",
+      "label_zh": "正脸",
+      "label_en": "Front",
+      "yaw_deg": 0,
+      "pitch_deg": 0,
+      "roll_deg": 0.0,
+      "fov_deg": 35.0,
+      "distance": 3.1,
+      "pan_x": 0.0,
+      "pan_y": 0.0
+    },
+    {
+      "id": "three_quarter",
+      "label_zh": "四分之三侧脸",
+      "label_en": "Three-quarter",
+      "yaw_deg": 35,
+      "pitch_deg": -3,
+      "roll_deg": 0.0,
+      "fov_deg": 35.0,
+      "distance": 3.1,
+      "pan_x": 0.0,
+      "pan_y": 0.0
+    },
+    {
+      "id": "profile",
+      "label_zh": "正侧",
+      "label_en": "Profile",
+      "yaw_deg": 90,
+      "pitch_deg": 0,
+      "roll_deg": 0.0,
+      "fov_deg": 35.0,
+      "distance": 3.1,
+      "pan_x": 0.0,
+      "pan_y": 0.0
+    },
+    {
+      "id": "back",
+      "label_zh": "背面",
+      "label_en": "Back",
+      "yaw_deg": 180,
+      "pitch_deg": 0,
+      "roll_deg": 0.0,
+      "fov_deg": 35.0,
+      "distance": 3.1,
+      "pan_x": 0.0,
+      "pan_y": 0.0
+    },
+    {
+      "id": "low_angle",
+      "label_zh": "仰视",
+      "label_en": "Low angle",
+      "yaw_deg": 20,
+      "pitch_deg": 26,
+      "roll_deg": 0.0,
+      "fov_deg": 35.0,
+      "distance": 3.1,
+      "pan_x": 0.0,
+      "pan_y": 0.0
+    },
+    {
+      "id": "high_angle",
+      "label_zh": "俯视",
+      "label_en": "High angle",
+      "yaw_deg": 22,
+      "pitch_deg": -32,
+      "roll_deg": 0.0,
+      "fov_deg": 35.0,
+      "distance": 3.1,
+      "pan_x": 0.0,
+      "pan_y": 0.0
+    }
+  ]
+}

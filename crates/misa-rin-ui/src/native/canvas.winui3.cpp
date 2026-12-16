@@ -632,6 +632,16 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     VectorPenState vectorPen;
     TextPreview textPreview;
     TextHover textHover;
+    struct Scene3dGizmoState {
+        bool active = false;
+        std::wstring mode;
+        std::wstring activeAxis;
+        Pt2 center{};
+        Pt2 axisX{};
+        Pt2 axisY{};
+        Pt2 axisZ{};
+    };
+    Scene3dGizmoState scene3dGizmo;
     bool lastCaretBlinkActive = false;
     uint64_t lastCaretBlinkSessionSeq = 0;
     uint64_t lastCaretBlinkRev = 0;
@@ -2644,6 +2654,22 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             }
         }
 
+        // 3D Layer Canvas Gizmo overlay
+        scene3dGizmo = Scene3dGizmoState{};
+        winrt::Windows::Data::Json::JsonObject gzObj{nullptr};
+        if (TryGetObject(obj, L"scene3d_gizmo", gzObj) && GetBoolOr(gzObj, L"active", false)) {
+            winrt::Windows::Data::Json::JsonObject axesObj{nullptr};
+            if (TryGetPt2(gzObj, L"center", scene3dGizmo.center) &&
+                TryGetObject(gzObj, L"axes", axesObj) &&
+                TryGetPt2(axesObj, L"x", scene3dGizmo.axisX) &&
+                TryGetPt2(axesObj, L"y", scene3dGizmo.axisY) &&
+                TryGetPt2(axesObj, L"z", scene3dGizmo.axisZ)) {
+                scene3dGizmo.active = true;
+                scene3dGizmo.mode = GetStringOr(gzObj, L"mode", L"rotate");
+                scene3dGizmo.activeAxis = GetStringOr(gzObj, L"active_axis", L"");
+            }
+        }
+
         // Curve pen committed points
         curvePoints.clear();
         winrt::Windows::Data::Json::JsonArray cpts{nullptr};
@@ -3611,6 +3637,115 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                     d2dContext->DrawRectangle(rect, solidBrush.get(), 1.5f);
                 }
             }
+        }
+
+        // 3a. 3D Layer Gizmo (X=#FF4D5A, Y=#38D97A, Z=#4DA3FF)
+        if (scene3dGizmo.active) {
+            auto cPt = CanvasToView(scene3dGizmo.center.x, scene3dGizmo.center.y, vw, vh);
+            auto xPt = CanvasToView(scene3dGizmo.axisX.x, scene3dGizmo.axisX.y, vw, vh);
+            auto yPt = CanvasToView(scene3dGizmo.axisY.x, scene3dGizmo.axisY.y, vw, vh);
+            auto zPt = CanvasToView(scene3dGizmo.axisZ.x, scene3dGizmo.axisZ.y, vw, vh);
+
+            bool isScale = (scene3dGizmo.mode == L"scale");
+            bool isTranslate = (scene3dGizmo.mode == L"translate");
+            bool isRotate = !isScale && !isTranslate;
+            ID2D1StrokeStyle* gizmoStroke = roundSolidStroke.get();
+
+            if (isRotate) {
+                float rx = std::hypot(xPt.x - cPt.x, xPt.y - cPt.y);
+                float ry = std::hypot(yPt.x - cPt.x, yPt.y - cPt.y);
+                float rz = std::hypot(zPt.x - cPt.x, zPt.y - cPt.y);
+                float ringR = (std::max)(24.0f, (std::max)(rx, (std::max)(ry, rz)));
+                auto ringEll = D2D1::Ellipse(cPt, ringR, ringR);
+                solidBrush->SetColor(D2D1::ColorF(0.04f, 0.04f, 0.06f, 0.45f));
+                d2dContext->DrawEllipse(ringEll, solidBrush.get(), 2.8f);
+                solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.35f));
+                d2dContext->DrawEllipse(ringEll, solidBrush.get(), 1.25f);
+            }
+
+            struct GizmoAxisDraw {
+                const wchar_t* key;
+                D2D1_POINT_2F endPt;
+                D2D1_COLOR_F color;
+            };
+            GizmoAxisDraw axes[3] = {
+                { L"x", xPt, D2D1::ColorF(1.0f, 77.0f / 255.0f, 90.0f / 255.0f, 1.0f) },
+                { L"y", yPt, D2D1::ColorF(56.0f / 255.0f, 217.0f / 255.0f, 122.0f / 255.0f, 1.0f) },
+                { L"z", zPt, D2D1::ColorF(77.0f / 255.0f, 163.0f / 255.0f, 1.0f, 1.0f) },
+            };
+
+            for (int i = 0; i < 3; ++i) {
+                bool isActive = (scene3dGizmo.activeAxis == axes[i].key);
+                D2D1_POINT_2F ep = axes[i].endPt;
+                float lineW = isActive ? 3.8f : 2.2f;
+                D2D1_COLOR_F col = axes[i].color;
+                col.a = isActive ? 1.0f : 0.90f;
+
+                // Crisp dark halo + colored axis shaft
+                solidBrush->SetColor(D2D1::ColorF(0.04f, 0.04f, 0.06f, 0.72f));
+                d2dContext->DrawLine(cPt, ep, solidBrush.get(), lineW + 2.0f, gizmoStroke);
+                solidBrush->SetColor(col);
+                d2dContext->DrawLine(cPt, ep, solidBrush.get(), lineW, gizmoStroke);
+
+                float dx = ep.x - cPt.x;
+                float dy = ep.y - cPt.y;
+                float len = std::hypot(dx, dy);
+                float ux = len > 1e-3f ? (dx / len) : 1.0f;
+                float uy = len > 1e-3f ? (dy / len) : 0.0f;
+                float nx = -uy;
+                float ny = ux;
+
+                if (isScale) {
+                    float hs = isActive ? 6.0f : 4.5f;
+                    auto box = D2D1::RectF(ep.x - hs, ep.y - hs, ep.x + hs, ep.y + hs);
+                    solidBrush->SetColor(col);
+                    d2dContext->FillRectangle(box, solidBrush.get());
+                    solidBrush->SetColor(isActive ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f) : D2D1::ColorF(0.05f, 0.05f, 0.08f, 0.95f));
+                    d2dContext->DrawRectangle(box, solidBrush.get(), 1.4f);
+                } else if (isTranslate) {
+                    float ahLen = isActive ? 13.0f : 10.5f;
+                    float ahHalfW = isActive ? 5.8f : 4.6f;
+                    D2D1_POINT_2F tip{ ep.x + ux * (ahLen * 0.45f), ep.y + uy * (ahLen * 0.45f) };
+                    D2D1_POINT_2F baseL{ ep.x - ux * (ahLen * 0.55f) + nx * ahHalfW, ep.y - uy * (ahLen * 0.55f) + ny * ahHalfW };
+                    D2D1_POINT_2F baseR{ ep.x - ux * (ahLen * 0.55f) - nx * ahHalfW, ep.y - uy * (ahLen * 0.55f) - ny * ahHalfW };
+                    winrt::com_ptr<ID2D1PathGeometry> tri;
+                    winrt::com_ptr<ID2D1GeometrySink> sink;
+                    if (d2dFactory &&
+                        SUCCEEDED(d2dFactory->CreatePathGeometry(tri.put())) &&
+                        SUCCEEDED(tri->Open(sink.put()))) {
+                        sink->BeginFigure(tip, D2D1_FIGURE_BEGIN_FILLED);
+                        sink->AddLine(baseL);
+                        sink->AddLine(baseR);
+                        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+                        if (SUCCEEDED(sink->Close())) {
+                            solidBrush->SetColor(col);
+                            d2dContext->FillGeometry(tri.get(), solidBrush.get());
+                            solidBrush->SetColor(isActive ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f) : D2D1::ColorF(0.05f, 0.05f, 0.08f, 0.90f));
+                            d2dContext->DrawGeometry(tri.get(), solidBrush.get(), 1.25f, gizmoStroke);
+                        }
+                    }
+                } else {
+                    // Rotate ring handle
+                    float hr = isActive ? 6.8f : 5.2f;
+                    auto handleEll = D2D1::Ellipse(ep, hr, hr);
+                    solidBrush->SetColor(D2D1::ColorF(0.06f, 0.06f, 0.09f, 0.85f));
+                    d2dContext->FillEllipse(handleEll, solidBrush.get());
+                    solidBrush->SetColor(col);
+                    d2dContext->DrawEllipse(handleEll, solidBrush.get(), isActive ? 2.8f : 2.1f);
+                    auto innerDot = D2D1::Ellipse(ep, isActive ? 2.4f : 1.8f, isActive ? 2.4f : 1.8f);
+                    solidBrush->SetColor(isActive ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 1.0f) : col);
+                    d2dContext->FillEllipse(innerDot, solidBrush.get());
+                }
+            }
+
+            // White origin ring
+            auto originOuter = D2D1::Ellipse(cPt, 5.5f, 5.5f);
+            solidBrush->SetColor(D2D1::ColorF(0.05f, 0.05f, 0.08f, 0.82f));
+            d2dContext->FillEllipse(originOuter, solidBrush.get());
+            solidBrush->SetColor(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.98f));
+            d2dContext->DrawEllipse(originOuter, solidBrush.get(), 2.0f);
+            auto originDot = D2D1::Ellipse(cPt, 1.8f, 1.8f);
+            d2dContext->FillEllipse(originDot, solidBrush.get());
         }
 
         // 3b. Perspective pen 2-click alignment preview

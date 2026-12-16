@@ -14,10 +14,10 @@ exclude = ["third_party/psd", "server/plugin-mirror"]
 version = "0.7.2"
 edition = "2024"
 license = "MIT"
-rust-version = "1.99"
+rust-version = "1.100"
 
 [workspace.dependencies]
-bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "0e75e5cdc1cc5869d9fce25c69807814dc120f1f" }
+bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "323b92d7c23f846dacf9b585852c7647cc7e506a" }
 misa-rin-engine = { path = "crates/misa-rin-engine" }
 misa-rin-formats = { path = "crates/misa-rin-formats" }
 misa-rin-creative = { path = "crates/misa-rin-creative" }

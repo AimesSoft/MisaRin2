@@ -461,6 +461,7 @@ struct Scene3dGizmoData {
     axis_z: (f64, f64),
 }
 
+#[derive(Clone)]
 struct OverlayData {
     canvas_width: u32,
     canvas_height: u32,
@@ -4633,63 +4634,7 @@ fn report_gtk_render_backend(
     native_bridge::set_render_backend_info("Linux", &backend);
 }
 
-/// GTK defaults to the Vulkan GSK renderer on Wayland. With a hardware GPU its
-/// GL/GLES canvas presentation is significantly faster through `GskGLRenderer`
-/// (the default Vulkan path drops active drawing far below its GL frame rate).
-///
-/// Only default to GL on Wayland with a hardware GPU present. Leave
-/// `GSK_RENDERER` unset otherwise so GTK keeps its normal renderer selection and
-/// software/Cairo fallback. An explicit `GSK_RENDERER` always wins.
-fn should_default_to_gl(
-    gsk_renderer_explicit: bool,
-    hardware_gpu_present: bool,
-    is_wayland: bool,
-) -> bool {
-    !gsk_renderer_explicit && hardware_gpu_present && is_wayland
-}
-
-fn nvidia_gpu_present() -> bool {
-    std::path::Path::new("/proc/driver/nvidia/version").is_file()
-        && std::path::Path::new("/dev/nvidia0").exists()
-}
-
-fn hardware_gpu_present() -> bool {
-    let has_render_node = std::fs::read_dir("/dev/dri")
-        .ok()
-        .is_some_and(|entries| {
-            entries.flatten().any(|entry| {
-                entry
-                    .file_name()
-                    .to_str()
-                    .is_some_and(|name| name.starts_with("renderD"))
-            })
-        });
-    has_render_node || nvidia_gpu_present()
-}
-
-fn is_wayland_session() -> bool {
-    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|value| !value.is_empty())
-}
-
-fn apply_gl_renderer_preference(hardware_gpu_present: bool) -> bool {
-    let explicit = std::env::var_os("GSK_RENDERER").is_some();
-    if !should_default_to_gl(explicit, hardware_gpu_present, is_wayland_session()) {
-        return false;
-    }
-    // SAFETY: called during UI construction on the main thread before the first
-    // GtkNative surface (and therefore the GSK renderer) is created.
-    unsafe {
-        std::env::set_var("GSK_RENDERER", "gl");
-    }
-    true
-}
-
-fn prefer_gl_renderer() {
-    let _ = apply_gl_renderer_preference(hardware_gpu_present());
-}
-
 pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Widget> {
-    prefer_gl_renderer();
     let root = gtk::Overlay::new();
     root.set_hexpand(true);
     root.set_vexpand(true);
@@ -6828,104 +6773,4 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
     }
 
     root
-}
-
-#[cfg(test)]
-mod renderer_tests {
-    use super::*;
-
-    static RENDERER_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    struct RendererEnvGuard {
-        gsk: Option<std::ffi::OsString>,
-        wayland: Option<std::ffi::OsString>,
-    }
-
-    impl Drop for RendererEnvGuard {
-        fn drop(&mut self) {
-            unsafe {
-                match self.gsk.as_ref() {
-                    Some(v) => std::env::set_var("GSK_RENDERER", v),
-                    None => std::env::remove_var("GSK_RENDERER"),
-                }
-                match self.wayland.as_ref() {
-                    Some(v) => std::env::set_var("WAYLAND_DISPLAY", v),
-                    None => std::env::remove_var("WAYLAND_DISPLAY"),
-                }
-            }
-        }
-    }
-
-    fn with_clean_renderer_env(f: impl FnOnce()) {
-        let _lock = RENDERER_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let _guard = RendererEnvGuard {
-            gsk: std::env::var_os("GSK_RENDERER"),
-            wayland: std::env::var_os("WAYLAND_DISPLAY"),
-        };
-        unsafe {
-            std::env::remove_var("GSK_RENDERER");
-            std::env::set_var("WAYLAND_DISPLAY", "wayland-test");
-        }
-        f();
-    }
-
-    #[test]
-    fn gl_default_is_limited_to_wayland_hardware_without_explicit_renderer() {
-        assert!(should_default_to_gl(false, true, true));
-        assert!(!should_default_to_gl(true, true, true));
-        assert!(!should_default_to_gl(false, false, true));
-        assert!(!should_default_to_gl(false, true, false));
-        assert!(!should_default_to_gl(false, false, false));
-    }
-
-    #[test]
-    fn prefer_gl_sets_gsk_renderer_for_wayland_hardware_when_unset() {
-        with_clean_renderer_env(|| {
-            assert_eq!(std::env::var_os("GSK_RENDERER"), None);
-            assert!(apply_gl_renderer_preference(true));
-            assert_eq!(
-                std::env::var_os("GSK_RENDERER").as_deref(),
-                Some(std::ffi::OsStr::new("gl"))
-            );
-        });
-    }
-
-    #[test]
-    fn prefer_gl_preserves_existing_explicit_gsk_renderer() {
-        with_clean_renderer_env(|| {
-            for explicit in ["vulkan", "cairo", "gl", "ngl"] {
-                unsafe {
-                    std::env::set_var("GSK_RENDERER", explicit);
-                }
-                assert!(!apply_gl_renderer_preference(true));
-                assert_eq!(
-                    std::env::var_os("GSK_RENDERER").as_deref(),
-                    Some(std::ffi::OsStr::new(explicit))
-                );
-            }
-        });
-    }
-
-    #[test]
-    fn prefer_gl_leaves_gsk_renderer_unset_without_hardware_or_wayland() {
-        with_clean_renderer_env(|| {
-            unsafe {
-                std::env::remove_var("WAYLAND_DISPLAY");
-            }
-            assert!(!apply_gl_renderer_preference(true));
-            assert_eq!(std::env::var_os("GSK_RENDERER"), None);
-
-            unsafe {
-                std::env::set_var("WAYLAND_DISPLAY", "wayland-test");
-            }
-            assert!(!apply_gl_renderer_preference(false));
-            assert_eq!(std::env::var_os("GSK_RENDERER"), None);
-
-            unsafe {
-                std::env::set_var("WAYLAND_DISPLAY", "");
-            }
-            assert!(!apply_gl_renderer_preference(true));
-            assert_eq!(std::env::var_os("GSK_RENDERER"), None);
-        });
-    }
 }

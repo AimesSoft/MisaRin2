@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use misa_rin_creative::{
     composite_paint_sublayers, default_scene3d_camera_presets, recomposite_scene3d_from_gbuffer,
-    render_scene3d_frame, Point2, Scene3dAsset, Scene3dCamera, Scene3dGBuffer, Scene3dGuideMode,
-    Scene3dPaintSublayer, Scene3dProxyMode, Scene3dRenderParams, Scene3dShadingMode,
+    render_scene3d_frame, render_scene3d_frame_interactive_into, Point2, Scene3dAsset,
+    Scene3dCamera, Scene3dGBuffer, Scene3dGuideMode, Scene3dPaintSublayer, Scene3dProxyMode,
+    Scene3dRenderParams, Scene3dShadingMode,
 };
 use misa_rin_formats::rin::{CanvasScene3dData, CanvasScene3dPaintLayer};
 use misa_rin_protocol::misarin::{
@@ -321,8 +322,14 @@ pub struct Scene3dLayerState {
     pub active_paint_layer_id: String,
     /// 全部可见自绘子层合成缓存（`paint_width * paint_height` ARGB8888）。
     pub composited_paint: Arc<Vec<u32>>,
+    /// `composited_paint` 中是否存在任意非透明像素（为 `false` 时跳过 16MB UV 纹理采样）。
+    pub paint_has_pixels: bool,
     /// 当前视角/光照/轮廓/参考线对应的紧凑 Surface G-Buffer。
     pub gbuffer: Option<Arc<Scene3dGBuffer>>,
+    /// 最近一次渲染（完整或交互快速渲染）产生的模型屏幕包围盒 `(x, y, w, h)`。
+    pub last_rendered_bbox: Option<(u32, u32, u32, u32)>,
+    /// 交互快速渲染复用的紧凑深度缓冲（避免每帧堆分配；不进历史快照）。
+    pub depth_scratch: Vec<f32>,
     /// 落笔期间的临时屏幕空间代理会话（不持久化、不进历史快照）。
     pub active_proxy: Option<Box<Active3dStrokeProxy>>,
 }
@@ -391,12 +398,15 @@ impl Scene3dLayerState {
             paint_layers,
             active_paint_layer_id,
             composited_paint,
+            paint_has_pixels: false,
             gbuffer: None,
+            last_rendered_bbox: None,
+            depth_scratch: Vec::new(),
             active_proxy: None,
         }
     }
 
-    /// 供 `HistorySnapshot` 克隆：剔除临时 `active_proxy`，其余重量级缓冲均走 `Arc` O(1) 克隆。
+    /// 供 `HistorySnapshot` 克隆：剔除临时 `active_proxy` 与 `depth_scratch`，其余重量级缓冲均走 `Arc` O(1) 克隆。
     pub fn clone_for_history(&self) -> Self {
         Self {
             asset_id: self.asset_id.clone(),
@@ -414,7 +424,10 @@ impl Scene3dLayerState {
             paint_layers: self.paint_layers.clone(),
             active_paint_layer_id: self.active_paint_layer_id.clone(),
             composited_paint: self.composited_paint.clone(),
+            paint_has_pixels: self.paint_has_pixels,
             gbuffer: self.gbuffer.clone(),
+            last_rendered_bbox: self.last_rendered_bbox,
+            depth_scratch: Vec::new(),
             active_proxy: None,
         }
     }
@@ -455,7 +468,7 @@ impl Scene3dLayerState {
         }
     }
 
-    /// 重新合成全部可见自绘子层到 `composited_paint`（支持局部 UV 脏区）。
+    /// 重新合成全部可见自绘子层到 `composited_paint`（支持局部 UV 脏区）并精确维护 `paint_has_pixels`。
     pub fn recomposite_paint_layers(&mut self, dirty_uv: Option<(u32, u32, u32, u32)>) {
         let out = Arc::make_mut(&mut self.composited_paint);
         composite_paint_sublayers(
@@ -465,6 +478,40 @@ impl Scene3dLayerState {
             dirty_uv,
             out,
         );
+        if let Some((dx, dy, dw, dh)) = dirty_uv {
+            let pw = self.paint_width as usize;
+            let ph = self.paint_height as usize;
+            let x0 = (dx as usize).min(pw);
+            let y0 = (dy as usize).min(ph);
+            let x1 = (dx.saturating_add(dw) as usize).min(pw);
+            let y1 = (dy.saturating_add(dh) as usize).min(ph);
+            let mut dirty_has_px = false;
+            'scan: for py in y0..y1 {
+                let row = py * pw;
+                for &px in &out[row + x0..row + x1] {
+                    if (px >> 24) != 0 {
+                        dirty_has_px = true;
+                        break 'scan;
+                    }
+                }
+            }
+            if dirty_has_px {
+                self.paint_has_pixels = true;
+            } else if self.paint_has_pixels {
+                self.paint_has_pixels = out.iter().any(|&p| (p >> 24) != 0);
+            }
+        } else {
+            self.paint_has_pixels = out.iter().any(|&p| (p >> 24) != 0);
+        }
+    }
+
+    #[inline]
+    pub fn active_paint_slice(&self) -> Option<&[u32]> {
+        if self.paint_has_pixels {
+            Some(self.composited_paint.as_slice())
+        } else {
+            None
+        }
     }
 
     /// 完整渲染一帧 3D 图层并更新紧凑 G-Buffer，返回 `(canvas_argb, bbox)`。
@@ -476,15 +523,52 @@ impl Scene3dLayerState {
         let asset = self.asset.as_ref()?;
         let frame = render_scene3d_frame(
             asset,
-            Some(self.composited_paint.as_slice()),
+            self.active_paint_slice(),
             self.paint_width,
             self.paint_height,
             &self.params,
             canvas_w,
             canvas_h,
         );
+        self.last_rendered_bbox = Some(frame.bbox);
         self.gbuffer = Some(Arc::new(frame.gbuffer));
         Some((frame.canvas_argb, frame.bbox))
+    }
+
+    /// 交互拖拽快速渲染一帧 3D 图层并直接复用调用方 `out_canvas_argb` 与内部 `depth_scratch`。
+    /// 交互期间会失效旧 `gbuffer`（由抬笔或落笔前兜底重建），返回 `(prev_bbox, new_bbox)`。
+    pub fn render_interactive_into(
+        &mut self,
+        canvas_w: u32,
+        canvas_h: u32,
+        fallback_prev_bbox: Option<(u32, u32, u32, u32)>,
+        out_canvas_argb: &mut [u32],
+    ) -> Option<(Option<(u32, u32, u32, u32)>, (u32, u32, u32, u32))> {
+        let asset = self.asset.as_ref()?;
+        let prev_bbox = self
+            .last_rendered_bbox
+            .or_else(|| self.gbuffer.as_ref().map(|g| g.bbox))
+            .or(fallback_prev_bbox);
+        self.gbuffer = None;
+        let paint_opt = if self.paint_has_pixels {
+            Some(self.composited_paint.as_slice())
+        } else {
+            None
+        };
+        let new_bbox = render_scene3d_frame_interactive_into(
+            asset,
+            paint_opt,
+            self.paint_width,
+            self.paint_height,
+            &self.params,
+            canvas_w,
+            canvas_h,
+            prev_bbox,
+            out_canvas_argb,
+            &mut self.depth_scratch,
+        );
+        self.last_rendered_bbox = Some(new_bbox);
+        Some((prev_bbox, new_bbox))
     }
 
     /// 相机/光照/描边未变时，用缓存 G-Buffer 微秒级重合成 `out_canvas_argb`。
@@ -498,7 +582,7 @@ impl Scene3dLayerState {
         let rect = dirty_canvas_rect.unwrap_or(gb.bbox);
         recomposite_scene3d_from_gbuffer(
             gb,
-            Some(self.composited_paint.as_slice()),
+            self.active_paint_slice(),
             self.paint_width,
             self.paint_height,
             &self.params,
@@ -640,6 +724,7 @@ impl Scene3dLayerState {
 
         let mut composited = Vec::new();
         composite_paint_sublayers(&paint_layers, paint_width, paint_height, None, &mut composited);
+        let paint_has_pixels = composited.iter().any(|&p| (p >> 24) != 0);
 
         let mut state = Self {
             asset_id: data.asset_id,
@@ -657,7 +742,10 @@ impl Scene3dLayerState {
             paint_layers,
             active_paint_layer_id,
             composited_paint: Arc::new(composited),
+            paint_has_pixels,
             gbuffer: None,
+            last_rendered_bbox: None,
+            depth_scratch: Vec::new(),
             active_proxy: None,
         };
 
@@ -1346,7 +1434,7 @@ impl crate::core_state::CoreState {
                 );
             }
         }
-        doc.rerender_3d_layer_full(&layer_id, false);
+        doc.rerender_3d_layer_interactive(&layer_id, false);
         Ok(())
     }
 
@@ -1376,7 +1464,7 @@ impl crate::core_state::CoreState {
             })
             .ok_or("未找到 3D 图层")?;
 
-        let changed = {
+        let (changed, need_gbuffer) = {
             let doc = self.active_doc_mut();
             let Some(idx) = doc.layer_index(&layer_id) else {
                 return Err("未找到 3D 图层".to_string());
@@ -1394,13 +1482,20 @@ impl crate::core_state::CoreState {
                 pan_x,
                 pan_y,
             );
-            s3d.params.camera != before.params.camera
+            (
+                s3d.params.camera != before.params.camera,
+                s3d.gbuffer
+                    .as_ref()
+                    .is_none_or(|g| g.surface.primitives.is_empty()),
+            )
         };
-        if changed {
+        if changed || need_gbuffer {
             let doc = self.active_doc_mut();
-            doc.rerender_3d_layer_full(&layer_id, true);
-            doc.push_scene3d_meta_undo(layer_id, before, history_limit);
-            self.schedule_thumbnail_refresh();
+            doc.rerender_3d_layer_full(&layer_id, changed);
+            if changed {
+                doc.push_scene3d_meta_undo(layer_id, before, history_limit);
+                self.schedule_thumbnail_refresh();
+            }
         }
         Ok(())
     }
@@ -1624,6 +1719,7 @@ impl crate::core_state::CoreState {
     }
 
     pub fn scene3d_rasterize_layer(&mut self, layer_id: &str) -> Result<(), String> {
+        self.flush_pending_scene3d_interactive_render();
         let target_id = if layer_id.trim().is_empty() {
             self.active_doc().selected_layer_id.clone()
         } else {

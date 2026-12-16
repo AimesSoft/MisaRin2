@@ -1721,7 +1721,7 @@ fn resolve_scene3d_lighting(
     resolve_anime_lighting(&ap, cam_dir)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct RasterVert {
     view_pos: Vec3,
     screen_xy: Vec2,
@@ -1735,32 +1735,260 @@ struct RasterVert {
     head_mask: f32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct OutlineRasterVert {
     screen_xy: Vec2,
     depth: f32,
     mask: f32,
 }
 
-/// 完整渲染一帧 3D 图层，并输出紧凑 Surface G-Buffer 与整幅画布 ARGB8888 像素。
-pub fn render_scene3d_frame(
+const SCENE3D_BAND_H: u32 = 16;
+
+const VIS_MISS: u32 = u32::MAX;
+const VIS_OUTLINE: u32 = u32::MAX - 1;
+
+struct BandVisScratch {
+    depth: Vec<f32>,
+    tri_id: Vec<u32>,
+    w0: Vec<f32>,
+    w1: Vec<f32>,
+}
+
+impl BandVisScratch {
+    fn new() -> Self {
+        Self {
+            depth: Vec::new(),
+            tri_id: Vec::new(),
+            w0: Vec::new(),
+            w1: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn reset(&mut self, len: usize) {
+        if self.depth.len() < len {
+            self.depth.resize(len, f32::INFINITY);
+            self.tri_id.resize(len, VIS_MISS);
+            self.w0.resize(len, 0.0);
+            self.w1.resize(len, 0.0);
+        }
+        self.depth[..len].fill(f32::INFINITY);
+        self.tri_id[..len].fill(VIS_MISS);
+    }
+}
+
+thread_local! {
+    static SCENE3D_BAND_SCRATCH: std::cell::RefCell<BandVisScratch> =
+        std::cell::RefCell::new(BandVisScratch::new());
+}
+
+/// 填充单个 Y-band 的 L2 驻留 Visibility Buffer：
+/// Pass 1 正面表面深度+可见性（零着色开销），Pass 2 Inverted-Hull 描边 Early-Z。
+#[inline]
+fn rasterize_band_visibility(
+    band_idx: u32,
+    prepared: &PreparedScene3dFrame,
+    binned: &BinnedSceneTriangles,
+    scratch: &mut BandVisScratch,
+) -> usize {
+    let (bx0, by0, bw, bh) = prepared.bbox;
+    let ly_start = band_idx * SCENE3D_BAND_H;
+    let ly_end = (ly_start + SCENE3D_BAND_H).min(bh);
+    if ly_start >= ly_end {
+        return 0;
+    }
+    let rows_in_band = (ly_end - ly_start) as usize;
+    let band_pixels = rows_in_band * (bw as usize);
+    scratch.reset(band_pixels);
+
+    let py_start = by0 + ly_start;
+    let py_end = by0 + ly_end;
+    let band_depth = &mut scratch.depth[..band_pixels];
+    let band_tri = &mut scratch.tri_id[..band_pixels];
+    let band_w0 = &mut scratch.w0[..band_pixels];
+    let band_w1 = &mut scratch.w1[..band_pixels];
+
+    // Pass 1：正面表面深度与可见性写入（零着色开销）
+    for &tri_idx in &binned.surf_bins[band_idx as usize] {
+        let tri = &binned.surf_tris[tri_idx as usize];
+        let vs = &prepared.draw_prims[tri.p_idx as usize].verts;
+        let d0 = vs[tri.i0 as usize].depth;
+        let d1 = vs[tri.i1 as usize].depth;
+        let d2 = vs[tri.i2 as usize].depth;
+
+        let y0_c = tri.min_y.max(py_start as i32);
+        let y1_c = tri.max_y.min(py_end as i32 - 1);
+        let fx_start = tri.min_x as f32 + 0.5;
+
+        for py in y0_c..=y1_c {
+            let fy = py as f32 + 0.5;
+            let local_row = (py as u32 - py_start) * bw;
+            let mut w0 = ((tri.sx1 - fx_start) * (tri.sy2 - fy)
+                - (tri.sx2 - fx_start) * (tri.sy1 - fy))
+                * tri.inv_area;
+            let mut w1 = ((tri.sx2 - fx_start) * (tri.sy0 - fy)
+                - (tri.sx0 - fx_start) * (tri.sy2 - fy))
+                * tri.inv_area;
+            let mut entered = false;
+
+            for px in tri.min_x..=tri.max_x {
+                let w2 = 1.0 - w0 - w1;
+                if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+                    entered = true;
+                    let z = w0 * d0 + w1 * d1 + w2 * d2;
+                    if z >= -1.0 && z <= 1.0 {
+                        let di = (local_row + (px as u32 - bx0)) as usize;
+                        if z < band_depth[di] {
+                            band_depth[di] = z;
+                            band_tri[di] = tri_idx;
+                            band_w0[di] = w0;
+                            band_w1[di] = w1;
+                        }
+                    }
+                } else if entered {
+                    break;
+                }
+                w0 += tri.dw0_dx;
+                w1 += tri.dw1_dx;
+            }
+        }
+    }
+
+    // Pass 2：Inverted-Hull 描边（利用正面深度 Early-Z 拒绝 95%+ 内部像素）
+    if prepared.outline_px > 0.05 {
+        for &tri_idx in &binned.outline_bins[band_idx as usize] {
+            let tri = &binned.outline_tris[tri_idx as usize];
+            let y0_c = tri.min_y.max(py_start as i32);
+            let y1_c = tri.max_y.min(py_end as i32 - 1);
+            let fx_start = tri.min_x as f32 + 0.5;
+
+            for py in y0_c..=y1_c {
+                let fy = py as f32 + 0.5;
+                let local_row = (py as u32 - py_start) * bw;
+                let mut w0 = ((tri.sx1 - fx_start) * (tri.sy2 - fy)
+                    - (tri.sx2 - fx_start) * (tri.sy1 - fy))
+                    * tri.inv_area;
+                let mut w1 = ((tri.sx2 - fx_start) * (tri.sy0 - fy)
+                    - (tri.sx0 - fx_start) * (tri.sy2 - fy))
+                    * tri.inv_area;
+                let mut entered = false;
+
+                for px in tri.min_x..=tri.max_x {
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
+                        entered = true;
+                        let z = w0 * tri.d0 + w1 * tri.d1 + w2 * tri.d2;
+                        if z >= -1.0 && z <= 1.0 {
+                            let di = (local_row + (px as u32 - bx0)) as usize;
+                            if z < band_depth[di] {
+                                band_depth[di] = z;
+                                band_tri[di] = VIS_OUTLINE;
+                            }
+                        }
+                    } else if entered {
+                        break;
+                    }
+                    w0 += tri.dw0_dx;
+                    w1 += tri.dw1_dx;
+                }
+            }
+        }
+    }
+
+    band_pixels
+}
+
+struct PrimDrawData {
+    is_head: bool,
+    double_sided: bool,
+    texture_index: Option<usize>,
+    base_color_factor: [f32; 4],
+    verts: Vec<RasterVert>,
+    outline_verts: Vec<OutlineRasterVert>,
+}
+
+struct PreparedScene3dFrame {
+    cam: CameraMatrices,
+    lighting: ResolvedAnimeLighting,
+    head_center_world: Vec3,
+    head_forward: Vec3,
+    outline_px: f32,
+    r_dot_l: f32,
+    sdf_edge: f32,
+    guide_ys: [f32; 4],
+    guide_opacity: f32,
+    sphere_strength: f32,
+    bbox: (u32, u32, u32, u32),
+    draw_prims: Vec<PrimDrawData>,
+    surface: Option<TransformedSurfaceCache>,
+}
+
+#[derive(Clone, Copy)]
+struct BinnedSurfTri {
+    p_idx: u32,
+    i0: u32,
+    i1: u32,
+    i2: u32,
+    sx0: f32,
+    sy0: f32,
+    sx1: f32,
+    sy1: f32,
+    sx2: f32,
+    sy2: f32,
+    inv_area: f32,
+    dw0_dx: f32,
+    dw1_dx: f32,
+    normal_sign: f32,
+    min_x: i32,
+    max_x: i32,
+    min_y: i32,
+    max_y: i32,
+}
+
+#[derive(Clone, Copy)]
+struct BinnedOutlineTri {
+    sx0: f32,
+    sy0: f32,
+    sx1: f32,
+    sy1: f32,
+    sx2: f32,
+    sy2: f32,
+    d0: f32,
+    d1: f32,
+    d2: f32,
+    inv_area: f32,
+    dw0_dx: f32,
+    dw1_dx: f32,
+    min_x: i32,
+    max_x: i32,
+    min_y: i32,
+    max_y: i32,
+}
+
+struct BinnedSceneTriangles {
+    surf_tris: Vec<BinnedSurfTri>,
+    surf_bins: Vec<Vec<u32>>,
+    outline_tris: Vec<BinnedOutlineTri>,
+    outline_bins: Vec<Vec<u32>>,
+}
+
+/// 预处理当前帧的相机、视角形变 Morph、光照、并行顶点变换与紧凑屏幕包围盒。
+/// 当 `build_surface == false`（交互拖拽快速路径）时完全跳过 `TransformedSurfaceCache` 分配与索引拷贝。
+fn prepare_scene3d_frame(
     asset: &Scene3dAsset,
-    paint_composited: Option<&[u32]>,
-    tex_w: u32,
-    tex_h: u32,
     params: &Scene3dRenderParams,
-    canvas_w: u32,
-    canvas_h: u32,
-) -> Scene3dFrameOutput {
-    let cw = canvas_w.max(1);
-    let ch = canvas_h.max(1);
+    cw: u32,
+    ch: u32,
+    build_surface: bool,
+) -> PreparedScene3dFrame {
     let cam = compute_camera_matrices(&params.camera, cw, ch);
     let model_scale = params.camera.model_scale.clamp(0.1, 10.0);
     let model_mat = Mat4::from_scale(Vec3::splat(model_scale));
 
     // 1. 计算视角形变 Morph Weights（如资产包含 vd_* 形态键）
-    let head_center_world = model_mat.transform_point3(asset.head_info.center);
+    let head_center_world = asset.head_info.center * model_scale;
     let head_radius_world = (asset.head_info.radius * model_scale).max(0.05);
+    let inv_head_radius = 1.0 / head_radius_world;
     let head_forward = asset.head_info.forward.normalize_or_zero();
     let head_right = asset.head_info.right.normalize_or_zero();
     let head_up = asset.head_info.up.normalize_or_zero();
@@ -1811,7 +2039,7 @@ pub fn render_scene3d_frame(
         }
     }
 
-    // 2. 光照与描边参数
+    // 2. 光照与描边参数（将循环不变量全部提到顶点循环外）
     let lighting = resolve_scene3d_lighting(params, cam.cam_dir);
     let wf = cw as f32;
     let hf = ch as f32;
@@ -1820,84 +2048,75 @@ pub fn render_scene3d_frame(
     } else {
         0.0
     };
+    let outline_enabled = outline_px > 0.05;
+    let half_fov_tan = (cam.fov_rad * 0.5).tan();
+    let outline_world_scale = if outline_enabled {
+        (2.0 * half_fov_tan * outline_px) / hf.max(1.0)
+    } else {
+        0.0
+    };
+    let view_rot = Mat3::from_mat4(cam.view);
+    let has_head = asset.head_info.has_head;
 
-    // 3. 变换所有顶点并同步计算紧凑屏幕包围盒 bbox
-    struct PrimDrawData {
-        is_head: bool,
-        double_sided: bool,
-        texture_index: Option<usize>,
-        base_color_factor: [f32; 4],
-        verts: Vec<RasterVert>,
-        outline_verts: Vec<OutlineRasterVert>,
-    }
-
+    // 3. 变换所有顶点并同步计算紧凑屏幕包围盒 bbox（顶点数 >= 1024 时自动启用 Rayon 并行）
     let mut draw_prims = Vec::with_capacity(asset.primitives.len());
-    let mut surface_prims = Vec::with_capacity(asset.primitives.len());
+    let mut surface_prims = if build_surface {
+        Vec::with_capacity(asset.primitives.len())
+    } else {
+        Vec::new()
+    };
     let mut min_sx = f32::INFINITY;
     let mut min_sy = f32::INFINITY;
     let mut max_sx = f32::NEG_INFINITY;
     let mut max_sy = f32::NEG_INFINITY;
 
-    let view_rot = Mat3::from_mat4(cam.view);
-
     for prim in &asset.primitives {
-        let active_morphs: Vec<(&MorphTargetData, f32)> = if morph_weights.is_empty() {
+        let mut active_morphs: Vec<(&str, &MorphTargetData, f32)> = if morph_weights.is_empty() {
             Vec::new()
         } else {
             morph_weights
                 .iter()
                 .filter_map(|(name, &wt)| {
                     if wt.abs() > 1e-4 {
-                        prim.morphs.get(name).map(|m| (m, wt))
+                        prim.morphs.get(name).map(|m| (name.as_str(), m, wt))
                     } else {
                         None
                     }
                 })
                 .collect()
         };
+        // 按名称排序确保浮点累加顺序严格确定，避免 HashMap 随机迭代顺序引起 1 ULP 抖动
+        if active_morphs.len() > 1 {
+            active_morphs.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        }
 
         let vcount = prim.positions.len();
-        let mut verts = Vec::with_capacity(vcount);
-        let mut outline_verts = if outline_px > 0.05 {
-            Vec::with_capacity(vcount)
-        } else {
-            Vec::new()
-        };
-
-        let mut positions_local = Vec::with_capacity(vcount);
-        let mut positions_world = Vec::with_capacity(vcount);
-        let mut normals_local = Vec::with_capacity(vcount);
-        let mut normals_world = Vec::with_capacity(vcount);
-        let mut screen_xy = Vec::with_capacity(vcount);
-        let mut inv_w_vec = Vec::with_capacity(vcount);
-        let mut depths_vec = Vec::with_capacity(vcount);
-
-        for i in 0..vcount {
+        let prim_is_head = prim.is_head;
+        let transform_one = |i: usize| -> (RasterVert, OutlineRasterVert, (f32, f32, f32, f32)) {
             let mut lp = prim.positions[i];
             let mut ln = prim.normals[i];
-            for &(md, wt) in &active_morphs {
+            for &(_, md, wt) in &active_morphs {
                 lp += md.positions[i] * wt;
                 ln += md.normals[i] * wt;
             }
             ln = ln.normalize_or_zero();
-            let wp = model_mat.transform_point3(lp);
+            let wp = lp * model_scale;
             let wn = ln; // 统一正等比缩放 model_scale，法线方向不变
 
             let head_local = {
                 let d = wp - head_center_world;
                 Vec3::new(d.dot(head_right), d.dot(head_up), d.dot(head_forward))
             };
-            let head_norm_pos = head_local / head_radius_world;
-            let head_mask = if !asset.head_info.has_head {
+            let head_norm_pos = head_local * inv_head_radius;
+            let head_mask = if !has_head {
                 0.0
-            } else if prim.is_head {
+            } else if prim_is_head {
                 1.0
             } else {
                 1.0 - smoothstep(1.05, 1.55, head_norm_pos.length())
             };
 
             let view_pos = cam.view.transform_point3(wp);
-
             let clip = cam.proj * Vec4::new(view_pos.x, view_pos.y, view_pos.z, 1.0);
             let inv_w = if clip.w.abs() > 1e-6 {
                 1.0 / clip.w
@@ -1910,17 +2129,20 @@ pub fn render_scene3d_frame(
             let sx = (ndc_x * 0.5 + 0.5) * wf;
             let sy = (0.5 - ndc_y * 0.5) * hf;
 
+            let mut bmin_x = f32::INFINITY;
+            let mut bmin_y = f32::INFINITY;
+            let mut bmax_x = f32::NEG_INFINITY;
+            let mut bmax_y = f32::NEG_INFINITY;
             if view_pos.z < -0.02 && sx.is_finite() && sy.is_finite() {
-                min_sx = min_sx.min(sx);
-                min_sy = min_sy.min(sy);
-                max_sx = max_sx.max(sx);
-                max_sy = max_sy.max(sy);
+                bmin_x = sx;
+                bmin_y = sy;
+                bmax_x = sx;
+                bmax_y = sy;
             }
 
-            let sxy = Vec2::new(sx, sy);
-            verts.push(RasterVert {
+            let rv = RasterVert {
                 view_pos,
-                screen_xy: sxy,
+                screen_xy: Vec2::new(sx, sy),
                 inv_w,
                 depth,
                 local_pos: lp,
@@ -1929,22 +2151,12 @@ pub fn render_scene3d_frame(
                 uv: prim.uvs[i],
                 head_norm_pos,
                 head_mask,
-            });
+            };
 
-            positions_local.push(lp);
-            positions_world.push(wp);
-            normals_local.push(ln);
-            normals_world.push(wn);
-            screen_xy.push(sxy);
-            inv_w_vec.push(inv_w);
-            depths_vec.push(depth);
-
-            if outline_px > 0.05 {
+            let ov = if outline_enabled {
                 let omask = prim.outline_masks[i];
                 let sn_view = (view_rot * prim.smooth_normals[i]).normalize_or_zero();
-                let world_per_px =
-                    (2.0 * (-view_pos.z).max(0.15) * (cam.fov_rad * 0.5).tan()) / hf.max(1.0);
-                let extrude = outline_px * world_per_px * omask;
+                let extrude = (-view_pos.z).max(0.15) * outline_world_scale * omask;
                 let out_view = view_pos
                     + Vec3::new(
                         sn_view.x * extrude,
@@ -1960,17 +2172,157 @@ pub fn render_scene3d_frame(
                 let osx = (out_clip.x * o_inv_w * 0.5 + 0.5) * wf;
                 let osy = (0.5 - out_clip.y * o_inv_w * 0.5) * hf;
                 if out_view.z < -0.02 && osx.is_finite() && osy.is_finite() {
-                    min_sx = min_sx.min(osx);
-                    min_sy = min_sy.min(osy);
-                    max_sx = max_sx.max(osx);
-                    max_sy = max_sy.max(osy);
+                    bmin_x = bmin_x.min(osx);
+                    bmin_y = bmin_y.min(osy);
+                    bmax_x = bmax_x.max(osx);
+                    bmax_y = bmax_y.max(osy);
                 }
-                outline_verts.push(OutlineRasterVert {
+                OutlineRasterVert {
                     screen_xy: Vec2::new(osx, osy),
                     depth: out_clip.z * o_inv_w + 0.00018,
                     mask: omask,
-                });
+                }
+            } else {
+                OutlineRasterVert::default()
+            };
+
+            (rv, ov, (bmin_x, bmin_y, bmax_x, bmax_y))
+        };
+
+        let mut verts = vec![RasterVert::default(); vcount];
+        let mut outline_verts = if outline_enabled {
+            vec![OutlineRasterVert::default(); vcount]
+        } else {
+            Vec::new()
+        };
+
+        #[cfg(not(target_family = "wasm"))]
+        let (p_min_x, p_min_y, p_max_x, p_max_y) = if vcount >= 1024 {
+            const CHUNK: usize = 256;
+            if outline_enabled {
+                verts
+                    .par_chunks_mut(CHUNK)
+                    .zip(outline_verts.par_chunks_mut(CHUNK))
+                    .enumerate()
+                    .map(|(ci, (v_chunk, o_chunk))| {
+                        let base = ci * CHUNK;
+                        let mut lx0 = f32::INFINITY;
+                        let mut ly0 = f32::INFINITY;
+                        let mut lx1 = f32::NEG_INFINITY;
+                        let mut ly1 = f32::NEG_INFINITY;
+                        for k in 0..v_chunk.len() {
+                            let (rv, ov, (x0, y0, x1, y1)) = transform_one(base + k);
+                            v_chunk[k] = rv;
+                            o_chunk[k] = ov;
+                            lx0 = lx0.min(x0);
+                            ly0 = ly0.min(y0);
+                            lx1 = lx1.max(x1);
+                            ly1 = ly1.max(y1);
+                        }
+                        (lx0, ly0, lx1, ly1)
+                    })
+                    .reduce(
+                        || (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY),
+                        |a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)),
+                    )
+            } else {
+                verts
+                    .par_chunks_mut(CHUNK)
+                    .enumerate()
+                    .map(|(ci, v_chunk)| {
+                        let base = ci * CHUNK;
+                        let mut lx0 = f32::INFINITY;
+                        let mut ly0 = f32::INFINITY;
+                        let mut lx1 = f32::NEG_INFINITY;
+                        let mut ly1 = f32::NEG_INFINITY;
+                        for k in 0..v_chunk.len() {
+                            let (rv, _, (x0, y0, x1, y1)) = transform_one(base + k);
+                            v_chunk[k] = rv;
+                            lx0 = lx0.min(x0);
+                            ly0 = ly0.min(y0);
+                            lx1 = lx1.max(x1);
+                            ly1 = ly1.max(y1);
+                        }
+                        (lx0, ly0, lx1, ly1)
+                    })
+                    .reduce(
+                        || (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY),
+                        |a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)),
+                    )
             }
+        } else {
+            let mut lx0 = f32::INFINITY;
+            let mut ly0 = f32::INFINITY;
+            let mut lx1 = f32::NEG_INFINITY;
+            let mut ly1 = f32::NEG_INFINITY;
+            for i in 0..vcount {
+                let (rv, ov, (x0, y0, x1, y1)) = transform_one(i);
+                verts[i] = rv;
+                if outline_enabled {
+                    outline_verts[i] = ov;
+                }
+                lx0 = lx0.min(x0);
+                ly0 = ly0.min(y0);
+                lx1 = lx1.max(x1);
+                ly1 = ly1.max(y1);
+            }
+            (lx0, ly0, lx1, ly1)
+        };
+
+        #[cfg(target_family = "wasm")]
+        let (p_min_x, p_min_y, p_max_x, p_max_y) = {
+            let mut lx0 = f32::INFINITY;
+            let mut ly0 = f32::INFINITY;
+            let mut lx1 = f32::NEG_INFINITY;
+            let mut ly1 = f32::NEG_INFINITY;
+            for i in 0..vcount {
+                let (rv, ov, (x0, y0, x1, y1)) = transform_one(i);
+                verts[i] = rv;
+                if outline_enabled {
+                    outline_verts[i] = ov;
+                }
+                lx0 = lx0.min(x0);
+                ly0 = ly0.min(y0);
+                lx1 = lx1.max(x1);
+                ly1 = ly1.max(y1);
+            }
+            (lx0, ly0, lx1, ly1)
+        };
+
+        min_sx = min_sx.min(p_min_x);
+        min_sy = min_sy.min(p_min_y);
+        max_sx = max_sx.max(p_max_x);
+        max_sy = max_sy.max(p_max_y);
+
+        if build_surface {
+            let mut positions_local = Vec::with_capacity(vcount);
+            let mut positions_world = Vec::with_capacity(vcount);
+            let mut normals_local = Vec::with_capacity(vcount);
+            let mut normals_world = Vec::with_capacity(vcount);
+            let mut screen_xy = Vec::with_capacity(vcount);
+            let mut inv_w_vec = Vec::with_capacity(vcount);
+            let mut depths_vec = Vec::with_capacity(vcount);
+            for rv in &verts {
+                positions_local.push(rv.local_pos);
+                positions_world.push(rv.world_pos);
+                normals_local.push(rv.world_normal);
+                normals_world.push(rv.world_normal);
+                screen_xy.push(rv.screen_xy);
+                inv_w_vec.push(rv.inv_w);
+                depths_vec.push(rv.depth);
+            }
+            surface_prims.push(TransformedPrimitiveCache {
+                double_sided: prim.double_sided,
+                positions_local,
+                positions_world,
+                normals_local,
+                normals_world,
+                uvs: prim.uvs.clone(),
+                screen_xy,
+                inv_w: inv_w_vec,
+                depths: depths_vec,
+                indices: prim.indices.clone(),
+            });
         }
 
         draw_prims.push(PrimDrawData {
@@ -1981,66 +2333,22 @@ pub fn render_scene3d_frame(
             verts,
             outline_verts,
         });
-        surface_prims.push(TransformedPrimitiveCache {
-            double_sided: prim.double_sided,
-            positions_local,
-            positions_world,
-            normals_local,
-            normals_world,
-            uvs: prim.uvs.clone(),
-            screen_xy,
-            inv_w: inv_w_vec,
-            depths: depths_vec,
-            indices: prim.indices.clone(),
-        });
     }
 
-    let surface = TransformedSurfaceCache {
-        primitives: surface_prims,
-        view: cam.view,
-        proj: cam.proj,
-        view_proj: cam.view_proj,
-        model_mat,
-        cam_pos: cam.cam_pos,
-        canvas_w: cw,
-        canvas_h: ch,
+    let surface = if build_surface {
+        Some(TransformedSurfaceCache {
+            primitives: surface_prims,
+            view: cam.view,
+            proj: cam.proj,
+            view_proj: cam.view_proj,
+            model_mat,
+            cam_pos: cam.cam_pos,
+            canvas_w: cw,
+            canvas_h: ch,
+        })
+    } else {
+        None
     };
-
-    // 模型完全在画布外时直接返回空 bbox，零 G-Buffer 分配
-    if !min_sx.is_finite()
-        || !min_sy.is_finite()
-        || max_sx < 0.0
-        || max_sy < 0.0
-        || min_sx >= wf
-        || min_sy >= hf
-    {
-        let gbuffer = Scene3dGBuffer {
-            canvas_w: cw,
-            canvas_h: ch,
-            bbox: (0, 0, 0, 0),
-            pixels: Vec::new(),
-            surface,
-        };
-        return Scene3dFrameOutput {
-            canvas_w: cw,
-            canvas_h: ch,
-            bbox: (0, 0, 0, 0),
-            canvas_argb: vec![0u32; (cw as usize) * (ch as usize)],
-            gbuffer,
-        };
-    }
-
-    let bx0 = (min_sx.floor() as i32 - 2).clamp(0, cw as i32 - 1) as u32;
-    let by0 = (min_sy.floor() as i32 - 2).clamp(0, ch as i32 - 1) as u32;
-    let bx1 = (max_sx.ceil() as i32 + 2).clamp(bx0 as i32 + 1, cw as i32) as u32;
-    let by1 = (max_sy.ceil() as i32 + 2).clamp(by0 as i32 + 1, ch as i32) as u32;
-    let bw = bx1 - bx0;
-    let bh = by1 - by0;
-    let bbox = (bx0, by0, bw, bh);
-
-    // 4. 仅按紧凑 bbox 分配 G-Buffer 与深度缓冲，并按 Y 条带并行光栅化
-    let mut gb_pixels = vec![Scene3dGBufferPixel::default(); (bw as usize) * (bh as usize)];
-    let mut depth_buf = vec![f32::INFINITY; (bw as usize) * (bh as usize)];
 
     let head_fwd_xz = Vec3::new(head_forward.x, 0.0, head_forward.z + 1e-4).normalize_or_zero();
     let head_right_xz = Vec3::new(head_right.x + 1e-4, 0.0, head_right.z).normalize_or_zero();
@@ -2063,106 +2371,80 @@ pub fn render_scene3d_frame(
         0.0
     };
 
-    let band_h = 32u32;
-    let num_bands = (bh + band_h - 1) / band_h;
+    let bbox = if !min_sx.is_finite()
+        || !min_sy.is_finite()
+        || max_sx < 0.0
+        || max_sy < 0.0
+        || min_sx >= wf
+        || min_sy >= hf
+    {
+        (0, 0, 0, 0)
+    } else {
+        let bx0 = (min_sx.floor() as i32 - 2).clamp(0, cw as i32 - 1) as u32;
+        let by0 = (min_sy.floor() as i32 - 2).clamp(0, ch as i32 - 1) as u32;
+        let bx1 = (max_sx.ceil() as i32 + 2).clamp(bx0 as i32 + 1, cw as i32) as u32;
+        let by1 = (max_sy.ceil() as i32 + 2).clamp(by0 as i32 + 1, ch as i32) as u32;
+        (bx0, by0, bx1 - bx0, by1 - by0)
+    };
 
-    let rasterize_band = |band_idx: u32,
-                          band_gb: &mut [Scene3dGBufferPixel],
-                          band_depth: &mut [f32]| {
-        let ly_start = band_idx * band_h;
-        let ly_end = (ly_start + band_h).min(bh);
-        if ly_start >= ly_end {
-            return;
-        }
-        let py_start = by0 + ly_start;
-        let py_end = by0 + ly_end;
+    PreparedScene3dFrame {
+        cam,
+        lighting,
+        head_center_world,
+        head_forward,
+        outline_px,
+        r_dot_l,
+        sdf_edge,
+        guide_ys,
+        guide_opacity,
+        sphere_strength,
+        bbox,
+        draw_prims,
+        surface,
+    }
+}
 
-        // Pass 1: Inverted-Hull 描边
-        if outline_px > 0.05 {
-            let outline_argb = params.outline_argb | 0xFF00_0000;
-            for (p_idx, pdata) in draw_prims.iter().enumerate() {
-                let indices = &asset.primitives[p_idx].indices;
-                let ovs = &pdata.outline_verts;
-                for tri in indices.chunks_exact(3) {
-                    let v0 = ovs[tri[0] as usize];
-                    let v1 = ovs[tri[1] as usize];
-                    let v2 = ovs[tri[2] as usize];
-                    if v0.mask + v1.mask + v2.mask < 0.05 {
-                        continue;
-                    }
-                    let sx0 = v0.screen_xy.x;
-                    let sy0 = v0.screen_xy.y;
-                    let sx1 = v1.screen_xy.x;
-                    let sy1 = v1.screen_xy.y;
-                    let sx2 = v2.screen_xy.x;
-                    let sy2 = v2.screen_xy.y;
+/// 单遍预处理全部可见三角形并按 32px Y-band 分桶，避免每个条带重复遍历全模型三角形。
+fn build_binned_triangles(
+    asset: &Scene3dAsset,
+    prepared: &PreparedScene3dFrame,
+) -> BinnedSceneTriangles {
+    let (bx0, by0, bw, bh) = prepared.bbox;
+    let bx1 = bx0 + bw;
+    let by1 = by0 + bh;
+    let num_bands = ((bh + SCENE3D_BAND_H - 1) / SCENE3D_BAND_H) as usize;
+    let outline_enabled = prepared.outline_px > 0.05;
 
-                    // 屏幕 Y 向下：CCW 正面 area < 0，背面（Inverted Hull）area > 0
-                    let area = (sx1 - sx0) * (sy2 - sy0) - (sx2 - sx0) * (sy1 - sy0);
-                    if area <= 1e-4 {
-                        continue;
-                    }
-                    let min_y = sy0.min(sy1).min(sy2).floor() as i32;
-                    let max_y = sy0.max(sy1).max(sy2).ceil() as i32;
-                    if max_y < py_start as i32 || min_y >= py_end as i32 {
-                        continue;
-                    }
-                    let min_x = (sx0.min(sx1).min(sx2).floor() as i32).max(bx0 as i32);
-                    let max_x = (sx0.max(sx1).max(sx2).ceil() as i32).min(bx1 as i32 - 1);
-                    if min_x > max_x {
-                        continue;
-                    }
-                    let inv_area = 1.0 / area;
-                    let y0_c = min_y.max(py_start as i32);
-                    let y1_c = max_y.min(py_end as i32 - 1);
+    let total_tris: usize = asset.primitives.iter().map(|p| p.indices.len() / 3).sum();
+    let mut surf_tris = Vec::with_capacity(total_tris / 2 + 16);
+    let mut surf_bins = vec![Vec::<u32>::new(); num_bands];
+    let mut outline_tris = if outline_enabled {
+        Vec::with_capacity(total_tris / 2 + 16)
+    } else {
+        Vec::new()
+    };
+    let mut outline_bins = if outline_enabled {
+        vec![Vec::<u32>::new(); num_bands]
+    } else {
+        Vec::new()
+    };
 
-                    for py in y0_c..=y1_c {
-                        let fy = py as f32 + 0.5;
-                        let local_row = (py as u32 - py_start) * bw;
-                        for px in min_x..=max_x {
-                            let fx = px as f32 + 0.5;
-                            let w0 = ((sx1 - fx) * (sy2 - fy) - (sx2 - fx) * (sy1 - fy)) * inv_area;
-                            let w1 = ((sx2 - fx) * (sy0 - fy) - (sx0 - fx) * (sy2 - fy)) * inv_area;
-                            let w2 = 1.0 - w0 - w1;
-                            if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
-                                let z = w0 * v0.depth + w1 * v1.depth + w2 * v2.depth;
-                                if z < -1.0 || z > 1.0 {
-                                    continue;
-                                }
-                                let di = (local_row + (px as u32 - bx0)) as usize;
-                                if z < band_depth[di] {
-                                    band_depth[di] = z;
-                                    let slot = &mut band_gb[di];
-                                    slot.hit = 1;
-                                    slot.is_outline = 1;
-                                    slot.depth = z;
-                                    slot.outline_argb = outline_argb;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    for (p_idx, pdata) in prepared.draw_prims.iter().enumerate() {
+        let indices = &asset.primitives[p_idx].indices;
+        let vs = &pdata.verts;
+        let ovs = &pdata.outline_verts;
+        let double_sided = pdata.double_sided;
 
-        // Pass 2: 表面 G-Buffer 填充
-        for (p_idx, pdata) in draw_prims.iter().enumerate() {
-            let indices = &asset.primitives[p_idx].indices;
-            let vs = &pdata.verts;
-            let tex = pdata.texture_index.and_then(|ti| asset.textures.get(ti));
-            let bcf = Vec3::new(
-                pdata.base_color_factor[0],
-                pdata.base_color_factor[1],
-                pdata.base_color_factor[2],
-            );
+        for tri in indices.chunks_exact(3) {
+            let i0 = tri[0];
+            let i1 = tri[1];
+            let i2 = tri[2];
 
-            for tri in indices.chunks_exact(3) {
-                let v0 = vs[tri[0] as usize];
-                let v1 = vs[tri[1] as usize];
-                let v2 = vs[tri[2] as usize];
-                if v0.view_pos.z >= -0.02 || v1.view_pos.z >= -0.02 || v2.view_pos.z >= -0.02 {
-                    continue;
-                }
+            // 1. 表面三角形预处理 + Y-band 分桶
+            let v0 = &vs[i0 as usize];
+            let v1 = &vs[i1 as usize];
+            let v2 = &vs[i2 as usize];
+            if v0.view_pos.z < -0.02 && v1.view_pos.z < -0.02 && v2.view_pos.z < -0.02 {
                 let sx0 = v0.screen_xy.x;
                 let sy0 = v0.screen_xy.y;
                 let sx1 = v1.screen_xy.x;
@@ -2172,268 +2454,599 @@ pub fn render_scene3d_frame(
 
                 let area = (sx1 - sx0) * (sy2 - sy0) - (sx2 - sx0) * (sy1 - sy0);
                 let is_backface = area > 0.0;
-                if area.abs() <= 1e-4 {
-                    continue;
-                }
-                if is_backface && !pdata.double_sided {
-                    continue;
-                }
-
-                let min_y = sy0.min(sy1).min(sy2).floor() as i32;
-                let max_y = sy0.max(sy1).max(sy2).ceil() as i32;
-                if max_y < py_start as i32 || min_y >= py_end as i32 {
-                    continue;
-                }
-                let min_x = (sx0.min(sx1).min(sx2).floor() as i32).max(bx0 as i32);
-                let max_x = (sx0.max(sx1).max(sx2).ceil() as i32).min(bx1 as i32 - 1);
-                if min_x > max_x {
-                    continue;
-                }
-
-                let inv_area = 1.0 / area;
-                let y0_c = min_y.max(py_start as i32);
-                let y1_c = max_y.min(py_end as i32 - 1);
-                let normal_sign = if is_backface { -1.0 } else { 1.0 };
-
-                for py in y0_c..=y1_c {
-                    let fy = py as f32 + 0.5;
-                    let local_row = (py as u32 - py_start) * bw;
-                    for px in min_x..=max_x {
-                        let fx = px as f32 + 0.5;
-                        let w0 = ((sx1 - fx) * (sy2 - fy) - (sx2 - fx) * (sy1 - fy)) * inv_area;
-                        let w1 = ((sx2 - fx) * (sy0 - fy) - (sx0 - fx) * (sy2 - fy)) * inv_area;
-                        let w2 = 1.0 - w0 - w1;
-                        if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
-                            continue;
-                        }
-                        let z = w0 * v0.depth + w1 * v1.depth + w2 * v2.depth;
-                        if z < -1.0 || z > 1.0 {
-                            continue;
-                        }
-                        let di = (local_row + (px as u32 - bx0)) as usize;
-                        if z >= band_depth[di] {
-                            continue;
-                        }
-                        band_depth[di] = z;
-
-                        // 透视校正插值
-                        let pw0 = w0 * v0.inv_w;
-                        let pw1 = w1 * v1.inv_w;
-                        let pw2 = w2 * v2.inv_w;
-                        let inv_pw = 1.0 / (pw0 + pw1 + pw2).max(1e-8);
-                        let b0 = pw0 * inv_pw;
-                        let b1 = pw1 * inv_pw;
-                        let b2 = pw2 * inv_pw;
-
-                        let lpos = v0.local_pos * b0 + v1.local_pos * b1 + v2.local_pos * b2;
-                        let wpos = v0.world_pos * b0 + v1.world_pos * b1 + v2.world_pos * b2;
-                        let n_raw = ((v0.world_normal * b0
-                            + v1.world_normal * b1
-                            + v2.world_normal * b2)
-                            * normal_sign)
-                            .normalize_or_zero();
-                        let uv = v0.uv * b0 + v1.uv * b1 + v2.uv * b2;
-                        let hnp =
-                            v0.head_norm_pos * b0 + v1.head_norm_pos * b1 + v2.head_norm_pos * b2;
-                        let hmask = v0.head_mask * b0 + v1.head_mask * b1 + v2.head_mask * b2;
-
-                        // 底模反照率
-                        let default_clay = Vec3::ONE;
-                        let albedo = if !params.show_shading {
-                            if params.show_base_texture {
-                                if let Some(t) = tex {
-                                    (t.sample_bilinear_rgb(uv) * bcf).clamp(Vec3::ZERO, Vec3::ONE)
-                                } else {
-                                    (default_clay * bcf).clamp(Vec3::ZERO, Vec3::ONE)
-                                }
-                            } else {
-                                Vec3::ONE
+                if area.abs() > 1e-4 && (!is_backface || double_sided) {
+                    let min_x = (sx0.min(sx1).min(sx2).floor() as i32).max(bx0 as i32);
+                    let max_x = (sx0.max(sx1).max(sx2).ceil() as i32).min(bx1 as i32 - 1);
+                    if min_x <= max_x {
+                        let min_y = (sy0.min(sy1).min(sy2).floor() as i32).max(by0 as i32);
+                        let max_y = (sy0.max(sy1).max(sy2).ceil() as i32).min(by1 as i32 - 1);
+                        if min_y <= max_y {
+                            let inv_area = 1.0 / area;
+                            let dw0_dx = (sy1 - sy2) * inv_area;
+                            let dw1_dx = (sy2 - sy0) * inv_area;
+                            let tri_idx = surf_tris.len() as u32;
+                            surf_tris.push(BinnedSurfTri {
+                                p_idx: p_idx as u32,
+                                i0,
+                                i1,
+                                i2,
+                                sx0,
+                                sy0,
+                                sx1,
+                                sy1,
+                                sx2,
+                                sy2,
+                                inv_area,
+                                dw0_dx,
+                                dw1_dx,
+                                normal_sign: if is_backface { -1.0 } else { 1.0 },
+                                min_x,
+                                max_x,
+                                min_y,
+                                max_y,
+                            });
+                            let b0 = ((min_y as u32) - by0) / SCENE3D_BAND_H;
+                            let b1 = ((max_y as u32) - by0) / SCENE3D_BAND_H;
+                            for bin in &mut surf_bins[b0 as usize..=b1 as usize] {
+                                bin.push(tri_idx);
                             }
-                        } else if params.shading_mode == Scene3dShadingMode::Sketch {
-                            Vec3::new(0.96, 0.965, 0.975)
-                        } else if params.show_base_texture {
-                            if let Some(t) = tex {
-                                (t.sample_bilinear_rgb(uv) * bcf).clamp(Vec3::ZERO, Vec3::ONE)
-                            } else {
-                                (default_clay * bcf).clamp(Vec3::ZERO, Vec3::ONE)
-                            }
-                        } else {
-                            default_clay
-                        };
-
-                        // 前脸区域遮罩与 Face SDF
-                        let face_front = if asset.head_info.has_head && hmask > 0.01 {
-                            smoothstep(0.45, 0.82, hmask)
-                                * smoothstep(0.05, 0.38, hnp.z)
-                                * (1.0 - smoothstep(0.78, 1.02, hnp.x.abs()))
-                                * (1.0 - smoothstep(0.88, 1.12, hnp.y.abs()))
-                        } else {
-                            0.0
-                        };
-
-                        let n_shade = if face_front > 1e-3 && sphere_strength > 1e-3 {
-                            let sphere_n = (wpos - head_center_world).normalize_or_zero();
-                            let anime_face_n =
-                                sphere_n.lerp(head_forward, 0.28).normalize_or_zero();
-                            n_raw
-                                .lerp(anime_face_n, (face_front * sphere_strength).clamp(0.0, 1.0))
-                                .normalize_or_zero()
-                        } else {
-                            n_raw
-                        };
-
-                        let view_v = (cam.cam_pos - wpos).normalize_or_zero();
-                        let ndotv = n_raw.dot(view_v).clamp(0.0, 1.0);
-                        let ndl = n_shade.dot(lighting.key_dir);
-                        let fresnel = (1.0 - n_shade.dot(view_v).clamp(0.0, 1.0)).powf(3.4);
-                        let rim_mask =
-                            fresnel * smoothstep(-0.15, 0.45, ndl) * lighting.rim_strength;
-                        let sec_rim = if lighting.secondary_rim_strength > 1e-3 {
-                            let ndl2 = n_shade.dot(lighting.secondary_rim_dir);
-                            fresnel
-                                * smoothstep(-0.15, 0.45, ndl2)
-                                * lighting.secondary_rim_strength
-                        } else {
-                            0.0
-                        };
-
-                        // 将着色拆分为线性乘性光 light_rgb 与加性光 add_rgb，确保 G-Buffer 重合成完全一致
-                        let (light_rgb, add_rgb) = if !params.show_shading {
-                            (Vec3::ONE, Vec3::ZERO)
-                        } else {
-                            match params.shading_mode {
-                                Scene3dShadingMode::Cel => {
-                                    let body_lit = smoothstep(
-                                        lighting.cel_threshold - 0.06,
-                                        lighting.cel_threshold + 0.06,
-                                        ndl,
-                                    );
-                                    let combined_lit = if face_front > 1e-3 {
-                                        let face_u = (hnp.x * 0.55 + 0.5).clamp(0.0, 1.0);
-                                        let face_v = (hnp.y * 0.50 + 0.52).clamp(0.0, 1.0);
-                                        let sdf_u = if r_dot_l > 0.0 { face_u } else { 1.0 - face_u };
-                                        let sdf_thr = sample_face_sdf(
-                                            &asset.face_sdf,
-                                            asset.face_sdf_size,
-                                            sdf_u,
-                                            face_v,
-                                        );
-                                        let face_lit =
-                                            smoothstep(sdf_edge - 0.045, sdf_edge + 0.045, sdf_thr);
-                                        body_lit + (face_lit - body_lit) * face_front
-                                    } else {
-                                        body_lit
-                                    };
-                                    let dark_l =
-                                        lighting.shadow_color * (0.90 + 0.16 * (n_raw.y * 0.5 + 0.5));
-                                    let mul = dark_l.lerp(lighting.key_color, combined_lit);
-                                    let add = lighting.rim_color
-                                        * rim_mask
-                                        * (1.0 - face_front * 0.52)
-                                        + lighting.secondary_rim_color
-                                            * sec_rim
-                                            * (1.0 - face_front * 0.45);
-                                    (mul, add)
-                                }
-                                Scene3dShadingMode::Sketch => {
-                                    let soft = smoothstep(-0.7, 0.85, ndl) * 0.14 + 0.86;
-                                    let edge = (1.0 - ndotv).powf(2.5);
-                                    let mul = Vec3::splat(soft);
-                                    let add = -Vec3::new(0.06, 0.07, 0.09) * edge;
-                                    (mul, add)
-                                }
-                                Scene3dShadingMode::Sculpt => {
-                                    let half_l = ndl * 0.5 + 0.5;
-                                    let term = smoothstep(0.32, 0.68, half_l);
-                                    let cool = lighting
-                                        .shadow_color
-                                        .lerp(Vec3::new(0.55, 0.58, 0.68), 0.4);
-                                    let mul = cool.lerp(lighting.key_color, term);
-                                    let bounce =
-                                        Vec3::new(0.10, 0.09, 0.11) * (-n_raw.y).clamp(0.0, 1.0);
-                                    let add = bounce
-                                        + lighting.rim_color * rim_mask * 0.45
-                                        + lighting.secondary_rim_color * sec_rim * 0.40;
-                                    (mul, add)
-                                }
-                                Scene3dShadingMode::Shaded => {
-                                    let diff = ndl.max(0.0);
-                                    let hemi = n_raw.y * 0.5 + 0.5;
-                                    let amb_c = lighting
-                                        .shadow_color
-                                        .lerp(Vec3::new(0.88, 0.90, 0.94), hemi * 0.45)
-                                        * (0.35 + 0.45 * params.ambient_strength.clamp(0.0, 1.0));
-                                    let mul = amb_c + lighting.key_color * (diff * 0.88);
-                                    let half_v = (lighting.key_dir + view_v).normalize_or_zero();
-                                    let spec = n_raw.dot(half_v).max(0.0).powf(32.0) * 0.18;
-                                    let add = lighting.key_color * spec
-                                        + lighting.rim_color * rim_mask * 0.35
-                                        + lighting.secondary_rim_color * sec_rim * 0.30;
-                                    (mul, add)
-                                }
-                            }
-                        };
-
-                        // 参考线计算（支持外置 PNG 贴图与程序化结构/块面回退）
-                        let guide_argb = if params.guide_mode != Scene3dGuideMode::Off
-                            && guide_opacity > 1e-4
-                        {
-                            evaluate_guide_argb(
-                                asset,
-                                params.guide_mode,
-                                guide_opacity,
-                                uv,
-                                lpos,
-                                n_raw,
-                                hnp,
-                                face_front,
-                                pdata.is_head,
-                                guide_ys,
-                            )
-                        } else {
-                            0
-                        };
-
-                        let slot = &mut band_gb[di];
-                        slot.hit = 1;
-                        slot.is_outline = 0;
-                        slot.base_rgb = [
-                            (albedo.x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
-                            (albedo.y.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
-                            (albedo.z.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
-                        ];
-                        slot.u = uv.x;
-                        slot.v = uv.y;
-                        slot.depth = z;
-                        slot.ndotv = ndotv;
-                        slot.light_rgb = light_rgb.to_array();
-                        slot.add_rgb = add_rgb.to_array();
-                        slot.guide_argb = guide_argb;
-                        slot.outline_argb = 0;
+                        }
                     }
+                }
+            }
+
+            // 2. Inverted-Hull 描边三角形预处理 + Y-band 分桶
+            if outline_enabled {
+                let ov0 = ovs[i0 as usize];
+                let ov1 = ovs[i1 as usize];
+                let ov2 = ovs[i2 as usize];
+                if ov0.mask + ov1.mask + ov2.mask >= 0.05 {
+                    let sx0 = ov0.screen_xy.x;
+                    let sy0 = ov0.screen_xy.y;
+                    let sx1 = ov1.screen_xy.x;
+                    let sy1 = ov1.screen_xy.y;
+                    let sx2 = ov2.screen_xy.x;
+                    let sy2 = ov2.screen_xy.y;
+
+                    // 屏幕 Y 向下：CCW 正面 area < 0，背面（Inverted Hull）area > 0
+                    let area = (sx1 - sx0) * (sy2 - sy0) - (sx2 - sx0) * (sy1 - sy0);
+                    if area > 1e-4 {
+                        let min_x = (sx0.min(sx1).min(sx2).floor() as i32).max(bx0 as i32);
+                        let max_x = (sx0.max(sx1).max(sx2).ceil() as i32).min(bx1 as i32 - 1);
+                        if min_x <= max_x {
+                            let min_y = (sy0.min(sy1).min(sy2).floor() as i32).max(by0 as i32);
+                            let max_y = (sy0.max(sy1).max(sy2).ceil() as i32).min(by1 as i32 - 1);
+                            if min_y <= max_y {
+                                let inv_area = 1.0 / area;
+                                let dw0_dx = (sy1 - sy2) * inv_area;
+                                let dw1_dx = (sy2 - sy0) * inv_area;
+                                let tri_idx = outline_tris.len() as u32;
+                                outline_tris.push(BinnedOutlineTri {
+                                    sx0,
+                                    sy0,
+                                    sx1,
+                                    sy1,
+                                    sx2,
+                                    sy2,
+                                    d0: ov0.depth,
+                                    d1: ov1.depth,
+                                    d2: ov2.depth,
+                                    inv_area,
+                                    dw0_dx,
+                                    dw1_dx,
+                                    min_x,
+                                    max_x,
+                                    min_y,
+                                    max_y,
+                                });
+                                let b0 = ((min_y as u32) - by0) / SCENE3D_BAND_H;
+                                let b1 = ((max_y as u32) - by0) / SCENE3D_BAND_H;
+                                for bin in &mut outline_bins[b0 as usize..=b1 as usize] {
+                                    bin.push(tri_idx);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    BinnedSceneTriangles {
+        surf_tris,
+        surf_bins,
+        outline_tris,
+        outline_bins,
+    }
+}
+
+/// 单像素表面属性着色求值（被完整 G-Buffer 渲染与交互快速渲染严格共用，保证逐像素 100% 一致）。
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn evaluate_surface_pixel(
+    asset: &Scene3dAsset,
+    params: &Scene3dRenderParams,
+    prepared: &PreparedScene3dFrame,
+    pdata: &PrimDrawData,
+    tex: Option<&DecodedTexture>,
+    bcf: Vec3,
+    v0: &RasterVert,
+    v1: &RasterVert,
+    v2: &RasterVert,
+    w0: f32,
+    w1: f32,
+    w2: f32,
+    normal_sign: f32,
+    need_uv: bool,
+) -> ([u8; 3], Vec2, f32, [f32; 3], [f32; 3], u32) {
+    // 透视校正插值
+    let pw0 = w0 * v0.inv_w;
+    let pw1 = w1 * v1.inv_w;
+    let pw2 = w2 * v2.inv_w;
+    let inv_pw = 1.0 / (pw0 + pw1 + pw2).max(1e-8);
+    let b0 = pw0 * inv_pw;
+    let b1 = pw1 * inv_pw;
+    let b2 = pw2 * inv_pw;
+
+    let want_guide = params.guide_mode != Scene3dGuideMode::Off && prepared.guide_opacity > 1e-4;
+    let wpos = v0.world_pos * b0 + v1.world_pos * b1 + v2.world_pos * b2;
+    let n_raw = ((v0.world_normal * b0 + v1.world_normal * b1 + v2.world_normal * b2)
+        * normal_sign)
+        .normalize_or_zero();
+    let uv = if need_uv || want_guide || params.show_base_texture {
+        v0.uv * b0 + v1.uv * b1 + v2.uv * b2
+    } else {
+        Vec2::ZERO
+    };
+    let (hnp, hmask) = if asset.head_info.has_head && (params.show_shading || want_guide) {
+        (
+            v0.head_norm_pos * b0 + v1.head_norm_pos * b1 + v2.head_norm_pos * b2,
+            v0.head_mask * b0 + v1.head_mask * b1 + v2.head_mask * b2,
+        )
+    } else {
+        (Vec3::ZERO, 0.0)
+    };
+
+    // 底模反照率
+    let default_clay = Vec3::ONE;
+    let albedo = if !params.show_shading {
+        if params.show_base_texture {
+            if let Some(t) = tex {
+                (t.sample_bilinear_rgb(uv) * bcf).clamp(Vec3::ZERO, Vec3::ONE)
+            } else {
+                (default_clay * bcf).clamp(Vec3::ZERO, Vec3::ONE)
+            }
+        } else {
+            Vec3::ONE
+        }
+    } else if params.shading_mode == Scene3dShadingMode::Sketch {
+        Vec3::new(0.96, 0.965, 0.975)
+    } else if params.show_base_texture {
+        if let Some(t) = tex {
+            (t.sample_bilinear_rgb(uv) * bcf).clamp(Vec3::ZERO, Vec3::ONE)
+        } else {
+            (default_clay * bcf).clamp(Vec3::ZERO, Vec3::ONE)
+        }
+    } else {
+        default_clay
+    };
+
+    // 前脸区域遮罩与 Face SDF
+    let face_front = if asset.head_info.has_head
+        && hmask > 0.01
+        && (params.show_shading || want_guide)
+    {
+        smoothstep(0.45, 0.82, hmask)
+            * smoothstep(0.05, 0.38, hnp.z)
+            * (1.0 - smoothstep(0.78, 1.02, hnp.x.abs()))
+            * (1.0 - smoothstep(0.88, 1.12, hnp.y.abs()))
+    } else {
+        0.0
+    };
+
+    let view_v = (prepared.cam.cam_pos - wpos).normalize_or_zero();
+    let ndotv = n_raw.dot(view_v).clamp(0.0, 1.0);
+
+    // 将着色拆分为线性乘性光 light_rgb 与加性光 add_rgb，确保 G-Buffer 重合成与交互直写完全一致
+    let (light_rgb, add_rgb) = if !params.show_shading {
+        (Vec3::ONE, Vec3::ZERO)
+    } else {
+        let lighting = &prepared.lighting;
+        let n_shade = if face_front > 1e-3 && prepared.sphere_strength > 1e-3 {
+            let sphere_n = (wpos - prepared.head_center_world).normalize_or_zero();
+            let anime_face_n = sphere_n
+                .lerp(prepared.head_forward, 0.28)
+                .normalize_or_zero();
+            n_raw
+                .lerp(
+                    anime_face_n,
+                    (face_front * prepared.sphere_strength).clamp(0.0, 1.0),
+                )
+                .normalize_or_zero()
+        } else {
+            n_raw
+        };
+        let ndl = n_shade.dot(lighting.key_dir);
+
+        match params.shading_mode {
+            Scene3dShadingMode::Sketch => {
+                let soft = smoothstep(-0.7, 0.85, ndl) * 0.14 + 0.86;
+                let edge = (1.0 - ndotv).powf(2.5);
+                let mul = Vec3::splat(soft);
+                let add = -Vec3::new(0.06, 0.07, 0.09) * edge;
+                (mul, add)
+            }
+            mode => {
+                let ndl_rim = if lighting.rim_strength > 1e-4 {
+                    smoothstep(-0.15, 0.45, ndl) * lighting.rim_strength
+                } else {
+                    0.0
+                };
+                let ndl_sec = if lighting.secondary_rim_strength > 1e-3 {
+                    let ndl2 = n_shade.dot(lighting.secondary_rim_dir);
+                    smoothstep(-0.15, 0.45, ndl2) * lighting.secondary_rim_strength
+                } else {
+                    0.0
+                };
+                let (rim_mask, sec_rim) = if ndl_rim > 0.0 || ndl_sec > 0.0 {
+                    let one_minus_ndv = 1.0 - n_shade.dot(view_v).clamp(0.0, 1.0);
+                    let fresnel = if one_minus_ndv > 1e-5 {
+                        one_minus_ndv.powf(3.4)
+                    } else {
+                        0.0
+                    };
+                    (fresnel * ndl_rim, fresnel * ndl_sec)
+                } else {
+                    (0.0, 0.0)
+                };
+
+                match mode {
+                    Scene3dShadingMode::Cel => {
+                        let body_lit = smoothstep(
+                            lighting.cel_threshold - 0.06,
+                            lighting.cel_threshold + 0.06,
+                            ndl,
+                        );
+                        let combined_lit = if face_front > 1e-3 {
+                            let face_u = (hnp.x * 0.55 + 0.5).clamp(0.0, 1.0);
+                            let face_v = (hnp.y * 0.50 + 0.52).clamp(0.0, 1.0);
+                            let sdf_u = if prepared.r_dot_l > 0.0 {
+                                face_u
+                            } else {
+                                1.0 - face_u
+                            };
+                            let sdf_thr = sample_face_sdf(
+                                &asset.face_sdf,
+                                asset.face_sdf_size,
+                                sdf_u,
+                                face_v,
+                            );
+                            let face_lit = smoothstep(
+                                prepared.sdf_edge - 0.045,
+                                prepared.sdf_edge + 0.045,
+                                sdf_thr,
+                            );
+                            body_lit + (face_lit - body_lit) * face_front
+                        } else {
+                            body_lit
+                        };
+                        let dark_l =
+                            lighting.shadow_color * (0.90 + 0.16 * (n_raw.y * 0.5 + 0.5));
+                        let mul = dark_l.lerp(lighting.key_color, combined_lit);
+                        let add = lighting.rim_color * rim_mask * (1.0 - face_front * 0.52)
+                            + lighting.secondary_rim_color * sec_rim * (1.0 - face_front * 0.45);
+                        (mul, add)
+                    }
+                    Scene3dShadingMode::Sculpt => {
+                        let half_l = ndl * 0.5 + 0.5;
+                        let term = smoothstep(0.32, 0.68, half_l);
+                        let cool = lighting
+                            .shadow_color
+                            .lerp(Vec3::new(0.55, 0.58, 0.68), 0.4);
+                        let mul = cool.lerp(lighting.key_color, term);
+                        let bounce =
+                            Vec3::new(0.10, 0.09, 0.11) * (-n_raw.y).clamp(0.0, 1.0);
+                        let add = bounce
+                            + lighting.rim_color * rim_mask * 0.45
+                            + lighting.secondary_rim_color * sec_rim * 0.40;
+                        (mul, add)
+                    }
+                    Scene3dShadingMode::Shaded => {
+                        let diff = ndl.max(0.0);
+                        let hemi = n_raw.y * 0.5 + 0.5;
+                        let amb_c = lighting
+                            .shadow_color
+                            .lerp(Vec3::new(0.88, 0.90, 0.94), hemi * 0.45)
+                            * (0.35 + 0.45 * params.ambient_strength.clamp(0.0, 1.0));
+                        let mul = amb_c + lighting.key_color * (diff * 0.88);
+                        let half_v = (lighting.key_dir + view_v).normalize_or_zero();
+                        let nh = n_raw.dot(half_v).max(0.0);
+                        let nh2 = nh * nh;
+                        let nh4 = nh2 * nh2;
+                        let nh8 = nh4 * nh4;
+                        let nh16 = nh8 * nh8;
+                        let spec = (nh16 * nh16) * 0.18;
+                        let add = lighting.key_color * spec
+                            + lighting.rim_color * rim_mask * 0.35
+                            + lighting.secondary_rim_color * sec_rim * 0.30;
+                        (mul, add)
+                    }
+                    Scene3dShadingMode::Sketch => unreachable!(),
                 }
             }
         }
     };
 
+    // 参考线计算（支持外置 PNG 贴图与程序化结构/块面回退）
+    let guide_argb = if want_guide {
+        let lpos = v0.local_pos * b0 + v1.local_pos * b1 + v2.local_pos * b2;
+        evaluate_guide_argb(
+            asset,
+            params.guide_mode,
+            prepared.guide_opacity,
+            uv,
+            lpos,
+            n_raw,
+            hnp,
+            face_front,
+            pdata.is_head,
+            prepared.guide_ys,
+        )
+    } else {
+        0
+    };
+
+    let base_rgb = [
+        (albedo.x.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+        (albedo.y.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+        (albedo.z.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+    ];
+
+    (
+        base_rgb,
+        uv,
+        ndotv,
+        light_rgb.to_array(),
+        add_rgb.to_array(),
+        guide_argb,
+    )
+}
+
+#[inline]
+fn shade_surface_components(
+    base_rgb: [u8; 3],
+    light_rgb: [f32; 3],
+    add_rgb: [f32; 3],
+    guide_argb: u32,
+    paint_rgba: [f32; 4],
+    guide_above: bool,
+) -> u32 {
+    let mut rgb = [
+        base_rgb[0] as f32 * (1.0 / 255.0),
+        base_rgb[1] as f32 * (1.0 / 255.0),
+        base_rgb[2] as f32 * (1.0 / 255.0),
+    ];
+    let has_guide = (guide_argb >> 24) != 0;
+    let guide_rgba = if has_guide {
+        unpack_argb_f32(guide_argb)
+    } else {
+        [0.0; 4]
+    };
+
+    if !guide_above && has_guide {
+        rgb = blend_rgb_over(rgb, guide_rgba);
+    }
+    if paint_rgba[3] > 1e-4 {
+        rgb = blend_rgb_over(rgb, paint_rgba);
+    }
+    if guide_above && has_guide {
+        rgb = blend_rgb_over(rgb, guide_rgba);
+    }
+
+    let r = (rgb[0] * light_rgb[0] + add_rgb[0]).clamp(0.0, 1.0);
+    let gr = (rgb[1] * light_rgb[1] + add_rgb[1]).clamp(0.0, 1.0);
+    let b = (rgb[2] * light_rgb[2] + add_rgb[2]).clamp(0.0, 1.0);
+    0xFF00_0000
+        | (((r * 255.0 + 0.5) as u32) << 16)
+        | (((gr * 255.0 + 0.5) as u32) << 8)
+        | ((b * 255.0 + 0.5) as u32)
+}
+
+/// 仅清零 `prev_bbox \ new_bbox` 差集区域的旧像素（重叠区域在条带光栅化开始前由并行线程原地清零）。
+fn clear_bbox_difference(
+    out_canvas_argb: &mut [u32],
+    cw: u32,
+    ch: u32,
+    prev_bbox: Option<(u32, u32, u32, u32)>,
+    new_bbox: (u32, u32, u32, u32),
+) {
+    let Some((ox, oy, ow, oh)) = prev_bbox else {
+        return;
+    };
+    if ow == 0 || oh == 0 {
+        return;
+    }
+    let px0 = ox.min(cw);
+    let py0 = oy.min(ch);
+    let px1 = ox.saturating_add(ow).min(cw);
+    let py1 = oy.saturating_add(oh).min(ch);
+    if px0 >= px1 || py0 >= py1 {
+        return;
+    }
+
+    let (nx, ny, nw, nh) = new_bbox;
+    if nw == 0 || nh == 0 {
+        for py in py0..py1 {
+            let row = (py as usize) * (cw as usize);
+            out_canvas_argb[row + px0 as usize..row + px1 as usize].fill(0);
+        }
+        return;
+    }
+
+    let bx0 = nx.min(cw);
+    let by0 = ny.min(ch);
+    let bx1 = nx.saturating_add(nw).min(cw);
+    let by1 = ny.saturating_add(nh).min(ch);
+
+    // Top strip: py0 .. min(py1, by0)
+    let top_end = py1.min(by0);
+    for py in py0..top_end {
+        let row = (py as usize) * (cw as usize);
+        out_canvas_argb[row + px0 as usize..row + px1 as usize].fill(0);
+    }
+    // Bottom strip: max(py0, by1) .. py1
+    let bot_start = py0.max(by1);
+    for py in bot_start..py1 {
+        let row = (py as usize) * (cw as usize);
+        out_canvas_argb[row + px0 as usize..row + px1 as usize].fill(0);
+    }
+    // Left / right strips on overlapping rows
+    let mid_start = py0.max(by0);
+    let mid_end = py1.min(by1);
+    if mid_start < mid_end {
+        let left_end = px1.min(bx0);
+        let right_start = px0.max(bx1);
+        for py in mid_start..mid_end {
+            let row = (py as usize) * (cw as usize);
+            if px0 < left_end {
+                out_canvas_argb[row + px0 as usize..row + left_end as usize].fill(0);
+            }
+            if right_start < px1 {
+                out_canvas_argb[row + right_start as usize..row + px1 as usize].fill(0);
+            }
+        }
+    }
+}
+
+/// 完整渲染一帧 3D 图层，并输出紧凑 Surface G-Buffer 与整幅画布 ARGB8888 像素。
+pub fn render_scene3d_frame(
+    asset: &Scene3dAsset,
+    paint_composited: Option<&[u32]>,
+    tex_w: u32,
+    tex_h: u32,
+    params: &Scene3dRenderParams,
+    canvas_w: u32,
+    canvas_h: u32,
+) -> Scene3dFrameOutput {
+    let cw = canvas_w.max(1);
+    let ch = canvas_h.max(1);
+    let mut prepared = prepare_scene3d_frame(asset, params, cw, ch, true);
+    let surface = prepared.surface.take().unwrap();
+    let (_, _, bw, bh) = prepared.bbox;
+
+    // 模型完全在画布外时直接返回空 bbox，零 G-Buffer 分配
+    if bw == 0 || bh == 0 {
+        let gbuffer = Scene3dGBuffer {
+            canvas_w: cw,
+            canvas_h: ch,
+            bbox: (0, 0, 0, 0),
+            pixels: Vec::new(),
+            surface,
+        };
+        return Scene3dFrameOutput {
+            canvas_w: cw,
+            canvas_h: ch,
+            bbox: (0, 0, 0, 0),
+            canvas_argb: vec![0u32; (cw as usize) * (ch as usize)],
+            gbuffer,
+        };
+    }
+
+    let bbox = prepared.bbox;
+    let binned = build_binned_triangles(asset, &prepared);
+    let outline_argb = params.outline_argb | 0xFF00_0000;
+
+    // 4. 仅按紧凑 bbox 分配 G-Buffer，并按 Y-band 复用线程局部 L2 驻留 Visibility Buffer 并行光栅化
+    let mut gb_pixels = vec![Scene3dGBufferPixel::default(); (bw as usize) * (bh as usize)];
+
+    let band_h = SCENE3D_BAND_H;
+    let num_bands = (bh + band_h - 1) / band_h;
+
+    let shade_band_gbuffer = |band_idx: u32, band_gb: &mut [Scene3dGBufferPixel]| {
+        SCENE3D_BAND_SCRATCH.with(|cell| {
+            let mut scratch = cell.borrow_mut();
+            let band_pixels = rasterize_band_visibility(band_idx, &prepared, &binned, &mut scratch);
+            if band_pixels == 0 {
+                return;
+            }
+            // Pass 3：仅对每个可见像素执行恰好一次着色写入 G-Buffer
+            for di in 0..band_pixels {
+                let tid = scratch.tri_id[di];
+                if tid == VIS_MISS {
+                    continue;
+                }
+                let z = scratch.depth[di];
+                if tid == VIS_OUTLINE {
+                    let slot = &mut band_gb[di];
+                    slot.hit = 1;
+                    slot.is_outline = 1;
+                    slot.depth = z;
+                    slot.outline_argb = outline_argb;
+                    continue;
+                }
+                let tri = &binned.surf_tris[tid as usize];
+                let pdata = &prepared.draw_prims[tri.p_idx as usize];
+                let vs = &pdata.verts;
+                let v0 = &vs[tri.i0 as usize];
+                let v1 = &vs[tri.i1 as usize];
+                let v2 = &vs[tri.i2 as usize];
+                let tex = pdata.texture_index.and_then(|ti| asset.textures.get(ti));
+                let bcf = Vec3::new(
+                    pdata.base_color_factor[0],
+                    pdata.base_color_factor[1],
+                    pdata.base_color_factor[2],
+                );
+                let w0 = scratch.w0[di];
+                let w1 = scratch.w1[di];
+                let w2 = 1.0 - w0 - w1;
+                let (base_rgb, uv, ndotv, light_rgb, add_rgb, guide_argb) = evaluate_surface_pixel(
+                    asset,
+                    params,
+                    &prepared,
+                    pdata,
+                    tex,
+                    bcf,
+                    v0,
+                    v1,
+                    v2,
+                    w0,
+                    w1,
+                    w2,
+                    tri.normal_sign,
+                    true,
+                );
+                let slot = &mut band_gb[di];
+                slot.hit = 1;
+                slot.is_outline = 0;
+                slot.base_rgb = base_rgb;
+                slot.u = uv.x;
+                slot.v = uv.y;
+                slot.depth = z;
+                slot.ndotv = ndotv;
+                slot.light_rgb = light_rgb;
+                slot.add_rgb = add_rgb;
+                slot.guide_argb = guide_argb;
+                slot.outline_argb = 0;
+            }
+        });
+    };
+
+    let band_len = (band_h as usize) * (bw as usize);
     #[cfg(not(target_family = "wasm"))]
     {
-        let band_len = (band_h as usize) * (bw as usize);
         gb_pixels
             .par_chunks_mut(band_len)
-            .zip(depth_buf.par_chunks_mut(band_len))
             .enumerate()
-            .for_each(|(idx, (gb, db))| {
-                rasterize_band(idx as u32, gb, db);
+            .for_each(|(idx, gb)| {
+                shade_band_gbuffer(idx as u32, gb);
             });
     }
     #[cfg(target_family = "wasm")]
     {
-        let band_len = (band_h as usize) * (bw as usize);
         for idx in 0..num_bands as usize {
             let s = idx * band_len;
             let e = (s + band_len).min(gb_pixels.len());
-            rasterize_band(idx as u32, &mut gb_pixels[s..e], &mut depth_buf[s..e]);
+            shade_band_gbuffer(idx as u32, &mut gb_pixels[s..e]);
         }
     }
     let _ = num_bands;
@@ -2464,6 +3077,160 @@ pub fn render_scene3d_frame(
         canvas_argb,
         gbuffer,
     }
+}
+
+/// 交互旋转/缩放/平移无损快速渲染：
+/// - 跳过 `TransformedSurfaceCache` 与 `Scene3dGBuffer`（64B/px）构建；
+/// - 原地复用调用方 `out_canvas_argb`，仅清零 `prev_bbox \ new_bbox` 差集并在每条 Y-band
+///   内通过线程局部 L2 驻留 Visibility Buffer 消除 overdraw 着色、直写最终 ARGB8888 像素；
+/// - 与 `render_scene3d_frame` 共用完全一致的着色数学，逐像素 100% 无损等价；
+/// - 当 `paint_composited` 为 `None` 时完全跳过 UV 自绘层纹理采样；
+/// - 返回本帧可见屏幕包围盒 `(x, y, w, h)`。
+#[allow(clippy::too_many_arguments)]
+pub fn render_scene3d_frame_interactive_into(
+    asset: &Scene3dAsset,
+    paint_composited: Option<&[u32]>,
+    tex_w: u32,
+    tex_h: u32,
+    params: &Scene3dRenderParams,
+    canvas_w: u32,
+    canvas_h: u32,
+    prev_bbox: Option<(u32, u32, u32, u32)>,
+    out_canvas_argb: &mut [u32],
+    _depth_scratch: &mut Vec<f32>,
+) -> (u32, u32, u32, u32) {
+    let cw = canvas_w.max(1);
+    let ch = canvas_h.max(1);
+    let total = (cw as usize).saturating_mul(ch as usize);
+    if total == 0 || out_canvas_argb.len() < total {
+        return (0, 0, 0, 0);
+    }
+
+    let prepared = prepare_scene3d_frame(asset, params, cw, ch, false);
+    let (bx0, by0, bw, bh) = prepared.bbox;
+    if bw == 0 || bh == 0 {
+        clear_bbox_difference(out_canvas_argb, cw, ch, prev_bbox, (0, 0, 0, 0));
+        return (0, 0, 0, 0);
+    }
+
+    clear_bbox_difference(out_canvas_argb, cw, ch, prev_bbox, prepared.bbox);
+
+    let binned = build_binned_triangles(asset, &prepared);
+    let outline_argb = params.outline_argb | 0xFF00_0000;
+    let guide_above = params.guide_above_paint;
+    let paint_valid = paint_composited.filter(|p| {
+        tex_w > 0 && tex_h > 0 && p.len() >= (tex_w as usize).saturating_mul(tex_h as usize)
+    });
+    let need_uv = paint_valid.is_some();
+
+    let band_h = SCENE3D_BAND_H;
+    let num_bands = (bh + band_h - 1) / band_h;
+    let by1 = by0 + bh;
+    let cw_usize = cw as usize;
+    let bw_usize = bw as usize;
+    let bx0_usize = bx0 as usize;
+
+    let rasterize_band_direct = |band_idx: u32, band_canvas: &mut [u32]| {
+        SCENE3D_BAND_SCRATCH.with(|cell| {
+            let mut scratch = cell.borrow_mut();
+            let band_pixels = rasterize_band_visibility(band_idx, &prepared, &binned, &mut scratch);
+            if band_pixels == 0 {
+                return;
+            }
+            let rows_in_band = band_pixels / bw_usize;
+            let band_tri = &scratch.tri_id[..band_pixels];
+            let band_w0 = &scratch.w0[..band_pixels];
+            let band_w1 = &scratch.w1[..band_pixels];
+
+            // Pass 3：单遍顺序扫描条带内像素，未命中写 0、描边写描边色、命中仅着色 1 次直写画布
+            for r in 0..rows_in_band {
+                let local_row = r * bw_usize;
+                let out_row =
+                    &mut band_canvas[r * cw_usize + bx0_usize..r * cw_usize + bx0_usize + bw_usize];
+                for lx in 0..bw_usize {
+                    let di = local_row + lx;
+                    let tid = band_tri[di];
+                    if tid == VIS_MISS {
+                        out_row[lx] = 0;
+                        continue;
+                    }
+                    if tid == VIS_OUTLINE {
+                        out_row[lx] = outline_argb;
+                        continue;
+                    }
+                    let tri = &binned.surf_tris[tid as usize];
+                    let pdata = &prepared.draw_prims[tri.p_idx as usize];
+                    let vs = &pdata.verts;
+                    let v0 = &vs[tri.i0 as usize];
+                    let v1 = &vs[tri.i1 as usize];
+                    let v2 = &vs[tri.i2 as usize];
+                    let tex = pdata.texture_index.and_then(|ti| asset.textures.get(ti));
+                    let bcf = Vec3::new(
+                        pdata.base_color_factor[0],
+                        pdata.base_color_factor[1],
+                        pdata.base_color_factor[2],
+                    );
+                    let w0 = band_w0[di];
+                    let w1 = band_w1[di];
+                    let w2 = 1.0 - w0 - w1;
+                    let (base_rgb, uv, _ndotv, light_rgb, add_rgb, guide_argb) =
+                        evaluate_surface_pixel(
+                            asset,
+                            params,
+                            &prepared,
+                            pdata,
+                            tex,
+                            bcf,
+                            v0,
+                            v1,
+                            v2,
+                            w0,
+                            w1,
+                            w2,
+                            tri.normal_sign,
+                            need_uv,
+                        );
+                    let paint_rgba = match paint_valid {
+                        Some(p) => sample_argb_bilinear_premul(p, tex_w, tex_h, uv.x, uv.y),
+                        None => [0.0; 4],
+                    };
+                    out_row[lx] = shade_surface_components(
+                        base_rgb,
+                        light_rgb,
+                        add_rgb,
+                        guide_argb,
+                        paint_rgba,
+                        guide_above,
+                    );
+                }
+            }
+        });
+    };
+
+    let canvas_bbox_rows =
+        &mut out_canvas_argb[(by0 as usize * cw_usize)..(by1 as usize * cw_usize)];
+    let canvas_band_len = (band_h as usize) * cw_usize;
+
+    #[cfg(not(target_family = "wasm"))]
+    {
+        canvas_bbox_rows
+            .par_chunks_mut(canvas_band_len)
+            .enumerate()
+            .for_each(|(idx, bc)| {
+                rasterize_band_direct(idx as u32, bc);
+            });
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        for idx in 0..num_bands as usize {
+            let cs = idx * canvas_band_len;
+            let ce = (cs + canvas_band_len).min(canvas_bbox_rows.len());
+            rasterize_band_direct(idx as u32, &mut canvas_bbox_rows[cs..ce]);
+        }
+    }
+    let _ = num_bands;
+
+    prepared.bbox
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2616,24 +3383,63 @@ pub fn recomposite_scene3d_from_gbuffer(
         tex_w > 0 && tex_h > 0 && p.len() >= (tex_w as usize).saturating_mul(tex_h as usize)
     });
     let guide_above = params.guide_above_paint;
+    let cw_usize = cw as usize;
+    let bw_usize = bw as usize;
 
-    for py in iy0..iy1 {
-        let out_row = (py as usize) * (cw as usize);
-        let gb_row = ((py - by) as usize) * (bw as usize);
-        for px in ix0..ix1 {
-            let g = &gbuffer.pixels[gb_row + (px - bx) as usize];
-            if g.hit == 0 {
-                continue;
+    let shade_row = |py: u32, out_row: &mut [u32]| {
+        let gb_row = ((py - by) as usize) * bw_usize;
+        if let Some(paint) = paint_valid {
+            for px in ix0..ix1 {
+                let g = &gbuffer.pixels[gb_row + (px - bx) as usize];
+                if g.hit == 0 {
+                    continue;
+                }
+                if g.is_outline != 0 {
+                    out_row[px as usize] = g.outline_argb;
+                    continue;
+                }
+                let paint_rgba = sample_argb_bilinear_premul(paint, tex_w, tex_h, g.u, g.v);
+                out_row[px as usize] = shade_gbuffer_pixel(g, paint_rgba, guide_above);
             }
-            if g.is_outline != 0 {
-                out_canvas_argb[out_row + px as usize] = g.outline_argb;
-                continue;
+        } else {
+            for px in ix0..ix1 {
+                let g = &gbuffer.pixels[gb_row + (px - bx) as usize];
+                if g.hit == 0 {
+                    continue;
+                }
+                if g.is_outline != 0 {
+                    out_row[px as usize] = g.outline_argb;
+                    continue;
+                }
+                out_row[px as usize] = shade_gbuffer_pixel(g, [0.0; 4], guide_above);
             }
-            let paint_rgba = paint_valid
-                .map(|p| sample_argb_bilinear_premul(p, tex_w, tex_h, g.u, g.v))
-                .unwrap_or([0.0; 4]);
-            out_canvas_argb[out_row + px as usize] =
-                shade_gbuffer_pixel(g, paint_rgba, guide_above);
+        }
+    };
+
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let area = ((ix1 - ix0) as usize).saturating_mul((iy1 - iy0) as usize);
+        if area >= 65_536 {
+            let rows_slice =
+                &mut out_canvas_argb[(iy0 as usize * cw_usize)..(iy1 as usize * cw_usize)];
+            rows_slice
+                .par_chunks_mut(cw_usize)
+                .enumerate()
+                .for_each(|(ri, out_row)| {
+                    shade_row(iy0 + ri as u32, out_row);
+                });
+        } else {
+            for py in iy0..iy1 {
+                let start = (py as usize) * cw_usize;
+                shade_row(py, &mut out_canvas_argb[start..start + cw_usize]);
+            }
+        }
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        for py in iy0..iy1 {
+            let start = (py as usize) * cw_usize;
+            shade_row(py, &mut out_canvas_argb[start..start + cw_usize]);
         }
     }
 }
@@ -2768,35 +3574,14 @@ pub fn composite_stroke_proxy_with_gbuffer(
 
 #[inline]
 fn shade_gbuffer_pixel(g: &Scene3dGBufferPixel, paint_rgba: [f32; 4], guide_above: bool) -> u32 {
-    let mut rgb = [
-        g.base_rgb[0] as f32 / 255.0,
-        g.base_rgb[1] as f32 / 255.0,
-        g.base_rgb[2] as f32 / 255.0,
-    ];
-    let has_guide = (g.guide_argb >> 24) != 0;
-    let guide_rgba = if has_guide {
-        unpack_argb_f32(g.guide_argb)
-    } else {
-        [0.0; 4]
-    };
-
-    if !guide_above && has_guide {
-        rgb = blend_rgb_over(rgb, guide_rgba);
-    }
-    if paint_rgba[3] > 1e-4 {
-        rgb = blend_rgb_over(rgb, paint_rgba);
-    }
-    if guide_above && has_guide {
-        rgb = blend_rgb_over(rgb, guide_rgba);
-    }
-
-    let r = (rgb[0] * g.light_rgb[0] + g.add_rgb[0]).clamp(0.0, 1.0);
-    let gr = (rgb[1] * g.light_rgb[1] + g.add_rgb[1]).clamp(0.0, 1.0);
-    let b = (rgb[2] * g.light_rgb[2] + g.add_rgb[2]).clamp(0.0, 1.0);
-    0xFF00_0000
-        | (((r * 255.0 + 0.5) as u32) << 16)
-        | (((gr * 255.0 + 0.5) as u32) << 8)
-        | ((b * 255.0 + 0.5) as u32)
+    shade_surface_components(
+        g.base_rgb,
+        g.light_rgb,
+        g.add_rgb,
+        g.guide_argb,
+        paint_rgba,
+        guide_above,
+    )
 }
 
 // ============================================================================
@@ -3635,8 +4420,16 @@ fn lerp_argb_premul(old_argb: u32, target_rgba: [f32; 4], t: f32) -> u32 {
 /// UV 空间 ARGB8888 预乘双线性采样（防透明边界黑晕）
 #[inline]
 fn sample_argb_bilinear_premul(buf: &[u32], w: u32, h: u32, u: f32, v: f32) -> [f32; 4] {
-    let uu = u.rem_euclid(1.0);
-    let vv = v.rem_euclid(1.0);
+    let uu = if (0.0..1.0).contains(&u) {
+        u
+    } else {
+        u.rem_euclid(1.0)
+    };
+    let vv = if (0.0..1.0).contains(&v) {
+        v
+    } else {
+        v.rem_euclid(1.0)
+    };
     let fx = uu * (w - 1).max(1) as f32;
     let fy = vv * (h - 1).max(1) as f32;
     sample_screen_argb_bilinear_premul(buf, w, h, fx, fy)
@@ -4884,5 +5677,190 @@ mod tests {
                 "mode={mode:?} should render interior surface pixels"
             );
         }
+    }
+
+    #[test]
+    fn interactive_fast_render_matches_full_render_pixel_for_pixel() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let head_glb = manifest_dir
+            .join("../misa-rin-core/tests/fixtures/plugins/anime-head-3d/assets/anime_female_head.glb");
+        let head_meta = manifest_dir.join(
+            "../misa-rin-core/tests/fixtures/plugins/anime-head-3d/assets/anime_female_head_meta.json",
+        );
+        let asset = if head_glb.exists() {
+            let glb = std::fs::read(&head_glb).unwrap();
+            let meta = std::fs::read(&head_meta).ok();
+            Scene3dAsset::from_glb_bytes(&glb, meta.as_deref()).unwrap()
+        } else {
+            let glb = build_minimal_transformed_quad_glb();
+            Scene3dAsset::from_glb_bytes(&glb, None).unwrap()
+        };
+
+        let cw = 320u32;
+        let ch = 240u32;
+        let tex_w = 128u32;
+        let tex_h = 128u32;
+        let mut paint = vec![0u32; (tex_w * tex_h) as usize];
+        for y in 20..100 {
+            for x in 20..100 {
+                paint[(y * tex_w + x) as usize] = 0xCC22_66EE;
+            }
+        }
+
+        let mut canvas_reuse = vec![0u32; (cw * ch) as usize];
+        let mut depth_scratch = Vec::new();
+        let mut prev_bbox: Option<(u32, u32, u32, u32)> = None;
+
+        let configs = [
+            (0.0f32, 0.0f32, Scene3dShadingMode::Cel, Scene3dGuideMode::Off, true, false),
+            (35.0, -12.0, Scene3dShadingMode::Cel, Scene3dGuideMode::Both, true, true),
+            (-42.0, 18.0, Scene3dShadingMode::Sculpt, Scene3dGuideMode::StructureLines, true, true),
+            (15.0, 5.0, Scene3dShadingMode::Sketch, Scene3dGuideMode::ColorPlanes, false, false),
+            (-70.0, -20.0, Scene3dShadingMode::Shaded, Scene3dGuideMode::Off, true, true),
+        ];
+
+        for (yaw, pitch, shading, guide, outline, use_paint) in configs {
+            let mut params = Scene3dRenderParams::default();
+            params.camera.yaw_deg = yaw;
+            params.camera.pitch_deg = pitch;
+            params.shading_mode = shading;
+            params.guide_mode = guide;
+            params.show_outline = outline;
+            params.show_base_texture = false;
+
+            let paint_opt = if use_paint { Some(paint.as_slice()) } else { None };
+            let full = render_scene3d_frame(&asset, paint_opt, tex_w, tex_h, &params, cw, ch);
+            let inter_bbox = render_scene3d_frame_interactive_into(
+                &asset,
+                paint_opt,
+                tex_w,
+                tex_h,
+                &params,
+                cw,
+                ch,
+                prev_bbox,
+                &mut canvas_reuse,
+                &mut depth_scratch,
+            );
+            prev_bbox = Some(inter_bbox);
+
+            assert_eq!(inter_bbox, full.bbox, "bbox mismatch for yaw={yaw}, mode={shading:?}");
+            assert_eq!(
+                canvas_reuse, full.canvas_argb,
+                "pixel mismatch for yaw={yaw}, mode={shading:?}, guide={guide:?}, outline={outline}, paint={use_paint}"
+            );
+        }
+    }
+
+    #[test]
+    fn bench_anime_female_head_1920x1080_full_and_interactive() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let head_glb = manifest_dir
+            .join("../misa-rin-core/tests/fixtures/plugins/anime-head-3d/assets/anime_female_head.glb");
+        let head_meta = manifest_dir.join(
+            "../misa-rin-core/tests/fixtures/plugins/anime-head-3d/assets/anime_female_head_meta.json",
+        );
+        if !head_glb.exists() {
+            return;
+        }
+        let glb = std::fs::read(&head_glb).unwrap();
+        let meta = std::fs::read(&head_meta).ok();
+        let asset = Scene3dAsset::from_glb_bytes(&glb, meta.as_deref())
+            .expect("anime_female_head.glb should load");
+
+        let cw = 1920u32;
+        let ch = 1080u32;
+        let mut params = Scene3dRenderParams::default();
+        params.show_base_texture = false;
+        params.show_outline = true;
+        params.shading_mode = Scene3dShadingMode::Cel;
+
+        // Warmup
+        let warm_full = render_scene3d_frame(&asset, None, 2048, 2048, &params, cw, ch);
+        let mut canvas_reuse = vec![0u32; (cw * ch) as usize];
+        let mut depth_scratch = Vec::new();
+        let mut prev_bbox = Some(render_scene3d_frame_interactive_into(
+            &asset,
+            None,
+            2048,
+            2048,
+            &params,
+            cw,
+            ch,
+            None,
+            &mut canvas_reuse,
+            &mut depth_scratch,
+        ));
+        assert_eq!(canvas_reuse, warm_full.canvas_argb);
+
+        let iters = if cfg!(debug_assertions) { 3 } else { 30 };
+
+        let t_full = Instant::now();
+        for i in 0..iters {
+            params.camera.yaw_deg = -45.0 + (i as f32) * 3.0;
+            let _ = render_scene3d_frame(&asset, None, 2048, 2048, &params, cw, ch);
+        }
+        let full_ms = t_full.elapsed().as_secs_f64() * 1000.0 / (iters as f64);
+
+        let t_inter = Instant::now();
+        for i in 0..iters {
+            params.camera.yaw_deg = -45.0 + (i as f32) * 3.0;
+            let b = render_scene3d_frame_interactive_into(
+                &asset,
+                None,
+                2048,
+                2048,
+                &params,
+                cw,
+                ch,
+                prev_bbox,
+                &mut canvas_reuse,
+                &mut depth_scratch,
+            );
+            prev_bbox = Some(b);
+        }
+        let inter_ms = t_inter.elapsed().as_secs_f64() * 1000.0 / (iters as f64);
+
+        // 额外验证最后一帧交互输出与完整渲染 100% 像素一致 + 阶段耗时拆解
+        let tp0 = Instant::now();
+        let prep = prepare_scene3d_frame(&asset, &params, cw, ch, false);
+        let tp1 = Instant::now();
+        let bin = build_binned_triangles(&asset, &prep);
+        let tp2 = Instant::now();
+        let verify_full = render_scene3d_frame(&asset, None, 2048, 2048, &params, cw, ch);
+        let mut diff_count = 0usize;
+        let mut first_diff = None;
+        for (idx, (&a, &b)) in canvas_reuse
+            .iter()
+            .zip(verify_full.canvas_argb.iter())
+            .enumerate()
+        {
+            if a != b {
+                diff_count += 1;
+                if first_diff.is_none() {
+                    let x = (idx as u32) % cw;
+                    let y = (idx as u32) / cw;
+                    first_diff = Some((x, y, a, b));
+                }
+            }
+        }
+        eprintln!(
+            "[scene3d 1920x1080 bench] verts={} tris={} surf_tris={} out_tris={} bbox={:?} | prep={:.2}ms bin={:.2}ms | full: {:.2} ms ({:.1} FPS) | interactive: {:.2} ms ({:.1} FPS) | diffs={diff_count} first={first_diff:?}",
+            asset.vertex_count(),
+            asset.triangle_count(),
+            bin.surf_tris.len(),
+            bin.outline_tris.len(),
+            verify_full.bbox,
+            (tp1 - tp0).as_secs_f64() * 1000.0,
+            (tp2 - tp1).as_secs_f64() * 1000.0,
+            full_ms,
+            1000.0 / full_ms.max(1e-6),
+            inter_ms,
+            1000.0 / inter_ms.max(1e-6),
+        );
+        assert_eq!(
+            diff_count, 0,
+            "interactive vs full pixel mismatch: diffs={diff_count}, first={first_diff:?}"
+        );
     }
 }

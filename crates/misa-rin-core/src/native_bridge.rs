@@ -57,6 +57,7 @@ static REF_TRAILING_SCHEDULED: AtomicBool = AtomicBool::new(false);
 #[cfg(not(target_family = "wasm"))]
 const REF_WAKE_THROTTLE_MS: u64 = 60;
 static BRIDGE_TEXT_EDITING: AtomicBool = AtomicBool::new(false);
+static SCENE3D_CAMERA_DRAGGING: AtomicBool = AtomicBool::new(false);
 static DARK_CANVAS_BG_RGB: AtomicU32 = AtomicU32::new(0x0028_2828);
 static DARK_RULER_BG_RGB: AtomicU32 = AtomicU32::new(0x0032_3232);
 static BRIDGE_EPOCH: OnceLock<MonotonicInstant> = OnceLock::new();
@@ -264,6 +265,18 @@ pub fn sync_text_editing_flag() {
 #[inline]
 pub fn text_is_editing() -> bool {
     BRIDGE_TEXT_EDITING.load(Ordering::Acquire)
+}
+
+/// Lock-free update of the active 3D layer camera drag flag.
+#[inline]
+pub(crate) fn sync_scene3d_camera_dragging_flag(active: bool) {
+    SCENE3D_CAMERA_DRAGGING.store(active, Ordering::Release);
+}
+
+/// Lock-free check whether a 3D layer camera orbit/pan/zoom drag is currently active.
+#[inline]
+pub fn is_scene3d_camera_dragging() -> bool {
+    SCENE3D_CAMERA_DRAGGING.load(Ordering::Acquire)
 }
 
 /// Synchronize the lock-free darkroom canvas & ruler RGB caches from `dark_brightness`.
@@ -613,6 +626,7 @@ pub fn render_composite_rgba_into(
     let mut guard = core_arc
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
+    guard.flush_pending_scene3d_interactive_render();
     let rev = current_revision();
     let doc = guard.active_doc_mut();
     let w = doc.width;
@@ -745,6 +759,7 @@ pub fn dispatch_pointer_event_pencil(
         let vp_after = capture_viewport_fingerprint(&guard);
         let pixel_after = guard.active_doc().pixel_revision;
         sync_text_editing_flag_value(guard.is_text_editing_active());
+        sync_scene3d_camera_dragging_flag(guard.scene3d_camera_drag.is_some());
         (
             changed,
             should_wake_ui,
@@ -1015,6 +1030,7 @@ pub fn read_ref_rgba_into(
     let mut guard = core_arc
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
+    guard.flush_pending_scene3d_interactive_render();
     let rev = current_ref_revision();
     match guard.copy_reference_card_rgba_into(card_id, out_buf) {
         Ok((w, h, written)) => Ok((w, h, rev, written)),
@@ -1028,6 +1044,7 @@ pub fn read_ref_rgba_vec(card_id: &str) -> Option<(u32, u32, u64, Vec<u8>)> {
     let mut guard = core_arc
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
+    guard.flush_pending_scene3d_interactive_render();
     let rev = current_ref_revision();
     let (w, h, rgba) = guard.read_reference_card_rgba_vec(card_id)?;
     Some((w, h, rev, rgba))
@@ -1601,6 +1618,7 @@ pub extern "C" fn misarin_bridge_render_composite_rgba(
     let mut guard = core_arc
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
+    guard.flush_pending_scene3d_interactive_render();
     let rev = current_revision();
     let doc = guard.active_doc_mut();
     let w = doc.width;
@@ -2061,6 +2079,8 @@ pub extern "C" fn misarin_bridge_pull_dirty_bgra_premul(
     let mut guard = core_arc
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
+    // 在读取 pixel_rev 与脏区前先合并消费挂起的 3D 交互渲染，保证每帧 VSync 仅光栅化最新视角 1 次。
+    guard.flush_pending_scene3d_interactive_render();
     let pixel_rev = current_pixel_revision();
     let out_slice = if out_buf.is_null() || buf_len == 0 {
         None
@@ -2100,6 +2120,13 @@ pub extern "C" fn misarin_bridge_pull_dirty_bgra_premul(
 #[unsafe(no_mangle)]
 pub extern "C" fn misarin_bridge_text_is_editing() -> i32 {
     if text_is_editing() { 1 } else { 0 }
+}
+
+/// Lock-free check whether a 3D layer camera drag session is currently active.
+/// Returns `1` when active, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_is_scene3d_camera_dragging() -> i32 {
+    if is_scene3d_camera_dragging() { 1 } else { 0 }
 }
 
 /// Insert committed UTF-8 text into the active canvas text editing session.
@@ -2346,6 +2373,7 @@ pub extern "C" fn misarin_bridge_ref_rgba(
     let mut guard = core_arc
         .lock()
         .unwrap_or_else(|poison| poison.into_inner());
+    guard.flush_pending_scene3d_interactive_render();
     let rev = current_ref_revision();
     if out_buf.is_null() {
         let Some((w, h)) = guard.resolve_reference_card_dims(card_id) else {
@@ -4398,6 +4426,7 @@ pub mod wasm_bridge {
             let mut guard = core_arc
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
+            guard.flush_pending_scene3d_interactive_render();
             let pixel_rev = super::current_pixel_revision();
             let (status, w, h, x, y, rw, rh) = guard.with_canvas_preview(|doc| {
                 DIRTY_RGBA_SCRATCH.with(|cell| {
@@ -4739,6 +4768,11 @@ pub mod wasm_bridge {
         #[wasm_bindgen(js_name = "textIsEditing")]
         pub fn text_is_editing(&self) -> bool {
             super::text_is_editing()
+        }
+
+        #[wasm_bindgen(js_name = "isScene3dCameraDragging")]
+        pub fn is_scene3d_camera_dragging(&self) -> bool {
+            super::is_scene3d_camera_dragging()
         }
 
         #[wasm_bindgen(js_name = "textInsert")]

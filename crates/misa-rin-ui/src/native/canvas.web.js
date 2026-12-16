@@ -3127,8 +3127,13 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       !state.textMultiClickActive &&
       e.pointerId === state.activePointerId
     ) {
+      const isScene3dDrag =
+        typeof bridge.isScene3dCameraDragging === "function" &&
+        bridge.isScene3dCameraDragging();
       const events =
-        typeof e.getCoalescedEvents === "function" ? e.getCoalescedEvents() : null;
+        !isScene3dDrag && typeof e.getCoalescedEvents === "function"
+          ? e.getCoalescedEvents()
+          : null;
       const list = events && events.length > 0 ? events : [e];
       const baseTs = nowMs();
       const parentInfo = pointerDeviceInfo(e, state.activePointerType);

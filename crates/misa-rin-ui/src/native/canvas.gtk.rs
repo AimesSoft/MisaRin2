@@ -5057,7 +5057,10 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
 
             // Consume all coalesced high-frequency tablet samples from GTK4's stylus backlog
             // (200-300Hz Wayland/X11 tablet events compressed between 60Hz frames).
-            if let Some(backlog) = g.backlog() {
+            // Skip backlog draining during 3D layer camera drag so only the latest pose is dispatched.
+            if !native_bridge::is_scene3d_camera_dragging()
+                && let Some(backlog) = g.backlog()
+            {
                 if !backlog.is_empty() {
                     // GDK4 `GdkTimeCoord.axes` is indexed by `GdkAxisUse` integer values:
                     // Ignore=0, X=1, Y=2, DeltaX=3, DeltaY=4, Pressure=5, Xtilt=6, Ytilt=7.

@@ -3253,6 +3253,9 @@ pub struct CoreState {
     pub scene3d_panel_expanded: bool,
     /// 当前正在进行的 3D 图层相机拖拽会话（`LayerAdjust` 或 `scene3d_orbit_mode`）。
     pub scene3d_camera_drag: Option<Scene3dCameraDragSession>,
+    /// 挂起的 3D 图层交互渲染任务 `(doc_id, layer_id)`，在渲染线程拉取脏区前合并消费，
+    /// 避免高频 `POINTER_MOVE` 在 UI 线程同步阻塞软光栅造成队列积压与松手延迟。
+    pub pending_scene3d_interactive_render: Option<(String, String)>,
     /// 3D 相机滑块预览起始快照（`scene3d_preview_camera` -> `scene3d_commit_camera` 合并为单条 Undo）。
     pub scene3d_preview_initial_meta: Option<(String, Scene3dMetaSnapshot)>,
     /// Photoshop-style Actions library, recorder, async playback & batch runtime.
@@ -3761,6 +3764,7 @@ impl CoreState {
             scene3d_orbit_mode: false,
             scene3d_panel_expanded: false,
             scene3d_camera_drag: None,
+            pending_scene3d_interactive_render: None,
             scene3d_preview_initial_meta: None,
             actions,
             plugins,
@@ -5114,9 +5118,22 @@ impl CoreState {
         }
     }
 
+    /// 消费挂起的 3D 交互渲染请求：以当前最新相机参数执行单帧无损快速光栅化并标脏前后 bbox 并集。
+    pub fn flush_pending_scene3d_interactive_render(&mut self) -> bool {
+        let Some((doc_id, layer_id)) = self.pending_scene3d_interactive_render.take() else {
+            return false;
+        };
+        if let Some(doc) = self.documents.iter_mut().find(|d| d.id == doc_id) {
+            doc.rerender_3d_layer_interactive(&layer_id, false)
+        } else {
+            false
+        }
+    }
+
     /// Flush all pending continuous property drag transactions so undo/redo or subsequent
     /// commands always observe a clean, finalized history state.
     pub fn flush_pending_property_transactions(&mut self) {
+        let _ = self.flush_pending_scene3d_interactive_render();
         let _ = self.flush_pending_opacity_transaction();
         let _ = self.flush_pending_perspective_transaction();
         let _ = self.flush_pending_text_draft_transaction();
@@ -9503,6 +9520,7 @@ impl CoreState {
                 initial_meta,
                 moved: false,
             });
+            crate::native_bridge::sync_scene3d_camera_dragging_flag(true);
             return true;
         }
 
@@ -11087,8 +11105,13 @@ impl CoreState {
                     }
                 }
                 if changed {
-                    self.active_doc_mut()
-                        .rerender_3d_layer_full(&drag.layer_id, false);
+                    let doc_id = self.active_doc().id.clone();
+                    self.pending_scene3d_interactive_render = Some((doc_id, drag.layer_id.clone()));
+                    // 仅推进 pixel_revision 唤醒渲染线程在下一 VSync 合并渲染最新相机视角，
+                    // 彻底解耦 UI 线程输入与 3D 软光栅，消除队列积压与松手延迟。
+                    let doc = self.active_doc_mut();
+                    doc.pixel_revision = doc.pixel_revision.saturating_add(1);
+                    crate::native_bridge::bump_pixel_revision();
                 }
             }
             self.scene3d_camera_drag = Some(drag);
@@ -12065,6 +12088,8 @@ impl CoreState {
             return true;
         }
         if let Some(drag) = self.scene3d_camera_drag.take() {
+            self.pending_scene3d_interactive_render = None;
+            crate::native_bridge::sync_scene3d_camera_dragging_flag(false);
             if cancelled {
                 if let Some(idx) = self.active_doc().layer_index(&drag.layer_id) {
                     if let Some(s3d) = self.active_doc_mut().layers[idx].scene_3d.as_deref_mut() {
@@ -12081,6 +12106,9 @@ impl CoreState {
                     .layer_index(&drag.layer_id)
                     .and_then(|i| self.active_doc().layers[i].scene_3d.as_deref())
                     .is_some_and(|s| s.params.camera != drag.initial_camera);
+                // 抬笔后重建完整 G-Buffer + TransformedSurfaceCache，确保抬笔后第一笔就能精准 3D 回投绘画
+                self.active_doc_mut()
+                    .rerender_3d_layer_full(&drag.layer_id, false);
                 if camera_changed {
                     self.active_doc_mut().push_scene3d_meta_undo(
                         drag.layer_id,
@@ -12090,6 +12118,7 @@ impl CoreState {
                     self.schedule_thumbnail_refresh();
                     return true;
                 }
+                return true;
             }
             return false;
         }

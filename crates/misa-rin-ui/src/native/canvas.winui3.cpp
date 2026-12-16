@@ -109,6 +109,7 @@ void     misarin_bridge_set_render_backend(
     size_t backend_len
 );
 int32_t  misarin_bridge_text_is_editing();
+int32_t  misarin_bridge_is_scene3d_camera_dragging();
 int32_t  misarin_bridge_text_insert(uint8_t const* utf8_ptr, size_t utf8_len);
 int32_t  misarin_bridge_text_set_preedit(
     uint8_t const* utf8_ptr,
@@ -4662,6 +4663,12 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         }
         uint32_t batchModifiers = CurrentModifiers();
         auto curPt = e.GetCurrentPoint(panel);
+
+        // 3D 图层相机旋转/平移/缩放拖拽期间跳过高密拆点，仅派发当前最新采样点，避免 UI 线程事件堆积。
+        if (misarin_bridge_is_scene3d_camera_dragging() != 0) {
+            DispatchSinglePoint(kPtrMove, curPt, batchModifiers, baseDev);
+            return;
+        }
 
         // Determine chronological traversal order for GetIntermediatePoints(panel):
         // WinUI 3 normally returns index 0 = newest, index n-1 = oldest (reverseOrder = true).

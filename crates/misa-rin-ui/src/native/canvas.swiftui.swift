@@ -217,6 +217,9 @@ private func reportRenderBackendToBridge(platform: String, backend: String) {
 @_silgen_name("misarin_bridge_text_is_editing")
 private func misarin_bridge_text_is_editing() -> Int32
 
+@_silgen_name("misarin_bridge_is_scene3d_camera_dragging")
+private func misarin_bridge_is_scene3d_camera_dragging() -> Int32
+
 @_silgen_name("misarin_bridge_text_insert")
 private func misarin_bridge_text_insert(
     _ utf8Ptr: UnsafePointer<UInt8>?,
@@ -8211,9 +8214,13 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         }
 
         if let stroke = activeStrokeTouch, touches.contains(stroke) {
-            let samples = event?.coalescedTouches(for: stroke) ?? [stroke]
-            for sample in samples {
-                dispatchTouchSample(sample, kind: BridgePointerKind.move, event: event)
+            if misarin_bridge_is_scene3d_camera_dragging() != 0 {
+                dispatchTouchSample(stroke, kind: BridgePointerKind.move, event: event)
+            } else {
+                let samples = event?.coalescedTouches(for: stroke) ?? [stroke]
+                for sample in samples {
+                    dispatchTouchSample(sample, kind: BridgePointerKind.move, event: event)
+                }
             }
             if renderer.hasMetalBackend {
                 cursorController.sync(renderer: renderer, viewSize: bounds.size)
@@ -8258,11 +8265,15 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         }
 
         if let stroke = activeStrokeTouch, touches.contains(stroke) {
-            let samples = event?.coalescedTouches(for: stroke) ?? [stroke]
-            for sample in samples.dropLast() {
-                dispatchTouchSample(sample, kind: BridgePointerKind.move, event: event)
+            if misarin_bridge_is_scene3d_camera_dragging() != 0 {
+                dispatchTouchSample(stroke, kind: BridgePointerKind.up, event: event)
+            } else {
+                let samples = event?.coalescedTouches(for: stroke) ?? [stroke]
+                for sample in samples.dropLast() {
+                    dispatchTouchSample(sample, kind: BridgePointerKind.move, event: event)
+                }
+                dispatchTouchSample(samples.last ?? stroke, kind: BridgePointerKind.up, event: event)
             }
-            dispatchTouchSample(samples.last ?? stroke, kind: BridgePointerKind.up, event: event)
             activeStrokeTouch = nil
             if renderer.hasMetalBackend {
                 cursorController.sync(renderer: renderer, viewSize: bounds.size)

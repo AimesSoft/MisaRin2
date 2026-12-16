@@ -228,6 +228,7 @@ impl CoreState {
         &mut self,
         present: impl FnOnce(&mut LiveDocument) -> R,
     ) -> R {
+        self.flush_pending_scene3d_interactive_render();
         let Some(stroke) = self.active_doc().active_stroke.as_ref() else {
             return present(self.active_doc_mut());
         };

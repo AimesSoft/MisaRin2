@@ -1067,3 +1067,139 @@ fn scene3d_head_defaults_white_clay_unshaded_toggle_bucket_fill_and_orbit_drag()
         "不同 view_zoom 下相同屏幕拖动距离应产生一致的温和旋转幅度: zoom=1.0 -> {delta_zoom1}, zoom=0.25 -> {delta_zoom025}"
     );
 }
+
+#[test]
+fn scene3d_interactive_drag_vsync_coalescing_and_pointer_up_gbuffer_rebuild() {
+    use misa_rin_core::native_bridge::{
+        misarin_bridge_is_scene3d_camera_dragging, misarin_bridge_pixel_revision,
+        misarin_bridge_pointer_event, misarin_bridge_pull_dirty_bgra_premul, register_core,
+    };
+
+    let _guard = SCENE3D_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = temp_dir("vsync_coalescing");
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir));
+    engine.new_canvas(512, 512).unwrap();
+    engine
+        .import_glb_as_3d_layer(anime_head_glb_path().to_string_lossy().into_owned())
+        .unwrap();
+    engine.select_tool(CanvasTool::LayerAdjust).unwrap();
+    engine.set_view_zoom(1.0).unwrap();
+
+    register_core(engine.shared_core());
+    assert_eq!(misarin_bridge_is_scene3d_camera_dragging(), 0);
+
+    // 1. POINTER_DOWN 进入 3D 相机拖拽态，无锁标志立刻置 1
+    let down_changed = misarin_bridge_pointer_event(0, 200.0, 200.0, 1.0, 0.0, 0.0, 0, 0, 100.0);
+    assert_eq!(down_changed, 1);
+    assert_eq!(misarin_bridge_is_scene3d_camera_dragging(), 1);
+
+    // 2. 连续派发 10 次高频 POINTER_MOVE：仅更新最新相机参数、推进 pixel_revision 并挂起交互渲染，不在 move 同步阻塞光栅化
+    let rev_before = misarin_bridge_pixel_revision();
+    for step in 1..=10 {
+        let changed = misarin_bridge_pointer_event(
+            1,
+            200.0 + (step as f64) * 12.0,
+            200.0 + (step as f64) * 4.0,
+            1.0,
+            0.0,
+            0.0,
+            0,
+            0,
+            100.0 + (step as f64) * 2.0,
+        );
+        assert_eq!(changed, 1);
+    }
+    let rev_after_moves = misarin_bridge_pixel_revision();
+    assert!(
+        rev_after_moves > rev_before,
+        "高频 POINTER_MOVE 必须推进 pixel_revision 以唤醒渲染线程"
+    );
+    {
+        let core = engine.shared_core();
+        let guard = core.lock().unwrap();
+        assert!(
+            guard.pending_scene3d_interactive_render.is_some(),
+            "POINTER_MOVE 应将 3D 交互渲染合并挂起等待 VSync 拉取"
+        );
+    }
+
+    // 3. 模拟渲染线程在 VSync 调用 `misarin_bridge_pull_dirty_bgra_premul`：合并消费为单帧交互快速渲染
+    let mut buf = vec![0u8; 512 * 512 * 4];
+    let (mut ow, mut oh, mut ox, mut oy, mut rw, mut rh, mut out_rev) =
+        (0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u64);
+    let status = misarin_bridge_pull_dirty_bgra_premul(
+        buf.as_mut_ptr(),
+        buf.len(),
+        &mut ow,
+        &mut oh,
+        &mut ox,
+        &mut oy,
+        &mut rw,
+        &mut rh,
+        &mut out_rev,
+    );
+    assert!(
+        status == 1 || status == 2,
+        "首次 VSync pull 应成功消费挂起的交互渲染并返回脏区，实际 status={status}"
+    );
+    assert!(rw > 20 && rh > 20, "返回脏区应覆盖 3D 模型: ({ox},{oy},{rw},{rh})");
+    assert_eq!(
+        out_rev,
+        misarin_bridge_pixel_revision(),
+        "out_pixel_rev 必须与消费后的最新 pixel_revision 严格对齐，避免下一 VSync 空转拉取"
+    );
+    {
+        let core = engine.shared_core();
+        let guard = core.lock().unwrap();
+        assert!(guard.pending_scene3d_interactive_render.is_none());
+        let s3d = guard
+            .active_doc()
+            .selected_layer()
+            .unwrap()
+            .scene_3d
+            .as_deref()
+            .unwrap();
+        assert!(
+            s3d.gbuffer.is_none(),
+            "交互拖拽快速路径期间不应构建重量级 G-Buffer"
+        );
+        assert!(s3d.last_rendered_bbox.is_some());
+    }
+
+    // 4. POINTER_UP 结束拖拽：清零拖拽标志并自动补建完整 G-Buffer + TransformedSurfaceCache
+    let up_changed = misarin_bridge_pointer_event(2, 320.0, 240.0, 0.0, 0.0, 0.0, 0, 0, 140.0);
+    assert_eq!(up_changed, 1);
+    assert_eq!(misarin_bridge_is_scene3d_camera_dragging(), 0);
+    {
+        let core = engine.shared_core();
+        let guard = core.lock().unwrap();
+        assert!(guard.pending_scene3d_interactive_render.is_none());
+        let s3d = guard
+            .active_doc()
+            .selected_layer()
+            .unwrap()
+            .scene_3d
+            .as_deref()
+            .unwrap();
+        let gb = s3d
+            .gbuffer
+            .as_ref()
+            .expect("POINTER_UP 后必须立即重建完整 G-Buffer");
+        assert!(
+            !gb.surface.primitives.is_empty(),
+            "POINTER_UP 后必须完整重建 TransformedSurfaceCache"
+        );
+    }
+
+    // 5. 抬笔后立刻切换 Pen 落笔，验证首笔即可精准 3D 回投
+    engine.select_tool(CanvasTool::Pen).unwrap();
+    engine.set_primary_color_argb(0xFFDD_3344u32 as i64).unwrap();
+    engine.set_pen_size(24.0).unwrap();
+    let active_sub_id = engine.state().active_scene3d.active_paint_layer_id.clone();
+    let (hx, hy) = find_face_hit_point(&engine, 0.0);
+    send_mouse_stroke(&mut engine, &[(hx - 3.0, hy), (hx + 3.0, hy)], 0);
+    assert!(
+        count_opaque_uv_pixels(&engine, &active_sub_id) > 50,
+        "拖拽松手后第一笔应立即精准回投到 UV 自绘子层"
+    );
+}

@@ -2432,7 +2432,9 @@ impl LiveDocument {
             let layer = &mut self.layers[idx];
             let s3d = layer.scene_3d.as_deref_mut().unwrap();
             s3d.active_proxy = None;
-            let old_bbox = s3d.gbuffer.as_ref().map(|g| g.bbox);
+            let old_bbox = s3d
+                .last_rendered_bbox
+                .or_else(|| s3d.gbuffer.as_ref().map(|g| g.bbox));
             let need_gbuffer = params_require_gbuffer_rebuild(&s3d.params, &delta.meta.params);
             let paint_stack_changed = s3d.paint_layers.len() != delta.meta.paint_layers.len()
                 || s3d
@@ -2693,11 +2695,84 @@ impl LiveDocument {
             if s3d.missing_asset {
                 return false;
             }
-            let old_bbox = s3d.gbuffer.as_ref().map(|g| g.bbox);
+            let old_bbox = s3d
+                .last_rendered_bbox
+                .or_else(|| s3d.gbuffer.as_ref().map(|g| g.bbox));
             let Some((rendered, new_bbox)) = s3d.render_full(doc_w, doc_h) else {
                 return false;
             };
             layer.pixels = Arc::new(rendered);
+            layer.pixel_gen = alloc_pixel_gen();
+            layer.content_bbox = if new_bbox.2 > 0 && new_bbox.3 > 0 {
+                Some((
+                    new_bbox.0,
+                    new_bbox.1,
+                    new_bbox.0 + new_bbox.2,
+                    new_bbox.1 + new_bbox.3,
+                ))
+            } else {
+                None
+            };
+            layer.content_bbox_dirty = false;
+            layer.thumb_dirty = true;
+            union_xywh(old_bbox, Some(new_bbox))
+        };
+        if let Some((x, y, w, h)) = dirty {
+            self.mark_layer_changed_rect(
+                layer_id,
+                x as i32,
+                y as i32,
+                (x + w) as i32,
+                (y + h) as i32,
+                bump_dirty,
+            );
+        } else {
+            self.mark_changed(bump_dirty);
+        }
+        true
+    }
+
+    /// 交互拖拽快速重渲染指定 3D 图层：原地复用 `layer.pixels` 与 `depth_scratch`，
+    /// 跳过 G-Buffer 与 `TransformedSurfaceCache` 构建，仅标脏前后 bbox 并集。
+    pub fn rerender_3d_layer_interactive(&mut self, layer_id: &str, bump_dirty: bool) -> bool {
+        let Some(idx) = self.layer_index(layer_id) else {
+            return false;
+        };
+        let doc_w = self.width;
+        let doc_h = self.height;
+        let expected_len = (doc_w as usize).saturating_mul(doc_h as usize);
+        if expected_len == 0 {
+            return false;
+        }
+        let dirty = {
+            let layer = &mut self.layers[idx];
+            let content_prev = layer.content_bbox.and_then(|(x0, y0, x1, y1)| {
+                if x1 > x0 && y1 > y0 {
+                    Some((x0, y0, x1 - x0, y1 - y0))
+                } else {
+                    None
+                }
+            });
+            let Some(s3d) = layer.scene_3d.as_deref_mut() else {
+                return false;
+            };
+            if s3d.missing_asset {
+                return false;
+            }
+            let pixels = Arc::make_mut(&mut layer.pixels);
+            let fallback_prev = if pixels.len() != expected_len {
+                pixels.clear();
+                pixels.resize(expected_len, 0);
+                None
+            } else {
+                content_prev.or(Some((0, 0, doc_w, doc_h)))
+            };
+            let Some((old_bbox, new_bbox)) =
+                s3d.render_interactive_into(doc_w, doc_h, fallback_prev, pixels)
+            else {
+                return false;
+            };
+            layer.pixel_gen = alloc_pixel_gen();
             layer.content_bbox = if new_bbox.2 > 0 && new_bbox.3 > 0 {
                 Some((
                     new_bbox.0,
@@ -2868,9 +2943,14 @@ impl LiveDocument {
         if s3d.active_proxy.is_some() {
             return true;
         }
-        if s3d.gbuffer.is_none() {
+        if s3d
+            .gbuffer
+            .as_ref()
+            .is_none_or(|g| g.surface.primitives.is_empty())
+        {
             if let Some((rendered, bbox)) = s3d.render_full(doc_w, doc_h) {
                 layer.pixels = Arc::new(rendered);
+                layer.pixel_gen = alloc_pixel_gen();
                 layer.content_bbox = if bbox.2 > 0 && bbox.3 > 0 {
                     Some((bbox.0, bbox.1, bbox.0 + bbox.2, bbox.1 + bbox.3))
                 } else {
@@ -5803,7 +5883,11 @@ impl LiveDocument {
                 let Some(s3d) = self.layers[idx].scene_3d.as_deref_mut() else {
                     return false;
                 };
-                if s3d.gbuffer.is_none() {
+                if s3d
+                    .gbuffer
+                    .as_ref()
+                    .is_none_or(|g| g.surface.primitives.is_empty())
+                {
                     let _ = s3d.render_full(doc_w, doc_h);
                 }
                 let Some(gb) = s3d.gbuffer.as_ref() else {
@@ -5974,7 +6058,11 @@ impl LiveDocument {
             let h = self.height;
             let mut unlit = vec![0u32; (w as usize).saturating_mul(h as usize)];
             if let Some(s3d) = self.layers[idx].scene_3d.as_deref_mut() {
-                if s3d.gbuffer.is_none() {
+                if s3d
+                    .gbuffer
+                    .as_ref()
+                    .is_none_or(|g| g.surface.primitives.is_empty())
+                {
                     let _ = s3d.render_full(w, h);
                 }
                 if let (Some(gb), Some(sub_idx)) = (s3d.gbuffer.as_ref(), s3d.active_sublayer_index()) {

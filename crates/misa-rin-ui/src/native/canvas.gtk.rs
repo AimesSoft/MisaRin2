@@ -1036,6 +1036,129 @@ fn normalize_gdk_rotation_deg(raw: f64) -> f64 {
     }
 }
 
+/// Freehand paint tools whose active stroke should survive a cancelled GTK
+/// stylus gesture (for example when the pen leaves and re-enters the canvas
+/// surface). Their stroke stays active and resumes on the next contact event
+/// instead of being rolled back or cut off at the edge.
+fn should_resume_stroke_after_stylus_cancel(active_tool: Option<&str>) -> bool {
+    matches!(
+        active_tool,
+        Some("pen" | "brush" | "eraser" | "spray" | "smudge" | "liquify")
+    )
+}
+
+/// Whether a stylus `down` should start a new stroke, resume the stroke kept
+/// alive across a cancelled gesture, or be ignored as a duplicate press.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StylusDownAction {
+    StartStroke,
+    ResumeCancelledStroke,
+    IgnoreDuplicate,
+}
+
+/// What a cancelled GTK stylus gesture means for the active freehand stroke.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StylusCancelAction {
+    Ignored,
+    KeepStrokeAlive,
+    CancelStroke,
+}
+
+/// Tracks stylus contact ownership across `down` / `motion` / `cancel` / `up`
+/// and hover (`proximity`) events.
+///
+/// GTK can cancel the stylus gesture while the pen is still in contact (for
+/// example when the pointer leaves the widget and re-enters). In that case the
+/// next `down`/`motion` belongs to the same stroke. If the pen actually lost
+/// contact after the cancel (`up`, or hover-only `proximity` motion), the old
+/// stroke is finalized and the next `down` starts a new stroke.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct StylusContactState {
+    active: bool,
+    cancelled: bool,
+}
+
+impl StylusContactState {
+    fn is_active(self) -> bool {
+        self.active
+    }
+
+    fn is_cancelled(self) -> bool {
+        self.cancelled
+    }
+
+    fn down_action(self) -> StylusDownAction {
+        if !self.active {
+            StylusDownAction::StartStroke
+        } else if self.cancelled {
+            StylusDownAction::ResumeCancelledStroke
+        } else {
+            StylusDownAction::IgnoreDuplicate
+        }
+    }
+
+    fn begin(&mut self) {
+        self.active = true;
+        self.cancelled = false;
+    }
+
+    /// Returns true when an existing live stroke was resumed.
+    fn resume_cancelled(&mut self) -> bool {
+        if self.active && self.cancelled {
+            self.cancelled = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn cancel(&mut self, keep_stroke_alive: bool) -> StylusCancelAction {
+        if !self.active {
+            return StylusCancelAction::Ignored;
+        }
+        if keep_stroke_alive {
+            self.cancelled = true;
+            StylusCancelAction::KeepStrokeAlive
+        } else {
+            *self = Self::default();
+            StylusCancelAction::CancelStroke
+        }
+    }
+
+    /// A `motion` signal is only sent while the stylus touches the device.
+    /// Returns true when there is an active stroke to continue.
+    fn touch_motion(&mut self) -> bool {
+        if !self.active {
+            return false;
+        }
+        self.cancelled = false;
+        true
+    }
+
+    /// A `proximity` signal is sent for hover motion (tip not pressed). If it
+    /// arrives after a cancel, the stroke was interrupted by a real lift and
+    /// must be finalized instead of being merged with the next contact.
+    fn pen_lifted_while_cancelled(&mut self) -> bool {
+        if self.active && self.cancelled {
+            *self = Self::default();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Finalizes the active contact on `up`. Returns true if a stroke was active.
+    fn finish_up(&mut self) -> bool {
+        let was_active = self.active;
+        *self = Self::default();
+        was_active
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 fn char_idx_to_utf16(s: &str, char_idx: i32) -> u32 {
     if char_idx <= 0 {
         return 0;
@@ -2093,7 +2216,7 @@ struct CanvasState {
 
     space_pressed: bool,
     modifiers: u32,
-    stylus_active: bool,
+    stylus_contact: StylusContactState,
     stylus_button: u32,
     last_stylus_pressure: f64,
     drag_gesture_active: bool,
@@ -2176,7 +2299,7 @@ impl CanvasState {
             last_dark_ruler_rgb: 0x323232,
             space_pressed: false,
             modifiers: 0,
-            stylus_active: false,
+            stylus_contact: StylusContactState::default(),
             stylus_button: 0,
             last_stylus_pressure: 0.0,
             drag_gesture_active: false,
@@ -5039,16 +5162,81 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let im_c = im.clone();
         stylus.connect_down(move |g, x, y| {
             widgets_c.grab_focus();
+            {
+                let mut st = state.borrow_mut();
+                match st.stylus_contact.down_action() {
+                    StylusDownAction::IgnoreDuplicate => return,
+                    StylusDownAction::StartStroke => {}
+                    StylusDownAction::ResumeCancelledStroke => {
+                        // The stylus gesture was cancelled (for example when the pen left
+                        // the canvas surface) but the pen is still in contact and came back.
+                        // Continue the same stroke instead of starting over or discarding it.
+                        g.set_state(gtk::EventSequenceState::Claimed);
+                        st.stylus_contact.resume_cancelled();
+                        st.hover_view_pos = Some((x, y));
+                        st.last_drag_x = x;
+                        st.last_drag_y = y;
+                        let is_eraser = g
+                            .device_tool()
+                            .is_some_and(|t| t.tool_type() == gdk::DeviceToolType::Eraser);
+                        let dev = if is_eraser {
+                            DEVICE_STYLUS_ERASER
+                        } else {
+                            DEVICE_STYLUS
+                        };
+                        let btn = st.stylus_button;
+                        let mut mods = st.current_modifiers();
+                        if btn == 3 {
+                            mods |= MOD_ALT | MOD_SECONDARY;
+                        }
+                        let (cx, cy) = st.view_to_canvas(
+                            x,
+                            y,
+                            widgets_c.width() as f64,
+                            widgets_c.height() as f64,
+                        );
+                        st.hover_canvas_pos = Some((cx, cy));
+                        let pressure = if st.stylus_pressure_enabled {
+                            g.axis(gdk::AxisUse::Pressure).unwrap_or(0.0).clamp(0.0, 1.0)
+                        } else {
+                            1.0
+                        };
+                        let tx = g.axis(gdk::AxisUse::Xtilt).unwrap_or(0.0).clamp(-1.0, 1.0);
+                        let ty = g.axis(gdk::AxisUse::Ytilt).unwrap_or(0.0).clamp(-1.0, 1.0);
+                        let barrel_rot = g
+                            .axis(gdk::AxisUse::Rotation)
+                            .map(normalize_gdk_rotation_deg)
+                            .unwrap_or(0.0);
+                        let now = st.now_ms();
+                        let ts = st
+                            .event_clock
+                            .sample(g.current_event_time(), now)
+                            .unwrap_or(now);
+                        if native_bridge::dispatch_pointer_event_ext(
+                            POINTER_MOVE,
+                            cx,
+                            cy,
+                            pressure,
+                            tx,
+                            ty,
+                            barrel_rot,
+                            dev,
+                            mods,
+                            ts,
+                        ) {
+                            st.pending_sync = true;
+                        }
+                        return;
+                    }
+                }
+            }
             if x < RULER_SIZE || y < RULER_SIZE {
                 return;
             }
             g.set_state(gtk::EventSequenceState::Claimed);
             let mut st = state.borrow_mut();
-            if st.stylus_active {
-                return;
-            }
             let btn = controller_event_button(g);
-            st.stylus_active = true;
+            st.stylus_contact.begin();
             st.stylus_button = btn;
             st.hover_view_pos = Some((x, y));
             st.last_drag_x = x;
@@ -5142,7 +5330,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let widgets_c = widgets.clone();
         stylus.connect_motion(move |g, x, y| {
             let mut st = state.borrow_mut();
-            if !st.stylus_active {
+            if !st.stylus_contact.touch_motion() {
                 return;
             }
             st.hover_view_pos = Some((x, y));
@@ -5354,11 +5542,11 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let im_c = im.clone();
         stylus.connect_up(move |g, x, y| {
             let mut st = state.borrow_mut();
-            if !st.stylus_active {
+            if !st.stylus_contact.is_active() {
                 return;
             }
             let btn = st.stylus_button;
-            st.stylus_active = false;
+            st.stylus_contact.finish_up();
             st.stylus_button = 0;
             st.active_drawing = false;
             if st.view_panning || st.view_rotating {
@@ -5430,12 +5618,64 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
     {
         let state = state.clone();
         let widgets_c = widgets.clone();
-        stylus.connect_cancel(move |g, _seq| {
+        stylus.connect_proximity(move |g, _x, _y| {
             let mut st = state.borrow_mut();
-            if !st.stylus_active {
+            if !st.stylus_contact.pen_lifted_while_cancelled() {
                 return;
             }
-            st.stylus_active = false;
+            // The pen really lifted after a cancelled gesture (hover motion without
+            // the tip pressed). Commit what was painted so the next touch starts a
+            // new stroke instead of being merged with the cancelled one.
+            let (cx, cy) = st.hover_canvas_pos.unwrap_or((0.0, 0.0));
+            let is_eraser = g
+                .device_tool()
+                .is_some_and(|t| t.tool_type() == gdk::DeviceToolType::Eraser);
+            let dev = if is_eraser {
+                DEVICE_STYLUS_ERASER
+            } else {
+                DEVICE_STYLUS
+            };
+            let ts = st.now_ms();
+            st.active_drawing = false;
+            st.stylus_button = 0;
+            st.last_stylus_pressure = 0.0;
+            if native_bridge::dispatch_pointer_event(
+                POINTER_UP,
+                cx,
+                cy,
+                0.0,
+                0.0,
+                0.0,
+                dev,
+                st.current_modifiers(),
+                ts,
+            ) {
+                st.sync_metadata_from_bridge(false);
+                st.sync_widget_cursor(&widgets_c.root);
+                widgets_c.apply_dirty(&mut st);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let widgets_c = widgets.clone();
+        stylus.connect_cancel(move |g, _seq| {
+            let mut st = state.borrow_mut();
+            if !st.stylus_contact.is_active() {
+                return;
+            }
+            let keep_stroke_alive = should_resume_stroke_after_stylus_cancel(
+                st.overlay.as_ref().map(|o| o.active_tool.as_str()),
+            ) && !st.view_panning
+                && !st.view_rotating;
+            if st.stylus_contact.cancel(keep_stroke_alive)
+                == StylusCancelAction::KeepStrokeAlive
+            {
+                // Keep the active freehand stroke alive across a cancelled gesture.
+                // A still-down re-entry (`down`/`motion`) resumes it; an actual lift
+                // (`up` or hover-only `proximity`) finalizes it before the next down.
+                return;
+            }
             st.stylus_button = 0;
             st.active_drawing = false;
             st.last_stylus_pressure = 0.0;
@@ -5470,6 +5710,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 ts,
             ) {
                 st.sync_metadata_from_bridge(false);
+                st.sync_widget_cursor(&widgets_c.root);
                 widgets_c.apply_dirty(&mut st);
             }
         });
@@ -5491,7 +5732,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 return;
             }
             if !native_bridge::text_is_editing()
-                || st.stylus_active
+                || st.stylus_contact.is_active()
                 || controller_event_is_stylus(g)
                 || x < RULER_SIZE
                 || y < RULER_SIZE
@@ -5580,7 +5821,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 return;
             }
             let mut st = state.borrow_mut();
-            if st.stylus_active || st.text_multiclick_active {
+            if st.stylus_contact.is_active() || st.text_multiclick_active {
                 return;
             }
             st.hover_view_pos = Some((start_x, start_y));
@@ -5678,7 +5919,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let widgets_c = widgets.clone();
         drag.connect_drag_update(move |g, off_x, off_y| {
             let mut st = state.borrow_mut();
-            if st.stylus_active || st.text_multiclick_active || !st.drag_gesture_active {
+            if st.stylus_contact.is_active() || st.text_multiclick_active || !st.drag_gesture_active {
                 return;
             }
             let x = st.drag_start_x + off_x;
@@ -5815,7 +6056,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let im_c = im.clone();
         drag.connect_drag_end(move |g, off_x, off_y| {
             let mut st = state.borrow_mut();
-            if st.stylus_active {
+            if st.stylus_contact.is_active() {
                 return;
             }
             if st.text_multiclick_active {
@@ -5920,7 +6161,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             st.hover_view_pos = None;
             st.hover_canvas_pos = None;
             if !st.active_drawing
-                && !st.stylus_active
+                && !st.stylus_contact.is_active()
                 && !st.drag_gesture_active
                 && !st.view_panning
                 && !st.view_rotating
@@ -6773,4 +7014,104 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
     }
 
     root
+}
+
+#[cfg(test)]
+mod stylus_cancel_tests {
+    use super::*;
+
+    #[test]
+    fn freehand_paint_tools_resume_stroke_after_stylus_cancel() {
+        for tool in ["pen", "brush", "eraser", "spray", "smudge", "liquify"] {
+            assert!(
+                should_resume_stroke_after_stylus_cancel(Some(tool)),
+                "{tool} should resume the stroke after cancel"
+            );
+        }
+    }
+
+    #[test]
+    fn preview_and_non_paint_tools_keep_cancel_semantics() {
+        for tool in [
+            "shape",
+            "selection",
+            "selection_pen",
+            "curve_pen",
+            "vector_pen",
+            "perspective_pen",
+            "layer_adjust",
+            "text",
+            "eyedropper",
+            "hand",
+            "rotate",
+        ] {
+            assert!(
+                !should_resume_stroke_after_stylus_cancel(Some(tool)),
+                "{tool} should keep pointer-cancel behavior"
+            );
+        }
+        assert!(!should_resume_stroke_after_stylus_cancel(None));
+    }
+
+    #[test]
+    fn reenter_down_after_cancel_resumes_same_stroke() {
+        let mut state = StylusContactState::default();
+        assert_eq!(state.down_action(), StylusDownAction::StartStroke);
+        state.begin();
+        assert_eq!(state.cancel(true), StylusCancelAction::KeepStrokeAlive);
+        assert!(state.is_active());
+        assert!(state.is_cancelled());
+
+        // Pen is still down and re-enters the canvas surface: down belongs to
+        // the cancelled stroke and must continue it instead of replacing it.
+        assert_eq!(
+            state.down_action(),
+            StylusDownAction::ResumeCancelledStroke
+        );
+        assert!(state.resume_cancelled());
+        assert!(state.is_active());
+        assert!(!state.is_cancelled());
+        assert_eq!(state.down_action(), StylusDownAction::IgnoreDuplicate);
+
+        // Touch motion also resumes/continues the same stroke.
+        assert_eq!(state.cancel(true), StylusCancelAction::KeepStrokeAlive);
+        assert!(state.touch_motion());
+        assert!(state.is_active());
+        assert!(!state.is_cancelled());
+
+        assert!(state.finish_up());
+        assert_eq!(state.down_action(), StylusDownAction::StartStroke);
+    }
+
+    #[test]
+    fn lift_after_cancel_does_not_merge_next_down_into_old_stroke() {
+        // Lift detected via hover-only proximity motion after cancel: the old
+        // stroke is finalized and the next down starts a new stroke.
+        let mut state = StylusContactState::default();
+        state.begin();
+        assert_eq!(state.cancel(true), StylusCancelAction::KeepStrokeAlive);
+        assert!(state.pen_lifted_while_cancelled());
+        assert!(!state.is_active());
+        assert!(!state.is_cancelled());
+        assert_eq!(state.down_action(), StylusDownAction::StartStroke);
+        state.begin();
+        assert!(state.is_active());
+        assert!(!state.is_cancelled());
+        assert!(state.finish_up());
+
+        // Lift detected via explicit `up` after cancel: same ownership result.
+        let mut state = StylusContactState::default();
+        state.begin();
+        assert_eq!(state.cancel(true), StylusCancelAction::KeepStrokeAlive);
+        assert!(state.finish_up());
+        assert_eq!(state.down_action(), StylusDownAction::StartStroke);
+
+        // Hover proximity outside a cancelled stroke must not affect it.
+        let mut state = StylusContactState::default();
+        state.begin();
+        assert!(!state.pen_lifted_while_cancelled());
+        assert!(state.is_active());
+        assert!(!state.is_cancelled());
+        assert!(state.finish_up());
+    }
 }

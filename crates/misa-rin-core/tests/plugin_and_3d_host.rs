@@ -44,9 +44,18 @@ fn wait_until(engine: &mut MisaRinEngine, timeout: Duration, mut pred: impl FnMu
 }
 
 fn plugin_fixture_dir(id: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let local = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/plugins")
-        .join(id)
+        .join(id);
+    if local.is_dir() {
+        return local;
+    }
+    let repo = std::env::var("MISARIN_PLUGIN_REPO")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../misarin2_plugin")
+        });
+    repo.join("plugins").join(id)
 }
 
 fn pack_dir_to_msr(src_dir: &std::path::Path, out_msr: &std::path::Path) {
@@ -844,8 +853,16 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
     let _cli_reg = engine.install_in_process_cli_host();
 
     // 1. Package & install anime-pose-3d `.msr` plugin, verify hot-reload loads GLB + reference menu
+    let pose_src = plugin_fixture_dir("anime-pose-3d");
+    if !pose_src.is_dir() {
+        eprintln!(
+            "skipping anime_pose_3d_plugin test: plugin repo not found at {}",
+            pose_src.display()
+        );
+        return;
+    }
     let msr_path = dir.join("anime-pose-3d-1.0.0.msr");
-    pack_dir_to_msr(&plugin_fixture_dir("anime-pose-3d"), &msr_path);
+    pack_dir_to_msr(&pose_src, &msr_path);
     engine
         .install_plugin_from_path(msr_path.to_string_lossy().into_owned())
         .unwrap();

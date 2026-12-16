@@ -6737,14 +6737,18 @@ mod tests {
         }
     }
 
+    fn plugin_repo_root() -> std::path::PathBuf {
+        if let Ok(p) = std::env::var("MISARIN_PLUGIN_REPO") {
+            return std::path::PathBuf::from(p);
+        }
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../misarin2_plugin")
+    }
+
     #[test]
     fn interactive_fast_render_matches_full_render_pixel_for_pixel() {
-        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let head_glb = manifest_dir
-            .join("../misa-rin-core/tests/fixtures/plugins/anime-head-3d/assets/anime_female_head.glb");
-        let head_meta = manifest_dir.join(
-            "../misa-rin-core/tests/fixtures/plugins/anime-head-3d/assets/anime_female_head_meta.json",
-        );
+        let head_assets = plugin_repo_root().join("plugins/anime-head-3d/assets");
+        let head_glb = head_assets.join("cleanroom_head_v2.glb");
+        let head_meta = head_assets.join("cleanroom_head_v2_meta.json");
         let asset = if head_glb.exists() {
             let glb = std::fs::read(&head_glb).unwrap();
             let meta = std::fs::read(&head_meta).ok();
@@ -6812,12 +6816,9 @@ mod tests {
 
     #[test]
     fn bench_anime_female_head_1920x1080_full_and_interactive() {
-        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let head_glb = manifest_dir
-            .join("../misa-rin-core/tests/fixtures/plugins/anime-head-3d/assets/anime_female_head.glb");
-        let head_meta = manifest_dir.join(
-            "../misa-rin-core/tests/fixtures/plugins/anime-head-3d/assets/anime_female_head_meta.json",
-        );
+        let head_assets = plugin_repo_root().join("plugins/anime-head-3d/assets");
+        let head_glb = head_assets.join("cleanroom_head_v2.glb");
+        let head_meta = head_assets.join("cleanroom_head_v2_meta.json");
         if !head_glb.exists() {
             return;
         }

@@ -616,8 +616,11 @@ fn compose_beautified_icon(
 
 fn main() {
     let root = repo_root();
-    let pose_dir = root.join("crates/misa-rin-core/tests/fixtures/plugins/anime-pose-3d");
-    let head_dir = root.join("crates/misa-rin-core/tests/fixtures/plugins/anime-head-3d");
+    let plugin_repo = std::env::var("MISARIN_PLUGIN_REPO")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| root.join("../misarin2_plugin"));
+    let pose_dir = plugin_repo.join("plugins/anime-pose-3d");
+    let head_dir = plugin_repo.join("plugins/anime-head-3d");
 
     // 1. Bake 2048x2048 high-precision UV facial guides for anime-head-3d
     let head_glb = fs::read(head_dir.join("assets/anime_female_head.glb")).unwrap();

@@ -39,9 +39,15 @@ fn temp_dir(tag: &str) -> PathBuf {
     dir
 }
 
+fn plugin_repo_root() -> PathBuf {
+    if let Ok(p) = std::env::var("MISARIN_PLUGIN_REPO") {
+        return PathBuf::from(p);
+    }
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../misarin2_plugin")
+}
+
 fn anime_head_assets_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/plugins/anime-head-3d/assets")
+    plugin_repo_root().join("plugins/anime-head-3d/assets")
 }
 
 fn anime_head_glb_path() -> PathBuf {
@@ -50,6 +56,30 @@ fn anime_head_glb_path() -> PathBuf {
 
 fn anime_head_meta_path() -> PathBuf {
     anime_head_assets_dir().join("anime_female_head_meta.json")
+}
+
+macro_rules! require_head_plugin_assets {
+    () => {
+        if !anime_head_glb_path().is_file() {
+            eprintln!(
+                "skipping test: external misarin2_plugin head assets not found at {}",
+                anime_head_glb_path().display()
+            );
+            return;
+        }
+    };
+}
+
+macro_rules! require_pose_plugin_assets {
+    () => {
+        if !anime_pose_glb_path().is_file() {
+            eprintln!(
+                "skipping test: external misarin2_plugin pose assets not found at {}",
+                anime_pose_glb_path().display()
+            );
+            return;
+        }
+    };
 }
 
 /// 打包一个最小可用的 `anime-head-3d` `.msr` 插件包（带 `"canvas.scene3d"` 权限与真实 GLB + Meta）。
@@ -250,6 +280,7 @@ static CLI_HOST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
 fn scene3d_import_local_glb_and_plugin_permission_insert() {
+    require_head_plugin_assets!();
     let _cli_lock = CLI_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _guard = SCENE3D_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("import_and_plugin");
@@ -353,6 +384,7 @@ fn scene3d_import_local_glb_and_plugin_permission_insert() {
 
 #[test]
 fn scene3d_pen_symmetry_undo_redo_and_eraser_preserves_skin() {
+    require_head_plugin_assets!();
     let _guard = SCENE3D_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("paint_erase_undo");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir));
@@ -451,6 +483,7 @@ fn scene3d_pen_symmetry_undo_redo_and_eraser_preserves_skin() {
 
 #[test]
 fn scene3d_sublayers_export_import_png_and_camera_orbit_perspective_rasterize() {
+    require_head_plugin_assets!();
     let _guard = SCENE3D_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("sublayers_orbit_persp_raster");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
@@ -631,6 +664,7 @@ fn scene3d_sublayers_export_import_png_and_camera_orbit_perspective_rasterize() 
 
 #[test]
 fn scene3d_rin_roundtrip_normal_and_missing_plugin_frozen_fallback() {
+    require_head_plugin_assets!();
     let _guard = SCENE3D_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir_with_plugin = temp_dir("rin_with_plugin");
     let dir_no_plugin = temp_dir("rin_no_plugin");
@@ -765,13 +799,14 @@ fn scene3d_rin_roundtrip_normal_and_missing_plugin_frozen_fallback() {
 #[test]
 fn anime_head_3d_real_msr_bundle_install_icon_guides_and_insert() {
     let _cli_lock = CLI_HOST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let real_msr = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../design-demos/anime-pose-lab/anime-head-3d-1.0.0.msr");
-    assert!(
-        real_msr.is_file(),
-        "real packaged anime-head-3d-1.0.0.msr must exist at {}",
-        real_msr.display()
-    );
+    let real_msr = plugin_repo_root().join("dist/anime-head-3d-2.0.0.msr");
+    if !real_msr.is_file() {
+        eprintln!(
+            "skipping test: external misarin2_plugin bundle not found at {}",
+            real_msr.display()
+        );
+        return;
+    }
 
     let root = temp_dir("real_msr_head");
     let data_dir = root.join("data");
@@ -912,6 +947,7 @@ fn anime_head_3d_real_msr_bundle_install_icon_guides_and_insert() {
 
 #[test]
 fn scene3d_head_defaults_white_clay_unshaded_toggle_bucket_fill_and_orbit_drag() {
+    require_head_plugin_assets!();
     let _guard = SCENE3D_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("white_clay_bucket_orbit");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir));
@@ -1130,6 +1166,7 @@ fn scene3d_head_defaults_white_clay_unshaded_toggle_bucket_fill_and_orbit_drag()
 
 #[test]
 fn scene3d_interactive_drag_vsync_coalescing_and_pointer_up_gbuffer_rebuild() {
+    require_head_plugin_assets!();
     use misa_rin_core::native_bridge::{
         misarin_bridge_is_scene3d_camera_dragging, misarin_bridge_pixel_revision,
         misarin_bridge_pointer_event, misarin_bridge_pull_dirty_bgra_premul, register_core,
@@ -1271,13 +1308,11 @@ fn active_layer_pixels_clone(engine: &MisaRinEngine) -> Vec<u32> {
 }
 
 fn anime_pose_glb_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/plugins/anime-pose-3d/assets/anime_female_6head.glb")
+    plugin_repo_root().join("plugins/anime-pose-3d/assets/anime_female_6head.glb")
 }
 
 fn anime_pose_meta_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/plugins/anime-pose-3d/assets/anime_female_6head_meta.json")
+    plugin_repo_root().join("plugins/anime-pose-3d/assets/anime_female_6head_meta.json")
 }
 
 fn build_anime_pose_plugin_msr(out_msr: &Path) {
@@ -1321,6 +1356,7 @@ fn build_anime_pose_plugin_msr(out_msr: &Path) {
 
 #[test]
 fn scene3d_v2_face_mixer_nine_styles_limit_and_undo_redo() {
+    require_head_plugin_assets!();
     let _lock = SCENE3D_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("v2-face-mixer");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir));
@@ -1377,6 +1413,7 @@ fn scene3d_v2_face_mixer_nine_styles_limit_and_undo_redo() {
 
 #[test]
 fn scene3d_v2_facial_features_independent_sides_reset_head_direction_and_gizmo() {
+    require_head_plugin_assets!();
     let _lock = SCENE3D_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("v2-facial-features");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir));
@@ -1505,6 +1542,7 @@ fn scene3d_v2_facial_features_independent_sides_reset_head_direction_and_gizmo()
 
 #[test]
 fn scene3d_v2_template_library_save_load_locked_base_paint_and_eraser_guard() {
+    require_head_plugin_assets!();
     let _lock = SCENE3D_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("v2-template-lib");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
@@ -1616,6 +1654,7 @@ fn scene3d_v2_template_library_save_load_locked_base_paint_and_eraser_guard() {
 
 #[test]
 fn scene3d_v2_quad_view_four_panes_and_orbit_sync() {
+    require_head_plugin_assets!();
     let _lock = SCENE3D_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("v2-quad-view");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir));
@@ -1661,6 +1700,8 @@ fn scene3d_v2_quad_view_four_panes_and_orbit_sync() {
 
 #[test]
 fn scene3d_v2_scene_graph_body_figure_attachments_and_rin_roundtrip() {
+    require_head_plugin_assets!();
+    require_pose_plugin_assets!();
     let _lock = SCENE3D_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("v2-scene-graph");
     let pose_msr = dir.join("anime-pose-3d.msr");
@@ -1754,6 +1795,7 @@ fn scene3d_v2_scene_graph_body_figure_attachments_and_rin_roundtrip() {
 
 #[test]
 fn scene3d_v2_lt_conversion_vector_lines_tone_and_undo() {
+    require_head_plugin_assets!();
     let _lock = SCENE3D_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("v2-lt-convert");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir));

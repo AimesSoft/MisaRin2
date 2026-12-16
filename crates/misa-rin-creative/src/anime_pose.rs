@@ -3581,19 +3581,22 @@ mod tests {
         assert!((fist_map["index2L"][2] + fist_map["index2R"][2]).abs() < 1e-4);
     }
 
+    fn plugin_repo_root() -> std::path::PathBuf {
+        if let Ok(p) = std::env::var("MISARIN_PLUGIN_REPO") {
+            return std::path::PathBuf::from(p);
+        }
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../misarin2_plugin")
+    }
+
     #[test]
     #[ignore]
     fn render_all_poses_contact_sheet() {
-        let glb_path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../misa-rin-core/tests/fixtures/plugins/anime-pose-3d/assets/anime_female_6head.glb"
-        );
-        let meta_path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../misa-rin-core/tests/fixtures/plugins/anime-pose-3d/assets/anime_female_6head_meta.json"
-        );
-        let glb = std::fs::read(glb_path).expect("read glb");
-        let meta = std::fs::read(meta_path).ok();
+        let pose_assets = plugin_repo_root().join("plugins/anime-pose-3d/assets");
+        let glb_path = pose_assets.join("anime_female_6head.glb");
+        let meta_path = pose_assets.join("anime_female_6head_meta.json");
+        let glb = std::fs::read(&glb_path).expect("read glb from misarin2_plugin");
+        let meta = std::fs::read(&meta_path).ok();
         let asset = AnimePoseAsset::from_glb_bytes(&glb, meta.as_deref()).expect("parse glb");
 
         let out_dir = std::env::var("ANIME_POSE_SHEET_DIR").unwrap_or_else(|_| "/tmp".to_string());
@@ -3740,23 +3743,23 @@ mod tests {
         assert!(*w_flat.get("body_bust_gravity_forward").unwrap_or(&0.0) < 1e-4);
     }
 
-    fn fixture_asset() -> AnimePoseAsset {
-        let glb_path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../misa-rin-core/tests/fixtures/plugins/anime-pose-3d/assets/anime_female_6head.glb"
-        );
-        let meta_path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../misa-rin-core/tests/fixtures/plugins/anime-pose-3d/assets/anime_female_6head_meta.json"
-        );
-        let glb = std::fs::read(glb_path).expect("read glb");
-        let meta = std::fs::read(meta_path).expect("read meta");
-        AnimePoseAsset::from_glb_bytes(&glb, Some(&meta)).expect("parse glb")
+    fn fixture_asset() -> Option<AnimePoseAsset> {
+        let pose_assets = plugin_repo_root().join("plugins/anime-pose-3d/assets");
+        let glb_path = pose_assets.join("anime_female_6head.glb");
+        if !glb_path.is_file() {
+            return None;
+        }
+        let meta_path = pose_assets.join("anime_female_6head_meta.json");
+        let glb = std::fs::read(&glb_path).expect("read glb");
+        let meta = std::fs::read(&meta_path).expect("read meta");
+        Some(AnimePoseAsset::from_glb_bytes(&glb, Some(&meta)).expect("parse glb"))
     }
 
     #[test]
     fn custom_body_morph_overrides_and_glb_bust_morphs_load() {
-        let asset = fixture_asset();
+        let Some(asset) = fixture_asset() else {
+            return;
+        };
         assert_eq!(asset.morph_count(), 56);
         assert_eq!(
             asset.primitives.iter().find(|p| p.is_head).unwrap()
@@ -3830,7 +3833,9 @@ mod tests {
 
     #[test]
     fn waist_size_loads_and_drives_both_body_targets() {
-        let asset = fixture_asset();
+        let Some(asset) = fixture_asset() else {
+            return;
+        };
         let specs = asset.extra_body_morph_specs();
         let waist = specs.iter().find(|s| s.id == "waist_size").unwrap();
         assert_eq!(waist.category, "waist");
@@ -3869,7 +3874,9 @@ mod tests {
     #[test]
     #[ignore]
     fn render_waist_and_torso_contact_sheet() {
-        let mut asset = fixture_asset();
+        let Some(mut asset) = fixture_asset() else {
+            return;
+        };
         let dir = std::env::var("ANIME_POSE_SHEET_DIR").unwrap_or_else(|_| "/tmp".into());
         std::fs::create_dir_all(&dir).unwrap();
         let hips = asset.hips_node_index.unwrap();
@@ -3962,7 +3969,9 @@ mod tests {
     #[test]
     #[ignore]
     fn render_bust_and_gravity_contact_sheet() {
-        let asset = fixture_asset();
+        let Some(asset) = fixture_asset() else {
+            return;
+        };
 
         let out_dir = std::env::var("ANIME_POSE_SHEET_DIR").unwrap_or_else(|_| "/tmp".to_string());
         std::fs::create_dir_all(&out_dir).expect("mkdir");

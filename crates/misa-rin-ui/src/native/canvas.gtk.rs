@@ -461,6 +461,7 @@ struct Scene3dGizmoData {
     axis_z: (f64, f64),
 }
 
+#[derive(Clone, Debug)]
 struct OverlayData {
     canvas_width: u32,
     canvas_height: u32,

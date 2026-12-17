@@ -442,6 +442,7 @@ pub fn reference_window_body(
                             winui3: "native/reference_viewer.winui3.cpp",
                             compose: "native/reference_viewer.compose.kt",
                             gtk: "native/reference_viewer.gtk.rs",
+                            qt: "native/reference_viewer.qt.cpp",
                             web: "native/reference_viewer.web.js",
                         ) {
                             NativeValue(name: card_id, value: app.active_reference_id)

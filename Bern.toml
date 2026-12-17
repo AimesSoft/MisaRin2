@@ -80,6 +80,12 @@ channels = ["ipc"]
 javascript = true
 prefer_gl_renderer = true
 
+[targets.linux-qt]
+platform = "linux"
+ui = "qt"
+channels = ["ipc"]
+javascript = true
+
 [targets.android]
 platform = "android"
 channels = ["ipc"]

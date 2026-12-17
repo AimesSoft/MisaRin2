@@ -522,6 +522,7 @@ pub fn color_wheel_section(
                             winui3: "native/color_wheel.winui3.cpp",
                             compose: "native/color_wheel.compose.kt",
                             gtk: "native/color_wheel.gtk.rs",
+                            qt: "native/color_wheel.qt.cpp",
                             web: "native/color_wheel.web.js",
                         ) {
                             NativeValue(name: hue, value: app.color.primary_h)
@@ -2096,6 +2097,7 @@ pub fn layer_row_content(app: misarin::Client, layer: LayerSummary, #[session] d
                     winui3: "native/layer_surface.winui3.cpp",
                     compose: "native/layer_surface.compose.kt",
                     gtk: "native/layer_surface.gtk.rs",
+                    qt: "native/layer_surface.qt.cpp",
                     web: "native/layer_surface.web.js",
                 ) {
                     NativeValue(name: row_index, value: layer.stack_index)

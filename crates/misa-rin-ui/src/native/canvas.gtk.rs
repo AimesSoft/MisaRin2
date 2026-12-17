@@ -23,12 +23,17 @@ use misa_rin_core::text_editor::{
 };
 #[path = "canvas.gtk/cairo_mip.rs"]
 mod cairo_mip;
+#[path = "canvas.gtk/gl_crop.rs"]
+mod gl_crop;
 #[path = "canvas.gtk/gl_renderer.rs"]
 mod gl_renderer;
 #[path = "canvas.gtk/overlay_model.rs"]
 mod overlay_model;
 
 use cairo_mip::{CanvasMipCache, MAX_CANVAS_MIP_LEVEL};
+use gl_crop::{
+    canvas_backdrop_css, next_canvas_backdrop_class, resolve_gl_framebuffer_and_dpr,
+};
 use gl_renderer::GlCanvasRenderer;
 use overlay_model::OverlayData;
 use std::cell::RefCell;
@@ -160,6 +165,7 @@ struct SyncDirty {
     canvas: bool,
     overlay: bool,
     rulers: bool,
+    backdrop: bool,
 }
 
 impl SyncDirty {
@@ -167,23 +173,26 @@ impl SyncDirty {
         canvas: true,
         overlay: true,
         rulers: true,
+        backdrop: true,
     };
 
     fn merge(&mut self, other: Self) {
         self.canvas |= other.canvas;
         self.overlay |= other.overlay;
         self.rulers |= other.rulers;
+        self.backdrop |= other.backdrop;
     }
 
     fn any(self) -> bool {
-        self.canvas || self.overlay || self.rulers
+        self.canvas || self.overlay || self.rulers || self.backdrop
     }
 }
 
 #[derive(Clone)]
 struct CanvasWidgets {
     root: gtk::Overlay,
-    base_stack: gtk::Stack,
+    backdrop_css: gtk::CssProvider,
+    backdrop_class: String,
     gl_area: gtk::GLArea,
     fallback_area: gtk::DrawingArea,
     overlay_area: gtk::DrawingArea,
@@ -208,13 +217,20 @@ impl CanvasWidgets {
         self.root.grab_focus()
     }
 
+    fn set_backdrop_color(&self, rgb: u32, is_dark: bool) {
+        self.backdrop_css
+            .load_from_string(&canvas_backdrop_css(&self.backdrop_class, rgb, is_dark));
+    }
+
     fn switch_to_cairo_fallback(&self) {
-        self.base_stack.set_visible_child_name("cairo");
+        self.gl_area.set_visible(false);
+        self.fallback_area.set_visible(true);
         self.fallback_area.queue_draw();
     }
 
     fn switch_to_gl(&self) {
-        self.base_stack.set_visible_child_name("gl");
+        self.gl_area.set_visible(true);
+        self.fallback_area.set_visible(false);
         self.gl_area.queue_render();
     }
 
@@ -229,7 +245,23 @@ impl CanvasWidgets {
                 st.pending_dirty.overlay = true;
             }
         }
+        if st.gl_active
+            && (st.pending_dirty.canvas || st.pending_dirty.overlay || st.pending_dirty.rulers)
+        {
+            let rw = self.root.width();
+            let rh = self.root.height();
+            if rw >= 1 && rh >= 1 {
+                st.update_gl_area_geometry(self, rw, rh);
+            }
+        }
         let d = std::mem::take(&mut st.pending_dirty);
+        if d.backdrop {
+            self.set_backdrop_color(native_bridge::dark_canvas_bg_rgb(), st.is_dark);
+            self.root.queue_draw();
+            if !st.gl_active {
+                self.fallback_area.queue_draw();
+            }
+        }
         if d.canvas {
             if st.gl_active {
                 self.gl_area.queue_render();
@@ -324,6 +356,12 @@ struct CanvasState {
     gl_fallback_reason: Option<String>,
     gl_fb_w: i32,
     gl_fb_h: i32,
+    gl_area_x: i32,
+    gl_area_y: i32,
+    gl_area_w: i32,
+    gl_area_h: i32,
+    last_root_w: i32,
+    last_root_h: i32,
     ruler_cache: RulerCache,
     marching_last_tick: Instant,
     last_marching_quant: i32,
@@ -404,6 +442,12 @@ impl CanvasState {
             gl_fallback_reason: None,
             gl_fb_w: 0,
             gl_fb_h: 0,
+            gl_area_x: RULER_SIZE as i32,
+            gl_area_y: RULER_SIZE as i32,
+            gl_area_w: 1,
+            gl_area_h: 1,
+            last_root_w: 0,
+            last_root_h: 0,
             ruler_cache: RulerCache::default(),
             marching_last_tick: now,
             last_marching_quant: -1,
@@ -510,6 +554,49 @@ impl CanvasState {
         }
 
         needs_redraw
+    }
+
+    fn desired_gl_area_rect(&self, vw: i32, vh: i32) -> (i32, i32, i32, i32) {
+        let vwf = vw.max(1) as f64;
+        let vhf = vh.max(1) as f64;
+        let cw = self.canvas_width.max(1) as f64;
+        let ch = self.canvas_height.max(1) as f64;
+        let corners = [
+            self.canvas_to_view(0.0, 0.0, vwf, vhf),
+            self.canvas_to_view(cw, 0.0, vwf, vhf),
+            self.canvas_to_view(0.0, ch, vwf, vhf),
+            self.canvas_to_view(cw, ch, vwf, vhf),
+        ];
+        let (cursor_pos, cursor_radius, cursor_kind) = self.cursor_shader_params(vwf, vhf);
+        gl_crop::desired_gl_area_rect(
+            vw,
+            vh,
+            RULER_SIZE,
+            corners,
+            cursor_pos,
+            cursor_radius,
+            cursor_kind,
+        )
+    }
+
+    fn update_gl_area_geometry(&mut self, widgets: &CanvasWidgets, vw: i32, vh: i32) {
+        if vw <= RULER_SIZE as i32 || vh <= RULER_SIZE as i32 {
+            return;
+        }
+        let (x, y, w, h) = self.desired_gl_area_rect(vw, vh);
+        if self.gl_area_x == x && self.gl_area_y == y && self.gl_area_w == w && self.gl_area_h == h {
+            return;
+        }
+        self.gl_area_x = x;
+        self.gl_area_y = y;
+        self.gl_area_w = w;
+        self.gl_area_h = h;
+        widgets.gl_area.set_size_request(w, h);
+        widgets.gl_area.set_margin_start(x);
+        widgets.gl_area.set_margin_top(y);
+        if self.gl_active {
+            self.pending_dirty.canvas = true;
+        }
     }
 
     fn update_im_cursor_location(&mut self, im: &gtk::IMMulticontext, vw: f64, vh: f64) {
@@ -722,6 +809,16 @@ impl CanvasState {
         if !vw.is_finite() || !vh.is_finite() || vw < 1.0 || vh < 1.0 {
             return;
         }
+        let rw = vw.round() as i32;
+        let rh = vh.round() as i32;
+        if rw != self.last_root_w || rh != self.last_root_h {
+            self.last_root_w = rw;
+            self.last_root_h = rh;
+            self.pending_dirty.rulers = true;
+            if self.has_vector_overlay() {
+                self.pending_dirty.overlay = true;
+            }
+        }
         let r = RULER_SIZE;
         let (lw, lh, lr) = self.last_reported_viewport;
         if (vw - lw).abs() > 1e-3 || (vh - lh).abs() > 1e-3 || (r - lr).abs() > 1e-3 {
@@ -730,21 +827,24 @@ impl CanvasState {
         }
     }
 
-    fn maybe_auto_fit_viewport(&mut self, vw: f64, vh: f64) {
+    fn maybe_auto_fit_viewport(&mut self, vw: f64, vh: f64) -> bool {
         self.report_viewport_size_if_needed(vw, vh);
         let paint_w = vw - RULER_SIZE;
         let paint_h = vh - RULER_SIZE;
         if paint_w <= 64.0 || paint_h <= 64.0 {
-            return;
+            return false;
         }
         let dims = (self.canvas_width, self.canvas_height);
         if self.last_auto_fit_dims == dims {
-            return;
+            return false;
         }
         self.last_auto_fit_dims = dims;
         if native_bridge::dispatch_fit_view(paint_w, paint_h) {
             self.sync_overlay_if_dirty(true);
+            self.sync_viewport_if_dirty(true);
+            return true;
         }
+        false
     }
 
     fn select_ruler_step(zoom: f64) -> f64 {
@@ -1135,6 +1235,7 @@ impl CanvasState {
             self.ruler_cache.invalidate();
             dirty.canvas = true;
             dirty.rulers = true;
+            dirty.backdrop = true;
         }
 
         let has_ants = self.overlay.as_ref().is_some_and(|o| {
@@ -1627,31 +1728,31 @@ impl CanvasState {
 
     /// Render the base canvas (backdrop, shadow, checkerboard, GPU-sampled canvas texture,
     /// O(1) pixel grid, border, and GPU brush/crosshair cursor) inside `GLArea::connect_render`.
+    /// Returns `Ok(true)` when `maybe_auto_fit_viewport` updated the viewport mid-render so
+    /// the caller can schedule a geometry sync + redraw for the cropped `GLArea`.
+    #[allow(clippy::too_many_arguments)]
     fn render_gl(
         &mut self,
-        logical_w: i32,
-        logical_h: i32,
+        full_w: i32,
+        full_h: i32,
+        origin_x: f32,
+        origin_y: f32,
+        area_w: i32,
+        area_h: i32,
         scale_factor: i32,
-    ) -> Result<(), String> {
-        let vw = logical_w.max(1) as f64;
-        let vh = logical_h.max(1) as f64;
-        let scale = scale_factor.max(1);
-        let fb_w = if self.gl_fb_w > 0 {
-            self.gl_fb_w
-        } else {
-            logical_w.max(1).saturating_mul(scale)
-        };
-        let fb_h = if self.gl_fb_h > 0 {
-            self.gl_fb_h
-        } else {
-            logical_h.max(1).saturating_mul(scale)
-        };
+    ) -> Result<bool, String> {
+        let vw = full_w.max(1) as f64;
+        let vh = full_h.max(1) as f64;
+        let (fb_w, fb_h, dpr_x, dpr_y) = resolve_gl_framebuffer_and_dpr(
+            area_w,
+            area_h,
+            self.gl_fb_w,
+            self.gl_fb_h,
+            scale_factor,
+        );
 
         self.sync_canvas_pixels_gl()?;
-        self.maybe_auto_fit_viewport(vw, vh);
-
-        let dpr_x = (fb_w as f64 / vw).max(0.5);
-        let dpr_y = (fb_h as f64 / vh).max(0.5);
+        let auto_fit_changed = self.maybe_auto_fit_viewport(vw, vh);
         let paint_w = (vw - RULER_SIZE).max(1.0);
         let paint_h = (vh - RULER_SIZE).max(1.0);
         let cw = self.canvas_width.max(1);
@@ -1692,6 +1793,8 @@ impl CanvasState {
                 fb_h,
                 dpr_x as f32,
                 dpr_y as f32,
+                origin_x,
+                origin_y,
                 cw as f32,
                 ch as f32,
                 center_x,
@@ -1709,7 +1812,7 @@ impl CanvasState {
                 cursor_kind,
             );
         }
-        Ok(())
+        Ok(auto_fit_changed)
     }
 
     /// Automatic software Cairo fallback base layer (used only when OpenGL/GLES is
@@ -2904,32 +3007,44 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
     root.set_focusable(true);
     root.set_can_focus(true);
     root.set_size_request(320, 240);
+    root.set_overflow(gtk::Overflow::Hidden);
 
-    // Base layer stack: GPU-accelerated OpenGL/GLES `GLArea` (primary) + automatic Cairo fallback.
-    let base_stack = gtk::Stack::new();
-    base_stack.set_hexpand(true);
-    base_stack.set_vexpand(true);
-    base_stack.set_transition_type(gtk::StackTransitionType::None);
-    base_stack.set_can_target(false);
+    // Full-size Cairo fallback layer, hidden while GPU rendering is active. The GLArea
+    // above only covers the visible paper/shadow/cursor bounds; the backdrop outside it
+    // is a lightweight per-instance CSS background on the root (no full-window Cairo
+    // repaint every frame and no shared global selector conflicts).
+    let fallback_area = gtk::DrawingArea::new();
+    fallback_area.set_hexpand(true);
+    fallback_area.set_vexpand(true);
+    fallback_area.set_can_target(false);
+    fallback_area.set_visible(false);
+    root.set_child(Some(&fallback_area));
+
+    let initial_dark = theme.is_dark();
+    let backdrop_class = next_canvas_backdrop_class();
+    let backdrop_css = gtk::CssProvider::new();
+    backdrop_css.load_from_string(&canvas_backdrop_css(
+        &backdrop_class,
+        native_bridge::dark_canvas_bg_rgb(),
+        initial_dark,
+    ));
+    root.add_css_class(&backdrop_class);
+    let backdrop_provider_display: Rc<RefCell<Option<gdk::Display>>> = Rc::new(RefCell::new(None));
 
     let gl_area = gtk::GLArea::new();
-    gl_area.set_hexpand(true);
-    gl_area.set_vexpand(true);
+    gl_area.set_hexpand(false);
+    gl_area.set_vexpand(false);
+    gl_area.set_halign(gtk::Align::Start);
+    gl_area.set_valign(gtk::Align::Start);
+    gl_area.set_size_request(1, 1);
+    gl_area.set_margin_start(RULER_SIZE as i32);
+    gl_area.set_margin_top(RULER_SIZE as i32);
     gl_area.set_allowed_apis(gdk::GLAPI::GL | gdk::GLAPI::GLES);
     gl_area.set_auto_render(false);
     gl_area.set_has_depth_buffer(false);
     gl_area.set_has_stencil_buffer(false);
     gl_area.set_can_target(false);
-
-    let fallback_area = gtk::DrawingArea::new();
-    fallback_area.set_hexpand(true);
-    fallback_area.set_vexpand(true);
-    fallback_area.set_can_target(false);
-
-    base_stack.add_named(&gl_area, Some("gl"));
-    base_stack.add_named(&fallback_area, Some("cairo"));
-    base_stack.set_visible_child_name("gl");
-    root.set_child(Some(&base_stack));
+    root.add_overlay(&gl_area);
 
     // Transparent vector overlay layer (hidden when empty so steady-state painting does 0 Cairo work).
     let overlay_area = gtk::DrawingArea::new();
@@ -2957,7 +3072,8 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
 
     let widgets = CanvasWidgets {
         root: root.clone(),
-        base_stack,
+        backdrop_css: backdrop_css.clone(),
+        backdrop_class: backdrop_class.clone(),
         gl_area: gl_area.clone(),
         fallback_area: fallback_area.clone(),
         overlay_area: overlay_area.clone(),
@@ -2967,6 +3083,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
     report_gtk_render_backend(&root, Some("OpenGL"), None);
 
     let state = Rc::new(RefCell::new(CanvasState::new()));
+    state.borrow_mut().is_dark = initial_dark;
 
     // 0. GTK4 IMMulticontext for direct in-canvas IME (Fcitx5 / IBus / Wayland text-input)
     let im = gtk::IMMulticontext::new();
@@ -3035,7 +3152,27 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
     {
         let im_realize = im.clone();
         let state_realize = state.clone();
+        let backdrop_css_realize = backdrop_css.clone();
+        let backdrop_display_realize = Rc::clone(&backdrop_provider_display);
         root.connect_realize(move |w| {
+            let display = w.display();
+            {
+                let mut installed = backdrop_display_realize.borrow_mut();
+                if installed.as_ref() != Some(&display) {
+                    if let Some(prev) = installed.take() {
+                        gtk::style_context_remove_provider_for_display(
+                            &prev,
+                            &backdrop_css_realize,
+                        );
+                    }
+                    gtk::style_context_add_provider_for_display(
+                        &display,
+                        &backdrop_css_realize,
+                        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+                    );
+                    *installed = Some(display);
+                }
+            }
             im_realize.set_client_widget(Some(w));
             let st = state_realize.borrow();
             report_gtk_render_backend(
@@ -3046,7 +3183,12 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         });
         let state_unrealize = state.clone();
         let im_unrealize = im.clone();
+        let backdrop_css_unrealize = backdrop_css.clone();
+        let backdrop_display_unrealize = Rc::clone(&backdrop_provider_display);
         root.connect_unrealize(move |_| {
+            if let Some(display) = backdrop_display_unrealize.borrow_mut().take() {
+                gtk::style_context_remove_provider_for_display(&display, &backdrop_css_unrealize);
+            }
             native_bridge::reset_frame_clock();
             {
                 let mut st = state_unrealize.borrow_mut();
@@ -3136,6 +3278,12 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                         st.gl_backend_label.as_deref(),
                         None,
                     );
+                    let rw = widgets_c.root.width();
+                    let rh = widgets_c.root.height();
+                    if rw >= 1 && rh >= 1 {
+                        st.report_viewport_size_if_needed(rw as f64, rh as f64);
+                        st.update_gl_area_geometry(&widgets_c, rw, rh);
+                    }
                     widgets_c.switch_to_gl();
                 }
                 Err(reason) => {
@@ -3160,6 +3308,8 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         gl_area.connect_unrealize(move |gl| {
             gl.make_current();
             let mut st = state.borrow_mut();
+            st.gl_fb_w = 0;
+            st.gl_fb_h = 0;
             if let Some(mut renderer) = st.gl_renderer.take() {
                 renderer.destroy();
             }
@@ -3167,23 +3317,10 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
     }
     {
         let state = state.clone();
-        let widgets_c = widgets.clone();
         gl_area.connect_resize(move |gl, fb_w, fb_h| {
             let mut st = state.borrow_mut();
             st.gl_fb_w = fb_w.max(1);
             st.gl_fb_h = fb_h.max(1);
-            let lw = gl.width().max(1);
-            let lh = gl.height().max(1);
-            st.report_viewport_size_if_needed(lw as f64, lh as f64);
-            st.pending_dirty.rulers = true;
-            if st.has_vector_overlay() {
-                st.pending_dirty.overlay = true;
-            }
-            widgets_c.top_ruler.queue_draw();
-            widgets_c.left_ruler.queue_draw();
-            if st.has_vector_overlay() {
-                widgets_c.overlay_area.queue_draw();
-            }
             if st.gl_active {
                 gl.queue_render();
             }
@@ -3201,26 +3338,58 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             let lw = gl.width().max(1);
             let lh = gl.height().max(1);
             let scale = gl.scale_factor().max(1);
-            if let Err(reason) = st.render_gl(lw, lh, scale) {
-                if let Some(mut renderer) = st.gl_renderer.take() {
-                    renderer.destroy();
-                }
-                st.gl_active = false;
-                st.gl_backend_label = None;
-                st.gl_fallback_reason = Some(reason);
-                let _ = native_bridge::misarin_bridge_invalidate_present();
-                st.pending_dirty = SyncDirty::ALL;
-                report_gtk_render_backend(
+            let full_w = widgets_c.root.width().max(1);
+            let full_h = widgets_c.root.height().max(1);
+            let (origin_x, origin_y) = gl
+                .compute_point(
                     &widgets_c.root,
-                    None,
-                    st.gl_fallback_reason.as_deref(),
-                );
-                let widgets_fb = widgets_c.clone();
-                glib::idle_add_local_once(move || {
-                    widgets_fb.switch_to_cairo_fallback();
-                });
-            } else {
-                st.update_im_cursor_location(&im_draw, lw as f64, lh as f64);
+                    &gtk::graphene::Point::new(0.0, 0.0),
+                )
+                .map(|p| (p.x(), p.y()))
+                .unwrap_or((st.gl_area_x as f32, st.gl_area_y as f32));
+            match st.render_gl(full_w, full_h, origin_x, origin_y, lw, lh, scale) {
+                Err(reason) => {
+                    if let Some(mut renderer) = st.gl_renderer.take() {
+                        renderer.destroy();
+                    }
+                    st.gl_active = false;
+                    st.gl_backend_label = None;
+                    st.gl_fallback_reason = Some(reason);
+                    let _ = native_bridge::misarin_bridge_invalidate_present();
+                    st.pending_dirty = SyncDirty::ALL;
+                    report_gtk_render_backend(
+                        &widgets_c.root,
+                        None,
+                        st.gl_fallback_reason.as_deref(),
+                    );
+                    let widgets_fb = widgets_c.clone();
+                    glib::idle_add_local_once(move || {
+                        widgets_fb.switch_to_cairo_fallback();
+                    });
+                }
+                Ok(auto_fit_changed) => {
+                    st.update_im_cursor_location(&im_draw, full_w as f64, full_h as f64);
+                    if auto_fit_changed {
+                        let state_fit = state.clone();
+                        let widgets_fit = widgets_c.clone();
+                        glib::idle_add_local_once(move || {
+                            let mut st = state_fit.borrow_mut();
+                            if st.gl_active {
+                                let rw = widgets_fit.root.width();
+                                let rh = widgets_fit.root.height();
+                                if rw >= 1 && rh >= 1 {
+                                    st.update_gl_area_geometry(&widgets_fit, rw, rh);
+                                }
+                                st.pending_dirty.canvas = true;
+                                st.pending_dirty.rulers = true;
+                                if st.has_vector_overlay() {
+                                    st.pending_dirty.overlay = true;
+                                }
+                                widgets_fit.apply_dirty(&mut st);
+                            }
+                        });
+                    }
+                }
             }
             glib::Propagation::Stop
         });
@@ -4312,6 +4481,13 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             ) {
                 let mut st = state.borrow_mut();
                 st.sync_viewport_if_dirty(true);
+                if st.gl_active {
+                    let rw = widgets_c.root.width();
+                    let rh = widgets_c.root.height();
+                    if rw >= 1 && rh >= 1 {
+                        st.update_gl_area_geometry(&widgets_c, rw, rh);
+                    }
+                }
                 st.pending_dirty.canvas = true;
                 st.pending_dirty.rulers = true;
                 if st.has_vector_overlay() {
@@ -5100,6 +5276,9 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 st.pending_dirty.overlay = true;
             }
             st.sync_widget_cursor(w);
+            if st.gl_active && lw >= 1 && lh >= 1 {
+                st.update_gl_area_geometry(&widgets_c, lw, lh);
+            }
             widgets_c.apply_dirty(&mut st);
             glib::ControlFlow::Continue
         });

@@ -424,6 +424,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         bool uiHasViewport = false;
         std::wstring uiActiveTool = L"pen";
         std::wstring uiCursorKind = L"brush";
+        bool uiBrushResizing = false;
         bool uiTextPreviewActive = false;
         uint64_t uiTextSessionSeq = 0;
         uint64_t uiTextCaretRev = 0;
@@ -466,8 +467,10 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     bool uiTouchDrawingEnabled = true;
     bool uiStylusPressureEnabled = true;
 #if BERN_WINUI
+    static constexpr int kCursorShapeHidden = -2;
     int lastAppliedCursorShape = -1;
 #endif
+    bool uiCursorHidden = false;
     bool uiHoverValid = false;
     double uiHoverViewX = 0.0;
     double uiHoverViewY = 0.0;
@@ -988,6 +991,16 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         return shared.uiShowRulers ? kRulerSize : 0.0;
     }
 
+    bool IsPointInPaintAreaUi(double x, double y) {
+        double r = UiEffectiveRulerSize();
+        double w = uiCachedPanelWidth > 0.0 ? uiCachedPanelWidth : panel.ActualWidth();
+        double h = uiCachedPanelHeight > 0.0 ? uiCachedPanelHeight : panel.ActualHeight();
+        if (w > 0.0 && h > 0.0) {
+            return x >= r && y >= r && x < w && y < h;
+        }
+        return x >= r && y >= r;
+    }
+
     bool IsHoveringActiveTextBoundsUi() {
         bool active = false;
         double bounds[4]{};
@@ -1009,16 +1022,33 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         std::wstring curKind;
         bool textActive = false;
         std::wstring textHoverCur;
+        bool isResizing = false;
         {
             SrwGuard g(sharedLock);
             curKind = shared.uiCursorKind;
             textActive = shared.uiTextPreviewActive;
             textHoverCur = shared.uiTextHoverCursor;
+            isResizing = shared.uiBrushResizing;
         }
         bool inTextBounds = IsHoveringActiveTextBoundsUi();
         lastHoverInTextBounds = inTextBounds;
         lastTextHoverCursor = textHoverCur;
+        bool selfDrawnTool = (curKind == L"brush" || curKind == L"crosshair" ||
+                              curKind == L"eyedropper" || curKind == L"bucket" ||
+                              curKind == L"wand");
+        bool hideSystemCursor = !spacePressed && !middlePanning && !toolPanning &&
+                                !toolRotating && !textActive && selfDrawnTool &&
+                                (uiHoverValid || pointerDown || isResizing);
+        uiCursorHidden = hideSystemCursor;
 #if BERN_WINUI
+        if (hideSystemCursor) {
+            if (lastAppliedCursorShape != kCursorShapeHidden) {
+                lastAppliedCursorShape = kCursorShapeHidden;
+                panel.as<xaml::IUIElementProtected>().ProtectedCursor(nullptr);
+            }
+            bern::BernApplyNativeHiddenCursor();
+            return;
+        }
         auto shape = winrt::Microsoft::UI::Input::InputSystemCursorShape::Arrow;
         if (spacePressed || middlePanning || toolPanning || curKind == L"hand") {
             shape = winrt::Microsoft::UI::Input::InputSystemCursorShape::Hand;
@@ -1044,18 +1074,23 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             shape = inTextBounds
                 ? winrt::Microsoft::UI::Input::InputSystemCursorShape::SizeAll
                 : winrt::Microsoft::UI::Input::InputSystemCursorShape::IBeam;
-        } else if (curKind == L"crosshair" || curKind == L"eyedropper" ||
-                   curKind == L"bucket" || curKind == L"wand") {
-            shape = winrt::Microsoft::UI::Input::InputSystemCursorShape::Cross;
         }
         int shapeVal = static_cast<int>(shape);
         if (shapeVal != lastAppliedCursorShape) {
+            bool wasHidden = (lastAppliedCursorShape == kCursorShapeHidden);
             lastAppliedCursorShape = shapeVal;
             panel.as<xaml::IUIElementProtected>().ProtectedCursor(
                 winrt::Microsoft::UI::Input::InputSystemCursor::Create(shape)
             );
+            if (wasHidden && shape == winrt::Microsoft::UI::Input::InputSystemCursorShape::Arrow) {
+                ::SetCursor(::LoadCursorW(nullptr, IDC_ARROW));
+            }
         }
 #else
+        if (hideSystemCursor) {
+            bern::BernApplyNativeHiddenCursor();
+            return;
+        }
         LPCWSTR cur = IDC_ARROW;
         if (spacePressed || middlePanning || toolPanning || curKind == L"hand") {
             cur = IDC_HAND;
@@ -1079,11 +1114,8 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             }
         } else if (curKind == L"text") {
             cur = inTextBounds ? IDC_SIZEALL : IDC_IBEAM;
-        } else if (curKind == L"crosshair" || curKind == L"eyedropper" ||
-                   curKind == L"bucket" || curKind == L"wand") {
-            cur = IDC_CROSS;
         }
-        SetCursor(LoadCursorW(nullptr, cur));
+        ::SetCursor(::LoadCursorW(nullptr, cur));
 #endif
     }
 
@@ -2222,6 +2254,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         if (publishOverlayMeta) {
             shared.uiActiveTool = activeTool;
             shared.uiCursorKind = cursorKind;
+            shared.uiBrushResizing = brushResizing;
             shared.uiTextPreviewActive = textPreview.active;
             shared.uiTextSessionSeq = textPreview.sessionSeq;
             shared.uiTextCaretRev = textPreview.caretRev;
@@ -2455,6 +2488,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         }
 
         std::wstring prevCursorKind = cursorKind;
+        bool prevBrushResizing = brushResizing;
         bool prevTextActive = textPreview.active;
         uint64_t prevTextSessionSeq = textPreview.sessionSeq;
         uint64_t prevTextCaretRev = textPreview.caretRev;
@@ -2879,6 +2913,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
 
         PublishViewportAndToolToUi(true);
         if (cursorKind != prevCursorKind ||
+            brushResizing != prevBrushResizing ||
             textPreview.active != prevTextActive ||
             textPreview.hoverCursor != prevTextHoverCursor) {
             EnqueueCursorUpdateOnUi();
@@ -4730,11 +4765,10 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             hasLastStrokePt = false;
         }
 
-        double r = UiEffectiveRulerSize();
         bool prevHoverValid = uiHoverValid;
         double prevHoverX = uiHoverViewX;
         double prevHoverY = uiHoverViewY;
-        uiHoverValid = (pos.X >= r && pos.Y >= r);
+        uiHoverValid = (kind == kPtrCancel) ? false : IsPointInPaintAreaUi(pos.X, pos.Y);
         uiHoverViewX = pos.X;
         uiHoverViewY = pos.Y;
         bool hoverMoved = (uiHoverValid != prevHoverValid) ||
@@ -5032,11 +5066,27 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     }
 
     void DetachAllOnUnloaded() {
+        bool wasCursorHidden = uiCursorHidden;
         spacePressed = false;
         middlePanning = false;
         toolPanning = false;
         toolRotating = false;
         pointerDown = false;
+        uiHoverValid = false;
+        uiCursorHidden = false;
+        if (wasCursorHidden) {
+#if BERN_WINUI
+            lastAppliedCursorShape = static_cast<int>(winrt::Microsoft::UI::Input::InputSystemCursorShape::Arrow);
+            if (panel) {
+                panel.as<xaml::IUIElementProtected>().ProtectedCursor(
+                    winrt::Microsoft::UI::Input::InputSystemCursor::Create(
+                        winrt::Microsoft::UI::Input::InputSystemCursorShape::Arrow
+                    )
+                );
+            }
+#endif
+            ::SetCursor(::LoadCursorW(nullptr, IDC_ARROW));
+        }
         imeComposing = false;
         uiLastTextSessionActive = false;
         uiLastTextSessionSeq = 0;
@@ -5221,6 +5271,14 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         }
     });
 
+    state->panel.PointerEntered([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        auto pos = e.GetCurrentPoint(state->panel).Position();
+        state->uiHoverValid = state->IsPointInPaintAreaUi(pos.X, pos.Y);
+        state->uiHoverViewX = pos.X;
+        state->uiHoverViewY = pos.Y;
+        state->UpdateCursor();
+    });
+
     state->panel.PointerPressed([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
         if (!state->HasOpenPopupOrDialog() && !state->IsTextInputFocused()) {
             state->host.Focus(xaml::FocusState::Programmatic);
@@ -5331,8 +5389,8 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         state->DispatchSinglePoint(CanvasSurfaceState::kPtrDown, e, pt);
         if (misarin_bridge_text_is_editing() != 0) {
             state->SyncTextImeFocusAndPositionOnUi(true);
-            state->UpdateCursor();
         }
+        state->UpdateCursor();
         e.Handled(true);
     });
 
@@ -5345,8 +5403,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             double dy = pos.Y - state->lastPanY;
             state->lastPanX = pos.X;
             state->lastPanY = pos.Y;
-            double r = state->UiEffectiveRulerSize();
-            state->uiHoverValid = (pos.X >= r && pos.Y >= r);
+            state->uiHoverValid = state->IsPointInPaintAreaUi(pos.X, pos.Y);
             state->uiHoverViewX = pos.X;
             state->uiHoverViewY = pos.Y;
             if (std::fabs(dx) > 1e-6 || std::fabs(dy) > 1e-6) {
@@ -5373,8 +5430,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             double dx = pos.X - state->lastPanX;
             state->lastPanX = pos.X;
             state->lastPanY = pos.Y;
-            double r = state->UiEffectiveRulerSize();
-            state->uiHoverValid = (pos.X >= r && pos.Y >= r);
+            state->uiHoverValid = state->IsPointInPaintAreaUi(pos.X, pos.Y);
             state->uiHoverViewX = pos.X;
             state->uiHoverViewY = pos.Y;
             double dRad = dx * 0.005;
@@ -5414,8 +5470,17 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         }
         if (state->pointerDown && e.Pointer().PointerId() == state->activePointerId) {
             state->HandlePointerMoveCoalesced(e);
+            if (state->uiCursorHidden) {
+                bern::BernApplyNativeHiddenCursor();
+            }
+#if !BERN_WINUI
+            else {
+                state->UpdateCursor();
+            }
+#endif
             e.Handled(true);
         } else {
+            bool prevHoverValid = state->uiHoverValid;
             state->DispatchSinglePoint(CanvasSurfaceState::kPtrHover, e, pt);
             std::wstring curKind;
             bool textActive = false;
@@ -5426,19 +5491,26 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
                 textActive = state->shared.uiTextPreviewActive;
                 textHoverCur = state->shared.uiTextHoverCursor;
             }
-            if ((textActive && textHoverCur != state->lastTextHoverCursor) ||
+            if (state->uiHoverValid != prevHoverValid ||
+                (textActive && textHoverCur != state->lastTextHoverCursor) ||
                 (curKind == L"text" &&
                  state->IsHoveringActiveTextBoundsUi() != state->lastHoverInTextBounds)) {
                 state->UpdateCursor();
+            } else if (state->uiCursorHidden) {
+                bern::BernApplyNativeHiddenCursor();
             }
 #if !BERN_WINUI
-            state->UpdateCursor();
+            else {
+                state->UpdateCursor();
+            }
 #endif
         }
     });
 
     state->panel.PointerReleased([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
         if ((state->middlePanning || state->toolPanning) && e.Pointer().PointerId() == state->activePointerId) {
+            auto pos = e.GetCurrentPoint(state->panel).Position();
+            state->uiHoverValid = state->IsPointInPaintAreaUi(pos.X, pos.Y);
             state->middlePanning = false;
             state->toolPanning = false;
             state->panel.ReleasePointerCapture(e.Pointer());
@@ -5448,6 +5520,8 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             return;
         }
         if (state->toolRotating && e.Pointer().PointerId() == state->activePointerId) {
+            auto pos = e.GetCurrentPoint(state->panel).Position();
+            state->uiHoverValid = state->IsPointInPaintAreaUi(pos.X, pos.Y);
             state->toolRotating = false;
             state->panel.ReleasePointerCapture(e.Pointer());
             state->UpdateCursor();
@@ -5466,11 +5540,10 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             state->DispatchSinglePoint(CanvasSurfaceState::kPtrUp, e, e.GetCurrentPoint(state->panel));
             if (misarin_bridge_text_is_editing() != 0) {
                 state->SyncTextImeFocusAndPositionOnUi(true);
-                state->UpdateCursor();
             } else if (state->uiLastTextSessionActive) {
                 state->SyncTextImeFocusAndPositionOnUi(false);
-                state->UpdateCursor();
             }
+            state->UpdateCursor();
             e.Handled(true);
         }
     });
@@ -5480,7 +5553,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         state->middlePanning = false;
         state->toolPanning = false;
         state->toolRotating = false;
-        state->UpdateCursor();
+        state->uiHoverValid = false;
         if (wasNav) {
             state->SyncNavOverlayHiddenToShared(true);
         }
@@ -5490,9 +5563,14 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
                 CanvasSurfaceState::SrwGuard g(state->sharedLock);
                 state->shared.pointerDown = false;
                 state->shared.isSpraying = false;
+                state->shared.hoverValid = false;
             }
             state->DispatchSinglePoint(CanvasSurfaceState::kPtrCancel, e, e.GetCurrentPoint(state->panel));
+        } else {
+            CanvasSurfaceState::SrwGuard g(state->sharedLock);
+            state->shared.hoverValid = false;
         }
+        state->UpdateCursor();
     });
 
     state->panel.PointerCaptureLost([state](auto const&, xaml::Input::PointerRoutedEventArgs const&) {
@@ -5521,6 +5599,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             WakeAllConditionVariable(&state->wakeCv);
         }
         if (wasActive) {
+            state->uiHoverValid = false;
             state->UpdateCursor();
         }
     });
@@ -5533,6 +5612,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             state->shared.hoverValid = false;
             if (wasHoverValid) state->shared.renderDirty = true;
         }
+        state->UpdateCursor();
         if (!state->pointerDown && !state->middlePanning && !state->toolPanning && !state->toolRotating) {
             int32_t changed = misarin_bridge_pointer_event(
                 CanvasSurfaceState::kPtrCancel, 0, 0, 0, 0, 0,

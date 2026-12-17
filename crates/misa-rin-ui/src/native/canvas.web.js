@@ -1056,6 +1056,13 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     return cx >= minX && cx <= maxX && cy >= minY && cy <= maxY;
   }
 
+  function hoverPosInPaintArea(vx, vy) {
+    const r = rulerSize();
+    const withinRight = state.viewW > 0 ? vx < state.viewW : true;
+    const withinBottom = state.viewH > 0 ? vy < state.viewH : true;
+    return vx >= r && vy >= r && withinRight && withinBottom ? [vx, vy] : null;
+  }
+
   function syncCursorStyle(bridge) {
     let next = "default";
     if (state.viewPanning || state.viewRotating) {
@@ -1102,15 +1109,18 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
               : "grab"
             : "text";
           break;
+        case "brush":
         case "crosshair":
         case "eyedropper":
         case "bucket":
-        case "wand":
-          next = "none";
+        case "wand": {
+          const onCanvas =
+            state.hoverViewPos !== null ||
+            state.activeDrawing ||
+            Boolean(state.overlay?.cursor?.resizing);
+          next = onCanvas ? "none" : "default";
           break;
-        case "brush":
-          next = "none";
-          break;
+        }
         default:
           next = "default";
           break;
@@ -3068,7 +3078,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       // Ignore capture errors
     }
 
-    state.hoverViewPos = [vx, vy];
+    state.hoverViewPos = hoverPosInPaintArea(vx, vy);
     state.activePointerId = e.pointerId;
     state.activePointerButton = e.button;
     state.activePointerType = e.pointerType || "mouse";
@@ -3157,6 +3167,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     if (wasText || isTextEditing(bridge)) {
       syncAfterInput(bridge);
     } else {
+      syncCursorStyle(bridge);
       state.needsSync = true;
       state.needsGlDraw = true;
     }
@@ -3165,7 +3176,6 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   const onPointerMove = (e) => {
     const bridge = getBridge();
     const [vx, vy] = localPoint(e);
-    const r = rulerSize();
 
     // Update active touch map for pinch/pan/rotate
     if (e.pointerType === "touch" && state.activeTouches.has(e.pointerId)) {
@@ -3210,9 +3220,11 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       if (!state.touchDrawingEnabled) return;
     }
 
-    const inPaint = vx >= r && vy >= r;
-    state.hoverViewPos = inPaint ? [vx, vy] : null;
+    const nextHover = hoverPosInPaintArea(vx, vy);
+    const inPaint = nextHover !== null;
+    state.hoverViewPos = nextHover;
     if (!bridge) {
+      syncCursorStyle(null);
       updateCompositorCursorAndHairlines();
       return;
     }
@@ -3367,6 +3379,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
     // Hover motion (when no active stroke) — zero-latency compositor cursor, no forced canvas redraw
     if (state.activePointerId === null) {
+      syncCursorStyle(bridge);
       updateCompositorCursorAndHairlines();
       const [cx, cy] = viewToCanvas(vx, vy);
       state.hoverCanvasPos = inPaint ? [cx, cy] : null;
@@ -3431,10 +3444,15 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     }
 
     state.activePointerId = null;
+    state.hoverViewPos = isCancel ? null : hoverPosInPaintArea(vx, vy);
+    if (state.hoverViewPos === null) {
+      state.hoverCanvasPos = null;
+    }
 
     if (state.textMultiClickActive) {
       state.textMultiClickActive = false;
       state.activeDrawing = false;
+      syncCursorStyle(bridge);
       return;
     }
 
@@ -3480,6 +3498,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
         state.needsGlDraw = true;
         scheduleThumbnailFlush();
       }
+      syncCursorStyle(bridge);
       updateCompositorCursorAndHairlines();
     }
   }
@@ -3491,6 +3510,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     if (state.activePointerId !== null) return;
     state.hoverViewPos = null;
     state.hoverCanvasPos = null;
+    syncCursorStyle(getBridge());
     updateCompositorCursorAndHairlines();
     const bridge = getBridge();
     if (bridge) {

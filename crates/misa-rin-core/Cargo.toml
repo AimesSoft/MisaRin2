@@ -29,7 +29,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
-bern-script = { git = "https://github.com/AimesSoft/Bern.git", rev = "0e75e5cdc1cc5869d9fce25c69807814dc120f1f", features = ["quickjs"] }
+bern-script = { git = "https://github.com/AimesSoft/Bern.git", rev = "323b92d7c23f846dacf9b585852c7647cc7e506a", features = ["quickjs"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 rayon = "1.10"

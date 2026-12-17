@@ -78,6 +78,7 @@ javascript = true
 platform = "linux"
 channels = ["ipc"]
 javascript = true
+prefer_gl_renderer = true
 
 [targets.android]
 platform = "android"

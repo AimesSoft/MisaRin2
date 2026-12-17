@@ -443,6 +443,7 @@ pub fn reference_window_body(
                             compose: "native/reference_viewer.compose.kt",
                             gtk: "native/reference_viewer.gtk.rs",
                             gpui: "native/reference_viewer.gpui.rs",
+                            qt: "native/reference_viewer.qt.cpp",
                             web: "native/reference_viewer.web.js",
                         ) {
                             NativeValue(name: card_id, value: app.active_reference_id)

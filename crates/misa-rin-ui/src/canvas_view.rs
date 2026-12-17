@@ -29,6 +29,7 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                 compose: "native/canvas.compose.kt",
                 gtk: "native/canvas.gtk.rs",
                 gpui: "native/canvas.gpui.rs",
+                qt: "native/canvas.qt.cpp",
                 web: "native/canvas.web.js",
             ) {
                 NativeValue(name: canvas_width, value: app.canvas_width)

@@ -1553,6 +1553,7 @@ pub fn streamline_switch(app: misarin::Client) -> impl View {
                 label: tr! { "zh-Hans" => "流线与虚拟压感", "zh-Hant" => "流線與虛擬筆壓", "en" => "Streamline and Virtual Pressure", "ja" => "流線補正と仮想筆圧", "ko" => "스트림라인 및 가상 필압" },
                 gtk: "native/streamline_button.gtk.rs",
                 gpui: "native/streamline_button.gpui.rs",
+                qt: "native/streamline_button.qt.cpp",
                 web: "native/streamline_button.web.js",
                 swiftui: "native/streamline_button.swiftui.swift",
                 winui3: "native/streamline_button.winui3.cpp",

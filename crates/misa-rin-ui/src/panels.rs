@@ -523,6 +523,7 @@ pub fn color_wheel_section(
                             compose: "native/color_wheel.compose.kt",
                             gtk: "native/color_wheel.gtk.rs",
                             gpui: "native/color_wheel.gpui.rs",
+                            qt: "native/color_wheel.qt.cpp",
                             web: "native/color_wheel.web.js",
                         ) {
                             NativeValue(name: hue, value: app.color.primary_h)
@@ -2098,6 +2099,7 @@ pub fn layer_row_content(app: misarin::Client, layer: LayerSummary, #[session] d
                     compose: "native/layer_surface.compose.kt",
                     gtk: "native/layer_surface.gtk.rs",
                     gpui: "native/layer_surface.gpui.rs",
+                    qt: "native/layer_surface.qt.cpp",
                     web: "native/layer_surface.web.js",
                 ) {
                     NativeValue(name: row_index, value: layer.stack_index)

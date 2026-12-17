@@ -3599,6 +3599,7 @@ pub fn brush_dynamics_editor(app: misarin::Client, #[session] draft: StudioDraft
                     compose: "native/curve_editor.compose.kt",
                     gtk: "native/curve_editor.gtk.rs",
                     gpui: "native/curve_editor.gpui.rs",
+                    qt: "native/curve_editor.qt.cpp",
                     web: "native/curve_editor.web.js",
                 ) {
                     NativeValue(

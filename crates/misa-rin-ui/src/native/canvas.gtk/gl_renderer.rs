@@ -1,0 +1,843 @@
+use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
+
+// =============================================================================
+// Zero-dependency Runtime OpenGL 3.2+ / OpenGL ES 3.0+ GPU Canvas Renderer
+// =============================================================================
+// Uses `dlopen` / `dlsym` + `eglGetProcAddress` / `glXGetProcAddressARB` so Linux
+// builds require zero extra build-time dev packages (`libgl-dev`/`libepoxy-dev`).
+// Premultiplied BGRA8 dirty rects from `misa-rin-core` are uploaded directly via
+// `glTexSubImage2D` as `GL_RGBA8`/`GL_RGBA` and swizzled (`.bgra`) in the fragment
+// shader — zero CPU pixel conversion, 100% compatible with both Desktop GL & GLES 3.0
+// (including `glGenerateMipmap`), with seamless automatic fallback to Cairo.
+
+const GL_NO_ERROR: c_uint = 0;
+const GL_TRIANGLES: c_uint = 0x0004;
+const GL_DEPTH_TEST: c_uint = 0x0B71;
+const GL_CULL_FACE: c_uint = 0x0B44;
+const GL_BLEND: c_uint = 0x0BE2;
+const GL_SCISSOR_TEST: c_uint = 0x0C11;
+const GL_UNPACK_ROW_LENGTH: c_uint = 0x0CF2;
+const GL_UNPACK_SKIP_ROWS: c_uint = 0x0CF3;
+const GL_UNPACK_SKIP_PIXELS: c_uint = 0x0CF4;
+const GL_UNPACK_ALIGNMENT: c_uint = 0x0CF5;
+const GL_MAX_TEXTURE_SIZE: c_uint = 0x0D33;
+const GL_TEXTURE_2D: c_uint = 0x0DE1;
+const GL_UNSIGNED_BYTE: c_uint = 0x1401;
+const GL_RGBA: c_uint = 0x1908;
+const GL_VENDOR: c_uint = 0x1F00;
+const GL_RENDERER: c_uint = 0x1F01;
+const GL_VERSION: c_uint = 0x1F02;
+const GL_NEAREST: c_int = 0x2600;
+const GL_LINEAR: c_int = 0x2601;
+const GL_LINEAR_MIPMAP_LINEAR: c_int = 0x2703;
+const GL_TEXTURE_MAG_FILTER: c_uint = 0x2800;
+const GL_TEXTURE_MIN_FILTER: c_uint = 0x2801;
+const GL_TEXTURE_WRAP_S: c_uint = 0x2802;
+const GL_TEXTURE_WRAP_T: c_uint = 0x2803;
+const GL_RGBA8: c_int = 0x8058;
+const GL_CLAMP_TO_EDGE: c_int = 0x812F;
+const GL_MAJOR_VERSION: c_uint = 0x821B;
+const GL_MINOR_VERSION: c_uint = 0x821C;
+const GL_TEXTURE0: c_uint = 0x84C0;
+const GL_FRAGMENT_SHADER: c_uint = 0x8B30;
+const GL_VERTEX_SHADER: c_uint = 0x8B31;
+const GL_COMPILE_STATUS: c_uint = 0x8B81;
+const GL_LINK_STATUS: c_uint = 0x8B82;
+
+const RTLD_LAZY: c_int = 1;
+
+unsafe extern "C" {
+    fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+}
+
+fn is_valid_gl_proc(ptr: *const c_void) -> bool {
+    let addr = ptr as usize;
+    addr > 4 && addr != usize::MAX
+}
+
+struct GlFns {
+    viewport: unsafe extern "C" fn(c_int, c_int, c_int, c_int),
+    disable: unsafe extern "C" fn(c_uint),
+    gen_textures: unsafe extern "C" fn(c_int, *mut c_uint),
+    delete_textures: unsafe extern "C" fn(c_int, *const c_uint),
+    bind_texture: unsafe extern "C" fn(c_uint, c_uint),
+    active_texture: unsafe extern "C" fn(c_uint),
+    tex_parameteri: unsafe extern "C" fn(c_uint, c_uint, c_int),
+    pixel_storei: unsafe extern "C" fn(c_uint, c_int),
+    tex_image_2d: unsafe extern "C" fn(
+        c_uint,
+        c_int,
+        c_int,
+        c_int,
+        c_int,
+        c_int,
+        c_uint,
+        c_uint,
+        *const c_void,
+    ),
+    tex_sub_image_2d: unsafe extern "C" fn(
+        c_uint,
+        c_int,
+        c_int,
+        c_int,
+        c_int,
+        c_int,
+        c_uint,
+        c_uint,
+        *const c_void,
+    ),
+    generate_mipmap: unsafe extern "C" fn(c_uint),
+    create_shader: unsafe extern "C" fn(c_uint) -> c_uint,
+    shader_source: unsafe extern "C" fn(c_uint, c_int, *const *const c_char, *const c_int),
+    compile_shader: unsafe extern "C" fn(c_uint),
+    get_shaderiv: unsafe extern "C" fn(c_uint, c_uint, *mut c_int),
+    delete_shader: unsafe extern "C" fn(c_uint),
+    create_program: unsafe extern "C" fn() -> c_uint,
+    attach_shader: unsafe extern "C" fn(c_uint, c_uint),
+    link_program: unsafe extern "C" fn(c_uint),
+    get_programiv: unsafe extern "C" fn(c_uint, c_uint, *mut c_int),
+    delete_program: unsafe extern "C" fn(c_uint),
+    use_program: unsafe extern "C" fn(c_uint),
+    get_uniform_location: unsafe extern "C" fn(c_uint, *const c_char) -> c_int,
+    uniform1i: unsafe extern "C" fn(c_int, c_int),
+    uniform1f: unsafe extern "C" fn(c_int, f32),
+    uniform2f: unsafe extern "C" fn(c_int, f32, f32),
+    uniform3f: unsafe extern "C" fn(c_int, f32, f32, f32),
+    gen_vertex_arrays: unsafe extern "C" fn(c_int, *mut c_uint),
+    delete_vertex_arrays: unsafe extern "C" fn(c_int, *const c_uint),
+    bind_vertex_array: unsafe extern "C" fn(c_uint),
+    draw_arrays: unsafe extern "C" fn(c_uint, c_int, c_int),
+    get_integerv: unsafe extern "C" fn(c_uint, *mut c_int),
+    get_string: unsafe extern "C" fn(c_uint) -> *const u8,
+    get_error: unsafe extern "C" fn() -> c_uint,
+}
+
+impl GlFns {
+    unsafe fn load(is_gles: bool) -> Result<Self, &'static str> {
+        let self_handle = unsafe { dlopen(std::ptr::null(), RTLD_LAZY) };
+        let open_lib = |name: &str| -> *mut c_void {
+            let Ok(c) = CString::new(name) else {
+                return std::ptr::null_mut();
+            };
+            unsafe { dlopen(c.as_ptr(), RTLD_LAZY) }
+        };
+
+        let egl_lib = open_lib("libEGL.so.1");
+        let gles_lib = open_lib("libGLESv2.so.2");
+        let opengl_lib = open_lib("libOpenGL.so.0");
+        let gl_lib = open_lib("libGL.so.1");
+
+        let find_sym = |handles: &[*mut c_void], name: &str| -> *mut c_void {
+            let Ok(c) = CString::new(name) else {
+                return std::ptr::null_mut();
+            };
+            for &h in handles {
+                if h.is_null() {
+                    continue;
+                }
+                let p = unsafe { dlsym(h, c.as_ptr()) };
+                if is_valid_gl_proc(p) {
+                    return p;
+                }
+            }
+            std::ptr::null_mut()
+        };
+
+        type EglGetCurrentContextFn = unsafe extern "C" fn() -> *mut c_void;
+        type GetProcAddrFn = unsafe extern "C" fn(*const c_char) -> *const c_void;
+
+        let egl_cur_ptr = find_sym(&[self_handle, egl_lib], "eglGetCurrentContext");
+        let is_egl_current = if !egl_cur_ptr.is_null() {
+            let f: EglGetCurrentContextFn = unsafe { std::mem::transmute(egl_cur_ptr) };
+            !unsafe { f() }.is_null()
+        } else {
+            false
+        };
+
+        let egl_get_proc: Option<GetProcAddrFn> = if is_egl_current || is_gles {
+            let p = find_sym(&[self_handle, egl_lib], "eglGetProcAddress");
+            if !p.is_null() {
+                Some(unsafe { std::mem::transmute(p) })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let glx_get_proc: Option<GetProcAddrFn> = if !is_gles && !is_egl_current {
+            let p = find_sym(&[self_handle, gl_lib], "glXGetProcAddressARB");
+            let p = if p.is_null() {
+                find_sym(&[self_handle, gl_lib], "glXGetProcAddress")
+            } else {
+                p
+            };
+            if !p.is_null() {
+                Some(unsafe { std::mem::transmute(p) })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let dlsym_order: [*mut c_void; 4] = if is_gles {
+            [gles_lib, opengl_lib, gl_lib, self_handle]
+        } else {
+            [opengl_lib, gl_lib, gles_lib, self_handle]
+        };
+
+        let load_proc = |name: &str| -> Result<*const c_void, &'static str> {
+            let c = CString::new(name).map_err(|_| "invalid GL symbol name")?;
+            if let Some(get_proc) = egl_get_proc {
+                let p = unsafe { get_proc(c.as_ptr()) };
+                if is_valid_gl_proc(p) {
+                    return Ok(p);
+                }
+            }
+            if let Some(get_proc) = glx_get_proc {
+                let p = unsafe { get_proc(c.as_ptr()) };
+                if is_valid_gl_proc(p) {
+                    return Ok(p);
+                }
+            }
+            for &h in &dlsym_order {
+                if h.is_null() {
+                    continue;
+                }
+                let p = unsafe { dlsym(h, c.as_ptr()) };
+                if is_valid_gl_proc(p) {
+                    return Ok(p as *const c_void);
+                }
+            }
+            Err("missing required OpenGL symbol")
+        };
+
+        macro_rules! resolve {
+            ($name:literal) => {
+                unsafe { std::mem::transmute(load_proc($name)?) }
+            };
+        }
+
+        Ok(Self {
+            viewport: resolve!("glViewport"),
+            disable: resolve!("glDisable"),
+            gen_textures: resolve!("glGenTextures"),
+            delete_textures: resolve!("glDeleteTextures"),
+            bind_texture: resolve!("glBindTexture"),
+            active_texture: resolve!("glActiveTexture"),
+            tex_parameteri: resolve!("glTexParameteri"),
+            pixel_storei: resolve!("glPixelStorei"),
+            tex_image_2d: resolve!("glTexImage2D"),
+            tex_sub_image_2d: resolve!("glTexSubImage2D"),
+            generate_mipmap: resolve!("glGenerateMipmap"),
+            create_shader: resolve!("glCreateShader"),
+            shader_source: resolve!("glShaderSource"),
+            compile_shader: resolve!("glCompileShader"),
+            get_shaderiv: resolve!("glGetShaderiv"),
+            delete_shader: resolve!("glDeleteShader"),
+            create_program: resolve!("glCreateProgram"),
+            attach_shader: resolve!("glAttachShader"),
+            link_program: resolve!("glLinkProgram"),
+            get_programiv: resolve!("glGetProgramiv"),
+            delete_program: resolve!("glDeleteProgram"),
+            use_program: resolve!("glUseProgram"),
+            get_uniform_location: resolve!("glGetUniformLocation"),
+            uniform1i: resolve!("glUniform1i"),
+            uniform1f: resolve!("glUniform1f"),
+            uniform2f: resolve!("glUniform2f"),
+            uniform3f: resolve!("glUniform3f"),
+            gen_vertex_arrays: resolve!("glGenVertexArrays"),
+            delete_vertex_arrays: resolve!("glDeleteVertexArrays"),
+            bind_vertex_array: resolve!("glBindVertexArray"),
+            draw_arrays: resolve!("glDrawArrays"),
+            get_integerv: resolve!("glGetIntegerv"),
+            get_string: resolve!("glGetString"),
+            get_error: resolve!("glGetError"),
+        })
+    }
+
+    fn get_string_lossy(&self, name: c_uint) -> String {
+        let ptr = unsafe { (self.get_string)(name) };
+        if ptr.is_null() {
+            return String::new();
+        }
+        unsafe { CStr::from_ptr(ptr as *const c_char) }
+            .to_string_lossy()
+            .trim()
+            .to_string()
+    }
+}
+
+const GL_VERT_BODY: &str = r#"
+void main() {
+    vec2 pos;
+    if (gl_VertexID == 0) {
+        pos = vec2(-1.0, -1.0);
+    } else if (gl_VertexID == 1) {
+        pos = vec2(3.0, -1.0);
+    } else {
+        pos = vec2(-1.0, 3.0);
+    }
+    gl_Position = vec4(pos, 0.0, 1.0);
+}
+"#;
+
+const GL_FRAG_BODY: &str = r#"
+uniform vec2 u_viewSizePx;
+uniform vec2 u_dpr;
+uniform float u_rulerSize;
+uniform vec2 u_canvasSize;
+uniform vec2 u_center;
+uniform float u_zoom;
+uniform vec2 u_rotSinCos;
+uniform vec3 u_backdropColor;
+uniform vec3 u_borderColor;
+uniform float u_isDark;
+uniform float u_showPixelGrid;
+uniform float u_hasPixels;
+uniform vec2 u_cursorPos;
+uniform float u_cursorRadius;
+uniform float u_cursorKind;
+uniform sampler2D u_tex;
+
+out vec4 outColor;
+
+void main() {
+    vec2 vp = vec2(gl_FragCoord.x, u_viewSizePx.y - gl_FragCoord.y) / u_dpr;
+
+    if (vp.x < u_rulerSize || vp.y < u_rulerSize) {
+        outColor = vec4(u_backdropColor, 1.0);
+        return;
+    }
+
+    vec2 d = vp - u_center;
+    float s = u_rotSinCos.x;
+    float c = u_rotSinCos.y;
+    float invZ = 1.0 / u_zoom;
+    vec2 cp = vec2(d.x * c + d.y * s, -d.x * s + d.y * c) * invZ + u_canvasSize * 0.5;
+
+    vec3 col = u_backdropColor;
+
+    // Lightweight two-layer paper shadow
+    float pad1 = 4.0 * invZ;
+    float pad2 = 1.5 * invZ;
+    float offY = 2.5 * invZ;
+    if (
+        cp.x >= -pad1 && cp.x <= u_canvasSize.x + pad1 &&
+        cp.y >= -pad1 + offY && cp.y <= u_canvasSize.y + pad1 + offY
+    ) {
+        float a1 = u_isDark > 0.5 ? 0.22 : 0.06;
+        col = mix(col, vec3(0.0), a1);
+    }
+    if (
+        cp.x >= -pad2 && cp.x <= u_canvasSize.x + pad2 &&
+        cp.y >= -pad2 + offY * 0.5 && cp.y <= u_canvasSize.y + pad2 + offY * 0.5
+    ) {
+        float a2 = u_isDark > 0.5 ? 0.34 : 0.10;
+        col = mix(col, vec3(0.0), a2);
+    }
+
+    bool inside =
+        cp.x >= 0.0 && cp.x <= u_canvasSize.x &&
+        cp.y >= 0.0 && cp.y <= u_canvasSize.y;
+
+    if (inside) {
+        // O(1) checkerboard matching studio light/gray tiles
+        float tile = max(4.0, ceil(12.0 / u_zoom));
+        vec2 cell = floor(cp / tile);
+        float parity = mod(cell.x + cell.y, 2.0);
+        vec3 checker = mix(vec3(0.95, 0.95, 0.96), vec3(0.82, 0.82, 0.85), parity);
+
+        if (u_hasPixels > 0.5) {
+            vec2 uv = cp / u_canvasSize;
+            // Premultiplied BGRA8 uploaded as GL_RGBA8/GL_RGBA -> swizzle .bgra
+            vec4 tex = texture(u_tex, uv).bgra;
+            col = checker * (1.0 - tex.a) + tex.rgb;
+        } else {
+            col = checker;
+        }
+
+        // O(1) 1-physical-pixel grid when zoomed >= 4x
+        if (u_showPixelGrid > 0.5 && u_zoom >= 4.0) {
+            float avgDpr = max(min(u_dpr.x, u_dpr.y), 1.0);
+            float lineW = invZ / avgDpr;
+            vec2 f = fract(cp);
+            bool onX = (cp.x >= 0.5 && cp.x <= u_canvasSize.x - 0.5) && (f.x < lineW);
+            bool onY = (cp.y >= 0.5 && cp.y <= u_canvasSize.y - 0.5) && (f.y < lineW);
+            if (onX || onY) {
+                col = mix(col, vec3(0.5, 0.5, 0.55), 0.35);
+            }
+        }
+    }
+
+    // Crisp 1-logical-pixel canvas border
+    vec2 halfSize = u_canvasSize * 0.5;
+    vec2 q = abs(cp - halfSize) - halfSize;
+    float distToEdge = max(q.x, q.y);
+    float borderHalf = 0.5 * invZ;
+    if (abs(distToEdge) <= borderHalf && q.x <= borderHalf && q.y <= borderHalf) {
+        col = u_borderColor;
+    }
+
+    // Zero-overhead GPU brush ring / crosshair cursor (zero Cairo redraw on hover)
+    if (u_cursorKind > 0.5) {
+        float aa = 0.65 / max(min(u_dpr.x, u_dpr.y), 1.0);
+        vec2 dv = vp - u_cursorPos;
+        if (u_cursorKind < 1.5) {
+            float dist = length(dv);
+            float r = u_cursorRadius;
+            float aOut = 1.0 - smoothstep(0.5 - aa, 0.5 + aa, abs(dist - (r + 1.0)));
+            col = mix(col, vec3(1.0), aOut);
+            float aMid = 1.0 - smoothstep(0.5 - aa, 0.5 + aa, abs(dist - r));
+            col = mix(col, vec3(0.0), aMid);
+            if (r > 1.0) {
+                float aIn = 1.0 - smoothstep(0.5 - aa, 0.5 + aa, abs(dist - (r - 1.0)));
+                col = mix(col, vec3(1.0), aIn);
+            } else {
+                float aDot = 1.0 - smoothstep(0.5 - aa, 0.5 + aa, max(abs(dv.x), abs(dv.y)));
+                col = mix(col, vec3(1.0), aDot);
+            }
+        } else {
+            vec2 ad = abs(dv);
+            float armHOuter = (1.0 - smoothstep(1.25 - aa, 1.25 + aa, ad.y))
+                * smoothstep(3.0 - aa, 3.0 + aa, ad.x)
+                * (1.0 - smoothstep(10.0 - aa, 10.0 + aa, ad.x));
+            float armVOuter = (1.0 - smoothstep(1.25 - aa, 1.25 + aa, ad.x))
+                * smoothstep(3.0 - aa, 3.0 + aa, ad.y)
+                * (1.0 - smoothstep(10.0 - aa, 10.0 + aa, ad.y));
+            col = mix(col, vec3(0.0), clamp(max(armHOuter, armVOuter), 0.0, 1.0) * 0.78);
+
+            float armHInner = (1.0 - smoothstep(0.55 - aa, 0.55 + aa, ad.y))
+                * smoothstep(3.0 - aa, 3.0 + aa, ad.x)
+                * (1.0 - smoothstep(10.0 - aa, 10.0 + aa, ad.x));
+            float armVInner = (1.0 - smoothstep(0.55 - aa, 0.55 + aa, ad.x))
+                * smoothstep(3.0 - aa, 3.0 + aa, ad.y)
+                * (1.0 - smoothstep(10.0 - aa, 10.0 + aa, ad.y));
+            float centerDot = 1.0 - smoothstep(1.25 - aa, 1.25 + aa, length(dv));
+            col = mix(col, vec3(1.0), clamp(max(max(armHInner, armVInner), centerDot), 0.0, 1.0) * 0.96);
+        }
+    }
+
+    outColor = vec4(col, 1.0);
+}
+"#;
+
+struct GlUniforms {
+    view_size_px: c_int,
+    dpr: c_int,
+    ruler_size: c_int,
+    canvas_size: c_int,
+    center: c_int,
+    zoom: c_int,
+    rot_sin_cos: c_int,
+    backdrop_color: c_int,
+    border_color: c_int,
+    is_dark: c_int,
+    show_pixel_grid: c_int,
+    has_pixels: c_int,
+    cursor_pos: c_int,
+    cursor_radius: c_int,
+    cursor_kind: c_int,
+    tex: c_int,
+}
+
+pub(super) struct GlCanvasRenderer {
+    gl: GlFns,
+    program: c_uint,
+    vao: c_uint,
+    tex: c_uint,
+    pub(super) tex_w: u32,
+    pub(super) tex_h: u32,
+    pub(super) has_pixels: bool,
+    mipmaps_dirty: bool,
+    last_filter_tier: u8,
+    max_tex_size: u32,
+    uniforms: GlUniforms,
+    pub(super) backend_label: String,
+}
+
+impl GlCanvasRenderer {
+    pub(super) fn new(is_gles: bool) -> Result<Self, String> {
+        let gl = unsafe { GlFns::load(is_gles).map_err(|e| e.to_string())? };
+
+        // Clear any pre-existing GL error from GTK context initialization.
+        while unsafe { (gl.get_error)() } != GL_NO_ERROR {}
+
+        let mut major: c_int = 0;
+        let mut minor: c_int = 0;
+        unsafe {
+            (gl.get_integerv)(GL_MAJOR_VERSION, &mut major);
+            (gl.get_integerv)(GL_MINOR_VERSION, &mut minor);
+        }
+        if is_gles {
+            if major < 3 {
+                return Err(format!("OpenGL ES {major}.{minor} < 3.0"));
+            }
+        } else if major < 3 || (major == 3 && minor < 2) {
+            return Err(format!("OpenGL {major}.{minor} < 3.2"));
+        }
+
+        let header = if is_gles {
+            "#version 300 es\nprecision highp float;\n"
+        } else if major == 3 && minor == 2 {
+            "#version 150\n"
+        } else {
+            "#version 330 core\n"
+        };
+        let vert_src = format!("{header}{GL_VERT_BODY}");
+        let frag_src = format!("{header}{GL_FRAG_BODY}");
+
+        let vert = Self::compile_shader(&gl, GL_VERTEX_SHADER, &vert_src)?;
+        let frag = match Self::compile_shader(&gl, GL_FRAGMENT_SHADER, &frag_src) {
+            Ok(s) => s,
+            Err(e) => {
+                unsafe { (gl.delete_shader)(vert) };
+                return Err(e);
+            }
+        };
+
+        let program = unsafe { (gl.create_program)() };
+        if program == 0 {
+            unsafe {
+                (gl.delete_shader)(vert);
+                (gl.delete_shader)(frag);
+            }
+            return Err("glCreateProgram failed".to_string());
+        }
+        unsafe {
+            (gl.attach_shader)(program, vert);
+            (gl.attach_shader)(program, frag);
+            (gl.link_program)(program);
+            (gl.delete_shader)(vert);
+            (gl.delete_shader)(frag);
+        }
+        let mut linked: c_int = 0;
+        unsafe { (gl.get_programiv)(program, GL_LINK_STATUS, &mut linked) };
+        if linked == 0 {
+            unsafe { (gl.delete_program)(program) };
+            return Err("glLinkProgram failed".to_string());
+        }
+
+        let mut vao: c_uint = 0;
+        unsafe { (gl.gen_vertex_arrays)(1, &mut vao) };
+        if vao == 0 {
+            unsafe { (gl.delete_program)(program) };
+            return Err("glGenVertexArrays failed".to_string());
+        }
+
+        let mut tex: c_uint = 0;
+        unsafe { (gl.gen_textures)(1, &mut tex) };
+        if tex == 0 {
+            unsafe {
+                (gl.delete_vertex_arrays)(1, &vao);
+                (gl.delete_program)(program);
+            }
+            return Err("glGenTextures failed".to_string());
+        }
+        unsafe {
+            (gl.bind_texture)(GL_TEXTURE_2D, tex);
+            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            (gl.bind_texture)(GL_TEXTURE_2D, 0);
+        }
+
+        let mut max_tex: c_int = 0;
+        unsafe { (gl.get_integerv)(GL_MAX_TEXTURE_SIZE, &mut max_tex) };
+        let max_tex_size = if max_tex > 0 { max_tex as u32 } else { 4096 };
+
+        let loc = |name: &str| -> c_int {
+            let Ok(c) = CString::new(name) else {
+                return -1;
+            };
+            unsafe { (gl.get_uniform_location)(program, c.as_ptr()) }
+        };
+
+        let uniforms = GlUniforms {
+            view_size_px: loc("u_viewSizePx"),
+            dpr: loc("u_dpr"),
+            ruler_size: loc("u_rulerSize"),
+            canvas_size: loc("u_canvasSize"),
+            center: loc("u_center"),
+            zoom: loc("u_zoom"),
+            rot_sin_cos: loc("u_rotSinCos"),
+            backdrop_color: loc("u_backdropColor"),
+            border_color: loc("u_borderColor"),
+            is_dark: loc("u_isDark"),
+            show_pixel_grid: loc("u_showPixelGrid"),
+            has_pixels: loc("u_hasPixels"),
+            cursor_pos: loc("u_cursorPos"),
+            cursor_radius: loc("u_cursorRadius"),
+            cursor_kind: loc("u_cursorKind"),
+            tex: loc("u_tex"),
+        };
+
+        let api_name = if is_gles { "OpenGL ES" } else { "OpenGL" };
+        let renderer = gl.get_string_lossy(GL_RENDERER);
+        let vendor = gl.get_string_lossy(GL_VENDOR);
+        let version = gl.get_string_lossy(GL_VERSION);
+        let gpu_tag = if !renderer.is_empty() {
+            renderer
+        } else if !vendor.is_empty() {
+            vendor
+        } else {
+            version
+        };
+        let backend_label = if gpu_tag.is_empty() {
+            format!("{api_name} {major}.{minor}")
+        } else {
+            format!("{api_name} {major}.{minor} ({gpu_tag})")
+        };
+
+        Ok(Self {
+            gl,
+            program,
+            vao,
+            tex,
+            tex_w: 0,
+            tex_h: 0,
+            has_pixels: false,
+            mipmaps_dirty: false,
+            last_filter_tier: 255,
+            max_tex_size,
+            uniforms,
+            backend_label,
+        })
+    }
+
+    fn compile_shader(gl: &GlFns, kind: c_uint, source: &str) -> Result<c_uint, String> {
+        let shader = unsafe { (gl.create_shader)(kind) };
+        if shader == 0 {
+            return Err("glCreateShader failed".to_string());
+        }
+        let c_src = CString::new(source).map_err(|_| "shader source contains NUL".to_string())?;
+        let ptr = c_src.as_ptr();
+        let len = source.len() as c_int;
+        unsafe {
+            (gl.shader_source)(shader, 1, &ptr, &len);
+            (gl.compile_shader)(shader);
+        }
+        let mut ok: c_int = 0;
+        unsafe { (gl.get_shaderiv)(shader, GL_COMPILE_STATUS, &mut ok) };
+        if ok == 0 {
+            unsafe { (gl.delete_shader)(shader) };
+            return Err("glCompileShader failed".to_string());
+        }
+        Ok(shader)
+    }
+
+    /// Upload a full or partial dirty rectangle of Premultiplied BGRA8 bytes directly
+    /// into VRAM via `glTexImage2D` (on resize) or `glTexSubImage2D` (for dirty rects).
+    /// Returns `Err` if canvas exceeds GPU limits or GL reports an upload error.
+    pub(super) fn upload_dirty_bgra_premul(
+        &mut self,
+        w: u32,
+        h: u32,
+        rx: u32,
+        ry: u32,
+        rw: u32,
+        rh: u32,
+        pixels: &[u8],
+        is_full: bool,
+    ) -> Result<(), String> {
+        if w > self.max_tex_size || h > self.max_tex_size {
+            return Err(format!(
+                "canvas {}x{} exceeds GL_MAX_TEXTURE_SIZE {}",
+                w, h, self.max_tex_size
+            ));
+        }
+        let required = (rw as usize).saturating_mul(rh as usize).saturating_mul(4);
+        if rw == 0 || rh == 0 || pixels.len() < required {
+            return Ok(());
+        }
+
+        let needs_alloc = self.tex_w != w || self.tex_h != h || !self.has_pixels;
+        unsafe {
+            while (self.gl.get_error)() != GL_NO_ERROR {}
+            (self.gl.active_texture)(GL_TEXTURE0);
+            (self.gl.bind_texture)(GL_TEXTURE_2D, self.tex);
+            (self.gl.pixel_storei)(GL_UNPACK_ALIGNMENT, 4);
+            (self.gl.pixel_storei)(GL_UNPACK_ROW_LENGTH, 0);
+            (self.gl.pixel_storei)(GL_UNPACK_SKIP_ROWS, 0);
+            (self.gl.pixel_storei)(GL_UNPACK_SKIP_PIXELS, 0);
+
+            if needs_alloc {
+                let full_match = is_full && rx == 0 && ry == 0 && rw == w && rh == h;
+                if full_match {
+                    (self.gl.tex_image_2d)(
+                        GL_TEXTURE_2D,
+                        0,
+                        GL_RGBA8,
+                        w as c_int,
+                        h as c_int,
+                        0,
+                        GL_RGBA,
+                        GL_UNSIGNED_BYTE,
+                        pixels.as_ptr() as *const c_void,
+                    );
+                } else {
+                    (self.gl.tex_image_2d)(
+                        GL_TEXTURE_2D,
+                        0,
+                        GL_RGBA8,
+                        w as c_int,
+                        h as c_int,
+                        0,
+                        GL_RGBA,
+                        GL_UNSIGNED_BYTE,
+                        std::ptr::null(),
+                    );
+                    (self.gl.tex_sub_image_2d)(
+                        GL_TEXTURE_2D,
+                        0,
+                        rx as c_int,
+                        ry as c_int,
+                        rw as c_int,
+                        rh as c_int,
+                        GL_RGBA,
+                        GL_UNSIGNED_BYTE,
+                        pixels.as_ptr() as *const c_void,
+                    );
+                }
+                let err = (self.gl.get_error)();
+                if err != GL_NO_ERROR {
+                    (self.gl.bind_texture)(GL_TEXTURE_2D, 0);
+                    return Err(format!("glTexImage2D error 0x{err:X}"));
+                }
+                self.tex_w = w;
+                self.tex_h = h;
+                self.has_pixels = true;
+                self.last_filter_tier = 255;
+            } else {
+                let copy_w = rw.min(w.saturating_sub(rx));
+                let copy_h = rh.min(h.saturating_sub(ry));
+                if copy_w > 0 && copy_h > 0 {
+                    if copy_w != rw {
+                        (self.gl.pixel_storei)(GL_UNPACK_ROW_LENGTH, rw as c_int);
+                    }
+                    (self.gl.tex_sub_image_2d)(
+                        GL_TEXTURE_2D,
+                        0,
+                        rx as c_int,
+                        ry as c_int,
+                        copy_w as c_int,
+                        copy_h as c_int,
+                        GL_RGBA,
+                        GL_UNSIGNED_BYTE,
+                        pixels.as_ptr() as *const c_void,
+                    );
+                    if copy_w != rw {
+                        (self.gl.pixel_storei)(GL_UNPACK_ROW_LENGTH, 0);
+                    }
+                }
+            }
+            (self.gl.bind_texture)(GL_TEXTURE_2D, 0);
+        }
+        self.mipmaps_dirty = true;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_frame(
+        &mut self,
+        fb_w: i32,
+        fb_h: i32,
+        dpr_x: f32,
+        dpr_y: f32,
+        canvas_w: f32,
+        canvas_h: f32,
+        center_x: f32,
+        center_y: f32,
+        zoom: f32,
+        rot_sin: f32,
+        rot_cos: f32,
+        backdrop: [f32; 3],
+        border: [f32; 3],
+        is_dark: bool,
+        show_pixel_grid: bool,
+        filter_tier: u8,
+        cursor_pos: (f32, f32),
+        cursor_radius: f32,
+        cursor_kind: f32,
+    ) {
+        if fb_w <= 0 || fb_h <= 0 {
+            return;
+        }
+        unsafe {
+            (self.gl.viewport)(0, 0, fb_w, fb_h);
+            (self.gl.disable)(GL_DEPTH_TEST);
+            (self.gl.disable)(GL_SCISSOR_TEST);
+            (self.gl.disable)(GL_CULL_FACE);
+            (self.gl.disable)(GL_BLEND);
+
+            (self.gl.use_program)(self.program);
+            (self.gl.active_texture)(GL_TEXTURE0);
+            (self.gl.bind_texture)(GL_TEXTURE_2D, self.tex);
+
+            if self.has_pixels {
+                if filter_tier == 2 && self.mipmaps_dirty {
+                    (self.gl.generate_mipmap)(GL_TEXTURE_2D);
+                    self.mipmaps_dirty = false;
+                }
+                if filter_tier != self.last_filter_tier {
+                    let (min_f, mag_f) = match filter_tier {
+                        0 => (GL_NEAREST, GL_NEAREST),
+                        2 => (GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR),
+                        _ => (GL_LINEAR, GL_LINEAR),
+                    };
+                    (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min_f);
+                    (self.gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, mag_f);
+                    self.last_filter_tier = filter_tier;
+                }
+            }
+
+            let u = &self.uniforms;
+            (self.gl.uniform2f)(u.view_size_px, fb_w as f32, fb_h as f32);
+            (self.gl.uniform2f)(u.dpr, dpr_x.max(0.5), dpr_y.max(0.5));
+            (self.gl.uniform1f)(u.ruler_size, super::RULER_SIZE as f32);
+            (self.gl.uniform2f)(u.canvas_size, canvas_w.max(1.0), canvas_h.max(1.0));
+            (self.gl.uniform2f)(u.center, center_x, center_y);
+            (self.gl.uniform1f)(u.zoom, zoom.max(0.05));
+            (self.gl.uniform2f)(u.rot_sin_cos, rot_sin, rot_cos);
+            (self.gl.uniform3f)(u.backdrop_color, backdrop[0], backdrop[1], backdrop[2]);
+            (self.gl.uniform3f)(u.border_color, border[0], border[1], border[2]);
+            (self.gl.uniform1f)(u.is_dark, if is_dark { 1.0 } else { 0.0 });
+            (self.gl.uniform1f)(u.show_pixel_grid, if show_pixel_grid { 1.0 } else { 0.0 });
+            (self.gl.uniform1f)(u.has_pixels, if self.has_pixels { 1.0 } else { 0.0 });
+            (self.gl.uniform2f)(u.cursor_pos, cursor_pos.0, cursor_pos.1);
+            (self.gl.uniform1f)(u.cursor_radius, cursor_radius);
+            (self.gl.uniform1f)(u.cursor_kind, cursor_kind);
+            (self.gl.uniform1i)(u.tex, 0);
+
+            (self.gl.bind_vertex_array)(self.vao);
+            (self.gl.draw_arrays)(GL_TRIANGLES, 0, 3);
+            (self.gl.bind_vertex_array)(0);
+            (self.gl.bind_texture)(GL_TEXTURE_2D, 0);
+            (self.gl.use_program)(0);
+        }
+    }
+
+    pub(super) fn destroy(&mut self) {
+        unsafe {
+            if self.tex != 0 {
+                (self.gl.delete_textures)(1, &self.tex);
+                self.tex = 0;
+            }
+            if self.vao != 0 {
+                (self.gl.delete_vertex_arrays)(1, &self.vao);
+                self.vao = 0;
+            }
+            if self.program != 0 {
+                (self.gl.delete_program)(self.program);
+                self.program = 0;
+            }
+        }
+        self.tex_w = 0;
+        self.tex_h = 0;
+        self.has_pixels = false;
+        self.mipmaps_dirty = false;
+    }
+}

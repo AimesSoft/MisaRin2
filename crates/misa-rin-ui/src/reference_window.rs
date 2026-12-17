@@ -442,6 +442,7 @@ pub fn reference_window_body(
                             winui3: "native/reference_viewer.winui3.cpp",
                             compose: "native/reference_viewer.compose.kt",
                             gtk: "native/reference_viewer.gtk.rs",
+                            gpui: "native/reference_viewer.gpui.rs",
                             qt: "native/reference_viewer.qt.cpp",
                             web: "native/reference_viewer.web.js",
                         ) {

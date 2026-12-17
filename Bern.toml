@@ -86,6 +86,24 @@ ui = "qt"
 channels = ["ipc"]
 javascript = true
 
+[targets.macos-md3e]
+platform = "macos"
+ui = "gpui-md3e"
+channels = ["ipc"]
+javascript = true
+
+[targets.windows-md3e]
+platform = "windows"
+ui = "gpui-md3e"
+channels = ["ipc"]
+javascript = true
+
+[targets.linux-md3e]
+platform = "linux"
+ui = "gpui-md3e"
+channels = ["ipc"]
+javascript = true
+
 [targets.android]
 platform = "android"
 channels = ["ipc"]

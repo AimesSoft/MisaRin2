@@ -1,0 +1,826 @@
+use bern_gpui::gpui;
+use misa_rin_core::native_bridge;
+use std::sync::Arc;
+
+/// Maximum pixel dimension along either axis for the CPU viewport composite
+/// `RenderImage`, keeping memory bounded and pan/zoom/brush redraws fluid.
+const MAX_COMPOSITE_DIM: u32 = 2048;
+
+/// Maximum mip level for box-filtered downscaling (`2^5 = 32x` reduction).
+const MAX_MIP_LEVEL: usize = 5;
+
+struct MipLevel {
+    width: u32,
+    height: u32,
+    bgra_premul: Vec<u8>,
+    dirty: Option<(u32, u32, u32, u32)>,
+    full_dirty: bool,
+}
+
+/// Persistent Premultiplied BGRA8 canvas pixel backing updated incrementally
+/// from `misa-rin-core` via `misarin_bridge_pull_dirty_bgra_premul`, paired
+/// with an incremental 2x box-filtered mip chain for high-quality downscaling.
+pub(super) struct SourceCanvasCache {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) bgra_premul: Vec<u8>,
+    pub(super) has_pixels: bool,
+    pub(super) last_pixel_rev: u64,
+    dirty_buf: Vec<u8>,
+    mips: Vec<MipLevel>,
+}
+
+impl SourceCanvasCache {
+    pub(super) fn new() -> Self {
+        Self {
+            width: 0,
+            height: 0,
+            bgra_premul: Vec::new(),
+            has_pixels: false,
+            last_pixel_rev: 0,
+            dirty_buf: Vec::new(),
+            mips: Vec::new(),
+        }
+    }
+
+    /// Pull localized dirty Premultiplied BGRA8 rectangle (or full canvas on
+    /// first load / dimension change). Returns `true` when backing pixels updated.
+    pub(super) fn pull_dirty_if_needed(&mut self) -> bool {
+        let pix_rev = native_bridge::poll_pixel_revision();
+        if self.has_pixels && pix_rev == self.last_pixel_rev {
+            return false;
+        }
+        if !self.has_pixels {
+            let _ = native_bridge::misarin_bridge_invalidate_present();
+        }
+
+        let mut out_w: u32 = 0;
+        let mut out_h: u32 = 0;
+        let mut rx: u32 = 0;
+        let mut ry: u32 = 0;
+        let mut rw: u32 = 0;
+        let mut rh: u32 = 0;
+        let mut out_pix_rev: u64 = pix_rev;
+
+        let mut status = self.call_pull_dirty(
+            &mut out_w,
+            &mut out_h,
+            &mut rx,
+            &mut ry,
+            &mut rw,
+            &mut rh,
+            &mut out_pix_rev,
+        );
+
+        if status == 0 {
+            self.last_pixel_rev = out_pix_rev;
+            return false;
+        }
+        if status < 0 || out_w == 0 || out_h == 0 || rw == 0 || rh == 0 {
+            return false;
+        }
+
+        let size_changed = !self.has_pixels || self.width != out_w || self.height != out_h;
+        if size_changed && status == 1 {
+            // Canvas dimensions changed while receiving only a partial rect;
+            // invalidate present state and pull a clean full frame.
+            let _ = native_bridge::misarin_bridge_invalidate_present();
+            status = self.call_pull_dirty(
+                &mut out_w,
+                &mut out_h,
+                &mut rx,
+                &mut ry,
+                &mut rw,
+                &mut rh,
+                &mut out_pix_rev,
+            );
+            if status <= 0 || out_w == 0 || out_h == 0 || rw == 0 || rh == 0 {
+                return false;
+            }
+        }
+
+        let Some(total_bytes) = (out_w as usize)
+            .checked_mul(out_h as usize)
+            .and_then(|px| px.checked_mul(4))
+        else {
+            return false;
+        };
+
+        let reallocated = !self.has_pixels
+            || self.width != out_w
+            || self.height != out_h
+            || self.bgra_premul.len() != total_bytes;
+        if reallocated {
+            self.bgra_premul.resize(total_bytes, 0);
+            self.width = out_w;
+            self.height = out_h;
+            self.mips.clear();
+        }
+
+        let copy_x = (rx as usize).min(out_w as usize);
+        let copy_y = (ry as usize).min(out_h as usize);
+        let copy_w = (rw as usize).min((out_w as usize).saturating_sub(copy_x));
+        let copy_h = (rh as usize).min((out_h as usize).saturating_sub(copy_y));
+        let src_stride = (rw as usize) * 4;
+        let dst_stride = (out_w as usize) * 4;
+        let copy_bytes = copy_w * 4;
+
+        if copy_w > 0 && copy_h > 0 && self.dirty_buf.len() >= copy_h * src_stride {
+            for row in 0..copy_h {
+                let src_off = row * src_stride;
+                let dst_off = (copy_y + row) * dst_stride + copy_x * 4;
+                if dst_off + copy_bytes > self.bgra_premul.len() {
+                    break;
+                }
+                self.bgra_premul[dst_off..dst_off + copy_bytes]
+                    .copy_from_slice(&self.dirty_buf[src_off..src_off + copy_bytes]);
+            }
+        }
+
+        self.has_pixels = true;
+        self.last_pixel_rev = out_pix_rev;
+        if reallocated || status == 2 {
+            self.mark_mips_full_dirty();
+        } else if copy_w > 0 && copy_h > 0 {
+            self.mark_mips_dirty_rect(copy_x as u32, copy_y as u32, copy_w as u32, copy_h as u32);
+        }
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn call_pull_dirty(
+        &mut self,
+        out_w: &mut u32,
+        out_h: &mut u32,
+        rx: &mut u32,
+        ry: &mut u32,
+        rw: &mut u32,
+        rh: &mut u32,
+        out_pix_rev: &mut u64,
+    ) -> i32 {
+        let mut status = if self.dirty_buf.is_empty() {
+            native_bridge::misarin_bridge_pull_dirty_bgra_premul(
+                std::ptr::null_mut(),
+                0,
+                out_w,
+                out_h,
+                rx,
+                ry,
+                rw,
+                rh,
+                out_pix_rev,
+            )
+        } else {
+            native_bridge::misarin_bridge_pull_dirty_bgra_premul(
+                self.dirty_buf.as_mut_ptr(),
+                self.dirty_buf.len(),
+                out_w,
+                out_h,
+                rx,
+                ry,
+                rw,
+                rh,
+                out_pix_rev,
+            )
+        };
+        if status < 0 {
+            let required = (-status) as usize;
+            if required > self.dirty_buf.len() {
+                self.dirty_buf.resize(required, 0);
+            }
+            status = native_bridge::misarin_bridge_pull_dirty_bgra_premul(
+                self.dirty_buf.as_mut_ptr(),
+                self.dirty_buf.len(),
+                out_w,
+                out_h,
+                rx,
+                ry,
+                rw,
+                rh,
+                out_pix_rev,
+            );
+        }
+        status
+    }
+
+    fn mark_mips_full_dirty(&mut self) {
+        for mip in &mut self.mips {
+            mip.full_dirty = true;
+            mip.dirty = None;
+        }
+    }
+
+    fn mark_mips_dirty_rect(&mut self, x: u32, y: u32, w: u32, h: u32) {
+        let mut cx = x;
+        let mut cy = y;
+        let mut cw = w;
+        let mut ch = h;
+        for mip in &mut self.mips {
+            let x0 = cx / 2;
+            let y0 = cy / 2;
+            let x1 = (cx.saturating_add(cw)).div_ceil(2).min(mip.width);
+            let y1 = (cy.saturating_add(ch)).div_ceil(2).min(mip.height);
+            let mw = x1.saturating_sub(x0);
+            let mh = y1.saturating_sub(y0);
+            if mw > 0 && mh > 0 && !mip.full_dirty {
+                mip.dirty = match mip.dirty {
+                    None => Some((x0, y0, mw, mh)),
+                    Some((ox, oy, ow, oh)) => {
+                        let nx0 = ox.min(x0);
+                        let ny0 = oy.min(y0);
+                        let nx1 = (ox + ow).max(x0 + mw);
+                        let ny1 = (oy + oh).max(y0 + mh);
+                        Some((nx0, ny0, nx1 - nx0, ny1 - ny0))
+                    }
+                };
+            }
+            cx = x0;
+            cy = y0;
+            cw = mw;
+            ch = mh;
+        }
+    }
+
+    /// Ensure mip level `1..=MAX_MIP_LEVEL` is allocated and up to date, then
+    /// return `(width, height, bgra_premul_slice)`.
+    fn ensure_mip_level(&mut self, level: usize) -> Option<(u32, u32, &[u8])> {
+        if !self.has_pixels || self.width < 2 || self.height < 2 || level == 0 {
+            return None;
+        }
+        let target = level.min(MAX_MIP_LEVEL);
+        while self.mips.len() < target {
+            let (pw, ph) = self
+                .mips
+                .last()
+                .map(|m| (m.width, m.height))
+                .unwrap_or((self.width, self.height));
+            let mw = (pw / 2).max(1);
+            let mh = (ph / 2).max(1);
+            self.mips.push(MipLevel {
+                width: mw,
+                height: mh,
+                bgra_premul: vec![0u8; (mw as usize) * (mh as usize) * 4],
+                dirty: None,
+                full_dirty: true,
+            });
+        }
+
+        for idx in 0..target {
+            let (full, rect) = (self.mips[idx].full_dirty, self.mips[idx].dirty);
+            if !full && rect.is_none() {
+                continue;
+            }
+            let (dx, dy, dw, dh) = if full {
+                (0, 0, self.mips[idx].width, self.mips[idx].height)
+            } else {
+                rect.unwrap()
+            };
+            if idx == 0 {
+                let src = &self.bgra_premul;
+                let sw = self.width;
+                let sh = self.height;
+                let dst = &mut self.mips[0];
+                downsample_box_2x(
+                    src,
+                    sw,
+                    sh,
+                    &mut dst.bgra_premul,
+                    dst.width,
+                    dst.height,
+                    dx,
+                    dy,
+                    dw,
+                    dh,
+                );
+                dst.full_dirty = false;
+                dst.dirty = None;
+            } else {
+                let (left, right) = self.mips.split_at_mut(idx);
+                let prev = &left[idx - 1];
+                let dst = &mut right[0];
+                downsample_box_2x(
+                    &prev.bgra_premul,
+                    prev.width,
+                    prev.height,
+                    &mut dst.bgra_premul,
+                    dst.width,
+                    dst.height,
+                    dx,
+                    dy,
+                    dw,
+                    dh,
+                );
+                dst.full_dirty = false;
+                dst.dirty = None;
+            }
+        }
+
+        let mip = &self.mips[target - 1];
+        Some((mip.width, mip.height, mip.bgra_premul.as_slice()))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn downsample_box_2x(
+    src: &[u8],
+    sw: u32,
+    sh: u32,
+    dst: &mut [u8],
+    dw: u32,
+    dh: u32,
+    rx: u32,
+    ry: u32,
+    rw: u32,
+    rh: u32,
+) {
+    let sw_us = sw as usize;
+    let sh_us = sh as usize;
+    let dw_us = dw as usize;
+    let x_end = (rx + rw).min(dw) as usize;
+    let y_end = (ry + rh).min(dh) as usize;
+
+    for y in (ry as usize)..y_end {
+        let sy0 = (y * 2).min(sh_us - 1);
+        let sy1 = (sy0 + 1).min(sh_us - 1);
+        let row0 = sy0 * sw_us * 4;
+        let row1 = sy1 * sw_us * 4;
+        let dst_row = y * dw_us * 4;
+        for x in (rx as usize)..x_end {
+            let sx0 = (x * 2).min(sw_us - 1);
+            let sx1 = (sx0 + 1).min(sw_us - 1);
+            let i00 = row0 + sx0 * 4;
+            let i10 = row0 + sx1 * 4;
+            let i01 = row1 + sx0 * 4;
+            let i11 = row1 + sx1 * 4;
+            let d = dst_row + x * 4;
+            for c in 0..4 {
+                let sum = src[i00 + c] as u32
+                    + src[i10 + c] as u32
+                    + src[i01 + c] as u32
+                    + src[i11 + c] as u32;
+                dst[d + c] = ((sum + 2) >> 2) as u8;
+            }
+        }
+    }
+}
+
+/// Exact parity with `canvas.gtk.rs::resolve_canvas_filter_tier`:
+/// - `0`: Nearest
+/// - `1`: Bilinear
+/// - `2`: Mip-filtered Bilinear (smooth downscale)
+pub(super) fn resolve_canvas_filter_tier(
+    mode: i64,
+    effective_scale: f64,
+    cw: u32,
+    ch: u32,
+    rotation_deg: f64,
+) -> u8 {
+    if mode == 2 {
+        return 0;
+    }
+    let rot_rem = ((rotation_deg % 90.0) + 90.0) % 90.0;
+    let is_orthogonal = rot_rem < 0.05 || rot_rem > 89.95;
+    let is_exact_one_to_one = is_orthogonal && (effective_scale - 1.0).abs() < 0.01;
+    if mode == 0 && cw.max(ch) <= 512 {
+        return 0;
+    }
+    if effective_scale >= 2.0 {
+        return 0;
+    }
+    if is_exact_one_to_one {
+        return 0;
+    }
+    if effective_scale < 1.0 {
+        return 2;
+    }
+    1
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ViewportRenderKey {
+    out_w: u32,
+    out_h: u32,
+    paint_w_bits: u64,
+    paint_h_bits: u64,
+    canvas_w: u32,
+    canvas_h: u32,
+    pixel_rev: u64,
+    has_pixels: bool,
+    zoom_bits: u64,
+    pan_x_bits: u64,
+    pan_y_bits: u64,
+    rot_bits: u64,
+    show_pixel_grid: bool,
+    filter_mode: i64,
+    is_dark: bool,
+    dark_canvas_rgb: u32,
+}
+
+pub(super) struct CompositeParams {
+    pub(super) paint_w: f64,
+    pub(super) paint_h: f64,
+    pub(super) scale_factor: f64,
+    pub(super) canvas_w: u32,
+    pub(super) canvas_h: u32,
+    pub(super) zoom: f64,
+    pub(super) pan_x: f64,
+    pub(super) pan_y: f64,
+    pub(super) rotation_deg: f64,
+    pub(super) show_pixel_grid: bool,
+    pub(super) filter_mode: i64,
+    pub(super) is_dark: bool,
+    pub(super) dark_canvas_rgb: u32,
+}
+
+/// CPU viewport-level compositor producing a cached opaque Straight BGRA8
+/// `Arc<gpui::RenderImage>` for the paintable canvas viewport (`[18..vw, 18..vh]`).
+/// Properly drops replaced images from the GPUI sprite atlas via `window.drop_image`.
+pub(super) struct ViewportCompositor {
+    cached_key: Option<ViewportRenderKey>,
+    cached_image: Option<Arc<gpui::RenderImage>>,
+}
+
+impl ViewportCompositor {
+    pub(super) fn new() -> Self {
+        Self {
+            cached_key: None,
+            cached_image: None,
+        }
+    }
+
+    pub(super) fn ensure_render_image(
+        &mut self,
+        source: &mut SourceCanvasCache,
+        p: &CompositeParams,
+        window: &mut gpui::Window,
+    ) -> Option<Arc<gpui::RenderImage>> {
+        if p.paint_w < 1.0 || p.paint_h < 1.0 {
+            return None;
+        }
+        let raw_w = (p.paint_w * p.scale_factor).round().max(1.0);
+        let raw_h = (p.paint_h * p.scale_factor).round().max(1.0);
+        let cap_scale = if raw_w.max(raw_h) > MAX_COMPOSITE_DIM as f64 {
+            MAX_COMPOSITE_DIM as f64 / raw_w.max(raw_h)
+        } else {
+            1.0
+        };
+        let out_w = (raw_w * cap_scale).round().clamp(1.0, MAX_COMPOSITE_DIM as f64) as u32;
+        let out_h = (raw_h * cap_scale).round().clamp(1.0, MAX_COMPOSITE_DIM as f64) as u32;
+
+        let z = p.zoom.max(0.05);
+        let key = ViewportRenderKey {
+            out_w,
+            out_h,
+            paint_w_bits: p.paint_w.to_bits(),
+            paint_h_bits: p.paint_h.to_bits(),
+            canvas_w: p.canvas_w.max(1),
+            canvas_h: p.canvas_h.max(1),
+            pixel_rev: source.last_pixel_rev,
+            has_pixels: source.has_pixels,
+            zoom_bits: z.to_bits(),
+            pan_x_bits: p.pan_x.to_bits(),
+            pan_y_bits: p.pan_y.to_bits(),
+            rot_bits: p.rotation_deg.to_bits(),
+            show_pixel_grid: p.show_pixel_grid,
+            filter_mode: p.filter_mode,
+            is_dark: p.is_dark,
+            dark_canvas_rgb: p.dark_canvas_rgb,
+        };
+
+        if self.cached_key == Some(key)
+            && let Some(ref img) = self.cached_image
+        {
+            return Some(Arc::clone(img));
+        }
+
+        let buf = self.rasterize_viewport(source, p, out_w, out_h);
+        let next_image = bern_gpui::bgra_render_image(out_w, out_h, buf)?;
+        if let Some(old) = self.cached_image.replace(Arc::clone(&next_image)) {
+            let _ = window.drop_image(old);
+        }
+        self.cached_key = Some(key);
+        Some(next_image)
+    }
+
+    fn rasterize_viewport(
+        &self,
+        source: &mut SourceCanvasCache,
+        p: &CompositeParams,
+        out_w: u32,
+        out_h: u32,
+    ) -> Vec<u8> {
+        let out_w_us = out_w as usize;
+        let out_h_us = out_h as usize;
+        let mut buf = vec![0u8; out_w_us * out_h_us * 4];
+
+        // 1. Backdrop & border colors (matching `gl_renderer.rs` / `canvas.gtk.rs`)
+        let canvas_gray = (p.dark_canvas_rgb & 0xFF) as u8;
+        let backdrop_bgra: [u8; 4] = if p.is_dark {
+            [canvas_gray, canvas_gray, canvas_gray, 255]
+        } else {
+            [239, 236, 236, 255]
+        };
+        let border_bgra: [u8; 4] = if p.is_dark {
+            let fg = canvas_gray.saturating_add(46);
+            [fg, fg, fg, 255]
+        } else {
+            [198, 188, 188, 255]
+        };
+
+        // Fast row-based backdrop fill
+        let row_bytes = out_w_us * 4;
+        for px in buf[..row_bytes].chunks_exact_mut(4) {
+            px.copy_from_slice(&backdrop_bgra);
+        }
+        for row in 1..out_h_us {
+            let dst_start = row * row_bytes;
+            let (first, rest) = buf.split_at_mut(dst_start);
+            rest[..row_bytes].copy_from_slice(&first[..row_bytes]);
+        }
+
+        let cw = p.canvas_w.max(1) as f64;
+        let ch = p.canvas_h.max(1) as f64;
+        let z = p.zoom.max(0.05);
+        let inv_z = 1.0 / z;
+
+        // Paint-local center (buffer (0,0) maps to view (RULER_SIZE, RULER_SIZE))
+        let center_x = p.paint_w * 0.5 + p.pan_x;
+        let center_y = p.paint_h * 0.5 + p.pan_y;
+        let (rot_sin, rot_cos) = p.rotation_deg.to_radians().sin_cos();
+
+        let dpr_x = out_w as f64 / p.paint_w.max(1.0);
+        let dpr_y = out_h as f64 / p.paint_h.max(1.0);
+        let inv_dpr_x = 1.0 / dpr_x;
+        let inv_dpr_y = 1.0 / dpr_y;
+
+        // Compute screen-space AABB of canvas + shadow + border in output buffer pixels
+        let pad_logical = 6.0;
+        let pad_c = pad_logical * inv_z;
+        let corners_c = [
+            (-pad_c, -pad_c),
+            (cw + pad_c, -pad_c),
+            (cw + pad_c, ch + pad_c + 3.0 * inv_z),
+            (-pad_c, ch + pad_c + 3.0 * inv_z),
+        ];
+        let mut min_bx = f64::INFINITY;
+        let mut min_by = f64::INFINITY;
+        let mut max_bx = f64::NEG_INFINITY;
+        let mut max_by = f64::NEG_INFINITY;
+        for (px, py) in corners_c {
+            let ox = (px - cw * 0.5) * z;
+            let oy = (py - ch * 0.5) * z;
+            let lx = center_x + (ox * rot_cos - oy * rot_sin);
+            let ly = center_y + (ox * rot_sin + oy * rot_cos);
+            let bx = lx * dpr_x;
+            let by = ly * dpr_y;
+            min_bx = min_bx.min(bx);
+            min_by = min_by.min(by);
+            max_bx = max_bx.max(bx);
+            max_by = max_by.max(by);
+        }
+        let x0 = (min_bx.floor() as isize).clamp(0, out_w as isize) as usize;
+        let y0 = (min_by.floor() as isize).clamp(0, out_h as isize) as usize;
+        let x1 = (max_bx.ceil() as isize).clamp(0, out_w as isize) as usize;
+        let y1 = (max_by.ceil() as isize).clamp(0, out_h as isize) as usize;
+        if x0 >= x1 || y0 >= y1 {
+            return buf;
+        }
+
+        // Select filter tier & optional mip level for crisp downscaling
+        let effective_scale = z * dpr_x.max(dpr_y);
+        let tier = resolve_canvas_filter_tier(
+            p.filter_mode,
+            effective_scale,
+            p.canvas_w.max(1),
+            p.canvas_h.max(1),
+            p.rotation_deg,
+        );
+        let mut mip_level = 0usize;
+        if tier == 2 && source.has_pixels && effective_scale > 0.0 {
+            let mut rem = effective_scale;
+            while rem <= 0.5 && mip_level < MAX_MIP_LEVEL {
+                rem *= 2.0;
+                mip_level += 1;
+            }
+        }
+        let mip_ready = if mip_level > 0 {
+            source.ensure_mip_level(mip_level).is_some()
+        } else {
+            false
+        };
+        let (samp_w, samp_h, samp_scale_x, samp_scale_y, samp_pixels): (u32, u32, f64, f64, &[u8]) =
+            if mip_ready {
+                let m = &source.mips[mip_level - 1];
+                (
+                    m.width,
+                    m.height,
+                    m.width as f64 / cw,
+                    m.height as f64 / ch,
+                    m.bgra_premul.as_slice(),
+                )
+            } else if source.has_pixels && source.width > 0 && source.height > 0 {
+                (
+                    source.width,
+                    source.height,
+                    source.width as f64 / cw,
+                    source.height as f64 / ch,
+                    source.bgra_premul.as_slice(),
+                )
+            } else {
+                (0, 0, 1.0, 1.0, &[])
+            };
+        let has_samples = samp_w > 0 && samp_h > 0 && samp_pixels.len() >= (samp_w as usize) * (samp_h as usize) * 4;
+        let use_bilinear = tier != 0;
+
+        // Precompute shadow, checker, grid, and border constants
+        let pad1 = 4.0 * inv_z;
+        let pad2 = 1.5 * inv_z;
+        let off_y = 2.5 * inv_z;
+        let shadow_keep1: u32 = if p.is_dark { 199 } else { 240 }; // ~ (1 - 0.22) * 255 / (1 - 0.06) * 255
+        let shadow_keep2: u32 = if p.is_dark { 168 } else { 230 }; // ~ (1 - 0.34) * 255 / (1 - 0.10) * 255
+
+        let tile_c = (12.0 * inv_z).ceil().max(4.0);
+        let inv_tile_c = 1.0 / tile_c;
+        let checker_a: [u8; 3] = [245, 242, 242]; // BGRA light (0.95, 0.95, 0.96)
+        let checker_b: [u8; 3] = [217, 209, 209]; // BGRA gray  (0.82, 0.82, 0.85)
+
+        let draw_grid = p.show_pixel_grid && z >= 4.0;
+        let grid_line_w = inv_z / dpr_x.min(dpr_y).max(1.0);
+        let half_cw = cw * 0.5;
+        let half_ch = ch * 0.5;
+        let border_half = 0.5 * inv_z;
+
+        // Incremental inverse-affine derivatives per output pixel
+        let dcx_dx = (rot_cos * inv_z) * inv_dpr_x;
+        let dcy_dx = (-rot_sin * inv_z) * inv_dpr_x;
+        let dcx_dy = (rot_sin * inv_z) * inv_dpr_y;
+        let dcy_dy = (rot_cos * inv_z) * inv_dpr_y;
+
+        let start_lx = (x0 as f64 + 0.5) * inv_dpr_x - center_x;
+        let start_ly = (y0 as f64 + 0.5) * inv_dpr_y - center_y;
+        let mut row_cx = (start_lx * rot_cos + start_ly * rot_sin) * inv_z + half_cw;
+        let mut row_cy = (-start_lx * rot_sin + start_ly * rot_cos) * inv_z + half_ch;
+
+        let samp_w_max = samp_w.saturating_sub(1) as i32;
+        let samp_h_max = samp_h.saturating_sub(1) as i32;
+        let samp_stride = (samp_w as usize) * 4;
+
+        for by in y0..y1 {
+            let mut cx = row_cx;
+            let mut cy = row_cy;
+            let row_off = by * row_bytes;
+
+            for bx in x0..x1 {
+                let mut col = [backdrop_bgra[0], backdrop_bgra[1], backdrop_bgra[2]];
+
+                // 2-layer paper shadow outside/behind canvas
+                let in_canvas = cx >= 0.0 && cx <= cw && cy >= 0.0 && cy <= ch;
+                if !in_canvas {
+                    if cx >= -pad1
+                        && cx <= cw + pad1
+                        && cy >= -pad1 + off_y
+                        && cy <= ch + pad1 + off_y
+                    {
+                        col[0] = ((col[0] as u32 * shadow_keep1) >> 8) as u8;
+                        col[1] = ((col[1] as u32 * shadow_keep1) >> 8) as u8;
+                        col[2] = ((col[2] as u32 * shadow_keep1) >> 8) as u8;
+                    }
+                    if cx >= -pad2
+                        && cx <= cw + pad2
+                        && cy >= -pad2 + off_y * 0.5
+                        && cy <= ch + pad2 + off_y * 0.5
+                    {
+                        col[0] = ((col[0] as u32 * shadow_keep2) >> 8) as u8;
+                        col[1] = ((col[1] as u32 * shadow_keep2) >> 8) as u8;
+                        col[2] = ((col[2] as u32 * shadow_keep2) >> 8) as u8;
+                    }
+                } else {
+                    // Checkerboard
+                    let cell_x = (cx * inv_tile_c).floor() as i32;
+                    let cell_y = (cy * inv_tile_c).floor() as i32;
+                    let chk = if ((cell_x + cell_y) & 1) == 0 {
+                        checker_a
+                    } else {
+                        checker_b
+                    };
+
+                    if has_samples {
+                        let (sb, sg, sr, sa) = if use_bilinear {
+                            let sx = cx * samp_scale_x - 0.5;
+                            let sy = cy * samp_scale_y - 0.5;
+                            let x_i = sx.floor() as i32;
+                            let y_i = sy.floor() as i32;
+                            let fx = ((sx - x_i as f64) * 256.0).clamp(0.0, 256.0) as u32;
+                            let fy = ((sy - y_i as f64) * 256.0).clamp(0.0, 256.0) as u32;
+                            let ifx = 256 - fx;
+                            let ify = 256 - fy;
+
+                            let sx0 = x_i.clamp(0, samp_w_max) as usize;
+                            let sx1 = (x_i + 1).clamp(0, samp_w_max) as usize;
+                            let sy0 = y_i.clamp(0, samp_h_max) as usize;
+                            let sy1 = (y_i + 1).clamp(0, samp_h_max) as usize;
+
+                            let r0 = sy0 * samp_stride;
+                            let r1 = sy1 * samp_stride;
+                            let p00 = r0 + sx0 * 4;
+                            let p10 = r0 + sx1 * 4;
+                            let p01 = r1 + sx0 * 4;
+                            let p11 = r1 + sx1 * 4;
+
+                            let w00 = ifx * ify;
+                            let w10 = fx * ify;
+                            let w01 = ifx * fy;
+                            let w11 = fx * fy;
+
+                            let b = ((samp_pixels[p00] as u32 * w00
+                                + samp_pixels[p10] as u32 * w10
+                                + samp_pixels[p01] as u32 * w01
+                                + samp_pixels[p11] as u32 * w11
+                                + 32768)
+                                >> 16) as u32;
+                            let g = ((samp_pixels[p00 + 1] as u32 * w00
+                                + samp_pixels[p10 + 1] as u32 * w10
+                                + samp_pixels[p01 + 1] as u32 * w01
+                                + samp_pixels[p11 + 1] as u32 * w11
+                                + 32768)
+                                >> 16) as u32;
+                            let r = ((samp_pixels[p00 + 2] as u32 * w00
+                                + samp_pixels[p10 + 2] as u32 * w10
+                                + samp_pixels[p01 + 2] as u32 * w01
+                                + samp_pixels[p11 + 2] as u32 * w11
+                                + 32768)
+                                >> 16) as u32;
+                            let a = ((samp_pixels[p00 + 3] as u32 * w00
+                                + samp_pixels[p10 + 3] as u32 * w10
+                                + samp_pixels[p01 + 3] as u32 * w01
+                                + samp_pixels[p11 + 3] as u32 * w11
+                                + 32768)
+                                >> 16) as u32;
+                            (b, g, r, a)
+                        } else {
+                            let sx = ((cx * samp_scale_x).floor() as i32).clamp(0, samp_w_max) as usize;
+                            let sy = ((cy * samp_scale_y).floor() as i32).clamp(0, samp_h_max) as usize;
+                            let idx = sy * samp_stride + sx * 4;
+                            (
+                                samp_pixels[idx] as u32,
+                                samp_pixels[idx + 1] as u32,
+                                samp_pixels[idx + 2] as u32,
+                                samp_pixels[idx + 3] as u32,
+                            )
+                        };
+
+                        // Premultiplied BGRA8 source over opaque checkerboard
+                        if sa >= 255 {
+                            col = [sb.min(255) as u8, sg.min(255) as u8, sr.min(255) as u8];
+                        } else if sa == 0 {
+                            col = chk;
+                        } else {
+                            let inv_a = 255 - sa;
+                            col[0] = (((chk[0] as u32 * inv_a + 127) / 255) + sb).min(255) as u8;
+                            col[1] = (((chk[1] as u32 * inv_a + 127) / 255) + sg).min(255) as u8;
+                            col[2] = (((chk[2] as u32 * inv_a + 127) / 255) + sr).min(255) as u8;
+                        }
+                    } else {
+                        col = chk;
+                    }
+
+                    // 1-physical-pixel grid when zoomed >= 4x
+                    if draw_grid {
+                        let fx = cx - cx.floor();
+                        let fy = cy - cy.floor();
+                        let on_x = cx >= 0.5 && cx <= cw - 0.5 && fx < grid_line_w;
+                        let on_y = cy >= 0.5 && cy <= ch - 0.5 && fy < grid_line_w;
+                        if on_x || on_y {
+                            // Blend 35% of RGB(0.5, 0.5, 0.55) => BGR(140, 128, 128)
+                            col[0] = ((col[0] as u32 * 166 + 140 * 89 + 127) >> 8) as u8;
+                            col[1] = ((col[1] as u32 * 166 + 128 * 89 + 127) >> 8) as u8;
+                            col[2] = ((col[2] as u32 * 166 + 128 * 89 + 127) >> 8) as u8;
+                        }
+                    }
+                }
+
+                // 1-logical-pixel canvas outer border
+                let qx = (cx - half_cw).abs() - half_cw;
+                let qy = (cy - half_ch).abs() - half_ch;
+                let dist_edge = qx.max(qy);
+                if dist_edge.abs() <= border_half && qx <= border_half && qy <= border_half {
+                    col = [border_bgra[0], border_bgra[1], border_bgra[2]];
+                }
+
+                let dst = row_off + bx * 4;
+                buf[dst] = col[0];
+                buf[dst + 1] = col[1];
+                buf[dst + 2] = col[2];
+                buf[dst + 3] = 255;
+
+                cx += dcx_dx;
+                cy += dcy_dx;
+            }
+
+            row_cx += dcx_dy;
+            row_cy += dcy_dy;
+        }
+
+        buf
+    }
+}

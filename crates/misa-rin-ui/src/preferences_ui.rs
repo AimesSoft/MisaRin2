@@ -1794,6 +1794,7 @@ pub fn pref_row_pressure_lab(app: misarin::Client, #[session] draft: StudioDraft
                     winui3: "native/pressure_lab.winui3.cpp",
                     compose: "native/pressure_lab.compose.kt",
                     gtk: "native/pressure_lab.gtk.rs",
+                    gpui: "native/pressure_lab.gpui.rs",
                     qt: "native/pressure_lab.qt.cpp",
                     web: "native/pressure_lab.web.js",
                 ) {

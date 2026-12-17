@@ -87,32 +87,39 @@ struct SwitchTooltipView {
 impl gpui::Render for SwitchTooltipView {
     fn render(&mut self, _window: &mut gpui::Window, _cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
         let bg = if self.theme.dark {
-            gpui::rgba(0x232328f5)
+            gpui::rgba(0x2b2b_2fff)
         } else {
-            gpui::rgba(0xfafafcf5)
+            gpui::rgba(0xf8f8_faff)
         };
         gpui::div()
+            .occlude()
             .flex()
             .flex_col()
-            .gap(gpui::px(2.0))
-            .max_w(gpui::px(260.0))
-            .px(gpui::px(8.0))
-            .py(gpui::px(6.0))
-            .rounded(gpui::px(6.0))
+            .gap(gpui::px(4.0))
+            .w(gpui::px(268.0))
+            .px(gpui::px(10.0))
+            .py(gpui::px(8.0))
+            .rounded(gpui::px(8.0))
             .bg(bg)
             .border_1()
             .border_color(self.theme.border)
             .shadow_md()
             .child(
                 gpui::div()
+                    .w_full()
+                    .min_w(gpui::px(0.0))
                     .text_size(gpui::px(12.0))
+                    .line_height(gpui::px(16.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(self.theme.text_primary)
                     .child(self.title.clone()),
             )
             .child(
                 gpui::div()
-                    .text_size(gpui::px(11.0))
+                    .w_full()
+                    .min_w(gpui::px(0.0))
+                    .text_size(gpui::px(11.5))
+                    .line_height(gpui::px(16.0))
                     .text_color(self.theme.text_secondary)
                     .child(self.hint.clone()),
             )

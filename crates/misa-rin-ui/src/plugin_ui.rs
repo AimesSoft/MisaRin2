@@ -34,6 +34,7 @@ pub fn viewport_3d_host(
             winui3: "native/viewport_3d.winui3.cpp",
             compose: "native/viewport_3d.compose.kt",
             gtk: "native/viewport_3d.gtk.rs",
+            gpui: "native/viewport_3d.gpui.rs",
             web: "native/viewport_3d.web.js",
         ) {
             NativeValue(name: viewport_id, value: vp_id)
@@ -91,6 +92,7 @@ pub fn floating_drag_bar_host(
             winui3: "native/floating_drag_bar.winui3.cpp",
             compose: "native/floating_drag_bar.compose.kt",
             gtk: "native/floating_drag_bar.gtk.rs",
+            gpui: "native/floating_drag_bar.gpui.rs",
             web: "native/floating_drag_bar.web.js",
         ) {
             NativeValue(name: card_id, value: target_card_id)
@@ -136,6 +138,7 @@ pub fn pixel_image_view(
             winui3: "native/pixel_image.winui3.cpp",
             compose: "native/pixel_image.compose.kt",
             gtk: "native/pixel_image.gtk.rs",
+            gpui: "native/pixel_image.gpui.rs",
             web: "native/pixel_image.web.js",
         ) {
             NativeValue(name: src, value: source.url)

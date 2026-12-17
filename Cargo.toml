@@ -17,7 +17,7 @@ license = "MIT"
 rust-version = "1.100"
 
 [workspace.dependencies]
-bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "323b92d7c23f846dacf9b585852c7647cc7e506a" }
+bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "5d99291fb07164505a0a3fa83a5b798f7527048c" }
 misa-rin-engine = { path = "crates/misa-rin-engine" }
 misa-rin-formats = { path = "crates/misa-rin-formats" }
 misa-rin-creative = { path = "crates/misa-rin-creative" }

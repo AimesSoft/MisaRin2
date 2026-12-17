@@ -286,6 +286,7 @@ void main() {
 
 const GL_FRAG_BODY: &str = r#"
 uniform vec2 u_viewSizePx;
+uniform vec2 u_viewOrigin;
 uniform vec2 u_dpr;
 uniform float u_rulerSize;
 uniform vec2 u_canvasSize;
@@ -306,6 +307,7 @@ out vec4 outColor;
 
 void main() {
     vec2 vp = vec2(gl_FragCoord.x, u_viewSizePx.y - gl_FragCoord.y) / u_dpr;
+    vp += u_viewOrigin;
 
     if (vp.x < u_rulerSize || vp.y < u_rulerSize) {
         outColor = vec4(u_backdropColor, 1.0);
@@ -426,6 +428,7 @@ void main() {
 
 struct GlUniforms {
     view_size_px: c_int,
+    view_origin: c_int,
     dpr: c_int,
     ruler_size: c_int,
     canvas_size: c_int,
@@ -451,11 +454,21 @@ pub(super) struct GlCanvasRenderer {
     pub(super) tex_w: u32,
     pub(super) tex_h: u32,
     pub(super) has_pixels: bool,
-    mipmaps_dirty: bool,
+    cpu_mips: Vec<Vec<u8>>,
     last_filter_tier: u8,
     max_tex_size: u32,
     uniforms: GlUniforms,
     pub(super) backend_label: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MipUploadRect {
+    level: usize,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    row_len: u32,
 }
 
 impl GlCanvasRenderer {
@@ -558,6 +571,7 @@ impl GlCanvasRenderer {
 
         let uniforms = GlUniforms {
             view_size_px: loc("u_viewSizePx"),
+            view_origin: loc("u_viewOrigin"),
             dpr: loc("u_dpr"),
             ruler_size: loc("u_rulerSize"),
             canvas_size: loc("u_canvasSize"),
@@ -600,7 +614,7 @@ impl GlCanvasRenderer {
             tex_w: 0,
             tex_h: 0,
             has_pixels: false,
-            mipmaps_dirty: false,
+            cpu_mips: Vec::new(),
             last_filter_tier: 255,
             max_tex_size,
             uniforms,
@@ -629,9 +643,131 @@ impl GlCanvasRenderer {
         Ok(shader)
     }
 
+    fn build_cpu_mips(w: u32, h: u32, base: Vec<u8>) -> Vec<Vec<u8>> {
+        let mut mips = vec![base];
+        let mut pw = w;
+        let mut ph = h;
+        while pw > 1 || ph > 1 {
+            let nw = (pw / 2).max(1);
+            let nh = (ph / 2).max(1);
+            let prev = &mips[mips.len() - 1];
+            let mut next = vec![0u8; nw as usize * nh as usize * 4];
+            for y in 0..nh {
+                let sy0 = (y * 2).min(ph - 1) as usize;
+                let sy1 = (y * 2 + 1).min(ph - 1) as usize;
+                for x in 0..nw {
+                    let sx0 = (x * 2).min(pw - 1) as usize;
+                    let sx1 = (x * 2 + 1).min(pw - 1) as usize;
+                    let row0 = sy0 * pw as usize;
+                    let row1 = sy1 * pw as usize;
+                    let i00 = (row0 + sx0) * 4;
+                    let i10 = (row0 + sx1) * 4;
+                    let i01 = (row1 + sx0) * 4;
+                    let i11 = (row1 + sx1) * 4;
+                    let d = (y as usize * nw as usize + x as usize) * 4;
+                    for c in 0..4 {
+                        let sum = prev[i00 + c] as u32
+                            + prev[i10 + c] as u32
+                            + prev[i01 + c] as u32
+                            + prev[i11 + c] as u32;
+                        next[d + c] = ((sum + 2) / 4) as u8;
+                    }
+                }
+            }
+            mips.push(next);
+            pw = nw;
+            ph = nh;
+        }
+        mips
+    }
+
+    /// Copy a dirty rectangle into the CPU base mirror and downsample only the
+    /// affected rectangles for each deeper mip level. Returns the per-level
+    /// rectangles that need a `glTexSubImage2D` upload.
+    #[allow(clippy::too_many_arguments)]
+    fn update_cpu_mips_dirty(
+        cpu_mips: &mut [Vec<u8>],
+        w: u32,
+        h: u32,
+        rx: u32,
+        ry: u32,
+        copy_w: u32,
+        copy_h: u32,
+        pixels: &[u8],
+        src_row_len: u32,
+    ) -> Vec<MipUploadRect> {
+        let mut uploads = Vec::new();
+        if cpu_mips.is_empty() || w == 0 || h == 0 || copy_w == 0 || copy_h == 0 {
+            return uploads;
+        }
+        let src_stride = src_row_len as usize * 4;
+        {
+            let base = &mut cpu_mips[0];
+            for row in 0..copy_h {
+                let src_off = row as usize * src_stride;
+                let dst_off = ((ry + row) as usize * w as usize + rx as usize) * 4;
+                let len = copy_w as usize * 4;
+                base[dst_off..dst_off + len].copy_from_slice(&pixels[src_off..src_off + len]);
+            }
+        }
+        let mut pw = w;
+        let mut ph = h;
+        for level in 1..cpu_mips.len() {
+            let dw = (pw / 2).max(1);
+            let dh = (ph / 2).max(1);
+            let shift = level as u32;
+            let add = (1u64 << shift) - 1;
+            let x0 = ((rx as u64) >> shift).min(dw.saturating_sub(1) as u64) as u32;
+            let x1 = ((rx as u64 + copy_w as u64 + add) >> shift).min(dw as u64) as u32;
+            let y0 = ((ry as u64) >> shift).min(dh.saturating_sub(1) as u64) as u32;
+            let y1 = ((ry as u64 + copy_h as u64 + add) >> shift).min(dh as u64) as u32;
+            if x1 > x0 && y1 > y0 {
+                let (prev_all, rest) = cpu_mips.split_at_mut(level);
+                let prev = &prev_all[level - 1];
+                let cur = &mut rest[0];
+                for dy in y0..y1 {
+                    let sy0 = (dy * 2).min(ph - 1) as usize;
+                    let sy1 = (dy * 2 + 1).min(ph - 1) as usize;
+                    for dx in x0..x1 {
+                        let sx0 = (dx * 2).min(pw - 1) as usize;
+                        let sx1 = (dx * 2 + 1).min(pw - 1) as usize;
+                        let row0 = sy0 * pw as usize;
+                        let row1 = sy1 * pw as usize;
+                        let i00 = (row0 + sx0) * 4;
+                        let i10 = (row0 + sx1) * 4;
+                        let i01 = (row1 + sx0) * 4;
+                        let i11 = (row1 + sx1) * 4;
+                        let d = (dy as usize * dw as usize + dx as usize) * 4;
+                        for c in 0..4 {
+                            let sum = prev[i00 + c] as u32
+                                + prev[i10 + c] as u32
+                                + prev[i01 + c] as u32
+                                + prev[i11 + c] as u32;
+                            cur[d + c] = ((sum + 2) / 4) as u8;
+                        }
+                    }
+                }
+                uploads.push(MipUploadRect {
+                    level,
+                    x: x0,
+                    y: y0,
+                    w: x1 - x0,
+                    h: y1 - y0,
+                    row_len: dw,
+                });
+            }
+            pw = dw;
+            ph = dh;
+        }
+        uploads
+    }
+
     /// Upload a full or partial dirty rectangle of Premultiplied BGRA8 bytes directly
     /// into VRAM via `glTexImage2D` (on resize) or `glTexSubImage2D` (for dirty rects).
+    /// Mip levels are updated incrementally from a CPU mirror instead of regenerating
+    /// the whole 4K chain with `glGenerateMipmap` on every dirty frame.
     /// Returns `Err` if canvas exceeds GPU limits or GL reports an upload error.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn upload_dirty_bgra_premul(
         &mut self,
         w: u32,
@@ -653,21 +789,56 @@ impl GlCanvasRenderer {
         if rw == 0 || rh == 0 || pixels.len() < required {
             return Ok(());
         }
-
+        let copy_w = rw.min(w.saturating_sub(rx));
+        let copy_h = rh.min(h.saturating_sub(ry));
+        if copy_w == 0 || copy_h == 0 {
+            return Ok(());
+        }
         let needs_alloc = self.tex_w != w || self.tex_h != h || !self.has_pixels;
+        let full_match = is_full && rx == 0 && ry == 0 && rw == w && rh == h;
+
+        // Keep a CPU mirror of every mip level so localized dirty rects can be
+        // downsampled and uploaded without rebuilding the whole chain.
+        let mut mip_rects = Vec::new();
+        if needs_alloc || full_match {
+            let mut base = vec![0u8; w as usize * h as usize * 4];
+            for row in 0..copy_h {
+                let src_off = row as usize * rw as usize * 4;
+                let dst_off = ((ry + row) as usize * w as usize + rx as usize) * 4;
+                base[dst_off..dst_off + copy_w as usize * 4]
+                    .copy_from_slice(&pixels[src_off..src_off + copy_w as usize * 4]);
+            }
+            self.cpu_mips = Self::build_cpu_mips(w, h, base);
+        } else {
+            if self.cpu_mips.is_empty() {
+                return Err("missing CPU mip mirror".to_string());
+            }
+            mip_rects = Self::update_cpu_mips_dirty(
+                &mut self.cpu_mips,
+                w,
+                h,
+                rx,
+                ry,
+                copy_w,
+                copy_h,
+                pixels,
+                rw,
+            );
+        }
+
+        let gl = &self.gl;
         unsafe {
-            while (self.gl.get_error)() != GL_NO_ERROR {}
-            (self.gl.active_texture)(GL_TEXTURE0);
-            (self.gl.bind_texture)(GL_TEXTURE_2D, self.tex);
-            (self.gl.pixel_storei)(GL_UNPACK_ALIGNMENT, 4);
-            (self.gl.pixel_storei)(GL_UNPACK_ROW_LENGTH, 0);
-            (self.gl.pixel_storei)(GL_UNPACK_SKIP_ROWS, 0);
-            (self.gl.pixel_storei)(GL_UNPACK_SKIP_PIXELS, 0);
+            while (gl.get_error)() != GL_NO_ERROR {}
+            (gl.active_texture)(GL_TEXTURE0);
+            (gl.bind_texture)(GL_TEXTURE_2D, self.tex);
+            (gl.pixel_storei)(GL_UNPACK_ALIGNMENT, 4);
+            (gl.pixel_storei)(GL_UNPACK_ROW_LENGTH, 0);
+            (gl.pixel_storei)(GL_UNPACK_SKIP_ROWS, 0);
+            (gl.pixel_storei)(GL_UNPACK_SKIP_PIXELS, 0);
 
             if needs_alloc {
-                let full_match = is_full && rx == 0 && ry == 0 && rw == w && rh == h;
                 if full_match {
-                    (self.gl.tex_image_2d)(
+                    (gl.tex_image_2d)(
                         GL_TEXTURE_2D,
                         0,
                         GL_RGBA8,
@@ -679,7 +850,7 @@ impl GlCanvasRenderer {
                         pixels.as_ptr() as *const c_void,
                     );
                 } else {
-                    (self.gl.tex_image_2d)(
+                    (gl.tex_image_2d)(
                         GL_TEXTURE_2D,
                         0,
                         GL_RGBA8,
@@ -690,35 +861,10 @@ impl GlCanvasRenderer {
                         GL_UNSIGNED_BYTE,
                         std::ptr::null(),
                     );
-                    (self.gl.tex_sub_image_2d)(
-                        GL_TEXTURE_2D,
-                        0,
-                        rx as c_int,
-                        ry as c_int,
-                        rw as c_int,
-                        rh as c_int,
-                        GL_RGBA,
-                        GL_UNSIGNED_BYTE,
-                        pixels.as_ptr() as *const c_void,
-                    );
-                }
-                let err = (self.gl.get_error)();
-                if err != GL_NO_ERROR {
-                    (self.gl.bind_texture)(GL_TEXTURE_2D, 0);
-                    return Err(format!("glTexImage2D error 0x{err:X}"));
-                }
-                self.tex_w = w;
-                self.tex_h = h;
-                self.has_pixels = true;
-                self.last_filter_tier = 255;
-            } else {
-                let copy_w = rw.min(w.saturating_sub(rx));
-                let copy_h = rh.min(h.saturating_sub(ry));
-                if copy_w > 0 && copy_h > 0 {
                     if copy_w != rw {
-                        (self.gl.pixel_storei)(GL_UNPACK_ROW_LENGTH, rw as c_int);
+                        (gl.pixel_storei)(GL_UNPACK_ROW_LENGTH, rw as c_int);
                     }
-                    (self.gl.tex_sub_image_2d)(
+                    (gl.tex_sub_image_2d)(
                         GL_TEXTURE_2D,
                         0,
                         rx as c_int,
@@ -730,13 +876,72 @@ impl GlCanvasRenderer {
                         pixels.as_ptr() as *const c_void,
                     );
                     if copy_w != rw {
-                        (self.gl.pixel_storei)(GL_UNPACK_ROW_LENGTH, 0);
+                        (gl.pixel_storei)(GL_UNPACK_ROW_LENGTH, 0);
                     }
                 }
+                (gl.generate_mipmap)(GL_TEXTURE_2D);
+            } else if full_match {
+                (gl.tex_sub_image_2d)(
+                    GL_TEXTURE_2D,
+                    0,
+                    0,
+                    0,
+                    w as c_int,
+                    h as c_int,
+                    GL_RGBA,
+                    GL_UNSIGNED_BYTE,
+                    pixels.as_ptr() as *const c_void,
+                );
+                (gl.generate_mipmap)(GL_TEXTURE_2D);
+            } else {
+                if copy_w != rw {
+                    (gl.pixel_storei)(GL_UNPACK_ROW_LENGTH, rw as c_int);
+                }
+                (gl.tex_sub_image_2d)(
+                    GL_TEXTURE_2D,
+                    0,
+                    rx as c_int,
+                    ry as c_int,
+                    copy_w as c_int,
+                    copy_h as c_int,
+                    GL_RGBA,
+                    GL_UNSIGNED_BYTE,
+                    pixels.as_ptr() as *const c_void,
+                );
+                if copy_w != rw {
+                    (gl.pixel_storei)(GL_UNPACK_ROW_LENGTH, 0);
+                }
+                for rect in &mip_rects {
+                    let buf = &self.cpu_mips[rect.level];
+                    let offset =
+                        ((rect.y as usize) * rect.row_len as usize + rect.x as usize) * 4;
+                    (gl.pixel_storei)(GL_UNPACK_ROW_LENGTH, rect.row_len as c_int);
+                    (gl.tex_sub_image_2d)(
+                        GL_TEXTURE_2D,
+                        rect.level as c_int,
+                        rect.x as c_int,
+                        rect.y as c_int,
+                        rect.w as c_int,
+                        rect.h as c_int,
+                        GL_RGBA,
+                        GL_UNSIGNED_BYTE,
+                        buf[offset..].as_ptr() as *const c_void,
+                    );
+                }
+                (gl.pixel_storei)(GL_UNPACK_ROW_LENGTH, 0);
             }
-            (self.gl.bind_texture)(GL_TEXTURE_2D, 0);
+            let err = (gl.get_error)();
+            (gl.bind_texture)(GL_TEXTURE_2D, 0);
+            if err != GL_NO_ERROR {
+                return Err(format!("GL texture upload error 0x{err:X}"));
+            }
         }
-        self.mipmaps_dirty = true;
+        if needs_alloc {
+            self.tex_w = w;
+            self.tex_h = h;
+            self.has_pixels = true;
+            self.last_filter_tier = 255;
+        }
         Ok(())
     }
 
@@ -747,6 +952,8 @@ impl GlCanvasRenderer {
         fb_h: i32,
         dpr_x: f32,
         dpr_y: f32,
+        origin_x: f32,
+        origin_y: f32,
         canvas_w: f32,
         canvas_h: f32,
         center_x: f32,
@@ -778,10 +985,6 @@ impl GlCanvasRenderer {
             (self.gl.bind_texture)(GL_TEXTURE_2D, self.tex);
 
             if self.has_pixels {
-                if filter_tier == 2 && self.mipmaps_dirty {
-                    (self.gl.generate_mipmap)(GL_TEXTURE_2D);
-                    self.mipmaps_dirty = false;
-                }
                 if filter_tier != self.last_filter_tier {
                     let (min_f, mag_f) = match filter_tier {
                         0 => (GL_NEAREST, GL_NEAREST),
@@ -796,6 +999,7 @@ impl GlCanvasRenderer {
 
             let u = &self.uniforms;
             (self.gl.uniform2f)(u.view_size_px, fb_w as f32, fb_h as f32);
+            (self.gl.uniform2f)(u.view_origin, origin_x, origin_y);
             (self.gl.uniform2f)(u.dpr, dpr_x.max(0.5), dpr_y.max(0.5));
             (self.gl.uniform1f)(u.ruler_size, super::RULER_SIZE as f32);
             (self.gl.uniform2f)(u.canvas_size, canvas_w.max(1.0), canvas_h.max(1.0));
@@ -838,6 +1042,177 @@ impl GlCanvasRenderer {
         self.tex_w = 0;
         self.tex_h = 0;
         self.has_pixels = false;
-        self.mipmaps_dirty = false;
+        self.cpu_mips.clear();
+    }
+}
+
+#[cfg(test)]
+mod gpu_mip_tests {
+    use super::*;
+
+    fn pattern_pixel(x: u32, y: u32, seed: u32) -> [u8; 4] {
+        [
+            ((x * 37 + y * 17 + seed * 11) % 256) as u8,
+            ((x * 13 + y * 53 + seed * 7) % 256) as u8,
+            ((x * 7 + y * 29 + seed * 5) % 256) as u8,
+            ((x * 3 + y * 19 + seed * 23 + 97) % 256) as u8,
+        ]
+    }
+
+    fn pattern_image(w: u32, h: u32, seed: u32) -> Vec<u8> {
+        let mut out = Vec::with_capacity(w as usize * h as usize * 4);
+        for y in 0..h {
+            for x in 0..w {
+                out.extend_from_slice(&pattern_pixel(x, y, seed));
+            }
+        }
+        out
+    }
+
+    fn mip_dimensions(w: u32, h: u32) -> Vec<(u32, u32)> {
+        let mut dims = vec![(w, h)];
+        let mut pw = w;
+        let mut ph = h;
+        while pw > 1 || ph > 1 {
+            pw = (pw / 2).max(1);
+            ph = (ph / 2).max(1);
+            dims.push((pw, ph));
+        }
+        dims
+    }
+
+    #[test]
+    fn cpu_mip_pyramid_sizes_handle_odd_and_tiny_canvases() {
+        let odd = GlCanvasRenderer::build_cpu_mips(17, 13, vec![0u8; 17 * 13 * 4]);
+        assert_eq!(
+            mip_dimensions(17, 13),
+            vec![(17, 13), (8, 6), (4, 3), (2, 1), (1, 1)]
+        );
+        assert_eq!(
+            odd.iter().map(|m| m.len() as u32).collect::<Vec<_>>(),
+            vec![
+                17 * 13 * 4,
+                8 * 6 * 4,
+                4 * 3 * 4,
+                2 * 1 * 4,
+                1 * 1 * 4
+            ]
+        );
+
+        let tiny = GlCanvasRenderer::build_cpu_mips(1, 1, vec![1, 2, 3, 4]);
+        assert_eq!(tiny.len(), 1);
+        assert_eq!(tiny[0], vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn incremental_cpu_mip_updates_match_full_rebuild() {
+        let (w, h) = (17u32, 13u32);
+        let initial = pattern_image(w, h, 1);
+        let mut mips = GlCanvasRenderer::build_cpu_mips(w, h, initial.clone());
+        let mut expected = initial;
+        let edits = [
+            (3u32, 2u32, 5u32, 4u32, 2u32),
+            (10, 7, 1, 1, 3),
+            (0, 11, 17, 2, 4),
+            (15, 0, 2, 3, 5),
+        ];
+
+        for (x, y, rw, rh, seed) in edits {
+            let copy_w = rw.min(w.saturating_sub(x));
+            let copy_h = rh.min(h.saturating_sub(y));
+            let mut packed = vec![0u8; (rw * rh * 4) as usize];
+            for yy in 0..copy_h {
+                for xx in 0..copy_w {
+                    let pixel = pattern_pixel(x + xx, y + yy, seed);
+                    let src = ((yy * rw + xx) * 4) as usize;
+                    packed[src..src + 4].copy_from_slice(&pixel);
+                    let dst = (((y + yy) * w + (x + xx)) * 4) as usize;
+                    expected[dst..dst + 4].copy_from_slice(&pixel);
+                }
+            }
+            let uploads = GlCanvasRenderer::update_cpu_mips_dirty(
+                &mut mips, w, h, x, y, copy_w, copy_h, &packed, rw,
+            );
+            for rect in uploads {
+                let dims = mip_dimensions(w, h);
+                let (mw, mh) = dims[rect.level];
+                assert!(rect.w > 0 && rect.h > 0);
+                assert!(rect.x + rect.w <= mw);
+                assert!(rect.y + rect.h <= mh);
+                assert_eq!(rect.row_len, mw);
+            }
+        }
+
+        let rebuilt = GlCanvasRenderer::build_cpu_mips(w, h, expected);
+        assert_eq!(mips.len(), rebuilt.len());
+        for (level, (actual, reference)) in mips.iter().zip(&rebuilt).enumerate() {
+            assert_eq!(
+                actual, reference,
+                "mip level {level} differs from full rebuild"
+            );
+        }
+    }
+
+    #[test]
+    fn incremental_cpu_mip_updates_clear_transparent_erasures() {
+        let (w, h) = (16u32, 12u32);
+        let initial = pattern_image(w, h, 7);
+        let mut mips = GlCanvasRenderer::build_cpu_mips(w, h, initial.clone());
+        let before = mips.clone();
+        let (x, y, rw, rh) = (4u32, 4u32, 5u32, 5u32);
+        let erased = vec![0u8; (rw * rh * 4) as usize];
+
+        let uploads = GlCanvasRenderer::update_cpu_mips_dirty(
+            &mut mips, w, h, x, y, rw, rh, &erased, rw,
+        );
+        assert!(!uploads.is_empty());
+
+        let mut expected = initial;
+        for yy in y..y + rh {
+            for xx in x..x + rw {
+                let off = ((yy * w + xx) * 4) as usize;
+                expected[off..off + 4].fill(0);
+            }
+        }
+        let rebuilt = GlCanvasRenderer::build_cpu_mips(w, h, expected);
+        assert_eq!(mips, rebuilt);
+        assert_ne!(mips, before);
+    }
+
+    #[test]
+    fn incremental_cpu_mip_update_honors_source_stride_and_clipping() {
+        let (w, h) = (7u32, 5u32);
+        let initial = pattern_image(w, h, 11);
+        let mut mips = GlCanvasRenderer::build_cpu_mips(w, h, initial.clone());
+        let (rx, ry, requested_w, requested_h) = (5u32, 2u32, 4u32, 2u32);
+        let copy_w = requested_w.min(w.saturating_sub(rx));
+        let copy_h = requested_h.min(h.saturating_sub(ry));
+        let mut packed = vec![0u8; (requested_w * requested_h * 4) as usize];
+        for yy in 0..requested_h {
+            for xx in 0..requested_w {
+                let pixel = if xx < copy_w {
+                    pattern_pixel(rx + xx, ry + yy, 13)
+                } else {
+                    [255, 0, 255, 255]
+                };
+                let off = ((yy * requested_w + xx) * 4) as usize;
+                packed[off..off + 4].copy_from_slice(&pixel);
+            }
+        }
+
+        let uploads = GlCanvasRenderer::update_cpu_mips_dirty(
+            &mut mips, w, h, rx, ry, copy_w, copy_h, &packed, requested_w,
+        );
+        assert!(!uploads.is_empty());
+
+        let mut expected = initial;
+        for yy in ry..ry + copy_h {
+            for xx in rx..rx + copy_w {
+                let off = ((yy * w + xx) * 4) as usize;
+                expected[off..off + 4].copy_from_slice(&pattern_pixel(xx, yy, 13));
+            }
+        }
+        let rebuilt = GlCanvasRenderer::build_cpu_mips(w, h, expected);
+        assert_eq!(mips, rebuilt);
     }
 }

@@ -5376,6 +5376,8 @@ private final class MacCanvasSurfaceView: NSView {
     private var lastCursorKind: String = "brush"
     private var lastHoverInTextBounds: Bool = false
     private var lastTextHoverCursor: String = "ibeam"
+    private var lastHoverInPaintArea: Bool = false
+    private var lastCursorResizing: Bool = false
     private var lastTextSessionActive: Bool = false
     private var lastTextSessionSeq: UInt64 = 0
     private var lastTextCaretRev: UInt64 = 0
@@ -5615,8 +5617,23 @@ private final class MacCanvasSurfaceView: NSView {
             dampedZoomRemainingFactor = 1.0
             dampedZoomNeedsEndFlush = false
             renderer.suppressCursorOverlay = false
+            renderer.hoverViewPoint = nil
+            lastHoverInPaintArea = false
+            lastCursorResizing = false
+            NSCursor.arrow.set()
         }
         super.viewWillMove(toWindow: newWindow)
+    }
+
+    private func hoverPointInPaintArea(_ local: CGPoint) -> CGPoint? {
+        if local.x >= CanvasSurfaceRenderer.rulerThickness
+            && local.y >= CanvasSurfaceRenderer.rulerThickness
+            && local.x < bounds.width
+            && local.y < bounds.height
+        {
+            return local
+        }
+        return nil
     }
 
     private func updateCursor() {
@@ -5627,6 +5644,10 @@ private final class MacCanvasSurfaceView: NSView {
         let textPreview = renderer.overlay?.text_preview
         let textHoverCursor = textPreview?.hover_cursor ?? "ibeam"
         lastTextHoverCursor = textHoverCursor
+        let inPaintArea = renderer.hoverViewPoint != nil
+        lastHoverInPaintArea = inPaintArea
+        let isResizing = renderer.overlay?.cursor.resizing == true
+        lastCursorResizing = isResizing
 
         if middlePanning || toolPanning || toolRotating {
             NSCursor.closedHand.set()
@@ -5661,8 +5682,15 @@ private final class MacCanvasSurfaceView: NSView {
             } else {
                 NSCursor.iBeam.set()
             }
-        } else if kind == "crosshair" || kind == "eyedropper" || kind == "bucket" || kind == "wand" {
-            NSCursor.crosshair.set()
+        } else if kind == "brush" || kind == "crosshair" || kind == "eyedropper" || kind == "bucket" || kind == "wand" {
+            // These tools draw their own cursor overlay on the canvas. Hide the OS
+            // pointer with Bern's local transparent cursor while over the paint area
+            // (or while actively drawing/resizing), and restore the arrow on rulers.
+            if inPaintArea || pointerDown || isResizing {
+                BernCursor.hidden.set()
+            } else {
+                NSCursor.arrow.set()
+            }
         } else {
             NSCursor.arrow.set()
         }
@@ -6118,14 +6146,18 @@ private final class MacCanvasSurfaceView: NSView {
             let curKind = renderer.cursorKind
             let curInText = renderer.isHoveringActiveTextBounds(viewSize: bounds.size)
             let curTextCursor = renderer.textHoverCursor
+            let curResizing = renderer.overlay?.cursor.resizing == true
+            let wasResizing = lastCursorResizing
             if curKind != lastCursorKind
                 || curInText != lastHoverInTextBounds
                 || curTextCursor != lastTextHoverCursor
+                || curResizing != wasResizing
             {
                 lastCursorKind = curKind
                 lastHoverInTextBounds = curInText
                 lastTextHoverCursor = curTextCursor
-                if renderer.hoverViewPoint != nil {
+                lastCursorResizing = curResizing
+                if renderer.hoverViewPoint != nil || pointerDown || curResizing || wasResizing {
                     updateCursor()
                 }
             }
@@ -6270,8 +6302,7 @@ private final class MacCanvasSurfaceView: NSView {
 
     private func sendPointer(_ kind: UInt32, event: NSEvent) {
         let local = convert(event.locationInWindow, from: nil)
-        renderer.hoverViewPoint = (local.x >= CanvasSurfaceRenderer.rulerThickness
-            && local.y >= CanvasSurfaceRenderer.rulerThickness) ? local : nil
+        renderer.hoverViewPoint = hoverPointInPaintArea(local)
         if renderer.hasMetalBackend {
             // O(1) GPU cursor & ruler hairline update (zero CoreGraphics / CoreText redraws).
             cursorController.sync(renderer: renderer, viewSize: bounds.size)
@@ -6325,14 +6356,20 @@ private final class MacCanvasSurfaceView: NSView {
             let curKind = renderer.cursorKind
             let curInText = renderer.isHoveringActiveTextBounds(viewSize: bounds.size)
             let curTextCursor = renderer.textHoverCursor
+            let curInPaint = renderer.hoverViewPoint != nil
+            let curResizing = renderer.overlay?.cursor.resizing == true
             if ov.overlayChanged
                 || curKind != lastCursorKind
                 || curInText != lastHoverInTextBounds
                 || curTextCursor != lastTextHoverCursor
+                || curInPaint != lastHoverInPaintArea
+                || curResizing != lastCursorResizing
             {
                 lastCursorKind = curKind
                 lastHoverInTextBounds = curInText
                 lastTextHoverCursor = curTextCursor
+                lastHoverInPaintArea = curInPaint
+                lastCursorResizing = curResizing
                 updateCursor()
             }
             if ov.overlayChanged {
@@ -6438,8 +6475,8 @@ private final class MacCanvasSurfaceView: NSView {
                 resetCaretBlink()
                 requestRedraw(metal: false, overlay: true, ruler: false, cursor: false)
             }
-            updateCursor()
         }
+        updateCursor()
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -6448,8 +6485,7 @@ private final class MacCanvasSurfaceView: NSView {
             let dx = Double(cur.x - lastPanPoint.x)
             let dy = Double(cur.y - lastPanPoint.y)
             lastPanPoint = cur
-            renderer.hoverViewPoint = (cur.x >= CanvasSurfaceRenderer.rulerThickness
-                && cur.y >= CanvasSurfaceRenderer.rulerThickness) ? cur : nil
+            renderer.hoverViewPoint = hoverPointInPaintArea(cur)
             if renderer.hasMetalBackend {
                 cursorController.sync(renderer: renderer, viewSize: bounds.size)
             }
@@ -6462,8 +6498,7 @@ private final class MacCanvasSurfaceView: NSView {
             let cur = convert(event.locationInWindow, from: nil)
             let dx = Double(cur.x - lastPanPoint.x)
             lastPanPoint = cur
-            renderer.hoverViewPoint = (cur.x >= CanvasSurfaceRenderer.rulerThickness
-                && cur.y >= CanvasSurfaceRenderer.rulerThickness) ? cur : nil
+            renderer.hoverViewPoint = hoverPointInPaintArea(cur)
             if renderer.hasMetalBackend {
                 cursorController.sync(renderer: renderer, viewSize: bounds.size)
             }
@@ -6497,6 +6532,7 @@ private final class MacCanvasSurfaceView: NSView {
         if middlePanning || toolPanning {
             middlePanning = false
             toolPanning = false
+            renderer.hoverViewPoint = hoverPointInPaintArea(convert(event.locationInWindow, from: nil))
             pendingGestureEndFlush = true
             updateCursor()
             cursorNeedsSync = true
@@ -6505,6 +6541,7 @@ private final class MacCanvasSurfaceView: NSView {
         }
         if toolRotating {
             toolRotating = false
+            renderer.hoverViewPoint = hoverPointInPaintArea(convert(event.locationInWindow, from: nil))
             pendingGestureEndFlush = true
             updateCursor()
             cursorNeedsSync = true
@@ -6516,15 +6553,15 @@ private final class MacCanvasSurfaceView: NSView {
         if renderer.cursorKind == "text" || isCanvasTextEditingActive() {
             _ = renderer.refreshOverlayDetailed(force: false)
             syncTextEditingStateFromOverlay()
-            updateCursor()
         }
+        updateCursor()
     }
 
     override func rightMouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         let local = convert(event.locationInWindow, from: nil)
-        renderer.hoverViewPoint = (local.x >= CanvasSurfaceRenderer.rulerThickness
-            && local.y >= CanvasSurfaceRenderer.rulerThickness) ? local : nil
+        renderer.hoverViewPoint = hoverPointInPaintArea(local)
+        updateCursor()
         if renderer.hasMetalBackend {
             cursorController.sync(renderer: renderer, viewSize: bounds.size)
         }
@@ -6548,8 +6585,10 @@ private final class MacCanvasSurfaceView: NSView {
 
     override func rightMouseDragged(with event: NSEvent) {
         let local = convert(event.locationInWindow, from: nil)
-        renderer.hoverViewPoint = (local.x >= CanvasSurfaceRenderer.rulerThickness
-            && local.y >= CanvasSurfaceRenderer.rulerThickness) ? local : nil
+        renderer.hoverViewPoint = hoverPointInPaintArea(local)
+        if (renderer.hoverViewPoint != nil) != lastHoverInPaintArea {
+            updateCursor()
+        }
         if renderer.hasMetalBackend {
             cursorController.sync(renderer: renderer, viewSize: bounds.size)
         }
@@ -6572,8 +6611,8 @@ private final class MacCanvasSurfaceView: NSView {
 
     override func rightMouseUp(with event: NSEvent) {
         let local = convert(event.locationInWindow, from: nil)
-        renderer.hoverViewPoint = (local.x >= CanvasSurfaceRenderer.rulerThickness
-            && local.y >= CanvasSurfaceRenderer.rulerThickness) ? local : nil
+        renderer.hoverViewPoint = hoverPointInPaintArea(local)
+        updateCursor()
         if renderer.hasMetalBackend {
             cursorController.sync(renderer: renderer, viewSize: bounds.size)
         }
@@ -6612,8 +6651,7 @@ private final class MacCanvasSurfaceView: NSView {
         let dx = Double(cur.x - lastPanPoint.x)
         let dy = Double(cur.y - lastPanPoint.y)
         lastPanPoint = cur
-        renderer.hoverViewPoint = (cur.x >= CanvasSurfaceRenderer.rulerThickness
-            && cur.y >= CanvasSurfaceRenderer.rulerThickness) ? cur : nil
+        renderer.hoverViewPoint = hoverPointInPaintArea(cur)
         if renderer.hasMetalBackend {
             cursorController.sync(renderer: renderer, viewSize: bounds.size)
         }
@@ -6625,10 +6663,20 @@ private final class MacCanvasSurfaceView: NSView {
     override func otherMouseUp(with event: NSEvent) {
         if middlePanning {
             middlePanning = false
+            renderer.hoverViewPoint = hoverPointInPaintArea(convert(event.locationInWindow, from: nil))
             pendingGestureEndFlush = true
             updateCursor()
             cursorNeedsSync = true
             resumeDisplayLink()
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        renderer.hoverViewPoint = hoverPointInPaintArea(local)
+        updateCursor()
+        if renderer.hasMetalBackend {
+            cursorController.sync(renderer: renderer, viewSize: bounds.size)
         }
     }
 
@@ -6640,6 +6688,7 @@ private final class MacCanvasSurfaceView: NSView {
         guard !pointerDown else { return }
         renderer.hoverViewPoint = nil
         lastHoverInTextBounds = false
+        lastHoverInPaintArea = false
         NSCursor.arrow.set()
         if renderer.hasMetalBackend {
             cursorController.sync(renderer: renderer, viewSize: bounds.size)

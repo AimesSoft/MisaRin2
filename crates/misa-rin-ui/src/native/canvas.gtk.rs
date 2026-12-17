@@ -1036,6 +1036,16 @@ fn normalize_gdk_rotation_deg(raw: f64) -> f64 {
     }
 }
 
+/// Returns `Some((x, y))` when `(x, y)` lies inside the paint area (excluding
+/// the top/left ruler strips and anything outside the widget's bounds).
+fn hover_pos_in_paint_area(x: f64, y: f64, width: f64, height: f64) -> Option<(f64, f64)> {
+    if x >= RULER_SIZE && y >= RULER_SIZE && x < width && y < height {
+        Some((x, y))
+    } else {
+        None
+    }
+}
+
 fn char_idx_to_utf16(s: &str, char_idx: i32) -> u32 {
     if char_idx <= 0 {
         return 0;
@@ -2441,7 +2451,23 @@ impl CanvasState {
                     Some("text")
                 }
             }
-            "crosshair" | "eyedropper" | "bucket" | "wand" => Some("crosshair"),
+            "brush" | "crosshair" | "eyedropper" | "bucket" | "wand" => {
+                // These tools draw their own cursor overlay (brush ring / crosshair)
+                // on the canvas. Hide the OS pointer while it is over the paint area
+                // (the rulers still show the default cursor) so it does not sit on top
+                // of the tool cursor.
+                let on_canvas = self.hover_view_pos.is_some()
+                    || self.active_drawing
+                    || self
+                        .overlay
+                        .as_ref()
+                        .is_some_and(|o| o.cursor_resizing);
+                if on_canvas {
+                    Some("none")
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     }
@@ -2455,6 +2481,10 @@ impl CanvasState {
                     let cursor = gdk::Cursor::from_name("vertical-text", None)
                         .or_else(|| gdk::Cursor::from_name("text", None));
                     area.set_cursor(cursor.as_ref());
+                }
+                Some("none") => {
+                    let cursor = bern_gtk::hidden_cursor();
+                    area.set_cursor(Some(&cursor));
                 }
                 Some(name) => {
                     let cursor = gdk::Cursor::from_name(name, None);
@@ -5361,6 +5391,12 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             st.stylus_active = false;
             st.stylus_button = 0;
             st.active_drawing = false;
+            let vw = widgets_c.width() as f64;
+            let vh = widgets_c.height() as f64;
+            st.hover_view_pos = hover_pos_in_paint_area(x, y, vw, vh);
+            if st.hover_view_pos.is_none() {
+                st.hover_canvas_pos = None;
+            }
             if st.view_panning || st.view_rotating {
                 st.view_panning = false;
                 st.view_rotating = false;
@@ -5381,8 +5417,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 widgets_c.apply_dirty(&mut st);
                 return;
             }
-            let (cx, cy) =
-                st.view_to_canvas(x, y, widgets_c.width() as f64, widgets_c.height() as f64);
+            let (cx, cy) = st.view_to_canvas(x, y, vw, vh);
             let is_eraser = g
                 .device_tool()
                 .is_some_and(|t| t.tool_type() == gdk::DeviceToolType::Eraser);
@@ -5422,9 +5457,9 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 if st.sync_text_editing_state(&widgets_c.root, &im_c) {
                     st.pending_dirty.overlay = true;
                 }
-                st.sync_widget_cursor(&widgets_c.root);
                 widgets_c.apply_dirty(&mut st);
             }
+            st.sync_widget_cursor(&widgets_c.root);
         });
     }
     {
@@ -5439,6 +5474,8 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             st.stylus_button = 0;
             st.active_drawing = false;
             st.last_stylus_pressure = 0.0;
+            st.hover_view_pos = None;
+            let (cx, cy) = st.hover_canvas_pos.take().unwrap_or((0.0, 0.0));
             if st.view_panning || st.view_rotating {
                 st.view_panning = false;
                 st.view_rotating = false;
@@ -5448,7 +5485,6 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 widgets_c.apply_dirty(&mut st);
                 return;
             }
-            let (cx, cy) = st.hover_canvas_pos.unwrap_or((0.0, 0.0));
             let is_eraser = g
                 .device_tool()
                 .is_some_and(|t| t.tool_type() == gdk::DeviceToolType::Eraser);
@@ -5472,6 +5508,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 st.sync_metadata_from_bridge(false);
                 widgets_c.apply_dirty(&mut st);
             }
+            st.sync_widget_cursor(&widgets_c.root);
         });
     }
     root.add_controller(stylus);
@@ -5818,10 +5855,19 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             if st.stylus_active {
                 return;
             }
+            let x = st.drag_start_x + off_x;
+            let y = st.drag_start_y + off_y;
+            let vw = widgets_c.width() as f64;
+            let vh = widgets_c.height() as f64;
             if st.text_multiclick_active {
                 st.text_multiclick_active = false;
                 st.drag_gesture_active = false;
                 st.active_drawing = false;
+                st.hover_view_pos = hover_pos_in_paint_area(x, y, vw, vh);
+                if st.hover_view_pos.is_none() {
+                    st.hover_canvas_pos = None;
+                }
+                st.sync_widget_cursor(&widgets_c.root);
                 return;
             }
             if !st.drag_gesture_active {
@@ -5829,6 +5875,10 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             }
             st.drag_gesture_active = false;
             st.active_drawing = false;
+            st.hover_view_pos = hover_pos_in_paint_area(x, y, vw, vh);
+            if st.hover_view_pos.is_none() {
+                st.hover_canvas_pos = None;
+            }
             if st.view_panning || st.view_rotating {
                 st.view_panning = false;
                 st.view_rotating = false;
@@ -5849,12 +5899,9 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 widgets_c.apply_dirty(&mut st);
                 return;
             }
-            let x = st.drag_start_x + off_x;
-            let y = st.drag_start_y + off_y;
             let (dev, pressure, tx, ty) = st.drag_sample(g, true);
             let mods = st.current_modifiers();
-            let (cx, cy) =
-                st.view_to_canvas(x, y, widgets_c.width() as f64, widgets_c.height() as f64);
+            let (cx, cy) = st.view_to_canvas(x, y, vw, vh);
             let ts = st.event_ms(g.current_event_time());
             if native_bridge::dispatch_pointer_event(
                 POINTER_UP,
@@ -5871,9 +5918,52 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 if st.sync_text_editing_state(&widgets_c.root, &im_c) {
                     st.pending_dirty.overlay = true;
                 }
-                st.sync_widget_cursor(&widgets_c.root);
                 widgets_c.apply_dirty(&mut st);
             }
+            st.sync_widget_cursor(&widgets_c.root);
+        });
+    }
+    {
+        let state = state.clone();
+        let widgets_c = widgets.clone();
+        drag.connect_cancel(move |g, _seq| {
+            let mut st = state.borrow_mut();
+            if st.stylus_active || !st.drag_gesture_active {
+                return;
+            }
+            st.text_multiclick_active = false;
+            st.drag_gesture_active = false;
+            st.active_drawing = false;
+            st.hover_view_pos = None;
+            let (cx, cy) = st.hover_canvas_pos.take().unwrap_or((0.0, 0.0));
+            if st.view_panning || st.view_rotating {
+                st.view_panning = false;
+                st.view_rotating = false;
+                st.rotate_last_angle = None;
+                st.sync_widget_cursor(&widgets_c.root);
+                st.pending_dirty.canvas = true;
+                st.pending_dirty.rulers = true;
+                widgets_c.apply_dirty(&mut st);
+                return;
+            }
+            let (dev, _pressure, tx, ty) = st.drag_sample(g, true);
+            let mods = st.current_modifiers();
+            let ts = st.now_ms();
+            if native_bridge::dispatch_pointer_event(
+                POINTER_CANCEL,
+                cx,
+                cy,
+                0.0,
+                tx,
+                ty,
+                dev,
+                mods,
+                ts,
+            ) {
+                st.sync_metadata_from_bridge(false);
+                widgets_c.apply_dirty(&mut st);
+            }
+            st.sync_widget_cursor(&widgets_c.root);
         });
     }
     root.add_controller(drag);
@@ -5885,11 +5975,15 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let widgets_c = widgets.clone();
         motion.connect_motion(move |_, x, y| {
             let mut st = state.borrow_mut();
-            let in_paint = x >= RULER_SIZE && y >= RULER_SIZE;
-            st.hover_view_pos = if in_paint { Some((x, y)) } else { None };
-            let (cx, cy) =
-                st.view_to_canvas(x, y, widgets_c.width() as f64, widgets_c.height() as f64);
-            st.hover_canvas_pos = if in_paint { Some((cx, cy)) } else { None };
+            let vw = widgets_c.width() as f64;
+            let vh = widgets_c.height() as f64;
+            st.hover_view_pos = hover_pos_in_paint_area(x, y, vw, vh);
+            let (cx, cy) = st.view_to_canvas(x, y, vw, vh);
+            st.hover_canvas_pos = if st.hover_view_pos.is_some() {
+                Some((cx, cy))
+            } else {
+                None
+            };
             let mods = st.current_modifiers();
             let ts = st.now_ms();
             let _ = native_bridge::dispatch_pointer_event(
@@ -6612,7 +6706,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let state_unmap = state.clone();
         let im_unmap = im.clone();
         let scroll_settle_unmap = Rc::clone(&scroll_settle);
-        root.connect_unmap(move |_| {
+        root.connect_unmap(move |w| {
             native_bridge::reset_frame_clock();
             if let Some((old_top, old_id)) = toplevel_state_sig.borrow_mut().take() {
                 old_top.disconnect(old_id);
@@ -6627,10 +6721,15 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 s.view_rotating = false;
                 s.rotate_last_angle = None;
                 s.active_drawing = false;
+                s.stylus_active = false;
+                s.drag_gesture_active = false;
+                s.hover_view_pos = None;
+                s.hover_canvas_pos = None;
                 s.text_multiclick_active = false;
                 s.im_focused = false;
                 s.im_has_preedit = false;
                 s.last_im_cursor_rect = None;
+                s.sync_widget_cursor(w);
             }
             im_unmap.reset();
             im_unmap.focus_out();
@@ -6773,4 +6872,120 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
     }
 
     root
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+
+    const SELF_DRAWN_CURSOR_KINDS: [&str; 5] =
+        ["brush", "crosshair", "eyedropper", "bucket", "wand"];
+
+    fn state_with_cursor_kind(kind: &str) -> CanvasState {
+        let mut st = CanvasState::new();
+        st.overlay = OverlayData::parse_json(&format!(r#"{{"cursor_kind":"{kind}"}}"#));
+        assert!(st.overlay.is_some(), "overlay JSON should parse");
+        st
+    }
+
+    #[test]
+    fn self_drawn_cursor_tools_hide_pointer_inside_canvas() {
+        for kind in SELF_DRAWN_CURSOR_KINDS {
+            let mut st = state_with_cursor_kind(kind);
+            st.hover_view_pos = Some((120.0, 140.0));
+            assert_eq!(
+                st.desired_cursor_name(),
+                Some("none"),
+                "{kind} should hide the OS pointer over the paint area"
+            );
+        }
+    }
+
+    #[test]
+    fn self_drawn_cursor_tools_restore_default_cursor_on_ruler() {
+        for kind in SELF_DRAWN_CURSOR_KINDS {
+            let mut st = state_with_cursor_kind(kind);
+            st.hover_view_pos = Some((120.0, 140.0));
+            assert_eq!(st.desired_cursor_name(), Some("none"), "{kind} on canvas");
+
+            st.hover_view_pos = None;
+            assert_eq!(
+                st.desired_cursor_name(),
+                None,
+                "{kind} on ruler should restore the default OS cursor"
+            );
+        }
+    }
+
+    #[test]
+    fn self_drawn_cursor_stays_hidden_while_drawing_or_resizing() {
+        let mut st = state_with_cursor_kind("brush");
+        st.hover_view_pos = None;
+
+        st.active_drawing = true;
+        assert_eq!(st.desired_cursor_name(), Some("none"));
+
+        st.active_drawing = false;
+        st.overlay.as_mut().unwrap().cursor_resizing = true;
+        assert_eq!(st.desired_cursor_name(), Some("none"));
+
+        st.overlay.as_mut().unwrap().cursor_resizing = false;
+        assert_eq!(st.desired_cursor_name(), None);
+    }
+
+    #[test]
+    fn system_cursor_tools_keep_their_semantic_cursors() {
+        for (kind, expected) in [
+            ("hand", Some("grab")),
+            ("rotate", Some("grab")),
+            ("text", Some("text")),
+        ] {
+            let mut st = state_with_cursor_kind(kind);
+            st.hover_view_pos = Some((120.0, 140.0));
+            assert_eq!(st.desired_cursor_name(), expected, "cursor kind {kind}");
+        }
+
+        let mut st = state_with_cursor_kind("brush");
+        st.space_pressed = true;
+        assert_eq!(st.desired_cursor_name(), Some("grab"));
+
+        st.space_pressed = false;
+        st.view_panning = true;
+        assert_eq!(st.desired_cursor_name(), Some("grabbing"));
+    }
+
+    #[test]
+    fn hover_pos_in_paint_area_excludes_rulers_and_out_of_bounds() {
+        let (w, h) = (800.0, 600.0);
+
+        // Paint area interior and inclusive top-left boundary
+        assert_eq!(
+            hover_pos_in_paint_area(RULER_SIZE, RULER_SIZE, w, h),
+            Some((RULER_SIZE, RULER_SIZE))
+        );
+        assert_eq!(hover_pos_in_paint_area(120.0, 240.0, w, h), Some((120.0, 240.0)));
+        assert_eq!(hover_pos_in_paint_area(799.5, 599.5, w, h), Some((799.5, 599.5)));
+
+        // Top ruler, left ruler, corner, and negative coordinates
+        assert_eq!(hover_pos_in_paint_area(0.0, 0.0, w, h), None);
+        assert_eq!(hover_pos_in_paint_area(RULER_SIZE - 0.1, 100.0, w, h), None);
+        assert_eq!(hover_pos_in_paint_area(100.0, RULER_SIZE - 0.1, w, h), None);
+        assert_eq!(hover_pos_in_paint_area(-10.0, 100.0, w, h), None);
+        assert_eq!(hover_pos_in_paint_area(100.0, -10.0, w, h), None);
+
+        // Exclusive right/bottom edges and past-widget release coordinates
+        assert_eq!(hover_pos_in_paint_area(w, 100.0, w, h), None);
+        assert_eq!(hover_pos_in_paint_area(100.0, h, w, h), None);
+        assert_eq!(hover_pos_in_paint_area(w + 40.0, h + 40.0, w, h), None);
+
+        // Releasing a drag on a ruler or outside the widget restores default cursor
+        let mut st = state_with_cursor_kind("brush");
+        st.hover_view_pos = hover_pos_in_paint_area(100.0, 100.0, w, h);
+        st.active_drawing = true;
+        assert_eq!(st.desired_cursor_name(), Some("none"));
+
+        st.active_drawing = false;
+        st.hover_view_pos = hover_pos_in_paint_area(w + 25.0, 100.0, w, h);
+        assert_eq!(st.desired_cursor_name(), None);
+    }
 }

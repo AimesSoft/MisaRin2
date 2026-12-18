@@ -481,22 +481,32 @@ pub fn actions_tree_list(app: misarin::Client, #[session] draft: StudioDraft) ->
                                     Column(gap: 0) {
                                         action_item_row(app: app, action: action)
                                         if action.expanded {
-                                            Reorderable(
-                                                id: action_steps_reorder,
-                                                label: tr! {
-                                                    "zh-Hans" => "动作步骤",
-                                                    "zh-Hant" => "動作步驟",
-                                                    "en" => "Action Steps",
-                                                    "ja" => "アクション手順",
-                                                    "ko" => "액션 단계"
-                                                },
-                                                items: action.steps,
-                                                key: id,
-                                                move_from: draft.action_step_move_from,
-                                                move_to: draft.action_step_move_to,
-                                            ) |step| {
-                                                action_step_row(app: app, action: action, step: step)
-                                            } => app.reorder_action_step(action.id, draft.action_step_move_from, draft.action_step_move_to)
+                                            if action.step_count <= 120 {
+                                                Reorderable(
+                                                    id: action_steps_reorder,
+                                                    label: tr! {
+                                                        "zh-Hans" => "动作步骤",
+                                                        "zh-Hant" => "動作步驟",
+                                                        "en" => "Action Steps",
+                                                        "ja" => "アクション手順",
+                                                        "ko" => "액션 단계"
+                                                    },
+                                                    items: action.steps,
+                                                    key: id,
+                                                    move_from: draft.action_step_move_from,
+                                                    move_to: draft.action_step_move_to,
+                                                ) |step| {
+                                                    action_step_row(app: app, action: action, step: step)
+                                                } => app.reorder_action_step(action.id, draft.action_step_move_from, draft.action_step_move_to)
+                                            } else {
+                                                // Large actions (>120 steps): render via lazy virtualized Column/ForEach
+                                                // so SwiftUI/WinUI never blocks the main thread constructing eager VStack rows.
+                                                Column(gap: 0) {
+                                                    ForEach(items: action.steps, key: id) |step| {
+                                                        action_step_row(app: app, action: action, step: step)
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }

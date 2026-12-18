@@ -6335,17 +6335,35 @@ impl LiveDocument {
                 return false;
             }
         } else {
-            self.push_undo(history_limit);
+            self.begin_tile_undo(&layer_id, history_limit);
         }
         if filled && variant != ShapeVariant::Line {
             let poly = ShapeGenerator::build_fill_polygon(start, effective_end, creative_variant, false);
             if poly.len() >= 3 {
                 let mut verts = Vec::with_capacity(poly.len() * 2);
+                let mut min_x = f64::INFINITY;
+                let mut min_y = f64::INFINITY;
+                let mut max_x = f64::NEG_INFINITY;
+                let mut max_y = f64::NEG_INFINITY;
                 for p in poly {
+                    min_x = min_x.min(p.x);
+                    min_y = min_y.min(p.y);
+                    max_x = max_x.max(p.x);
+                    max_y = max_y.max(p.y);
                     verts.push(p.x as f32);
                     verts.push(p.y as f32);
                 }
                 if let Some(idx) = self.layer_index(&layer_id) {
+                    if !is_3d_layer && min_x <= max_x && min_y <= max_y {
+                        let pad = (stroke_width * 0.5).ceil() as i32 + 4;
+                        self.record_tile_undo_rect(
+                            &layer_id,
+                            min_x.floor() as i32 - pad,
+                            min_y.floor() as i32 - pad,
+                            max_x.ceil() as i32 + pad + 1,
+                            max_y.ceil() as i32 + pad + 1,
+                        );
+                    }
                     let w = self.width;
                     let h = self.height;
                     let (sel_ptr, sel_len) = match self.selection_mask.as_deref() {
@@ -6380,7 +6398,12 @@ impl LiveDocument {
                     }
                     self.layers[idx].overflow = None;
                     self.layers[idx].thumb_dirty = true;
-                    self.mark_active_layer_changed(true);
+                    if ok {
+                        let _ = self.commit_tile_undo(history_limit);
+                        self.mark_active_layer_changed(true);
+                    } else {
+                        self.tile_undo_recorder = None;
+                    }
                     return ok;
                 }
             }
@@ -6417,6 +6440,7 @@ impl LiveDocument {
         if is_3d_layer {
             return self.commit_3d_stroke_proxy(&layer_id, None, history_limit);
         }
+        let _ = self.commit_tile_undo(history_limit);
         true
     }
 
@@ -6467,7 +6491,7 @@ impl LiveDocument {
                 return false;
             }
         } else {
-            self.push_undo(history_limit);
+            self.begin_tile_undo(&layer_id, history_limit);
         }
         let base_r = (stroke_width * 0.5).max(0.5);
         let params = BrushDrawParams::from_preset(preset);
@@ -6502,6 +6526,7 @@ impl LiveDocument {
         if is_3d_layer {
             return self.commit_3d_stroke_proxy(&layer_id, None, history_limit);
         }
+        let _ = self.commit_tile_undo(history_limit);
         true
     }
 
@@ -6563,7 +6588,7 @@ impl LiveDocument {
                 return false;
             }
         } else {
-            self.push_undo(history_limit);
+            self.begin_tile_undo(&layer_id, history_limit);
         }
         let radius = (stroke_width * 0.5).max(0.5) as f32;
         let params = BrushDrawParams::from_preset(preset);
@@ -6595,6 +6620,7 @@ impl LiveDocument {
         if is_3d_layer {
             return self.commit_3d_stroke_proxy(&layer_id, None, history_limit);
         }
+        let _ = self.commit_tile_undo(history_limit);
         true
     }
 
@@ -6657,14 +6683,32 @@ impl LiveDocument {
                 return false;
             }
         } else {
-            self.push_undo(history_limit);
+            self.begin_tile_undo(&layer_id, history_limit);
         }
         let mut verts = Vec::with_capacity(poly.len() * 2);
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
         for p in poly {
+            min_x = min_x.min(p.x);
+            min_y = min_y.min(p.y);
+            max_x = max_x.max(p.x);
+            max_y = max_y.max(p.y);
             verts.push(p.x as f32);
             verts.push(p.y as f32);
         }
         if let Some(idx) = self.layer_index(&layer_id) {
+            if !is_3d_layer && min_x <= max_x && min_y <= max_y {
+                let pad = (stroke_width * 0.5).ceil() as i32 + 4;
+                self.record_tile_undo_rect(
+                    &layer_id,
+                    min_x.floor() as i32 - pad,
+                    min_y.floor() as i32 - pad,
+                    max_x.ceil() as i32 + pad + 1,
+                    max_y.ceil() as i32 + pad + 1,
+                );
+            }
             let w = self.width;
             let h = self.height;
             let (sel_ptr, sel_len) = match self.selection_mask.as_deref() {
@@ -6699,9 +6743,15 @@ impl LiveDocument {
             }
             self.layers[idx].overflow = None;
             self.layers[idx].thumb_dirty = true;
-            self.mark_active_layer_changed(true);
+            if ok {
+                let _ = self.commit_tile_undo(history_limit);
+                self.mark_active_layer_changed(true);
+            } else {
+                self.tile_undo_recorder = None;
+            }
             return ok;
         }
+        self.tile_undo_recorder = None;
         false
     }
 

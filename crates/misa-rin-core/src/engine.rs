@@ -84,7 +84,9 @@ pub struct MisaRinEngine {
     state: State,
     last_wake_quiet: bool,
     synced_fonts_revision: u64,
+    synced_actions_fp: u64,
     synced_render_backend_gen: u64,
+    last_replay_timelapse_ms: f64,
 }
 
 impl Default for MisaRinEngine {
@@ -109,6 +111,7 @@ impl MisaRinEngine {
         native_bridge::set_waker(bern::wake::waker());
         let core = CoreState::initialize(user_data_dir);
         let mut synced_fonts_revision = 0;
+        let mut synced_actions_fp = 0;
         let inner = Arc::new(Mutex::new(core));
         // Reset the active frame clock before taking the first UI snapshot.
         native_bridge::register_core(inner.clone());
@@ -118,14 +121,20 @@ impl MisaRinEngine {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
             guard.attach_self_weak(Arc::downgrade(&inner));
-            guard.build_protocol_state_reusing(None, &mut synced_fonts_revision)
+            guard.build_protocol_state_reusing(
+                None,
+                &mut synced_fonts_revision,
+                &mut synced_actions_fp,
+            )
         };
         Self {
             inner,
             state,
             last_wake_quiet: false,
             synced_fonts_revision,
+            synced_actions_fp,
             synced_render_backend_gen,
+            last_replay_timelapse_ms: 0.0,
         }
     }
 
@@ -475,23 +484,31 @@ impl MisaRinEngine {
                         && guard.active_doc().filter_backup.is_none()
                         && guard.active_doc().free_transform.is_none()
                     {
-                        let fresh_notice = if guard.status_notice != prev_status_notice {
-                            guard.status_notice.as_str()
-                        } else {
-                            ""
-                        };
-                        let pixels_mutated = guard.active_doc().pixel_revision != prev_pixel_rev;
-                        let action_evt = infer_command_timelapse_event(
-                            fresh_notice,
-                            prev_layer_count,
-                            cur_layer_count,
-                            &prev_sel_layer_props,
-                            &cur_sel_layer_props,
-                            cur_selected_layer_id != prev_selected_layer_id,
-                            pixels_mutated,
-                            guard.prefs.primary_color,
-                        );
-                        guard.capture_active_timelapse_commit(0, None, action_evt, true);
+                        let now_ms = crate::clock::now_monotonic_ms();
+                        let allow_tl = !guard.actions.is_replaying
+                            || (now_ms - self.last_replay_timelapse_ms).abs() >= 120.0;
+                        if allow_tl {
+                            if guard.actions.is_replaying {
+                                self.last_replay_timelapse_ms = now_ms;
+                            }
+                            let fresh_notice = if guard.status_notice != prev_status_notice {
+                                guard.status_notice.as_str()
+                            } else {
+                                ""
+                            };
+                            let pixels_mutated = guard.active_doc().pixel_revision != prev_pixel_rev;
+                            let action_evt = infer_command_timelapse_event(
+                                fresh_notice,
+                                prev_layer_count,
+                                cur_layer_count,
+                                &prev_sel_layer_props,
+                                &cur_sel_layer_props,
+                                cur_selected_layer_id != prev_selected_layer_id,
+                                pixels_mutated,
+                                guard.prefs.primary_color,
+                            );
+                            guard.capture_active_timelapse_commit(0, None, action_evt, true);
+                        }
                     }
                 }
                 pixels_changed = guard.active_doc().pixel_revision != prev_pixel_rev;
@@ -507,6 +524,7 @@ impl MisaRinEngine {
                 self.state = guard.build_protocol_state_reusing(
                     Some(&mut self.state),
                     &mut self.synced_fonts_revision,
+                    &mut self.synced_actions_fp,
                 );
                 guard.sync_text_editing_flag();
             }
@@ -897,6 +915,7 @@ impl misarin::Engine for MisaRinEngine {
                 self.state = guard.build_protocol_state_reusing(
                     Some(&mut self.state),
                     &mut self.synced_fonts_revision,
+                    &mut self.synced_actions_fp,
                 );
                 self.last_wake_quiet = false;
             } else {
@@ -1420,6 +1439,7 @@ impl misarin::Commands for MisaRinEngine {
                     self.state = guard.build_protocol_state_reusing(
                         Some(&mut self.state),
                         &mut self.synced_fonts_revision,
+                        &mut self.synced_actions_fp,
                     );
                 }
             }
@@ -1524,6 +1544,7 @@ impl misarin::Commands for MisaRinEngine {
                     self.state = guard.build_protocol_state_reusing(
                         Some(&mut self.state),
                         &mut self.synced_fonts_revision,
+                        &mut self.synced_actions_fp,
                     );
                 }
             }
@@ -8737,6 +8758,7 @@ impl misarin::Commands for MisaRinEngine {
                 self.state = guard.build_protocol_state_reusing(
                     Some(&mut self.state),
                     &mut self.synced_fonts_revision,
+                    &mut self.synced_actions_fp,
                 );
             }
             changed

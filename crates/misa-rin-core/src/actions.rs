@@ -824,6 +824,9 @@ pub struct ActionsRuntime {
     pub active_batch: Option<ActiveBatch>,
     pub panel_open_revision: i64,
     pub mutation_revision: u64,
+    /// Monotonic counter bumped on every `save()` so `protocol_state_fingerprint()`
+    /// never misses in-place library mutations (reorders, renames, toggles, script edits).
+    save_revision: AtomicU64,
     /// Deferred persistence flag set while recording steps so rapid canvas strokes
     /// never block pointer-up with repeated full-library disk writes.
     dirty_recording_save: AtomicBool,
@@ -863,6 +866,7 @@ impl ActionsRuntime {
             active_batch: None,
             panel_open_revision: 0,
             mutation_revision: 0,
+            save_revision: AtomicU64::new(0),
             dirty_recording_save: AtomicBool::new(false),
             #[cfg(test)]
             save_write_count: AtomicU64::new(0),
@@ -919,6 +923,7 @@ impl ActionsRuntime {
     }
 
     pub fn save(&self) {
+        self.save_revision.fetch_add(1, Ordering::Relaxed);
         self.dirty_recording_save.store(false, Ordering::Release);
         let Ok(bytes) = serialize_action_library_json(&self.library) else {
             return;
@@ -1052,7 +1057,15 @@ impl ActionsRuntime {
 
                 let mut dialog_steps = 0usize;
                 let mut modal_on_steps = 0usize;
-                let mut steps = Vec::with_capacity(action.steps.len());
+                // Only serialize full step rows when the action is expanded (or tiny <= 32 steps).
+                // Collapsed large AI-generated actions (hundreds/thousands of steps) skip step cloning
+                // entirely while keeping `step_count` and `modal_state` 100% accurate.
+                let emit_steps = (set.expanded && action.expanded) || action.steps.len() <= 32;
+                let mut steps = if emit_steps {
+                    Vec::with_capacity(action.steps.len())
+                } else {
+                    Vec::new()
+                };
 
                 for step in &action.steps {
                     if step.has_dialog {
@@ -1061,44 +1074,38 @@ impl ActionsRuntime {
                             modal_on_steps += 1;
                         }
                     }
-                    let (kind_tag, stop_message, stop_allow_continue, script_code) =
-                        match &step.kind {
-                            ActionStepKind::Command { .. } => {
-                                ("command".to_string(), String::new(), true, String::new())
-                            }
-                            ActionStepKind::Stop {
-                                message,
-                                allow_continue,
-                            } => (
-                                "stop".to_string(),
-                                message.clone(),
-                                *allow_continue,
-                                String::new(),
-                            ),
-                            ActionStepKind::MenuItem { .. } => {
-                                ("menu_item".to_string(), String::new(), true, String::new())
-                            }
-                            ActionStepKind::Script { code, .. } => {
-                                ("script".to_string(), String::new(), true, code.clone())
-                            }
-                            ActionStepKind::BrushStroke { .. } => (
-                                "brush_stroke".to_string(),
-                                String::new(),
-                                true,
-                                String::new(),
-                            ),
-                            ActionStepKind::UnsupportedImported { .. } => (
-                                "unsupported".to_string(),
-                                String::new(),
-                                true,
-                                String::new(),
-                            ),
-                        };
+                    if !emit_steps {
+                        continue;
+                    }
+                    let (kind_tag, stop_message, stop_allow_continue) = match &step.kind {
+                        ActionStepKind::Command { .. } => ("command".to_string(), String::new(), true),
+                        ActionStepKind::Stop {
+                            message,
+                            allow_continue,
+                        } => ("stop".to_string(), message.clone(), *allow_continue),
+                        ActionStepKind::MenuItem { .. } => ("menu_item".to_string(), String::new(), true),
+                        ActionStepKind::Script { .. } => ("script".to_string(), String::new(), true),
+                        ActionStepKind::BrushStroke { .. } => {
+                            ("brush_stroke".to_string(), String::new(), true)
+                        }
+                        ActionStepKind::UnsupportedImported { .. } => {
+                            ("unsupported".to_string(), String::new(), true)
+                        }
+                    };
+                    // Avoid joining huge multi-line details for collapsed steps; keep a 1-char marker
+                    // only when summary is empty so the disclosure triangle remains visible.
+                    let details = if step.expanded {
+                        step.detail_lines.join("\n")
+                    } else if step.summary.is_empty() && !step.detail_lines.is_empty() {
+                        " ".to_string()
+                    } else {
+                        String::new()
+                    };
                     steps.push(ActionStepSummary {
                         id: step.id.clone(),
                         name: step.name.clone(),
                         summary: step.summary.clone(),
-                        details: step.detail_lines.join("\n"),
+                        details,
                         enabled: step.enabled,
                         modal_control: step.modal_control,
                         has_dialog: step.has_dialog,
@@ -1107,7 +1114,8 @@ impl ActionsRuntime {
                         kind_tag,
                         stop_message,
                         stop_allow_continue,
-                        script_code,
+                        // Never ship raw JS script bodies across UI FFI on every state update.
+                        script_code: String::new(),
                     });
                 }
 
@@ -1193,6 +1201,112 @@ impl ActionsRuntime {
             status_message: self.status_message.clone(),
             last_error: self.last_error.clone(),
         }
+    }
+
+    /// Zero-allocation placeholder `ActionsState` used by `std::mem::replace` when
+    /// moving an unchanged `ActionsState` from the previous snapshot into the next.
+    pub fn empty_protocol_state() -> ActionsState {
+        ActionsState {
+            sets: Vec::new(),
+            selected_set_id: String::new(),
+            selected_action_id: String::new(),
+            selected_step_id: String::new(),
+            status: ActionExecutionStatus::Idle,
+            recording_action_id: String::new(),
+            playing_action_id: String::new(),
+            playing_step_id: String::new(),
+            button_mode: false,
+            allow_tool_recording: false,
+            playback_mode: ActionPlaybackMode::Accelerated,
+            pause_seconds: 0.0,
+            panel_open_revision: 0,
+            shortcut_slots: Vec::new(),
+            modal_prefill: default_modal_prefill(),
+            stop_prompt: ActionStopPromptState {
+                active: false,
+                action_name: String::new(),
+                message: String::new(),
+                allow_continue: true,
+            },
+            batch: BatchProcessState {
+                running: false,
+                total_files: 0,
+                processed_files: 0,
+                failed_files: 0,
+                current_file: String::new(),
+                last_report: String::new(),
+                last_error: String::new(),
+            },
+            status_message: String::new(),
+            last_error: String::new(),
+        }
+    }
+
+    /// Fast O(sets + actions) fingerprint of everything projected into `ActionsState`.
+    /// Lets `CoreState::build_protocol_state_reusing` reuse `prev.actions` in O(1) whenever
+    /// unrelated canvas/tool/hover/perf ticks occur.
+    pub fn protocol_state_fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.mutation_revision.hash(&mut h);
+        self.save_revision.load(Ordering::Relaxed).hash(&mut h);
+        self.selected_set_id.hash(&mut h);
+        self.selected_action_id.hash(&mut h);
+        self.selected_step_id.hash(&mut h);
+        self.is_recording.hash(&mut h);
+        self.recording_action_id.hash(&mut h);
+        self.is_replaying.hash(&mut h);
+        self.panel_open_revision.hash(&mut h);
+        self.status_message.hash(&mut h);
+        self.last_error.hash(&mut h);
+        self.library.button_mode.hash(&mut h);
+        self.library.allow_tool_recording.hash(&mut h);
+        (self.library.playback_options.mode as u8).hash(&mut h);
+        self.library.playback_options.pause_seconds.to_bits().hash(&mut h);
+        if let Some(pb) = &self.active_playback {
+            1u8.hash(&mut h);
+            pb.action_id.hash(&mut h);
+            pb.current_step_id.hash(&mut h);
+            let phase_tag: u8 = match &pb.phase {
+                PlaybackPhase::Running => 1,
+                PlaybackPhase::WaitingTimer { .. } => 2,
+                PlaybackPhase::WaitingDialog { .. } => 3,
+                PlaybackPhase::WaitingStop => 4,
+                PlaybackPhase::WaitingScript { .. } => 5,
+                PlaybackPhase::WaitingCli { .. } => 6,
+            };
+            phase_tag.hash(&mut h);
+        } else {
+            0u8.hash(&mut h);
+        }
+        self.active_batch.is_some().hash(&mut h);
+        self.batch_state.running.hash(&mut h);
+        self.batch_state.total_files.hash(&mut h);
+        self.batch_state.processed_files.hash(&mut h);
+        self.batch_state.failed_files.hash(&mut h);
+        self.batch_state.current_file.hash(&mut h);
+        self.batch_state.last_report.hash(&mut h);
+        self.batch_state.last_error.hash(&mut h);
+        self.modal_prefill.revision.hash(&mut h);
+        self.modal_prefill.active.hash(&mut h);
+        std::mem::discriminant(&self.modal_prefill.dialog).hash(&mut h);
+        self.stop_prompt.active.hash(&mut h);
+        self.stop_prompt.action_name.hash(&mut h);
+        self.stop_prompt.message.hash(&mut h);
+        self.stop_prompt.allow_continue.hash(&mut h);
+        self.library.sets.len().hash(&mut h);
+        for s in &self.library.sets {
+            s.id.hash(&mut h);
+            s.expanded.hash(&mut h);
+            s.actions.len().hash(&mut h);
+            for a in &s.actions {
+                a.id.hash(&mut h);
+                a.expanded.hash(&mut h);
+                a.enabled.hash(&mut h);
+                a.steps.len().hash(&mut h);
+            }
+        }
+        h.finish().max(1)
     }
 
     // =========================================================================
@@ -2678,10 +2792,17 @@ fn is_batch_supported_extension(file_name: &str) -> bool {
     )
 }
 
-/// Drive the action playback & batch state machines forward as far as possible without blocking.
+/// Drive the action playback & batch state machines forward without monopolizing `CORE_MUTEX`.
 /// Returns `true` if any action/document/batch state changed (so `wake()` should publish UI).
 pub fn advance_actions(core: &mut CoreState) -> bool {
     let mut changed = false;
+    // In interactive app runtime (`waker().is_some()`), cap each `Accelerated` tick to ~16 ms
+    // so multi-hundred-step AI drawing actions release `CORE_MUTEX` regularly and never freeze
+    // the macOS/Windows/Linux/Web main UI thread; in headless unit tests (`waker().is_none()`),
+    // execute to completion synchronously.
+    let has_runtime_waker = bern::wake::waker().is_some();
+    let slice_start = MonotonicInstant::now();
+    let mut steps_in_slice: usize = 0;
 
     loop {
         // 1. Poll / advance active playback if present.
@@ -2740,7 +2861,7 @@ pub fn advance_actions(core: &mut CoreState) -> bool {
             match poll_action {
                 PollAction::ContinueLoop => continue,
                 PollAction::PostStepPacing => {
-                    if apply_post_step_pacing(core) {
+                    if apply_post_step_pacing(core, has_runtime_waker, slice_start, steps_in_slice) {
                         return true;
                     }
                     continue;
@@ -2776,10 +2897,16 @@ pub fn advance_actions(core: &mut CoreState) -> bool {
                     changed = true;
                     match execute_single_step(core, &action_name, &step) {
                         StepOutcome::Completed => {
+                            steps_in_slice += 1;
                             if let Some(pb) = core.actions.active_playback.as_mut() {
                                 pb.next_index += 1;
                             }
-                            if apply_post_step_pacing(core) {
+                            if apply_post_step_pacing(
+                                core,
+                                has_runtime_waker,
+                                slice_start,
+                                steps_in_slice,
+                            ) {
                                 return true;
                             }
                         }
@@ -2826,9 +2953,77 @@ enum StepOutcome {
     Failed(String),
 }
 
-/// Apply `StepByStep` or `PauseSeconds` pacing after a step completes.
+/// Single reusable background timer for paced / time-sliced action playback.
+/// Coalesces deadlines and avoids spawning one OS thread per action step.
+#[cfg(not(target_family = "wasm"))]
+fn schedule_playback_wake_after(dur: Duration) {
+    use std::sync::{Condvar, OnceLock};
+    struct PlaybackTimerState {
+        deadline: Option<MonotonicInstant>,
+        waker: Option<bern::wake::Waker>,
+    }
+    static TIMER: OnceLock<Arc<(Mutex<PlaybackTimerState>, Condvar)>> = OnceLock::new();
+    let pair = TIMER.get_or_init(|| {
+        let state = Arc::new((
+            Mutex::new(PlaybackTimerState {
+                deadline: None,
+                waker: None,
+            }),
+            Condvar::new(),
+        ));
+        let worker = Arc::clone(&state);
+        let _ = std::thread::Builder::new()
+            .name("misarin-action-timer".into())
+            .spawn(move || {
+                let (lock, cv) = &*worker;
+                let mut guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+                loop {
+                    let Some(target) = guard.deadline else {
+                        guard = cv.wait(guard).unwrap_or_else(|p| p.into_inner());
+                        continue;
+                    };
+                    let now = MonotonicInstant::now();
+                    if target > now {
+                        let wait = target.saturating_duration_since(now);
+                        let (g, _) = cv
+                            .wait_timeout(guard, wait)
+                            .unwrap_or_else(|p| p.into_inner());
+                        guard = g;
+                        continue;
+                    }
+                    guard.deadline = None;
+                    let w = guard.waker.take();
+                    drop(guard);
+                    if let Some(waker) = w {
+                        waker.wake();
+                    } else {
+                        native_bridge::wake_ui();
+                    }
+                    guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+                }
+            });
+        state
+    });
+
+    let target = MonotonicInstant::now() + dur;
+    let (lock, cv) = &**pair;
+    let mut guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+    guard.waker = bern::wake::waker();
+    guard.deadline = Some(match guard.deadline {
+        Some(existing) => existing.min(target),
+        None => target,
+    });
+    cv.notify_one();
+}
+
+/// Apply `Accelerated` time-slicing, `StepByStep` frame pacing, or `PauseSeconds` delay.
 /// Returns `true` if the state machine should pause and yield to `wake()`.
-fn apply_post_step_pacing(core: &mut CoreState) -> bool {
+fn apply_post_step_pacing(
+    core: &mut CoreState,
+    has_runtime_waker: bool,
+    slice_start: MonotonicInstant,
+    steps_in_slice: usize,
+) -> bool {
     let has_more_steps = core
         .actions
         .active_playback
@@ -2842,15 +3037,48 @@ fn apply_post_step_pacing(core: &mut CoreState) -> bool {
         return false;
     }
     match core.actions.library.playback_options.mode {
-        FormatActionPlaybackMode::Accelerated => false,
+        FormatActionPlaybackMode::Accelerated => {
+            // Yield cleanly after ~16 ms per slice in live app runtime so `CORE_MUTEX` is
+            // released for Metal/SwiftUI frame presentation and the user can cancel anytime.
+            if has_runtime_waker
+                && steps_in_slice > 0
+                && slice_start.elapsed() >= Duration::from_millis(16)
+            {
+                let delay = Duration::from_millis(4);
+                if let Some(pb) = core.actions.active_playback.as_mut() {
+                    pb.phase = PlaybackPhase::WaitingTimer {
+                        resume_at: Some(MonotonicInstant::now() + delay),
+                    };
+                }
+                #[cfg(not(target_family = "wasm"))]
+                schedule_playback_wake_after(delay);
+                #[cfg(target_family = "wasm")]
+                if let Some(w) = bern::wake::waker() {
+                    w.wake();
+                }
+                return true;
+            }
+            false
+        }
         FormatActionPlaybackMode::StepByStep => {
-            if let Some(pb) = core.actions.active_playback.as_mut() {
+            if has_runtime_waker {
+                // Pace at ~1 display frame (16 ms) with a single coalesced wake instead of
+                // 0 ms double-wake spinning that backlogs hundreds of MainActor UI diffs.
+                let delay = Duration::from_millis(16);
+                if let Some(pb) = core.actions.active_playback.as_mut() {
+                    pb.phase = PlaybackPhase::WaitingTimer {
+                        resume_at: Some(MonotonicInstant::now() + delay),
+                    };
+                }
+                #[cfg(not(target_family = "wasm"))]
+                schedule_playback_wake_after(delay);
+                #[cfg(target_family = "wasm")]
+                if let Some(w) = bern::wake::waker() {
+                    w.wake();
+                }
+            } else if let Some(pb) = core.actions.active_playback.as_mut() {
                 pb.phase = PlaybackPhase::WaitingTimer { resume_at: None };
             }
-            if let Some(w) = bern::wake::waker() {
-                w.wake();
-            }
-            native_bridge::wake_ui();
             true
         }
         FormatActionPlaybackMode::PauseSeconds => {
@@ -2871,17 +3099,10 @@ fn apply_post_step_pacing(core: &mut CoreState) -> bool {
                 };
             }
             #[cfg(not(target_family = "wasm"))]
-            {
-                let waker = bern::wake::waker();
-                let _ = std::thread::Builder::new()
-                    .name("misarin-action-pause".into())
-                    .spawn(move || {
-                        std::thread::sleep(dur);
-                        if let Some(w) = waker {
-                            w.wake();
-                        }
-                        native_bridge::wake_ui();
-                    });
+            schedule_playback_wake_after(dur);
+            #[cfg(target_family = "wasm")]
+            if let Some(w) = bern::wake::waker() {
+                w.wake();
             }
             true
         }
@@ -2904,6 +3125,19 @@ fn handle_playback_finished(core: &mut CoreState) {
         core.actions.is_replaying = false;
         core.actions.status_message = format!("动作播放完成: {finished_name}");
         core.status_notice = format!("动作播放完成: {finished_name}");
+        // Perform a single consolidated thumbnail refresh + timelapse commit once playback finishes.
+        core.schedule_thumbnail_refresh();
+        core.capture_active_timelapse_commit(
+            0,
+            None,
+            Some(crate::timelapse::make_simple_action_event(
+                misa_rin_formats::timelapse::TimelapseActionCategory::Canvas,
+                "动作播放完成",
+                finished_name.as_str(),
+                "action:finish",
+            )),
+            true,
+        );
     }
 }
 
@@ -6515,6 +6749,337 @@ mod tests {
         drop(g);
         drop(shared);
         drop(reloaded);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn large_ai_drawing_action_uses_tile_undo_and_slim_protocol_state() {
+        use crate::document::HistoryEntry;
+
+        let dir = temp_test_dir("large_ai_drawing_action_perf");
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        engine.new_canvas(512, 512).unwrap();
+        engine.add_layer().unwrap();
+        let set_id = engine.state().actions.sets[0].id.clone();
+
+        // Clear undo stack so we inspect only entries produced by the AI action playback.
+        {
+            let shared = engine.shared_core();
+            let mut g = shared.lock().unwrap();
+            g.active_doc_mut().undo_stack.clear();
+            g.active_doc_mut().redo_stack.clear();
+        }
+
+        // Build a 150-step AI-style drawing action mixing shape, polyline, brush stroke, and a script step.
+        engine
+            .create_action(
+                set_id.clone(),
+                "AI 大规模绘图回归".to_string(),
+                String::new(),
+                ActionLabelColor::Blue,
+                false,
+            )
+            .unwrap();
+        let action_id = engine.state().actions.selected_action_id.clone();
+
+        {
+            let shared = engine.shared_core();
+            let mut g = shared.lock().unwrap();
+            let act = g.actions.find_action_mut(&action_id).unwrap();
+            act.expanded = false;
+            for i in 0..149usize {
+                let x = 20.0 + ((i * 19) % 420) as f64;
+                let y = 20.0 + ((i * 23) % 420) as f64;
+                let step = match i % 3 {
+                    0 => ActionStep {
+                        id: format!("ai_step_{i}"),
+                        name: format!("绘制图形 #{i}"),
+                        summary: format!("rect ({x:.0},{y:.0})"),
+                        detail_lines: vec![
+                            format!("x1: {x:.0}"),
+                            format!("y1: {y:.0}"),
+                            "filled: true".to_string(),
+                        ],
+                        enabled: true,
+                        modal_control: false,
+                        has_dialog: false,
+                        expanded: false,
+                        kind: ActionStepKind::Command {
+                            target: "misarin.canvas_draw_shape".to_string(),
+                            params: json!({
+                                "variant": if i % 2 == 0 { "rectangle" } else { "ellipse" },
+                                "filled": true,
+                                "x1": x,
+                                "y1": y,
+                                "x2": x + 28.0,
+                                "y2": y + 22.0,
+                                "stroke_width": 3.0,
+                                "color_argb": 0xFF2B_74E4u32 as i64,
+                            }),
+                            layer_target: None,
+                        },
+                    },
+                    1 => ActionStep {
+                        id: format!("ai_step_{i}"),
+                        name: format!("绘制折线 #{i}"),
+                        summary: format!("polyline #{i}"),
+                        detail_lines: vec!["points: 3".to_string()],
+                        enabled: true,
+                        modal_control: false,
+                        has_dialog: false,
+                        expanded: false,
+                        kind: ActionStepKind::Command {
+                            target: "misarin.canvas_stroke_polyline".to_string(),
+                            params: json!({
+                                "points_json": format!("[{{\"x\":{x},\"y\":{y}}},{{\"x\":{},\"y\":{}}},{{\"x\":{},\"y\":{}}}]", x + 15.0, y + 10.0, x + 32.0, y + 4.0),
+                                "stroke_width": 4.0,
+                                "color_argb": 0xFFE4_4D2Bu32 as i64,
+                            }),
+                            layer_target: None,
+                        },
+                    },
+                    _ => ActionStep {
+                        id: format!("ai_step_{i}"),
+                        name: format!("画笔笔触 #{i}"),
+                        summary: format!("stroke #{i}"),
+                        detail_lines: vec!["tool: pen".to_string(), "points: 3".to_string()],
+                        enabled: true,
+                        modal_control: false,
+                        has_dialog: false,
+                        expanded: false,
+                        kind: ActionStepKind::BrushStroke {
+                            tool: "pen".to_string(),
+                            color_argb: 0xFF1F_A971,
+                            brush_size: 6.0,
+                            opacity: 1.0,
+                            hardness: 0.9,
+                            erase: false,
+                            brush_id: None,
+                            stabilizer_strength: None,
+                            streamline_strength: None,
+                            spray_mode: None,
+                            smudge_strength: None,
+                            smudge_softness: None,
+                            liquify_strength: None,
+                            liquify_softness: None,
+                            liquify_mix: None,
+                            points: vec![
+                                RecordedStrokePoint {
+                                    x,
+                                    y,
+                                    pressure: 0.8,
+                                    tilt_x: 0.0,
+                                    tilt_y: 0.0,
+                                    dt_ms: 0.0,
+                                },
+                                RecordedStrokePoint {
+                                    x: x + 16.0,
+                                    y: y + 12.0,
+                                    pressure: 0.9,
+                                    tilt_x: 0.0,
+                                    tilt_y: 0.0,
+                                    dt_ms: 12.0,
+                                },
+                                RecordedStrokePoint {
+                                    x: x + 30.0,
+                                    y: y + 6.0,
+                                    pressure: 0.6,
+                                    tilt_x: 0.0,
+                                    tilt_y: 0.0,
+                                    dt_ms: 12.0,
+                                },
+                            ],
+                        },
+                    },
+                };
+                act.steps.push(step);
+            }
+            // Add one disabled script step carrying a large script body to verify script_code is not shipped in UI state.
+            act.steps.push(ActionStep {
+                id: "ai_step_script".to_string(),
+                name: "大脚本文本测试".to_string(),
+                summary: String::new(),
+                detail_lines: vec!["line1".to_string(), "line2".to_string()],
+                enabled: false,
+                modal_control: false,
+                has_dialog: false,
+                expanded: false,
+                kind: ActionStepKind::Script {
+                    title: "大脚本".to_string(),
+                    code: "/* huge payload */\n".repeat(500),
+                },
+            });
+            g.actions.mutation_revision = g.actions.mutation_revision.wrapping_add(1);
+        }
+
+        // 1) Collapsed large action (> 32 steps) must omit `steps` from ActionsState while keeping `step_count`.
+        {
+            let shared = engine.shared_core();
+            let g = shared.lock().unwrap();
+            let proto = g.actions.build_protocol_state();
+            let act_summary = proto
+                .sets
+                .iter()
+                .flat_map(|s| s.actions.iter())
+                .find(|a| a.id == action_id)
+                .unwrap();
+            assert_eq!(act_summary.step_count, 150);
+            assert!(
+                act_summary.steps.is_empty(),
+                "Collapsed large action (>32 steps) should omit steps from FFI state"
+            );
+        }
+
+        // 2) Expanded large action emits steps WITHOUT script_code and with deferred details.
+        {
+            let shared = engine.shared_core();
+            let mut g = shared.lock().unwrap();
+            g.actions.find_action_mut(&action_id).unwrap().expanded = true;
+            let proto = g.actions.build_protocol_state();
+            let act_summary = proto
+                .sets
+                .iter()
+                .flat_map(|s| s.actions.iter())
+                .find(|a| a.id == action_id)
+                .unwrap();
+            assert_eq!(act_summary.steps.len(), 150);
+            let script_step = act_summary
+                .steps
+                .iter()
+                .find(|s| s.id == "ai_step_script")
+                .unwrap();
+            assert!(
+                script_step.script_code.is_empty(),
+                "ActionStepSummary.script_code should not ship raw script bodies to UI"
+            );
+            assert_eq!(
+                script_step.details, " ",
+                "Collapsed step with empty summary + detail_lines should keep minimal placeholder"
+            );
+            let shape_step = &act_summary.steps[0];
+            assert!(
+                shape_step.details.is_empty(),
+                "Collapsed step with non-empty summary should skip joining detail_lines"
+            );
+
+            // Expand step 0 and verify detail_lines are now projected.
+            g.actions.find_action_mut(&action_id).unwrap().steps[0].expanded = true;
+            let proto_expanded = g.actions.build_protocol_state();
+            let shape_step_expanded = &proto_expanded
+                .sets
+                .iter()
+                .flat_map(|s| s.actions.iter())
+                .find(|a| a.id == action_id)
+                .unwrap()
+                .steps[0];
+            assert!(shape_step_expanded.details.contains("filled: true"));
+
+            // Restore collapsed state before playback.
+            g.actions.find_action_mut(&action_id).unwrap().expanded = false;
+            g.actions.mutation_revision = g.actions.mutation_revision.wrapping_add(1);
+        }
+
+        // 3) Play the 150-step AI drawing action and assert tile-based undo (0 Full snapshots).
+        engine.play_action(action_id.clone()).unwrap();
+        assert_eq!(engine.state().actions.status, ActionExecutionStatus::Idle);
+        assert!(
+            engine.state().actions.last_error.is_empty(),
+            "Playback error: {}",
+            engine.state().actions.last_error
+        );
+
+        let painted_after_play = {
+            let shared = engine.shared_core();
+            let g = shared.lock().unwrap();
+            let doc = g.active_doc();
+            assert!(
+                !doc.undo_stack.is_empty(),
+                "Drawing steps should record undo history"
+            );
+            let full_count = doc
+                .undo_stack
+                .iter()
+                .filter(|e| matches!(e, HistoryEntry::Full(_)))
+                .count();
+            let tile_count = doc
+                .undo_stack
+                .iter()
+                .filter(|e| matches!(e, HistoryEntry::PixelTiles(_)))
+                .count();
+            assert_eq!(
+                full_count, 0,
+                "Shape / polyline / brush action playback must use tile undo instead of full-layer snapshots"
+            );
+            assert_eq!(tile_count, doc.undo_stack.len());
+            doc.selected_layer()
+                .unwrap()
+                .pixels
+                .iter()
+                .filter(|&&px| (px >> 24) > 0)
+                .count()
+        };
+        assert!(
+            painted_after_play > 5_000,
+            "Expected substantial painted area from 149 drawing steps, got {painted_after_play}"
+        );
+
+        // 4) Undo several times and confirm pixels roll back accurately, then redo restores them.
+        engine.undo().unwrap();
+        engine.undo().unwrap();
+        let painted_after_undo = {
+            let shared = engine.shared_core();
+            let g = shared.lock().unwrap();
+            g.active_doc()
+                .selected_layer()
+                .unwrap()
+                .pixels
+                .iter()
+                .filter(|&&px| (px >> 24) > 0)
+                .count()
+        };
+        assert!(
+            painted_after_undo < painted_after_play,
+            "Tile undo must revert painted pixels ({painted_after_undo} < {painted_after_play})"
+        );
+        engine.redo().unwrap();
+        engine.redo().unwrap();
+        let painted_after_redo = {
+            let shared = engine.shared_core();
+            let g = shared.lock().unwrap();
+            g.active_doc()
+                .selected_layer()
+                .unwrap()
+                .pixels
+                .iter()
+                .filter(|&&px| (px >> 24) > 0)
+                .count()
+        };
+        assert_eq!(painted_after_redo, painted_after_play);
+
+        // 5) Verify build_protocol_state_reusing reuses ActionsState in O(1) when fingerprint matches.
+        {
+            let shared = engine.shared_core();
+            let mut g = shared.lock().unwrap();
+            let mut fonts_rev = 0u64;
+            let mut actions_fp = 0u64;
+            let mut state1 = g.build_protocol_state_reusing(None, &mut fonts_rev, &mut actions_fp);
+            // Mutate sentinel inside state1.actions to prove state2 moved it rather than rebuilding.
+            state1.actions.status_message = "__reused_sentinel__".to_string();
+            let state2 =
+                g.build_protocol_state_reusing(Some(&mut state1), &mut fonts_rev, &mut actions_fp);
+            assert_eq!(state2.actions.status_message, "__reused_sentinel__");
+
+            // After an actions mutation, fingerprint changes and state3 rebuilds cleanly.
+            g.actions.status_message = "fresh".to_string();
+            let mut state2_mut = state2;
+            let state3 = g.build_protocol_state_reusing(
+                Some(&mut state2_mut),
+                &mut fonts_rev,
+                &mut actions_fp,
+            );
+            assert_eq!(state3.actions.status_message, "fresh");
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

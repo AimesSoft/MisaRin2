@@ -4687,6 +4687,9 @@ impl CoreState {
 
     /// Schedule an asynchronous 180ms debounced layer & navigator thumbnail refresh.
     pub fn schedule_thumbnail_refresh(&self) {
+        if self.actions.is_replaying {
+            return;
+        }
         self.thumb_debouncer.schedule();
     }
 
@@ -16459,17 +16462,32 @@ impl CoreState {
 
     pub fn build_protocol_state(&self) -> State {
         let mut rev = 0;
-        self.build_protocol_state_reusing(None, &mut rev)
+        let mut act_fp = 0;
+        self.build_protocol_state_reusing(None, &mut rev, &mut act_fp)
     }
 
-    /// Build a protocol `State` snapshot, reusing unchanged font vectors from `prev`
-    /// in O(1) whenever `fonts_revision` matches `*synced_fonts_revision`.
+    /// Build a protocol `State` snapshot, reusing unchanged font vectors and `ActionsState`
+    /// from `prev` in O(1) whenever their revisions/fingerprints match.
     pub fn build_protocol_state_reusing(
         &self,
-        prev: Option<&mut State>,
+        mut prev: Option<&mut State>,
         synced_fonts_revision: &mut u64,
+        synced_actions_fp: &mut u64,
     ) -> State {
         let reuse_fonts = prev.is_some() && *synced_fonts_revision == self.fonts_revision;
+        let cur_actions_fp = self.actions.protocol_state_fingerprint();
+        let reuse_actions = prev.is_some() && *synced_actions_fp == cur_actions_fp;
+        let reused_actions = if reuse_actions {
+            prev.as_deref_mut().map(|p| {
+                std::mem::replace(
+                    &mut p.actions,
+                    crate::actions::ActionsRuntime::empty_protocol_state(),
+                )
+            })
+        } else {
+            None
+        };
+        *synced_actions_fp = cur_actions_fp;
         let doc = self.active_doc();
         let tabs: Vec<WorkspaceTabSummary> = self
             .documents
@@ -17164,7 +17182,7 @@ impl CoreState {
                 timelapse_embed_in_rin: self.appearance_tuning.timelapse_embed_in_rin,
                 }
             },
-            actions: self.actions.build_protocol_state(),
+            actions: reused_actions.unwrap_or_else(|| self.actions.build_protocol_state()),
             plugins: self
                 .plugins
                 .build_protocol_state(&self.floating_cards, &self.plugin_modal),

@@ -1,18 +1,25 @@
-// Co-located Qt 6 Quick (`QQuickPaintedItem`) native high-refresh painting canvas
-// surface (`id: canvas_surface`) featuring:
-//   1. Zero-copy incremental dirty-rectangle upload (`misarin_bridge_pull_dirty_bgra_premul`)
-//      directly into `QImage::Format_ARGB32_Premultiplied` (1:1 little-endian BGRA8 premul).
-//   2. Zero-JSON 72-byte POD viewport fast path (`misarin_bridge_read_viewport`),
-//      exponentially damped smooth wheel zoom, precision touchpad pan/zoom, and
-//      two-finger pinch/pan/rotate + multi-finger tap undo/redo gestures.
-//   3. `overlay_rev`-gated `QJsonDocument` parsing + cached canvas-space selection
-//      `QPainterPath` and complete vector overlays (rulers, pixel grid, perspective,
-//      symmetry, marching ants, live selection/shape previews, free transform 10 handles,
-//      curve pen, Photoshop-style vector pen, text box/selection/IME preedit/blinking caret,
-//      tool-aware brush/crosshair cursor, optional FPS overlay badge).
-//   4. Full Qt 6 `QTabletEvent` stylus pressure/tilt/barrel-rotation/eraser input,
-//      mouse/hover/wheel/touch input, Spacebar window-level grab pan, and native Qt 6
-//      `inputMethodEvent`/`inputMethodQuery` IME composition + candidate box tracking.
+// Co-located Qt 6 Quick GPU-first (`QQuickItem` + Qt 6 RHI Scene Graph `QSGNode`)
+// high-refresh painting canvas surface (`id: canvas_surface`) with seamless
+// automatic CPU `QPainter` fallback, featuring:
+//   1. GPU-first Scene Graph pipeline (auto-selects Linux OpenGL / Vulkan RHI via
+//      `QSGRendererInterface`) with 512x512 bordered incremental GPU tile textures
+//      (zero seams, O(dirty tiles) upload), lazy incremental CPU-backed polyphase
+//      mipmap overview for zoom-out (`effective_scale < 1.0`), GPU world transform
+//      matrix, tiled GPU checkerboard, GPU drop shadow, GPU pixel grid & border,
+//      and 1-draw-call GPU brush/crosshair cursor (`QSGVertexColorMaterial`).
+//   2. Display VSync (`QQuickWindow::frameSwapped`) high-refresh pacing (120/144/
+//      240Hz capable, breaking the 60Hz `QTimer` ceiling) + immediate low-latency
+//      input-driven redraws and idle low-power heartbeat.
+//   3. Zero-overhead on-demand vector overlay (`CanvasOverlayItem`, hidden when
+//      no active vector overlay is present) + independent 18px top/left ruler
+//      strips (`CanvasTopRulerItem` / `CanvasLeftRulerItem`) modeled after GTK.
+//   4. Seamless automatic CPU `QPainter` fallback (`CanvasCpuFallbackItem`) when
+//      Qt Quick runs on a software renderer, `MISARIN_QT_CANVAS_SOFTWARE=1` is set,
+//      or GPU texture upload fails, with accurate `misarin_bridge_set_render_backend`
+//      telemetry.
+//   5. Full Qt 6 `QTabletEvent` stylus pressure/tilt/barrel-rotation/eraser input,
+//      mouse/hover/wheel/touch input, Spacebar window-level grab pan, and native
+//      Qt 6 `inputMethodEvent`/`inputMethodQuery` IME composition + candidate box.
 //
 // Compiled inside `namespace bern::qt::native_canvas_surface`; do NOT add
 // `#include <...>` directives or `Q_OBJECT` macros here.
@@ -173,6 +180,377 @@ static constexpr uint32_t TEXT_ACTION_TOGGLE_STRIKETHROUGH = 27;
 
 class CanvasSurfaceItem;
 
+// -----------------------------------------------------------------------------
+// Lazy Incremental CPU-Backed Mipmap Pyramid (Even 2x2 Box / Odd 3-Tap Polyphase)
+// Preserves premultiplied BGRA8 invariant (B, G, R <= A), matching GTK gl_renderer.
+// -----------------------------------------------------------------------------
+
+class CanvasMipPyramid {
+public:
+    static constexpr int kMaxMipLevels = 4;
+
+    void Reset(uint32_t baseW, uint32_t baseH) {
+        m_baseW = baseW;
+        m_baseH = baseH;
+        m_levels.clear();
+        m_pendingDirty.clear();
+        m_gpuDirty.clear();
+        uint32_t w = baseW;
+        uint32_t h = baseH;
+        for (int i = 0; i < kMaxMipLevels; ++i) {
+            if (w < 64u && h < 64u) break;
+            uint32_t nw = std::max(1u, w / 2u);
+            uint32_t nh = std::max(1u, h / 2u);
+            if (nw == w && nh == h) break;
+            m_levels.emplace_back(static_cast<int>(nw), static_cast<int>(nh),
+                                  QImage::Format_ARGB32_Premultiplied);
+            m_pendingDirty.emplace_back(0, 0, static_cast<int>(nw), static_cast<int>(nh));
+            m_gpuDirty.push_back(1u);
+            w = nw;
+            h = nh;
+        }
+    }
+
+    void MarkDirtyBaseRect(uint32_t rx, uint32_t ry, uint32_t rw, uint32_t rh) {
+        if (m_levels.empty() || rw == 0u || rh == 0u) return;
+        int sx0 = static_cast<int>(rx);
+        int sy0 = static_cast<int>(ry);
+        int sx1 = static_cast<int>(rx + rw);
+        int sy1 = static_cast<int>(ry + rh);
+        uint32_t curSrcW = m_baseW;
+        uint32_t curSrcH = m_baseH;
+        for (size_t i = 0; i < m_levels.size(); ++i) {
+            int dw = m_levels[i].width();
+            int dh = m_levels[i].height();
+            int dx0 = std::max(0, (sx0 / 2) - 1);
+            int dy0 = std::max(0, (sy0 / 2) - 1);
+            int dx1 = std::min(dw, ((sx1 + 1) / 2) + 2);
+            int dy1 = std::min(dh, ((sy1 + 1) / 2) + 2);
+            QRect rect(dx0, dy0, std::max(0, dx1 - dx0), std::max(0, dy1 - dy0));
+            if (!rect.isEmpty()) {
+                m_pendingDirty[i] = m_pendingDirty[i].isEmpty()
+                    ? rect
+                    : m_pendingDirty[i].united(rect);
+                m_gpuDirty[i] = 1u;
+            }
+            sx0 = dx0;
+            sy0 = dy0;
+            sx1 = dx1;
+            sy1 = dy1;
+            curSrcW = static_cast<uint32_t>(dw);
+            curSrcH = static_cast<uint32_t>(dh);
+            (void)curSrcW;
+            (void)curSrcH;
+        }
+    }
+
+    int LevelCount() const { return static_cast<int>(m_levels.size()); }
+
+    // 1-based level selection for zoom-out (effectiveScale < 1.0). Returns 0 if no mip needed.
+    int SelectLevelForScale(double effectiveScale) const {
+        if (m_levels.empty() || effectiveScale >= 0.995) return 0;
+        double ratio = 1.0 / std::max(0.01, effectiveScale);
+        int lvl = static_cast<int>(std::floor(std::log2(ratio)));
+        if (lvl < 1) lvl = 1;
+        if (lvl > static_cast<int>(m_levels.size())) lvl = static_cast<int>(m_levels.size());
+        return lvl;
+    }
+
+    // Lazily materialize dirty subrects up to 1-based `targetLevel`.
+    QImage const* EnsureLevel(QImage const& base, int targetLevel) {
+        if (targetLevel < 1 || targetLevel > static_cast<int>(m_levels.size())) return nullptr;
+        if (base.isNull() ||
+            static_cast<uint32_t>(base.width()) != m_baseW ||
+            static_cast<uint32_t>(base.height()) != m_baseH) {
+            return nullptr;
+        }
+        for (int i = 0; i < targetLevel; ++i) {
+            QRect dirty = m_pendingDirty[static_cast<size_t>(i)];
+            if (dirty.isEmpty()) continue;
+            QImage const& src = (i == 0) ? base : m_levels[static_cast<size_t>(i - 1)];
+            QImage& dst = m_levels[static_cast<size_t>(i)];
+            DownsampleSubrect(src, dst, dirty);
+            m_pendingDirty[static_cast<size_t>(i)] = QRect();
+        }
+        return &m_levels[static_cast<size_t>(targetLevel - 1)];
+    }
+
+    bool IsGpuDirty(int targetLevel) const {
+        if (targetLevel < 1 || targetLevel > static_cast<int>(m_gpuDirty.size())) return false;
+        return m_gpuDirty[static_cast<size_t>(targetLevel - 1)] != 0u;
+    }
+
+    void ClearGpuDirty(int targetLevel) {
+        if (targetLevel < 1 || targetLevel > static_cast<int>(m_gpuDirty.size())) return;
+        m_gpuDirty[static_cast<size_t>(targetLevel - 1)] = 0u;
+    }
+
+    void MarkAllGpuDirty() {
+        for (auto& d : m_gpuDirty) d = 1u;
+    }
+
+private:
+    static void DownsampleSubrect(QImage const& src, QImage& dst, QRect const& dirty) {
+        int const sw = src.width();
+        int const sh = src.height();
+        int const dw = dst.width();
+        int const dh = dst.height();
+        if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+
+        int const x0 = std::clamp(dirty.left(), 0, dw);
+        int const y0 = std::clamp(dirty.top(), 0, dh);
+        int const x1 = std::clamp(dirty.right() + 1, x0, dw);
+        int const y1 = std::clamp(dirty.bottom() + 1, y0, dh);
+        if (x0 >= x1 || y0 >= y1) return;
+
+        bool const oddX = (sw & 1) != 0 && sw > 1;
+        bool const oddY = (sh & 1) != 0 && sh > 1;
+        uint32_t const denX = oddX ? static_cast<uint32_t>(sw) : 2u;
+        uint32_t const denY = oddY ? static_cast<uint32_t>(sh) : 2u;
+        uint32_t const denom = denX * denY;
+        uint32_t const halfDenom = denom / 2u;
+
+        for (int dy = y0; dy < y1; ++dy) {
+            int sy0 = dy * 2;
+            int sy1 = std::min(sy0 + 1, sh - 1);
+            int sy2 = std::min(sy0 + 2, sh - 1);
+            uint32_t wy0 = oddY ? static_cast<uint32_t>(dh - dy) : 1u;
+            uint32_t wy1 = oddY ? static_cast<uint32_t>(dh) : 1u;
+            uint32_t wy2 = oddY ? static_cast<uint32_t>(dy + 1) : 0u;
+
+            uint8_t const* r0 = src.constScanLine(sy0);
+            uint8_t const* r1 = src.constScanLine(sy1);
+            uint8_t const* r2 = (wy2 > 0u) ? src.constScanLine(sy2) : r1;
+            uint8_t* dstRow = dst.scanLine(dy);
+
+            for (int dx = x0; dx < x1; ++dx) {
+                int sx0 = dx * 2;
+                int sx1 = std::min(sx0 + 1, sw - 1);
+                int sx2 = std::min(sx0 + 2, sw - 1);
+                uint32_t wx0 = oddX ? static_cast<uint32_t>(dw - dx) : 1u;
+                uint32_t wx1 = oddX ? static_cast<uint32_t>(dw) : 1u;
+                uint32_t wx2 = oddX ? static_cast<uint32_t>(dx + 1) : 0u;
+
+                uint32_t accB = 0, accG = 0, accR = 0, accA = 0;
+                auto accumRow = [&](uint8_t const* row, uint32_t wy) {
+                    if (wy == 0u) return;
+                    uint8_t const* p0 = row + static_cast<size_t>(sx0) * 4u;
+                    uint8_t const* p1 = row + static_cast<size_t>(sx1) * 4u;
+                    uint32_t w0 = wx0 * wy;
+                    uint32_t w1 = wx1 * wy;
+                    accB += static_cast<uint32_t>(p0[0]) * w0 + static_cast<uint32_t>(p1[0]) * w1;
+                    accG += static_cast<uint32_t>(p0[1]) * w0 + static_cast<uint32_t>(p1[1]) * w1;
+                    accR += static_cast<uint32_t>(p0[2]) * w0 + static_cast<uint32_t>(p1[2]) * w1;
+                    accA += static_cast<uint32_t>(p0[3]) * w0 + static_cast<uint32_t>(p1[3]) * w1;
+                    if (wx2 > 0u) {
+                        uint8_t const* p2 = row + static_cast<size_t>(sx2) * 4u;
+                        uint32_t w2 = wx2 * wy;
+                        accB += static_cast<uint32_t>(p2[0]) * w2;
+                        accG += static_cast<uint32_t>(p2[1]) * w2;
+                        accR += static_cast<uint32_t>(p2[2]) * w2;
+                        accA += static_cast<uint32_t>(p2[3]) * w2;
+                    }
+                };
+
+                accumRow(r0, wy0);
+                accumRow(r1, wy1);
+                accumRow(r2, wy2);
+
+                uint8_t a = static_cast<uint8_t>(std::min(255u, (accA + halfDenom) / denom));
+                uint8_t b = static_cast<uint8_t>(std::min(static_cast<uint32_t>(a), (accB + halfDenom) / denom));
+                uint8_t g = static_cast<uint8_t>(std::min(static_cast<uint32_t>(a), (accG + halfDenom) / denom));
+                uint8_t r = static_cast<uint8_t>(std::min(static_cast<uint32_t>(a), (accR + halfDenom) / denom));
+                uint8_t* out = dstRow + static_cast<size_t>(dx) * 4u;
+                out[0] = b;
+                out[1] = g;
+                out[2] = r;
+                out[3] = a;
+            }
+        }
+    }
+
+    uint32_t m_baseW = 0;
+    uint32_t m_baseH = 0;
+    std::vector<QImage> m_levels;
+    std::vector<QRect> m_pendingDirty;
+    std::vector<uint8_t> m_gpuDirty;
+};
+
+// Lightweight child QQuickPaintedItem layers (all input passes through to CanvasSurfaceItem).
+class CanvasOverlayItem final : public QQuickPaintedItem {
+public:
+    explicit CanvasOverlayItem(CanvasSurfaceItem* owner);
+    void DetachOwner() { m_owner = nullptr; }
+    void paint(QPainter* painter) override;
+private:
+    CanvasSurfaceItem* m_owner = nullptr;
+};
+
+class CanvasTopRulerItem final : public QQuickPaintedItem {
+public:
+    explicit CanvasTopRulerItem(CanvasSurfaceItem* owner);
+    void DetachOwner() { m_owner = nullptr; }
+    void paint(QPainter* painter) override;
+private:
+    CanvasSurfaceItem* m_owner = nullptr;
+};
+
+class CanvasLeftRulerItem final : public QQuickPaintedItem {
+public:
+    explicit CanvasLeftRulerItem(CanvasSurfaceItem* owner);
+    void DetachOwner() { m_owner = nullptr; }
+    void paint(QPainter* painter) override;
+private:
+    CanvasSurfaceItem* m_owner = nullptr;
+};
+
+class CanvasCpuFallbackItem final : public QQuickPaintedItem {
+public:
+    explicit CanvasCpuFallbackItem(CanvasSurfaceItem* owner);
+    void DetachOwner() { m_owner = nullptr; }
+    void paint(QPainter* painter) override;
+private:
+    CanvasSurfaceItem* m_owner = nullptr;
+};
+
+// Qt 6 RHI Scene Graph tree owned by CanvasSurfaceItem::updatePaintNode.
+class CanvasRootSgNode final : public QSGNode {
+public:
+    CanvasRootSgNode() {
+        bgNode = new QSGSimpleRectNode();
+        appendChildNode(bgNode);
+
+        clipNode = new QSGClipNode();
+        clipNode->setIsRectangular(true);
+        appendChildNode(clipNode);
+
+        worldNode = new QSGTransformNode();
+        clipNode->appendChildNode(worldNode);
+
+        for (int i = 0; i < 3; ++i) {
+            shadowNodes[i] = new QSGSimpleRectNode();
+            worldNode->appendChildNode(shadowNodes[i]);
+        }
+
+        checkerNode = new QSGSimpleTextureNode();
+        checkerNode->setOwnsTexture(true);
+        checkerNode->setFlag(QSGNode::OwnedByParent, false);
+
+        tilesContainer = std::make_unique<QSGNode>();
+        tilesContainer->setFlag(QSGNode::OwnedByParent, false);
+
+        mipOverviewNode = std::make_unique<QSGSimpleTextureNode>();
+        mipOverviewNode->setOwnsTexture(true);
+        mipOverviewNode->setFlag(QSGNode::OwnedByParent, false);
+
+        gridNode = new QSGGeometryNode();
+        auto* gridGeom = new QSGGeometry(QSGGeometry::defaultAttributes_Point2D(), 0);
+        gridGeom->setDrawingMode(QSGGeometry::DrawLines);
+        gridGeom->setLineWidth(1.0f);
+        gridNode->setGeometry(gridGeom);
+        gridNode->setFlag(QSGNode::OwnsGeometry, true);
+        gridMat = new QSGFlatColorMaterial();
+        gridNode->setMaterial(gridMat);
+        gridNode->setFlag(QSGNode::OwnsMaterial, true);
+        worldNode->appendChildNode(gridNode);
+
+        for (int i = 0; i < 4; ++i) {
+            borderNodes[i] = new QSGSimpleRectNode();
+            worldNode->appendChildNode(borderNodes[i]);
+        }
+
+        cursorNode = new QSGGeometryNode();
+        auto* curGeom = new QSGGeometry(QSGGeometry::defaultAttributes_ColoredPoint2D(), 0);
+        curGeom->setDrawingMode(QSGGeometry::DrawLines);
+        curGeom->setLineWidth(1.0f);
+        cursorNode->setGeometry(curGeom);
+        cursorNode->setFlag(QSGNode::OwnsGeometry, true);
+        auto* curMat = new QSGVertexColorMaterial();
+        cursorNode->setMaterial(curMat);
+        cursorNode->setFlag(QSGNode::OwnsMaterial, true);
+        clipNode->appendChildNode(cursorNode);
+    }
+
+    ~CanvasRootSgNode() override {
+        DetachNode(checkerNode);
+        DetachNode(tilesContainer.get());
+        DetachNode(mipOverviewNode.get());
+        if (tilesContainer) {
+            tilesContainer->removeAllChildNodes();
+        }
+        delete checkerNode;
+        checkerNode = nullptr;
+        tiles.clear();
+    }
+
+    static void DetachNode(QSGNode* n) {
+        if (n && n->parent()) {
+            n->parent()->removeChildNode(n);
+        }
+    }
+
+    void EnsureCheckerAttached() {
+        if (checkerNode && !checkerNode->parent()) {
+            worldNode->insertChildNodeAfter(checkerNode, shadowNodes[2]);
+        }
+    }
+
+    void ActivateTilesMode() {
+        DetachNode(mipOverviewNode.get());
+        if (tilesContainer && !tilesContainer->parent()) {
+            worldNode->insertChildNodeBefore(tilesContainer.get(), gridNode);
+        }
+    }
+
+    void ActivateMipMode() {
+        DetachNode(tilesContainer.get());
+        if (mipOverviewNode && !mipOverviewNode->parent()) {
+            worldNode->insertChildNodeBefore(mipOverviewNode.get(), gridNode);
+        }
+    }
+
+    void ClearImageNodes() {
+        DetachNode(tilesContainer.get());
+        DetachNode(mipOverviewNode.get());
+    }
+
+    void RebuildTileGrid(uint32_t cw, uint32_t ch, uint32_t tileSize) {
+        if (tileGridW == cw && tileGridH == ch && !tiles.empty()) return;
+        tilesContainer->removeAllChildNodes();
+        tiles.clear();
+        tileGridW = cw;
+        tileGridH = ch;
+        tileCols = (cw + tileSize - 1u) / tileSize;
+        tileRows = (ch + tileSize - 1u) / tileSize;
+        tiles.resize(static_cast<size_t>(tileCols) * static_cast<size_t>(tileRows));
+    }
+
+    QSGSimpleRectNode* bgNode = nullptr;
+    QSGClipNode* clipNode = nullptr;
+    QSGTransformNode* worldNode = nullptr;
+    QSGSimpleRectNode* shadowNodes[3] = {nullptr, nullptr, nullptr};
+    QSGSimpleTextureNode* checkerNode = nullptr;
+    bool checkerUploaded = false;
+
+    std::unique_ptr<QSGNode> tilesContainer;
+    std::vector<std::unique_ptr<QSGSimpleTextureNode>> tiles;
+    uint32_t tileGridW = 0;
+    uint32_t tileGridH = 0;
+    uint32_t tileCols = 0;
+    uint32_t tileRows = 0;
+
+    std::unique_ptr<QSGSimpleTextureNode> mipOverviewNode;
+    int uploadedMipLevel = 0;
+    uint32_t uploadedMipBaseW = 0;
+    uint32_t uploadedMipBaseH = 0;
+
+    QSGGeometryNode* gridNode = nullptr;
+    QSGFlatColorMaterial* gridMat = nullptr;
+    QSGSimpleRectNode* borderNodes[4] = {nullptr, nullptr, nullptr, nullptr};
+    QSGGeometryNode* cursorNode = nullptr;
+    int reportedGraphicsApi = -1;
+};
+
 class SpaceKeyFilter final : public QObject {
 public:
     explicit SpaceKeyFilter(CanvasSurfaceItem* owner, QObject* parent = nullptr)
@@ -184,10 +562,11 @@ private:
     CanvasSurfaceItem* m_owner = nullptr;
 };
 
-class CanvasSurfaceItem final : public QQuickPaintedItem {
+class CanvasSurfaceItem final : public QQuickItem {
 public:
     static constexpr double kRulerSize = 18.0;
     static constexpr double kPi = 3.14159265358979323846;
+    static constexpr uint32_t kTileSize = 512u;
 
     static constexpr uint32_t kFlagShowRulers        = 1u << 0;
     static constexpr uint32_t kFlagShowPixelGrid     = 1u << 1;
@@ -337,9 +716,9 @@ public:
     };
 
     explicit CanvasSurfaceItem(Actions actions, QQuickItem* parent = nullptr)
-        : QQuickPaintedItem(parent), m_actions(std::move(actions)) {
+        : QQuickItem(parent), m_actions(std::move(actions)) {
+        setFlag(QQuickItem::ItemHasContents, true);
         setAntialiasing(true);
-        setOpaquePainting(true);
         setAcceptedMouseButtons(Qt::AllButtons);
         setAcceptHoverEvents(true);
         setAcceptTouchEvents(true);
@@ -349,21 +728,43 @@ public:
         m_clock.start();
         BuildCheckerTile();
 
-        static char const kPlatform[] = "Linux";
-        static char const kBackend[] = "Qt6-QML";
-        misarin_bridge_set_render_backend(
-            reinterpret_cast<uint8_t const*>(kPlatform), 5,
-            reinterpret_cast<uint8_t const*>(kBackend), 7
-        );
+        m_forceSoftwareEnv = (qEnvironmentVariable("MISARIN_QT_CANVAS_SOFTWARE") == QStringLiteral("1"));
+
+        // Child layers (all input transparent, passing events straight to this item)
+        m_cpuFallbackItem = new CanvasCpuFallbackItem(this);
+        m_cpuFallbackItem->setZ(0.5);
+        m_cpuFallbackItem->setVisible(false);
+
+        m_overlayItem = new CanvasOverlayItem(this);
+        m_overlayItem->setZ(1.0);
+        m_overlayItem->setVisible(false);
+
+        m_topRulerItem = new CanvasTopRulerItem(this);
+        m_topRulerItem->setZ(2.0);
+        m_topRulerItem->setVisible(false);
+
+        m_leftRulerItem = new CanvasLeftRulerItem(this);
+        m_leftRulerItem->setZ(2.0);
+        m_leftRulerItem->setVisible(false);
+
+        if (m_forceSoftwareEnv) {
+            EnterCpuFallback(QStringLiteral("MISARIN_QT_CANVAS_SOFTWARE=1"));
+        } else {
+            ReportRenderBackend(QStringLiteral("Qt6 RHI"));
+        }
+
         misarin_bridge_invalidate_present();
         misarin_bridge_reset_frame_clock();
 
         m_spaceFilter = new SpaceKeyFilter(this, this);
 
+        // Low-frequency idle heartbeat for external engine state mutations;
+        // active strokes, gestures and animations run locked to display VSync
+        // via QQuickWindow::frameSwapped + immediate input redraws.
         m_timer = new QTimer(this);
         m_timer->setTimerType(Qt::PreciseTimer);
-        m_timer->setInterval(16);
-        QObject::connect(m_timer, &QTimer::timeout, this, [this]() { OnTick(); });
+        m_timer->setInterval(33);
+        QObject::connect(m_timer, &QTimer::timeout, this, [this]() { OnTick(false); });
         m_timer->start();
     }
 
@@ -372,6 +773,10 @@ public:
             m_timer->stop();
         }
         DetachWindowFilter();
+        if (m_cpuFallbackItem) m_cpuFallbackItem->DetachOwner();
+        if (m_overlayItem) m_overlayItem->DetachOwner();
+        if (m_topRulerItem) m_topRulerItem->DetachOwner();
+        if (m_leftRulerItem) m_leftRulerItem->DetachOwner();
         misarin_bridge_reset_frame_clock();
     }
 
@@ -447,7 +852,7 @@ public:
         }
         if (dirty) {
             m_renderDirty = true;
-            update();
+            RequestFrame();
         }
     }
 
@@ -461,7 +866,7 @@ public:
                 if (wasPanning) m_pendingGestureEndFlush = true;
                 UpdateCursor();
                 m_renderDirty = true;
-                update();
+                RequestFrame();
             }
             return false;
         }
@@ -476,7 +881,7 @@ public:
                 m_spacePressed = true;
                 UpdateCursor();
                 m_renderDirty = true;
-                update();
+                RequestFrame();
             }
             return true;
         }
@@ -490,14 +895,862 @@ public:
                 if (wasPanning) m_pendingGestureEndFlush = true;
                 UpdateCursor();
                 m_renderDirty = true;
-                update();
+                RequestFrame();
                 return true;
             }
         }
         return false;
     }
 
-    void paint(QPainter* painter) override {
+    // Request a frame on the GUI thread: polishes shared state right before the
+    // Qt Quick Scene Graph sync point, then schedules GPU updatePaintNode or CPU fallback.
+    void RequestFrame() {
+        polish();
+        if (m_cpuFallbackActive) {
+            if (m_cpuFallbackItem) {
+                m_cpuFallbackItem->update();
+            }
+        } else {
+            QQuickItem::update();
+        }
+    }
+
+    void ReportRenderBackend(QString const& backendLabel) {
+        if (backendLabel == m_reportedBackendLabel) return;
+        m_reportedBackendLabel = backendLabel;
+        static char const kPlatform[] = "Linux";
+        std::string utf8 = bern::Utf8(backendLabel);
+        misarin_bridge_set_render_backend(
+            reinterpret_cast<uint8_t const*>(kPlatform), 5,
+            reinterpret_cast<uint8_t const*>(utf8.data()), utf8.size()
+        );
+    }
+
+    static bool ClassifyGraphicsApi(QSGRendererInterface::GraphicsApi api, QString& outLabel) {
+        switch (api) {
+        case QSGRendererInterface::OpenGL:
+            outLabel = QStringLiteral("Qt6 RHI (OpenGL)");
+            return true;
+        case QSGRendererInterface::Vulkan:
+            outLabel = QStringLiteral("Qt6 RHI (Vulkan)");
+            return true;
+        case QSGRendererInterface::Metal:
+            outLabel = QStringLiteral("Qt6 RHI (Metal)");
+            return true;
+        case QSGRendererInterface::Direct3D11:
+            outLabel = QStringLiteral("Qt6 RHI (Direct3D 11)");
+            return true;
+        case QSGRendererInterface::Direct3D12:
+            outLabel = QStringLiteral("Qt6 RHI (Direct3D 12)");
+            return true;
+        case QSGRendererInterface::Software:
+            outLabel = QStringLiteral("Qt6 Software renderer");
+            return false;
+        default:
+            outLabel = QStringLiteral("Unsupported Qt6 GraphicsApi");
+            return false;
+        }
+    }
+
+    void EnterCpuFallback(QString const& reason) {
+        if (!m_cpuFallbackActive) {
+            m_cpuFallbackActive = true;
+            m_fallbackReason = reason;
+            if (m_overlayItem) m_overlayItem->setVisible(false);
+            if (m_topRulerItem) m_topRulerItem->setVisible(false);
+            if (m_leftRulerItem) m_leftRulerItem->setVisible(false);
+            if (m_cpuFallbackItem) {
+                m_cpuFallbackItem->setPosition(QPointF(0.0, 0.0));
+                m_cpuFallbackItem->setSize(QSizeF(width(), height()));
+                m_cpuFallbackItem->setVisible(true);
+            }
+            ReportRenderBackend(QStringLiteral("Qt6 QPainter (GPU fallback: ") + reason + QStringLiteral(")"));
+            misarin_bridge_invalidate_present();
+            m_renderDirty = true;
+            QQuickItem::update(); // allow updatePaintNode to release SG GPU nodes cleanly
+            RequestFrame();
+        }
+    }
+
+    bool HasActiveCpuOverlay() const {
+        if (m_perspectiveVisible && (!m_perspectiveLines.empty() || !m_perspectiveHandles.empty())) return true;
+        if (m_symmetryVisible && !m_symmetryLines.empty()) return true;
+        if (!m_cachedSelectionPath.isEmpty()) return true;
+        if (m_selectionPreview.active) return true;
+        if (m_shapePreview.active) return true;
+        if (m_freeTransformActive) return true;
+        if (m_perspectivePenPreview.active) return true;
+        if (!m_curvePoints.empty() || m_curvePen.active) return true;
+        if (m_vectorPen.active) return true;
+        if (m_textHover.active || m_textPreview.active) return true;
+        if (m_perfOverlayEnabled && m_displayedFpsX10 > 0) return true;
+        return false;
+    }
+
+    void SyncChildLayerGeometries() {
+        double const vw = width();
+        double const vh = height();
+        if (m_cpuFallbackItem) {
+            m_cpuFallbackItem->setPosition(QPointF(0.0, 0.0));
+            m_cpuFallbackItem->setSize(QSizeF(std::max(0.0, vw), std::max(0.0, vh)));
+        }
+        if (m_overlayItem) {
+            m_overlayItem->setPosition(QPointF(0.0, 0.0));
+            m_overlayItem->setSize(QSizeF(std::max(0.0, vw), std::max(0.0, vh)));
+        }
+        if (m_topRulerItem) {
+            m_topRulerItem->setPosition(QPointF(0.0, 0.0));
+            m_topRulerItem->setSize(QSizeF(std::max(0.0, vw), std::min(kRulerSize, std::max(0.0, vh))));
+        }
+        if (m_leftRulerItem) {
+            m_leftRulerItem->setPosition(QPointF(0.0, kRulerSize));
+            m_leftRulerItem->setSize(QSizeF(std::min(kRulerSize, std::max(0.0, vw)),
+                                            std::max(0.0, vh - kRulerSize)));
+        }
+    }
+
+    void SyncRulerLayersIfDirty(double vw, double vh, uint32_t darkRulerRgb) {
+        if (m_cpuFallbackActive) return;
+        bool show = m_showRulers && vw > kRulerSize && vh > kRulerSize;
+        if (!show) {
+            if (m_topRulerItem && m_topRulerItem->isVisible()) m_topRulerItem->setVisible(false);
+            if (m_leftRulerItem && m_leftRulerItem->isVisible()) m_leftRulerItem->setVisible(false);
+            return;
+        }
+        int hoverXRounded = m_hoverValid ? static_cast<int>(std::llround(m_hoverViewX)) : -999999;
+        int hoverYRounded = m_hoverValid ? static_cast<int>(std::llround(m_hoverViewY)) : -999999;
+
+        bool commonChanged =
+            (std::fabs(vw - m_lastRulerVw) >= 0.5) ||
+            (std::fabs(vh - m_lastRulerVh) >= 0.5) ||
+            (std::fabs(m_zoom - m_lastRulerZoom) > 1e-6) ||
+            (m_canvasWidth != m_lastRulerCw) ||
+            (m_canvasHeight != m_lastRulerCh) ||
+            (m_isDark != m_lastRulerDark) ||
+            (darkRulerRgb != m_lastRulerRgb);
+
+        bool topDirty = commonChanged ||
+            (m_mirrorPreview != m_lastRulerMirror) ||
+            (std::fabs(m_panX - m_lastRulerPanX) > 1e-4) ||
+            (hoverXRounded != m_lastRulerHoverX) ||
+            (m_topRulerItem && !m_topRulerItem->isVisible());
+
+        bool leftDirty = commonChanged ||
+            (std::fabs(m_panY - m_lastRulerPanY) > 1e-4) ||
+            (hoverYRounded != m_lastRulerHoverY) ||
+            (m_leftRulerItem && !m_leftRulerItem->isVisible());
+
+        if (topDirty && m_topRulerItem) {
+            m_topRulerItem->setVisible(true);
+            m_topRulerItem->update();
+        }
+        if (leftDirty && m_leftRulerItem) {
+            m_leftRulerItem->setVisible(true);
+            m_leftRulerItem->update();
+        }
+
+        if (topDirty || leftDirty) {
+            m_lastRulerVw = vw;
+            m_lastRulerVh = vh;
+            m_lastRulerZoom = m_zoom;
+            m_lastRulerPanX = m_panX;
+            m_lastRulerPanY = m_panY;
+            m_lastRulerCw = m_canvasWidth;
+            m_lastRulerCh = m_canvasHeight;
+            m_lastRulerDark = m_isDark;
+            m_lastRulerMirror = m_mirrorPreview;
+            m_lastRulerRgb = darkRulerRgb;
+            m_lastRulerHoverX = hoverXRounded;
+            m_lastRulerHoverY = hoverYRounded;
+        }
+    }
+
+    void SyncOverlayLayerIfDirty(double vw, double vh) {
+        if (m_cpuFallbackActive || !m_overlayItem) return;
+        bool active = HasActiveCpuOverlay();
+        if (!active) {
+            if (m_overlayItem->isVisible()) {
+                m_overlayItem->setVisible(false);
+            }
+            return;
+        }
+        bool wasHidden = !m_overlayItem->isVisible();
+        if (wasHidden) {
+            m_overlayItem->setVisible(true);
+        }
+        bool dirty = wasHidden ||
+            (std::fabs(vw - m_lastOvVw) >= 0.5) ||
+            (std::fabs(vh - m_lastOvVh) >= 0.5) ||
+            (std::fabs(m_zoom - m_lastOvZoom) > 1e-6) ||
+            (std::fabs(m_panX - m_lastOvPanX) > 1e-4) ||
+            (std::fabs(m_panY - m_lastOvPanY) > 1e-4) ||
+            (std::fabs(m_rotationDeg - m_lastOvRot) > 1e-4) ||
+            (m_mirrorPreview != m_lastOvMirror) ||
+            (m_isDark != m_lastOvDark) ||
+            (m_lastOverlayRev != m_lastOvRev) ||
+            (std::fabs(m_marchingPhase - m_lastOvMarchingPhase) > 1e-3) ||
+            (std::fabs(m_currentCaretAlpha - m_lastOvCaretAlpha) > 0.005f) ||
+            (m_perfOverlayEnabled != m_lastOvPerfEnabled) ||
+            (m_perfOverlayEnabled && m_displayedFpsX10 != m_lastOvFpsX10);
+        if (dirty) {
+            m_lastOvVw = vw;
+            m_lastOvVh = vh;
+            m_lastOvZoom = m_zoom;
+            m_lastOvPanX = m_panX;
+            m_lastOvPanY = m_panY;
+            m_lastOvRot = m_rotationDeg;
+            m_lastOvMirror = m_mirrorPreview;
+            m_lastOvDark = m_isDark;
+            m_lastOvRev = m_lastOverlayRev;
+            m_lastOvMarchingPhase = m_marchingPhase;
+            m_lastOvCaretAlpha = m_currentCaretAlpha;
+            m_lastOvPerfEnabled = m_perfOverlayEnabled;
+            m_lastOvFpsX10 = m_displayedFpsX10;
+            m_overlayItem->update();
+        }
+    }
+
+    void updatePolish() override {
+        double const vw = width();
+        double const vh = height();
+        if (vw < 1.0 || vh < 1.0) return;
+
+        double nowMs = NowMs();
+        m_displayedFpsX10 = misarin_bridge_frame_tick(nowMs);
+
+        SyncViewportFast();
+        ReportCanvasViewportIfNeeded(vw, vh);
+        SyncCanvasPixelsIfDirty();
+
+        bool caretTrans = false;
+        m_currentCaretAlpha = ComputeCaretBlinkAlpha(nowMs, caretTrans);
+        m_lastRenderedCaretAlpha = m_currentCaretAlpha;
+
+        uint32_t darkCanvasRgb = misarin_bridge_dark_canvas_bg_rgb();
+        uint32_t darkRulerRgb = misarin_bridge_dark_ruler_bg_rgb();
+        m_lastDarkCanvasRgb = darkCanvasRgb;
+        m_lastDarkRulerRgb = darkRulerRgb;
+
+        // Materialize lazy mipmap level on GUI thread only when zoom-out actually needs it
+        double dpr = window() ? std::max(1.0, window()->effectiveDevicePixelRatio()) : 1.0;
+        double effectiveScale = std::max(0.05, m_zoom) * dpr;
+        int filterTier = ResolveCanvasFilterTier(
+            m_canvasFilterMode,
+            effectiveScale,
+            std::max(1u, m_canvasWidth),
+            std::max(1u, m_canvasHeight),
+            m_rotationDeg
+        );
+        m_activeFilterTier = filterTier;
+        m_activeMipLevel = 0;
+        if (filterTier == 2 && !m_canvasImage.isNull()) {
+            int lvl = m_mipPyramid.SelectLevelForScale(effectiveScale);
+            if (lvl > 0 && m_mipPyramid.EnsureLevel(m_canvasImage, lvl) != nullptr) {
+                m_activeMipLevel = lvl;
+            }
+        }
+
+        if (m_cpuFallbackActive) {
+            if (m_cpuFallbackItem) {
+                if (!m_cpuFallbackItem->isVisible()) m_cpuFallbackItem->setVisible(true);
+                m_cpuFallbackItem->update();
+            }
+        } else {
+            SyncRulerLayersIfDirty(vw, vh, darkRulerRgb);
+            SyncOverlayLayerIfDirty(vw, vh);
+        }
+    }
+
+    static inline void PushColoredLine(
+        std::vector<QSGGeometry::ColoredPoint2D>& verts,
+        float x0, float y0, float x1, float y1,
+        uint8_t r, uint8_t g, uint8_t b, uint8_t a
+    ) {
+        uint8_t pr = static_cast<uint8_t>((static_cast<uint32_t>(r) * a + 127u) / 255u);
+        uint8_t pg = static_cast<uint8_t>((static_cast<uint32_t>(g) * a + 127u) / 255u);
+        uint8_t pb = static_cast<uint8_t>((static_cast<uint32_t>(b) * a + 127u) / 255u);
+        QSGGeometry::ColoredPoint2D p0{}, p1{};
+        p0.set(x0, y0, pr, pg, pb, a);
+        p1.set(x1, y1, pr, pg, pb, a);
+        verts.push_back(p0);
+        verts.push_back(p1);
+    }
+
+    static void AppendRingLines(
+        std::vector<QSGGeometry::ColoredPoint2D>& verts,
+        double cx, double cy, double radius,
+        uint8_t r, uint8_t g, uint8_t b, uint8_t a
+    ) {
+        if (radius <= 0.1) return;
+        int segs = std::clamp(static_cast<int>(std::ceil(radius * 0.75)), 24, 96);
+        double step = (2.0 * kPi) / static_cast<double>(segs);
+        double prevX = cx + radius;
+        double prevY = cy;
+        for (int i = 1; i <= segs; ++i) {
+            double ang = static_cast<double>(i) * step;
+            double nx = cx + radius * std::cos(ang);
+            double ny = cy + radius * std::sin(ang);
+            PushColoredLine(verts,
+                            static_cast<float>(prevX), static_cast<float>(prevY),
+                            static_cast<float>(nx), static_cast<float>(ny),
+                            r, g, b, a);
+            prevX = nx;
+            prevY = ny;
+        }
+    }
+
+    QSGNode* updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) override {
+        auto triggerFallbackAsync = [this](QString const& reason) {
+            QPointer<CanvasSurfaceItem> weak(this);
+            QMetaObject::invokeMethod(
+                this,
+                [weak, reason]() {
+                    if (weak) weak->EnterCpuFallback(reason);
+                },
+                Qt::QueuedConnection
+            );
+        };
+
+        if (m_cpuFallbackActive || m_forceSoftwareEnv) {
+            delete oldNode;
+            return nullptr;
+        }
+
+        QQuickWindow* win = window();
+        if (!win || width() < 1.0 || height() < 1.0) {
+            delete oldNode;
+            return nullptr;
+        }
+
+        QSGRendererInterface* rif = win->rendererInterface();
+        QSGRendererInterface::GraphicsApi api = rif ? rif->graphicsApi() : QSGRendererInterface::Unknown;
+        QString apiLabel;
+        if (!ClassifyGraphicsApi(api, apiLabel)) {
+            triggerFallbackAsync(apiLabel);
+            delete oldNode;
+            return nullptr;
+        }
+        auto* root = static_cast<CanvasRootSgNode*>(oldNode);
+        if (!root) {
+            root = new CanvasRootSgNode();
+            // Fresh scene graph context: force re-upload of checker, tiles & mip
+            MarkAllTilesDirty();
+            m_mipPyramid.MarkAllGpuDirty();
+        }
+
+        if (root->reportedGraphicsApi != static_cast<int>(api)) {
+            root->reportedGraphicsApi = static_cast<int>(api);
+            QPointer<CanvasSurfaceItem> weak(this);
+            QMetaObject::invokeMethod(
+                this,
+                [weak, apiLabel]() {
+                    if (weak && !weak->m_cpuFallbackActive) {
+                        weak->ReportRenderBackend(apiLabel);
+                    }
+                },
+                Qt::QueuedConnection
+            );
+        }
+
+        double const vw = width();
+        double const vh = height();
+        double const r = EffectiveRulerSize();
+        double const paintW = std::max(1.0, vw - r);
+        double const paintH = std::max(1.0, vh - r);
+        double const cw = static_cast<double>(std::max(1u, m_canvasWidth));
+        double const ch = static_cast<double>(std::max(1u, m_canvasHeight));
+        double const z = std::max(0.05, m_zoom);
+
+        // 1. Backdrop rect
+        int canvasGray = static_cast<int>(m_lastDarkCanvasRgb & 0xFFu);
+        QColor backdrop = m_isDark
+            ? QColor(canvasGray, canvasGray, canvasGray, 255)
+            : QColor(236, 236, 239, 255);
+        root->bgNode->setRect(0.0, 0.0, vw, vh);
+        root->bgNode->setColor(backdrop);
+
+        // 2. Paintable area clip (hardware scissor rect)
+        root->clipNode->setClipRect(QRectF(r, r, paintW, paintH));
+
+        // 3. Canvas world transform (pure GPU matrix)
+        double const centerX = r + paintW * 0.5 + m_panX;
+        double const centerY = r + paintH * 0.5 + m_panY;
+        QMatrix4x4 worldMat;
+        worldMat.translate(static_cast<float>(centerX), static_cast<float>(centerY));
+        worldMat.rotate(static_cast<float>(m_rotationDeg), 0.0f, 0.0f, 1.0f);
+        worldMat.scale(static_cast<float>(z), static_cast<float>(z));
+        worldMat.translate(static_cast<float>(-cw * 0.5), static_cast<float>(-ch * 0.5));
+        root->worldNode->setMatrix(worldMat);
+
+        // 4. 3-layer soft drop shadow
+        {
+            double invZ = 1.0 / z;
+            double dy = 2.0 * invZ;
+            int shAlphaBase = m_isDark ? 26 : 16;
+            for (int idx = 0; idx < 3; ++idx) {
+                int layer = 3 - idx;
+                double spread = static_cast<double>(layer * layer) * 1.4 * invZ;
+                root->shadowNodes[idx]->setRect(QRectF(-spread, -spread + dy, cw + spread * 2.0, ch + spread * 2.0));
+                root->shadowNodes[idx]->setColor(QColor(0, 0, 0, shAlphaBase / layer));
+            }
+        }
+
+        // 5. GPU repeating checkerboard texture (uploaded once, 0 CPU redraw)
+        if (!root->checkerUploaded && !m_checkerTile.isNull()) {
+            QSGTexture* checkerTex = win->createTextureFromImage(
+                m_checkerTile,
+                QQuickWindow::TextureHasAlphaChannel
+            );
+            if (!checkerTex) {
+                triggerFallbackAsync(QStringLiteral("checker texture creation failed"));
+                delete root;
+                return nullptr;
+            }
+            checkerTex->setHorizontalWrapMode(QSGTexture::Repeat);
+            checkerTex->setVerticalWrapMode(QSGTexture::Repeat);
+            checkerTex->setFiltering(QSGTexture::Nearest);
+            root->checkerNode->setTexture(checkerTex);
+            root->checkerUploaded = true;
+            root->EnsureCheckerAttached();
+        }
+        if (root->checkerUploaded) {
+            double tileScale = std::max(0.5, std::ceil(12.0 / z) / 8.0);
+            root->checkerNode->setRect(QRectF(0.0, 0.0, cw, ch));
+            root->checkerNode->setSourceRect(QRectF(0.0, 0.0, cw / tileScale, ch / tileScale));
+        }
+
+        // 6. Canvas composite pixels:
+        //    - Zoom-out (`activeMipLevel > 0`): single downsampled polyphase mip texture
+        //    - Normal / zoom-in: 512x512 bordered incremental GPU tile textures (zero seams)
+        if (!m_canvasImage.isNull()) {
+            uint32_t const imgW = static_cast<uint32_t>(m_canvasImage.width());
+            uint32_t const imgH = static_cast<uint32_t>(m_canvasImage.height());
+            QSGTexture::Filtering sgFilter = (m_activeFilterTier == 0)
+                ? QSGTexture::Nearest
+                : QSGTexture::Linear;
+
+            if (m_activeMipLevel > 0) {
+                QImage const* mipImg = m_mipPyramid.EnsureLevel(m_canvasImage, m_activeMipLevel);
+                if (mipImg && !mipImg->isNull()) {
+                    bool needUpload = (root->uploadedMipLevel != m_activeMipLevel) ||
+                                      (root->uploadedMipBaseW != imgW) ||
+                                      (root->uploadedMipBaseH != imgH) ||
+                                      m_mipPyramid.IsGpuDirty(m_activeMipLevel) ||
+                                      (root->mipOverviewNode->texture() == nullptr);
+                    if (needUpload) {
+                        QSGTexture* mipTex = win->createTextureFromImage(
+                            *mipImg,
+                            QQuickWindow::TextureHasAlphaChannel
+                        );
+                        if (!mipTex) {
+                            triggerFallbackAsync(QStringLiteral("mip texture creation failed"));
+                            delete root;
+                            return nullptr;
+                        }
+                        mipTex->setHorizontalWrapMode(QSGTexture::ClampToEdge);
+                        mipTex->setVerticalWrapMode(QSGTexture::ClampToEdge);
+                        root->mipOverviewNode->setTexture(mipTex);
+                        root->uploadedMipLevel = m_activeMipLevel;
+                        root->uploadedMipBaseW = imgW;
+                        root->uploadedMipBaseH = imgH;
+                        m_mipPyramid.ClearGpuDirty(m_activeMipLevel);
+                    }
+                    root->mipOverviewNode->setFiltering(QSGTexture::Linear);
+                    root->mipOverviewNode->setRect(QRectF(0.0, 0.0, cw, ch));
+                    root->mipOverviewNode->setSourceRect(QRectF(0.0, 0.0, mipImg->width(), mipImg->height()));
+                    root->ActivateMipMode();
+                } else {
+                    root->ClearImageNodes();
+                }
+            } else {
+                root->RebuildTileGrid(imgW, imgH, kTileSize);
+                if (m_tileDirty.size() != root->tiles.size()) {
+                    m_tileDirty.assign(root->tiles.size(), 1u);
+                }
+
+                for (uint32_t ty = 0; ty < root->tileRows; ++ty) {
+                    uint32_t const y0 = ty * kTileSize;
+                    uint32_t const innerH = std::min(kTileSize, imgH - y0);
+                    uint32_t const padT = (y0 > 0u) ? 1u : 0u;
+                    uint32_t const padB = (y0 + innerH < imgH) ? 1u : 0u;
+                    uint32_t const srcY = y0 - padT;
+                    uint32_t const uploadH = innerH + padT + padB;
+
+                    for (uint32_t tx = 0; tx < root->tileCols; ++tx) {
+                        size_t const idx = static_cast<size_t>(ty) * static_cast<size_t>(root->tileCols) + static_cast<size_t>(tx);
+                        uint32_t const x0 = tx * kTileSize;
+                        uint32_t const innerW = std::min(kTileSize, imgW - x0);
+                        uint32_t const padL = (x0 > 0u) ? 1u : 0u;
+                        uint32_t const padR = (x0 + innerW < imgW) ? 1u : 0u;
+                        uint32_t const srcX = x0 - padL;
+                        uint32_t const uploadW = innerW + padL + padR;
+
+                        auto& tilePtr = root->tiles[idx];
+                        bool needUpload = (!tilePtr || !tilePtr->texture() || m_tileDirty[idx] != 0u);
+                        if (needUpload) {
+                            QImage tileImg(static_cast<int>(uploadW), static_cast<int>(uploadH),
+                                           QImage::Format_ARGB32_Premultiplied);
+                            if (tileImg.isNull()) {
+                                triggerFallbackAsync(QStringLiteral("tile QImage allocation failed"));
+                                delete root;
+                                return nullptr;
+                            }
+                            size_t const rowBytes = static_cast<size_t>(uploadW) * 4u;
+                            for (uint32_t row = 0; row < uploadH; ++row) {
+                                uint8_t const* srcRow = m_canvasImage.constScanLine(static_cast<int>(srcY + row)) +
+                                                        static_cast<size_t>(srcX) * 4u;
+                                std::memcpy(tileImg.scanLine(static_cast<int>(row)), srcRow, rowBytes);
+                            }
+                            QSGTexture* tex = win->createTextureFromImage(
+                                tileImg,
+                                QQuickWindow::TextureHasAlphaChannel
+                            );
+                            if (!tex) {
+                                triggerFallbackAsync(QStringLiteral("tile GPU texture creation failed"));
+                                delete root;
+                                return nullptr;
+                            }
+                            tex->setHorizontalWrapMode(QSGTexture::ClampToEdge);
+                            tex->setVerticalWrapMode(QSGTexture::ClampToEdge);
+
+                            if (!tilePtr) {
+                                tilePtr = std::make_unique<QSGSimpleTextureNode>();
+                                tilePtr->setOwnsTexture(true);
+                                tilePtr->setFlag(QSGNode::OwnedByParent, false);
+                                root->tilesContainer->appendChildNode(tilePtr.get());
+                            }
+                            tilePtr->setTexture(tex);
+                            tilePtr->setRect(QRectF(static_cast<double>(x0), static_cast<double>(y0),
+                                                    static_cast<double>(innerW), static_cast<double>(innerH)));
+                            tilePtr->setSourceRect(QRectF(static_cast<double>(padL), static_cast<double>(padT),
+                                                          static_cast<double>(innerW), static_cast<double>(innerH)));
+                            m_tileDirty[idx] = 0u;
+                        }
+                        if (tilePtr) {
+                            tilePtr->setFiltering(sgFilter);
+                        }
+                    }
+                }
+                root->ActivateTilesMode();
+            }
+        } else {
+            root->ClearImageNodes();
+        }
+
+        // 7. GPU pixel grid when zoomed >= 4.0x (single draw call, viewport culled)
+        {
+            QSGGeometry* g = root->gridNode->geometry();
+            if ((m_propShowPixelGrid || m_overlayPixelGrid) && z >= 4.0) {
+                double c0x = 0.0, c0y = 0.0, c1x = 0.0, c1y = 0.0;
+                double c2x = 0.0, c2y = 0.0, c3x = 0.0, c3y = 0.0;
+                ViewToCanvas(r, r, vw, vh, c0x, c0y);
+                ViewToCanvas(vw, r, vw, vh, c1x, c1y);
+                ViewToCanvas(r, vh, vw, vh, c2x, c2y);
+                ViewToCanvas(vw, vh, vw, vh, c3x, c3y);
+
+                int32_t minGx = std::max(1, static_cast<int32_t>(std::floor(std::min({c0x, c1x, c2x, c3x}))));
+                int32_t maxGx = std::min(static_cast<int32_t>(m_canvasWidth) - 1,
+                                         static_cast<int32_t>(std::ceil(std::max({c0x, c1x, c2x, c3x}))));
+                int32_t minGy = std::max(1, static_cast<int32_t>(std::floor(std::min({c0y, c1y, c2y, c3y}))));
+                int32_t maxGy = std::min(static_cast<int32_t>(m_canvasHeight) - 1,
+                                         static_cast<int32_t>(std::ceil(std::max({c0y, c1y, c2y, c3y}))));
+
+                int32_t countX = (maxGx >= minGx) ? (maxGx - minGx + 1) : 0;
+                int32_t countY = (maxGy >= minGy) ? (maxGy - minGy + 1) : 0;
+                int totalVerts = (countX + countY) * 2;
+                g->allocate(totalVerts);
+                auto* v = g->vertexDataAsPoint2D();
+                int vi = 0;
+                for (int32_t gx = minGx; gx <= maxGx; ++gx) {
+                    float fx = static_cast<float>(gx);
+                    v[vi++].set(fx, 0.0f);
+                    v[vi++].set(fx, static_cast<float>(ch));
+                }
+                for (int32_t gy = minGy; gy <= maxGy; ++gy) {
+                    float fy = static_cast<float>(gy);
+                    v[vi++].set(0.0f, fy);
+                    v[vi++].set(static_cast<float>(cw), fy);
+                }
+                root->gridMat->setColor(QColor(128, 128, 140, 87));
+                root->gridNode->markDirty(QSGNode::DirtyGeometry | QSGNode::DirtyMaterial);
+            } else if (g->vertexCount() != 0) {
+                g->allocate(0);
+                root->gridNode->markDirty(QSGNode::DirtyGeometry);
+            }
+        }
+
+        // 8. Crisp 1px canvas outline border (4 thin rects in canvas world space)
+        {
+            int frameG = std::min(255, canvasGray + 46);
+            QColor frameCol = m_isDark
+                ? QColor(frameG, frameG, frameG, 255)
+                : QColor(188, 188, 198, 255);
+            double t = 1.0 / z;
+            root->borderNodes[0]->setRect(QRectF(0.0, 0.0, cw, t));
+            root->borderNodes[1]->setRect(QRectF(0.0, ch - t, cw, t));
+            root->borderNodes[2]->setRect(QRectF(0.0, t, t, std::max(0.0, ch - 2.0 * t)));
+            root->borderNodes[3]->setRect(QRectF(cw - t, t, t, std::max(0.0, ch - 2.0 * t)));
+            for (int i = 0; i < 4; ++i) {
+                root->borderNodes[i]->setColor(frameCol);
+            }
+        }
+
+        // 9. GPU brush / crosshair cursor (screen space, 1 draw call, 0 QPainter on hover!)
+        {
+            QSGGeometry* cg = root->cursorNode->geometry();
+            m_cursorVertsScratch.clear();
+            if (m_hoverValid && !IsNavOverlayHidden()) {
+                QPointF center(m_hoverViewX, m_hoverViewY);
+                if (m_brushResizing) {
+                    center = CanvasToView(m_overlayCursorCanvasX, m_overlayCursorCanvasY, vw, vh);
+                }
+                if (m_cursorKind == QStringLiteral("brush")) {
+                    double screenDiam = (std::isfinite(m_cursorDiameter) && m_cursorDiameter > 0.0)
+                        ? (m_cursorDiameter * z) : 1.0;
+                    double radius = std::max(0.5, screenDiam * 0.5);
+                    double outerR = radius + 1.0;
+                    double innerR = std::max(radius - 1.0, 0.0);
+                    AppendRingLines(m_cursorVertsScratch, center.x(), center.y(), outerR, 255, 255, 255, 255);
+                    AppendRingLines(m_cursorVertsScratch, center.x(), center.y(), radius, 0, 0, 0, 255);
+                    if (innerR > 0.0) {
+                        AppendRingLines(m_cursorVertsScratch, center.x(), center.y(), innerR, 255, 255, 255, 255);
+                    } else {
+                        float cx = static_cast<float>(center.x());
+                        float cy = static_cast<float>(center.y());
+                        PushColoredLine(m_cursorVertsScratch, cx - 1.0f, cy, cx + 1.0f, cy, 255, 255, 255, 255);
+                        PushColoredLine(m_cursorVertsScratch, cx, cy - 1.0f, cx, cy + 1.0f, 255, 255, 255, 255);
+                    }
+                } else if (m_cursorKind == QStringLiteral("crosshair") ||
+                           m_cursorKind == QStringLiteral("eyedropper") ||
+                           m_cursorKind == QStringLiteral("bucket") ||
+                           m_cursorKind == QStringLiteral("wand")) {
+                    constexpr float kGap = 3.0f;
+                    constexpr float kArm = 10.0f;
+                    float cx = static_cast<float>(center.x());
+                    float cy = static_cast<float>(center.y());
+                    auto pushArms = [&](float offset, uint8_t cr, uint8_t cg_, uint8_t cb, uint8_t ca) {
+                        PushColoredLine(m_cursorVertsScratch, cx - kArm, cy + offset, cx - kGap, cy + offset, cr, cg_, cb, ca);
+                        PushColoredLine(m_cursorVertsScratch, cx + kGap, cy + offset, cx + kArm, cy + offset, cr, cg_, cb, ca);
+                        PushColoredLine(m_cursorVertsScratch, cx + offset, cy - kArm, cx + offset, cy - kGap, cr, cg_, cb, ca);
+                        PushColoredLine(m_cursorVertsScratch, cx + offset, cy + kGap, cx + offset, cy + kArm, cr, cg_, cb, ca);
+                    };
+                    pushArms(-1.0f, 0, 0, 0, 199);
+                    pushArms(1.0f, 0, 0, 0, 199);
+                    pushArms(0.0f, 255, 255, 255, 245);
+                    PushColoredLine(m_cursorVertsScratch, cx - 1.2f, cy, cx + 1.2f, cy, 255, 255, 255, 245);
+                    PushColoredLine(m_cursorVertsScratch, cx, cy - 1.2f, cx, cy + 1.2f, 255, 255, 255, 245);
+                }
+            }
+            if (!m_cursorVertsScratch.empty()) {
+                cg->allocate(static_cast<int>(m_cursorVertsScratch.size()));
+                std::memcpy(cg->vertexDataAsColoredPoint2D(),
+                            m_cursorVertsScratch.data(),
+                            m_cursorVertsScratch.size() * sizeof(QSGGeometry::ColoredPoint2D));
+                root->cursorNode->markDirty(QSGNode::DirtyGeometry);
+            } else if (cg->vertexCount() != 0) {
+                cg->allocate(0);
+                root->cursorNode->markDirty(QSGNode::DirtyGeometry);
+            }
+        }
+
+        return root;
+    }
+
+    // Called by CanvasOverlayItem::paint (only visible when active vector overlays exist)
+    void PaintOverlayOnly(QPainter* painter) {
+        if (!painter || m_cpuFallbackActive) return;
+        double const vw = width();
+        double const vh = height();
+        if (vw < 1.0 || vh < 1.0) return;
+
+        double r = EffectiveRulerSize();
+        double paintW = std::max(1.0, vw - r);
+        double paintH = std::max(1.0, vh - r);
+        double cw = static_cast<double>(std::max(1u, m_canvasWidth));
+        double ch = static_cast<double>(std::max(1u, m_canvasHeight));
+        double z = std::max(0.05, m_zoom);
+        double centerX = r + paintW * 0.5 + m_panX;
+        double centerY = r + paintH * 0.5 + m_panY;
+
+        QTransform overlayWorld;
+        overlayWorld.translate(centerX, centerY);
+        overlayWorld.rotate(m_rotationDeg);
+        overlayWorld.scale(m_mirrorPreview ? -z : z, z);
+        overlayWorld.translate(-cw * 0.5, -ch * 0.5);
+
+        painter->save();
+        painter->setClipRect(QRectF(r, r, paintW, paintH));
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        DrawOverlays(painter, vw, vh, overlayWorld, false);
+        painter->restore();
+
+        DrawPerfOverlayBadge(painter, vw, vh);
+    }
+
+    // Called by CanvasTopRulerItem::paint (18px strip only)
+    void PaintTopRuler(QPainter* p) const {
+        if (!p || !m_showRulers) return;
+        double const vw = width();
+        double const vh = height();
+        if (vw <= kRulerSize || vh <= kRulerSize) return;
+        double r = kRulerSize;
+        double paintW = vw - r;
+        double z = std::max(0.05, m_zoom);
+        double step = SelectRulerStep(z);
+        int subCount = (step >= 4.0) ? ((static_cast<int>(step) % 4 == 0) ? 4 : 5) : 1;
+        double subStep = step / static_cast<double>(subCount);
+
+        int rv = static_cast<int>(m_lastDarkRulerRgb & 0xFFu);
+        QColor bgCol = m_isDark ? QColor(rv, rv, rv, 255) : QColor(229, 229, 233, 255);
+        QColor borderCol = m_isDark ? QColor(std::min(255, rv + 36), std::min(255, rv + 36), std::min(255, rv + 36), 255)
+                                    : QColor(188, 188, 198, 255);
+        QColor majorCol = m_isDark ? QColor(std::min(255, rv + 64), std::min(255, rv + 64), std::min(255, rv + 64), 255)
+                                   : QColor(142, 142, 152, 255);
+        QColor minorCol = m_isDark ? QColor(std::min(255, rv + 30), std::min(255, rv + 30), std::min(255, rv + 30), 255)
+                                   : QColor(184, 184, 194, 255);
+        QColor textCol = m_isDark ? QColor(std::min(255, rv + 128), std::min(255, rv + 128), std::min(255, rv + 128), 255)
+                                  : QColor(82, 82, 92, 255);
+
+        QFont rulerFont(QStringLiteral("monospace"));
+        rulerFont.setStyleHint(QFont::Monospace);
+        rulerFont.setPixelSize(9);
+
+        p->fillRect(QRectF(0.0, 0.0, vw, r), bgCol);
+        {
+            p->save();
+            p->setClipRect(QRectF(r, 0.0, vw - r, r));
+            p->setRenderHint(QPainter::Antialiasing, false);
+            p->setFont(rulerFont);
+            double originX = r + paintW * 0.5 + m_panX - static_cast<double>(m_canvasWidth) * 0.5 * z;
+            double startX = std::floor(((r - originX) / z) / step) * step - step;
+            double endX = std::ceil(((vw - originX) / z) / step) * step + step;
+
+            if (subCount > 1) {
+                p->setPen(QPen(minorCol, 1.0));
+                for (double cxVal = startX; cxVal <= endX; cxVal += step) {
+                    for (int s = 1; s < subCount; ++s) {
+                        double sx = std::round(originX + (cxVal + static_cast<double>(s) * subStep) * z) + 0.5;
+                        if (sx < r || sx > vw) continue;
+                        double tickH = (subCount == 4 && s == 2) ? 5.0 : 3.0;
+                        p->drawLine(QPointF(sx, r - tickH), QPointF(sx, r));
+                    }
+                }
+            }
+            for (double cxVal = startX; cxVal <= endX; cxVal += step) {
+                double sx = std::round(originX + cxVal * z) + 0.5;
+                if (sx < r || sx > vw) continue;
+                p->setPen(QPen(majorCol, 1.0));
+                p->drawLine(QPointF(sx, r - 7.0), QPointF(sx, r));
+                if (sx + 20.0 < vw) {
+                    double displayVal = m_mirrorPreview ? (static_cast<double>(m_canvasWidth) - cxVal) : cxVal;
+                    p->setPen(textCol);
+                    p->drawText(QRectF(sx + 2.5, 0.5, 48.0, 12.0), Qt::AlignLeft | Qt::AlignTop,
+                                QString::number(static_cast<qlonglong>(std::llround(displayVal))));
+                }
+            }
+            p->restore();
+        }
+
+        p->setRenderHint(QPainter::Antialiasing, false);
+        p->setPen(QPen(borderCol, 1.0));
+        p->drawLine(QPointF(0.0, r - 0.5), QPointF(vw, r - 0.5));
+        p->drawLine(QPointF(r - 0.5, 0.0), QPointF(r - 0.5, r));
+
+        QFont cornerFont = rulerFont;
+        cornerFont.setPixelSize(8);
+        p->setFont(cornerFont);
+        p->setPen(textCol);
+        p->drawText(QRectF(0.0, 0.0, r, r), Qt::AlignCenter, QStringLiteral("px"));
+
+        if (m_hoverValid && m_hoverViewX >= r && m_hoverViewX <= vw) {
+            QColor curCol = m_isDark ? QColor(255, 255, 255, 242) : QColor(17, 17, 21, 235);
+            p->setPen(QPen(curCol, 1.0));
+            double hx = std::round(m_hoverViewX) + 0.5;
+            p->drawLine(QPointF(hx, 0.0), QPointF(hx, r));
+        }
+    }
+
+    // Called by CanvasLeftRulerItem::paint (18px strip starting at y = kRulerSize)
+    void PaintLeftRuler(QPainter* p) const {
+        if (!p || !m_showRulers) return;
+        double const vw = width();
+        double const vh = height();
+        if (vw <= kRulerSize || vh <= kRulerSize) return;
+        double r = kRulerSize;
+        double paintH = vh - r;
+        double z = std::max(0.05, m_zoom);
+        double step = SelectRulerStep(z);
+        int subCount = (step >= 4.0) ? ((static_cast<int>(step) % 4 == 0) ? 4 : 5) : 1;
+        double subStep = step / static_cast<double>(subCount);
+
+        int rv = static_cast<int>(m_lastDarkRulerRgb & 0xFFu);
+        QColor bgCol = m_isDark ? QColor(rv, rv, rv, 255) : QColor(229, 229, 233, 255);
+        QColor borderCol = m_isDark ? QColor(std::min(255, rv + 36), std::min(255, rv + 36), std::min(255, rv + 36), 255)
+                                    : QColor(188, 188, 198, 255);
+        QColor majorCol = m_isDark ? QColor(std::min(255, rv + 64), std::min(255, rv + 64), std::min(255, rv + 64), 255)
+                                   : QColor(142, 142, 152, 255);
+        QColor minorCol = m_isDark ? QColor(std::min(255, rv + 30), std::min(255, rv + 30), std::min(255, rv + 30), 255)
+                                   : QColor(184, 184, 194, 255);
+        QColor textCol = m_isDark ? QColor(std::min(255, rv + 128), std::min(255, rv + 128), std::min(255, rv + 128), 255)
+                                  : QColor(82, 82, 92, 255);
+
+        QFont rulerFont(QStringLiteral("monospace"));
+        rulerFont.setStyleHint(QFont::Monospace);
+        rulerFont.setPixelSize(9);
+
+        p->fillRect(QRectF(0.0, 0.0, r, paintH), bgCol);
+        {
+            p->save();
+            p->setClipRect(QRectF(0.0, 0.0, r, paintH));
+            p->setRenderHint(QPainter::Antialiasing, false);
+            p->setFont(rulerFont);
+            double originY = paintH * 0.5 + m_panY - static_cast<double>(m_canvasHeight) * 0.5 * z;
+            double startY = std::floor(((-originY) / z) / step) * step - step;
+            double endY = std::ceil(((paintH - originY) / z) / step) * step + step;
+
+            if (subCount > 1) {
+                p->setPen(QPen(minorCol, 1.0));
+                for (double cyVal = startY; cyVal <= endY; cyVal += step) {
+                    for (int s = 1; s < subCount; ++s) {
+                        double sy = std::round(originY + (cyVal + static_cast<double>(s) * subStep) * z) + 0.5;
+                        if (sy < 0.0 || sy > paintH) continue;
+                        double tickW = (subCount == 4 && s == 2) ? 5.0 : 3.0;
+                        p->drawLine(QPointF(r - tickW, sy), QPointF(r, sy));
+                    }
+                }
+            }
+            for (double cyVal = startY; cyVal <= endY; cyVal += step) {
+                double sy = std::round(originY + cyVal * z) + 0.5;
+                if (sy < 0.0 || sy > paintH) continue;
+                p->setPen(QPen(majorCol, 1.0));
+                p->drawLine(QPointF(r - 7.0, sy), QPointF(r, sy));
+                if (sy > 18.0) {
+                    p->save();
+                    p->translate(1.5, sy - 2.5);
+                    p->rotate(-90.0);
+                    p->setPen(textCol);
+                    p->drawText(QRectF(0.0, 0.0, 48.0, 12.0), Qt::AlignLeft | Qt::AlignTop,
+                                QString::number(static_cast<qlonglong>(std::llround(cyVal))));
+                    p->restore();
+                }
+            }
+            p->restore();
+        }
+
+        p->setRenderHint(QPainter::Antialiasing, false);
+        p->setPen(QPen(borderCol, 1.0));
+        p->drawLine(QPointF(r - 0.5, 0.0), QPointF(r - 0.5, paintH));
+
+        if (m_hoverValid && m_hoverViewY >= r && m_hoverViewY <= vh) {
+            QColor curCol = m_isDark ? QColor(255, 255, 255, 242) : QColor(17, 17, 21, 235);
+            p->setPen(QPen(curCol, 1.0));
+            double hy = std::round(m_hoverViewY - r) + 0.5;
+            p->drawLine(QPointF(0.0, hy), QPointF(r, hy));
+        }
+    }
+
+    // Complete CPU QPainter fallback path (only active when GPU RHI is unavailable or failed)
+    void PaintCpuFallback(QPainter* painter) {
         if (!painter) return;
         double const vw = width();
         double const vh = height();
@@ -576,7 +1829,7 @@ public:
             painter->fillRect(canvasRect, checkerBrush);
         }
 
-        // Canvas composite image with Smart / Smooth / Nearest filter tier
+        // Canvas composite image with Smart / Smooth / Nearest filter tier (+ polyphase mipmap on zoom-out)
         if (!m_canvasImage.isNull()) {
             double effectiveScale = z * dpr;
             int filterTier = ResolveCanvasFilterTier(
@@ -586,8 +1839,17 @@ public:
                 std::max(1u, m_canvasHeight),
                 m_rotationDeg
             );
+            QImage const* drawSrc = &m_canvasImage;
+            if (filterTier == 2) {
+                int lvl = m_mipPyramid.SelectLevelForScale(effectiveScale);
+                if (lvl > 0) {
+                    if (QImage const* mip = m_mipPyramid.EnsureLevel(m_canvasImage, lvl)) {
+                        drawSrc = mip;
+                    }
+                }
+            }
             painter->setRenderHint(QPainter::SmoothPixmapTransform, filterTier != 0);
-            painter->drawImage(canvasRect, m_canvasImage);
+            painter->drawImage(canvasRect, *drawSrc);
         }
 
         // Pixel grid when enabled and zoomed >= 4.0x (culled to visible viewport bounds)
@@ -635,7 +1897,7 @@ public:
 
         // 3. Vector overlays (clipped to paintable area)
         painter->setRenderHint(QPainter::Antialiasing, true);
-        DrawOverlays(painter, vw, vh, overlayWorld);
+        DrawOverlays(painter, vw, vh, overlayWorld, true);
 
         painter->restore(); // leave paintable clip
 
@@ -694,21 +1956,22 @@ public:
             return QVariant(QString());
         }
         default:
-            return QQuickPaintedItem::inputMethodQuery(query);
+            return QQuickItem::inputMethodQuery(query);
         }
     }
 
 protected:
     void itemChange(ItemChange change, ItemChangeData const& value) override {
-        QQuickPaintedItem::itemChange(change, value);
+        QQuickItem::itemChange(change, value);
         if (change == ItemSceneChange) {
             AttachWindowFilter(value.window);
             if (!value.window) {
                 misarin_bridge_reset_frame_clock();
             } else {
+                SyncChildLayerGeometries();
                 m_pendingAutoFit = true;
                 m_renderDirty = true;
-                update();
+                RequestFrame();
             }
         } else if (change == ItemVisibleHasChanged) {
             if (!value.boolValue) {
@@ -719,43 +1982,45 @@ protected:
                     UpdateCursor();
                 }
             } else {
+                SyncChildLayerGeometries();
                 misarin_bridge_reset_frame_clock();
                 m_renderDirty = true;
-                update();
+                RequestFrame();
             }
         }
     }
 
     void geometryChange(QRectF const& newGeometry, QRectF const& oldGeometry) override {
-        QQuickPaintedItem::geometryChange(newGeometry, oldGeometry);
+        QQuickItem::geometryChange(newGeometry, oldGeometry);
         if (std::fabs(newGeometry.width() - oldGeometry.width()) >= 0.5 ||
             std::fabs(newGeometry.height() - oldGeometry.height()) >= 0.5) {
+            SyncChildLayerGeometries();
             m_pendingAutoFit = true;
             m_renderDirty = true;
-            update();
+            RequestFrame();
         }
     }
 
     void focusOutEvent(QFocusEvent* event) override {
-        QQuickPaintedItem::focusOutEvent(event);
+        QQuickItem::focusOutEvent(event);
         if (m_spacePressed) {
             m_spacePressed = false;
             m_middlePanning = false;
             UpdateCursor();
             m_renderDirty = true;
-            update();
+            RequestFrame();
         }
         if (m_imeComposing) {
             m_imeComposing = false;
             if (misarin_bridge_text_is_editing() != 0 && misarin_bridge_text_clear_preedit() != 0) {
                 m_renderDirty = true;
-                update();
+                RequestFrame();
             }
         }
     }
 
     bool event(QEvent* ev) override {
-        if (!ev) return QQuickPaintedItem::event(ev);
+        if (!ev) return QQuickItem::event(ev);
         switch (ev->type()) {
         case QEvent::TabletEnterProximity:
             m_tabletProximity = true;
@@ -784,7 +2049,7 @@ protected:
         default:
             break;
         }
-        return QQuickPaintedItem::event(ev);
+        return QQuickItem::event(ev);
     }
 
     void hoverEnterEvent(QHoverEvent* event) override {
@@ -807,11 +2072,11 @@ protected:
             );
             if (wasHoverValid || changed != 0) {
                 m_renderDirty = true;
-                update();
+                RequestFrame();
             }
         } else if (wasHoverValid) {
             m_renderDirty = true;
-            update();
+            RequestFrame();
         }
     }
 
@@ -856,7 +2121,7 @@ protected:
                 m_pendingPanDx += dx;
                 m_pendingPanDy += dy;
                 m_renderDirty = true;
-                update();
+                RequestFrame();
             }
             event->accept();
             return;
@@ -891,7 +2156,7 @@ protected:
             if (std::fabs(stepRad) > 1e-6) {
                 m_pendingRotateRad += stepRad;
                 m_renderDirty = true;
-                update();
+                RequestFrame();
             }
             event->accept();
             return;
@@ -920,7 +2185,7 @@ protected:
             m_pendingGestureEndFlush = true;
             UpdateCursor();
             m_renderDirty = true;
-            update();
+            RequestFrame();
             event->accept();
             return;
         }
@@ -929,7 +2194,7 @@ protected:
             m_pendingGestureEndFlush = true;
             UpdateCursor();
             m_renderDirty = true;
-            update();
+            RequestFrame();
             event->accept();
             return;
         }
@@ -959,7 +2224,7 @@ protected:
         }
         if (wasNav) {
             UpdateCursor();
-            update();
+            RequestFrame();
         }
     }
 
@@ -988,7 +2253,7 @@ protected:
                 m_pendingGestureEndFlush = true;
             }
             m_renderDirty = true;
-            update();
+            RequestFrame();
             event->accept();
             return;
         }
@@ -998,7 +2263,7 @@ protected:
             int hDelta = (angleDelta.x() != 0) ? angleDelta.x() : angleDelta.y();
             m_pendingPanDx += static_cast<double>(hDelta) * 0.5;
             m_renderDirty = true;
-            update();
+            RequestFrame();
             event->accept();
             return;
         }
@@ -1027,7 +2292,7 @@ protected:
             m_immediateZoomFocalDy = focalDy;
         }
         m_renderDirty = true;
-        update();
+        RequestFrame();
         event->accept();
     }
 
@@ -1075,7 +2340,7 @@ protected:
                 }
                 m_touchGestureActive = false;
                 m_pendingGestureEndFlush = true;
-                update();
+                RequestFrame();
             } else if (m_touchStrokeActive && !pts.isEmpty()) {
                 QPointF lp = pts.first().position();
                 m_touchStrokeActive = false;
@@ -1147,7 +2412,7 @@ protected:
                     std::fabs(panDx) > 1e-4 || std::fabs(panDy) > 1e-4) {
                     misarin_bridge_gesture_at(kGesturePinchPanRotate, scale, dAngle, panDx, panDy, focalDx, focalDy);
                     m_renderDirty = true;
-                    update();
+                    RequestFrame();
                 }
             }
             event->accept();
@@ -1203,7 +2468,7 @@ protected:
                 m_spacePressed = true;
                 UpdateCursor();
                 m_renderDirty = true;
-                update();
+                RequestFrame();
             }
             event->accept();
             return;
@@ -1231,7 +2496,7 @@ protected:
             }
         }
 
-        QQuickPaintedItem::keyPressEvent(event);
+        QQuickItem::keyPressEvent(event);
     }
 
     void keyReleaseEvent(QKeyEvent* event) override {
@@ -1244,12 +2509,12 @@ protected:
                 if (wasPanning) m_pendingGestureEndFlush = true;
                 UpdateCursor();
                 m_renderDirty = true;
-                update();
+                RequestFrame();
                 event->accept();
                 return;
             }
         }
-        QQuickPaintedItem::keyReleaseEvent(event);
+        QQuickItem::keyReleaseEvent(event);
     }
 
     void inputMethodEvent(QInputMethodEvent* event) override {
@@ -1318,7 +2583,7 @@ protected:
 
         if (mutated) {
             m_renderDirty = true;
-            update();
+            RequestFrame();
             NotifyInputMethodUpdated();
         }
         event->accept();
@@ -1349,15 +2614,63 @@ private:
         return (focused->flags() & QQuickItem::ItemAcceptsInputMethod) != 0;
     }
 
+    bool NeedsContinuousVsync() const {
+        if (!isVisible() || width() < 1.0 || height() < 1.0) return false;
+        if (m_renderDirty || m_pendingAutoFit || m_dampedZoomActive || m_pendingGestureEndFlush) return true;
+        if (std::fabs(m_pendingPanDx) > 1e-6 || std::fabs(m_pendingPanDy) > 1e-6 ||
+            std::fabs(m_pendingRotateRad) > 1e-6 || std::fabs(m_pendingImmediateZoom - 1.0) > 1e-6) {
+            return true;
+        }
+        if ((m_pointerDown || m_tabletActive) &&
+            (m_isSpraying || m_bridgeIsSpraying || m_activeTool == QStringLiteral("spray"))) {
+            return true;
+        }
+        if (m_hasMarchingAnts) return true;
+        if (m_textPreview.active && m_textPreview.hasCaret &&
+            (!m_textPreview.hasSelection || m_textPreview.hasPreedit)) {
+            return true;
+        }
+        return false;
+    }
+
     void AttachWindowFilter(QQuickWindow* win) {
         DetachWindowFilter();
         if (win && m_spaceFilter) {
             win->installEventFilter(m_spaceFilter);
             m_filteredWindow = win;
+            // Drive active animations & continuous strokes at native display VSync
+            // (120Hz / 144Hz / 240Hz capable, instead of capping at a 16ms QTimer).
+            m_frameSwappedConn = QObject::connect(
+                win,
+                &QQuickWindow::frameSwapped,
+                this,
+                [this]() {
+                    if (!m_vsyncTickQueued.exchange(true, std::memory_order_acq_rel)) {
+                        QPointer<CanvasSurfaceItem> weak(this);
+                        QMetaObject::invokeMethod(
+                            this,
+                            [weak]() {
+                                if (!weak) return;
+                                weak->m_vsyncTickQueued.store(false, std::memory_order_release);
+                                if (weak->NeedsContinuousVsync()) {
+                                    weak->OnTick(true);
+                                }
+                            },
+                            Qt::QueuedConnection
+                        );
+                    }
+                },
+                Qt::DirectConnection
+            );
         }
     }
 
     void DetachWindowFilter() {
+        if (m_frameSwappedConn) {
+            QObject::disconnect(m_frameSwappedConn);
+            m_frameSwappedConn = {};
+        }
+        m_vsyncTickQueued.store(false, std::memory_order_release);
         if (m_filteredWindow && m_spaceFilter) {
             m_filteredWindow->removeEventFilter(m_spaceFilter);
         }
@@ -1494,18 +2807,20 @@ private:
     // 16ms Tick: Gestures, Damped Zoom, Spray, Marching Ants, Caret Blink, Sync
     // -------------------------------------------------------------------------
 
-    void OnTick() {
+    void OnTick(bool fromVsync) {
         double nowMs = NowMs();
         if (!isVisible() || width() < 1.0 || height() < 1.0) {
             m_lastTickMs = 0.0;
             return;
         }
 
-        // Feed frame clock for FPS HUD telemetry
-        m_displayedFpsX10 = misarin_bridge_frame_tick(nowMs);
+        // Feed frame clock for FPS HUD telemetry on VSync/active ticks
+        if (fromVsync || m_perfOverlayEnabled) {
+            m_displayedFpsX10 = misarin_bridge_frame_tick(nowMs);
+        }
 
         double dt = (m_lastTickMs > 0.0)
-            ? std::clamp((nowMs - m_lastTickMs) * 0.001, 0.001, 0.050)
+            ? std::clamp((nowMs - m_lastTickMs) * 0.001, 0.0005, 0.050)
             : (1.0 / 60.0);
         m_lastTickMs = nowMs;
 
@@ -1619,7 +2934,51 @@ private:
         }
 
         if (needPaint) {
-            update();
+            RequestFrame();
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 512x512 Bordered Tile Dirty Tracking + Lazy Incremental Mipmap Sync
+    // -------------------------------------------------------------------------
+
+    void MarkAllTilesDirty() {
+        if (m_canvasImage.isNull()) {
+            m_tileDirty.clear();
+            return;
+        }
+        uint32_t imgW = static_cast<uint32_t>(m_canvasImage.width());
+        uint32_t imgH = static_cast<uint32_t>(m_canvasImage.height());
+        uint32_t cols = (imgW + kTileSize - 1u) / kTileSize;
+        uint32_t rows = (imgH + kTileSize - 1u) / kTileSize;
+        m_tileDirty.assign(static_cast<size_t>(cols) * static_cast<size_t>(rows), 1u);
+    }
+
+    void MarkTilesDirtyForRect(uint32_t rx, uint32_t ry, uint32_t rw, uint32_t rh) {
+        if (m_canvasImage.isNull() || rw == 0u || rh == 0u) return;
+        uint32_t imgW = static_cast<uint32_t>(m_canvasImage.width());
+        uint32_t imgH = static_cast<uint32_t>(m_canvasImage.height());
+        uint32_t cols = (imgW + kTileSize - 1u) / kTileSize;
+        uint32_t rows = (imgH + kTileSize - 1u) / kTileSize;
+        if (m_tileDirty.size() != static_cast<size_t>(cols) * static_cast<size_t>(rows)) {
+            m_tileDirty.assign(static_cast<size_t>(cols) * static_cast<size_t>(rows), 1u);
+            return;
+        }
+        // Expand by 1px so adjacent tiles sharing the 1px anti-seam border stay in sync
+        uint32_t ex0 = (rx > 0u) ? (rx - 1u) : 0u;
+        uint32_t ey0 = (ry > 0u) ? (ry - 1u) : 0u;
+        uint32_t ex1 = std::min(imgW, rx + rw + 1u);
+        uint32_t ey1 = std::min(imgH, ry + rh + 1u);
+        if (ex0 >= ex1 || ey0 >= ey1) return;
+
+        uint32_t tx0 = ex0 / kTileSize;
+        uint32_t ty0 = ey0 / kTileSize;
+        uint32_t tx1 = (ex1 - 1u) / kTileSize;
+        uint32_t ty1 = (ey1 - 1u) / kTileSize;
+        for (uint32_t ty = ty0; ty <= ty1 && ty < rows; ++ty) {
+            for (uint32_t tx = tx0; tx <= tx1 && tx < cols; ++tx) {
+                m_tileDirty[static_cast<size_t>(ty) * static_cast<size_t>(cols) + static_cast<size_t>(tx)] = 1u;
+            }
         }
     }
 
@@ -1679,6 +3038,8 @@ private:
         if (sizeChanged) {
             m_canvasImage = QImage(static_cast<int>(outW), static_cast<int>(outH),
                                    QImage::Format_ARGB32_Premultiplied);
+            m_mipPyramid.Reset(outW, outH);
+            MarkAllTilesDirty();
         }
         if (m_canvasImage.isNull()) return;
 
@@ -1687,6 +3048,8 @@ private:
         size_t const dstStride = static_cast<size_t>(m_canvasImage.bytesPerLine());
         if (status == 2 && rx == 0 && ry == 0 && rw == outW && rh == outH && srcStride == dstStride) {
             std::memcpy(m_canvasImage.bits(), m_dirtyBuffer.data(), srcStride * static_cast<size_t>(outH));
+            MarkAllTilesDirty();
+            m_mipPyramid.MarkDirtyBaseRect(0u, 0u, outW, outH);
         } else {
             uint32_t maxRows = std::min(rh, outH > ry ? (outH - ry) : 0u);
             uint32_t maxCols = std::min(rw, outW > rx ? (outW - rx) : 0u);
@@ -1695,6 +3058,13 @@ private:
                 uint8_t* dstRow = m_canvasImage.scanLine(static_cast<int>(ry + row)) + static_cast<size_t>(rx) * 4u;
                 uint8_t const* srcRow = m_dirtyBuffer.data() + static_cast<size_t>(row) * srcStride;
                 std::memcpy(dstRow, srcRow, copyBytes);
+            }
+            if (sizeChanged) {
+                MarkAllTilesDirty();
+                m_mipPyramid.MarkDirtyBaseRect(0u, 0u, outW, outH);
+            } else {
+                MarkTilesDirtyForRect(rx, ry, maxCols, maxRows);
+                m_mipPyramid.MarkDirtyBaseRect(rx, ry, maxCols, maxRows);
             }
         }
 
@@ -2236,7 +3606,13 @@ private:
         return static_cast<float>(smooth);
     }
 
-    void DrawOverlays(QPainter* p, double vw, double vh, QTransform const& overlayWorld) const {
+    void DrawOverlays(
+        QPainter* p,
+        double vw,
+        double vh,
+        QTransform const& overlayWorld,
+        bool includeCursor = true
+    ) const {
         double z = std::max(0.05, m_zoom);
 
         // 1. Perspective guide lines & vanishing point handles
@@ -2759,8 +4135,9 @@ private:
             }
         }
 
-        // 6. Tool-aware cursor overlay
-        if (m_hoverValid && !IsNavOverlayHidden()) {
+        // 6. Tool-aware cursor overlay (drawn in GPU Scene Graph on the primary GPU path;
+        //    only drawn by QPainter here during CPU fallback)
+        if (includeCursor && m_hoverValid && !IsNavOverlayHidden()) {
             QPointF center(m_hoverViewX, m_hoverViewY);
             if (m_brushResizing) {
                 center = CanvasToView(m_overlayCursorCanvasX, m_overlayCursorCanvasY, vw, vh);
@@ -3013,7 +4390,7 @@ private:
         );
         if (changed != 0 || (kind == kPtrHover && hoverMoved)) {
             m_renderDirty = true;
-            update();
+            RequestFrame();
         }
     }
 
@@ -3022,7 +4399,7 @@ private:
         m_isSpraying = false;
         misarin_bridge_pointer_event(kPtrCancel, 0.0, 0.0, 0.0, 0.0, 0.0, devType, 0, NowMs());
         m_renderDirty = true;
-        update();
+        RequestFrame();
     }
 
     void HandleHoverMove(QPointF const& pos, Qt::KeyboardModifiers qmods, quint64 ts) {
@@ -3052,7 +4429,7 @@ private:
             m_lastPanY = pos.y();
             UpdateCursor();
             m_renderDirty = true;
-            update();
+            RequestFrame();
             event->accept();
             return;
         }
@@ -3062,7 +4439,7 @@ private:
             m_lastPanY = pos.y();
             UpdateCursor();
             m_renderDirty = true;
-            update();
+            RequestFrame();
             event->accept();
             return;
         }
@@ -3075,7 +4452,7 @@ private:
             m_rotateDragAccumRad = 0.0;
             UpdateCursor();
             m_renderDirty = true;
-            update();
+            RequestFrame();
             event->accept();
             return;
         }
@@ -3106,7 +4483,7 @@ private:
                 uint32_t mods = ConvertModifiers(event->modifiers(), Qt::NoButton);
                 if (misarin_bridge_text_pointer_click(cx, cy, m_leftClickCount, mods) != 0) {
                     m_renderDirty = true;
-                    update();
+                    RequestFrame();
                 }
                 SyncTextImeState(true);
                 UpdateCursor();
@@ -3150,7 +4527,7 @@ private:
                 m_lastPanY = vy;
                 UpdateCursor();
                 m_renderDirty = true;
-                update();
+                RequestFrame();
                 return;
             }
             if (ev->button() != Qt::RightButton && m_activeTool == QStringLiteral("hand")) {
@@ -3160,7 +4537,7 @@ private:
                 m_lastPanY = vy;
                 UpdateCursor();
                 m_renderDirty = true;
-                update();
+                RequestFrame();
                 return;
             }
             if (ev->button() != Qt::RightButton && m_activeTool == QStringLiteral("rotate")) {
@@ -3173,7 +4550,7 @@ private:
                 m_rotateDragAccumRad = 0.0;
                 UpdateCursor();
                 m_renderDirty = true;
-                update();
+                RequestFrame();
                 return;
             }
             m_tabletActive = true;
@@ -3187,7 +4564,7 @@ private:
             m_pendingPanDx += dx;
             m_pendingPanDy += dy;
             m_renderDirty = true;
-            update();
+            RequestFrame();
             return;
         } else if (kind == kPtrMove && m_toolRotating) {
             double dx = vx - m_lastPanX;
@@ -3214,7 +4591,7 @@ private:
             if (std::fabs(stepRad) > 1e-6) {
                 m_pendingRotateRad += stepRad;
                 m_renderDirty = true;
-                update();
+                RequestFrame();
             }
             return;
         } else if (kind == kPtrUp) {
@@ -3226,7 +4603,7 @@ private:
                 m_pendingGestureEndFlush = true;
                 UpdateCursor();
                 m_renderDirty = true;
-                update();
+                RequestFrame();
                 return;
             }
             m_pointerDown = false;
@@ -3385,7 +4762,7 @@ private:
         }
         if (cut) {
             m_renderDirty = true;
-            update();
+            RequestFrame();
             NotifyInputMethodUpdated();
         }
         return true;
@@ -3401,7 +4778,7 @@ private:
         if (utf8.empty()) return false;
         if (misarin_bridge_text_insert(reinterpret_cast<uint8_t const*>(utf8.data()), utf8.size()) != 0) {
             m_renderDirty = true;
-            update();
+            RequestFrame();
             NotifyInputMethodUpdated();
             return true;
         }
@@ -3411,7 +4788,7 @@ private:
     void DispatchTextKeyAction(uint32_t actionCode, uint32_t mods) {
         if (misarin_bridge_text_key_action(actionCode, mods) != 0) {
             m_renderDirty = true;
-            update();
+            RequestFrame();
         }
         SyncTextImeState(false);
         UpdateCursor();
@@ -3490,7 +4867,7 @@ private:
                 if (!utf8.empty()) {
                     if (misarin_bridge_text_insert(reinterpret_cast<uint8_t const*>(utf8.data()), utf8.size()) != 0) {
                         m_renderDirty = true;
-                        update();
+                        RequestFrame();
                         NotifyInputMethodUpdated();
                     }
                     return true;
@@ -3506,6 +4883,54 @@ private:
     QTimer* m_timer = nullptr;
     SpaceKeyFilter* m_spaceFilter = nullptr;
     QPointer<QQuickWindow> m_filteredWindow;
+    QMetaObject::Connection m_frameSwappedConn;
+    std::atomic<bool> m_vsyncTickQueued{false};
+
+    // GPU-first / CPU-fallback child layers & backend state
+    CanvasOverlayItem* m_overlayItem = nullptr;
+    CanvasTopRulerItem* m_topRulerItem = nullptr;
+    CanvasLeftRulerItem* m_leftRulerItem = nullptr;
+    CanvasCpuFallbackItem* m_cpuFallbackItem = nullptr;
+    bool m_forceSoftwareEnv = false;
+    bool m_cpuFallbackActive = false;
+    QString m_fallbackReason;
+    QString m_reportedBackendLabel;
+
+    // GPU tile dirty mask, lazy polyphase mipmap pyramid & cursor vertex scratch
+    std::vector<uint8_t> m_tileDirty;
+    CanvasMipPyramid m_mipPyramid;
+    int m_activeFilterTier = 1;
+    int m_activeMipLevel = 0;
+    std::vector<QSGGeometry::ColoredPoint2D> m_cursorVertsScratch;
+
+    // Ruler dirty fingerprints (avoid repainting 18px strips unless changed)
+    double m_lastRulerVw = -1.0;
+    double m_lastRulerVh = -1.0;
+    double m_lastRulerZoom = -1.0;
+    double m_lastRulerPanX = 1e9;
+    double m_lastRulerPanY = 1e9;
+    uint32_t m_lastRulerCw = 0;
+    uint32_t m_lastRulerCh = 0;
+    bool m_lastRulerDark = true;
+    bool m_lastRulerMirror = false;
+    uint32_t m_lastRulerRgb = 0;
+    int m_lastRulerHoverX = -999999;
+    int m_lastRulerHoverY = -999999;
+
+    // Overlay dirty fingerprints (skip QPainter when static vector overlays didn't change)
+    double m_lastOvVw = -1.0;
+    double m_lastOvVh = -1.0;
+    double m_lastOvZoom = -1.0;
+    double m_lastOvPanX = 1e9;
+    double m_lastOvPanY = 1e9;
+    double m_lastOvRot = -9999.0;
+    bool m_lastOvMirror = false;
+    bool m_lastOvDark = true;
+    uint64_t m_lastOvRev = 0;
+    double m_lastOvMarchingPhase = -1.0;
+    float m_lastOvCaretAlpha = -1.0f;
+    bool m_lastOvPerfEnabled = false;
+    uint32_t m_lastOvFpsX10 = 0;
 
     // Canvas pixel & checkerboard buffers
     QImage m_canvasImage;
@@ -3658,6 +5083,58 @@ private:
     double m_marchingPhase = 0.0;
     bool m_hasMarchingAnts = false;
 };
+
+inline CanvasOverlayItem::CanvasOverlayItem(CanvasSurfaceItem* owner)
+    : QQuickPaintedItem(owner), m_owner(owner) {
+    setAntialiasing(true);
+    setOpaquePainting(false);
+    setAcceptedMouseButtons(Qt::NoButton);
+    setAcceptHoverEvents(false);
+    setAcceptTouchEvents(false);
+}
+
+inline void CanvasOverlayItem::paint(QPainter* painter) {
+    if (m_owner) m_owner->PaintOverlayOnly(painter);
+}
+
+inline CanvasTopRulerItem::CanvasTopRulerItem(CanvasSurfaceItem* owner)
+    : QQuickPaintedItem(owner), m_owner(owner) {
+    setAntialiasing(false);
+    setOpaquePainting(true);
+    setAcceptedMouseButtons(Qt::NoButton);
+    setAcceptHoverEvents(false);
+    setAcceptTouchEvents(false);
+}
+
+inline void CanvasTopRulerItem::paint(QPainter* painter) {
+    if (m_owner) m_owner->PaintTopRuler(painter);
+}
+
+inline CanvasLeftRulerItem::CanvasLeftRulerItem(CanvasSurfaceItem* owner)
+    : QQuickPaintedItem(owner), m_owner(owner) {
+    setAntialiasing(false);
+    setOpaquePainting(true);
+    setAcceptedMouseButtons(Qt::NoButton);
+    setAcceptHoverEvents(false);
+    setAcceptTouchEvents(false);
+}
+
+inline void CanvasLeftRulerItem::paint(QPainter* painter) {
+    if (m_owner) m_owner->PaintLeftRuler(painter);
+}
+
+inline CanvasCpuFallbackItem::CanvasCpuFallbackItem(CanvasSurfaceItem* owner)
+    : QQuickPaintedItem(owner), m_owner(owner) {
+    setAntialiasing(true);
+    setOpaquePainting(true);
+    setAcceptedMouseButtons(Qt::NoButton);
+    setAcceptHoverEvents(false);
+    setAcceptTouchEvents(false);
+}
+
+inline void CanvasCpuFallbackItem::paint(QPainter* painter) {
+    if (m_owner) m_owner->PaintCpuFallback(painter);
+}
 
 inline bool SpaceKeyFilter::eventFilter(QObject*, QEvent* event) {
     return m_owner ? m_owner->HandleWindowFilterEvent(event) : false;

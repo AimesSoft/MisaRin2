@@ -132,6 +132,7 @@ pub(self) struct CanvasState {
     modifiers: u32,
     active_button: Option<MouseButton>,
     pub(self) active_drawing: bool,
+    last_contact_canvas_pos: Option<(f64, f64)>,
     pub(self) view_panning: bool,
     pub(self) view_rotating: bool,
     rotate_last_angle: Option<f64>,
@@ -192,6 +193,7 @@ impl CanvasState {
             modifiers: 0,
             active_button: None,
             active_drawing: false,
+            last_contact_canvas_pos: None,
             view_panning: false,
             view_rotating: false,
             rotate_last_angle: None,
@@ -1086,6 +1088,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     }
                     let (cx_pos, cy_pos) = st.view_to_canvas(lx, ly, vw, vh);
                     st.hover_canvas_pos = Some((cx_pos, cy_pos));
+                    st.last_contact_canvas_pos = Some((cx_pos, cy_pos));
                     let ts = st.now_ms();
                     st.active_button = Some(event.button);
                     st.active_drawing = true;
@@ -1149,7 +1152,10 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                                 );
                                 st.sync_from_bridge(false);
                             } else if was_drawing {
-                                let (cx_pos, cy_pos) = st.view_to_canvas(lx, ly, vw, vh);
+                                let (cx_pos, cy_pos) = st
+                                    .last_contact_canvas_pos
+                                    .take()
+                                    .unwrap_or_else(|| st.view_to_canvas(lx, ly, vw, vh));
                                 let ts = st.now_ms();
                                 let mods = st.current_modifiers();
                                 if native_bridge::dispatch_pointer_event(
@@ -1166,6 +1172,8 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                                     st.sync_from_bridge(false);
                                     let _ = st.sync_text_editing_state();
                                 }
+                            } else {
+                                st.last_contact_canvas_pos = None;
                             }
                             window.refresh();
                             return;
@@ -1227,6 +1235,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                             }
                             let (cx_pos, cy_pos) = st.view_to_canvas(lx, ly, vw, vh);
                             st.hover_canvas_pos = Some((cx_pos, cy_pos));
+                            st.last_contact_canvas_pos = Some((cx_pos, cy_pos));
                             let ts = st.now_ms();
                             let _ = native_bridge::dispatch_pointer_event(
                                 POINTER_MOVE,
@@ -1303,6 +1312,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     st.modifiers = modifiers_to_core_bits(event.modifiers);
                     st.active_button = None;
                     st.active_drawing = false;
+                    st.last_contact_canvas_pos = None;
 
                     let (lx, ly) = local_pos(bounds, event.position);
                     st.hover_view_pos = hover_pos_in_paint_area(lx, ly, vw, vh);

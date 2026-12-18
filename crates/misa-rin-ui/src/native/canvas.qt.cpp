@@ -113,6 +113,7 @@ void misarin_bridge_set_render_backend(
 );
 int32_t misarin_bridge_text_is_editing();
 int32_t misarin_bridge_is_scene3d_camera_dragging();
+int32_t misarin_bridge_is_freehand_stroke_active();
 int32_t misarin_bridge_text_insert(uint8_t const* utf8_ptr, size_t utf8_len);
 int32_t misarin_bridge_text_set_preedit(
     uint8_t const* utf8_ptr,
@@ -864,7 +865,8 @@ public:
 
     bool IsUiTouchGuardActiveNow() const {
         if (!m_blockUiTouchWhileDrawing) return false;
-        if (m_tabletActive || m_touchStrokeActive || m_pointerDown ||
+        if ((m_tabletActive && !m_tabletCancelled) || m_touchStrokeActive ||
+            (m_pointerDown && !m_tabletCancelled) ||
             m_middlePanning || m_toolPanning || m_toolRotating ||
             m_tabletProximity) {
             return true;
@@ -979,10 +981,16 @@ public:
             m_outerTouchGestureBlocked = false;
             m_suppressSynthMouseUntilMs = 0;
             m_tabletProximity = false;
+            if (m_tabletCancelled) {
+                CommitInterruptedFreehandStroke(kDevStylus);
+            }
             if (m_spacePressed || m_middlePanning) {
                 bool wasPanning = m_middlePanning;
                 m_spacePressed = false;
                 m_middlePanning = false;
+                if (!m_pointerDown && !m_tabletActive) {
+                    setKeepMouseGrab(false);
+                }
                 if (wasPanning) m_pendingGestureEndFlush = true;
                 UpdateCursor();
                 m_renderDirty = true;
@@ -995,10 +1003,7 @@ public:
             return false;
         }
         if (ev->type() == QEvent::TabletLeaveProximity) {
-            if (m_tabletProximity) {
-                m_tabletProximity = false;
-                ArmUiTouchGuardCooldown();
-            }
+            HandleTabletLeaveProximity();
             return false;
         }
         if (ev->type() == QEvent::TouchUpdate ||
@@ -1057,6 +1062,9 @@ public:
                 bool wasPanning = m_middlePanning;
                 m_spacePressed = false;
                 m_middlePanning = false;
+                if (wasPanning && !m_pointerDown && !m_tabletActive) {
+                    setKeepMouseGrab(false);
+                }
                 if (wasPanning) m_pendingGestureEndFlush = true;
                 UpdateCursor();
                 m_renderDirty = true;
@@ -2146,9 +2154,15 @@ protected:
                 m_outerTouchGestureBlocked = false;
                 m_suppressSynthMouseUntilMs = 0;
                 m_tabletProximity = false;
+                if (m_tabletCancelled) {
+                    CommitInterruptedFreehandStroke(kDevStylus);
+                }
                 if (m_spacePressed) {
                     m_spacePressed = false;
                     m_middlePanning = false;
+                    if (!m_pointerDown && !m_tabletActive) {
+                        setKeepMouseGrab(false);
+                    }
                     UpdateCursor();
                 }
             } else {
@@ -2173,9 +2187,15 @@ protected:
 
     void focusOutEvent(QFocusEvent* event) override {
         QQuickItem::focusOutEvent(event);
+        if (m_tabletCancelled) {
+            CommitInterruptedFreehandStroke(kDevStylus);
+        }
         if (m_spacePressed) {
             m_spacePressed = false;
             m_middlePanning = false;
+            if (!m_pointerDown && !m_tabletActive) {
+                setKeepMouseGrab(false);
+            }
             UpdateCursor();
             m_renderDirty = true;
             RequestFrame();
@@ -2197,11 +2217,7 @@ protected:
             ev->accept();
             return true;
         case QEvent::TabletLeaveProximity:
-            m_tabletProximity = false;
-            if (m_tabletActive) {
-                m_tabletActive = false;
-                CancelActivePointer(kDevStylus);
-            }
+            HandleTabletLeaveProximity();
             ArmUiTouchGuardCooldown();
             ev->accept();
             return true;
@@ -2210,11 +2226,36 @@ protected:
             HandleTabletEvent(static_cast<QTabletEvent*>(ev), kPtrDown);
             ev->accept();
             return true;
-        case QEvent::TabletMove:
+        case QEvent::TabletMove: {
             m_tabletProximity = true;
-            HandleTabletEvent(static_cast<QTabletEvent*>(ev), m_tabletActive ? kPtrMove : kPtrHover);
+            auto* tev = static_cast<QTabletEvent*>(ev);
+            if (m_tabletActive && m_tabletCancelled) {
+                if (tev->pressure() > 0.0 || tev->buttons() != Qt::NoButton) {
+                    if (misarin_bridge_is_freehand_stroke_active() != 0) {
+                        m_tabletCancelled = false;
+                        m_pointerDown = true;
+                        m_isSpraying = (m_activeTool == QStringLiteral("spray"));
+                        setKeepMouseGrab(true);
+                        HandleTabletEvent(tev, kPtrMove);
+                    } else {
+                        m_tabletActive = false;
+                        m_tabletCancelled = false;
+                        m_pointerDown = false;
+                        m_isSpraying = false;
+                        m_hasLastStrokeCanvasPos = false;
+                        setKeepMouseGrab(false);
+                        HandleTabletEvent(tev, kPtrHover);
+                    }
+                } else {
+                    CommitInterruptedFreehandStroke(kDevStylus);
+                    HandleTabletEvent(tev, kPtrHover);
+                }
+            } else {
+                HandleTabletEvent(tev, m_tabletActive ? kPtrMove : kPtrHover);
+            }
             ev->accept();
             return true;
+        }
         case QEvent::TabletRelease:
             HandleTabletEvent(static_cast<QTabletEvent*>(ev), kPtrUp);
             ev->accept();
@@ -2263,7 +2304,7 @@ protected:
             event->accept();
             return;
         }
-        if (event->source() == Qt::MouseEventNotSynthesized && !m_tabletActive) {
+        if (event->source() == Qt::MouseEventNotSynthesized && (!m_tabletActive || m_tabletCancelled)) {
             m_tabletProximity = false;
         }
         HandleMousePress(event);
@@ -2342,7 +2383,7 @@ protected:
             return;
         }
 
-        if (m_pointerDown) {
+        if (m_pointerDown && !m_tabletCancelled) {
             uint32_t mods = ConvertModifiers(event->modifiers(), event->buttons());
             DispatchPointer(kPtrMove, vx, vy, 1.0, 0.0, 0.0, 0.0, kDevMouse, mods, EventTimestampMs(event->timestamp()));
             event->accept();
@@ -2362,6 +2403,7 @@ protected:
         if (m_middlePanning || m_toolPanning) {
             m_middlePanning = false;
             m_toolPanning = false;
+            setKeepMouseGrab(false);
             ArmUiTouchGuardCooldown();
             m_pendingGestureEndFlush = true;
             UpdateCursor();
@@ -2372,6 +2414,7 @@ protected:
         }
         if (m_toolRotating) {
             m_toolRotating = false;
+            setKeepMouseGrab(false);
             ArmUiTouchGuardCooldown();
             m_pendingGestureEndFlush = true;
             UpdateCursor();
@@ -2380,9 +2423,10 @@ protected:
             event->accept();
             return;
         }
-        if (m_pointerDown) {
+        if (m_pointerDown && !m_tabletCancelled) {
             m_pointerDown = false;
             m_isSpraying = false;
+            setKeepMouseGrab(false);
             ArmUiTouchGuardCooldown();
             QPointF pos = event->position();
             uint32_t mods = ConvertModifiers(event->modifiers(), event->buttons());
@@ -2396,6 +2440,7 @@ protected:
     void mouseUngrabEvent() override {
         bool wasNav = m_middlePanning || m_toolPanning || m_toolRotating;
         bool wasDown = m_pointerDown;
+        setKeepMouseGrab(false);
         m_middlePanning = false;
         m_toolPanning = false;
         m_toolRotating = false;
@@ -2404,7 +2449,15 @@ protected:
             m_renderDirty = true;
         }
         if (wasDown) {
-            CancelActivePointer(kDevMouse);
+            if (m_tabletCancelled) {
+                // Keep suspended stylus stroke intact; tablet resume/convergence handles finalization.
+            } else if (misarin_bridge_is_freehand_stroke_active() != 0) {
+                CommitInterruptedFreehandStroke(m_tabletActive ? kDevStylus : kDevMouse);
+            } else {
+                uint32_t cancelDev = m_tabletActive ? kDevStylus : kDevMouse;
+                m_tabletActive = false;
+                CancelActivePointer(cancelDev);
+            }
         }
         if (wasNav || wasDown) {
             ArmUiTouchGuardCooldown();
@@ -2485,6 +2538,9 @@ protected:
 
     void touchEvent(QTouchEvent* event) override {
         if (!event) return;
+        if (m_tabletCancelled) {
+            CommitInterruptedFreehandStroke(kDevStylus);
+        }
         if (m_blockUiTouchWhileDrawing && (m_tabletActive || m_tabletProximity)) {
             if (m_touchStrokeActive) {
                 m_touchStrokeActive = false;
@@ -2711,6 +2767,9 @@ protected:
                 bool wasPanning = m_middlePanning;
                 m_spacePressed = false;
                 m_middlePanning = false;
+                if (wasPanning && !m_pointerDown && !m_tabletActive) {
+                    setKeepMouseGrab(false);
+                }
                 if (wasPanning) m_pendingGestureEndFlush = true;
                 UpdateCursor();
                 m_renderDirty = true;
@@ -2826,7 +2885,7 @@ private:
             std::fabs(m_pendingRotateRad) > 1e-6 || std::fabs(m_pendingImmediateZoom - 1.0) > 1e-6) {
             return true;
         }
-        if ((m_pointerDown || m_tabletActive) &&
+        if ((m_pointerDown || m_tabletActive) && !m_tabletCancelled &&
             (m_isSpraying || m_bridgeIsSpraying || m_activeTool == QStringLiteral("spray"))) {
             return true;
         }
@@ -3090,7 +3149,7 @@ private:
         }
 
         // 3. Continuous spray emission while holding pointer stationary
-        if ((m_pointerDown || m_tabletActive) &&
+        if ((m_pointerDown || m_tabletActive) && !m_tabletCancelled &&
             (m_isSpraying || m_bridgeIsSpraying || m_activeTool == QStringLiteral("spray"))) {
             double sprayTsMs = m_lastDispatchTsMs + std::max(0.0, nowMs - m_lastDispatchNowMs);
             if (misarin_bridge_spray_tick(sprayTsMs) != 0) {
@@ -3385,6 +3444,7 @@ private:
             m_canvasHeight = static_cast<uint32_t>(v.toDouble());
         }
 
+        QString prevActiveTool = m_activeTool;
         QString prevCursorKind = m_cursorKind;
         bool prevTextActive = m_textPreview.active;
         uint64_t prevTextSessionSeq = m_textPreview.sessionSeq;
@@ -3781,6 +3841,10 @@ private:
 
         m_hasSyncedOverlay = true;
         m_lastOverlayRev = ovRev;
+
+        if (m_tabletCancelled && m_activeTool != prevActiveTool) {
+            CommitInterruptedFreehandStroke(kDevStylus);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -4588,6 +4652,12 @@ private:
         if (kind == kPtrDown || kind == kPtrMove) {
             m_lastDispatchTsMs = tsMs;
             m_lastDispatchNowMs = nowMs;
+            m_lastStrokeCanvasX = cx;
+            m_lastStrokeCanvasY = cy;
+            m_lastStrokeDev = devType;
+            m_hasLastStrokeCanvasPos = true;
+        } else if (kind == kPtrUp || kind == kPtrCancel) {
+            m_hasLastStrokeCanvasPos = false;
         }
 
         int32_t changed = misarin_bridge_pointer_event_ext(
@@ -4599,9 +4669,49 @@ private:
         }
     }
 
+    void CommitInterruptedFreehandStroke(uint32_t fallbackDev) {
+        double cx = m_hasLastStrokeCanvasPos ? m_lastStrokeCanvasX : 0.0;
+        double cy = m_hasLastStrokeCanvasPos ? m_lastStrokeCanvasY : 0.0;
+        uint32_t devType = m_hasLastStrokeCanvasPos ? m_lastStrokeDev : fallbackDev;
+        m_tabletActive = false;
+        m_tabletCancelled = false;
+        m_pointerDown = false;
+        m_isSpraying = false;
+        m_hasLastStrokeCanvasPos = false;
+        setKeepMouseGrab(false);
+        misarin_bridge_pointer_event(kPtrUp, cx, cy, 0.0, 0.0, 0.0, devType, 0, NowMs());
+        ArmUiTouchGuardCooldown();
+        UpdateCursor();
+        m_renderDirty = true;
+        RequestFrame();
+    }
+
+    void HandleTabletLeaveProximity() {
+        bool hadProximity = m_tabletProximity;
+        m_tabletProximity = false;
+        if (m_tabletActive) {
+            if (!m_middlePanning && !m_toolPanning && !m_toolRotating &&
+                misarin_bridge_is_freehand_stroke_active() != 0) {
+                m_tabletCancelled = true;
+                m_isSpraying = false;
+                ArmUiTouchGuardCooldown();
+            } else {
+                m_tabletActive = false;
+                m_tabletCancelled = false;
+                CancelActivePointer(kDevStylus);
+                ArmUiTouchGuardCooldown();
+            }
+        } else if (hadProximity) {
+            ArmUiTouchGuardCooldown();
+        }
+    }
+
     void CancelActivePointer(uint32_t devType) {
         m_pointerDown = false;
         m_isSpraying = false;
+        m_tabletCancelled = false;
+        m_hasLastStrokeCanvasPos = false;
+        setKeepMouseGrab(false);
         misarin_bridge_pointer_event(kPtrCancel, 0.0, 0.0, 0.0, 0.0, 0.0, devType, 0, NowMs());
         m_renderDirty = true;
         RequestFrame();
@@ -4617,6 +4727,9 @@ private:
     }
 
     void HandleMousePress(QMouseEvent* event) {
+        if (m_tabletCancelled) {
+            CommitInterruptedFreehandStroke(kDevStylus);
+        }
         if (!IsExternalTextInputFocused()) {
             forceActiveFocus();
         }
@@ -4632,6 +4745,7 @@ private:
             m_middlePanning = true;
             m_lastPanX = pos.x();
             m_lastPanY = pos.y();
+            setKeepMouseGrab(true);
             UpdateCursor();
             m_renderDirty = true;
             RequestFrame();
@@ -4642,6 +4756,7 @@ private:
             m_toolPanning = true;
             m_lastPanX = pos.x();
             m_lastPanY = pos.y();
+            setKeepMouseGrab(true);
             UpdateCursor();
             m_renderDirty = true;
             RequestFrame();
@@ -4655,6 +4770,7 @@ private:
             m_rotateStartDeg = m_rotationDeg;
             m_rotateTrackedDeg = m_rotationDeg;
             m_rotateDragAccumRad = 0.0;
+            setKeepMouseGrab(true);
             UpdateCursor();
             m_renderDirty = true;
             RequestFrame();
@@ -4701,6 +4817,7 @@ private:
 
         m_pointerDown = true;
         m_isSpraying = (m_activeTool == QStringLiteral("spray"));
+        setKeepMouseGrab(true);
         uint32_t mods = ConvertModifiers(event->modifiers(), event->buttons());
         if (btn == Qt::RightButton) mods |= kModAlt | kModSecondary;
         DispatchPointer(kPtrDown, pos.x(), pos.y(), 1.0, 0.0, 0.0, 0.0, kDevMouse, mods, EventTimestampMs(event->timestamp()));
@@ -4717,6 +4834,23 @@ private:
         double vy = pos.y();
         double tsMs = EventTimestampMs(ev->timestamp());
 
+        if (kind == kPtrDown && m_tabletActive && m_tabletCancelled) {
+            if (misarin_bridge_is_freehand_stroke_active() == 0) {
+                m_tabletActive = false;
+                m_tabletCancelled = false;
+                m_pointerDown = false;
+                m_isSpraying = false;
+                m_hasLastStrokeCanvasPos = false;
+                setKeepMouseGrab(false);
+            } else {
+                m_tabletCancelled = false;
+                m_pointerDown = true;
+                m_isSpraying = (m_activeTool == QStringLiteral("spray"));
+                setKeepMouseGrab(true);
+                kind = kPtrMove;
+            }
+        }
+
         if (kind == kPtrDown) {
             if (!IsExternalTextInputFocused()) {
                 forceActiveFocus();
@@ -4730,6 +4864,7 @@ private:
                 m_middlePanning = true;
                 m_lastPanX = vx;
                 m_lastPanY = vy;
+                setKeepMouseGrab(true);
                 UpdateCursor();
                 m_renderDirty = true;
                 RequestFrame();
@@ -4740,6 +4875,7 @@ private:
                 m_toolPanning = true;
                 m_lastPanX = vx;
                 m_lastPanY = vy;
+                setKeepMouseGrab(true);
                 UpdateCursor();
                 m_renderDirty = true;
                 RequestFrame();
@@ -4753,6 +4889,7 @@ private:
                 m_rotateStartDeg = m_rotationDeg;
                 m_rotateTrackedDeg = m_rotationDeg;
                 m_rotateDragAccumRad = 0.0;
+                setKeepMouseGrab(true);
                 UpdateCursor();
                 m_renderDirty = true;
                 RequestFrame();
@@ -4761,6 +4898,7 @@ private:
             m_tabletActive = true;
             m_pointerDown = true;
             m_isSpraying = (m_activeTool == QStringLiteral("spray"));
+            setKeepMouseGrab(true);
         } else if (kind == kPtrMove && (m_middlePanning || m_toolPanning)) {
             double dx = vx - m_lastPanX;
             double dy = vy - m_lastPanY;
@@ -4801,6 +4939,8 @@ private:
             return;
         } else if (kind == kPtrUp) {
             m_tabletActive = false;
+            m_tabletCancelled = false;
+            setKeepMouseGrab(false);
             ArmUiTouchGuardCooldown();
             if (m_middlePanning || m_toolPanning || m_toolRotating) {
                 m_middlePanning = false;
@@ -5222,6 +5362,11 @@ private:
     bool m_spacePressed = false;
     bool m_tabletProximity = false;
     bool m_tabletActive = false;
+    bool m_tabletCancelled = false;
+    bool m_hasLastStrokeCanvasPos = false;
+    double m_lastStrokeCanvasX = 0.0;
+    double m_lastStrokeCanvasY = 0.0;
+    uint32_t m_lastStrokeDev = kDevMouse;
     bool m_touchActive = false;
     bool m_touchStrokeActive = false;
     bool m_touchGestureActive = false;

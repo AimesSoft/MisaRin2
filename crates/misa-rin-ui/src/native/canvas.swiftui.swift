@@ -221,6 +221,9 @@ private func misarin_bridge_text_is_editing() -> Int32
 @_silgen_name("misarin_bridge_is_scene3d_camera_dragging")
 private func misarin_bridge_is_scene3d_camera_dragging() -> Int32
 
+@_silgen_name("misarin_bridge_is_freehand_stroke_active")
+private func misarin_bridge_is_freehand_stroke_active() -> Int32
+
 @_silgen_name("misarin_bridge_text_insert")
 private func misarin_bridge_text_insert(
     _ utf8Ptr: UnsafePointer<UInt8>?,
@@ -5373,6 +5376,9 @@ private final class MacCanvasSurfaceView: NSView {
     private var toolPanning = false
     private var toolRotating = false
     private var pointerDown = false
+    private var rightPointerDown = false
+    private var lastContactCanvasPoint: CGPoint?
+    private var lastContactDeviceType: UInt32 = BridgeDeviceType.mouse
     private var lastPanPoint: CGPoint = .zero
     private var rotateStartDeg: Double = 0.0
     private var rotateDragAccumRad: Double = 0.0
@@ -5603,15 +5609,42 @@ private final class MacCanvasSurfaceView: NSView {
             detachScreenObserver()
             detachKeyMonitor()
             if pointerDown {
-                _ = misarin_bridge_pointer_event(BridgePointerKind.cancel, 0, 0, 0, 0, 0,
-                    activeStrokeIsStylus ? BridgeDeviceType.stylus : BridgeDeviceType.mouse,
-                    0, ProcessInfo.processInfo.systemUptime * 1000.0)
+                let nowMs = ProcessInfo.processInfo.systemUptime * 1000.0
+                if misarin_bridge_is_freehand_stroke_active() != 0,
+                   let lastPt = lastContactCanvasPoint {
+                    _ = misarin_bridge_pointer_event(
+                        BridgePointerKind.up,
+                        Double(lastPt.x),
+                        Double(lastPt.y),
+                        0.0,
+                        0.0,
+                        0.0,
+                        lastContactDeviceType,
+                        0,
+                        nowMs
+                    )
+                } else {
+                    _ = misarin_bridge_pointer_event(
+                        BridgePointerKind.cancel,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        activeStrokeIsStylus ? BridgeDeviceType.stylus : BridgeDeviceType.mouse,
+                        0,
+                        nowMs
+                    )
+                }
             }
             spacePressed = false
             middlePanning = false
             toolPanning = false
             toolRotating = false
             pointerDown = false
+            rightPointerDown = false
+            lastContactCanvasPoint = nil
+            lastContactDeviceType = BridgeDeviceType.mouse
             pendingPanDx = 0.0
             pendingPanDy = 0.0
             pendingDirectZoomFactor = 1.0
@@ -6336,8 +6369,12 @@ private final class MacCanvasSurfaceView: NSView {
         let mods = modifierMask(for: event)
         let tsMs = event.timestamp * 1000.0
         if kind == BridgePointerKind.down || kind == BridgePointerKind.move {
+            lastContactCanvasPoint = canvasPt
+            lastContactDeviceType = dev
             lastDispatchTsMs = tsMs
             lastDispatchUptimeMs = ProcessInfo.processInfo.systemUptime * 1000.0
+        } else if kind == BridgePointerKind.up || kind == BridgePointerKind.cancel {
+            lastContactCanvasPoint = nil
         }
         let changed = misarin_bridge_pointer_event_ext(
             kind,
@@ -6562,6 +6599,7 @@ private final class MacCanvasSurfaceView: NSView {
 
     override func rightMouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        rightPointerDown = true
         let local = convert(event.locationInWindow, from: nil)
         renderer.hoverViewPoint = hoverPointInPaintArea(local)
         updateCursor()
@@ -6613,6 +6651,7 @@ private final class MacCanvasSurfaceView: NSView {
     }
 
     override func rightMouseUp(with event: NSEvent) {
+        rightPointerDown = false
         let local = convert(event.locationInWindow, from: nil)
         renderer.hoverViewPoint = hoverPointInPaintArea(local)
         updateCursor()
@@ -6688,7 +6727,7 @@ private final class MacCanvasSurfaceView: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
-        guard !pointerDown else { return }
+        guard !pointerDown && !rightPointerDown else { return }
         renderer.hoverViewPoint = nil
         lastHoverInTextBounds = false
         lastHoverInPaintArea = false
@@ -7351,6 +7390,8 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
 
     private var activeTouchOrder: [UITouch] = []
     private var activeStrokeTouch: UITouch?
+    private var lastStrokeCanvasPoint: CGPoint?
+    private var lastStrokeDeviceType: UInt32 = BridgeDeviceType.touch
     private var activeToolTouch: UITouch?
     private var isPencilHoverActive: Bool = false
     private var uiTouchGuardCooldownUntil: TimeInterval = 0.0
@@ -8272,22 +8313,24 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             if renderer.hasMetalBackend {
                 cursorController.sync(renderer: renderer, viewSize: bounds.size)
             }
-            _ = misarin_bridge_pointer_event_pencil(
-                BridgePointerKind.cancel,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                90.0,
-                0.0,
-                BridgeDeviceType.stylus,
-                0,
-                CACurrentMediaTime() * 1000.0
-            )
-            pendingBridgeSync = true
+            if activeStrokeTouch == nil && activeToolTouch == nil && !toolPanning && !toolRotating {
+                _ = misarin_bridge_pointer_event_pencil(
+                    BridgePointerKind.cancel,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    90.0,
+                    0.0,
+                    BridgeDeviceType.stylus,
+                    0,
+                    CACurrentMediaTime() * 1000.0
+                )
+                pendingBridgeSync = true
+            }
             if !renderer.hasMetalBackend {
                 requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
             } else {
@@ -8366,8 +8409,12 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         let azimuthDeg = azimuthDegrees(for: touch)
         let tsMs = touch.timestamp * 1000.0
         if kind == BridgePointerKind.down || kind == BridgePointerKind.move {
+            lastStrokeCanvasPoint = canvasPt
+            lastStrokeDeviceType = dev
             lastDispatchTsMs = tsMs
             lastDispatchMediaMs = CACurrentMediaTime() * 1000.0
+        } else if kind == BridgePointerKind.up || kind == BridgePointerKind.cancel {
+            lastStrokeCanvasPoint = nil
         }
         _ = misarin_bridge_pointer_event_pencil(
             kind,
@@ -8729,7 +8776,29 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             resumeDisplayLink()
         }
         if let stroke = activeStrokeTouch, touches.contains(stroke) {
-            dispatchTouchSample(stroke, kind: BridgePointerKind.cancel, event: event)
+            if stroke.type == .pencil,
+               misarin_bridge_is_freehand_stroke_active() != 0,
+               let lastPt = lastStrokeCanvasPoint {
+                renderer.hoverViewPoint = nil
+                _ = misarin_bridge_pointer_event_pencil(
+                    BridgePointerKind.up,
+                    Double(lastPt.x),
+                    Double(lastPt.y),
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    90.0,
+                    0.0,
+                    lastStrokeDeviceType,
+                    0,
+                    stroke.timestamp * 1000.0
+                )
+                lastStrokeCanvasPoint = nil
+            } else {
+                dispatchTouchSample(stroke, kind: BridgePointerKind.cancel, event: event)
+            }
             activeStrokeTouch = nil
             uiTouchGuardCooldownUntil = CACurrentMediaTime() + Self.uiTouchGuardCooldownDuration
             if renderer.hasMetalBackend {

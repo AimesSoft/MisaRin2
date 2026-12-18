@@ -5,12 +5,14 @@ use super::{Actions, Props, Theme};
 use bern_gtk::{gio, glib};
 use bern_gtk::gtk::{self, cairo, gdk, prelude::*};
 use misa_rin_core::core_state::{
-    DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_STYLUS_ERASER, GESTURE_PINCH_PAN_ROTATE,
+    DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_STYLUS_ERASER, DEVICE_TOUCH, GESTURE_PINCH_PAN_ROTATE,
     MOD_ALT, MOD_SECONDARY, MOD_CTRL, MOD_META, MOD_SHIFT, MOD_SPACE, POINTER_CANCEL, POINTER_DOWN,
     POINTER_HOVER, POINTER_MOVE, POINTER_UP,
 };
 use misa_rin_core::native_bridge;
-use misa_rin_core::native_bridge::gtk_input::{DragInput, EventClock};
+use misa_rin_core::native_bridge::gtk_input::{
+    DragInput, EventClock, StylusCancelAction, StylusContactState, StylusDownAction,
+};
 use misa_rin_core::native_bridge::gtk_input::xi2::PressureHistory;
 use misa_rin_core::text_editor::{
     TEXT_ACTION_BACKSPACE, TEXT_ACTION_CANCEL, TEXT_ACTION_COMMIT, TEXT_ACTION_DECREASE_FONT_SIZE,
@@ -326,10 +328,11 @@ struct CanvasState {
 
     space_pressed: bool,
     modifiers: u32,
-    stylus_active: bool,
+    stylus_contact: StylusContactState,
     stylus_button: u32,
     last_stylus_pressure: f64,
     drag_gesture_active: bool,
+    last_drag_canvas_pos: Option<(f64, f64)>,
     drag_input: DragInput,
     event_clock: EventClock,
     active_drawing: bool,
@@ -420,10 +423,11 @@ impl CanvasState {
             last_dark_ruler_rgb: 0x323232,
             space_pressed: false,
             modifiers: 0,
-            stylus_active: false,
+            stylus_contact: StylusContactState::default(),
             stylus_button: 0,
             last_stylus_pressure: 0.0,
             drag_gesture_active: false,
+            last_drag_canvas_pos: None,
             drag_input: DragInput::default(),
             event_clock: EventClock::default(),
             active_drawing: false,
@@ -476,15 +480,44 @@ impl CanvasState {
     }
 
     fn is_ui_touch_guard_active(&self) -> bool {
+        let live_drawing = self.active_drawing && !self.stylus_contact.is_cancelled();
         self.block_ui_touch_while_drawing
-            && (self.stylus_active
-                || self.active_drawing
+            && (self.stylus_contact.is_live_contact()
+                || live_drawing
                 || self.view_panning
                 || self.view_rotating
                 || self.pen_hover_active
                 || self
                     .ui_touch_guard_cooldown_until
                     .is_some_and(|t| Instant::now() < t))
+    }
+
+    /// Commits a freehand stylus stroke suspended across a GTK gesture cancel
+    /// using its true last contact coordinate (never `(0, 0)` or hover pos).
+    fn finalize_cancelled_stylus_stroke(&mut self, root_widget: &impl IsA<gtk::Widget>) -> bool {
+        let Some(fin) = self.stylus_contact.take_cancelled_finalization() else {
+            return false;
+        };
+        self.active_drawing = false;
+        self.stylus_button = 0;
+        self.last_stylus_pressure = 0.0;
+        self.arm_ui_touch_guard_cooldown();
+        let ts = self.now_ms();
+        if native_bridge::dispatch_pointer_event(
+            POINTER_UP,
+            fin.canvas_x,
+            fin.canvas_y,
+            0.0,
+            0.0,
+            0.0,
+            fin.device_type,
+            self.current_modifiers(),
+            ts,
+        ) {
+            self.sync_metadata_from_bridge(false);
+        }
+        self.sync_widget_cursor(root_widget);
+        true
     }
 
     fn has_active_text_preedit(&self) -> bool {
@@ -756,7 +789,7 @@ impl CanvasState {
                 // (the rulers still show the default cursor) so it does not sit on top
                 // of the tool cursor.
                 let on_canvas = self.hover_view_pos.is_some()
-                    || self.active_drawing
+                    || (self.active_drawing && !self.stylus_contact.is_cancelled())
                     || self
                         .overlay
                         .as_ref()
@@ -3498,24 +3531,109 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let im_c = im.clone();
         stylus.connect_down(move |g, x, y| {
             widgets_c.grab_focus();
+            {
+                let mut st = state.borrow_mut();
+                match st.stylus_contact.down_action() {
+                    StylusDownAction::IgnoreDuplicate => return,
+                    StylusDownAction::StartStroke => {}
+                    StylusDownAction::ResumeCancelledStroke => {
+                        if !native_bridge::is_freehand_stroke_active() {
+                            st.stylus_contact.reset();
+                            st.active_drawing = false;
+                            st.stylus_button = 0;
+                            st.last_stylus_pressure = 0.0;
+                        } else {
+                            // The stylus gesture was cancelled while the pen crossed
+                            // outside the canvas/window surface, and the pen re-entered
+                            // while still pressed. Resume the same stroke cleanly.
+                            g.set_state(gtk::EventSequenceState::Claimed);
+                            st.stylus_contact.resume_cancelled();
+                            st.pen_hover_active = true;
+                            let vw = widgets_c.width() as f64;
+                            let vh = widgets_c.height() as f64;
+                            st.hover_view_pos = hover_pos_in_paint_area(x, y, vw, vh);
+                            st.last_drag_x = x;
+                            st.last_drag_y = y;
+                            let is_eraser = g
+                                .device_tool()
+                                .is_some_and(|t| t.tool_type() == gdk::DeviceToolType::Eraser);
+                            let dev = if is_eraser {
+                                DEVICE_STYLUS_ERASER
+                            } else {
+                                DEVICE_STYLUS
+                            };
+                            let mut mods = st.current_modifiers();
+                            if st.stylus_button == 3 {
+                                mods |= MOD_ALT | MOD_SECONDARY;
+                            }
+                            let (cx, cy) = st.view_to_canvas(x, y, vw, vh);
+                            st.hover_canvas_pos = Some((cx, cy));
+                            st.stylus_contact.record_contact(cx, cy, dev);
+                            let pressure = if st.stylus_pressure_enabled {
+                                match g.axis(gdk::AxisUse::Pressure) {
+                                    Some(raw_p) if raw_p.is_finite() => {
+                                        let p = raw_p.clamp(0.0, 1.0);
+                                        st.last_stylus_pressure = p;
+                                        p
+                                    }
+                                    _ => st.last_stylus_pressure,
+                                }
+                            } else {
+                                1.0
+                            };
+                            let tx = g.axis(gdk::AxisUse::Xtilt).unwrap_or(0.0).clamp(-1.0, 1.0);
+                            let ty = g.axis(gdk::AxisUse::Ytilt).unwrap_or(0.0).clamp(-1.0, 1.0);
+                            let barrel_rot = g
+                                .axis(gdk::AxisUse::Rotation)
+                                .map(normalize_gdk_rotation_deg)
+                                .unwrap_or(0.0);
+                            let now = st.now_ms();
+                            let ts = st
+                                .event_clock
+                                .sample(g.current_event_time(), now)
+                                .unwrap_or(now);
+                            if native_bridge::dispatch_pointer_event_ext(
+                                POINTER_MOVE,
+                                cx,
+                                cy,
+                                pressure,
+                                tx,
+                                ty,
+                                barrel_rot,
+                                dev,
+                                mods,
+                                ts,
+                            ) {
+                                st.pending_sync = true;
+                            }
+                            st.pending_dirty.canvas = true;
+                            st.pending_dirty.rulers = true;
+                            st.sync_widget_cursor(&widgets_c.root);
+                            return;
+                        }
+                    }
+                }
+            }
             if x < RULER_SIZE || y < RULER_SIZE {
                 return;
             }
             g.set_state(gtk::EventSequenceState::Claimed);
             let mut st = state.borrow_mut();
-            if st.stylus_active {
-                return;
-            }
             let btn = controller_event_button(g);
-            st.stylus_active = true;
+            let is_eraser = g
+                .device_tool()
+                .is_some_and(|t| t.tool_type() == gdk::DeviceToolType::Eraser);
+            let dev = if is_eraser {
+                DEVICE_STYLUS_ERASER
+            } else {
+                DEVICE_STYLUS
+            };
+            st.stylus_contact.begin(dev);
             st.pen_hover_active = true;
             st.stylus_button = btn;
             st.hover_view_pos = Some((x, y));
             st.last_drag_x = x;
             st.last_drag_y = y;
-            let is_eraser = g
-                .device_tool()
-                .is_some_and(|t| t.tool_type() == gdk::DeviceToolType::Eraser);
             let mods_base = st.current_modifiers();
             let alt_held = btn == 3 || (mods_base & MOD_ALT) != 0;
 
@@ -3551,6 +3669,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             let (cx, cy) =
                 st.view_to_canvas(x, y, widgets_c.width() as f64, widgets_c.height() as f64);
             st.hover_canvas_pos = Some((cx, cy));
+            st.stylus_contact.record_contact(cx, cy, dev);
             // When GTK/Wayland omits the Pressure axis on initial down, pass 0.0 (not 1.0)
             // so CoreState's deferred start stamp waits for the first real pressure sample
             // instead of baking a full-width blob.
@@ -3566,11 +3685,6 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 .axis(gdk::AxisUse::Rotation)
                 .map(normalize_gdk_rotation_deg)
                 .unwrap_or(0.0);
-            let dev = if is_eraser {
-                DEVICE_STYLUS_ERASER
-            } else {
-                DEVICE_STYLUS
-            };
             let ts = st.now_ms();
             st.event_clock.begin(g.current_event_time(), ts);
             st.active_drawing = true;
@@ -3602,9 +3716,10 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let widgets_c = widgets.clone();
         stylus.connect_motion(move |g, x, y| {
             let mut st = state.borrow_mut();
-            if !st.stylus_active {
+            if !st.stylus_contact.touch_motion() {
                 return;
             }
+            st.pen_hover_active = true;
             st.hover_view_pos = Some((x, y));
             if st.view_panning {
                 let dx = x - st.last_drag_x;
@@ -3765,6 +3880,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
 
             let (cx, cy) = st.view_to_canvas(x, y, view_w, view_h);
             st.hover_canvas_pos = Some((cx, cy));
+            st.stylus_contact.record_contact(cx, cy, dev);
             let pressure = if st.stylus_pressure_enabled {
                 match g.axis(gdk::AxisUse::Pressure) {
                     Some(raw_p) if raw_p.is_finite() => {
@@ -3814,11 +3930,13 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let im_c = im.clone();
         stylus.connect_up(move |g, x, y| {
             let mut st = state.borrow_mut();
-            if !st.stylus_active {
+            if !st.stylus_contact.is_active() {
                 return;
             }
+            let was_cancelled = st.stylus_contact.is_cancelled();
+            let saved_contact_pos = st.stylus_contact.last_canvas_pos();
             let btn = st.stylus_button;
-            st.stylus_active = false;
+            st.stylus_contact.finish_up();
             st.stylus_button = 0;
             st.active_drawing = false;
             st.arm_ui_touch_guard_cooldown();
@@ -3848,7 +3966,11 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 widgets_c.apply_dirty(&mut st);
                 return;
             }
-            let (cx, cy) = st.view_to_canvas(x, y, vw, vh);
+            let (cx, cy) = if was_cancelled {
+                saved_contact_pos.unwrap_or_else(|| st.view_to_canvas(x, y, vw, vh))
+            } else {
+                st.view_to_canvas(x, y, vw, vh)
+            };
             let is_eraser = g
                 .device_tool()
                 .is_some_and(|t| t.tool_type() == gdk::DeviceToolType::Eraser);
@@ -3896,12 +4018,35 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
     {
         let state = state.clone();
         let widgets_c = widgets.clone();
+        stylus.connect_proximity(move |_g, _x, _y| {
+            let mut st = state.borrow_mut();
+            if st.finalize_cancelled_stylus_stroke(&widgets_c.root) {
+                widgets_c.apply_dirty(&mut st);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let widgets_c = widgets.clone();
         stylus.connect_cancel(move |g, _seq| {
             let mut st = state.borrow_mut();
-            if !st.stylus_active {
+            if !st.stylus_contact.is_active() {
                 return;
             }
-            st.stylus_active = false;
+            let keep_stroke_alive = native_bridge::is_freehand_stroke_active()
+                && !st.view_panning
+                && !st.view_rotating
+                && st.stylus_button == 1;
+            if st.stylus_contact.cancel(keep_stroke_alive) == StylusCancelAction::KeepStrokeAlive {
+                // Keep the active freehand stroke alive across a cancelled gesture
+                // (e.g. pen tip leaving and re-entering the canvas/window surface).
+                // Re-entering while pressed (`down`/`motion`) resumes it; lifting
+                // (`up`, hover `proximity`, mouse/touch takeover, tool change, or
+                // unmap) finalizes it at the last contact coordinate.
+                st.arm_ui_touch_guard_cooldown();
+                st.sync_widget_cursor(&widgets_c.root);
+                return;
+            }
             st.stylus_button = 0;
             st.active_drawing = false;
             st.arm_ui_touch_guard_cooldown();
@@ -3955,12 +4100,17 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let im_c = im.clone();
         text_click.connect_pressed(move |g, n_press, x, y| {
             let mut st = state.borrow_mut();
+            if st.stylus_contact.is_cancelled() {
+                if st.finalize_cancelled_stylus_stroke(&widgets_c.root) {
+                    widgets_c.apply_dirty(&mut st);
+                }
+            }
             if n_press <= 1 {
                 st.text_multiclick_active = false;
                 return;
             }
             if !native_bridge::text_is_editing()
-                || st.stylus_active
+                || st.stylus_contact.is_live_contact()
                 || controller_event_is_stylus(g)
                 || x < RULER_SIZE
                 || y < RULER_SIZE
@@ -3978,7 +4128,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             if is_touch
                 && (!st.touch_drawing_enabled
                     || (st.block_ui_touch_while_drawing
-                        && (st.stylus_active || st.pen_hover_active)))
+                        && (st.stylus_contact.is_live_contact() || st.pen_hover_active)))
             {
                 st.text_multiclick_active = false;
                 g.set_state(gtk::EventSequenceState::Denied);
@@ -4056,7 +4206,14 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 return;
             }
             let mut st = state.borrow_mut();
-            if st.stylus_active || st.text_multiclick_active {
+            if st.stylus_contact.is_cancelled() {
+                // Pen lifted outside the canvas and the user switched to mouse/touch.
+                // Commit the suspended stroke cleanly instead of locking input.
+                if st.finalize_cancelled_stylus_stroke(&widgets_c.root) {
+                    widgets_c.apply_dirty(&mut st);
+                }
+            }
+            if st.stylus_contact.is_live_contact() || st.text_multiclick_active {
                 return;
             }
             let source = g.current_event_device().map(|d| d.source());
@@ -4065,7 +4222,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                     .is_some_and(|ev| ev.event_type() == gdk::EventType::TouchBegin);
             if touch
                 && st.block_ui_touch_while_drawing
-                && (st.stylus_active || st.pen_hover_active)
+                && (st.stylus_contact.is_live_contact() || st.pen_hover_active)
             {
                 g.set_state(gtk::EventSequenceState::Denied);
                 return;
@@ -4131,6 +4288,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 widgets_c.height() as f64,
             );
             st.hover_canvas_pos = Some((cx, cy));
+            st.last_drag_canvas_pos = Some((cx, cy));
             let ts = st.now_ms();
             st.event_clock.begin(g.current_event_time(), ts);
             st.drag_gesture_active = true;
@@ -4162,7 +4320,10 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let widgets_c = widgets.clone();
         drag.connect_drag_update(move |g, off_x, off_y| {
             let mut st = state.borrow_mut();
-            if st.stylus_active || st.text_multiclick_active || !st.drag_gesture_active {
+            if st.stylus_contact.is_live_contact()
+                || st.text_multiclick_active
+                || !st.drag_gesture_active
+            {
                 return;
             }
             let x = st.drag_start_x + off_x;
@@ -4270,6 +4431,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             let (dev, pressure, tx, ty) = st.drag_sample(g, false);
             let (cx, cy) = st.view_to_canvas(x, y, vw, vh);
             st.hover_canvas_pos = Some((cx, cy));
+            st.last_drag_canvas_pos = Some((cx, cy));
             let ts = st.event_ms(g.current_event_time());
             changed |= native_bridge::dispatch_pointer_event(
                 POINTER_MOVE,
@@ -4299,7 +4461,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let im_c = im.clone();
         drag.connect_drag_end(move |g, off_x, off_y| {
             let mut st = state.borrow_mut();
-            if st.stylus_active {
+            if st.stylus_contact.is_live_contact() {
                 return;
             }
             let x = st.drag_start_x + off_x;
@@ -4309,6 +4471,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             if st.text_multiclick_active {
                 st.text_multiclick_active = false;
                 st.drag_gesture_active = false;
+                st.last_drag_canvas_pos = None;
                 st.active_drawing = false;
                 st.hover_view_pos = hover_pos_in_paint_area(x, y, vw, vh);
                 if st.hover_view_pos.is_none() {
@@ -4321,6 +4484,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 return;
             }
             st.drag_gesture_active = false;
+            st.last_drag_canvas_pos = None;
             st.active_drawing = false;
             st.arm_ui_touch_guard_cooldown();
             st.hover_view_pos = hover_pos_in_paint_area(x, y, vw, vh);
@@ -4376,7 +4540,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let widgets_c = widgets.clone();
         drag.connect_cancel(move |g, _seq| {
             let mut st = state.borrow_mut();
-            if st.stylus_active || !st.drag_gesture_active {
+            if st.stylus_contact.is_live_contact() || !st.drag_gesture_active {
                 return;
             }
             st.text_multiclick_active = false;
@@ -4384,7 +4548,8 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             st.active_drawing = false;
             st.arm_ui_touch_guard_cooldown();
             st.hover_view_pos = None;
-            let (cx, cy) = st.hover_canvas_pos.take().unwrap_or((0.0, 0.0));
+            let fallback_pos = st.hover_canvas_pos.take().unwrap_or((0.0, 0.0));
+            let (cx, cy) = st.last_drag_canvas_pos.take().unwrap_or(fallback_pos);
             if st.view_panning || st.view_rotating {
                 st.view_panning = false;
                 st.view_rotating = false;
@@ -4398,8 +4563,13 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             let (dev, _pressure, tx, ty) = st.drag_sample(g, true);
             let mods = st.current_modifiers();
             let ts = st.now_ms();
+            let ptr_kind = if dev != DEVICE_TOUCH && native_bridge::is_freehand_stroke_active() {
+                POINTER_UP
+            } else {
+                POINTER_CANCEL
+            };
             if native_bridge::dispatch_pointer_event(
-                POINTER_CANCEL,
+                ptr_kind,
                 cx,
                 cy,
                 0.0,
@@ -4485,7 +4655,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             st.hover_view_pos = None;
             st.hover_canvas_pos = None;
             if !st.active_drawing
-                && !st.stylus_active
+                && !st.stylus_contact.is_active()
                 && !st.drag_gesture_active
                 && !st.view_panning
                 && !st.view_rotating
@@ -5267,16 +5437,42 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             }
             {
                 let mut s = state_unmap.borrow_mut();
+                if s.stylus_contact.is_cancelled() {
+                    let _ = s.finalize_cancelled_stylus_stroke(w);
+                } else if s.active_drawing && !s.view_panning && !s.view_rotating {
+                    let (cx, cy, dev) = if s.stylus_contact.is_active() {
+                        let (cx, cy) = s.stylus_contact.last_canvas_pos().unwrap_or((0.0, 0.0));
+                        (cx, cy, s.stylus_contact.last_device())
+                    } else {
+                        let (cx, cy) = s
+                            .last_drag_canvas_pos
+                            .or(s.hover_canvas_pos)
+                            .unwrap_or((0.0, 0.0));
+                        (cx, cy, DEVICE_MOUSE)
+                    };
+                    let ptr_kind = if native_bridge::is_freehand_stroke_active() {
+                        POINTER_UP
+                    } else {
+                        POINTER_CANCEL
+                    };
+                    let ts = s.now_ms();
+                    let _ = native_bridge::dispatch_pointer_event(
+                        ptr_kind, cx, cy, 0.0, 0.0, 0.0, dev, 0, ts,
+                    );
+                }
                 s.space_pressed = false;
                 s.view_panning = false;
                 s.view_rotating = false;
                 s.rotate_last_angle = None;
                 s.active_drawing = false;
-                s.stylus_active = false;
+                s.stylus_contact.reset();
+                s.stylus_button = 0;
+                s.last_stylus_pressure = 0.0;
                 s.pen_hover_active = false;
                 s.ui_touch_guard_cooldown_until = None;
                 s.blocked_touch_sequences.clear();
                 s.drag_gesture_active = false;
+                s.last_drag_canvas_pos = None;
                 s.hover_view_pos = None;
                 s.hover_canvas_pos = None;
                 s.text_multiclick_active = false;
@@ -5359,10 +5555,23 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 st.canvas_filter_mode = next_filter;
                 st.pending_dirty.canvas = true;
             }
+            let prev_tool = st.overlay.as_ref().map(|o| o.active_tool.clone());
             let rev = (props.revision)();
             let changed = rev != st.last_prop_rev;
             st.last_prop_rev = rev;
             st.sync_metadata_from_bridge(changed || view_prop_changed);
+            if st.stylus_contact.is_cancelled() {
+                let next_tool = st.overlay.as_ref().map(|o| o.active_tool.as_str());
+                let tool_changed = prev_tool.as_deref() != next_tool;
+                if !native_bridge::is_freehand_stroke_active() {
+                    st.stylus_contact.reset();
+                    st.active_drawing = false;
+                    st.stylus_button = 0;
+                    st.last_stylus_pressure = 0.0;
+                } else if tool_changed {
+                    let _ = st.finalize_cancelled_stylus_stroke(&widgets_c.root);
+                }
+            }
             if st.sync_text_editing_state(&widgets_c.root, &im_c) {
                 st.pending_dirty.overlay = true;
             }
@@ -5411,7 +5620,10 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             if lw >= 1 && lh >= 1 {
                 st.report_viewport_size_if_needed(lw as f64, lh as f64);
             }
-            if st.active_drawing && st.active_tool_is("spray") {
+            if st.active_drawing
+                && !st.stylus_contact.is_cancelled()
+                && st.active_tool_is("spray")
+            {
                 let ts = st.now_ms();
                 if native_bridge::dispatch_spray_tick(ts) {
                     st.pending_sync = true;

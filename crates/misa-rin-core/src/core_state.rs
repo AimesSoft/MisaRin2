@@ -4551,6 +4551,26 @@ impl CoreState {
         self.thumb_debouncer.is_stroke_active()
     }
 
+    /// Returns true only when an active freehand paint / selection-pen stroke is
+    /// in progress (excluding brush resize, free transform, perspective/3D drags,
+    /// eyedropper, and preview-based shape/selection/vector/curve/text tools).
+    pub fn is_freehand_stroke_active(&self) -> bool {
+        self.brush_resize.is_none()
+            && self.scene3d_camera_drag.is_none()
+            && self.scene3d_gizmo_drag.is_none()
+            && self
+                .active_doc()
+                .free_transform
+                .as_ref()
+                .is_none_or(|ft| ft.state.active_handle().is_none())
+            && self.active_doc().perspective.active_handle().is_none()
+            && self
+                .active_doc()
+                .active_stroke
+                .as_ref()
+                .is_some_and(|s| s.is_freehand_paint)
+    }
+
     /// Stable string identifier for `CanvasTool` exported in `overlay_json`.
     pub fn active_tool_id(tool: &CanvasTool) -> &'static str {
         match tool {
@@ -8719,6 +8739,7 @@ impl CoreState {
         self.stylus_sample_count = self.stylus_sample_count.saturating_add(1);
 
         if let Some(result) = self.handle_brush_resize(kind, Point2::new(x, y), device_type, modifiers) {
+            crate::native_bridge::sync_freehand_stroke_active_flag(self.is_freehand_stroke_active());
             return result;
         }
 
@@ -9120,6 +9141,12 @@ impl CoreState {
             _ => false,
         };
 
+        if kind == POINTER_DOWN {
+            if let Some(session) = self.active_doc_mut().active_stroke.as_mut() {
+                session.is_freehand_paint = stroke_recordable_tool;
+            }
+        }
+
         // Start stroke capture ONLY after `pointer_down_impl` confirmed an active drawing stroke
         // (avoids false captures during Free Transform, perspective handle drags, 3D camera/gizmo
         // drags, locked/text layer rejections, or out-of-selection clicks).
@@ -9287,6 +9314,7 @@ impl CoreState {
         if should_wake_ui {
             self.bridge_mutated = true;
         }
+        crate::native_bridge::sync_freehand_stroke_active_flag(self.is_freehand_stroke_active());
         (changed, should_wake_ui, overlay_changed)
     }
 
@@ -9395,6 +9423,7 @@ impl CoreState {
         ActiveStrokeSession {
             layer_id,
             is_erase,
+            is_freehand_paint: false,
             last_point: start_pt,
             last_radius: start_r,
             last_timestamp_ms: timestamp_ms,

@@ -58,6 +58,7 @@ static REF_TRAILING_SCHEDULED: AtomicBool = AtomicBool::new(false);
 const REF_WAKE_THROTTLE_MS: u64 = 60;
 static BRIDGE_TEXT_EDITING: AtomicBool = AtomicBool::new(false);
 static SCENE3D_CAMERA_DRAGGING: AtomicBool = AtomicBool::new(false);
+static FREEHAND_STROKE_ACTIVE: AtomicBool = AtomicBool::new(false);
 static DARK_CANVAS_BG_RGB: AtomicU32 = AtomicU32::new(0x0028_2828);
 static DARK_RULER_BG_RGB: AtomicU32 = AtomicU32::new(0x0032_3232);
 static BRIDGE_EPOCH: OnceLock<MonotonicInstant> = OnceLock::new();
@@ -228,6 +229,8 @@ pub fn register_core(core: Arc<Mutex<CoreState>>) {
     PERF_WAKE_PENDING.store(false, Ordering::Release);
     STROKE_LATENCY_DIRTY.store(false, Ordering::Release);
     sync_text_editing_flag_value(text_editing);
+    sync_scene3d_camera_dragging_flag(false);
+    sync_freehand_stroke_active_flag(false);
     set_has_live_canvas_ref(has_live_ref);
     GESTURE_UI_SYNC_NEEDED.store(false, Ordering::Release);
     *core_slot()
@@ -277,6 +280,18 @@ pub(crate) fn sync_scene3d_camera_dragging_flag(active: bool) {
 #[inline]
 pub fn is_scene3d_camera_dragging() -> bool {
     SCENE3D_CAMERA_DRAGGING.load(Ordering::Acquire)
+}
+
+/// Lock-free update of the active freehand paint stroke flag.
+#[inline]
+pub(crate) fn sync_freehand_stroke_active_flag(active: bool) {
+    FREEHAND_STROKE_ACTIVE.store(active, Ordering::Release);
+}
+
+/// Lock-free check whether a freehand paint / selection-pen stroke is currently active.
+#[inline]
+pub fn is_freehand_stroke_active() -> bool {
+    FREEHAND_STROKE_ACTIVE.load(Ordering::Acquire)
 }
 
 /// Synchronize the lock-free darkroom canvas & ruler RGB caches from `dark_brightness`.
@@ -772,6 +787,7 @@ pub fn dispatch_pointer_event_pencil(
         sync_scene3d_camera_dragging_flag(
             guard.scene3d_camera_drag.is_some() || guard.scene3d_gizmo_drag.is_some(),
         );
+        sync_freehand_stroke_active_flag(guard.is_freehand_stroke_active());
         (
             changed,
             should_wake_ui,
@@ -2145,6 +2161,13 @@ pub extern "C" fn misarin_bridge_text_is_editing() -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn misarin_bridge_is_scene3d_camera_dragging() -> i32 {
     if is_scene3d_camera_dragging() { 1 } else { 0 }
+}
+
+/// Lock-free check whether a freehand paint / selection-pen stroke is currently active.
+/// Returns `1` when active, `0` otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn misarin_bridge_is_freehand_stroke_active() -> i32 {
+    if is_freehand_stroke_active() { 1 } else { 0 }
 }
 
 /// Insert committed UTF-8 text into the active canvas text editing session.
@@ -4791,6 +4814,11 @@ pub mod wasm_bridge {
         #[wasm_bindgen(js_name = "isScene3dCameraDragging")]
         pub fn is_scene3d_camera_dragging(&self) -> bool {
             super::is_scene3d_camera_dragging()
+        }
+
+        #[wasm_bindgen(js_name = "isFreehandStrokeActive")]
+        pub fn is_freehand_stroke_active(&self) -> bool {
+            super::is_freehand_stroke_active()
         }
 
         #[wasm_bindgen(js_name = "textInsert")]

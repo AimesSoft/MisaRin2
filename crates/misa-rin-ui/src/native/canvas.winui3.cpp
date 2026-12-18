@@ -110,6 +110,7 @@ void     misarin_bridge_set_render_backend(
 );
 int32_t  misarin_bridge_text_is_editing();
 int32_t  misarin_bridge_is_scene3d_camera_dragging();
+int32_t  misarin_bridge_is_freehand_stroke_active();
 int32_t  misarin_bridge_text_insert(uint8_t const* utf8_ptr, size_t utf8_len);
 int32_t  misarin_bridge_text_set_preedit(
     uint8_t const* utf8_ptr,
@@ -502,6 +503,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     bool spacePressed = false;
     uint32_t activePointerId = 0;
     uint32_t activePointerDev = kDevMouse;
+    uint32_t activePointerDeviceType = kDevMouse;
     double lastPanX = 0.0;
     double lastPanY = 0.0;
     double rotateStartDeg = 0.0;
@@ -512,6 +514,9 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     double lastStrokeViewY = 0.0;
     double lastStrokePressure = 1.0;
     bool hasLastStrokePt = false;
+    bool hasLastContactCanvasPos = false;
+    double lastContactCanvasX = 0.0;
+    double lastContactCanvasY = 0.0;
     double lastDispatchTsMs = 0.0;
     double lastDispatchNowMs = 0.0;
 
@@ -4797,6 +4802,19 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         UiViewToCanvas(pos.X, pos.Y, cx, cy);
         uiCursorCanvasX = cx;
         uiCursorCanvasY = cy;
+        if (kind == kPtrDown) {
+            activePointerDeviceType = dev;
+        }
+        if (kind == kPtrDown || kind == kPtrMove) {
+            lastContactCanvasX = cx;
+            lastContactCanvasY = cy;
+            hasLastContactCanvasPos = true;
+            if (kind == kPtrMove) {
+                activePointerDeviceType = dev;
+            }
+        } else if (kind == kPtrUp || kind == kPtrCancel) {
+            hasLastContactCanvasPos = false;
+        }
 
         double tiltX = (std::clamp)(static_cast<double>(pprops.XTilt()) / 90.0, -1.0, 1.0);
         double tiltY = (std::clamp)(static_cast<double>(pprops.YTilt()) / 90.0, -1.0, 1.0);
@@ -5338,17 +5356,47 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     }
 
     void DetachAllOnUnloaded() {
+        bool wasPointerDown = pointerDown;
+        uint32_t devType = activePointerDeviceType;
+        bool shouldCommitFreehand =
+            wasPointerDown &&
+            misarin_bridge_is_freehand_stroke_active() != 0 &&
+            hasLastContactCanvasPos;
+        double endX = lastContactCanvasX;
+        double endY = lastContactCanvasY;
         bool wasCursorHidden = uiCursorHidden;
         spacePressed = false;
         middlePanning = false;
         toolPanning = false;
         toolRotating = false;
         pointerDown = false;
+        lastStrokeTs = 0;
+        lastStrokePressure = 1.0;
+        hasLastStrokePt = false;
+        hasLastContactCanvasPos = false;
         uiPenHoverActive = false;
         uiGuardCooldownUntilMs = 0.0;
         activePointerDev = kDevMouse;
+        activePointerDeviceType = kDevMouse;
         uiHoverValid = false;
         uiCursorHidden = false;
+        {
+            SrwGuard g(sharedLock);
+            shared.pointerDown = false;
+            shared.isSpraying = false;
+            shared.hoverValid = false;
+        }
+        if (wasPointerDown) {
+            if (shouldCommitFreehand) {
+                misarin_bridge_pointer_event(
+                    kPtrUp, endX, endY, 0.0, 0.0, 0.0, devType, 0, NowMs()
+                );
+            } else {
+                misarin_bridge_pointer_event(
+                    kPtrCancel, 0.0, 0.0, 0.0, 0.0, 0.0, devType, 0, NowMs()
+                );
+            }
+        }
         if (wasCursorHidden) {
 #if BERN_WINUI
             lastAppliedCursorShape = static_cast<int>(winrt::Microsoft::UI::Input::InputSystemCursorShape::Arrow);
@@ -5645,6 +5693,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
 
         state->lastStrokeTs = 0;
         state->hasLastStrokePt = false;
+        state->hasLastContactCanvasPos = false;
 
         // Multi-click detection (double-click = word, triple-click = line/column, quad-click = select all)
         // during active canvas text editing.
@@ -5685,6 +5734,11 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         state->pointerDown = true;
         state->activePointerId = e.Pointer().PointerId();
         state->activePointerDev = baseDev;
+        state->activePointerDeviceType =
+            (baseDev == CanvasSurfaceState::kDevStylus && pprops.IsEraser())
+                ? CanvasSurfaceState::kDevStylusEraser
+                : baseDev;
+        state->hasLastContactCanvasPos = false;
         {
             CanvasSurfaceState::SrwGuard g(state->sharedLock);
             state->shared.pointerDown = true;
@@ -5847,6 +5901,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         }
         if (state->pointerDown && e.Pointer().PointerId() == state->activePointerId) {
             state->pointerDown = false;
+            state->hasLastContactCanvasPos = false;
             state->RefreshUiTouchGuardCooldown();
             {
                 CanvasSurfaceState::SrwGuard g(state->sharedLock);
@@ -5887,14 +5942,34 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             state->SyncNavOverlayHiddenToShared(true);
         }
         if (state->pointerDown) {
+            uint32_t devType = state->activePointerDeviceType;
+            bool shouldCommitFreehand =
+                baseDev != CanvasSurfaceState::kDevTouch &&
+                devType != CanvasSurfaceState::kDevTouch &&
+                misarin_bridge_is_freehand_stroke_active() != 0 &&
+                state->hasLastContactCanvasPos;
+            double endX = state->lastContactCanvasX;
+            double endY = state->lastContactCanvasY;
             state->pointerDown = false;
+            state->lastStrokeTs = 0;
+            state->lastStrokePressure = 1.0;
+            state->hasLastStrokePt = false;
+            state->hasLastContactCanvasPos = false;
             {
                 CanvasSurfaceState::SrwGuard g(state->sharedLock);
                 state->shared.pointerDown = false;
                 state->shared.isSpraying = false;
                 state->shared.hoverValid = false;
             }
-            state->DispatchSinglePoint(CanvasSurfaceState::kPtrCancel, e, e.GetCurrentPoint(state->panel));
+            if (shouldCommitFreehand) {
+                misarin_bridge_pointer_event(
+                    CanvasSurfaceState::kPtrUp, endX, endY, 0.0, 0.0, 0.0,
+                    devType, 0, CanvasSurfaceState::NowMs()
+                );
+                state->WakeRenderThread();
+            } else {
+                state->DispatchSinglePoint(CanvasSurfaceState::kPtrCancel, e, e.GetCurrentPoint(state->panel));
+            }
         } else {
             CanvasSurfaceState::SrwGuard g(state->sharedLock);
             state->shared.hoverValid = false;
@@ -5918,20 +5993,35 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             state->SyncNavOverlayHiddenToShared(true);
         }
         if (state->pointerDown) {
+            uint32_t devType = state->activePointerDeviceType;
+            bool shouldCommitFreehand =
+                devType != CanvasSurfaceState::kDevTouch &&
+                misarin_bridge_is_freehand_stroke_active() != 0 &&
+                state->hasLastContactCanvasPos;
+            double endX = state->lastContactCanvasX;
+            double endY = state->lastContactCanvasY;
             state->pointerDown = false;
             state->lastStrokeTs = 0;
+            state->lastStrokePressure = 1.0;
             state->hasLastStrokePt = false;
+            state->hasLastContactCanvasPos = false;
             {
                 CanvasSurfaceState::SrwGuard g(state->sharedLock);
                 state->shared.pointerDown = false;
                 state->shared.isSpraying = false;
-                state->shared.renderDirty = true;
             }
-            misarin_bridge_pointer_event(
-                CanvasSurfaceState::kPtrCancel, 0, 0, 0, 0, 0,
-                CanvasSurfaceState::kDevMouse, 0, CanvasSurfaceState::NowMs()
-            );
-            WakeAllConditionVariable(&state->wakeCv);
+            if (shouldCommitFreehand) {
+                misarin_bridge_pointer_event(
+                    CanvasSurfaceState::kPtrUp, endX, endY, 0.0, 0.0, 0.0,
+                    devType, 0, CanvasSurfaceState::NowMs()
+                );
+            } else {
+                misarin_bridge_pointer_event(
+                    CanvasSurfaceState::kPtrCancel, 0.0, 0.0, 0.0, 0.0, 0.0,
+                    devType, 0, CanvasSurfaceState::NowMs()
+                );
+            }
+            state->WakeRenderThread();
         }
         if (wasActive) {
             state->uiHoverValid = false;

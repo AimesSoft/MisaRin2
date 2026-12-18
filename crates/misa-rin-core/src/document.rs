@@ -1022,6 +1022,7 @@ impl PressureSource {
 pub struct ActiveStrokeSession {
     pub layer_id: String,
     pub is_erase: bool,
+    pub is_freehand_paint: bool,
     pub last_point: Point2,
     pub last_radius: f32,
     pub last_timestamp_ms: f64,

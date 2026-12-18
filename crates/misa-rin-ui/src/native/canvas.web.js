@@ -656,6 +656,8 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     activePointerType: "mouse",
     activeStylusDev: DEVICE_MOUSE,
     lastPenPressure: null,
+    lastContactCanvasPos: null,
+    lastContactDev: DEVICE_MOUSE,
     activeDrawing: false,
     viewPanning: false,
     viewRotating: false,
@@ -3089,6 +3091,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
           bridge.pointerEvent(POINTER_CANCEL, 0, 0, 0, 0, 0, DEVICE_TOUCH, 0, nowMs());
           state.activeDrawing = false;
           state.activePointerId = null;
+          state.lastContactCanvasPos = null;
           armUiTouchGuardCooldown();
           state.needsSync = true;
           state.needsGlDraw = true;
@@ -3200,6 +3203,8 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
     const [cx, cy] = viewToCanvas(vx, vy);
     state.hoverCanvasPos = [cx, cy];
+    state.lastContactCanvasPos = [cx, cy];
+    state.lastContactDev = dev;
     state.activeDrawing = true;
     const wasText = activeTool() === "text" || isTextEditing(bridge);
     dispatchPointer(
@@ -3407,6 +3412,8 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
           list.length > 1
             ? baseTs - (list.length - 1 - i) * 0.5
             : baseTs;
+        state.lastContactCanvasPos = [cx, cy];
+        state.lastContactDev = dev;
         dispatchPointer(
           bridge,
           POINTER_MOVE,
@@ -3518,6 +3525,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
     if (state.textMultiClickActive) {
       state.textMultiClickActive = false;
+      state.lastContactCanvasPos = null;
       if (state.activeDrawing) {
         state.activeDrawing = false;
         armUiTouchGuardCooldown();
@@ -3530,6 +3538,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       state.viewPanning = false;
       state.viewRotating = false;
       state.rotateLastAngle = null;
+      state.lastContactCanvasPos = null;
       if (state.activePointerType === "pen" || isStylusDevice(state.activeStylusDev)) {
         state.penHoverActive = false;
       }
@@ -3546,22 +3555,32 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     if (state.activeDrawing) {
       state.activeDrawing = false;
       const savedStylusDev = state.activeStylusDev;
+      const savedPointerType = state.activePointerType;
+      const savedContactPos = state.lastContactCanvasPos;
       state.lastPenPressure = null;
-      if (state.activePointerType === "pen" || isStylusDevice(savedStylusDev)) {
+      state.lastContactCanvasPos = null;
+      if (savedPointerType === "pen" || isStylusDevice(savedStylusDev)) {
         state.penHoverActive = false;
       }
       armUiTouchGuardCooldown();
       if (bridge) {
-        const [cx, cy] = viewToCanvas(vx, vy);
-        const info = pointerDeviceInfo(e, state.activePointerType);
+        const info = pointerDeviceInfo(e, savedPointerType);
         const dev =
           savedStylusDev === DEVICE_STYLUS || savedStylusDev === DEVICE_STYLUS_ERASER
             ? savedStylusDev
             : info.dev;
+        const commitOnCancel =
+          isCancel &&
+          savedPointerType !== "touch" &&
+          dev !== DEVICE_TOUCH &&
+          typeof bridge.isFreehandStrokeActive === "function" &&
+          bridge.isFreehandStrokeActive();
+        const [cx, cy] =
+          commitOnCancel && savedContactPos ? savedContactPos : viewToCanvas(vx, vy);
         const mods = eventModifiers(e, bridge);
         dispatchPointer(
           bridge,
-          isCancel ? POINTER_CANCEL : POINTER_UP,
+          isCancel && !commitOnCancel ? POINTER_CANCEL : POINTER_UP,
           cx,
           cy,
           0,
@@ -3581,8 +3600,89 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     }
   }
 
+  function finalizeInterruptedPointer(bridge, pointerIdOrNull) {
+    if (state.activePointerId === null) return;
+    if (pointerIdOrNull !== null && state.activePointerId !== pointerIdOrNull) return;
+    const interruptedId = state.activePointerId;
+    try {
+      if (container.hasPointerCapture(interruptedId)) {
+        container.releasePointerCapture(interruptedId);
+      }
+    } catch {
+      // Ignore
+    }
+    const wasDrawing = state.activeDrawing;
+    const wasNav = state.viewPanning || state.viewRotating;
+    const savedPointerType = state.activePointerType;
+    const savedStylusDev = state.activeStylusDev;
+    const savedContactPos = state.lastContactCanvasPos;
+    const savedContactDev = state.lastContactDev;
+
+    state.activePointerId = null;
+    state.activeDrawing = false;
+    state.activePointerType = "mouse";
+    state.activeStylusDev = DEVICE_MOUSE;
+    state.lastPenPressure = null;
+    state.lastContactCanvasPos = null;
+    state.lastContactDev = DEVICE_MOUSE;
+    state.textMultiClickActive = false;
+    state.viewPanning = false;
+    state.viewRotating = false;
+    state.rotateLastAngle = null;
+    state.hoverViewPos = null;
+    state.hoverCanvasPos = null;
+    if (savedPointerType === "pen" || isStylusDevice(savedStylusDev)) {
+      state.penHoverActive = false;
+    }
+    if (wasDrawing || wasNav) {
+      armUiTouchGuardCooldown();
+    }
+
+    if (bridge) {
+      if (wasDrawing) {
+        const dev =
+          savedStylusDev === DEVICE_STYLUS || savedStylusDev === DEVICE_STYLUS_ERASER
+            ? savedStylusDev
+            : savedContactDev;
+        const commitFreehand =
+          savedPointerType !== "touch" &&
+          dev !== DEVICE_TOUCH &&
+          typeof bridge.isFreehandStrokeActive === "function" &&
+          bridge.isFreehandStrokeActive();
+        const [cx, cy] = savedContactPos ? savedContactPos : [0, 0];
+        dispatchPointer(
+          bridge,
+          commitFreehand ? POINTER_UP : POINTER_CANCEL,
+          cx,
+          cy,
+          0,
+          0,
+          0,
+          0,
+          dev,
+          0,
+          nowMs()
+        );
+        state.needsSync = true;
+        state.needsGlDraw = true;
+        scheduleThumbnailFlush();
+      } else if (wasNav) {
+        bridge.gestureAt(GESTURE_PINCH_PAN_ROTATE, 1, 0, 0, 0, 0, 0);
+        state.needsSync = true;
+      }
+    }
+
+    syncCursorStyle(bridge);
+    updateCompositorCursorAndHairlines();
+  }
+
   const onPointerUp = (e) => finishPointer(e, false);
   const onPointerCancel = (e) => finishPointer(e, true);
+  const onLostPointerCapture = (e) => {
+    if (e.pointerId === state.activePointerId) {
+      finalizeInterruptedPointer(getBridge(), e.pointerId);
+    }
+  };
 
   const onPointerLeave = (e) => {
     const leaveInfo = e ? pointerDeviceInfo(e) : null;
@@ -3835,6 +3935,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     if (state.activeDrawing || state.viewPanning || state.viewRotating || state.penHoverActive) {
       armUiTouchGuardCooldown();
     }
+    finalizeInterruptedPointer(bridge, null);
     state.penHoverActive = false;
     state.blockedTouchPointerIds.clear();
     state.blockedTouchIds.clear();
@@ -3932,6 +4033,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   container.addEventListener("pointermove", onPointerMove);
   container.addEventListener("pointerup", onPointerUp);
   container.addEventListener("pointercancel", onPointerCancel);
+  container.addEventListener("lostpointercapture", onLostPointerCapture);
   container.addEventListener("pointerleave", onPointerLeave);
   container.addEventListener("wheel", onWheel, { passive: false });
 
@@ -4210,6 +4312,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     container.removeEventListener("pointermove", onPointerMove);
     container.removeEventListener("pointerup", onPointerUp);
     container.removeEventListener("pointercancel", onPointerCancel);
+    container.removeEventListener("lostpointercapture", onLostPointerCapture);
     container.removeEventListener("pointerleave", onPointerLeave);
     container.removeEventListener("wheel", onWheel);
     imeProxy.removeEventListener("compositionstart", onCompositionStart);

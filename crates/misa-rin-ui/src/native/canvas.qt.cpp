@@ -940,9 +940,11 @@ public:
         case QSGRendererInterface::Direct3D11:
             outLabel = QStringLiteral("Qt6 RHI (Direct3D 11)");
             return true;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
         case QSGRendererInterface::Direct3D12:
             outLabel = QStringLiteral("Qt6 RHI (Direct3D 12)");
             return true;
+#endif
         case QSGRendererInterface::Software:
             outLabel = QStringLiteral("Qt6 Software renderer");
             return false;

@@ -11,13 +11,13 @@ members = [
 exclude = ["third_party/psd", "server/plugin-mirror"]
 
 [workspace.package]
-version = "0.7.2"
+version = "0.7.3"
 edition = "2024"
 license = "MIT"
 rust-version = "1.100"
 
 [workspace.dependencies]
-bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "b16cb509d57115d7d5d8863ce3bb30018d99825a" }
+bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "d0dd83931fce72b9ce43c80ec626c4636ddf8af5" }
 misa-rin-engine = { path = "crates/misa-rin-engine" }
 misa-rin-formats = { path = "crates/misa-rin-formats" }
 misa-rin-creative = { path = "crates/misa-rin-creative" }

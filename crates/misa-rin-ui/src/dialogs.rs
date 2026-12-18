@@ -128,8 +128,34 @@ pub fn about_modal(app: misarin::Client) -> impl View {
                     }
                     Spacer
                 }
+                if app.external_ai_copy_notice != "" {
+                    Row(align: center) {
+                        Spacer
+                        Text(
+                            content: app.external_ai_copy_notice,
+                            style: caption,
+                            emphasis: secondary,
+                            lines: 1,
+                        )
+                        Spacer
+                    }
+                }
                 Divider
                 Row(gap: 8, align: center) {
+                    if app.external_ai_available {
+                        Button(
+                            id: about_copy_external_ai,
+                            label: tr! {
+                                "zh-Hans" => "对接外部 AI",
+                                "zh-Hant" => "對接外部 AI",
+                                "en" => "Connect External AI",
+                                "ja" => "外部 AI 連携",
+                                "ko" => "외부 AI 연동"
+                            },
+                            icon: "assets/icons/layer_duplicate.svg",
+                            variant: sharp_btn,
+                        ) => app.copy_external_ai_prompt()
+                    }
                     Spacer
                     Button(
                         id: about_ok,

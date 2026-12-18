@@ -2733,6 +2733,11 @@ pub mod misarin {
         /// Used by the desktop shell to lift the document tab strip into the macOS traffic-light bar
         /// while keeping the native horizontal `MenuBar` on Windows / Linux.
         pub is_macos: bool,
+        /// Whether this running build exposes a local `SKILL.md` for external AI assistants.
+        pub external_ai_available: bool,
+        /// Brief feedback shown inside the About dialog after copying the external AI prompt.
+        #[content]
+        pub external_ai_copy_notice: String,
         /// Active document tab id.
         #[content]
         pub active_tab_id: String,
@@ -3933,6 +3938,8 @@ pub mod misarin {
         fn append_stylus_diagnostic(&mut self, entry: String) -> Result<(), CommandError>;
         /// Copy a plain-text rendering diagnostics summary to the system clipboard.
         fn copy_render_diagnostics(&mut self) -> Result<(), CommandError>;
+        /// Copy the localized external AI handoff prompt pointing to this build's `SKILL.md`.
+        fn copy_external_ai_prompt(&mut self) -> Result<(), CommandError>;
         fn reset_preferences_to_default(&mut self) -> Result<(), CommandError>;
         /// Close the Preferences dialog and roll back all changes made since it was opened.
         fn cancel_preferences(&mut self) -> Result<(), CommandError>;

@@ -1157,6 +1157,10 @@ impl misarin::Commands for MisaRinEngine {
                 core.highlighted_pref_item = PreferenceItemId::None;
                 core.highlighted_shortcut_id.clear();
             }
+            if dialog == DialogKind::About {
+                core.external_ai_available = bern::external_ai::available();
+                core.external_ai_copy_notice.clear();
+            }
             core.active_dialog = dialog.clone();
             core.sync_cpu_sampling_enabled();
 
@@ -1502,6 +1506,7 @@ impl misarin::Commands for MisaRinEngine {
                 core.highlighted_shortcut_id.clear();
                 core.flush_preferences_sync();
             }
+            core.external_ai_copy_notice.clear();
             core.active_dialog = DialogKind::None;
             core.sync_cpu_sampling_enabled();
             core.actions.on_dialog_cancelled(None);
@@ -7352,6 +7357,62 @@ impl misarin::Commands for MisaRinEngine {
             .to_string();
             Ok(())
         })
+    }
+
+    fn copy_external_ai_prompt(&mut self) -> Result<(), CommandError> {
+        let (locale_override, locale) = {
+            let guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            (guard.prefs.locale_override, guard.effective_locale_tag())
+        };
+        let copy_result = match locale_override {
+            Some(_) => bern::external_ai::copy_prompt_for(locale),
+            None => bern::external_ai::copy_prompt(),
+        };
+        match copy_result {
+            Ok(_) => self.with_core(false, |core| {
+                let notice = crate::i18n::t5(
+                    core.effective_locale_tag(),
+                    "已复制外部 AI 提示词",
+                    "已複製外部 AI 提示詞",
+                    "External AI prompt copied",
+                    "外部 AI 用プロンプトをコピーしました",
+                    "외부 AI 프롬프트를 복사했습니다",
+                )
+                .to_string();
+                core.external_ai_available = true;
+                core.external_ai_copy_notice = notice.clone();
+                core.status_notice = notice;
+                Ok(())
+            }),
+            Err(err) => {
+                log::warn!(
+                    "copy_external_ai_prompt failed ({}): {}",
+                    err.code,
+                    err.message
+                );
+                if err.code == "skill_unavailable" {
+                    let _ = self.with_core(false, |core| {
+                        let notice = crate::i18n::t5(
+                            core.effective_locale_tag(),
+                            "当前构建不可用外部 AI 提示词",
+                            "目前建置無法使用外部 AI 提示詞",
+                            "External AI prompt is unavailable in this build",
+                            "このビルドでは外部 AI 用プロンプトを利用できません",
+                            "이 빌드에서는 외부 AI 프롬프트를 사용할 수 없습니다",
+                        )
+                        .to_string();
+                        core.external_ai_available = false;
+                        core.external_ai_copy_notice = notice.clone();
+                        core.status_notice = notice;
+                        Ok(())
+                    });
+                }
+                Err(err)
+            }
+        }
     }
 
     fn reset_preferences_to_default(&mut self) -> Result<(), CommandError> {

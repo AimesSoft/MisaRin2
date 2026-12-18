@@ -651,37 +651,61 @@ pub fn cube3d_text_modal(app: misarin::Client, #[session] draft: StudioDraft) ->
                                                     Row(gap: 8, align: center) {
                                                         NumberInput(
                                                             id: c3d_trep,
-                                                            label: tr! { "zh-Hans" => "重复", "zh-Hant" => "重複", "en" => "Repeat", "ja" => "反復", "ko" => "반복" },
+                                                            label: tr! { "zh-Hans" => "重复 X", "zh-Hant" => "重複 X", "en" => "Repeat X", "ja" => "反復 X", "ko" => "반복 X" },
                                                             current: app.cube3d.active_face_slot.repeat,
-                                                            min: 0.1,
+                                                            min: 0.005,
                                                             max: 16.0,
-                                                            step: 0.1,
-                                                            precision: 2,
-                                                        ) => app.cube3d_set_active_face_material(
-                                                            app.cube3d.active_face,
-                                                            app.cube3d.active_face_slot.mode,
-                                                            app.cube3d.active_face_slot.color_hex,
-                                                            app.cube3d.active_face_slot.gradient_start_hex,
-                                                            app.cube3d.active_face_slot.gradient_end_hex,
+                                                            step: 0.05,
+                                                            precision: 3,
+                                                        ) => app.cube3d_set_active_face_texture_uv(
                                                             app.cube3d.active_face_slot.repeat,
+                                                            app.cube3d.active_face_slot.repeat_y,
                                                             app.cube3d.active_face_slot.offset,
+                                                            app.cube3d.active_face_slot.offset_y,
                                                         )
                                                         NumberInput(
-                                                            id: c3d_toff,
-                                                            label: tr! { "zh-Hans" => "偏移", "zh-Hant" => "偏移", "en" => "Offset", "ja" => "オフセット", "ko" => "오프셋" },
-                                                            current: app.cube3d.active_face_slot.offset,
-                                                            min: -4.0,
-                                                            max: 4.0,
-                                                            step: 0.1,
-                                                            precision: 2,
-                                                        ) => app.cube3d_set_active_face_material(
-                                                            app.cube3d.active_face,
-                                                            app.cube3d.active_face_slot.mode,
-                                                            app.cube3d.active_face_slot.color_hex,
-                                                            app.cube3d.active_face_slot.gradient_start_hex,
-                                                            app.cube3d.active_face_slot.gradient_end_hex,
+                                                            id: c3d_trep_y,
+                                                            label: tr! { "zh-Hans" => "重复 Y", "zh-Hant" => "重複 Y", "en" => "Repeat Y", "ja" => "反復 Y", "ko" => "반복 Y" },
+                                                            current: app.cube3d.active_face_slot.repeat_y,
+                                                            min: 0.005,
+                                                            max: 16.0,
+                                                            step: 0.05,
+                                                            precision: 3,
+                                                        ) => app.cube3d_set_active_face_texture_uv(
                                                             app.cube3d.active_face_slot.repeat,
+                                                            app.cube3d.active_face_slot.repeat_y,
                                                             app.cube3d.active_face_slot.offset,
+                                                            app.cube3d.active_face_slot.offset_y,
+                                                        )
+                                                    }
+                                                    Row(gap: 8, align: center) {
+                                                        NumberInput(
+                                                            id: c3d_toff,
+                                                            label: tr! { "zh-Hans" => "偏移 X", "zh-Hant" => "偏移 X", "en" => "Offset X", "ja" => "オフセット X", "ko" => "오프셋 X" },
+                                                            current: app.cube3d.active_face_slot.offset,
+                                                            min: -10.0,
+                                                            max: 10.0,
+                                                            step: 0.05,
+                                                            precision: 2,
+                                                        ) => app.cube3d_set_active_face_texture_uv(
+                                                            app.cube3d.active_face_slot.repeat,
+                                                            app.cube3d.active_face_slot.repeat_y,
+                                                            app.cube3d.active_face_slot.offset,
+                                                            app.cube3d.active_face_slot.offset_y,
+                                                        )
+                                                        NumberInput(
+                                                            id: c3d_toff_y,
+                                                            label: tr! { "zh-Hans" => "偏移 Y", "zh-Hant" => "偏移 Y", "en" => "Offset Y", "ja" => "オフセット Y", "ko" => "오프셋 Y" },
+                                                            current: app.cube3d.active_face_slot.offset_y,
+                                                            min: -10.0,
+                                                            max: 10.0,
+                                                            step: 0.05,
+                                                            precision: 2,
+                                                        ) => app.cube3d_set_active_face_texture_uv(
+                                                            app.cube3d.active_face_slot.repeat,
+                                                            app.cube3d.active_face_slot.repeat_y,
+                                                            app.cube3d.active_face_slot.offset,
+                                                            app.cube3d.active_face_slot.offset_y,
                                                         )
                                                     }
                                                 }
@@ -689,7 +713,7 @@ pub fn cube3d_text_modal(app: misarin::Client, #[session] draft: StudioDraft) ->
 
                                             Divider
 
-                                            // 18 Material presets
+                                            // 19 Material presets
                                             Flow(gap: 4) {
                                                 Button(id: mp_1, label: tr! { "zh-Hans" => "默认灰白", "zh-Hant" => "預設灰白", "en" => "Default", "ja" => "デフォルト", "ko" => "기본" }, variant: sharp_micro) => app.cube3d_apply_material_preset("default")
                                                 Button(id: mp_2, label: tr! { "zh-Hans" => "红渐变", "zh-Hant" => "紅漸層", "en" => "Red", "ja" => "赤", "ko" => "레드" }, variant: sharp_micro) => app.cube3d_apply_material_preset("gradient_red")
@@ -709,6 +733,7 @@ pub fn cube3d_text_modal(app: misarin::Client, #[session] draft: StudioDraft) ->
                                                 Button(id: mp_16, label: tr! { "zh-Hans" => "水晶", "zh-Hant" => "水晶", "en" => "Crystal", "ja" => "クリスタル", "ko" => "크리스탈" }, variant: sharp_micro) => app.cube3d_apply_material_preset("crystal")
                                                 Button(id: mp_17, label: tr! { "zh-Hans" => "深暗之域", "zh-Hant" => "深暗之域", "en" => "Deep Dark", "ja" => "ディープダーク", "ko" => "딥 다크" }, variant: sharp_micro) => app.cube3d_apply_material_preset("deepdark")
                                                 Button(id: mp_18, label: tr! { "zh-Hans" => "裂纹石", "zh-Hant" => "裂紋石", "en" => "Cracked", "ja" => "ひび割れ", "ko" => "균열" }, variant: sharp_micro) => app.cube3d_apply_material_preset("cracked")
+                                                Button(id: mp_19, label: tr! { "zh-Hans" => "金块", "zh-Hant" => "金磚", "en" => "Gold", "ja" => "金ブロック", "ko" => "금 블록" }, variant: sharp_micro) => app.cube3d_apply_material_preset("gold")
                                             }
 
                                             Divider

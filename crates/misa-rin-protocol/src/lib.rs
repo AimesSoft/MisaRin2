@@ -1910,7 +1910,9 @@ pub mod misarin {
         #[content]
         pub gradient_end_hex: String,
         pub repeat: f64,
+        pub repeat_y: f64,
         pub offset: f64,
+        pub offset_y: f64,
         #[content]
         pub texture_path: String,
     }
@@ -3822,6 +3824,15 @@ pub mod misarin {
             gradient_end_hex: String,
             repeat: f64,
             offset: f64,
+        ) -> Result<(), CommandError>;
+        /// Update the active material face's full 4-axis texture UV repeat & offset.
+        #[idempotent]
+        fn cube3d_set_active_face_texture_uv(
+            &mut self,
+            repeat_x: f64,
+            repeat_y: f64,
+            offset_x: f64,
+            offset_y: f64,
         ) -> Result<(), CommandError>;
         fn cube3d_apply_material_preset(&mut self, preset_name: String)
             -> Result<(), CommandError>;

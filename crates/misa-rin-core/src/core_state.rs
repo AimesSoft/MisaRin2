@@ -6445,7 +6445,7 @@ impl CoreState {
         }
         self.bedrock_actions_state.filtered_animations = self.bedrock_state.animations.clone();
 
-        let had_presets = !self.cube3d_state.material_presets.is_empty();
+        let had_presets = self.cube3d_state.material_presets.len() > 1;
         self.cube3d_host = Cube3dHost::load_with_plugin_assets(
             &self.assets_dir,
             self.plugins.plugin_assets_dir("cube-3d-text").as_deref(),

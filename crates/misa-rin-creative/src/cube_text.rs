@@ -300,7 +300,15 @@ fn build_scene(
 
         let material_base = materials.len() as i32;
         append_text_materials(index, &text.opts.materials, &mut materials);
-        build_text_mesh(font, text, material_base, &mut mesh, &mut warnings, font_id);
+        build_text_mesh(
+            font,
+            text,
+            material_base,
+            &mut materials,
+            &mut mesh,
+            &mut warnings,
+            font_id,
+        );
     }
 
     let bounds = compute_bounds3(&mesh.positions);
@@ -552,6 +560,7 @@ fn build_text_mesh(
     font: &FontJson,
     text: &CubeTextObject,
     material_base: i32,
+    materials: &mut [CubeTextSceneMaterial],
     mesh: &mut MeshBuilder,
     warnings: &mut Vec<String>,
     font_id: &str,
@@ -576,6 +585,7 @@ fn build_text_mesh(
     }
 
     let main_bounds = shapes_bounds(&shapes);
+    apply_cube_material_repeat_scales(material_base, materials, main_bounds, depth);
     let main_center = bounds_center(main_bounds);
     let transform = TextTransform::from_options(&text.opts);
     extrude_shapes(
@@ -1413,8 +1423,62 @@ fn add_side_loop(
     }
 }
 
+/// Matches reference `createCubeMaterial` in `EaseCation/cube-3d-text`:
+/// multiplies each text object's per-face texture repeat by the object's bounding-box
+/// aspect ratio (`front`/`back`: `[W/H, 1]`; `up`/`down`/`left`/`right`: `[H/D, 1]`)
+/// so pixel-art patterns stay 1:1 square regardless of text length or depth.
+fn apply_cube_material_repeat_scales(
+    material_base: i32,
+    materials: &mut [CubeTextSceneMaterial],
+    bounds: Bounds2D,
+    depth: f64,
+) {
+    let base = material_base.max(0) as usize;
+    if base + 6 > materials.len() {
+        return;
+    }
+    let total_width = (bounds.max.x - bounds.min.x).abs().max(EPSILON);
+    let total_height = (bounds.max.y - bounds.min.y).abs().max(EPSILON);
+    let total_depth = depth.abs().max(EPSILON);
+
+    let repeat_front_x = (total_width / total_height) as f32;
+    let repeat_side_x = (total_height / total_depth) as f32;
+
+    // Material order matches `append_text_materials`:
+    // 0: right, 1: left, 2: up, 3: down, 4: front, 5: back, 6: outline
+    let face_scale_x = [
+        repeat_side_x,
+        repeat_side_x,
+        repeat_side_x,
+        repeat_side_x,
+        repeat_front_x,
+        repeat_front_x,
+    ];
+    for (offset, &scale_x) in face_scale_x.iter().enumerate() {
+        let opt = &mut materials[base + offset].option;
+        if opt.mode.eq_ignore_ascii_case("image") || opt.mode.eq_ignore_ascii_case("texture") {
+            let base_rx = if opt.repeat_x.is_finite() && opt.repeat_x.abs() > 1e-6 {
+                opt.repeat_x
+            } else if opt.repeat.is_finite() && opt.repeat.abs() > 1e-6 {
+                opt.repeat
+            } else {
+                1.0
+            };
+            let base_ry = if opt.repeat_y.is_finite() && opt.repeat_y.abs() > 1e-6 {
+                opt.repeat_y
+            } else if opt.repeat.is_finite() && opt.repeat.abs() > 1e-6 {
+                opt.repeat
+            } else {
+                1.0
+            };
+            opt.repeat_x = base_rx * scale_x;
+            opt.repeat_y = base_ry;
+        }
+    }
+}
+
 fn side_material_slot(normal: P2) -> i32 {
-    if normal.x.abs() >= normal.y.abs() {
+    if normal.x.abs() > 0.8 {
         if normal.x >= 0.0 {
             0
         } else {
@@ -1620,7 +1684,57 @@ fn export_gltf(scene: &CubeTextScene, binary: bool) -> Result<Vec<u8>, String> {
     let mut buffer = Vec::<u8>::new();
     let positions_view = push_f32_buffer(&mut buffer, &scene.positions);
     let normals_view = push_f32_buffer(&mut buffer, &scene.normals);
-    let uvs_view = push_f32_buffer(&mut buffer, &scene.uvs);
+    // glTF 2.0 TEXCOORD_0 uses top-left origin (v=0 at top, v=1 at bottom) and doesn't
+    // require KHR_texture_transform when per-triangle unique vertices bake repeat/offset.
+    let mut gltf_uvs = scene.uvs.clone();
+    for (tri_index, tri) in scene.indices.chunks_exact(3).enumerate() {
+        let mat_idx = scene
+            .material_indices
+            .get(tri_index)
+            .copied()
+            .unwrap_or_default()
+            .max(0) as usize;
+        if let Some(mat) = scene.materials.get(mat_idx) {
+            let opt = &mat.option;
+            let is_img = opt.mode.eq_ignore_ascii_case("image")
+                || opt.mode.eq_ignore_ascii_case("texture");
+            for &vi in tri {
+                let u_idx = vi as usize * 2;
+                if u_idx + 1 >= gltf_uvs.len() {
+                    continue;
+                }
+                let u = scene.uvs[u_idx];
+                let v = scene.uvs[u_idx + 1];
+                if is_img {
+                    let rx = if opt.repeat_x.is_finite() && opt.repeat_x.abs() > 1e-6 {
+                        opt.repeat_x
+                    } else {
+                        1.0
+                    };
+                    let ry = if opt.repeat_y.is_finite() && opt.repeat_y.abs() > 1e-6 {
+                        opt.repeat_y
+                    } else {
+                        1.0
+                    };
+                    let ox = if opt.offset_x.is_finite() {
+                        opt.offset_x
+                    } else {
+                        0.0
+                    };
+                    let oy = if opt.offset_y.is_finite() {
+                        opt.offset_y
+                    } else {
+                        0.0
+                    };
+                    gltf_uvs[u_idx] = u * rx + ox;
+                    gltf_uvs[u_idx + 1] = 1.0 - (v * ry + oy);
+                } else {
+                    gltf_uvs[u_idx + 1] = 1.0 - v;
+                }
+            }
+        }
+    }
+    let uvs_view = push_f32_buffer(&mut buffer, &gltf_uvs);
 
     let mut index_views = Vec::new();
     for material_index in 0..scene.materials.len() {
@@ -1718,17 +1832,24 @@ fn export_gltf(scene: &CubeTextScene, binary: bool) -> Result<Vec<u8>, String> {
     let mut textures = Vec::new();
     let mut materials = Vec::new();
     for material in &scene.materials {
-        let color = material_base_color(&material.option);
+        let is_data_image = (material.option.mode.eq_ignore_ascii_case("image")
+            || material.option.mode.eq_ignore_ascii_case("texture"))
+            && material.option.image.starts_with("data:image/");
+        let color = if is_data_image {
+            [1.0, 1.0, 1.0, 1.0]
+        } else {
+            material_base_color(&material.option)
+        };
         let mut pbr = json!({
             "baseColorFactor": [color[0], color[1], color[2], color[3]],
             "roughnessFactor": 1.0,
             "metallicFactor": 0.0
         });
-        if material.option.mode == "image" && material.option.image.starts_with("data:image/") {
+        if is_data_image {
             let image_index = images.len();
             images.push(json!({"uri": material.option.image}));
             let texture_index = textures.len();
-            textures.push(json!({"source": image_index}));
+            textures.push(json!({"source": image_index, "sampler": 0}));
             pbr["baseColorTexture"] = json!({"index": texture_index});
         }
         materials.push(json!({
@@ -1782,6 +1903,12 @@ fn export_gltf(scene: &CubeTextScene, binary: bool) -> Result<Vec<u8>, String> {
     if !images.is_empty() {
         root["images"] = json!(images);
         root["textures"] = json!(textures);
+        root["samplers"] = json!([{
+            "magFilter": 9728,
+            "minFilter": 9728,
+            "wrapS": 10497,
+            "wrapT": 10497
+        }]);
     }
 
     let json_bytes =

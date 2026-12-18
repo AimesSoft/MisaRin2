@@ -6578,12 +6578,47 @@ impl misarin::Commands for MisaRinEngine {
                 color_hex,
                 gradient_start_hex,
                 gradient_end_hex,
-                repeat: repeat.clamp(0.1, 16.0),
-                offset: offset.clamp(-4.0, 4.0),
+                repeat: repeat.clamp(0.001, 16.0),
+                repeat_y: existing.repeat_y.clamp(0.001, 16.0),
+                offset: offset.clamp(-10.0, 10.0),
+                offset_y: existing.offset_y.clamp(-10.0, 10.0),
                 texture_path: existing.texture_path,
             };
             apply_face_slot(obj, face, next_slot.clone());
             core.cube3d_state.active_face_slot = next_slot;
+            core.schedule_cube3d_render();
+            Ok(())
+        })
+    }
+
+    fn cube3d_set_active_face_texture_uv(
+        &mut self,
+        repeat_x: f64,
+        repeat_y: f64,
+        offset_x: f64,
+        offset_y: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let face = core.cube3d_state.active_face.clone();
+            let sel = core.cube3d_state.selected_object_id.clone();
+            let idx = core
+                .cube3d_state
+                .objects
+                .iter()
+                .position(|o| o.id == sel)
+                .unwrap_or(0);
+            let obj = core
+                .cube3d_state
+                .objects
+                .get_mut(idx)
+                .ok_or_else(|| CommandError::new("not_found", "未找到 3D 文本对象"))?;
+            let mut slot = get_face_slot(obj, &face);
+            slot.repeat = repeat_x.clamp(0.001, 16.0);
+            slot.repeat_y = repeat_y.clamp(0.001, 16.0);
+            slot.offset = offset_x.clamp(-10.0, 10.0);
+            slot.offset_y = offset_y.clamp(-10.0, 10.0);
+            apply_face_slot(obj, face, slot.clone());
+            core.cube3d_state.active_face_slot = slot;
             core.schedule_cube3d_render();
             Ok(())
         })

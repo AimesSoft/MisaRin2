@@ -442,6 +442,7 @@ pub fn build_plugin_cli_policy(plugin_id: &str, permissions: &[String]) -> bern:
                     "misarin.cube3d_set_active_transform",
                     "misarin.cube3d_select_material_face",
                     "misarin.cube3d_set_active_face_material",
+                    "misarin.cube3d_set_active_face_texture_uv",
                     "misarin.cube3d_set_active_face_texture_path",
                     "misarin.cube3d_apply_material_preset",
                     "misarin.cube3d_set_camera",

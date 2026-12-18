@@ -66,6 +66,7 @@ progressive_tooltips = true
 [targets.ios]
 platform = "ios"
 frontends = ["swiftui"]
+devices = ["ipad"]
 channels = ["ipc"]
 javascript = true
 

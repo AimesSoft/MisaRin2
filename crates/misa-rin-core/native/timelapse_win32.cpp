@@ -13,6 +13,7 @@
 #include <codecapi.h>
 #include <stdint.h>
 #include <string.h>
+#include <string>
 #include <vector>
 
 struct MisaRinWin32Mp4Writer {

@@ -114,17 +114,6 @@ pub fn about_modal(app: misarin::Client) -> impl View {
                             style: code,
                             emphasis: secondary,
                         )
-                        Text(
-                            content: tr! {
-                                "zh-Hans" => "开源致谢：cube-3d-text · Aseprite · Blockbench",
-                                "zh-Hant" => "開源致謝：cube-3d-text · Aseprite · Blockbench",
-                                "en" => "Credits: cube-3d-text · Aseprite · Blockbench",
-                                "ja" => "謝辞：cube-3d-text · Aseprite · Blockbench",
-                                "ko" => "오픈소스 감사: cube-3d-text · Aseprite · Blockbench"
-                            },
-                            style: caption,
-                            emphasis: secondary,
-                        )
                     }
                     Spacer
                 }

@@ -79,7 +79,7 @@ jobs:
             pkg-config cmake ninja-build g++ libdbus-1-dev libssl-dev libgl-dev \
             qt6-base-dev qt6-declarative-dev qt6-svg-dev qt6-wayland-dev \
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
-            qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtquick-effects
+            qml6-module-qtquick-templates qml6-module-qtquick-window
 
       # X11 / Wayland / font / xkbcommon development libraries for Linux GPUI MD3E builds.
       - name: Linux MD3E libraries
@@ -96,11 +96,13 @@ jobs:
         if: matrix.target == 'ios'
         run: rustup target add aarch64-apple-ios-sim aarch64-apple-ios
 
-      # WebAssembly target and matching wasm-bindgen CLI (version read from Cargo.lock).
+      # WebAssembly target, host dbus/pkg-config for bern-cli, and matching wasm-bindgen CLI.
       - name: WebAssembly toolchain
         if: matrix.target == 'web'
         shell: bash
         run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libdbus-1-dev
           rustup target add wasm32-unknown-unknown
           wb_ver=$(awk '
             /^\[\[package\]\]/ { pkg="" }

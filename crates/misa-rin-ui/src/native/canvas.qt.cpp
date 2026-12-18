@@ -792,6 +792,7 @@ public:
         bool mir,
         bool touchDraw,
         bool stylusPressure,
+        bool blockUiTouchWhileDrawing,
         double darkBrightness,
         int64_t filterMode
     ) {
@@ -802,6 +803,7 @@ public:
         }
         m_touchDrawingEnabled = touchDraw;
         m_stylusPressureEnabled = stylusPressure;
+        m_blockUiTouchWhileDrawing = blockUiTouchWhileDrawing;
 
         if (std::fabs(darkBrightness - m_lastPropDarkBrightness) > 1e-6) {
             m_lastPropDarkBrightness = darkBrightness;
@@ -856,9 +858,127 @@ public:
         }
     }
 
-    bool HandleWindowFilterEvent(QEvent* ev) {
+    void ArmUiTouchGuardCooldown() {
+        m_uiTouchGuardCooldownUntilMs = QDateTime::currentMSecsSinceEpoch() + 220;
+    }
+
+    bool IsUiTouchGuardActiveNow() const {
+        if (!m_blockUiTouchWhileDrawing) return false;
+        if (m_tabletActive || m_touchStrokeActive || m_pointerDown ||
+            m_middlePanning || m_toolPanning || m_toolRotating ||
+            m_tabletProximity) {
+            return true;
+        }
+        return QDateTime::currentMSecsSinceEpoch() < m_uiTouchGuardCooldownUntilMs;
+    }
+
+    bool IsOwnChildLayer(QQuickItem const* item) const {
+        return item != nullptr &&
+               (item == m_cpuFallbackItem || item == m_overlayItem ||
+                item == m_topRulerItem || item == m_leftRulerItem);
+    }
+
+    QQuickItem const* FindTopInteractiveItemAt(QQuickItem const* item, QPointF const& scenePos) const {
+        if (!item || !item->isVisible() || !item->isEnabled() || item->opacity() <= 0.0) {
+            return nullptr;
+        }
+        QPointF localPos = item->mapFromScene(scenePos);
+        bool inside = item->contains(localPos);
+        if (item->clip() && !inside) {
+            return nullptr;
+        }
+        QList<QQuickItem*> const children = item->childItems();
+        if (!children.isEmpty()) {
+            struct OrderedChild {
+                qreal z;
+                int index;
+                QQuickItem const* item;
+            };
+            std::vector<OrderedChild> ordered;
+            ordered.reserve(static_cast<size_t>(children.size()));
+            for (int i = 0; i < children.size(); ++i) {
+                QQuickItem const* c = children[i];
+                if (c) ordered.push_back({c->z(), i, c});
+            }
+            std::stable_sort(ordered.begin(), ordered.end(), [](OrderedChild const& a, OrderedChild const& b) {
+                if (a.z != b.z) return a.z < b.z;
+                return a.index < b.index;
+            });
+            for (auto it = ordered.rbegin(); it != ordered.rend(); ++it) {
+                if (it->z < 0.0) continue;
+                if (QQuickItem const* hit = FindTopInteractiveItemAt(it->item, scenePos)) {
+                    return hit;
+                }
+            }
+            if (inside) {
+                if (item == this) return this;
+                if (!IsOwnChildLayer(item) &&
+                    (item->acceptTouchEvents() || item->acceptedMouseButtons() != Qt::NoButton)) {
+                    return item;
+                }
+            }
+            for (auto it = ordered.rbegin(); it != ordered.rend(); ++it) {
+                if (it->z >= 0.0) continue;
+                if (QQuickItem const* hit = FindTopInteractiveItemAt(it->item, scenePos)) {
+                    return hit;
+                }
+            }
+            return nullptr;
+        }
+        if (inside) {
+            if (item == this) return this;
+            if (!IsOwnChildLayer(item) &&
+                (item->acceptTouchEvents() || item->acceptedMouseButtons() != Qt::NoButton)) {
+                return item;
+            }
+        }
+        return nullptr;
+    }
+
+    bool IsScenePointOnCanvas(QPointF const& scenePos) const {
+        if (!isVisible() || !isEnabled() || width() <= 0.0 || height() <= 0.0) {
+            return false;
+        }
+        if (!contains(mapFromScene(scenePos))) {
+            return false;
+        }
+        QQuickWindow* win = m_filteredWindow ? m_filteredWindow.data() : window();
+        if (win && win->contentItem()) {
+            QQuickItem const* hit = FindTopInteractiveItemAt(win->contentItem(), scenePos);
+            return hit == this;
+        }
+        return true;
+    }
+
+    bool IsTouchEventOutsideCanvas(QObject* watched, QTouchEvent const* te) const {
+        if (!te) return watched != this;
+        auto const& pts = te->points();
+        if (pts.isEmpty()) return watched != this;
+        bool checkedPressed = false;
+        for (auto const& pt : pts) {
+            if (pt.state() == QEventPoint::State::Pressed) {
+                checkedPressed = true;
+                if (!IsScenePointOnCanvas(pt.scenePosition())) {
+                    return true;
+                }
+            }
+        }
+        if (!checkedPressed) {
+            for (auto const& pt : pts) {
+                if (!IsScenePointOnCanvas(pt.scenePosition())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    bool HandleWindowFilterEvent(QObject* watched, QEvent* ev) {
         if (!ev) return false;
         if (ev->type() == QEvent::WindowDeactivate) {
+            m_outerTouchGestureBlocked = false;
+            m_suppressSynthMouseUntilMs = 0;
+            m_tabletProximity = false;
             if (m_spacePressed || m_middlePanning) {
                 bool wasPanning = m_middlePanning;
                 m_spacePressed = false;
@@ -870,7 +990,52 @@ public:
             }
             return false;
         }
+        if (ev->type() == QEvent::TabletEnterProximity) {
+            m_tabletProximity = true;
+            return false;
+        }
+        if (ev->type() == QEvent::TabletLeaveProximity) {
+            if (m_tabletProximity) {
+                m_tabletProximity = false;
+                ArmUiTouchGuardCooldown();
+            }
+            return false;
+        }
+        if (ev->type() == QEvent::TouchUpdate ||
+            ev->type() == QEvent::TouchEnd ||
+            ev->type() == QEvent::TouchCancel) {
+            if (m_outerTouchGestureBlocked) {
+                if (ev->type() == QEvent::TouchEnd || ev->type() == QEvent::TouchCancel) {
+                    m_outerTouchGestureBlocked = false;
+                    m_suppressSynthMouseUntilMs = QDateTime::currentMSecsSinceEpoch() + 450;
+                }
+                ev->accept();
+                return true;
+            }
+        }
+        if (ev->type() == QEvent::MouseButtonPress ||
+            ev->type() == QEvent::MouseMove ||
+            ev->type() == QEvent::MouseButtonRelease ||
+            ev->type() == QEvent::MouseButtonDblClick) {
+            auto* me = static_cast<QMouseEvent*>(ev);
+            if (me->source() != Qt::MouseEventNotSynthesized &&
+                (m_outerTouchGestureBlocked ||
+                 QDateTime::currentMSecsSinceEpoch() < m_suppressSynthMouseUntilMs)) {
+                ev->accept();
+                return true;
+            }
+        }
         if (!isVisible() || !isEnabled()) return false;
+        if (ev->type() == QEvent::TouchBegin) {
+            auto* te = static_cast<QTouchEvent*>(ev);
+            if (IsUiTouchGuardActiveNow() && IsTouchEventOutsideCanvas(watched, te)) {
+                m_outerTouchGestureBlocked = true;
+                m_suppressSynthMouseUntilMs = QDateTime::currentMSecsSinceEpoch() + 450;
+                ev->accept();
+                return true;
+            }
+            return false;
+        }
         if (ev->type() == QEvent::KeyPress) {
             auto* ke = static_cast<QKeyEvent*>(ev);
             if (ke->key() != Qt::Key_Space || ke->isAutoRepeat()) return false;
@@ -1978,6 +2143,9 @@ protected:
         } else if (change == ItemVisibleHasChanged) {
             if (!value.boolValue) {
                 misarin_bridge_reset_frame_clock();
+                m_outerTouchGestureBlocked = false;
+                m_suppressSynthMouseUntilMs = 0;
+                m_tabletProximity = false;
                 if (m_spacePressed) {
                     m_spacePressed = false;
                     m_middlePanning = false;
@@ -2034,13 +2202,16 @@ protected:
                 m_tabletActive = false;
                 CancelActivePointer(kDevStylus);
             }
+            ArmUiTouchGuardCooldown();
             ev->accept();
             return true;
         case QEvent::TabletPress:
+            m_tabletProximity = true;
             HandleTabletEvent(static_cast<QTabletEvent*>(ev), kPtrDown);
             ev->accept();
             return true;
         case QEvent::TabletMove:
+            m_tabletProximity = true;
             HandleTabletEvent(static_cast<QTabletEvent*>(ev), m_tabletActive ? kPtrMove : kPtrHover);
             ev->accept();
             return true;
@@ -2068,6 +2239,10 @@ protected:
     void hoverLeaveEvent(QHoverEvent*) override {
         bool wasHoverValid = m_hoverValid;
         m_hoverValid = false;
+        if (m_tabletProximity && !m_tabletActive) {
+            m_tabletProximity = false;
+            ArmUiTouchGuardCooldown();
+        }
         if (!m_pointerDown && !m_middlePanning && !m_toolPanning && !m_toolRotating && !m_tabletActive) {
             int32_t changed = misarin_bridge_pointer_event(
                 kPtrCancel, 0.0, 0.0, 0.0, 0.0, 0.0, kDevMouse, 0, NowMs()
@@ -2087,6 +2262,9 @@ protected:
         if ((m_tabletActive || m_touchActive) && event->source() != Qt::MouseEventNotSynthesized) {
             event->accept();
             return;
+        }
+        if (event->source() == Qt::MouseEventNotSynthesized && !m_tabletActive) {
+            m_tabletProximity = false;
         }
         HandleMousePress(event);
     }
@@ -2184,6 +2362,7 @@ protected:
         if (m_middlePanning || m_toolPanning) {
             m_middlePanning = false;
             m_toolPanning = false;
+            ArmUiTouchGuardCooldown();
             m_pendingGestureEndFlush = true;
             UpdateCursor();
             m_renderDirty = true;
@@ -2193,6 +2372,7 @@ protected:
         }
         if (m_toolRotating) {
             m_toolRotating = false;
+            ArmUiTouchGuardCooldown();
             m_pendingGestureEndFlush = true;
             UpdateCursor();
             m_renderDirty = true;
@@ -2203,6 +2383,7 @@ protected:
         if (m_pointerDown) {
             m_pointerDown = false;
             m_isSpraying = false;
+            ArmUiTouchGuardCooldown();
             QPointF pos = event->position();
             uint32_t mods = ConvertModifiers(event->modifiers(), event->buttons());
             DispatchPointer(kPtrUp, pos.x(), pos.y(), 0.0, 0.0, 0.0, 0.0, kDevMouse, mods, EventTimestampMs(event->timestamp()));
@@ -2214,6 +2395,7 @@ protected:
 
     void mouseUngrabEvent() override {
         bool wasNav = m_middlePanning || m_toolPanning || m_toolRotating;
+        bool wasDown = m_pointerDown;
         m_middlePanning = false;
         m_toolPanning = false;
         m_toolRotating = false;
@@ -2221,8 +2403,11 @@ protected:
             m_pendingGestureEndFlush = true;
             m_renderDirty = true;
         }
-        if (m_pointerDown) {
+        if (wasDown) {
             CancelActivePointer(kDevMouse);
+        }
+        if (wasNav || wasDown) {
+            ArmUiTouchGuardCooldown();
         }
         if (wasNav) {
             UpdateCursor();
@@ -2300,6 +2485,21 @@ protected:
 
     void touchEvent(QTouchEvent* event) override {
         if (!event) return;
+        if (m_blockUiTouchWhileDrawing && (m_tabletActive || m_tabletProximity)) {
+            if (m_touchStrokeActive) {
+                m_touchStrokeActive = false;
+                CancelActivePointer(kDevTouch);
+            }
+            if (m_touchGestureActive) {
+                m_touchGestureActive = false;
+                m_pendingGestureEndFlush = true;
+            }
+            m_touchActive = false;
+            m_touchMaxFingers = 0;
+            m_suppressSynthMouseUntilMs = QDateTime::currentMSecsSinceEpoch() + 450;
+            event->accept();
+            return;
+        }
         auto const& pts = event->points();
 
         std::vector<QEventPoint> active;
@@ -2316,6 +2516,7 @@ protected:
             if (m_touchStrokeActive) {
                 m_touchStrokeActive = false;
                 CancelActivePointer(kDevTouch);
+                ArmUiTouchGuardCooldown();
             }
             if (m_touchGestureActive) {
                 m_touchGestureActive = false;
@@ -2348,6 +2549,7 @@ protected:
                 m_touchStrokeActive = false;
                 m_pointerDown = false;
                 m_isSpraying = false;
+                ArmUiTouchGuardCooldown();
                 DispatchPointer(kPtrUp, lp.x(), lp.y(), 0.0, 0.0, 0.0, 0.0, kDevTouch,
                                 ConvertModifiers(event->modifiers(), Qt::NoButton), nowMs);
             }
@@ -2366,6 +2568,7 @@ protected:
             if (m_touchStrokeActive) {
                 m_touchStrokeActive = false;
                 CancelActivePointer(kDevTouch);
+                ArmUiTouchGuardCooldown();
             }
 
             QPointF p0 = active[0].position();
@@ -4598,6 +4801,7 @@ private:
             return;
         } else if (kind == kPtrUp) {
             m_tabletActive = false;
+            ArmUiTouchGuardCooldown();
             if (m_middlePanning || m_toolPanning || m_toolRotating) {
                 m_middlePanning = false;
                 m_toolPanning = false;
@@ -4968,6 +5172,10 @@ private:
     bool m_propShowPixelGrid = false;
     bool m_touchDrawingEnabled = true;
     bool m_stylusPressureEnabled = true;
+    bool m_blockUiTouchWhileDrawing = true;
+    qint64 m_uiTouchGuardCooldownUntilMs = 0;
+    bool m_outerTouchGestureBlocked = false;
+    qint64 m_suppressSynthMouseUntilMs = 0;
     int64_t m_canvasFilterMode = 0;
 
     // Authoritative viewport & display flags
@@ -5138,8 +5346,8 @@ inline void CanvasCpuFallbackItem::paint(QPainter* painter) {
     if (m_owner) m_owner->PaintCpuFallback(painter);
 }
 
-inline bool SpaceKeyFilter::eventFilter(QObject*, QEvent* event) {
-    return m_owner ? m_owner->HandleWindowFilterEvent(event) : false;
+inline bool SpaceKeyFilter::eventFilter(QObject* watched, QEvent* event) {
+    return m_owner ? m_owner->HandleWindowFilterEvent(watched, event) : false;
 }
 
 inline QQuickItem* build(Props const& props, Actions const& actions, Theme const& theme) {
@@ -5159,6 +5367,7 @@ inline QQuickItem* build(Props const& props, Actions const& actions, Theme const
             props.mirror_preview(),
             props.touch_drawing_enabled(),
             props.stylus_pressure_enabled(),
+            props.block_ui_touch_while_drawing(),
             props.dark_brightness(),
             props.canvas_filter_mode()
         );

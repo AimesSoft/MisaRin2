@@ -1,10 +1,14 @@
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.Window
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -62,10 +66,13 @@ import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -692,6 +699,66 @@ private class SprayTickState {
     var lastFallbackMs: Double = 0.0
 }
 
+private const val UI_TOUCH_GUARD_COOLDOWN_MS = 220L
+
+private class UiTouchGuardState {
+    @Volatile
+    var blockUiTouchWhileDrawing: Boolean = true
+
+    @Volatile
+    var drawingActive: Boolean = false
+
+    @Volatile
+    var penHoverActive: Boolean = false
+
+    @Volatile
+    var guardCooldownUntilMs: Long = 0L
+
+    @Volatile
+    var hasCanvasBounds: Boolean = false
+
+    @Volatile
+    var canvasScreenLeft: Float = 0f
+
+    @Volatile
+    var canvasScreenTop: Float = 0f
+
+    @Volatile
+    var canvasScreenRight: Float = 0f
+
+    @Volatile
+    var canvasScreenBottom: Float = 0f
+
+    fun armCooldown() {
+        val until = SystemClock.uptimeMillis() + UI_TOUCH_GUARD_COOLDOWN_MS
+        if (until > guardCooldownUntilMs) {
+            guardCooldownUntilMs = until
+        }
+    }
+
+    fun isGuardActiveNow(): Boolean {
+        return blockUiTouchWhileDrawing && (
+            drawingActive ||
+                penHoverActive ||
+                SystemClock.uptimeMillis() < guardCooldownUntilMs
+            )
+    }
+
+    fun isPointInsideCanvas(rawX: Float, rawY: Float): Boolean {
+        if (!hasCanvasBounds) return true
+        return rawX >= canvasScreenLeft &&
+            rawX <= canvasScreenRight &&
+            rawY >= canvasScreenTop &&
+            rawY <= canvasScreenBottom
+    }
+}
+
+private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext?.findHostActivity()
+    else -> null
+}
+
 private fun parsePt2(arr: JSONArray?): Pair<Double, Double>? {
     if (arr == null || arr.length() < 2) return null
     val x = arr.optDouble(0, Double.NaN)
@@ -1288,8 +1355,13 @@ private fun neutralGrayArgb(v: Int): Int {
 fun NativeContent(props: Props, actions: Actions, theme: Theme) {
     val holder = remember { CanvasSurfaceHolder() }
     val sprayState = remember { SprayTickState() }
+    val uiTouchGuard = remember { UiTouchGuardState() }
+    uiTouchGuard.blockUiTouchWhileDrawing = props.blockUiTouchWhileDrawing
+    val screenLoc = remember { IntArray(2) }
+    val windowLoc = remember { IntArray(2) }
     val density = LocalDensity.current
     val context = LocalContext.current
+    val view = LocalView.current
     val clipboard = remember(context) {
         runCatching { context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager }.getOrNull()
     }
@@ -1426,6 +1498,8 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                 androidx.lifecycle.Lifecycle.Event.ON_PAUSE,
                 androidx.lifecycle.Lifecycle.Event.ON_STOP -> {
                     lifecycleResumed = false
+                    uiTouchGuard.drawingActive = false
+                    uiTouchGuard.penHoverActive = false
                     MisaRinCanvasBridge.resetFrameClock()
                 }
                 else -> {}
@@ -1435,6 +1509,70 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
         onDispose {
             lifecycle.removeObserver(observer)
             MisaRinCanvasBridge.resetFrameClock()
+        }
+    }
+
+    // Intercept finger/palm touches landing on non-canvas UI while drawing, hovering a stylus
+    // over the canvas, or during the post-stroke cooldown window. Stylus, eraser, and mouse
+    // inputs are always forwarded untouched to the original Window.Callback.
+    DisposableEffect(view, context) {
+        val activity = view.context.findHostActivity() ?: context.findHostActivity()
+        val window = activity?.window
+        val delegate = window?.callback
+        if (window == null || delegate == null) {
+            onDispose { }
+        } else {
+            val wrapper = object : Window.Callback by delegate {
+                private var blockedGestureActive = false
+
+                override fun dispatchTouchEvent(event: MotionEvent?): Boolean {
+                    if (event == null) {
+                        return delegate.dispatchTouchEvent(null)
+                    }
+                    val action = event.actionMasked
+                    val idx = event.actionIndex.coerceIn(0, (event.pointerCount - 1).coerceAtLeast(0))
+                    val tool = if (event.pointerCount > 0) {
+                        event.getToolType(idx)
+                    } else {
+                        MotionEvent.TOOL_TYPE_UNKNOWN
+                    }
+                    val isFinger = tool == MotionEvent.TOOL_TYPE_FINGER ||
+                        tool == MotionEvent.TOOL_TYPE_UNKNOWN
+
+                    if (!isFinger) {
+                        if (action == MotionEvent.ACTION_DOWN) {
+                            blockedGestureActive = false
+                        }
+                        return delegate.dispatchTouchEvent(event)
+                    }
+
+                    if (action == MotionEvent.ACTION_DOWN) {
+                        blockedGestureActive = false
+                        if (uiTouchGuard.isGuardActiveNow() &&
+                            !uiTouchGuard.isPointInsideCanvas(event.rawX, event.rawY)
+                        ) {
+                            blockedGestureActive = true
+                            return true
+                        }
+                        return delegate.dispatchTouchEvent(event)
+                    }
+
+                    if (blockedGestureActive) {
+                        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                            blockedGestureActive = false
+                        }
+                        return true
+                    }
+
+                    return delegate.dispatchTouchEvent(event)
+                }
+            }
+            window.callback = wrapper
+            onDispose {
+                if (window.callback === wrapper) {
+                    window.callback = delegate
+                }
+            }
         }
     }
 
@@ -1823,6 +1961,23 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    val sz = coords.size
+                    if (sz.width > 0 && sz.height > 0) {
+                        val posInWin = coords.positionInWindow()
+                        view.getLocationOnScreen(screenLoc)
+                        view.getLocationInWindow(windowLoc)
+                        val winOriginX = (screenLoc[0] - windowLoc[0]).toFloat()
+                        val winOriginY = (screenLoc[1] - windowLoc[1]).toFloat()
+                        val left = winOriginX + posInWin.x
+                        val top = winOriginY + posInWin.y
+                        uiTouchGuard.canvasScreenLeft = left
+                        uiTouchGuard.canvasScreenTop = top
+                        uiTouchGuard.canvasScreenRight = left + sz.width.toFloat()
+                        uiTouchGuard.canvasScreenBottom = top + sz.height.toFloat()
+                        uiTouchGuard.hasCanvasBounds = true
+                    }
+                }
                 .focusable()
                 .onPreviewKeyEvent { ev -> handleCanvasKeyEvent(ev, fromImeProxy = false) }
                 .pointerInput(Unit) {
@@ -1883,6 +2038,14 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                             }
 
                             if (pressed.size >= 2) {
+                                // Ignore accidental multi-point palm touches on canvas while stylus is hovering.
+                                if (latestProps.blockUiTouchWhileDrawing &&
+                                    uiTouchGuard.penHoverActive &&
+                                    !multiActive &&
+                                    pressed.all { it.type != PointerType.Stylus && it.type != PointerType.Eraser }
+                                ) {
+                                    continue
+                                }
                                 // Cancel any active finger stroke and switch to focal pinch/rotate/pan.
                                 sprayState.active = false
                                 if (activeStrokeId != null && activeStrokeDev == DEV_TOUCH && !viewPanning && !viewRotating) {
@@ -1892,6 +2055,10 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                         )
                                     }
                                     activeStrokeId = null
+                                }
+                                if (uiTouchGuard.drawingActive) {
+                                    uiTouchGuard.drawingActive = false
+                                    uiTouchGuard.armCooldown()
                                 }
                                 viewPanning = false
                                 viewRotating = false
@@ -1999,6 +2166,16 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                             val isHandTool = effectiveSpace || activeTool == "hand"
                             val isRotateTool = !effectiveSpace && activeTool == "rotate"
 
+                            // Reject accidental finger/palm touch on the canvas while a stylus is hovering above it.
+                            if (dev == DEV_TOUCH &&
+                                latestProps.blockUiTouchWhileDrawing &&
+                                uiTouchGuard.penHoverActive &&
+                                activeStrokeId == null
+                            ) {
+                                if (pressed.isEmpty()) break
+                                continue
+                            }
+
                             // Respect touchDrawingEnabled palm/finger rejection toggle (except Hand/Rotate pan/rotate).
                             if (dev == DEV_TOUCH && !latestProps.touchDrawingEnabled && !isHandTool && !isRotateTool) {
                                 if (pressed.isEmpty()) break
@@ -2026,7 +2203,9 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                 }
                                 if (dev != DEV_STYLUS_ERASER && isHandTool) {
                                     activeStrokeId = primary.id.value
+                                    activeStrokeDev = dev
                                     viewPanning = true
+                                    uiTouchGuard.drawingActive = true
                                     lastPanPos = primary.position
                                     hoverViewPos = primary.position
                                     primary.consume()
@@ -2034,7 +2213,9 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                 }
                                 if (dev != DEV_STYLUS_ERASER && isRotateTool) {
                                     activeStrokeId = primary.id.value
+                                    activeStrokeDev = dev
                                     viewRotating = true
+                                    uiTouchGuard.drawingActive = true
                                     lastRotateAngle = atan2(
                                         primary.position.y.toDouble() - centerY,
                                         primary.position.x.toDouble() - centerX,
@@ -2045,6 +2226,7 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                 }
                                 activeStrokeId = primary.id.value
                                 activeStrokeDev = dev
+                                uiTouchGuard.drawingActive = true
                                 hoverViewPos = primary.position
                                 val (cx, cy) = holder.viewToCanvas(primary.position, viewSize, rulerPx)
 
@@ -2112,6 +2294,8 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                     if (!primary.pressed) {
                                         multiClickHold = false
                                         activeStrokeId = null
+                                        uiTouchGuard.drawingActive = false
+                                        uiTouchGuard.armCooldown()
                                         break
                                     }
                                     continue
@@ -2141,6 +2325,11 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                     } else {
                                         viewPanning = false
                                         activeStrokeId = null
+                                        uiTouchGuard.drawingActive = false
+                                        if (activeStrokeDev == DEV_STYLUS || activeStrokeDev == DEV_STYLUS_ERASER) {
+                                            uiTouchGuard.penHoverActive = false
+                                        }
+                                        uiTouchGuard.armCooldown()
                                         runCatching {
                                             MisaRinCanvasBridge.gestureAt(
                                                 GESTURE_PINCH_PAN_ROTATE,
@@ -2194,6 +2383,11 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                         viewRotating = false
                                         lastRotateAngle = null
                                         activeStrokeId = null
+                                        uiTouchGuard.drawingActive = false
+                                        if (activeStrokeDev == DEV_STYLUS || activeStrokeDev == DEV_STYLUS_ERASER) {
+                                            uiTouchGuard.penHoverActive = false
+                                        }
+                                        uiTouchGuard.armCooldown()
                                         runCatching {
                                             MisaRinCanvasBridge.gestureAt(
                                                 GESTURE_PINCH_PAN_ROTATE,
@@ -2267,31 +2461,49 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                                 primary.consume()
                                 if (!primary.pressed) {
                                     activeStrokeId = null
+                                    uiTouchGuard.drawingActive = false
+                                    if (activeStrokeDev == DEV_STYLUS || activeStrokeDev == DEV_STYLUS_ERASER) {
+                                        uiTouchGuard.penHoverActive = false
+                                    }
+                                    uiTouchGuard.armCooldown()
                                     break
                                 }
                             } else if (!primary.pressed) {
                                 // Hover stylus/mouse position update.
-                                hoverViewPos = if (primary.position.x >= rulerPx && primary.position.y >= rulerPx) {
+                                val isHoverExit = event.type == PointerEventType.Exit
+                                if (dev == DEV_STYLUS || dev == DEV_STYLUS_ERASER) {
+                                    if (isHoverExit) {
+                                        if (uiTouchGuard.penHoverActive) {
+                                            uiTouchGuard.penHoverActive = false
+                                            uiTouchGuard.armCooldown()
+                                        }
+                                    } else {
+                                        uiTouchGuard.penHoverActive = true
+                                    }
+                                }
+                                hoverViewPos = if (!isHoverExit && primary.position.x >= rulerPx && primary.position.y >= rulerPx) {
                                     primary.position
                                 } else {
                                     null
                                 }
-                                val (cx, cy) = holder.viewToCanvas(primary.position, viewSize, rulerPx)
-                                runCatching {
-                                    MisaRinCanvasBridge.pointerEventExt(
-                                        PTR_HOVER,
-                                        cx,
-                                        cy,
-                                        0.0,
-                                        stylusAxes.tiltX,
-                                        stylusAxes.tiltY,
-                                        stylusAxes.barrelRotationDeg,
-                                        dev,
-                                        pointerMods,
-                                        nowMs,
-                                    )
+                                if (!isHoverExit) {
+                                    val (cx, cy) = holder.viewToCanvas(primary.position, viewSize, rulerPx)
+                                    runCatching {
+                                        MisaRinCanvasBridge.pointerEventExt(
+                                            PTR_HOVER,
+                                            cx,
+                                            cy,
+                                            0.0,
+                                            stylusAxes.tiltX,
+                                            stylusAxes.tiltY,
+                                            stylusAxes.barrelRotationDeg,
+                                            dev,
+                                            pointerMods,
+                                            nowMs,
+                                        )
+                                    }
+                                    holder.syncOverlayIfNeeded(force = false)
                                 }
-                                holder.syncOverlayIfNeeded(force = false)
                                 frameCounter++
                                 break
                             }
@@ -2300,6 +2512,13 @@ fun NativeContent(props: Props, actions: Actions, theme: Theme) {
                         if (activeStrokeId != null && !viewPanning && !viewRotating && !multiClickHold) {
                             MisaRinCanvasBridge.nativePointerEvent(PTR_CANCEL, 0.0, 0.0, 0.0, 0.0, 0.0,
                                 activeStrokeDev, 0, System.nanoTime() / 1_000_000.0)
+                        }
+                        if (uiTouchGuard.drawingActive) {
+                            uiTouchGuard.drawingActive = false
+                            if (activeStrokeDev == DEV_STYLUS || activeStrokeDev == DEV_STYLUS_ERASER) {
+                                uiTouchGuard.penHoverActive = false
+                            }
+                            uiTouchGuard.armCooldown()
                         }
                         sprayState.active = false
                     }

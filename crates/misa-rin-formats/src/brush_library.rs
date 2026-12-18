@@ -3995,6 +3995,16 @@ impl BrushLibrary {
         }
     }
 
+    /// Select a preset in memory without persisting state to disk (used during action replay).
+    pub fn select_preset_transient(&mut self, id: &str) -> bool {
+        if self.presets.iter().any(|p| p.id == id) {
+            self.selected_id = id.to_string();
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn is_built_in(&self, id: &str) -> bool {
         self.sources.get(id).is_some_and(BrushSource::is_built_in)
     }

@@ -37,11 +37,13 @@ use gl_crop::{
 use gl_renderer::GlCanvasRenderer;
 use overlay_model::OverlayData;
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 const RULER_SIZE: f64 = 18.0;
 const CARET_BLINK_INTERVAL: Duration = Duration::from_millis(530);
+const UI_TOUCH_GUARD_COOLDOWN: Duration = Duration::from_millis(220);
 
 fn wrap_angle_rad(mut rad: f64) -> f64 {
     while rad > std::f64::consts::PI {
@@ -314,6 +316,10 @@ struct CanvasState {
     canvas_filter_mode: i64,
     touch_drawing_enabled: bool,
     stylus_pressure_enabled: bool,
+    block_ui_touch_while_drawing: bool,
+    pen_hover_active: bool,
+    ui_touch_guard_cooldown_until: Option<Instant>,
+    blocked_touch_sequences: HashSet<gdk::EventSequence>,
     is_dark: bool,
     last_dark_canvas_rgb: u32,
     last_dark_ruler_rgb: u32,
@@ -405,6 +411,10 @@ impl CanvasState {
             canvas_filter_mode: 0,
             touch_drawing_enabled: true,
             stylus_pressure_enabled: true,
+            block_ui_touch_while_drawing: true,
+            pen_hover_active: false,
+            ui_touch_guard_cooldown_until: None,
+            blocked_touch_sequences: HashSet::new(),
             is_dark: true,
             last_dark_canvas_rgb: 0x282828,
             last_dark_ruler_rgb: 0x323232,
@@ -459,6 +469,22 @@ impl CanvasState {
     fn reset_caret_blink(&mut self) {
         self.caret_visible = true;
         self.caret_blink_at = Instant::now();
+    }
+
+    fn arm_ui_touch_guard_cooldown(&mut self) {
+        self.ui_touch_guard_cooldown_until = Some(Instant::now() + UI_TOUCH_GUARD_COOLDOWN);
+    }
+
+    fn is_ui_touch_guard_active(&self) -> bool {
+        self.block_ui_touch_while_drawing
+            && (self.stylus_active
+                || self.active_drawing
+                || self.view_panning
+                || self.view_rotating
+                || self.pen_hover_active
+                || self
+                    .ui_touch_guard_cooldown_until
+                    .is_some_and(|t| Instant::now() < t))
     }
 
     fn has_active_text_preedit(&self) -> bool {
@@ -3482,6 +3508,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             }
             let btn = controller_event_button(g);
             st.stylus_active = true;
+            st.pen_hover_active = true;
             st.stylus_button = btn;
             st.hover_view_pos = Some((x, y));
             st.last_drag_x = x;
@@ -3794,6 +3821,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             st.stylus_active = false;
             st.stylus_button = 0;
             st.active_drawing = false;
+            st.arm_ui_touch_guard_cooldown();
             let vw = widgets_c.width() as f64;
             let vh = widgets_c.height() as f64;
             st.hover_view_pos = hover_pos_in_paint_area(x, y, vw, vh);
@@ -3876,6 +3904,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             st.stylus_active = false;
             st.stylus_button = 0;
             st.active_drawing = false;
+            st.arm_ui_touch_guard_cooldown();
             st.last_stylus_pressure = 0.0;
             st.hover_view_pos = None;
             let (cx, cy) = st.hover_canvas_pos.take().unwrap_or((0.0, 0.0));
@@ -3943,9 +3972,16 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             }
             let is_touch = g.current_event_device().is_some_and(|d| {
                 d.source() == gdk::InputSource::Touchscreen
-            });
-            if is_touch && !st.touch_drawing_enabled {
+            }) || g
+                .current_event()
+                .is_some_and(|ev| ev.event_type() == gdk::EventType::TouchBegin);
+            if is_touch
+                && (!st.touch_drawing_enabled
+                    || (st.block_ui_touch_while_drawing
+                        && (st.stylus_active || st.pen_hover_active)))
+            {
                 st.text_multiclick_active = false;
+                g.set_state(gtk::EventSequenceState::Denied);
                 return;
             }
             widgets_c.grab_focus();
@@ -4023,6 +4059,17 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             if st.stylus_active || st.text_multiclick_active {
                 return;
             }
+            let source = g.current_event_device().map(|d| d.source());
+            let touch = source == Some(gdk::InputSource::Touchscreen)
+                || g.current_event()
+                    .is_some_and(|ev| ev.event_type() == gdk::EventType::TouchBegin);
+            if touch
+                && st.block_ui_touch_while_drawing
+                && (st.stylus_active || st.pen_hover_active)
+            {
+                g.set_state(gtk::EventSequenceState::Denied);
+                return;
+            }
             st.hover_view_pos = Some((start_x, start_y));
             st.drag_start_x = start_x;
             st.drag_start_y = start_y;
@@ -4058,9 +4105,6 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 return;
             }
 
-            let source = g.current_event_device().map(|d| d.source());
-            let touch = source == Some(gdk::InputSource::Touchscreen)
-                || g.current_event().is_some_and(|ev| ev.event_type() == gdk::EventType::TouchBegin);
             if touch && !st.touch_drawing_enabled {
                 return;
             }
@@ -4278,6 +4322,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             }
             st.drag_gesture_active = false;
             st.active_drawing = false;
+            st.arm_ui_touch_guard_cooldown();
             st.hover_view_pos = hover_pos_in_paint_area(x, y, vw, vh);
             if st.hover_view_pos.is_none() {
                 st.hover_canvas_pos = None;
@@ -4337,6 +4382,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             st.text_multiclick_active = false;
             st.drag_gesture_active = false;
             st.active_drawing = false;
+            st.arm_ui_touch_guard_cooldown();
             st.hover_view_pos = None;
             let (cx, cy) = st.hover_canvas_pos.take().unwrap_or((0.0, 0.0));
             if st.view_panning || st.view_rotating {
@@ -4376,8 +4422,26 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
     {
         let state = state.clone();
         let widgets_c = widgets.clone();
-        motion.connect_motion(move |_, x, y| {
+        motion.connect_motion(move |ctrl, x, y| {
             let mut st = state.borrow_mut();
+            let is_pen = ctrl
+                .current_event()
+                .is_some_and(|ev| ev.device_tool().is_some())
+                || ctrl
+                    .current_event_device()
+                    .is_some_and(|d| d.source() == gdk::InputSource::Pen);
+            if is_pen {
+                st.pen_hover_active = true;
+            } else if ctrl.current_event_device().is_some_and(|d| {
+                matches!(
+                    d.source(),
+                    gdk::InputSource::Mouse
+                        | gdk::InputSource::Touchpad
+                        | gdk::InputSource::Trackpoint
+                )
+            }) {
+                st.pen_hover_active = false;
+            }
             let vw = widgets_c.width() as f64;
             let vh = widgets_c.height() as f64;
             st.hover_view_pos = hover_pos_in_paint_area(x, y, vw, vh);
@@ -4414,6 +4478,10 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
         let widgets_c = widgets.clone();
         motion.connect_leave(move |_| {
             let mut st = state.borrow_mut();
+            if st.pen_hover_active {
+                st.pen_hover_active = false;
+                st.arm_ui_touch_guard_cooldown();
+            }
             st.hover_view_pos = None;
             st.hover_canvas_pos = None;
             if !st.active_drawing
@@ -4988,11 +5056,15 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
     {
         let root_key_ctrl: Rc<RefCell<Option<(gtk::Widget, gtk::EventControllerKey)>>> =
             Rc::new(RefCell::new(None));
+        let root_touch_guard_ctrl: Rc<
+            RefCell<Option<(gtk::Widget, gtk::EventControllerLegacy)>>,
+        > = Rc::new(RefCell::new(None));
         let toplevel_state_sig: Rc<RefCell<Option<(gdk::Toplevel, glib::SignalHandlerId)>>> =
             Rc::new(RefCell::new(None));
         let state_map = state.clone();
         let widgets_map = widgets.clone();
         let ctrl_slot_map = root_key_ctrl.clone();
+        let touch_guard_slot_map = root_touch_guard_ctrl.clone();
         let toplevel_slot_map = toplevel_state_sig.clone();
         root.connect_map(move |w| {
             native_bridge::reset_frame_clock();
@@ -5030,6 +5102,9 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             };
             let root_widget: gtk::Widget = win_root.upcast();
             if let Some((old_w, old_c)) = ctrl_slot_map.borrow_mut().take() {
+                old_w.remove_controller(&old_c);
+            }
+            if let Some((old_w, old_c)) = touch_guard_slot_map.borrow_mut().take() {
                 old_w.remove_controller(&old_c);
             }
             let cap = gtk::EventControllerKey::new();
@@ -5110,7 +5185,73 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 });
             }
             root_widget.add_controller(cap.clone());
-            *ctrl_slot_map.borrow_mut() = Some((root_widget, cap));
+            *ctrl_slot_map.borrow_mut() = Some((root_widget.clone(), cap));
+
+            // Capture-phase window-level touch guard: blocks finger/palm touches on non-canvas UI
+            // (toolbars, sidebars, floating HUD buttons) while drawing or hovering a stylus,
+            // without ever affecting real mouse or stylus events.
+            let touch_guard = gtk::EventControllerLegacy::new();
+            touch_guard.set_propagation_phase(gtk::PropagationPhase::Capture);
+            {
+                let st = state_map.clone();
+                let canvas_widget: gtk::Widget = widgets_map.root.clone().upcast();
+                let root_w_ref = root_widget.clone();
+                touch_guard.connect_event(move |_, ev| {
+                    let ev_type = ev.event_type();
+                    if !matches!(
+                        ev_type,
+                        gdk::EventType::TouchBegin
+                            | gdk::EventType::TouchUpdate
+                            | gdk::EventType::TouchEnd
+                            | gdk::EventType::TouchCancel
+                    ) {
+                        return glib::Propagation::Proceed;
+                    }
+                    let seq = ev.event_sequence();
+                    let mut s = st.borrow_mut();
+                    match ev_type {
+                        gdk::EventType::TouchBegin => {
+                            if !canvas_widget.is_mapped() || !s.is_ui_touch_guard_active() {
+                                return glib::Propagation::Proceed;
+                            }
+                            let is_inside_canvas = ev.position().is_some_and(|(sx, sy)| {
+                                let (tx, ty) = root_w_ref
+                                    .native()
+                                    .map(|n| n.surface_transform())
+                                    .unwrap_or((0.0, 0.0));
+                                root_w_ref
+                                    .pick(sx - tx, sy - ty, gtk::PickFlags::DEFAULT)
+                                    .is_some_and(|picked| {
+                                        picked == canvas_widget
+                                            || picked.is_ancestor(&canvas_widget)
+                                    })
+                            });
+                            if !is_inside_canvas {
+                                s.blocked_touch_sequences.insert(seq);
+                                return glib::Propagation::Stop;
+                            }
+                            glib::Propagation::Proceed
+                        }
+                        gdk::EventType::TouchUpdate => {
+                            if s.blocked_touch_sequences.contains(&seq) {
+                                glib::Propagation::Stop
+                            } else {
+                                glib::Propagation::Proceed
+                            }
+                        }
+                        gdk::EventType::TouchEnd | gdk::EventType::TouchCancel => {
+                            if s.blocked_touch_sequences.remove(&seq) {
+                                glib::Propagation::Stop
+                            } else {
+                                glib::Propagation::Proceed
+                            }
+                        }
+                        _ => glib::Propagation::Proceed,
+                    }
+                });
+            }
+            root_widget.add_controller(touch_guard.clone());
+            *touch_guard_slot_map.borrow_mut() = Some((root_widget, touch_guard));
         });
 
         let state_unmap = state.clone();
@@ -5132,6 +5273,9 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
                 s.rotate_last_angle = None;
                 s.active_drawing = false;
                 s.stylus_active = false;
+                s.pen_hover_active = false;
+                s.ui_touch_guard_cooldown_until = None;
+                s.blocked_touch_sequences.clear();
                 s.drag_gesture_active = false;
                 s.hover_view_pos = None;
                 s.hover_canvas_pos = None;
@@ -5144,6 +5288,9 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             im_unmap.reset();
             im_unmap.focus_out();
             if let Some((old_w, old_c)) = root_key_ctrl.borrow_mut().take() {
+                old_w.remove_controller(&old_c);
+            }
+            if let Some((old_w, old_c)) = root_touch_guard_ctrl.borrow_mut().take() {
                 old_w.remove_controller(&old_c);
             }
         });
@@ -5205,6 +5352,7 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             }
             st.touch_drawing_enabled = (props.touch_drawing_enabled)();
             st.stylus_pressure_enabled = (props.stylus_pressure_enabled)();
+            st.block_ui_touch_while_drawing = (props.block_ui_touch_while_drawing)();
             let _ = (props.dark_brightness)();
             let next_filter = (props.canvas_filter_mode)();
             if next_filter != st.canvas_filter_mode {

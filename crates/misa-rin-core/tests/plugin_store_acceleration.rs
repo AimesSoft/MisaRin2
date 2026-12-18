@@ -518,7 +518,9 @@ fn sticky_origin_skips_failed_mirror_on_subsequent_requests() {
     let (sk, pk_hex) = make_signing_key(37);
     let body = serde_json::to_vec(&serde_json::json!({
         "version": 1,
+        "app": "misarin2",
         "revision": "sticky-1",
+        "synced_at": "2026-12-14T12:00:00Z",
         "index": {
             "version": 1,
             "plugins": [{
@@ -540,7 +542,10 @@ fn sticky_origin_skips_failed_mirror_on_subsequent_requests() {
         if path == "/v1/bootstrap.json" {
             MockResponse::ok_json(
                 body_clone.clone(),
-                vec![("X-MisaRin-Signature".to_string(), sig.clone())],
+                vec![
+                    ("X-Plugin-Signature".to_string(), sig.clone()),
+                    ("X-Plugin-Revision".to_string(), "sticky-1".to_string()),
+                ],
             )
         } else {
             MockResponse::status_only(404)

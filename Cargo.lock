@@ -20,6 +20,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aimes-plugin-mirror-client"
+version = "0.1.0"
+source = "git+https://github.com/AimesSoft/plugin-mirror.git?rev=cf426735c8641c9a2baa5f5e07642fe189754782#cf426735c8641c9a2baa5f5e07642fe189754782"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "serde",
+ "serde_json",
+ "sha2",
+ "ureq",
+]
+
+[[package]]
 name = "allocator-api2"
 version = "0.2.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1350,9 +1363,11 @@ dependencies = [
 name = "misa-rin-core"
 version = "0.7.3"
 dependencies = [
+ "aimes-plugin-mirror-client",
  "base64 0.22.1",
  "bern",
  "bern-script",
+ "cc",
  "ed25519-dalek",
  "image",
  "jni-sys",

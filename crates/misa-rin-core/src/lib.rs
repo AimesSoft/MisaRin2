@@ -22,6 +22,7 @@ pub(crate) mod preferences_search;
 pub mod scene3d_layer;
 mod shortcuts;
 pub mod text_editor;
+pub mod timelapse;
 pub mod vector_pen;
 #[cfg(target_family = "wasm")]
 pub(crate) mod web_plugin_bridge;

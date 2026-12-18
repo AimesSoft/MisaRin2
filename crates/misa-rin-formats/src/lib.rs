@@ -22,6 +22,7 @@ mod psd_icc;
 pub mod psd_import;
 pub mod rin;
 pub mod sai2;
+pub mod timelapse;
 
 pub use abr::{abr_decode, AbrFile, AbrTip};
 pub use actions::{

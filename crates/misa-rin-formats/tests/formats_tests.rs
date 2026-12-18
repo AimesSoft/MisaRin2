@@ -23,7 +23,7 @@ use misa_rin_formats::palette::{
 use misa_rin_formats::preferences::{
     AppPreferences, BucketSwallowColorLineMode, LocaleOverride, PenStrokeSliderRange, SprayMode,
     StrokePressureProfile, ThemeMode, WorkspaceLayoutPreference, COLOR_LINE_PRESETS,
-    PREFERENCES_V45_BYTE_LEN, PREFERENCES_VERSION,
+    PREFERENCES_V45_BYTE_LEN, PREFERENCES_V46_BYTE_LEN, PREFERENCES_VERSION,
 };
 use misa_rin_formats::project_store::{ProjectStore, RecentProjectsIndex};
 use misa_rin_formats::psd_export::{export_psd_bytes, import_psd_bytes};
@@ -167,6 +167,7 @@ fn rin_v10_full_roundtrip_and_summary() {
         preview_bytes: Some(preview.clone()),
         path: Some("/tmp/test.rin".to_string()),
         perspective_guide: Some(guide.clone()),
+        timelapse_bundle: None,
     };
 
     let encoded = rin::encode(&doc).expect("encode .rin v10");
@@ -478,6 +479,7 @@ fn sai2_dpcm_and_multilayer_roundtrip() {
         preview_bytes: None,
         path: None,
         perspective_guide: None,
+        timelapse_bundle: None,
     };
 
     let sai2_bytes = export_sai2_bytes(&doc).expect("export sai2");
@@ -569,6 +571,7 @@ fn psd_export_and_reimport_roundtrip() {
         preview_bytes: None,
         path: None,
         perspective_guide: None,
+        timelapse_bundle: None,
     };
 
     let psd_bytes = export_psd_bytes(&doc).expect("export PSD");
@@ -882,6 +885,7 @@ fn export_png_webp_resize_softening_svg_and_import() {
         preview_bytes: None,
         path: None,
         perspective_guide: None,
+        timelapse_bundle: None,
     };
 
     // PNG 2x 导出 + 回读
@@ -1142,6 +1146,7 @@ fn preferences_v45_binary_roundtrip_and_file_persistence() {
     prefs.magic_wand_tolerance = 18;
     prefs.brush_tools_eraser_mode = true;
     prefs.touch_drawing_enabled = false;
+    prefs.block_ui_touch_while_drawing = false;
     prefs.bucket_antialias_level = 4;
     prefs.show_fps_overlay = true;
     prefs.pixel_grid_visible = true;
@@ -1153,7 +1158,7 @@ fn preferences_v45_binary_roundtrip_and_file_persistence() {
     prefs.sai2_layer_panel_width_split = 0.62;
 
     let bytes = prefs.encode();
-    assert_eq!(bytes.len(), PREFERENCES_V45_BYTE_LEN);
+    assert_eq!(bytes.len(), PREFERENCES_V46_BYTE_LEN);
     assert_eq!(bytes[0], PREFERENCES_VERSION);
 
     let decoded = AppPreferences::decode(&bytes);
@@ -1215,6 +1220,13 @@ fn preferences_v45_binary_roundtrip_and_file_persistence() {
     assert_eq!(decoded.magic_wand_tolerance, 18);
     assert_eq!(decoded.brush_tools_eraser_mode, true);
     assert_eq!(decoded.touch_drawing_enabled, false);
+    assert_eq!(decoded.block_ui_touch_while_drawing, false);
+
+    // v45 历史文件向后兼容：未携带第 76 字节时默认开启作画防误触。
+    let mut v45_bytes = bytes[..PREFERENCES_V45_BYTE_LEN].to_vec();
+    v45_bytes[0] = 45;
+    let decoded_v45 = AppPreferences::decode(&v45_bytes);
+    assert_eq!(decoded_v45.block_ui_touch_while_drawing, true);
     assert_eq!(decoded.bucket_antialias_level, 4);
     assert_eq!(decoded.show_fps_overlay, true);
     assert_eq!(decoded.pixel_grid_visible, true);

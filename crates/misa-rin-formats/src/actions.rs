@@ -3,16 +3,19 @@
 //! 动作库使用可向后兼容的 JSON 格式序列化（带版本号与字段默认值），
 //! 同时支持单动作组导出（`.mra` / `ActionSetFile`）与兼容多形态 JSON 导入。
 
+use std::fmt;
 use std::fs;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::ser::SerializeSeq;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
 
 use crate::{FormatError, Result};
 
 /// 当前 MisaRin2 动作库持久化格式版本号。
-pub const ACTION_LIBRARY_VERSION: u32 = 1;
+pub const ACTION_LIBRARY_VERSION: u32 = 2;
 
 /// `.mra` / JSON 动作组导出文件格式标识。
 pub const ACTION_SET_FILE_FORMAT: &str = "misarin-actions";
@@ -114,8 +117,12 @@ pub enum LayerTargetRef {
 }
 
 /// 录制的画笔采样点。
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+///
+/// 为控制长笔触动作库体积，序列化为紧凑数组：
+/// - 无倾斜时：`[x, y, pressure, dt_ms]`
+/// - 含倾斜时：`[x, y, pressure, dt_ms, tilt_x, tilt_y]`
+/// 反序列化同时兼容上述紧凑数组与旧版 JSON 对象格式。
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RecordedStrokePoint {
     pub x: f64,
     pub y: f64,
@@ -135,6 +142,81 @@ impl Default for RecordedStrokePoint {
             tilt_y: 0.0,
             dt_ms: 0.0,
         }
+    }
+}
+
+impl Serialize for RecordedStrokePoint {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        let has_tilt = self.tilt_x != 0.0 || self.tilt_y != 0.0;
+        let len = if has_tilt { 6 } else { 4 };
+        let mut seq = serializer.serialize_seq(Some(len))?;
+        seq.serialize_element(&self.x)?;
+        seq.serialize_element(&self.y)?;
+        seq.serialize_element(&self.pressure)?;
+        seq.serialize_element(&self.dt_ms)?;
+        if has_tilt {
+            seq.serialize_element(&self.tilt_x)?;
+            seq.serialize_element(&self.tilt_y)?;
+        }
+        seq.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RecordedStrokePoint {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct PointVisitor;
+
+        impl<'de> Visitor<'de> for PointVisitor {
+            type Value = RecordedStrokePoint;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a compact [x, y, pressure?, dt_ms?, tilt_x?, tilt_y?] array or a point object")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error> {
+                let mut pt = RecordedStrokePoint::default();
+                if let Some(x) = seq.next_element::<f64>()? {
+                    pt.x = x;
+                }
+                if let Some(y) = seq.next_element::<f64>()? {
+                    pt.y = y;
+                }
+                if let Some(p) = seq.next_element::<f64>()? {
+                    pt.pressure = p;
+                }
+                if let Some(dt) = seq.next_element::<f64>()? {
+                    pt.dt_ms = dt;
+                }
+                if let Some(tx) = seq.next_element::<f64>()? {
+                    pt.tilt_x = tx;
+                }
+                if let Some(ty) = seq.next_element::<f64>()? {
+                    pt.tilt_y = ty;
+                }
+                while seq.next_element::<de::IgnoredAny>()?.is_some() {}
+                Ok(pt)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Self::Value, A::Error> {
+                let mut pt = RecordedStrokePoint::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "x" => pt.x = map.next_value()?,
+                        "y" => pt.y = map.next_value()?,
+                        "pressure" => pt.pressure = map.next_value()?,
+                        "tilt_x" => pt.tilt_x = map.next_value()?,
+                        "tilt_y" => pt.tilt_y = map.next_value()?,
+                        "dt_ms" => pt.dt_ms = map.next_value()?,
+                        _ => {
+                            let _ = map.next_value::<de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(pt)
+            }
+        }
+
+        deserializer.deserialize_any(PointVisitor)
     }
 }
 
@@ -209,6 +291,24 @@ pub enum ActionStepKind {
         hardness: f64,
         #[serde(default)]
         erase: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brush_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stabilizer_strength: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        streamline_strength: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spray_mode: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        smudge_strength: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        smudge_softness: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        liquify_strength: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        liquify_softness: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        liquify_mix: Option<f64>,
     },
     /// 从 `.atn` 导入但暂无法直接映射的罕见步骤（保留原始参数供检查或替换）。
     UnsupportedImported {
@@ -276,6 +376,7 @@ pub struct ActionLibrary {
     pub sets: Vec<ActionSet>,
     pub playback_options: ActionPlaybackOptions,
     pub button_mode: bool,
+    #[serde(default = "default_true")]
     pub allow_tool_recording: bool,
 }
 
@@ -286,7 +387,7 @@ impl Default for ActionLibrary {
             sets: Vec::new(),
             playback_options: ActionPlaybackOptions::default(),
             button_mode: false,
-            allow_tool_recording: false,
+            allow_tool_recording: true,
         }
     }
 }
@@ -538,7 +639,7 @@ pub fn default_action_library() -> ActionLibrary {
         sets: default_action_sets(),
         playback_options: ActionPlaybackOptions::default(),
         button_mode: false,
-        allow_tool_recording: false,
+        allow_tool_recording: true,
     }
 }
 
@@ -552,28 +653,35 @@ pub fn parse_action_library_json(bytes: &[u8]) -> Result<ActionLibrary> {
     if clean.iter().all(|b| b.is_ascii_whitespace()) {
         return Err(FormatError::InvalidData("动作库 JSON 内容为空".to_string()));
     }
-    let mut lib: ActionLibrary = serde_json::from_slice(clean)?;
-    if lib.version == 0 {
+    let raw: Value = serde_json::from_slice(clean)?;
+    let raw_version = raw.get("version").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let mut lib: ActionLibrary = serde_json::from_value(raw)?;
+    if raw_version < 2 {
+        // v1 persisted `allow_tool_recording: false` by default, preventing canvas drawing
+        // from being captured out-of-the-box; migrate existing v1 libraries once to v2 default.
+        lib.allow_tool_recording = true;
+        lib.version = ACTION_LIBRARY_VERSION;
+    } else if lib.version == 0 {
         lib.version = ACTION_LIBRARY_VERSION;
     }
     Ok(lib)
 }
 
-/// 将全局动作库序列化为格式化 JSON 字节数组。
+/// 将全局动作库序列化为紧凑 JSON 字节数组（显著减小含大量画布笔触时的体积与落盘耗时）。
 pub fn serialize_action_library_json(lib: &ActionLibrary) -> Result<Vec<u8>> {
-    Ok(serde_json::to_vec_pretty(lib)?)
+    Ok(serde_json::to_vec(lib)?)
 }
 
 /// 将单个动作组包装为 `.mra`（`ActionSetFile`）JSON 字节数组导出。
 pub fn export_action_set_json(set: &ActionSet) -> Result<Vec<u8>> {
     let file = ActionSetFile::from_set(set.clone());
-    Ok(serde_json::to_vec_pretty(&file)?)
+    Ok(serde_json::to_vec(&file)?)
 }
 
 /// 将多个动作组包装为 `.mra`（`ActionSetFile`）JSON 字节数组导出。
 pub fn export_action_sets_json(sets: &[ActionSet]) -> Result<Vec<u8>> {
     let file = ActionSetFile::from_sets(sets.to_vec());
-    Ok(serde_json::to_vec_pretty(&file)?)
+    Ok(serde_json::to_vec(&file)?)
 }
 
 /// 从 `.mra` / JSON 字节流导入一个或多个动作组。
@@ -647,7 +755,7 @@ mod tests {
         assert_eq!(lib.version, ACTION_LIBRARY_VERSION);
         assert_eq!(lib.sets.len(), 1);
         assert!(!lib.button_mode);
-        assert!(!lib.allow_tool_recording);
+        assert!(lib.allow_tool_recording);
         assert_eq!(lib.playback_options.mode, ActionPlaybackMode::Accelerated);
 
         let default_set = &lib.sets[0];
@@ -816,6 +924,15 @@ mod tests {
                         opacity: 0.8,
                         hardness: 0.7,
                         erase: false,
+                        brush_id: Some("builtin_pen".to_string()),
+                        stabilizer_strength: Some(0.35),
+                        streamline_strength: Some(0.25),
+                        spray_mode: None,
+                        smudge_strength: None,
+                        smudge_softness: None,
+                        liquify_strength: None,
+                        liquify_softness: None,
+                        liquify_mix: None,
                     },
                 },
                 ActionStep {
@@ -888,11 +1005,74 @@ mod tests {
 
         let lib = parse_action_library_json(minimal_json).expect("parse minimal");
         assert_eq!(lib.version, ACTION_LIBRARY_VERSION);
+        assert!(lib.allow_tool_recording);
         assert_eq!(lib.playback_options.mode, ActionPlaybackMode::Accelerated);
         assert!(lib.sets[0].expanded);
         assert!(lib.sets[0].actions[0].enabled);
         assert_eq!(lib.sets[0].actions[0].color, ActionLabelColor::None);
         assert!(lib.sets[0].actions[0].steps[0].enabled);
         assert!(!lib.sets[0].actions[0].steps[0].modal_control);
+    }
+
+    #[test]
+    fn v1_library_migrates_tool_recording_while_v2_respects_user_toggle() {
+        let v1_json = br#"{
+            "version": 1,
+            "sets": [],
+            "allow_tool_recording": false
+        }"#;
+        let migrated = parse_action_library_json(v1_json).expect("parse v1");
+        assert_eq!(migrated.version, ACTION_LIBRARY_VERSION);
+        assert!(migrated.allow_tool_recording);
+
+        let v2_disabled = br#"{
+            "version": 2,
+            "sets": [],
+            "allow_tool_recording": false
+        }"#;
+        let kept = parse_action_library_json(v2_disabled).expect("parse v2");
+        assert_eq!(kept.version, 2);
+        assert!(!kept.allow_tool_recording);
+    }
+
+    #[test]
+    fn compact_stroke_points_serialization_and_legacy_object_compatibility() {
+        // 1. Legacy object-formatted stroke points must still parse identically.
+        let legacy_json = br#"{
+            "version": 2,
+            "sets": [{
+                "id": "s1",
+                "name": "Set",
+                "actions": [{
+                    "id": "a1",
+                    "name": "Draw",
+                    "steps": [{
+                        "id": "st1",
+                        "name": "Stroke",
+                        "kind": {
+                            "type": "brush_stroke",
+                            "tool": "Pen",
+                            "points": [
+                                {"x": 1.5, "y": 2.5, "pressure": 0.75, "tilt_x": 0.0, "tilt_y": 0.0, "dt_ms": 0.0},
+                                {"x": 10.0, "y": 20.0, "pressure": 0.9, "tilt_x": 0.2, "tilt_y": -0.1, "dt_ms": 16.0}
+                            ]
+                        }
+                    }]
+                }]
+            }]
+        }"#;
+        let parsed_legacy = parse_action_library_json(legacy_json).expect("parse legacy points");
+
+        // 2. Re-serializing uses compact array encoding ([x,y,p,dt] when tilt is zero).
+        let compact_bytes = serialize_action_library_json(&parsed_legacy).expect("serialize compact");
+        let compact_str = String::from_utf8(compact_bytes.clone()).unwrap();
+        assert!(compact_str.contains("[1.5,2.5,0.75,0.0]"));
+        assert!(compact_str.contains("[10.0,20.0,0.9,16.0,0.2,-0.1]"));
+        assert!(!compact_str.contains("\"tilt_x\""));
+        assert!(compact_bytes.len() < legacy_json.len());
+
+        // 3. Round-trip preserves exact values.
+        let reparsed = parse_action_library_json(&compact_bytes).expect("reparse compact");
+        assert_eq!(reparsed, parsed_legacy);
     }
 }

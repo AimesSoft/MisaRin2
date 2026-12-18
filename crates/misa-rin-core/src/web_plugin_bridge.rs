@@ -192,8 +192,8 @@ async function fetchOneWithMeta(url, ifNoneMatch, maxBytes, timeoutMs, callback)
       signal: controller ? controller.signal : undefined,
     });
     const etag = resp.headers.get("etag") || "";
-    const sig = resp.headers.get("x-misarin-signature") || "";
-    const rev = resp.headers.get("x-misarin-revision") || "";
+    const sig = resp.headers.get("x-plugin-signature") || resp.headers.get("x-misarin-signature") || "";
+    const rev = resp.headers.get("x-plugin-revision") || resp.headers.get("x-misarin-revision") || "";
     if (resp.status === 304) {
       callback(304, null, etag, sig, rev, "");
       return;

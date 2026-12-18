@@ -962,6 +962,47 @@ pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                 Spacer
                 Tooltip(
                     content: tr! {
+                        "zh-Hans" => "作画过程录制 ({f} 帧 · {sz})",
+                        "zh-Hant" => "作畫過程錄製 ({f} 幀 · {sz})",
+                        "en" => "Timelapse Recording ({f} frames · {sz})",
+                        "ja" => "タイムラプス録画 ({f} 枚 · {sz})",
+                        "ko" => "타임랩스 녹화 ({f} 프레임 · {sz})";
+                        f: app.timelapse.filtered_frames,
+                        sz: app.timelapse.storage_label
+                    },
+                ) {
+                    if app.timelapse.recording_enabled {
+                        Button(
+                            id: status_timelapse_rec,
+                            label: tr! {
+                                "zh-Hans" => "● 过程",
+                                "zh-Hant" => "● 過程",
+                                "en" => "● REC",
+                                "ja" => "● 録画",
+                                "ko" => "● 녹화"
+                            },
+                            height: 22,
+                            prominence: plain,
+                            variant: sharp_toggle_on,
+                        ) => app.open_timelapse_dialog()
+                    } else {
+                        Button(
+                            id: status_timelapse_idle,
+                            label: tr! {
+                                "zh-Hans" => "过程",
+                                "zh-Hant" => "過程",
+                                "en" => "Timelapse",
+                                "ja" => "録画",
+                                "ko" => "녹화"
+                            },
+                            height: 22,
+                            prominence: plain,
+                            variant: sharp_toggle_off,
+                        ) => app.open_timelapse_dialog()
+                    }
+                }
+                Tooltip(
+                    content: tr! {
                         "zh-Hans" => "快捷笔刷轮盘",
                         "zh-Hant" => "快捷筆刷輪盤",
                         "en" => "Quick Brush Wheel",

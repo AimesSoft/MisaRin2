@@ -18,6 +18,7 @@ rust-version = "1.100"
 
 [workspace.dependencies]
 bern = { git = "https://github.com/AimesSoft/Bern.git", rev = "08d7715133f9b997f33ee87539bbedaf4171c3d5" }
+aimes-plugin-mirror-client = { git = "https://github.com/AimesSoft/plugin-mirror.git", rev = "cf426735c8641c9a2baa5f5e07642fe189754782" }
 misa-rin-engine = { path = "crates/misa-rin-engine" }
 misa-rin-formats = { path = "crates/misa-rin-formats" }
 misa-rin-creative = { path = "crates/misa-rin-creative" }

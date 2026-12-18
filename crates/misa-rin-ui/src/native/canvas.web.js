@@ -610,6 +610,12 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     isSpraying: false,
     touchDrawingEnabled: true,
     stylusPressureEnabled: true,
+    blockUiTouchWhileDrawing: true,
+    penHoverActive: false,
+    uiTouchGuardCooldownUntil: 0,
+    blockedTouchPointerIds: new Set(),
+    blockedTouchIds: new Set(),
+    suppressSyntheticClickUntil: 0,
     isDark: true,
     darkCanvasBgRgb: 0x282828,
     darkRulerBgRgb: 0x323232,
@@ -3007,11 +3013,56 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     return { dev: DEVICE_MOUSE, isEraser: false, pressure: 1.0, rawPressure: 1.0, tiltX: 0, tiltY: 0, barrelRotationDeg: 0 };
   }
 
+  const UI_TOUCH_GUARD_COOLDOWN_MS = 220;
+  const UI_TOUCH_GUARD_CLICK_SUPPRESS_MS = 450;
+
+  function isStylusDevice(dev) {
+    return dev === DEVICE_STYLUS || dev === DEVICE_STYLUS_ERASER;
+  }
+
+  function armUiTouchGuardCooldown() {
+    state.uiTouchGuardCooldownUntil = Math.max(
+      state.uiTouchGuardCooldownUntil,
+      performance.now() + UI_TOUCH_GUARD_COOLDOWN_MS
+    );
+  }
+
+  function isUiTouchGuardActiveNow() {
+    return (
+      state.blockUiTouchWhileDrawing &&
+      (state.activeDrawing ||
+        state.viewPanning ||
+        state.viewRotating ||
+        state.penHoverActive ||
+        performance.now() < state.uiTouchGuardCooldownUntil)
+    );
+  }
+
   const onContextMenu = (e) => {
     e.preventDefault();
   };
 
+  const onPointerEnter = (e) => {
+    const info = pointerDeviceInfo(e);
+    if (
+      isStylusDevice(info.dev) &&
+      (state.activePointerId === null || state.activePointerType === "pen")
+    ) {
+      state.penHoverActive = true;
+    }
+  };
+
   const onPointerDown = (e) => {
+    const initialInfo = pointerDeviceInfo(e);
+    if (
+      state.blockUiTouchWhileDrawing &&
+      state.penHoverActive &&
+      initialInfo.dev === DEVICE_TOUCH
+    ) {
+      e.preventDefault();
+      return;
+    }
+
     cancelThumbnailFlush();
     refreshCanvasRect();
     const bridge = getBridge();
@@ -3038,6 +3089,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
           bridge.pointerEvent(POINTER_CANCEL, 0, 0, 0, 0, 0, DEVICE_TOUCH, 0, nowMs());
           state.activeDrawing = false;
           state.activePointerId = null;
+          armUiTouchGuardCooldown();
           state.needsSync = true;
           state.needsGlDraw = true;
         }
@@ -3176,6 +3228,13 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   const onPointerMove = (e) => {
     const bridge = getBridge();
     const [vx, vy] = localPoint(e);
+
+    if (state.activePointerId === null || state.activePointerType === "pen") {
+      const moveInfo = pointerDeviceInfo(e);
+      if (isStylusDevice(moveInfo.dev)) {
+        state.penHoverActive = true;
+      }
+    }
 
     // Update active touch map for pinch/pan/rotate
     if (e.pointerType === "touch" && state.activeTouches.has(e.pointerId)) {
@@ -3400,6 +3459,14 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     const bridge = getBridge();
     const [vx, vy] = localPoint(e);
 
+    if (isCancel && state.penHoverActive) {
+      const cancelInfo = pointerDeviceInfo(e, state.activePointerType);
+      if (isStylusDevice(cancelInfo.dev) || e.pointerType === "pen") {
+        state.penHoverActive = false;
+        armUiTouchGuardCooldown();
+      }
+    }
+
     if (e.pointerType === "touch") {
       state.activeTouches.delete(e.pointerId);
       if (state.pinchActive) {
@@ -3451,7 +3518,10 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
     if (state.textMultiClickActive) {
       state.textMultiClickActive = false;
-      state.activeDrawing = false;
+      if (state.activeDrawing) {
+        state.activeDrawing = false;
+        armUiTouchGuardCooldown();
+      }
       syncCursorStyle(bridge);
       return;
     }
@@ -3460,6 +3530,10 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       state.viewPanning = false;
       state.viewRotating = false;
       state.rotateLastAngle = null;
+      if (state.activePointerType === "pen" || isStylusDevice(state.activeStylusDev)) {
+        state.penHoverActive = false;
+      }
+      armUiTouchGuardCooldown();
       if (bridge) {
         bridge.gestureAt(GESTURE_PINCH_PAN_ROTATE, 1, 0, 0, 0, 0, 0);
         state.needsSync = true;
@@ -3473,6 +3547,10 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       state.activeDrawing = false;
       const savedStylusDev = state.activeStylusDev;
       state.lastPenPressure = null;
+      if (state.activePointerType === "pen" || isStylusDevice(savedStylusDev)) {
+        state.penHoverActive = false;
+      }
+      armUiTouchGuardCooldown();
       if (bridge) {
         const [cx, cy] = viewToCanvas(vx, vy);
         const info = pointerDeviceInfo(e, state.activePointerType);
@@ -3506,7 +3584,12 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   const onPointerUp = (e) => finishPointer(e, false);
   const onPointerCancel = (e) => finishPointer(e, true);
 
-  const onPointerLeave = () => {
+  const onPointerLeave = (e) => {
+    const leaveInfo = e ? pointerDeviceInfo(e) : null;
+    if (state.penHoverActive && (!leaveInfo || isStylusDevice(leaveInfo.dev))) {
+      state.penHoverActive = false;
+      armUiTouchGuardCooldown();
+    }
     if (state.activePointerId !== null) return;
     state.hoverViewPos = null;
     state.hoverCanvasPos = null;
@@ -3733,6 +3816,9 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       if (state.spacePressed || state.viewPanning) {
         state.spacePressed = false;
         state.viewPanning = false;
+        if (wasPanning) {
+          armUiTouchGuardCooldown();
+        }
         const bridge = getBridge();
         if (wasPanning && bridge) {
           bridge.gestureAt(GESTURE_PINCH_PAN_ROTATE, 1, 0, 0, 0, 0, 0);
@@ -3746,6 +3832,12 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
   const onWindowBlur = () => {
     const bridge = getBridge();
+    if (state.activeDrawing || state.viewPanning || state.viewRotating || state.penHoverActive) {
+      armUiTouchGuardCooldown();
+    }
+    state.penHoverActive = false;
+    state.blockedTouchPointerIds.clear();
+    state.blockedTouchIds.clear();
     if (state.spacePressed || state.viewPanning || state.viewRotating) {
       state.spacePressed = false;
       state.viewPanning = false;
@@ -3758,7 +3850,84 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     state.pinchActive = false;
   };
 
+  // Capture-phase window guard: suppress finger/palm touch on non-canvas UI while drawing,
+  // panning/rotating, hovering a stylus over the canvas, or within the post-stroke cooldown.
+  // Mouse and stylus/pen inputs are never blocked.
+  const isInsideCanvas = (target) => target instanceof Node && container.contains(target);
+
+  const onWindowPointerGuard = (e) => {
+    if (e.pointerType !== "touch") {
+      if (e.type === "pointerdown") {
+        state.suppressSyntheticClickUntil = 0;
+      }
+      return;
+    }
+    const inCanvas = isInsideCanvas(e.target);
+    if (state.blockedTouchPointerIds.has(e.pointerId)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.type === "pointerup" || e.type === "pointercancel") {
+        state.blockedTouchPointerIds.delete(e.pointerId);
+        state.suppressSyntheticClickUntil = Math.max(
+          state.suppressSyntheticClickUntil,
+          performance.now() + UI_TOUCH_GUARD_CLICK_SUPPRESS_MS
+        );
+      }
+      return;
+    }
+    if (e.type === "pointerdown" && !inCanvas && isUiTouchGuardActiveNow()) {
+      state.blockedTouchPointerIds.add(e.pointerId);
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      state.suppressSyntheticClickUntil = Math.max(
+        state.suppressSyntheticClickUntil,
+        performance.now() + UI_TOUCH_GUARD_CLICK_SUPPRESS_MS
+      );
+    }
+  };
+
+  const onWindowTouchGuard = (e) => {
+    const changed = e.changedTouches;
+    if (!changed || changed.length === 0) return;
+    const inCanvas = isInsideCanvas(e.target);
+    let shouldBlock = false;
+    for (let i = 0; i < changed.length; i++) {
+      const t = changed[i];
+      if (t.touchType === "stylus") {
+        if (e.type === "touchstart") {
+          state.suppressSyntheticClickUntil = 0;
+        }
+        continue;
+      }
+      if (state.blockedTouchIds.has(t.identifier)) {
+        shouldBlock = true;
+        if (e.type === "touchend" || e.type === "touchcancel") {
+          state.blockedTouchIds.delete(t.identifier);
+        }
+      } else if (e.type === "touchstart" && !inCanvas && isUiTouchGuardActiveNow()) {
+        state.blockedTouchIds.add(t.identifier);
+        shouldBlock = true;
+      }
+    }
+    if (shouldBlock) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      state.suppressSyntheticClickUntil = Math.max(
+        state.suppressSyntheticClickUntil,
+        performance.now() + UI_TOUCH_GUARD_CLICK_SUPPRESS_MS
+      );
+    }
+  };
+
+  const onWindowClickGuard = (e) => {
+    if (performance.now() < state.suppressSyntheticClickUntil && !isInsideCanvas(e.target)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  };
+
   container.addEventListener("contextmenu", onContextMenu);
+  container.addEventListener("pointerenter", onPointerEnter);
   container.addEventListener("pointerdown", onPointerDown);
   container.addEventListener("pointermove", onPointerMove);
   container.addEventListener("pointerup", onPointerUp);
@@ -3770,6 +3939,17 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
   imeProxy.addEventListener("compositionupdate", onCompositionUpdate);
   imeProxy.addEventListener("compositionend", onCompositionEnd);
   imeProxy.addEventListener("input", onImeInput);
+
+  const winTouchGuardOpts = { capture: true, passive: false };
+  window.addEventListener("pointerdown", onWindowPointerGuard, winTouchGuardOpts);
+  window.addEventListener("pointermove", onWindowPointerGuard, winTouchGuardOpts);
+  window.addEventListener("pointerup", onWindowPointerGuard, winTouchGuardOpts);
+  window.addEventListener("pointercancel", onWindowPointerGuard, winTouchGuardOpts);
+  window.addEventListener("touchstart", onWindowTouchGuard, winTouchGuardOpts);
+  window.addEventListener("touchmove", onWindowTouchGuard, winTouchGuardOpts);
+  window.addEventListener("touchend", onWindowTouchGuard, winTouchGuardOpts);
+  window.addEventListener("touchcancel", onWindowTouchGuard, winTouchGuardOpts);
+  window.addEventListener("click", onWindowClickGuard, true);
 
   window.addEventListener("keydown", onWindowKeyDown);
   window.addEventListener("keyup", onWindowKeyUp);
@@ -3838,6 +4018,10 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
     state.touchDrawingEnabled = Boolean(props.touchDrawingEnabled());
     state.stylusPressureEnabled = Boolean(props.stylusPressureEnabled());
+    state.blockUiTouchWhileDrawing =
+      typeof props.blockUiTouchWhileDrawing === "function"
+        ? Boolean(props.blockUiTouchWhileDrawing())
+        : true;
 
     const darkBrightness = props.darkBrightness();
     const brightnessChanged = darkBrightness !== state.lastDarkBrightness;
@@ -4021,6 +4205,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       }
     }
     container.removeEventListener("contextmenu", onContextMenu);
+    container.removeEventListener("pointerenter", onPointerEnter);
     container.removeEventListener("pointerdown", onPointerDown);
     container.removeEventListener("pointermove", onPointerMove);
     container.removeEventListener("pointerup", onPointerUp);
@@ -4031,6 +4216,17 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     imeProxy.removeEventListener("compositionupdate", onCompositionUpdate);
     imeProxy.removeEventListener("compositionend", onCompositionEnd);
     imeProxy.removeEventListener("input", onImeInput);
+    window.removeEventListener("pointerdown", onWindowPointerGuard, true);
+    window.removeEventListener("pointermove", onWindowPointerGuard, true);
+    window.removeEventListener("pointerup", onWindowPointerGuard, true);
+    window.removeEventListener("pointercancel", onWindowPointerGuard, true);
+    window.removeEventListener("touchstart", onWindowTouchGuard, true);
+    window.removeEventListener("touchmove", onWindowTouchGuard, true);
+    window.removeEventListener("touchend", onWindowTouchGuard, true);
+    window.removeEventListener("touchcancel", onWindowTouchGuard, true);
+    window.removeEventListener("click", onWindowClickGuard, true);
+    state.blockedTouchPointerIds.clear();
+    state.blockedTouchIds.clear();
     window.removeEventListener("keydown", onWindowKeyDown);
     window.removeEventListener("keyup", onWindowKeyUp);
     window.removeEventListener("blur", onWindowBlur);

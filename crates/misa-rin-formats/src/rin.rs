@@ -625,6 +625,9 @@ pub struct ProjectDocument {
     pub preview_bytes: Option<Vec<u8>>,
     pub path: Option<String>,
     pub perspective_guide: Option<PerspectiveGuideState>,
+    /// 可选内嵌的双轨作画过程录像包（对应 `.rin` 尾部 `b"TLAP"` TLV 扩展块）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timelapse_bundle: Option<crate::timelapse::TimelapseEmbeddedBundle>,
 }
 
 impl ProjectDocument {
@@ -646,6 +649,7 @@ impl ProjectDocument {
             preview_bytes: None,
             path: None,
             perspective_guide: Some(PerspectiveGuideState::defaults(width, height)),
+            timelapse_bundle: None,
         }
     }
 }
@@ -737,6 +741,14 @@ pub fn encode(document: &ProjectDocument) -> Result<Vec<u8>> {
     // 通用尾部 TLV 扩展块：仅当至少有一个 3D 图层时写出 `SC3D`
     if document.layers.iter().any(|l| l.scene_3d.is_some()) {
         write_scene_3d_chunk(&mut writer, &document.layers)?;
+    }
+
+    // 通用尾部 TLV 扩展块：仅当显式内嵌了作画过程录像时写出 `TLAP`
+    if let Some(bundle) = &document.timelapse_bundle {
+        let payload = bundle.encode_tlv_payload();
+        writer.write_bytes(crate::timelapse::RIN_TIMELAPSE_TLV_TAG);
+        writer.write_u32(payload.len() as u32);
+        writer.write_bytes(&payload);
     }
 
     Ok(writer.into_bytes())
@@ -858,6 +870,7 @@ pub fn decode(bytes: &[u8], path: Option<String>) -> Result<ProjectDocument> {
     }
 
     // 通用尾部 TLV 扩展块循环：tag (4B) + payload_len (u32 BE) + payload
+    let mut timelapse_bundle = None;
     while reader.remaining() >= 8 {
         let tag = reader.read_bytes(4)?;
         let payload_len = reader.read_u32()? as usize;
@@ -865,6 +878,11 @@ pub fn decode(bytes: &[u8], path: Option<String>) -> Result<ProjectDocument> {
         match tag {
             b"SC3D" => {
                 read_scene_3d_chunk(payload, &mut layers)?;
+            }
+            b"TLAP" => {
+                if let Ok(bundle) = crate::timelapse::TimelapseEmbeddedBundle::decode_tlv_payload(payload) {
+                    timelapse_bundle = Some(bundle);
+                }
             }
             _ => {
                 // 遇到未来未知 4B 扩展块，按 payload_len 已安全跳过
@@ -882,6 +900,7 @@ pub fn decode(bytes: &[u8], path: Option<String>) -> Result<ProjectDocument> {
         preview_bytes,
         path,
         perspective_guide: Some(perspective_guide),
+        timelapse_bundle,
     })
 }
 

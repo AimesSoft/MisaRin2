@@ -12,6 +12,7 @@ use crate::dialogs_3d::*;
 use crate::dialogs_project::*;
 use crate::plugin_ui::*;
 use crate::preferences_ui::*;
+use crate::timelapse_dialog::*;
 use crate::state::{NewCanvasBg, StudioDraft};
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
@@ -55,6 +56,7 @@ pub fn dialog_host(app: misarin::Client) -> impl View {
             DialogKind::PluginModal => { plugin_generic_modal(app: app) }
             DialogKind::BedrockActions => { bedrock_actions_modal(app: app) }
             DialogKind::AnimePoseStudio => { anime_pose_studio_modal(app: app) }
+            DialogKind::Timelapse => { timelapse_modal(app: app) }
         }
     }
 }

@@ -7,7 +7,7 @@ use crate::state::StudioDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
     self, AppThemeMode, BrushDragBinding, CanvasFilterMode, DarkThemeTone, DialogKind,
-    PreferenceItemId, PreferencesTab,
+    PreferenceItemId, PreferencesTab, TimelapseResolution,
 };
 
 /// Pure-Bern darkroom tick ruler (`256×6`) placed beneath precision scrub tracks.
@@ -691,6 +691,7 @@ pub fn preferences_search_results(app: misarin::Client, #[session] draft: Studio
                             PreferenceItemId::PressureCurveGamma => { pref_row_pressure_gamma(app: app) }
                             PreferenceItemId::EnablePressure => { pref_row_enable_pressure(app: app) }
                             PreferenceItemId::FingerTouchDrawing => { pref_row_touch_drawing(app: app) }
+                            PreferenceItemId::BlockUiTouchWhileDrawing => { pref_row_block_ui_touch_while_drawing(app: app) }
                             PreferenceItemId::SimulatePressure => { pref_row_simulate_pressure(app: app) }
                             PreferenceItemId::CustomBrushTip => { pref_row_custom_tip(app: app) }
                             PreferenceItemId::BrushDragResize => { pref_row_brush_drag(app: app) }
@@ -2019,6 +2020,45 @@ pub fn pref_row_touch_drawing(app: misarin::Client) -> impl View {
 }
 
 #[component]
+pub fn pref_row_block_ui_touch_while_drawing(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Row(gap: 8, align: center) {
+                    if app.preferences.highlighted_item == PreferenceItemId::BlockUiTouchWhileDrawing {
+                        Stack(variant: active_accent_line, width: 3, height: 18) {}
+                        Text(
+                            content: tr! { "zh-Hans" => "作画时屏蔽界面触控", "zh-Hant" => "作畫時屏蔽介面觸控", "en" => "Block UI Touch", "ja" => "描画中UIタッチ無効", "ko" => "그리기 중 UI 터치 차단" },
+                            bold: true,
+                            color: accent,
+                            lines: 1,
+                        )
+                    } else {
+                        Text(
+                            content: tr! { "zh-Hans" => "作画时屏蔽界面触控", "zh-Hant" => "作畫時屏蔽介面觸控", "en" => "Block UI Touch", "ja" => "描画中UIタッチ無効", "ko" => "그리기 중 UI 터치 차단" },
+                            lines: 1,
+                        )
+                    }
+                }
+            }
+            Switch(
+                id: pref_block_ui_touch_while_drawing,
+                label: tr! {
+                    "zh-Hans" => "作画时屏蔽界面触控",
+                    "zh-Hant" => "作畫時屏蔽介面觸控",
+                    "en" => "Block UI Touch While Drawing",
+                    "ja" => "描画中UIタッチ無効",
+                    "ko" => "그리기 중 UI 터치 차단"
+                },
+                label_hidden: true,
+                checked: app.tools.block_ui_touch_while_drawing,
+            ) => app.set_block_ui_touch_while_drawing(app.tools.block_ui_touch_while_drawing)
+            Spacer
+        }
+    }
+}
+
+#[component]
 pub fn pref_row_simulate_pressure(app: misarin::Client) -> impl View {
     ui! {
         Row(gap: 16, padding_y: 8, align: center) {
@@ -2109,6 +2149,8 @@ pub fn preferences_brush_stylus_tab(app: misarin::Client) -> impl View {
             pref_row_enable_pressure(app: app)
             Divider
             pref_row_touch_drawing(app: app)
+            Divider
+            pref_row_block_ui_touch_while_drawing(app: app)
             Divider
             pref_row_simulate_pressure(app: app)
             Divider
@@ -2977,6 +3019,149 @@ pub fn preferences_storage_tab(app: misarin::Client) -> impl View {
             pref_row_autosave_threshold(app: app)
             Divider
             pref_row_autosave_usage(app: app)
+
+            Stack(height: 12) {}
+            Row(gap: 10, padding_y: 6, align: center) {
+                Text(
+                    content: tr! {
+                        "zh-Hans" => "作画过程录制",
+                        "zh-Hant" => "作畫過程錄製",
+                        "en" => "Timelapse Recording",
+                        "ja" => "タイムラプス録画",
+                        "ko" => "타임랩스 녹화"
+                    },
+                    style: caption,
+                    bold: true,
+                    lines: 1,
+                )
+                Spacer
+            }
+            Divider
+            Row(gap: 16, padding_y: 8, align: center) {
+                Stack(width: 156, align: leading) {
+                    Text(
+                        content: tr! {
+                            "zh-Hans" => "新建画布自动录制",
+                            "zh-Hant" => "新建畫布自動錄製",
+                            "en" => "Auto-Record New Canvas",
+                            "ja" => "新規キャンバス自動録画",
+                            "ko" => "새 캔버스 자동 녹화"
+                        },
+                        lines: 1,
+                    )
+                }
+                Switch(
+                    id: pref_tl_auto_record,
+                    label: tr! {
+                        "zh-Hans" => "新建画布自动录制",
+                        "zh-Hant" => "新建畫布自動錄製",
+                        "en" => "Auto-Record New Canvas",
+                        "ja" => "新規キャンバス自動録画",
+                        "ko" => "새 캔버스 자동 녹화"
+                    },
+                    label_hidden: true,
+                    checked: app.preferences.timelapse_auto_record,
+                ) => app.set_pref_timelapse_auto_record(app.preferences.timelapse_auto_record)
+                Spacer
+            }
+            Divider
+            Row(gap: 16, padding_y: 8, align: center) {
+                Stack(width: 156, align: leading) {
+                    Text(
+                        content: tr! {
+                            "zh-Hans" => "默认录制分辨率",
+                            "zh-Hant" => "預設錄製解析度",
+                            "en" => "Default Resolution",
+                            "ja" => "既定の録画解像度",
+                            "ko" => "기본 녹화 해상도"
+                        },
+                        lines: 1,
+                    )
+                }
+                Stack(variant: pref_seg_frame, height: 28) {
+                    Row(gap: 0, height: 26, align: center) {
+                        if app.preferences.timelapse_default_resolution == TimelapseResolution::P720 {
+                            Button(
+                                id: pref_tl_res_720_on,
+                                label: tr! { "zh-Hans" => "720p", "zh-Hant" => "720p", "en" => "720p", "ja" => "720p", "ko" => "720p" },
+                                height: 26,
+                                variant: pref_seg_active,
+                            ) => app.set_pref_timelapse_default_resolution(TimelapseResolution::P720)
+                        } else {
+                            Button(
+                                id: pref_tl_res_720_off,
+                                label: tr! { "zh-Hans" => "720p", "zh-Hant" => "720p", "en" => "720p", "ja" => "720p", "ko" => "720p" },
+                                height: 26,
+                                prominence: plain,
+                                variant: pref_seg_idle,
+                            ) => app.set_pref_timelapse_default_resolution(TimelapseResolution::P720)
+                        }
+                        Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                        if app.preferences.timelapse_default_resolution == TimelapseResolution::P1080 {
+                            Button(
+                                id: pref_tl_res_1080_on,
+                                label: tr! { "zh-Hans" => "1080p", "zh-Hant" => "1080p", "en" => "1080p", "ja" => "1080p", "ko" => "1080p" },
+                                height: 26,
+                                variant: pref_seg_active,
+                            ) => app.set_pref_timelapse_default_resolution(TimelapseResolution::P1080)
+                        } else {
+                            Button(
+                                id: pref_tl_res_1080_off,
+                                label: tr! { "zh-Hans" => "1080p", "zh-Hant" => "1080p", "en" => "1080p", "ja" => "1080p", "ko" => "1080p" },
+                                height: 26,
+                                prominence: plain,
+                                variant: pref_seg_idle,
+                            ) => app.set_pref_timelapse_default_resolution(TimelapseResolution::P1080)
+                        }
+                        Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                        if app.preferences.timelapse_default_resolution == TimelapseResolution::K2 {
+                            Button(
+                                id: pref_tl_res_2k_on,
+                                label: tr! { "zh-Hans" => "2K", "zh-Hant" => "2K", "en" => "2K", "ja" => "2K", "ko" => "2K" },
+                                height: 26,
+                                variant: pref_seg_active,
+                            ) => app.set_pref_timelapse_default_resolution(TimelapseResolution::K2)
+                        } else {
+                            Button(
+                                id: pref_tl_res_2k_off,
+                                label: tr! { "zh-Hans" => "2K", "zh-Hant" => "2K", "en" => "2K", "ja" => "2K", "ko" => "2K" },
+                                height: 26,
+                                prominence: plain,
+                                variant: pref_seg_idle,
+                            ) => app.set_pref_timelapse_default_resolution(TimelapseResolution::K2)
+                        }
+                    }
+                }
+                Spacer
+            }
+            Divider
+            Row(gap: 16, padding_y: 8, align: center) {
+                Stack(width: 156, align: leading) {
+                    Text(
+                        content: tr! {
+                            "zh-Hans" => "默认内嵌到 .rin 工程",
+                            "zh-Hant" => "預設內嵌到 .rin 專案",
+                            "en" => "Embed in .rin by Default",
+                            "ja" => "既定で .rin に埋め込む",
+                            "ko" => "기본으로 .rin에 포함"
+                        },
+                        lines: 1,
+                    )
+                }
+                Switch(
+                    id: pref_tl_embed_rin,
+                    label: tr! {
+                        "zh-Hans" => "默认内嵌到 .rin 工程",
+                        "zh-Hant" => "預設內嵌到 .rin 專案",
+                        "en" => "Embed in .rin by Default",
+                        "ja" => "既定で .rin に埋め込む",
+                        "ko" => "기본으로 .rin에 포함"
+                    },
+                    label_hidden: true,
+                    checked: app.preferences.timelapse_embed_in_rin,
+                ) => app.set_pref_timelapse_embed_in_rin(app.preferences.timelapse_embed_in_rin)
+                Spacer
+            }
 
             Stack(height: 12) {}
             pref_row_stylus_diagnostics(app: app)

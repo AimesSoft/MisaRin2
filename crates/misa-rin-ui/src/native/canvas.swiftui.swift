@@ -8,6 +8,7 @@ import QuartzCore
 import AppKit
 #elseif os(iOS)
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
 #endif
 
 // MARK: - In-process Rust C ABI Bridge (`misa-rin-core/src/native_bridge.rs`)
@@ -2874,6 +2875,7 @@ private final class CanvasSurfaceRenderer {
     var monochromePreview: Bool = false
     var mirrorPreview: Bool = false
     var touchDrawingEnabled: Bool = true
+    var blockUiTouchWhileDrawing: Bool = true
     var stylusPressureEnabled: Bool = true
     var isDark: Bool = true
     var darkBrightness: Double = 0.50
@@ -3041,6 +3043,7 @@ private final class CanvasSurfaceRenderer {
             change.viewportOrAppearanceChanged = true
         }
         touchDrawingEnabled = props.touchDrawingEnabled
+        blockUiTouchWhileDrawing = props.blockUiTouchWhileDrawing
         stylusPressureEnabled = props.stylusPressureEnabled
         if dark != isDark {
             isDark = dark
@@ -7206,6 +7209,110 @@ private struct MacCanvasSurfaceRepresentable: NSViewRepresentable {
 
 #if os(iOS)
 @MainActor
+private final class CanvasOuterTouchBlockerGestureRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+    private weak var canvasView: IOSCanvasSurfaceView?
+    private var blockedTouches: Set<UITouch> = []
+
+    init(canvasView: IOSCanvasSurfaceView) {
+        self.canvasView = canvasView
+        super.init(target: nil, action: nil)
+        allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        cancelsTouchesInView = true
+        delaysTouchesBegan = true
+        delaysTouchesEnded = false
+        delegate = self
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard touch.type == .direct, let canvasView else { return false }
+        let isCanvasTouch = (touch.view === canvasView)
+            || (touch.view?.isDescendant(of: canvasView) ?? false)
+        if isCanvasTouch {
+            return false
+        }
+        let isAlreadyBlocking = (state == .began || state == .changed || !blockedTouches.isEmpty)
+        return isAlreadyBlocking || canvasView.isOuterUiTouchGuardActiveNow()
+    }
+
+    override func canPrevent(_ preventedGestureRecognizer: UIGestureRecognizer) -> Bool {
+        if preventedGestureRecognizer === self {
+            return false
+        }
+        guard let canvasView else { return false }
+        guard let preventedView = preventedGestureRecognizer.view else { return true }
+        if preventedView === canvasView || preventedView.isDescendant(of: canvasView) {
+            return false
+        }
+        return true
+    }
+
+    override func canBePrevented(by preventingGestureRecognizer: UIGestureRecognizer) -> Bool {
+        false
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        guard let canvasView else {
+            for touch in touches {
+                ignore(touch, for: event)
+            }
+            return
+        }
+
+        let isAlreadyBlocking = (state == .began || state == .changed || !blockedTouches.isEmpty)
+        let shouldBlock = isAlreadyBlocking || canvasView.isOuterUiTouchGuardActiveNow()
+        var newlyBlocked = false
+
+        for touch in touches {
+            let isCanvasTouch = (touch.view === canvasView)
+                || (touch.view?.isDescendant(of: canvasView) ?? false)
+            if shouldBlock && touch.type == .direct && !isCanvasTouch {
+                blockedTouches.insert(touch)
+                newlyBlocked = true
+            } else {
+                ignore(touch, for: event)
+            }
+        }
+
+        if newlyBlocked {
+            if state == .possible {
+                state = .began
+            } else if state == .began || state == .changed {
+                state = .changed
+            }
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        if !blockedTouches.isDisjoint(with: touches) && (state == .began || state == .changed) {
+            state = .changed
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        blockedTouches.subtract(touches)
+        if blockedTouches.isEmpty && (state == .began || state == .changed) {
+            state = .ended
+        }
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        blockedTouches.subtract(touches)
+        if blockedTouches.isEmpty && (state == .began || state == .changed) {
+            state = .cancelled
+        }
+    }
+
+    override func reset() {
+        super.reset()
+        blockedTouches.removeAll()
+    }
+}
+
+@MainActor
 private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, UIKeyInput {
 
     let renderer = CanvasSurfaceRenderer()
@@ -7245,6 +7352,11 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
     private var activeTouchOrder: [UITouch] = []
     private var activeStrokeTouch: UITouch?
     private var activeToolTouch: UITouch?
+    private var isPencilHoverActive: Bool = false
+    private var uiTouchGuardCooldownUntil: TimeInterval = 0.0
+    private static let uiTouchGuardCooldownDuration: TimeInterval = 0.22
+    private nonisolated(unsafe) var outerUiTouchBlocker: CanvasOuterTouchBlockerGestureRecognizer?
+    private nonisolated(unsafe) weak var outerUiTouchBlockerWindow: UIWindow?
     private var toolPanning = false
     private var toolRotating = false
     private var lastToolTouchPoint: CGPoint = .zero
@@ -7450,6 +7562,51 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             NotificationCenter.default.removeObserver(observer)
         }
         lifecycleObservers.removeAll()
+        if let blocker = outerUiTouchBlocker {
+            let win = outerUiTouchBlockerWindow
+            outerUiTouchBlocker = nil
+            outerUiTouchBlockerWindow = nil
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    (win ?? blocker.view)?.removeGestureRecognizer(blocker)
+                }
+            } else {
+                DispatchQueue.main.async {
+                    (win ?? blocker.view)?.removeGestureRecognizer(blocker)
+                }
+            }
+        }
+    }
+
+    func isOuterUiTouchGuardActiveNow() -> Bool {
+        renderer.blockUiTouchWhileDrawing && (
+            activeStrokeTouch != nil
+                || activeToolTouch != nil
+                || isPencilHoverActive
+                || CACurrentMediaTime() < uiTouchGuardCooldownUntil
+        )
+    }
+
+    private func attachOuterUiTouchBlocker(to targetWindow: UIWindow) {
+        if let existing = outerUiTouchBlocker, outerUiTouchBlockerWindow === targetWindow {
+            if existing.view !== targetWindow {
+                targetWindow.addGestureRecognizer(existing)
+            }
+            return
+        }
+        detachOuterUiTouchBlocker()
+        let blocker = CanvasOuterTouchBlockerGestureRecognizer(canvasView: self)
+        targetWindow.addGestureRecognizer(blocker)
+        outerUiTouchBlocker = blocker
+        outerUiTouchBlockerWindow = targetWindow
+    }
+
+    private func detachOuterUiTouchBlocker() {
+        if let blocker = outerUiTouchBlocker {
+            (outerUiTouchBlockerWindow ?? blocker.view)?.removeGestureRecognizer(blocker)
+        }
+        outerUiTouchBlocker = nil
+        outerUiTouchBlockerWindow = nil
     }
 
     private func attachLifecycleObservers() {
@@ -7490,15 +7647,30 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         lifecycleObservers.removeAll()
     }
 
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil || newWindow !== outerUiTouchBlockerWindow {
+            detachOuterUiTouchBlocker()
+        }
+        if newWindow == nil {
+            isPencilHoverActive = false
+            uiTouchGuardCooldownUntil = 0.0
+        }
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window != nil {
+        if let currentWindow = window {
+            attachOuterUiTouchBlocker(to: currentWindow)
             attachLifecycleObservers()
             startDisplayLink()
             _ = syncLayerFrames()
             pendingBridgeSync = true
             requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
         } else {
+            detachOuterUiTouchBlocker()
+            isPencilHoverActive = false
+            uiTouchGuardCooldownUntil = 0.0
             detachLifecycleObservers()
             displayLink?.invalidate()
             displayLink = nil
@@ -8058,6 +8230,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
     @objc private func handleHover(_ recognizer: UIHoverGestureRecognizer) {
         switch recognizer.state {
         case .began, .changed:
+            isPencilHoverActive = true
             let pt = recognizer.location(in: self)
             renderer.hoverViewPoint = (pt.x >= CanvasSurfaceRenderer.rulerThickness
                 && pt.y >= CanvasSurfaceRenderer.rulerThickness) ? pt : nil
@@ -8093,6 +8266,8 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
                 requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
             }
         case .ended, .cancelled:
+            isPencilHoverActive = false
+            uiTouchGuardCooldownUntil = CACurrentMediaTime() + Self.uiTouchGuardCooldownDuration
             renderer.hoverViewPoint = nil
             if renderer.hasMetalBackend {
                 cursorController.sync(renderer: renderer, viewSize: bounds.size)
@@ -8311,7 +8486,20 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
             return
         }
 
-        for t in touches where !activeTouchOrder.contains(t) {
+        // 3) Hover palm rejection on canvas: while Apple Pencil is hovering above the canvas
+        //    and outer-UI touch guard is enabled, ignore direct finger/palm touches landing on
+        //    the canvas unless a multi-touch gesture is already active (do not block indirectPointer).
+        let incomingTouches: Set<UITouch>
+        if renderer.blockUiTouchWhileDrawing && isPencilHoverActive && !isMultiTouchGestureActive {
+            incomingTouches = touches.filter { $0.type != .direct }
+            if incomingTouches.isEmpty {
+                return
+            }
+        } else {
+            incomingTouches = touches
+        }
+
+        for t in incomingTouches where !activeTouchOrder.contains(t) {
             activeTouchOrder.append(t)
         }
         _ = renderer.refreshOverlayDetailed(force: false)
@@ -8461,6 +8649,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         if let toolTouch = activeToolTouch, touches.contains(toolTouch) {
             activeToolTouch = nil
+            uiTouchGuardCooldownUntil = CACurrentMediaTime() + Self.uiTouchGuardCooldownDuration
             toolPanning = false
             toolRotating = false
             renderer.suppressCursorOverlay = false
@@ -8480,6 +8669,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
                 dispatchTouchSample(samples.last ?? stroke, kind: BridgePointerKind.up, event: event)
             }
             activeStrokeTouch = nil
+            uiTouchGuardCooldownUntil = CACurrentMediaTime() + Self.uiTouchGuardCooldownDuration
             if renderer.hasMetalBackend {
                 cursorController.sync(renderer: renderer, viewSize: bounds.size)
             }
@@ -8530,6 +8720,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         if let toolTouch = activeToolTouch, touches.contains(toolTouch) {
             activeToolTouch = nil
+            uiTouchGuardCooldownUntil = CACurrentMediaTime() + Self.uiTouchGuardCooldownDuration
             toolPanning = false
             toolRotating = false
             renderer.suppressCursorOverlay = false
@@ -8540,6 +8731,7 @@ private final class IOSCanvasSurfaceView: UIView, UIPencilInteractionDelegate, U
         if let stroke = activeStrokeTouch, touches.contains(stroke) {
             dispatchTouchSample(stroke, kind: BridgePointerKind.cancel, event: event)
             activeStrokeTouch = nil
+            uiTouchGuardCooldownUntil = CACurrentMediaTime() + Self.uiTouchGuardCooldownDuration
             if renderer.hasMetalBackend {
                 cursorController.sync(renderer: renderer, viewSize: bounds.size)
             }

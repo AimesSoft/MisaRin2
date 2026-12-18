@@ -465,7 +465,12 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     double lastPropDarkBrightness = -1.0;
     bool uiIsDark = true;
     bool uiTouchDrawingEnabled = true;
+    bool uiBlockUiTouchWhileDrawing = true;
+    bool uiPenHoverActive = false;
     bool uiStylusPressureEnabled = true;
+    double uiGuardCooldownUntilMs = 0.0;
+    bool uiTouchHookRegistered = false;
+    DWORD uiTouchHookThreadId = 0;
 #if BERN_WINUI
     static constexpr int kCursorShapeHidden = -2;
     int lastAppliedCursorShape = -1;
@@ -496,6 +501,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     bool toolRotating = false;
     bool spacePressed = false;
     uint32_t activePointerId = 0;
+    uint32_t activePointerDev = kDevMouse;
     double lastPanX = 0.0;
     double lastPanY = 0.0;
     double rotateStartDeg = 0.0;
@@ -509,10 +515,11 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     double lastDispatchTsMs = 0.0;
     double lastDispatchNowMs = 0.0;
 
-    // Window-level key hooks (UI thread only, unregistered in Unloaded).
+    // Window-level key & outer-UI touch hooks (UI thread only, unregistered in Unloaded).
     winrt::weak_ref<xaml::UIElement> keyRootWeak;
     winrt::event_token previewKeyDownToken{};
     winrt::event_token previewKeyUpToken{};
+    winrt::Windows::Foundation::IInspectable rootPointerPressedHandler{nullptr};
 
     // -------------------------------------------------------------------------
     // Render-Thread-Exclusively-Owned GPU Resources & Render State
@@ -683,6 +690,14 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
 
     static constexpr uint32_t kGesturePinchPanRotate = 0;
 
+    static constexpr double kUiTouchGuardCooldownMs = 220.0;
+    static constexpr UINT kWmPointerUpdate = 0x0245u;
+    static constexpr UINT kWmPointerDown = 0x0246u;
+    static constexpr UINT kWmPointerUp = 0x0247u;
+    static constexpr UINT kWmPointerActivate = 0x024Bu;
+    static constexpr UINT kWmPointerCaptureChanged = 0x024Cu;
+    static constexpr DWORD kPtTouch = 2u;
+
     CanvasSurfaceState() {
         InitializeSRWLock(&sharedLock);
         InitializeConditionVariable(&wakeCv);
@@ -690,6 +705,9 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     }
 
     ~CanvasSurfaceState() {
+        if (uiTouchHookRegistered && ::GetCurrentThreadId() == uiTouchHookThreadId) {
+            UnregisterUiTouchHook();
+        }
         StopRenderThread(false);
         if (stopEvent) {
             CloseHandle(stopEvent);
@@ -4995,8 +5013,231 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     }
 
     // -------------------------------------------------------------------------
-    // Window-Level PreviewKeyDown Spacebar Pan Lifecycle (UI thread only)
+    // Window-Level PreviewKeyDown Spacebar Pan & Outer-UI Touch Guard (UI thread only)
     // -------------------------------------------------------------------------
+
+    bool IsUiTouchGuardActiveNow() const {
+        return uiBlockUiTouchWhileDrawing &&
+            (pointerDown || middlePanning || toolPanning || toolRotating ||
+             uiPenHoverActive || NowMs() < uiGuardCooldownUntilMs);
+    }
+
+    void RefreshUiTouchGuardCooldown() {
+        uiGuardCooldownUntilMs = NowMs() + kUiTouchGuardCooldownMs;
+    }
+
+    bool IsElementInsideHost(winrt::Windows::Foundation::IInspectable const& obj) const {
+        if (!obj || !host) return false;
+        auto el = obj.try_as<xaml::DependencyObject>();
+        auto hostEl = host.try_as<xaml::DependencyObject>();
+        if (!el || !hostEl) return false;
+        if (el == hostEl) return true;
+        for (auto node = media::VisualTreeHelper::GetParent(el); node;
+             node = media::VisualTreeHelper::GetParent(node)) {
+            if (node == hostEl) return true;
+        }
+        return false;
+    }
+
+    bool IsScreenPointOnOuterUi(HWND msgHwnd, int screenX, int screenY) const {
+        if (uiDisposed.load(std::memory_order_acquire)) return false;
+        if (!IsUiTouchGuardActiveNow()) return false;
+        try {
+            if (!host || host.Visibility() != xaml::Visibility::Visible) return false;
+            auto xr = host.XamlRoot();
+            if (!xr) return false;
+            auto rootEl = xr.Content().try_as<xaml::UIElement>();
+            if (!rootEl) return false;
+
+            HWND rootHwnd = msgHwnd ? ::GetAncestor(msgHwnd, GA_ROOT) : nullptr;
+            if (!rootHwnd) {
+                HWND ptHwnd = ::WindowFromPoint(POINT{screenX, screenY});
+                if (ptHwnd) {
+                    rootHwnd = ::GetAncestor(ptHwnd, GA_ROOT);
+                }
+            }
+            if (!rootHwnd) {
+                rootHwnd = ::GetActiveWindow();
+            }
+
+            double scale = xr.RasterizationScale();
+            POINT clientPt{screenX, screenY};
+            bool hasRootClient = (rootHwnd != nullptr && ::ScreenToClient(rootHwnd, &clientPt) != FALSE);
+            if (hasRootClient && scale > 0.0) {
+                float dipX = static_cast<float>(static_cast<double>(clientPt.x) / scale);
+                float dipY = static_cast<float>(static_cast<double>(clientPt.y) / scale);
+                winrt::Windows::Foundation::Point dipPt{dipX, dipY};
+
+                // 1) Open popups (menus, flyouts, dropdowns) live outside xr.Content().
+                auto popups = media::VisualTreeHelper::GetOpenPopupsForXamlRoot(xr);
+                if (popups) {
+                    for (auto const& popup : popups) {
+                        auto child = popup.Child();
+                        if (!child) continue;
+                        auto popupHits = media::VisualTreeHelper::FindElementsInHostCoordinates(dipPt, child, false);
+                        if (popupHits) {
+                            auto it = popupHits.First();
+                            if (it && it.HasCurrent() && !IsElementInsideHost(it.Current())) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+
+                // 2) Main XAML tree: topmost hit element decides whether touch lands on
+                //    outer UI (toolbar, sidebar, layer panel, floating HUD) vs canvas host.
+                auto hits = media::VisualTreeHelper::FindElementsInHostCoordinates(dipPt, rootEl, false);
+                if (hits) {
+                    auto it = hits.First();
+                    if (it && it.HasCurrent()) {
+                        return !IsElementInsideHost(it.Current());
+                    }
+                }
+
+                // 3) Empty-hit fallback: check host's bounding rect in root DIP space.
+                auto xform = host.TransformToVisual(rootEl);
+                auto topLeft = xform.TransformPoint(winrt::Windows::Foundation::Point{0.0f, 0.0f});
+                double hw = host.ActualWidth();
+                double hh = host.ActualHeight();
+                if (hw > 0.0 && hh > 0.0) {
+                    bool insideHost =
+                        dipX >= topLeft.X && dipX <= (topLeft.X + static_cast<float>(hw)) &&
+                        dipY >= topLeft.Y && dipY <= (topLeft.Y + static_cast<float>(hh));
+                    return !insideHost;
+                }
+            } else if (hasRootClient) {
+                double fallbackScale = (scale > 0.0) ? scale : 1.0;
+                float dipX = static_cast<float>(static_cast<double>(clientPt.x) / fallbackScale);
+                float dipY = static_cast<float>(static_cast<double>(clientPt.y) / fallbackScale);
+                auto xform = host.TransformToVisual(rootEl);
+                auto topLeft = xform.TransformPoint(winrt::Windows::Foundation::Point{0.0f, 0.0f});
+                double hw = host.ActualWidth();
+                double hh = host.ActualHeight();
+                if (hw > 0.0 && hh > 0.0) {
+                    bool insideHost =
+                        dipX >= topLeft.X && dipX <= (topLeft.X + static_cast<float>(hw)) &&
+                        dipY >= topLeft.Y && dipY <= (topLeft.Y + static_cast<float>(hh));
+                    return !insideHost;
+                }
+            }
+        } catch (winrt::hresult_error const&) {
+        }
+        return false;
+    }
+
+    using GetPointerTypeFn = BOOL (WINAPI*)(UINT32, DWORD*);
+
+    static GetPointerTypeFn ResolveGetPointerType() {
+        static GetPointerTypeFn fn = []() -> GetPointerTypeFn {
+            HMODULE user32 = ::GetModuleHandleW(L"user32.dll");
+            if (!user32) return nullptr;
+            return reinterpret_cast<GetPointerTypeFn>(::GetProcAddress(user32, "GetPointerType"));
+        }();
+        return fn;
+    }
+
+    struct UiTouchHookThreadState {
+        HHOOK hook = nullptr;
+        std::vector<CanvasSurfaceState*> activeStates;
+        std::vector<uint32_t> blockedTouchPointerIds;
+    };
+
+    static UiTouchHookThreadState& GetUiTouchHookThreadState() {
+        thread_local UiTouchHookThreadState ts;
+        return ts;
+    }
+
+    static LRESULT CALLBACK UiTouchGetMessageHookProc(int code, WPARAM wParam, LPARAM lParam) {
+        auto& ts = GetUiTouchHookThreadState();
+        if (code == HC_ACTION && wParam == PM_REMOVE && lParam != 0) {
+            MSG* msg = reinterpret_cast<MSG*>(lParam);
+            UINT m = msg->message;
+            if (m == kWmPointerUpdate ||
+                m == kWmPointerDown ||
+                m == kWmPointerUp ||
+                m == kWmPointerActivate ||
+                m == kWmPointerCaptureChanged) {
+                uint32_t pointerId = static_cast<uint32_t>(LOWORD(msg->wParam));
+                auto getPointerType = ResolveGetPointerType();
+                auto blockedIt = std::find(
+                    ts.blockedTouchPointerIds.begin(),
+                    ts.blockedTouchPointerIds.end(),
+                    pointerId
+                );
+                if (blockedIt != ts.blockedTouchPointerIds.end()) {
+                    DWORD ptType = kPtTouch;
+                    bool knownNonTouch = (getPointerType != nullptr &&
+                                          getPointerType(pointerId, &ptType) != FALSE &&
+                                          ptType != kPtTouch);
+                    if (knownNonTouch) {
+                        ts.blockedTouchPointerIds.erase(blockedIt);
+                    } else {
+                        msg->message = WM_NULL;
+                        if (m == kWmPointerUp || m == kWmPointerCaptureChanged) {
+                            ts.blockedTouchPointerIds.erase(blockedIt);
+                        }
+                    }
+                } else if ((m == kWmPointerDown || m == kWmPointerActivate) && getPointerType != nullptr) {
+                    DWORD ptType = 0;
+                    if (getPointerType(pointerId, &ptType) != FALSE && ptType == kPtTouch) {
+                        int screenX = (m == kWmPointerActivate)
+                            ? static_cast<int>(msg->pt.x)
+                            : static_cast<int>(static_cast<short>(LOWORD(msg->lParam)));
+                        int screenY = (m == kWmPointerActivate)
+                            ? static_cast<int>(msg->pt.y)
+                            : static_cast<int>(static_cast<short>(HIWORD(msg->lParam)));
+                        bool shouldBlock = false;
+                        std::vector<CanvasSurfaceState*> snapshot = ts.activeStates;
+                        for (CanvasSurfaceState* st : snapshot) {
+                            if (st && st->IsScreenPointOnOuterUi(msg->hwnd, screenX, screenY)) {
+                                shouldBlock = true;
+                                break;
+                            }
+                        }
+                        if (shouldBlock) {
+                            ts.blockedTouchPointerIds.push_back(pointerId);
+                            msg->message = WM_NULL;
+                        }
+                    }
+                }
+            }
+        }
+        return ::CallNextHookEx(ts.hook, code, wParam, lParam);
+    }
+
+    void RegisterUiTouchHook() {
+        auto& ts = GetUiTouchHookThreadState();
+        if (std::find(ts.activeStates.begin(), ts.activeStates.end(), this) == ts.activeStates.end()) {
+            ts.activeStates.push_back(this);
+        }
+        if (!ts.hook) {
+            ts.hook = ::SetWindowsHookExW(
+                WH_GETMESSAGE,
+                &CanvasSurfaceState::UiTouchGetMessageHookProc,
+                nullptr,
+                ::GetCurrentThreadId()
+            );
+        }
+        uiTouchHookRegistered = true;
+        uiTouchHookThreadId = ::GetCurrentThreadId();
+    }
+
+    void UnregisterUiTouchHook() {
+        if (!uiTouchHookRegistered) return;
+        uiTouchHookRegistered = false;
+        auto& ts = GetUiTouchHookThreadState();
+        auto it = std::find(ts.activeStates.begin(), ts.activeStates.end(), this);
+        if (it != ts.activeStates.end()) {
+            ts.activeStates.erase(it);
+        }
+        if (ts.activeStates.empty()) {
+            if (ts.hook) {
+                ::UnhookWindowsHookEx(ts.hook);
+                ts.hook = nullptr;
+            }
+            ts.blockedTouchPointerIds.clear();
+        }
+    }
 
     void SyncNavOverlayHiddenToShared(bool requestEndFlush) {
         {
@@ -5012,6 +5253,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
 
     void AttachWindowKeyHooks() {
         DetachWindowKeyHooks();
+        RegisterUiTouchHook();
         auto xr = host.XamlRoot();
         if (!xr) return;
         auto rootEl = xr.Content().try_as<xaml::UIElement>();
@@ -5049,9 +5291,35 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                 }
             }
         );
+        // Layer 2 fallback: cancel direct manipulations / pointer captures if any Touch
+        // PointerPressed still reaches a non-canvas UIElement via CoreInput while guarding.
+        auto touchGuardHandler = xaml::Input::PointerEventHandler(
+            [weak](winrt::Windows::Foundation::IInspectable const&, xaml::Input::PointerRoutedEventArgs const& e) {
+                auto s = weak.lock();
+                if (!s || s->uiDisposed.load(std::memory_order_acquire)) return;
+                if (!s->IsUiTouchGuardActiveNow()) return;
+                if (s->ResolveBaseDeviceType(e) != CanvasSurfaceState::kDevTouch) return;
+                auto src = e.OriginalSource();
+                if (s->IsElementInsideHost(src)) return;
+                try {
+                    for (auto node = src.try_as<xaml::DependencyObject>(); node;
+                         node = media::VisualTreeHelper::GetParent(node)) {
+                        if (auto uiEl = node.try_as<xaml::UIElement>()) {
+                            uiEl.CancelDirectManipulations();
+                            uiEl.ReleasePointerCaptures();
+                        }
+                    }
+                } catch (winrt::hresult_error const&) {
+                }
+                e.Handled(true);
+            }
+        );
+        rootPointerPressedHandler = winrt::box_value(touchGuardHandler);
+        rootEl.AddHandler(xaml::UIElement::PointerPressedEvent(), rootPointerPressedHandler, true);
     }
 
     void DetachWindowKeyHooks() {
+        UnregisterUiTouchHook();
         if (auto rootEl = keyRootWeak.get()) {
             if (previewKeyDownToken.value) {
                 rootEl.PreviewKeyDown(previewKeyDownToken);
@@ -5059,9 +5327,13 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             if (previewKeyUpToken.value) {
                 rootEl.PreviewKeyUp(previewKeyUpToken);
             }
+            if (rootPointerPressedHandler) {
+                rootEl.RemoveHandler(xaml::UIElement::PointerPressedEvent(), rootPointerPressedHandler);
+            }
         }
         previewKeyDownToken = {};
         previewKeyUpToken = {};
+        rootPointerPressedHandler = nullptr;
         keyRootWeak = nullptr;
     }
 
@@ -5072,6 +5344,9 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         toolPanning = false;
         toolRotating = false;
         pointerDown = false;
+        uiPenHoverActive = false;
+        uiGuardCooldownUntilMs = 0.0;
+        activePointerDev = kDevMouse;
         uiHoverValid = false;
         uiCursorHidden = false;
         if (wasCursorHidden) {
@@ -5272,6 +5547,9 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     });
 
     state->panel.PointerEntered([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        if (state->ResolveBaseDeviceType(e) == CanvasSurfaceState::kDevStylus) {
+            state->uiPenHoverActive = true;
+        }
         auto pos = e.GetCurrentPoint(state->panel).Position();
         state->uiHoverValid = state->IsPointInPaintAreaUi(pos.X, pos.Y);
         state->uiHoverViewX = pos.X;
@@ -5280,6 +5558,37 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     });
 
     state->panel.PointerPressed([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        uint32_t baseDev = state->ResolveBaseDeviceType(e);
+        if (baseDev == CanvasSurfaceState::kDevStylus) {
+            state->uiPenHoverActive = true;
+        }
+
+        std::wstring activeToolSnapshot;
+        double currentRotDeg = 0.0;
+        {
+            CanvasSurfaceState::SrwGuard g(state->sharedLock);
+            activeToolSnapshot = state->shared.uiActiveTool;
+            currentRotDeg = state->shared.uiRotationDeg;
+        }
+
+        // Guard against stray palm/finger touch hijacking activePointerId / CapturePointer
+        // while stylus/mouse is active, while stylus is hovering, or when touch drawing is off.
+        if (baseDev == CanvasSurfaceState::kDevTouch) {
+            bool hasActiveNonTouch =
+                (state->pointerDown || state->middlePanning || state->toolPanning || state->toolRotating) &&
+                state->activePointerDev != CanvasSurfaceState::kDevTouch;
+            bool blockedByPenHover = state->uiBlockUiTouchWhileDrawing && state->uiPenHoverActive;
+            bool blockedByTouchDrawOff =
+                !state->uiTouchDrawingEnabled &&
+                activeToolSnapshot != L"hand" &&
+                activeToolSnapshot != L"rotate" &&
+                activeToolSnapshot != L"text";
+            if (hasActiveNonTouch || blockedByPenHover || blockedByTouchDrawOff) {
+                e.Handled(true);
+                return;
+            }
+        }
+
         if (!state->HasOpenPopupOrDialog() && !state->IsTextInputFocused()) {
             state->host.Focus(xaml::FocusState::Programmatic);
         }
@@ -5293,18 +5602,11 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             return;
         }
 
-        std::wstring activeToolSnapshot;
-        double currentRotDeg = 0.0;
-        {
-            CanvasSurfaceState::SrwGuard g(state->sharedLock);
-            activeToolSnapshot = state->shared.uiActiveTool;
-            currentRotDeg = state->shared.uiRotationDeg;
-        }
-
         auto pprops = pt.Properties();
         if (pprops.IsMiddleButtonPressed() || state->spacePressed) {
             state->middlePanning = true;
             state->activePointerId = e.Pointer().PointerId();
+            state->activePointerDev = baseDev;
             state->lastPanX = pos.X;
             state->lastPanY = pos.Y;
             state->panel.CapturePointer(e.Pointer());
@@ -5316,6 +5618,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         if (!pprops.IsRightButtonPressed() && activeToolSnapshot == L"hand") {
             state->toolPanning = true;
             state->activePointerId = e.Pointer().PointerId();
+            state->activePointerDev = baseDev;
             state->lastPanX = pos.X;
             state->lastPanY = pos.Y;
             state->panel.CapturePointer(e.Pointer());
@@ -5327,6 +5630,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         if (!pprops.IsRightButtonPressed() && activeToolSnapshot == L"rotate") {
             state->toolRotating = true;
             state->activePointerId = e.Pointer().PointerId();
+            state->activePointerDev = baseDev;
             state->lastPanX = pos.X;
             state->lastPanY = pos.Y;
             state->rotateStartDeg = currentRotDeg;
@@ -5380,6 +5684,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
 
         state->pointerDown = true;
         state->activePointerId = e.Pointer().PointerId();
+        state->activePointerDev = baseDev;
         {
             CanvasSurfaceState::SrwGuard g(state->sharedLock);
             state->shared.pointerDown = true;
@@ -5395,6 +5700,10 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     });
 
     state->panel.PointerMoved([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        uint32_t baseDev = state->ResolveBaseDeviceType(e);
+        if (baseDev == CanvasSurfaceState::kDevStylus) {
+            state->uiPenHoverActive = true;
+        }
         auto pt = e.GetCurrentPoint(state->panel);
         if ((state->middlePanning || state->toolPanning) && e.Pointer().PointerId() == state->activePointerId) {
             // Zero-JSON, zero-Core-Mutex panning: only accumulate delta and wake 240Hz render thread!
@@ -5480,6 +5789,11 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
 #endif
             e.Handled(true);
         } else {
+            if (baseDev == CanvasSurfaceState::kDevTouch &&
+                (state->IsUiTouchGuardActiveNow() || state->pointerDown ||
+                 state->middlePanning || state->toolPanning || state->toolRotating)) {
+                return;
+            }
             bool prevHoverValid = state->uiHoverValid;
             state->DispatchSinglePoint(CanvasSurfaceState::kPtrHover, e, pt);
             std::wstring curKind;
@@ -5513,6 +5827,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             state->uiHoverValid = state->IsPointInPaintAreaUi(pos.X, pos.Y);
             state->middlePanning = false;
             state->toolPanning = false;
+            state->RefreshUiTouchGuardCooldown();
             state->panel.ReleasePointerCapture(e.Pointer());
             state->UpdateCursor();
             state->SyncNavOverlayHiddenToShared(true);
@@ -5523,6 +5838,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
             auto pos = e.GetCurrentPoint(state->panel).Position();
             state->uiHoverValid = state->IsPointInPaintAreaUi(pos.X, pos.Y);
             state->toolRotating = false;
+            state->RefreshUiTouchGuardCooldown();
             state->panel.ReleasePointerCapture(e.Pointer());
             state->UpdateCursor();
             state->SyncNavOverlayHiddenToShared(true);
@@ -5531,6 +5847,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         }
         if (state->pointerDown && e.Pointer().PointerId() == state->activePointerId) {
             state->pointerDown = false;
+            state->RefreshUiTouchGuardCooldown();
             {
                 CanvasSurfaceState::SrwGuard g(state->sharedLock);
                 state->shared.pointerDown = false;
@@ -5549,7 +5866,19 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     });
 
     state->panel.PointerCanceled([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        uint32_t baseDev = state->ResolveBaseDeviceType(e);
+        if (baseDev == CanvasSurfaceState::kDevStylus && state->uiPenHoverActive) {
+            state->uiPenHoverActive = false;
+            state->RefreshUiTouchGuardCooldown();
+        }
         bool wasNav = state->middlePanning || state->toolPanning || state->toolRotating;
+        bool wasActive = wasNav || state->pointerDown;
+        if (wasActive && e.Pointer().PointerId() != state->activePointerId) {
+            return;
+        }
+        if (wasActive) {
+            state->RefreshUiTouchGuardCooldown();
+        }
         state->middlePanning = false;
         state->toolPanning = false;
         state->toolRotating = false;
@@ -5573,9 +5902,15 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         state->UpdateCursor();
     });
 
-    state->panel.PointerCaptureLost([state](auto const&, xaml::Input::PointerRoutedEventArgs const&) {
+    state->panel.PointerCaptureLost([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
         bool wasNav = state->middlePanning || state->toolPanning || state->toolRotating;
         bool wasActive = wasNav || state->pointerDown;
+        if (wasActive && e.Pointer().PointerId() != state->activePointerId) {
+            return;
+        }
+        if (wasActive) {
+            state->RefreshUiTouchGuardCooldown();
+        }
         state->middlePanning = false;
         state->toolPanning = false;
         state->toolRotating = false;
@@ -5604,7 +5939,11 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         }
     });
 
-    state->panel.PointerExited([state](auto const&, auto const&) {
+    state->panel.PointerExited([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        if (state->ResolveBaseDeviceType(e) == CanvasSurfaceState::kDevStylus && state->uiPenHoverActive) {
+            state->uiPenHoverActive = false;
+            state->RefreshUiTouchGuardCooldown();
+        }
         bool wasHoverValid = state->uiHoverValid;
         state->uiHoverValid = false;
         {
@@ -5764,6 +6103,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         bool mir = props.mirror_preview();
         int64_t filterMode = props.canvas_filter_mode();
         state->uiTouchDrawingEnabled = props.touch_drawing_enabled();
+        state->uiBlockUiTouchWhileDrawing = props.block_ui_touch_while_drawing();
         state->uiStylusPressureEnabled = props.stylus_pressure_enabled();
         double db = props.dark_brightness();
         if (std::fabs(db - state->lastPropDarkBrightness) > 1e-6) {

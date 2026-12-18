@@ -123,6 +123,7 @@ pub(self) struct CanvasState {
     pub(self) canvas_filter_mode: i64,
     pub(self) touch_drawing_enabled: bool,
     pub(self) stylus_pressure_enabled: bool,
+    pub(self) block_ui_touch_while_drawing: bool,
     pub(self) is_dark: bool,
     last_dark_canvas_rgb: u32,
     last_dark_ruler_rgb: u32,
@@ -183,6 +184,7 @@ impl CanvasState {
             canvas_filter_mode: 0,
             touch_drawing_enabled: true,
             stylus_pressure_enabled: true,
+            block_ui_touch_while_drawing: true,
             is_dark: true,
             last_dark_canvas_rgb: 0x282828,
             last_dark_ruler_rgb: 0x323232,
@@ -423,6 +425,7 @@ impl CanvasState {
         self.mirror_preview = props.mirror_preview;
         self.touch_drawing_enabled = props.touch_drawing_enabled;
         self.stylus_pressure_enabled = props.stylus_pressure_enabled;
+        self.block_ui_touch_while_drawing = props.block_ui_touch_while_drawing;
         self.canvas_filter_mode = props.canvas_filter_mode;
         let _ = props.dark_brightness;
 

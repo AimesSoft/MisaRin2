@@ -215,6 +215,7 @@ pub struct StudioDraft {
     pub pick_trigger: bool,
     pub save_project_path: String,
     pub export_artwork_path: String,
+    pub export_timelapse_path: String,
     pub export_psd_path: String,
     pub export_sai2_path: String,
     pub export_brush_path: String,

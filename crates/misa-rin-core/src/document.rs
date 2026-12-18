@@ -1512,6 +1512,7 @@ impl LiveDocument {
             preview_bytes,
             path: self.path.clone(),
             perspective_guide,
+            timelapse_bundle: None,
         }
     }
 
@@ -6516,6 +6517,24 @@ impl LiveDocument {
         if self.vector_pen.anchors.len() < 2 {
             return false;
         }
+        let step = (stroke_width * 0.25).clamp(1.0, 3.0);
+        let pts = self.vector_pen.sample_path_points(step);
+        self.stroke_polyline_points(&pts, stroke_width, color_argb, preset, erase, history_limit)
+    }
+
+    /// Stroke an arbitrary sampled polyline onto the selected layer (shared by VectorPen and Actions replay).
+    pub fn stroke_polyline_points(
+        &mut self,
+        pts: &[Point2],
+        stroke_width: f64,
+        color_argb: u32,
+        preset: &BrushPreset,
+        erase: bool,
+        history_limit: usize,
+    ) -> bool {
+        if pts.len() < 2 {
+            return false;
+        }
         let Some((layer_id, is_3d_layer, missing_3d)) = self
             .selected_layer()
             .filter(|l| !l.locked && l.text.is_none())
@@ -6532,11 +6551,6 @@ impl LiveDocument {
             return false;
         };
         if missing_3d {
-            return false;
-        }
-        let step = (stroke_width * 0.25).clamp(1.0, 3.0);
-        let pts = self.vector_pen.sample_path_points(step);
-        if pts.len() < 2 {
             return false;
         }
         if is_3d_layer {
@@ -6596,6 +6610,25 @@ impl LiveDocument {
         if self.vector_pen.anchors.len() < 3 {
             return false;
         }
+        let mut temp = self.vector_pen.clone();
+        temp.closed = true;
+        let poly = temp.sample_path_points(1.5);
+        self.fill_polygon_points(&poly, stroke_width, color_argb, preset, erase, history_limit)
+    }
+
+    /// Fill an arbitrary sampled polygon onto the selected layer (shared by VectorPen and Actions replay).
+    pub fn fill_polygon_points(
+        &mut self,
+        poly: &[Point2],
+        stroke_width: f64,
+        color_argb: u32,
+        preset: &BrushPreset,
+        erase: bool,
+        history_limit: usize,
+    ) -> bool {
+        if poly.len() < 3 {
+            return false;
+        }
         let Some((layer_id, is_3d_layer, missing_3d)) = self
             .selected_layer()
             .filter(|l| !l.locked && l.text.is_none())
@@ -6612,12 +6645,6 @@ impl LiveDocument {
             return false;
         };
         if missing_3d {
-            return false;
-        }
-        let mut temp = self.vector_pen.clone();
-        temp.closed = true;
-        let poly = temp.sample_path_points(1.5);
-        if poly.len() < 3 {
             return false;
         }
         if is_3d_layer {

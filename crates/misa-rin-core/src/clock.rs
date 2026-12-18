@@ -15,6 +15,20 @@ extern "C" {
     pub(crate) fn performance_now_ms() -> f64;
 }
 
+/// Cross-platform monotonic milliseconds since an arbitrary epoch (never panics on wasm or native).
+#[inline]
+pub(crate) fn now_monotonic_ms() -> f64 {
+    #[cfg(target_family = "wasm")]
+    {
+        performance_now_ms()
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
+    }
+}
+
 #[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MonotonicInstant {

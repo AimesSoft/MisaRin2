@@ -143,8 +143,8 @@ pub fn actions_panel_header(app: misarin::Client, #[session] draft: StudioDraft)
                     MenuItem(
                         id: act_menu_tool_rec,
                         label: tr! {
-                            "zh-Hans" => "允许录制画笔工具",
-                            "zh-Hant" => "允許錄製畫筆工具",
+                            "zh-Hans" => "允许录制画布作画",
+                            "zh-Hant" => "允許錄製畫布作畫",
                             "en" => "Allow Tool Recording",
                             "ja" => "ツールの記録を許可",
                             "ko" => "도구 기록 허용"

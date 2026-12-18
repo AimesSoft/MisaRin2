@@ -1,4 +1,4 @@
-//! `app_preferences.rinconfig` v45 二进制偏好设置完整持久化（75 字节精确布局，向后兼容 v1–v45）。
+//! `app_preferences.rinconfig` v46 二进制偏好设置完整持久化（76 字节精确布局，向后兼容 v1–v46）。
 //!
 //! 对照原 Dart `lib/app/preferences/{app_preferences.dart, app_preferences_defaults.dart,
 //! app_preferences_models.dart, app_preferences_codec.dart, app_preferences_loader.dart,
@@ -21,9 +21,11 @@ pub const PREFERENCES_FILE_NAME: &str = "app_preferences.rinconfig";
 /// 外观调优伴生 JSON 文件名（独立于 v45 75 字节二进制布局）。
 pub const APPEARANCE_TUNING_FILE_NAME: &str = "appearance_tuning.json";
 /// 当前偏好设置二进制格式版本。
-pub const PREFERENCES_VERSION: u8 = 45;
-/// v45 编码后的固定字节长度。
+pub const PREFERENCES_VERSION: u8 = 46;
+/// v45 编码后的固定字节长度（历史兼容常量）。
 pub const PREFERENCES_V45_BYTE_LEN: usize = 75;
+/// v46 编码后的固定字节长度。
+pub const PREFERENCES_V46_BYTE_LEN: usize = 76;
 
 /// 深色主题明度预设（100% 纯中性无彩色 R=G=B）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
@@ -87,7 +89,7 @@ impl CanvasFilterMode {
     }
 }
 
-/// 独立持久化的外观精细调优配置（伴生 JSON `appearance_tuning.json`）。
+/// 独立持久化的外观与扩展精细调优配置（伴生 JSON `appearance_tuning.json`）。
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct AppearanceTuning {
     #[serde(default)]
@@ -96,10 +98,34 @@ pub struct AppearanceTuning {
     pub dark_brightness: f64,
     #[serde(default)]
     pub canvas_filter_mode: CanvasFilterMode,
+    /// 新建画布是否默认自动开启作画过程录制（默认开启）。
+    #[serde(default = "default_timelapse_auto_record")]
+    pub timelapse_auto_record: bool,
+    /// 作画过程默认录制清晰度档位：`0 = 720p`、`1 = 1080p`、`2 = 2K`。
+    #[serde(default = "default_timelapse_resolution")]
+    pub timelapse_default_resolution: u8,
+    /// 保存 `.rin` 工程时是否可选内嵌过程录像数据（默认关闭，走独立流式缓存）。
+    #[serde(default)]
+    pub timelapse_embed_in_rin: bool,
 }
 
 fn default_dark_brightness() -> f64 {
     DarkThemeTone::BalancedGray.default_brightness()
+}
+
+fn default_timelapse_auto_record() -> bool {
+    true
+}
+
+fn default_timelapse_resolution() -> u8 {
+    #[cfg(target_family = "wasm")]
+    {
+        0
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        1
+    }
 }
 
 fn normalize_dark_brightness(value: f64) -> f64 {
@@ -117,6 +143,9 @@ impl Default for AppearanceTuning {
             dark_tone: DarkThemeTone::BalancedGray,
             dark_brightness: DarkThemeTone::BalancedGray.default_brightness(),
             canvas_filter_mode: CanvasFilterMode::Smart,
+            timelapse_auto_record: default_timelapse_auto_record(),
+            timelapse_default_resolution: default_timelapse_resolution(),
+            timelapse_embed_in_rin: false,
         }
     }
 }
@@ -127,7 +156,7 @@ impl AppearanceTuning {
         Self {
             dark_tone: tone,
             dark_brightness: tone.default_brightness(),
-            canvas_filter_mode: CanvasFilterMode::Smart,
+            ..Self::default()
         }
     }
 
@@ -137,7 +166,7 @@ impl AppearanceTuning {
         Self {
             dark_tone: DarkThemeTone::nearest_for_brightness(dark_brightness),
             dark_brightness,
-            canvas_filter_mode: CanvasFilterMode::Smart,
+            ..Self::default()
         }
     }
 
@@ -168,6 +197,9 @@ impl AppearanceTuning {
     pub fn sanitize(&mut self) {
         self.dark_brightness = normalize_dark_brightness(self.dark_brightness);
         self.dark_tone = DarkThemeTone::nearest_for_brightness(self.dark_brightness);
+        if self.timelapse_default_resolution > 2 {
+            self.timelapse_default_resolution = default_timelapse_resolution();
+        }
     }
 
     /// 从指定路径读取伴生 JSON；缺失、不可读或内容损坏时安全返回方案 B 默认值。
@@ -492,6 +524,7 @@ pub struct AppPreferences {
     pub magic_wand_tolerance: u8,
     pub brush_tools_eraser_mode: bool,
     pub touch_drawing_enabled: bool,
+    pub block_ui_touch_while_drawing: bool,
     pub bucket_antialias_level: u8,
     pub show_fps_overlay: bool,
     pub pixel_grid_visible: bool,
@@ -553,6 +586,7 @@ impl Default for AppPreferences {
             magic_wand_tolerance: 0,
             brush_tools_eraser_mode: false,
             touch_drawing_enabled: true,
+            block_ui_touch_while_drawing: true,
             bucket_antialias_level: 0,
             show_fps_overlay: false,
             pixel_grid_visible: false,
@@ -747,12 +781,13 @@ impl AppPreferences {
             (smudge_width >> 8) as u8,                                      // 72
             encode_ratio_byte(p.smudge_strength),                           // 73
             encode_ratio_byte(p.smudge_softness),                           // 74
+            u8::from(p.block_ui_touch_while_drawing),                       // 75
         ];
-        debug_assert_eq!(out.len(), PREFERENCES_V45_BYTE_LEN);
+        debug_assert_eq!(out.len(), PREFERENCES_V46_BYTE_LEN);
         out
     }
 
-    /// 解码 `.rinconfig`（兼容 v1–v45，损坏或空文件返回默认值）。
+    /// 解码 `.rinconfig`（兼容 v1–v46，损坏或空文件返回默认值）。
     pub fn decode(bytes: &[u8]) -> Self {
         if bytes.is_empty() {
             return Self::default();
@@ -926,6 +961,9 @@ impl AppPreferences {
                             };
                             prefs.smudge_strength = decode_ratio_byte(bytes[73]);
                             prefs.smudge_softness = decode_ratio_byte(bytes[74]);
+                        }
+                        if version >= 46 && bytes.len() >= 76 {
+                            prefs.block_ui_touch_while_drawing = bytes[75] != 0;
                         }
                     } else if version >= 25 && bytes.len() >= 37 {
                         prefs.spray_mode = SprayMode::from_u8(bytes[36]);
@@ -1238,9 +1276,9 @@ mod appearance_tuning_tests {
         assert_eq!(loaded.dark_tone, DarkThemeTone::SoftNeutral);
         assert!((loaded.dark_brightness - 0.84).abs() < 1e-9);
 
-        // v45 binary layout remains strictly 75 bytes.
+        // v46 binary layout remains strictly 76 bytes.
         let prefs = AppPreferences::default();
-        assert_eq!(prefs.encode().len(), PREFERENCES_V45_BYTE_LEN);
+        assert_eq!(prefs.encode().len(), PREFERENCES_V46_BYTE_LEN);
 
         // Corrupted JSON falls back cleanly to Scheme B defaults.
         let json_path = AppearanceTuning::companion_path_for(&prefs_path);

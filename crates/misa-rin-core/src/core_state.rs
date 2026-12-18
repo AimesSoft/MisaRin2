@@ -3277,6 +3277,8 @@ pub struct CoreState {
     pub scene3d_templates: Vec<misa_rin_protocol::misarin::Scene3dTemplateSummary>,
     /// Photoshop-style Actions library, recorder, async playback & batch runtime.
     pub actions: crate::actions::ActionsRuntime,
+    /// Dual-track canvas timelapse recording, live HUD preview & video export runtime.
+    pub timelapse: crate::timelapse::TimelapseRuntime,
     /// External plugins manager & sandboxed JS runtime.
     pub plugins: PluginManager,
     /// Canvas-embedded draggable floating cards owned by external plugins.
@@ -3640,6 +3642,9 @@ impl CoreState {
             axis_y: default_h as f64 * 0.5,
             radial_count: 6,
         };
+        let timelapse_default_res =
+            crate::timelapse::resolution_from_u8(appearance_tuning.timelapse_default_resolution);
+        let timelapse = crate::timelapse::TimelapseRuntime::new(&user_data_dir, timelapse_default_res);
         let mut core = Self {
             assets_dir,
             shortcut_profile: crate::shortcuts::ShortcutProfile::load(&user_data_dir),
@@ -3801,6 +3806,7 @@ impl CoreState {
             scene3d_gizmo_drag: None,
             scene3d_templates,
             actions,
+            timelapse,
             plugins,
             floating_cards: Vec::new(),
             plugin_modal: default_plugin_modal_state(),
@@ -3834,9 +3840,177 @@ impl CoreState {
         let active_id = core.brush_library.selected_id().to_string();
         core.sync_brush_editor_draft_from_id(&active_id);
         core.refresh_project_lists();
+        core.ensure_active_doc_timelapse();
         let _ = core.refresh_bedrock_preview();
         let _ = core.refresh_cube3d_preview();
         core
+    }
+
+    /// Ensure the active document is registered with the dual-track timelapse runtime
+    /// and has an initial baseline frame captured when recording is enabled.
+    pub fn ensure_active_doc_timelapse(&mut self) {
+        let doc_id = self.documents[self.active_doc_index].id.clone();
+        let auto_rec = self.appearance_tuning.timelapse_auto_record;
+        let default_res =
+            crate::timelapse::resolution_from_u8(self.appearance_tuning.timelapse_default_resolution);
+        let embed_default = self.appearance_tuning.timelapse_embed_in_rin;
+        self.timelapse
+            .ensure_doc_registered(&doc_id, auto_rec, default_res, embed_default);
+        let needs_baseline = self
+            .timelapse
+            .docs
+            .get(&doc_id)
+            .is_some_and(|m| m.recording_enabled && !m.initialized);
+        if needs_baseline {
+            let doc = &mut self.documents[self.active_doc_index];
+            let ts = (misa_rin_formats::rin::now_micros() / 1000).max(0) as u64;
+            self.timelapse.capture_commit_frame(
+                doc,
+                0,
+                None,
+                Some(crate::timelapse::make_simple_action_event(
+                    misa_rin_formats::timelapse::TimelapseActionCategory::Canvas,
+                    "画布初始状态",
+                    format!("{} × {}", doc.width, doc.height),
+                    "canvas:init",
+                )),
+                true,
+                ts,
+            );
+        }
+    }
+
+    /// Capture a committed timelapse frame for the active document (no-op if recording disabled).
+    pub fn capture_active_timelapse_commit(
+        &mut self,
+        flags: u8,
+        dirty_rect_hint: Option<(u32, u32, u32, u32)>,
+        action: Option<misa_rin_formats::timelapse::TimelapseActionEvent>,
+        include_thumb: bool,
+    ) {
+        self.ensure_active_doc_timelapse();
+        let doc = &mut self.documents[self.active_doc_index];
+        let ts = (misa_rin_formats::rin::now_micros() / 1000).max(0) as u64;
+        self.timelapse.capture_commit_frame(
+            doc,
+            flags,
+            dirty_rect_hint,
+            action,
+            include_thumb,
+            ts,
+        );
+    }
+
+    /// Build a `.rin` `ProjectDocument` for saving, optionally embedding the timelapse bundle
+    /// when `embed_in_rin` is enabled for the active document.
+    pub fn build_project_document_for_save(&mut self) -> misa_rin_formats::rin::ProjectDocument {
+        let mut proj = self.active_doc_mut().to_project_document();
+        let doc_id = proj.id.clone();
+        proj.timelapse_bundle = self.timelapse.export_embedded_bundle(&doc_id);
+        proj
+    }
+
+    fn build_active_tool_timelapse_event(
+        &self,
+        tool: &CanvasTool,
+        color_argb: u32,
+    ) -> misa_rin_formats::timelapse::TimelapseActionEvent {
+        let locale = self.effective_locale_tag();
+        let preset = self.active_brush_preset();
+        let brush_name = self.brush_library.display_name_for(&preset, locale);
+        match tool {
+            CanvasTool::Pen => crate::timelapse::make_tool_action_event(
+                "画笔",
+                Some(&brush_name),
+                Some(self.prefs.pen_stroke_width),
+                Some(color_argb),
+                &format!("tool:pen:{}", preset.id),
+            ),
+            CanvasTool::Eraser => crate::timelapse::make_tool_action_event(
+                "橡皮擦",
+                None,
+                Some(self.prefs.eraser_stroke_width),
+                None,
+                "tool:eraser",
+            ),
+            CanvasTool::Spray => crate::timelapse::make_tool_action_event(
+                "喷枪",
+                None,
+                Some(self.prefs.spray_stroke_width),
+                Some(color_argb),
+                "tool:spray",
+            ),
+            CanvasTool::Smudge => crate::timelapse::make_tool_action_event(
+                "涂抹",
+                None,
+                Some(self.prefs.smudge_stroke_width),
+                None,
+                "tool:smudge",
+            ),
+            CanvasTool::Liquify => crate::timelapse::make_tool_action_event(
+                "液化",
+                None,
+                Some(self.prefs.liquify_stroke_width),
+                None,
+                "tool:liquify",
+            ),
+            CanvasTool::CurvePen => crate::timelapse::make_tool_action_event(
+                "曲线笔",
+                Some(&brush_name),
+                Some(self.prefs.pen_stroke_width),
+                Some(color_argb),
+                "tool:curve_pen",
+            ),
+            CanvasTool::PerspectivePen => crate::timelapse::make_tool_action_event(
+                "透视笔",
+                Some(&brush_name),
+                Some(self.prefs.pen_stroke_width),
+                Some(color_argb),
+                "tool:perspective_pen",
+            ),
+            CanvasTool::Bucket => crate::timelapse::make_tool_action_event(
+                "油漆桶填充",
+                None,
+                None,
+                Some(color_argb),
+                "tool:bucket",
+            ),
+            CanvasTool::Shape => crate::timelapse::make_tool_action_event(
+                "绘制形状",
+                None,
+                Some(self.prefs.pen_stroke_width),
+                Some(color_argb),
+                "tool:shape",
+            ),
+            CanvasTool::VectorPen => crate::timelapse::make_tool_action_event(
+                "钢笔绘制",
+                None,
+                Some(self.prefs.pen_stroke_width),
+                Some(color_argb),
+                "tool:vector_pen",
+            ),
+            CanvasTool::LayerAdjust => crate::timelapse::make_simple_action_event(
+                misa_rin_formats::timelapse::TimelapseActionCategory::Layer,
+                "移动图层",
+                "",
+                "tool:layer_adjust",
+            ),
+            CanvasTool::Selection | CanvasTool::SelectionPen | CanvasTool::MagicWand => {
+                crate::timelapse::make_simple_action_event(
+                    misa_rin_formats::timelapse::TimelapseActionCategory::Selection,
+                    "编辑选区",
+                    "",
+                    "tool:selection",
+                )
+            }
+            _ => crate::timelapse::make_tool_action_event(
+                "绘制",
+                None,
+                None,
+                Some(color_argb),
+                "tool:draw",
+            ),
+        }
     }
 
     pub fn effective_locale_tag(&self) -> &'static str {
@@ -4277,6 +4451,64 @@ impl CoreState {
 
     /// O(1) check whether the continuous spray splatter tool is currently held down.
     #[inline]
+    /// Build brush/tool fidelity metadata for action stroke recording.
+    pub(crate) fn build_stroke_record_meta(
+        &self,
+        tool: &CanvasTool,
+        override_smoothing_zero: bool,
+    ) -> crate::actions::StrokeRecordMeta {
+        let mut meta = crate::actions::StrokeRecordMeta::default();
+        match tool {
+            CanvasTool::Pen | CanvasTool::Eraser | CanvasTool::CurvePen | CanvasTool::PerspectivePen => {
+                meta.brush_id = Some(self.brush_library.selected_id().to_string());
+                if override_smoothing_zero {
+                    meta.stabilizer_strength = Some(0.0);
+                    meta.streamline_strength = Some(0.0);
+                } else {
+                    meta.stabilizer_strength = Some(self.prefs.stroke_stabilizer_strength);
+                    meta.streamline_strength = Some(self.prefs.streamline_strength);
+                }
+            }
+            CanvasTool::Spray => {
+                meta.spray_mode = Some(
+                    match self.prefs.spray_mode {
+                        PrefSprayMode::Smudge => "smudge",
+                        PrefSprayMode::Splatter => "splatter",
+                    }
+                    .to_string(),
+                );
+            }
+            CanvasTool::Smudge => {
+                meta.smudge_strength = Some(self.prefs.smudge_strength);
+                meta.smudge_softness = Some(self.prefs.smudge_softness);
+            }
+            CanvasTool::Liquify => {
+                meta.liquify_strength = Some(self.prefs.liquify_strength);
+                meta.liquify_softness = Some(self.prefs.liquify_softness);
+                meta.liquify_mix = Some(self.prefs.liquify_mix);
+            }
+            _ => {}
+        }
+        meta
+    }
+
+    pub(crate) fn stroke_color_opacity(color_argb: u32) -> f64 {
+        let a = (color_argb >> 24) & 0xFF;
+        if a == 0 {
+            1.0
+        } else {
+            (a as f64 / 255.0).clamp(0.0, 1.0)
+        }
+    }
+
+    pub(crate) fn points_to_compact_json(pts: &[Point2]) -> String {
+        let arr: Vec<[f64; 2]> = pts
+            .iter()
+            .map(|p| [(p.x * 100.0).round() / 100.0, (p.y * 100.0).round() / 100.0])
+            .collect();
+        serde_json::to_string(&arr).unwrap_or_else(|_| "[]".to_string())
+    }
+
     pub fn is_spraying(&self) -> bool {
         self.active_doc()
             .active_stroke
@@ -5318,6 +5550,17 @@ impl CoreState {
             }
             self.reset_dangling_interaction_after_history();
             self.status_notice = "已撤销".to_string();
+            self.capture_active_timelapse_commit(
+                misa_rin_formats::timelapse::TL_FLAG_UNDO,
+                None,
+                Some(crate::timelapse::make_simple_action_event(
+                    misa_rin_formats::timelapse::TimelapseActionCategory::Undo,
+                    "撤销",
+                    "",
+                    "history:undo",
+                )),
+                true,
+            );
             self.schedule_thumbnail_refresh();
         }
         ok
@@ -5363,6 +5606,17 @@ impl CoreState {
             }
             self.reset_dangling_interaction_after_history();
             self.status_notice = "已重做".to_string();
+            self.capture_active_timelapse_commit(
+                misa_rin_formats::timelapse::TL_FLAG_REDO,
+                None,
+                Some(crate::timelapse::make_simple_action_event(
+                    misa_rin_formats::timelapse::TimelapseActionCategory::Undo,
+                    "重做",
+                    "",
+                    "history:redo",
+                )),
+                true,
+            );
             self.schedule_thumbnail_refresh();
         }
         ok
@@ -8760,6 +9014,8 @@ impl CoreState {
 
         let prev_overlay_rev = self.active_doc().overlay_revision;
         let prev_guard_gen = self.text_layer_guard_gen;
+        let prev_actions_rev = self.actions.mutation_revision;
+        let prev_history_rev = self.active_doc().history_revision;
         let prev_notice = if kind != POINTER_MOVE {
             Some(self.status_notice.clone())
         } else {
@@ -8787,39 +9043,11 @@ impl CoreState {
                 | CanvasTool::Spray
                 | CanvasTool::Smudge
                 | CanvasTool::Liquify
+                | CanvasTool::SelectionPen
         );
         // Recorded points re-enter as raw stylus samples on playback.
         let capture_pressure = if uses_pressure { raw_p } else { mapped_pressure };
-        if kind == POINTER_DOWN
-            && stroke_recordable_tool
-            && self.actions.is_tool_recording_active()
-        {
-            let stroke_size = match effective_tool {
-                CanvasTool::Eraser => self.prefs.eraser_stroke_width,
-                CanvasTool::Spray => self.prefs.spray_stroke_width,
-                CanvasTool::Smudge => self.prefs.smudge_stroke_width,
-                CanvasTool::Liquify => self.prefs.liquify_stroke_width,
-                _ => self.prefs.pen_stroke_width,
-            };
-            let hardness = self.effective_brush_preset().hardness;
-            self.actions.begin_stroke_capture(
-                effective_tool.clone(),
-                primary_color,
-                stroke_size,
-                1.0,
-                hardness,
-                is_erase_tool,
-                misa_rin_formats::actions::RecordedStrokePoint {
-                    x,
-                    y,
-                    pressure: capture_pressure,
-                    tilt_x,
-                    tilt_y,
-                    dt_ms: 0.0,
-                },
-                timestamp_ms,
-            );
-        } else if self.actions.stroke_capture.is_some()
+        if self.actions.stroke_capture.is_some()
             && !virtual_move
             && (kind == POINTER_MOVE || (kind == POINTER_UP && uses_pressure))
         {
@@ -8835,9 +9063,12 @@ impl CoreState {
             self.actions.cancel_stroke_capture();
         }
 
+        let had_active_stroke_before_up =
+            kind == POINTER_UP && self.active_doc().active_stroke.is_some();
+
         let changed = match kind {
             POINTER_DOWN => self.pointer_down_impl(
-                effective_tool,
+                effective_tool.clone(),
                 Point2::new(x, y),
                 mapped_pressure,
                 raw_p,
@@ -8858,7 +9089,7 @@ impl CoreState {
                 true
             }
             POINTER_MOVE => self.pointer_move_impl(
-                effective_tool,
+                effective_tool.clone(),
                 Point2::new(x, y),
                 mapped_pressure,
                 raw_p,
@@ -8872,7 +9103,7 @@ impl CoreState {
                 primary_color,
             ),
             POINTER_UP | POINTER_CANCEL => self.pointer_up_impl(
-                effective_tool,
+                effective_tool.clone(),
                 Point2::new(x, y),
                 mapped_pressure,
                 timestamp_ms,
@@ -8886,6 +9117,59 @@ impl CoreState {
             _ => false,
         };
 
+        // Start stroke capture ONLY after `pointer_down_impl` confirmed an active drawing stroke
+        // (avoids false captures during Free Transform, perspective handle drags, 3D camera/gizmo
+        // drags, locked/text layer rejections, or out-of-selection clicks).
+        if kind == POINTER_DOWN && changed && self.active_doc().active_stroke.is_some() {
+            let doc_id = self.active_doc().id.clone();
+            self.timelapse
+                .begin_stroke_tracking(&doc_id, x, y, timestamp_ms);
+        }
+        if kind == POINTER_DOWN
+            && changed
+            && stroke_recordable_tool
+            && self.actions.is_tool_recording_active()
+            && self.active_doc().active_stroke.is_some()
+        {
+            let stroke_size = match effective_tool {
+                CanvasTool::Eraser => self.prefs.eraser_stroke_width,
+                CanvasTool::Spray => self.prefs.spray_stroke_width,
+                CanvasTool::Smudge => self.prefs.smudge_stroke_width,
+                CanvasTool::Liquify => self.prefs.liquify_stroke_width,
+                CanvasTool::SelectionPen => self.selection_pen_size,
+                _ => self.prefs.pen_stroke_width,
+            };
+            let capture_erase = if effective_tool == CanvasTool::SelectionPen {
+                self.active_doc()
+                    .active_stroke
+                    .as_ref()
+                    .is_some_and(|s| s.selection_pen_erase)
+            } else {
+                is_erase_tool
+            };
+            let hardness = self.effective_brush_preset().hardness;
+            let opacity = Self::stroke_color_opacity(primary_color);
+            let meta = self.build_stroke_record_meta(&effective_tool, false);
+            self.actions.begin_stroke_capture(
+                effective_tool.clone(),
+                primary_color,
+                stroke_size,
+                opacity,
+                hardness,
+                capture_erase,
+                meta,
+                misa_rin_formats::actions::RecordedStrokePoint {
+                    x,
+                    y,
+                    pressure: capture_pressure,
+                    tilt_x,
+                    tilt_y,
+                    dt_ms: 0.0,
+                },
+                timestamp_ms,
+            );
+        }
+
         let hover_cancel_cleared = kind == POINTER_CANCEL
             && (prev_hover_z > 1e-4
                 || (matches!(device_type, DEVICE_STYLUS | DEVICE_STYLUS_ERASER)
@@ -8895,10 +9179,46 @@ impl CoreState {
         }
         let changed = changed || contact_changed || hover_cancel_cleared;
         if kind == POINTER_UP {
-            if changed {
+            if changed && had_active_stroke_before_up {
                 self.actions.finish_stroke_capture(Some(Point2::new(x, y)));
             } else {
                 self.actions.cancel_stroke_capture();
+            }
+        }
+
+        // Dual-track Timelapse capture:
+        // - Mid-stroke: distance + time throttled dirty-rect incremental capture for smooth stroke growth.
+        // - Commit (pointer up / instant pointer down commits): full commit frame + active layer 32x32 thumb.
+        if changed && !self.actions.is_replaying {
+            let is_mid_stroke_paint = kind == POINTER_MOVE
+                && matches!(
+                    effective_tool,
+                    CanvasTool::Pen
+                        | CanvasTool::Eraser
+                        | CanvasTool::Spray
+                        | CanvasTool::Smudge
+                        | CanvasTool::Liquify
+                )
+                && self.active_doc().active_stroke.is_some();
+            if is_mid_stroke_paint {
+                let dirty_hint = self.active_doc().dirty_rect;
+                let evt = self.build_active_tool_timelapse_event(&effective_tool, primary_color);
+                self.ensure_active_doc_timelapse();
+                let doc = &mut self.documents[self.active_doc_index];
+                self.timelapse.maybe_capture_mid_stroke(
+                    doc,
+                    x,
+                    y,
+                    timestamp_ms,
+                    dirty_hint,
+                    Some(evt),
+                );
+            } else if matches!(kind, POINTER_DOWN | POINTER_UP)
+                && self.active_doc().history_revision != prev_history_rev
+            {
+                let dirty_hint = self.active_doc().dirty_rect;
+                let evt = self.build_active_tool_timelapse_event(&effective_tool, primary_color);
+                self.capture_active_timelapse_commit(0, dirty_hint, Some(evt), true);
             }
         }
 
@@ -8921,6 +9241,7 @@ impl CoreState {
             .as_deref()
             .is_some_and(|prev| prev != self.status_notice.as_str());
         let guard_changed = self.text_layer_guard_gen != prev_guard_gen;
+        let actions_changed = self.actions.mutation_revision != prev_actions_rev;
         let should_wake_ui = match kind {
             POINTER_MOVE => {
                 if changed && is_eyedropper {
@@ -8936,7 +9257,7 @@ impl CoreState {
                 }
             }
             POINTER_DOWN => {
-                if notice_changed || guard_changed {
+                if notice_changed || guard_changed || actions_changed {
                     true
                 } else if changed && (is_painting_tool_down || is_viewport_tool) {
                     false
@@ -8949,7 +9270,7 @@ impl CoreState {
                     self.last_eyedropper_wake_ms = timestamp_ms;
                     true
                 } else {
-                    changed || notice_changed || guard_changed
+                    changed || notice_changed || guard_changed || actions_changed
                 }
             }
             _ => false,
@@ -9396,7 +9717,12 @@ impl CoreState {
                 );
             }
         }
+        let dwell_pos = session.last_point;
         self.active_doc_mut().active_stroke = Some(session);
+        if drew && self.actions.stroke_capture.is_some() {
+            self.actions
+                .push_spray_dwell_point(dwell_pos.x, dwell_pos.y, pressure, timestamp_ms);
+        }
         drew
     }
 
@@ -9977,6 +10303,43 @@ impl CoreState {
                             }
                         }
                         self.finish_stroke_undo_or_3d_proxy(&layer_id, true, history_limit);
+                        if self.actions.is_tool_recording_active() {
+                            let rec_p = if pressure_source.enabled() {
+                                raw_pressure.clamp(0.05, 1.0)
+                            } else {
+                                1.0
+                            };
+                            let hardness = self.effective_brush_preset().hardness;
+                            let opacity = Self::stroke_color_opacity(primary_color);
+                            let meta = self.build_stroke_record_meta(&CanvasTool::Pen, true);
+                            self.actions.record_brush_stroke_with_meta(
+                                &CanvasTool::Pen,
+                                vec![
+                                    misa_rin_formats::actions::RecordedStrokePoint {
+                                        x: anchor.x,
+                                        y: anchor.y,
+                                        pressure: rec_p,
+                                        tilt_x,
+                                        tilt_y,
+                                        dt_ms: 0.0,
+                                    },
+                                    misa_rin_formats::actions::RecordedStrokePoint {
+                                        x: snapped.x,
+                                        y: snapped.y,
+                                        pressure: rec_p,
+                                        tilt_x,
+                                        tilt_y,
+                                        dt_ms: 16.0,
+                                    },
+                                ],
+                                primary_color,
+                                self.prefs.pen_stroke_width,
+                                opacity,
+                                hardness,
+                                is_erase,
+                                meta,
+                            );
+                        }
                         let doc = self.active_doc_mut();
                         doc.perspective_pen_preview = None;
                         doc.last_brush_anchor = Some(snapped);
@@ -10079,6 +10442,33 @@ impl CoreState {
                         );
                     }
                     self.finish_stroke_undo_or_3d_proxy(&layer_id, true, history_limit);
+                    if self.actions.is_tool_recording_active() {
+                        let rec_p = if pressure_source.enabled() {
+                            raw_pressure.clamp(0.05, 1.0)
+                        } else {
+                            1.0
+                        };
+                        let hardness = self.effective_brush_preset().hardness;
+                        let opacity = Self::stroke_color_opacity(primary_color);
+                        let meta = self.build_stroke_record_meta(&CanvasTool::Pen, true);
+                        self.actions.record_brush_stroke_with_meta(
+                            &CanvasTool::Pen,
+                            vec![misa_rin_formats::actions::RecordedStrokePoint {
+                                x: snapped.x,
+                                y: snapped.y,
+                                pressure: rec_p,
+                                tilt_x,
+                                tilt_y,
+                                dt_ms: 0.0,
+                            }],
+                            primary_color,
+                            self.prefs.pen_stroke_width,
+                            opacity,
+                            hardness,
+                            is_erase,
+                            meta,
+                        );
+                    }
                     let doc = self.active_doc_mut();
                     doc.curve_pen_state = CurvePenInteractiveState {
                         anchor: Some(snapped),
@@ -10889,6 +11279,43 @@ impl CoreState {
                             }
                         }
                         self.finish_stroke_undo_or_3d_proxy(&layer_id, true, history_limit);
+                        if self.actions.is_tool_recording_active() {
+                            let rec_p = if pressure_source.enabled() {
+                                raw_pressure.clamp(0.05, 1.0)
+                            } else {
+                                1.0
+                            };
+                            let hardness = self.effective_brush_preset().hardness;
+                            let opacity = Self::stroke_color_opacity(primary_color);
+                            let meta = self.build_stroke_record_meta(&tool, true);
+                            self.actions.record_brush_stroke_with_meta(
+                                &tool,
+                                vec![
+                                    misa_rin_formats::actions::RecordedStrokePoint {
+                                        x: anchor.x,
+                                        y: anchor.y,
+                                        pressure: rec_p,
+                                        tilt_x,
+                                        tilt_y,
+                                        dt_ms: 0.0,
+                                    },
+                                    misa_rin_formats::actions::RecordedStrokePoint {
+                                        x: pos.x,
+                                        y: pos.y,
+                                        pressure: rec_p,
+                                        tilt_x,
+                                        tilt_y,
+                                        dt_ms: 16.0,
+                                    },
+                                ],
+                                primary_color,
+                                base_diam,
+                                opacity,
+                                hardness,
+                                is_erase,
+                                meta,
+                            );
+                        }
                         self.active_doc_mut().last_brush_anchor = Some(pos);
                         self.schedule_thumbnail_refresh();
                         return true;
@@ -12767,6 +13194,37 @@ impl CoreState {
                     }
                 }
                 self.finish_stroke_undo_or_3d_proxy(&layer_id, true, history_limit);
+                if self.actions.is_tool_recording_active() && sampled.len() >= 2 {
+                    let hardness = self.effective_brush_preset().hardness;
+                    let opacity = Self::stroke_color_opacity(primary_color);
+                    let meta = self.build_stroke_record_meta(&CanvasTool::Pen, true);
+                    let rec_points: Vec<misa_rin_formats::actions::RecordedStrokePoint> = sampled
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, s)| misa_rin_formats::actions::RecordedStrokePoint {
+                            x: s.position.x,
+                            y: s.position.y,
+                            pressure: if sim_p {
+                                s.pressure.clamp(0.15, 1.0)
+                            } else {
+                                1.0
+                            },
+                            tilt_x: 0.0,
+                            tilt_y: 0.0,
+                            dt_ms: if idx == 0 { 0.0 } else { 4.0 },
+                        })
+                        .collect();
+                    self.actions.record_brush_stroke_with_meta(
+                        &CanvasTool::Pen,
+                        rec_points,
+                        primary_color,
+                        width,
+                        opacity,
+                        hardness,
+                        is_erase,
+                        meta,
+                    );
+                }
                 let doc = self.active_doc_mut();
                 // Advance anchor to `end` for continuous multi-segment curve drawing.
                 doc.curve_pen_state = CurvePenInteractiveState {
@@ -12788,7 +13246,20 @@ impl CoreState {
             CanvasTool::VectorPen => {
                 let outcome = self.active_doc_mut().vector_pen.pointer_up();
                 if outcome.just_closed && self.vector_pen_mode == VectorPenMode::Shape {
+                    let recorded_poly = if self.actions.is_recording_active() {
+                        let mut temp = self.active_doc().vector_pen.clone();
+                        temp.closed = true;
+                        let poly = temp.sample_path_points(1.5);
+                        if poly.len() >= 3 {
+                            Some(Self::points_to_compact_json(&poly))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
                     let preset = self.effective_brush_preset();
+                    let brush_id = self.brush_library.selected_id().to_string();
                     let width = self.prefs.pen_stroke_width;
                     let color = self.prefs.primary_color;
                     let erase = self.prefs.brush_tools_eraser_mode;
@@ -12800,6 +13271,23 @@ impl CoreState {
                         history_limit,
                     );
                     if filled {
+                        if let Some(points_json) = recorded_poly {
+                            self.actions.record_command(
+                                "misarin.canvas_fill_polygon",
+                                json!({
+                                    "points_json": points_json,
+                                    "stroke_width": width,
+                                    "color_argb": color as i64,
+                                    "brush_id": brush_id,
+                                    "erase": erase,
+                                }),
+                                Some(misa_rin_formats::actions::LayerTargetRef::Active),
+                                "填充钢笔形状",
+                                format!("线宽 {:.1} px", width),
+                                vec![format!("擦除模式: {}", if erase { "是" } else { "否" })],
+                                false,
+                            );
+                        }
                         self.active_doc_mut().vector_pen.clear();
                         self.schedule_thumbnail_refresh();
                     } else if self
@@ -12957,9 +13445,34 @@ impl CoreState {
                 true
             }
             CanvasTool::LayerAdjust => {
+                let adjust_info = self
+                    .active_doc()
+                    .layer_adjust_preview
+                    .as_ref()
+                    .map(|p| (p.dx, p.dy, p.crop_outside));
                 let committed = self.active_doc_mut().commit_layer_adjust_preview(history_limit);
                 if committed {
                     self.schedule_thumbnail_refresh();
+                    if let Some((dx, dy, crop_outside)) = adjust_info {
+                        if self.actions.is_recording_active() {
+                            self.actions.record_command(
+                                "misarin.canvas_translate_layer",
+                                json!({
+                                    "dx": dx,
+                                    "dy": dy,
+                                    "crop_outside": crop_outside,
+                                }),
+                                Some(misa_rin_formats::actions::LayerTargetRef::Active),
+                                "移动图层",
+                                format!("偏移 ({dx}, {dy}) px"),
+                                vec![
+                                    format!("位移: dx={dx}, dy={dy}"),
+                                    format!("裁切画布外: {crop_outside}"),
+                                ],
+                                false,
+                            );
+                        }
+                    }
                 }
                 committed
             }
@@ -15761,6 +16274,7 @@ impl CoreState {
             stylus_pressure_enabled: self.prefs.stylus_pressure_enabled,
             stylus_pressure_curve: self.prefs.stylus_pressure_curve,
             touch_drawing_enabled: self.prefs.touch_drawing_enabled,
+            block_ui_touch_while_drawing: self.prefs.block_ui_touch_while_drawing,
             simulate_pressure: self.prefs.simulate_pen_pressure,
             pen_antialias_level: self.prefs.pen_antialias_level as i64,
             spray_size,
@@ -16401,6 +16915,7 @@ impl CoreState {
                 active_tool: self.active_tool.clone(),
                 curve_point_count: doc.active_curve_point_count(),
                 touch_drawing_enabled: self.prefs.touch_drawing_enabled,
+                block_ui_touch_while_drawing: self.prefs.block_ui_touch_while_drawing,
                 stylus_pressure_enabled: self.prefs.stylus_pressure_enabled,
                 perf_overlay_enabled: self.prefs.show_fps_overlay,
             },
@@ -16642,6 +17157,11 @@ impl CoreState {
                     })
                     .collect(),
                 stylus_diagnostics_count: self.stylus_diagnostics_log.len() as i64,
+                timelapse_auto_record: self.appearance_tuning.timelapse_auto_record,
+                timelapse_default_resolution: crate::timelapse::resolution_from_u8(
+                    self.appearance_tuning.timelapse_default_resolution,
+                ),
+                timelapse_embed_in_rin: self.appearance_tuning.timelapse_embed_in_rin,
                 }
             },
             actions: self.actions.build_protocol_state(),
@@ -16677,6 +17197,7 @@ impl CoreState {
                 squeeze_action: self.apple_pencil_squeeze_action.clone(),
                 hover_preview_enabled: self.apple_pencil_hover_preview_enabled,
             },
+            timelapse: self.timelapse.to_protocol_state(&self.active_doc().id),
         }
     }
 

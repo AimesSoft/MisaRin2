@@ -41,6 +41,7 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                 NativeValue(name: monochrome_preview, value: app.view.black_white_preview)
                 NativeValue(name: mirror_preview, value: app.view.mirror_preview)
                 NativeValue(name: touch_drawing_enabled, value: app.canvas_controls.touch_drawing_enabled)
+                NativeValue(name: block_ui_touch_while_drawing, value: app.canvas_controls.block_ui_touch_while_drawing)
                 NativeValue(name: stylus_pressure_enabled, value: app.canvas_controls.stylus_pressure_enabled)
                 NativeValue(name: dark_brightness, value: app.preferences.dark_brightness)
                 NativeValue(name: canvas_filter_mode, value: app.preferences.canvas_filter_mode_code)

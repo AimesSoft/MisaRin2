@@ -415,16 +415,84 @@ impl MisaRinEngine {
                 .unwrap_or_else(|poison| poison.into_inner());
             let prev_doc_id = guard.active_doc().id.clone();
             let prev_pixel_rev = guard.active_doc().pixel_revision;
+            let prev_history_rev = guard.active_doc().history_revision;
+            let prev_selected_layer_id = guard.active_doc().selected_layer_id.clone();
+            let prev_layer_count = guard.active_doc().layers.len();
+            let prev_status_notice = guard.status_notice.clone();
+            let prev_sel_layer_props = guard.active_doc().selected_layer().map(|l| {
+                (
+                    l.name.clone(),
+                    l.blend_mode.clone(),
+                    l.clipping_mask,
+                    l.visible,
+                    (l.opacity * 100.0).round() as i32,
+                )
+            });
+            let prev_tl_frames = guard
+                .timelapse
+                .docs
+                .get(&prev_doc_id)
+                .map_or(0, |m| m.total_frames);
             let overlay_before = OverlayFingerprint::capture(&guard);
             let viewport_before = ViewportFingerprint::capture(&guard);
             let res = f(&mut guard);
             if res.is_ok() {
                 let doc_switched = guard.active_doc().id != prev_doc_id;
                 if doc_switched {
+                    let new_doc_id = guard.active_doc().id.clone();
+                    guard.timelapse.on_active_doc_switched(&new_doc_id);
+                    guard.ensure_active_doc_timelapse();
                     guard.dismiss_text_layer_guard();
                     guard.invalidate_filter_jobs();
                     guard.requeue_active_filter_if_pending();
                     guard.active_doc_mut().mark_present_full_dirty();
+                } else {
+                    let cur_history_rev = guard.active_doc().history_revision;
+                    let cur_layer_count = guard.active_doc().layers.len();
+                    let cur_selected_layer_id = guard.active_doc().selected_layer_id.clone();
+                    let cur_sel_layer_props = guard.active_doc().selected_layer().map(|l| {
+                        (
+                            l.name.clone(),
+                            l.blend_mode.clone(),
+                            l.clipping_mask,
+                            l.visible,
+                            (l.opacity * 100.0).round() as i32,
+                        )
+                    });
+                    let cur_tl_frames = guard
+                        .timelapse
+                        .docs
+                        .get(&prev_doc_id)
+                        .map_or(0, |m| m.total_frames);
+                    let tl_already_recorded = cur_tl_frames != prev_tl_frames;
+                    let layer_props_changed = cur_sel_layer_props != prev_sel_layer_props;
+                    let history_or_layer_changed = cur_history_rev != prev_history_rev
+                        || cur_layer_count != prev_layer_count
+                        || cur_selected_layer_id != prev_selected_layer_id
+                        || layer_props_changed;
+                    if !tl_already_recorded
+                        && history_or_layer_changed
+                        && guard.active_doc().filter_backup.is_none()
+                        && guard.active_doc().free_transform.is_none()
+                    {
+                        let fresh_notice = if guard.status_notice != prev_status_notice {
+                            guard.status_notice.as_str()
+                        } else {
+                            ""
+                        };
+                        let pixels_mutated = guard.active_doc().pixel_revision != prev_pixel_rev;
+                        let action_evt = infer_command_timelapse_event(
+                            fresh_notice,
+                            prev_layer_count,
+                            cur_layer_count,
+                            &prev_sel_layer_props,
+                            &cur_sel_layer_props,
+                            cur_selected_layer_id != prev_selected_layer_id,
+                            pixels_mutated,
+                            guard.prefs.primary_color,
+                        );
+                        guard.capture_active_timelapse_commit(0, None, action_evt, true);
+                    }
                 }
                 pixels_changed = guard.active_doc().pixel_revision != prev_pixel_rev;
                 if pixels_changed || doc_switched {
@@ -483,15 +551,27 @@ impl MisaRinEngine {
                 let resolved_path_str = local_path
                     .as_ref()
                     .map(|p| p.to_string_lossy().into_owned());
-                let project = rin::decode(&bytes, resolved_path_str.clone())
+                let mut project = rin::decode(&bytes, resolved_path_str.clone())
                     .map_err(|e| CommandError::new("open_failed", e.to_string()))?;
+                let embedded_tl = project.timelapse_bundle.take();
                 #[cfg(not(target_family = "wasm"))]
                 if let Some(ref p_str) = resolved_path_str {
                     let _ = core.project_store.recent_index().touch(p_str);
                 }
                 let doc = LiveDocument::from_project_document(project);
+                let opened_doc_id = doc.id.clone();
                 core.documents.push(doc);
                 core.active_doc_index = core.documents.len() - 1;
+                if let Some(bundle) = embedded_tl {
+                    let auto_rec = core.appearance_tuning.timelapse_auto_record;
+                    let default_res = crate::timelapse::resolution_from_u8(
+                        core.appearance_tuning.timelapse_default_resolution,
+                    );
+                    core.timelapse
+                        .import_embedded_bundle(&opened_doc_id, &bundle, auto_rec, default_res);
+                } else {
+                    core.ensure_active_doc_timelapse();
+                }
                 core.resolve_scene3d_assets_in_active_doc();
                 core.dismiss_text_layer_guard();
                 core.refresh_project_lists();
@@ -794,6 +874,18 @@ impl misarin::Engine for MisaRinEngine {
                     doc_switched || OverlayFingerprint::capture(&guard) != overlay_before;
                 actions_viewport_changed =
                     doc_switched || ViewportFingerprint::capture(&guard) != viewport_before;
+            }
+
+            if guard.timelapse.preview_playing {
+                let doc_id = guard.active_doc().id.clone();
+                let now_ms = crate::clock::now_monotonic_ms();
+                let core = &mut *guard;
+                if core
+                    .timelapse
+                    .tick_preview_playback(&doc_id, now_ms, &mut core.text_engine)
+                {
+                    changed = true;
+                }
             }
 
             // On WASM, defer stroke-end thumbnail PNG encoding to `canvas.web.js`'s 120ms idle
@@ -1838,6 +1930,14 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn set_block_ui_touch_while_drawing(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.prefs.block_ui_touch_while_drawing = enabled;
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
     fn set_simulate_pressure(&mut self, enabled: bool) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.prefs.simulate_pen_pressure = enabled;
@@ -2143,11 +2243,37 @@ impl misarin::Commands for MisaRinEngine {
                 core.status_notice = "钢笔路径至少需要 3 个锚点才能建立选区".to_string();
                 return Ok(());
             }
+            let recorded_poly = if core.actions.is_recording_active() {
+                let mut temp = core.active_doc().vector_pen.clone();
+                temp.closed = true;
+                let poly = temp.sample_path_points(1.5);
+                if poly.len() >= 3 {
+                    Some((poly.len(), CoreState::points_to_compact_json(&poly)))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let limit = core.prefs.history_limit as usize;
             let ok = core
                 .active_doc_mut()
                 .vector_pen_to_selection(additive, limit);
             if ok {
+                if let Some((count, points_json)) = recorded_poly {
+                    core.actions.record_command(
+                        "misarin.canvas_select_polygon",
+                        json!({
+                            "points_json": points_json,
+                            "additive": additive,
+                        }),
+                        None,
+                        "钢笔路径转选区",
+                        format!("{count} 个采样点"),
+                        vec![format!("累加选区: {additive}")],
+                        false,
+                    );
+                }
                 let doc = core.active_doc_mut();
                 doc.vector_pen.clear();
                 doc.mark_overlay_changed();
@@ -2174,14 +2300,43 @@ impl misarin::Commands for MisaRinEngine {
                 }
             }
             let preset = core.effective_brush_preset();
+            let brush_id = core.brush_library.selected_id().to_string();
             let width = core.prefs.pen_stroke_width;
             let color = core.prefs.primary_color;
             let erase = core.prefs.brush_tools_eraser_mode;
+            let recorded_pts = if core.actions.is_recording_active() {
+                let step = (width * 0.25).clamp(1.0, 3.0);
+                let pts = core.active_doc().vector_pen.sample_path_points(step);
+                if pts.len() >= 2 {
+                    Some((pts.len(), CoreState::points_to_compact_json(&pts)))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let limit = core.prefs.history_limit as usize;
             let ok = core
                 .active_doc_mut()
                 .stroke_vector_pen_path(width, color, &preset, erase, limit);
             if ok {
+                if let Some((count, points_json)) = recorded_pts {
+                    core.actions.record_command(
+                        "misarin.canvas_stroke_polyline",
+                        json!({
+                            "points_json": points_json,
+                            "stroke_width": width,
+                            "color_argb": color as i64,
+                            "brush_id": brush_id,
+                            "erase": erase,
+                        }),
+                        Some(misa_rin_formats::actions::LayerTargetRef::Active),
+                        "描边钢笔路径",
+                        format!("{count} 个采样点 · {width:.1} px"),
+                        vec![format!("擦除模式: {}", if erase { "是" } else { "否" })],
+                        false,
+                    );
+                }
                 core.active_doc_mut().mark_overlay_changed();
                 core.schedule_thumbnail_refresh();
                 core.status_notice = "已描边钢笔路径".to_string();
@@ -2207,14 +2362,44 @@ impl misarin::Commands for MisaRinEngine {
                 }
             }
             let preset = core.effective_brush_preset();
+            let brush_id = core.brush_library.selected_id().to_string();
             let width = core.prefs.pen_stroke_width;
             let color = core.prefs.primary_color;
             let erase = core.prefs.brush_tools_eraser_mode;
+            let recorded_poly = if core.actions.is_recording_active() {
+                let mut temp = core.active_doc().vector_pen.clone();
+                temp.closed = true;
+                let poly = temp.sample_path_points(1.5);
+                if poly.len() >= 3 {
+                    Some((poly.len(), CoreState::points_to_compact_json(&poly)))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let limit = core.prefs.history_limit as usize;
             let ok = core
                 .active_doc_mut()
                 .fill_vector_pen_path(width, color, &preset, erase, limit);
             if ok {
+                if let Some((count, points_json)) = recorded_poly {
+                    core.actions.record_command(
+                        "misarin.canvas_fill_polygon",
+                        json!({
+                            "points_json": points_json,
+                            "stroke_width": width,
+                            "color_argb": color as i64,
+                            "brush_id": brush_id,
+                            "erase": erase,
+                        }),
+                        Some(misa_rin_formats::actions::LayerTargetRef::Active),
+                        "填充钢笔路径",
+                        format!("{count} 个采样点"),
+                        vec![format!("擦除模式: {}", if erase { "是" } else { "否" })],
+                        false,
+                    );
+                }
                 core.active_doc_mut().mark_overlay_changed();
                 core.schedule_thumbnail_refresh();
                 core.status_notice = "已填充钢笔路径".to_string();
@@ -2245,14 +2430,44 @@ impl misarin::Commands for MisaRinEngine {
                         }
                     }
                     let preset = core.effective_brush_preset();
+                    let brush_id = core.brush_library.selected_id().to_string();
                     let width = core.prefs.pen_stroke_width;
                     let color = core.prefs.primary_color;
                     let erase = core.prefs.brush_tools_eraser_mode;
+                    let recorded_poly = if core.actions.is_recording_active() {
+                        let mut temp = core.active_doc().vector_pen.clone();
+                        temp.closed = true;
+                        let poly = temp.sample_path_points(1.5);
+                        if poly.len() >= 3 {
+                            Some((poly.len(), CoreState::points_to_compact_json(&poly)))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
                     let limit = core.prefs.history_limit as usize;
                     let ok = core
                         .active_doc_mut()
                         .fill_vector_pen_path(width, color, &preset, erase, limit);
                     if ok {
+                        if let Some((count, points_json)) = recorded_poly {
+                            core.actions.record_command(
+                                "misarin.canvas_fill_polygon",
+                                json!({
+                                    "points_json": points_json,
+                                    "stroke_width": width,
+                                    "color_argb": color as i64,
+                                    "brush_id": brush_id,
+                                    "erase": erase,
+                                }),
+                                Some(misa_rin_formats::actions::LayerTargetRef::Active),
+                                "填充钢笔形状",
+                                format!("{count} 个采样点"),
+                                vec![format!("擦除模式: {}", if erase { "是" } else { "否" })],
+                                false,
+                            );
+                        }
                         let doc = core.active_doc_mut();
                         doc.vector_pen.clear();
                         doc.mark_overlay_changed();
@@ -6816,7 +7031,7 @@ impl misarin::Commands for MisaRinEngine {
 
             #[cfg(target_family = "wasm")]
             {
-                let mut project = core.active_doc_mut().to_project_document();
+                let mut project = core.build_project_document_for_save();
                 project.updated_at_micros = now_micros();
                 let bytes = rin::encode(&project)
                     .map_err(|e| CommandError::new("save_failed", e.to_string()))?;
@@ -6836,7 +7051,7 @@ impl misarin::Commands for MisaRinEngine {
 
             #[cfg(not(target_family = "wasm"))]
             {
-                let mut project = core.active_doc_mut().to_project_document();
+                let mut project = core.build_project_document_for_save();
                 if let Some(ref existing_path) = project.path {
                     if existing_path.starts_with("save:") || existing_path.starts_with("download:")
                     {
@@ -6882,7 +7097,7 @@ impl misarin::Commands for MisaRinEngine {
                 || path.starts_with("download:")
                 || (file_io::is_url_target(&path) && bern::files::file_path(&path).is_none());
             if use_url_write {
-                let mut project = core.active_doc_mut().to_project_document();
+                let mut project = core.build_project_document_for_save();
                 project.updated_at_micros = now_micros();
                 let target = file_io::normalize_download_ext(&path, "rin");
                 if target.starts_with("save:") {
@@ -6904,7 +7119,7 @@ impl misarin::Commands for MisaRinEngine {
             {
                 let local_target =
                     bern::files::file_path(&path).unwrap_or_else(|| PathBuf::from(&path));
-                let project = core.active_doc_mut().to_project_document();
+                let project = core.build_project_document_for_save();
                 let saved = core
                     .project_store
                     .save_document_as(&project, &local_target)
@@ -7752,10 +7967,27 @@ impl misarin::Commands for MisaRinEngine {
         self.with_core(true, |core| {
             let color = core.prefs.primary_color;
             let hardness = core.effective_brush_preset().hardness;
-            core.replay_brush_stroke(tool.clone(), &pts, Some(color), brush_size, opacity, erase)
-                .map_err(|e| CommandError::new("stroke_replay_failed", e))?;
-            core.actions
-                .record_brush_stroke(&tool, pts, color, brush_size, opacity, hardness, erase);
+            let meta = core.build_stroke_record_meta(&tool, true);
+            core.replay_brush_stroke_with_meta(
+                tool.clone(),
+                &pts,
+                Some(color),
+                brush_size,
+                opacity,
+                erase,
+                &meta,
+            )
+            .map_err(|e| CommandError::new("stroke_replay_failed", e))?;
+            core.actions.record_brush_stroke_with_meta(
+                &tool,
+                pts,
+                color,
+                brush_size,
+                opacity,
+                hardness,
+                erase,
+                meta,
+            );
             Ok(())
         })
     }
@@ -10239,6 +10471,343 @@ impl misarin::Commands for MisaRinEngine {
             .map_err(|e| CommandError::new("scene3d_lt_failed", e))
         })
     }
+
+    // =========================================================================
+    // Dual-Track Timelapse Recording, Live HUD Preview & Video Export Commands
+    // =========================================================================
+
+    fn set_timelapse_recording(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.ensure_active_doc_timelapse();
+            let doc_id = core.active_doc().id.clone();
+            if let Some(m) = core.timelapse.docs.get_mut(&doc_id) {
+                m.recording_enabled = enabled;
+            }
+            if enabled {
+                core.ensure_active_doc_timelapse();
+                core.status_notice = "已开启当前画布的作画过程录制".to_string();
+            } else {
+                core.status_notice = "已暂停当前画布的作画过程录制".to_string();
+            }
+            Ok(())
+        })
+    }
+
+    fn set_timelapse_record_resolution(
+        &mut self,
+        resolution: misa_rin_protocol::misarin::TimelapseResolution,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.ensure_active_doc_timelapse();
+            let doc_id = core.active_doc().id.clone();
+            if let Some(m) = core.timelapse.docs.get_mut(&doc_id) {
+                m.record_resolution = resolution.clone();
+            }
+            core.timelapse.export_resolution = resolution;
+            Ok(())
+        })
+    }
+
+    fn set_timelapse_embed_in_rin(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.ensure_active_doc_timelapse();
+            let doc_id = core.active_doc().id.clone();
+            if let Some(m) = core.timelapse.docs.get_mut(&doc_id) {
+                m.embed_in_rin = enabled;
+            }
+            Ok(())
+        })
+    }
+
+    fn clear_timelapse(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let doc_id = core.active_doc().id.clone();
+            core.timelapse.clear_doc(&doc_id);
+            core.status_notice = "已清除当前画布的作画过程录像".to_string();
+            Ok(())
+        })
+    }
+
+    fn open_timelapse_dialog(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.ensure_active_doc_timelapse();
+            let doc_id = core.active_doc().id.clone();
+            core.timelapse.preview_playing = false;
+            core.timelapse.preview_progress = 1.0;
+            core.timelapse.last_error.clear();
+            core.timelapse
+                .refresh_preview_frame(&doc_id, &mut core.text_engine);
+            core.active_dialog = DialogKind::Timelapse;
+            Ok(())
+        })
+    }
+
+    fn set_timelapse_duration(
+        &mut self,
+        preset: misa_rin_protocol::misarin::TimelapseDurationPreset,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.timelapse.duration_preset = preset;
+            Ok(())
+        })
+    }
+
+    fn set_timelapse_export_resolution(
+        &mut self,
+        resolution: misa_rin_protocol::misarin::TimelapseResolution,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.timelapse.export_resolution = resolution;
+            let doc_id = core.active_doc().id.clone();
+            core.timelapse
+                .refresh_preview_frame(&doc_id, &mut core.text_engine);
+            Ok(())
+        })
+    }
+
+    fn set_timelapse_aspect_ratio(
+        &mut self,
+        ratio: misa_rin_protocol::misarin::TimelapseAspectRatio,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.timelapse.aspect_ratio = ratio;
+            let doc_id = core.active_doc().id.clone();
+            core.timelapse
+                .refresh_preview_frame(&doc_id, &mut core.text_engine);
+            Ok(())
+        })
+    }
+
+    fn set_timelapse_filter_undo(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.timelapse.filter_undo = enabled;
+            let doc_id = core.active_doc().id.clone();
+            core.timelapse
+                .refresh_preview_frame(&doc_id, &mut core.text_engine);
+            Ok(())
+        })
+    }
+
+    fn set_timelapse_layer_hud(
+        &mut self,
+        position: misa_rin_protocol::misarin::TimelapseLayerHudPosition,
+        layout: misa_rin_protocol::misarin::TimelapseLayerHudLayout,
+        scope: misa_rin_protocol::misarin::TimelapseLayerHudScope,
+        opacity: f64,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.timelapse.layer_hud_position = position;
+            core.timelapse.layer_hud_layout = layout;
+            core.timelapse.layer_hud_scope = scope;
+            core.timelapse.layer_hud_opacity = if opacity.is_finite() {
+                opacity.clamp(0.2, 1.0)
+            } else {
+                0.86
+            };
+            let doc_id = core.active_doc().id.clone();
+            core.timelapse
+                .refresh_preview_frame(&doc_id, &mut core.text_engine);
+            Ok(())
+        })
+    }
+
+    fn set_timelapse_action_hud(
+        &mut self,
+        position: misa_rin_protocol::misarin::TimelapseActionHudPosition,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.timelapse.action_hud_position = position;
+            let doc_id = core.active_doc().id.clone();
+            core.timelapse
+                .refresh_preview_frame(&doc_id, &mut core.text_engine);
+            Ok(())
+        })
+    }
+
+    fn timelapse_preview_seek(&mut self, progress: f64) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.timelapse.preview_playing = false;
+            core.timelapse.preview_progress = if progress.is_finite() {
+                progress.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let doc_id = core.active_doc().id.clone();
+            core.timelapse
+                .refresh_preview_frame(&doc_id, &mut core.text_engine);
+            Ok(())
+        })
+    }
+
+    fn timelapse_preview_toggle_play(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.timelapse.preview_playing = !core.timelapse.preview_playing;
+            if core.timelapse.preview_playing && core.timelapse.preview_progress >= 0.99 {
+                core.timelapse.preview_progress = 0.0;
+            }
+            let doc_id = core.active_doc().id.clone();
+            core.timelapse
+                .refresh_preview_frame(&doc_id, &mut core.text_engine);
+            Ok(())
+        })
+    }
+
+    fn export_timelapse_video(&mut self, path: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            let doc_id = core.active_doc().id.clone();
+            core.timelapse.preview_playing = false;
+            match core
+                .timelapse
+                .export_video(&doc_id, &path, &mut core.text_engine)
+            {
+                Ok(out_path) => {
+                    core.status_notice = format!("已导出作画过程视频: {out_path}");
+                    Ok(())
+                }
+                Err(err) => {
+                    core.status_notice = err.clone();
+                    Err(CommandError::new("timelapse_export_failed", err))
+                }
+            }
+        })
+    }
+
+    fn set_pref_timelapse_auto_record(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.appearance_tuning.timelapse_auto_record = enabled;
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_pref_timelapse_default_resolution(
+        &mut self,
+        resolution: misa_rin_protocol::misarin::TimelapseResolution,
+    ) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.appearance_tuning.timelapse_default_resolution =
+                crate::timelapse::resolution_to_u8(resolution.clone());
+            core.timelapse.export_resolution = resolution;
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+
+    fn set_pref_timelapse_embed_in_rin(&mut self, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.appearance_tuning.timelapse_embed_in_rin = enabled;
+            core.save_preferences_best_effort();
+            Ok(())
+        })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn infer_command_timelapse_event(
+    fresh_status_notice: &str,
+    prev_layer_count: usize,
+    cur_layer_count: usize,
+    prev_sel: &Option<(String, misa_rin_protocol::misarin::BlendMode, bool, bool, i32)>,
+    cur_sel: &Option<(String, misa_rin_protocol::misarin::BlendMode, bool, bool, i32)>,
+    selection_changed: bool,
+    pixels_mutated: bool,
+    primary_color_argb: u32,
+) -> Option<misa_rin_formats::timelapse::TimelapseActionEvent> {
+    let trimmed = fresh_status_notice.trim();
+    if !trimmed.is_empty() && trimmed.chars().count() <= 36 {
+        let cat = if trimmed.contains("滤镜") || trimmed.contains("模糊") || trimmed.contains("锐化") || trimmed.contains("色") {
+            misa_rin_formats::timelapse::TimelapseActionCategory::Filter
+        } else if trimmed.contains("变换") || trimmed.contains("旋转") || trimmed.contains("翻转") {
+            misa_rin_formats::timelapse::TimelapseActionCategory::Transform
+        } else if trimmed.contains("选区") {
+            misa_rin_formats::timelapse::TimelapseActionCategory::Selection
+        } else if trimmed.contains("图层") || cur_layer_count != prev_layer_count || selection_changed {
+            misa_rin_formats::timelapse::TimelapseActionCategory::Layer
+        } else {
+            misa_rin_formats::timelapse::TimelapseActionCategory::Canvas
+        };
+        return Some(crate::timelapse::make_simple_action_event(
+            cat,
+            trimmed.to_string(),
+            "",
+            format!("cmd:{trimmed}"),
+        ));
+    }
+    if cur_layer_count > prev_layer_count {
+        let name = cur_sel.as_ref().map(|s| s.0.as_str()).unwrap_or("");
+        return Some(crate::timelapse::make_simple_action_event(
+            misa_rin_formats::timelapse::TimelapseActionCategory::Layer,
+            "新建图层",
+            name,
+            "layer:add",
+        ));
+    }
+    if cur_layer_count < prev_layer_count {
+        return Some(crate::timelapse::make_simple_action_event(
+            misa_rin_formats::timelapse::TimelapseActionCategory::Layer,
+            "合并 / 删除图层",
+            "",
+            "layer:remove",
+        ));
+    }
+    if let (Some(p), Some(c)) = (prev_sel, cur_sel) {
+        if !selection_changed {
+            if p.1 != c.1 {
+                let mode_cn = crate::timelapse::hud::blend_mode_short_label(&format!("{:?}", c.1));
+                return Some(crate::timelapse::make_simple_action_event(
+                    misa_rin_formats::timelapse::TimelapseActionCategory::Layer,
+                    format!("混合模式 · {mode_cn}"),
+                    c.0.as_str(),
+                    "layer:blend",
+                ));
+            }
+            if p.2 != c.2 {
+                let title = if c.2 { "开启剪贴蒙版" } else { "关闭剪贴蒙版" };
+                return Some(crate::timelapse::make_simple_action_event(
+                    misa_rin_formats::timelapse::TimelapseActionCategory::Layer,
+                    title,
+                    c.0.as_str(),
+                    "layer:clip",
+                ));
+            }
+            if p.4 != c.4 {
+                return Some(crate::timelapse::make_simple_action_event(
+                    misa_rin_formats::timelapse::TimelapseActionCategory::Layer,
+                    format!("不透明度 {}%", c.4),
+                    c.0.as_str(),
+                    "layer:opacity",
+                ));
+            }
+            if p.3 != c.3 {
+                let title = if c.3 { "显示图层" } else { "隐藏图层" };
+                return Some(crate::timelapse::make_simple_action_event(
+                    misa_rin_formats::timelapse::TimelapseActionCategory::Layer,
+                    title,
+                    c.0.as_str(),
+                    "layer:vis",
+                ));
+            }
+        }
+    }
+    if pixels_mutated {
+        return Some(misa_rin_formats::timelapse::TimelapseActionEvent {
+            category: misa_rin_formats::timelapse::TimelapseActionCategory::Tool,
+            title: "绘制图形".to_string(),
+            detail: String::new(),
+            color_argb: Some(primary_color_argb),
+            merge_key: "tool:shape".to_string(),
+        });
+    }
+    if selection_changed {
+        let name = cur_sel.as_ref().map(|s| s.0.as_str()).unwrap_or("");
+        return Some(crate::timelapse::make_simple_action_event(
+            misa_rin_formats::timelapse::TimelapseActionCategory::Layer,
+            "切换图层",
+            name,
+            "layer:select",
+        ));
+    }
+    None
 }
 
 struct SimulatedStylusSample {

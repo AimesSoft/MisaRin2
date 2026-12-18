@@ -76,6 +76,11 @@ pub fn in_app_menu_bar(
                                 icon: "assets/icons/export.svg",
                             ) => app.open_dialog(DialogKind::Export)
                             MenuItem(
+                                id: iamb_timelapse,
+                                label: tr! { "zh-Hans" => "作画过程…", "zh-Hant" => "作畫過程…", "en" => "Timelapse…", "ja" => "タイムラプス…", "ko" => "타임랩스…" },
+                                icon: "assets/icons/camera.svg",
+                            ) => app.open_timelapse_dialog()
+                            MenuItem(
                                 id: iamb_export_psd,
                                 label: tr! { "zh-Hans" => "导出 PSD…", "zh-Hant" => "匯出 PSD…", "en" => "Export PSD…", "ja" => "PSD 書き出し…", "ko" => "PSD 내보내기…" },
                                 save: draft.export_psd_path,
@@ -703,6 +708,11 @@ pub fn compact_main_menu(
                 label: tr! { "zh-Hans" => "导出作品…", "zh-Hant" => "匯出作品…", "en" => "Export Artwork…", "ja" => "書き出し…", "ko" => "내보내기…" },
                 icon: "assets/icons/export.svg",
             ) => app.open_dialog(DialogKind::Export)
+            MenuItem(
+                id: tm_timelapse,
+                label: tr! { "zh-Hans" => "作画过程…", "zh-Hant" => "作畫過程…", "en" => "Timelapse…", "ja" => "タイムラプス…", "ko" => "타임랩스…" },
+                icon: "assets/icons/camera.svg",
+            ) => app.open_timelapse_dialog()
             MenuItem(
                 id: tm_batch,
                 label: tr! { "zh-Hans" => "批处理…", "zh-Hant" => "批次處理…", "en" => "Batch…", "ja" => "バッチ…", "ko" => "일괄 처리…" },

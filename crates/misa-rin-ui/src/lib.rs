@@ -20,6 +20,7 @@ pub mod preferences_ui;
 pub mod reference_window;
 pub mod scene3d_ui;
 pub mod state;
+pub mod timelapse_dialog;
 pub mod tool_bar;
 pub mod workspace;
 
@@ -1044,6 +1045,10 @@ pub fn app(
                         label: tr! { "zh-Hans" => "导出作品…", "zh-Hant" => "匯出作品…", "en" => "Export…", "ja" => "書き出し…", "ko" => "내보내기…" },
                         shortcut: app.keymap.mb_export,
                     ) => app.open_dialog(DialogKind::Export)
+                    CommandItem(
+                        id: mb_timelapse,
+                        label: tr! { "zh-Hans" => "作画过程…", "zh-Hant" => "作畫過程…", "en" => "Timelapse…", "ja" => "タイムラプス…", "ko" => "타임랩스…" },
+                    ) => app.open_timelapse_dialog()
                     CommandItem(
                         id: mb_export_psd,
                         label: tr! { "zh-Hans" => "导出 PSD…", "zh-Hant" => "匯出 PSD…", "en" => "Export PSD…", "ja" => "PSD 書き出し…", "ko" => "PSD 내보내기…" },

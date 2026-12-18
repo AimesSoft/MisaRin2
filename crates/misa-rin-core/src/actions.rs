@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll, Wake, Waker as StdWaker};
 use std::time::Duration;
@@ -30,7 +30,7 @@ use misa_rin_formats::{
     atn::parse_atn_bytes,
     blend::blend_argb,
     export::{export_document, import_image_as_document, BitmapFormat, ExportMode, ExportOptions, ResampleFilter},
-    preferences::{round_stroke_width, round_stroke_width_clamped},
+    preferences::{round_stroke_width, round_stroke_width_clamped, SprayMode as PrefSprayMode},
     psd_export::export_psd_bytes,
     rin::{self, now_micros, CanvasTextData as RinTextData},
 };
@@ -39,7 +39,8 @@ use misa_rin_protocol::misarin::{
     ActionPlaybackMode, ActionSetSummary, ActionShortcutSlot, ActionStepSummary,
     ActionStopPromptState, ActionsState, BatchDestinationKind, BatchProcessState, BatchSourceKind,
     BitmapExportFormat, BlendMode, CanvasAnchor, CanvasTool, DialogKind, ExportModeKind,
-    FilterKind, FilterSessionState, ResampleMode, ShapeVariant, TextAlign, TextOrientation,
+    FilterKind, FilterSessionState, ResampleMode, SelectionPenMode, ShapeVariant, TextAlign,
+    TextOrientation,
 };
 use serde_json::{json, Map, Value};
 
@@ -589,7 +590,8 @@ pub fn parse_polygon_points_json(points_json: &str) -> Result<Vec<Point2>, Strin
     Ok(pts.into_iter().map(|p| Point2::new(p.x, p.y)).collect())
 }
 
-/// Lightweight Douglas-Peucker simplification to keep recorded tool strokes compact.
+/// Lightweight Douglas-Peucker simplification to keep recorded tool strokes compact
+/// while preserving cumulative `dt_ms` across thinned points.
 fn simplify_stroke_points(points: Vec<RecordedStrokePoint>, max_points: usize) -> Vec<RecordedStrokePoint> {
     if points.len() <= max_points || points.len() <= 2 {
         return points;
@@ -601,23 +603,36 @@ fn simplify_stroke_points(points: Vec<RecordedStrokePoint>, max_points: usize) -
         keep[0] = true;
         keep[current.len() - 1] = true;
         dp_mark(&current, 0, current.len() - 1, epsilon, &mut keep);
-        let thinned: Vec<RecordedStrokePoint> = current
-            .iter()
-            .zip(keep.iter())
-            .filter_map(|(pt, &k)| k.then_some(*pt))
-            .collect();
+        let mut thinned = Vec::with_capacity(current.len());
+        let mut carried_dt = 0.0_f64;
+        for (pt, &k) in current.iter().zip(keep.iter()) {
+            if k {
+                let mut kept = *pt;
+                kept.dt_ms += carried_dt;
+                carried_dt = 0.0;
+                thinned.push(kept);
+            } else {
+                carried_dt += pt.dt_ms.max(0.0);
+            }
+        }
         current = thinned;
         if current.len() <= max_points {
             return current;
         }
         epsilon *= 1.8;
     }
-    // Uniform stride cap as final safeguard while keeping endpoints.
+    // Uniform stride cap as final safeguard while keeping endpoints and total duration.
     let stride = (current.len() as f64 / max_points.max(2) as f64).ceil() as usize;
     let mut capped = Vec::with_capacity(max_points);
+    let mut carried_dt = 0.0_f64;
     for (i, pt) in current.iter().enumerate() {
         if i == 0 || i + 1 == current.len() || i % stride.max(1) == 0 {
-            capped.push(*pt);
+            let mut kept = *pt;
+            kept.dt_ms += carried_dt;
+            carried_dt = 0.0;
+            capped.push(kept);
+        } else {
+            carried_dt += pt.dt_ms.max(0.0);
         }
     }
     capped
@@ -768,6 +783,20 @@ pub struct ActiveBatch {
     pub original_active_tab_id: Option<String>,
 }
 
+/// Additional brush/tool fidelity metadata captured alongside a `BrushStroke`.
+#[derive(Debug, Clone, Default)]
+pub struct StrokeRecordMeta {
+    pub brush_id: Option<String>,
+    pub stabilizer_strength: Option<f64>,
+    pub streamline_strength: Option<f64>,
+    pub spray_mode: Option<String>,
+    pub smudge_strength: Option<f64>,
+    pub smudge_softness: Option<f64>,
+    pub liquify_strength: Option<f64>,
+    pub liquify_softness: Option<f64>,
+    pub liquify_mix: Option<f64>,
+}
+
 #[derive(Debug, Clone)]
 pub struct InProgressStrokeCapture {
     pub tool: CanvasTool,
@@ -776,6 +805,7 @@ pub struct InProgressStrokeCapture {
     pub opacity: f64,
     pub hardness: f64,
     pub erase: bool,
+    pub meta: StrokeRecordMeta,
     pub last_timestamp_ms: f64,
     pub points: Vec<RecordedStrokePoint>,
 }
@@ -793,6 +823,12 @@ pub struct ActionsRuntime {
     pub active_playback: Option<ActivePlayback>,
     pub active_batch: Option<ActiveBatch>,
     pub panel_open_revision: i64,
+    pub mutation_revision: u64,
+    /// Deferred persistence flag set while recording steps so rapid canvas strokes
+    /// never block pointer-up with repeated full-library disk writes.
+    dirty_recording_save: AtomicBool,
+    #[cfg(test)]
+    save_write_count: AtomicU64,
     pub modal_prefill: ActionModalPrefill,
     pub stop_prompt: ActionStopPromptState,
     pub batch_state: BatchProcessState,
@@ -802,6 +838,12 @@ pub struct ActionsRuntime {
     /// Lazily-created persistent `bern::script::Context` wrapped in `Mutex` so `ActionsRuntime`
     /// remains `Send + Sync` across all targets (including Boa `mpsc::Sender`).
     script_context: Mutex<Option<bern::script::Context>>,
+}
+
+impl Drop for ActionsRuntime {
+    fn drop(&mut self) {
+        self.flush_pending_recording_save();
+    }
 }
 
 impl ActionsRuntime {
@@ -820,6 +862,10 @@ impl ActionsRuntime {
             active_playback: None,
             active_batch: None,
             panel_open_revision: 0,
+            mutation_revision: 0,
+            dirty_recording_save: AtomicBool::new(false),
+            #[cfg(test)]
+            save_write_count: AtomicU64::new(0),
             modal_prefill: default_modal_prefill(),
             stop_prompt: ActionStopPromptState {
                 active: false,
@@ -873,9 +919,12 @@ impl ActionsRuntime {
     }
 
     pub fn save(&self) {
+        self.dirty_recording_save.store(false, Ordering::Release);
         let Ok(bytes) = serialize_action_library_json(&self.library) else {
             return;
         };
+        #[cfg(test)]
+        self.save_write_count.fetch_add(1, Ordering::Relaxed);
         #[cfg(not(target_family = "wasm"))]
         {
             if let Some(parent) = self.storage_path.parent() {
@@ -886,6 +935,13 @@ impl ActionsRuntime {
         #[cfg(target_family = "wasm")]
         {
             let _ = bern::storage::Store::host().write(WASM_ACTIONS_STORAGE_KEY, &bytes);
+        }
+    }
+
+    /// Flush deferred recording steps to disk if any were buffered during active recording.
+    pub fn flush_pending_recording_save(&self) {
+        if self.dirty_recording_save.swap(false, Ordering::AcqRel) {
+            self.save();
         }
     }
 
@@ -1573,6 +1629,7 @@ impl ActionsRuntime {
                 .unwrap_or_default();
             (set_id, name)
         };
+        self.flush_pending_recording_save();
         self.selected_set_id = set_id;
         self.selected_action_id = target_id.clone();
         self.is_recording = true;
@@ -1580,6 +1637,7 @@ impl ActionsRuntime {
         self.stroke_capture = None;
         self.status_message = format!("正在录制动作: {name}");
         self.last_error.clear();
+        self.mutation_revision = self.mutation_revision.wrapping_add(1);
         Ok(())
     }
 
@@ -1589,7 +1647,10 @@ impl ActionsRuntime {
             self.recording_action_id.clear();
             self.stroke_capture = None;
             self.status_message = "已停止动作录制".to_string();
+            self.mutation_revision = self.mutation_revision.wrapping_add(1);
             self.save();
+        } else {
+            self.flush_pending_recording_save();
         }
     }
 
@@ -1598,6 +1659,7 @@ impl ActionsRuntime {
         if !enabled {
             self.stroke_capture = None;
         }
+        self.mutation_revision = self.mutation_revision.wrapping_add(1);
         self.save();
     }
 
@@ -1961,6 +2023,7 @@ impl ActionsRuntime {
         act.expanded = true;
         self.selected_action_id = action_id.to_string();
         self.selected_step_id = step_id.clone();
+        self.mutation_revision = self.mutation_revision.wrapping_add(1);
         Ok(step_id)
     }
 
@@ -1997,11 +2060,13 @@ impl ActionsRuntime {
             },
         };
         if self.insert_step_into_action(&action_id, step).is_ok() {
-            self.save();
+            // Defer disk persistence until recording stops (or runtime drops) so rapid canvas
+            // strokes incur zero disk I/O on pointer-up and avoid O(N^2) serialization.
+            self.dirty_recording_save.store(true, Ordering::Release);
         }
     }
 
-    /// Record a single pen/eraser/spray/smudge/liquify stroke (when `allow_tool_recording` is on).
+    /// Record a single pen/eraser/spray/smudge/liquify/selection-pen stroke (when `allow_tool_recording` is on).
     #[allow(clippy::too_many_arguments)]
     pub fn record_brush_stroke(
         &mut self,
@@ -2013,6 +2078,31 @@ impl ActionsRuntime {
         hardness: f64,
         erase: bool,
     ) {
+        self.record_brush_stroke_with_meta(
+            tool,
+            points,
+            color_argb,
+            brush_size,
+            opacity,
+            hardness,
+            erase,
+            StrokeRecordMeta::default(),
+        );
+    }
+
+    /// Record a single canvas drawing stroke with full brush/tool fidelity metadata.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_brush_stroke_with_meta(
+        &mut self,
+        tool: &CanvasTool,
+        points: Vec<RecordedStrokePoint>,
+        color_argb: u32,
+        brush_size: f64,
+        opacity: f64,
+        hardness: f64,
+        erase: bool,
+        meta: StrokeRecordMeta,
+    ) {
         if !self.is_tool_recording_active() || points.is_empty() {
             return;
         }
@@ -2020,16 +2110,20 @@ impl ActionsRuntime {
         let simplified = simplify_stroke_points(points, 256);
         let tool_name = canvas_tool_name(tool).to_string();
         let action_id = self.recording_action_id.clone();
+        let mut detail_lines = vec![
+            format!("工具: {tool_name}"),
+            format!("采样点: {}（原始 {raw_count}）", simplified.len()),
+            format!("笔刷直径: {brush_size:.1} px"),
+            format!("擦除模式: {}", if erase { "是" } else { "否" }),
+        ];
+        if let Some(bid) = meta.brush_id.as_deref() {
+            detail_lines.push(format!("笔刷预设: {bid}"));
+        }
         let step = ActionStep {
             id: next_action_uid("stp"),
             name: format!("绘制笔触 ({tool_name})"),
             summary: format!("{} 个点 · {:.1} px", simplified.len(), brush_size),
-            detail_lines: vec![
-                format!("工具: {tool_name}"),
-                format!("采样点: {}（原始 {raw_count}）", simplified.len()),
-                format!("笔刷直径: {brush_size:.1} px"),
-                format!("擦除模式: {}", if erase { "是" } else { "否" }),
-            ],
+            detail_lines,
             enabled: true,
             modal_control: false,
             has_dialog: false,
@@ -2042,10 +2136,21 @@ impl ActionsRuntime {
                 opacity: opacity.clamp(0.0, 1.0),
                 hardness: hardness.clamp(0.0, 1.0),
                 erase,
+                brush_id: meta.brush_id,
+                stabilizer_strength: meta.stabilizer_strength,
+                streamline_strength: meta.streamline_strength,
+                spray_mode: meta.spray_mode,
+                smudge_strength: meta.smudge_strength,
+                smudge_softness: meta.smudge_softness,
+                liquify_strength: meta.liquify_strength,
+                liquify_softness: meta.liquify_softness,
+                liquify_mix: meta.liquify_mix,
             },
         };
         if self.insert_step_into_action(&action_id, step).is_ok() {
-            self.save();
+            // Defer disk persistence until recording stops (or runtime drops) so rapid canvas
+            // strokes incur zero disk I/O on pointer-up and avoid O(N^2) serialization.
+            self.dirty_recording_save.store(true, Ordering::Release);
         }
     }
 
@@ -2058,6 +2163,7 @@ impl ActionsRuntime {
         opacity: f64,
         hardness: f64,
         erase: bool,
+        meta: StrokeRecordMeta,
         first_point: RecordedStrokePoint,
         timestamp_ms: f64,
     ) {
@@ -2071,6 +2177,7 @@ impl ActionsRuntime {
             opacity,
             hardness,
             erase,
+            meta,
             last_timestamp_ms: timestamp_ms,
             points: vec![first_point],
         });
@@ -2108,6 +2215,52 @@ impl ActionsRuntime {
         });
     }
 
+    /// Accumulate stationary spray dwell time during `handle_spray_tick` without bloating
+    /// the recorded point list.
+    pub fn push_spray_dwell_point(
+        &mut self,
+        x: f64,
+        y: f64,
+        pressure: f64,
+        timestamp_ms: f64,
+    ) {
+        let Some(cap) = self.stroke_capture.as_mut() else {
+            return;
+        };
+        if cap.tool != CanvasTool::Spray {
+            return;
+        }
+        let dt_ms = if timestamp_ms.is_finite() && cap.last_timestamp_ms.is_finite() {
+            (timestamp_ms - cap.last_timestamp_ms).clamp(0.0, 200.0)
+        } else {
+            16.0
+        };
+        if dt_ms <= 0.0 {
+            return;
+        }
+        cap.last_timestamp_ms = timestamp_ms;
+        // Coalesce consecutive stationary dwell ticks at the same position into one point's `dt_ms`.
+        let len = cap.points.len();
+        if len >= 2 {
+            let prev = cap.points[len - 2];
+            let last = &mut cap.points[len - 1];
+            let d_prev = (last.x - prev.x).powi(2) + (last.y - prev.y).powi(2);
+            let d_cur = (x - last.x).powi(2) + (y - last.y).powi(2);
+            if d_prev < 0.25 && d_cur < 0.25 && (pressure - last.pressure).abs() < 0.02 {
+                last.dt_ms += dt_ms;
+                return;
+            }
+        }
+        cap.points.push(RecordedStrokePoint {
+            x,
+            y,
+            pressure,
+            tilt_x: 0.0,
+            tilt_y: 0.0,
+            dt_ms,
+        });
+    }
+
     pub fn finish_stroke_capture(&mut self, end_pos: Option<Point2>) {
         let Some(mut cap) = self.stroke_capture.take() else {
             return;
@@ -2128,7 +2281,7 @@ impl ActionsRuntime {
                 }
             }
         }
-        self.record_brush_stroke(
+        self.record_brush_stroke_with_meta(
             &cap.tool,
             cap.points,
             cap.color_argb,
@@ -2136,6 +2289,7 @@ impl ActionsRuntime {
             cap.opacity,
             cap.hardness,
             cap.erase,
+            cap.meta,
         );
     }
 
@@ -3188,16 +3342,37 @@ fn execute_single_step(
             brush_size,
             opacity,
             erase,
+            brush_id,
+            stabilizer_strength,
+            streamline_strength,
+            spray_mode,
+            smudge_strength,
+            smudge_softness,
+            liquify_strength,
+            liquify_softness,
+            liquify_mix,
             ..
         } => {
             let parsed_tool = parse_canvas_tool(tool).unwrap_or(CanvasTool::Pen);
-            match core.replay_brush_stroke(
+            let meta = StrokeRecordMeta {
+                brush_id: brush_id.clone(),
+                stabilizer_strength: *stabilizer_strength,
+                streamline_strength: *streamline_strength,
+                spray_mode: spray_mode.clone(),
+                smudge_strength: *smudge_strength,
+                smudge_softness: *smudge_softness,
+                liquify_strength: *liquify_strength,
+                liquify_softness: *liquify_softness,
+                liquify_mix: *liquify_mix,
+            };
+            match core.replay_brush_stroke_with_meta(
                 parsed_tool,
                 points,
                 Some(*color_argb),
                 *brush_size,
                 *opacity,
                 *erase,
+                &meta,
             ) {
                 Ok(()) => StepOutcome::Completed,
                 Err(err) => StepOutcome::Failed(err),
@@ -4528,6 +4703,108 @@ pub fn execute_action_command(
             }
             CommandExecOutcome::Completed
         }
+        "misarin.canvas_translate_layer" => {
+            let dx = params.get("dx").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let dy = params.get("dy").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let crop_outside = params
+                .get("crop_outside")
+                .and_then(Value::as_bool)
+                .unwrap_or(core.prefs.layer_adjust_crop_outside);
+            if dx == 0 && dy == 0 {
+                return CommandExecOutcome::Completed;
+            }
+            let Some(lid) = resolve_step_layer_id(core, params, layer_target) else {
+                return CommandExecOutcome::Failed("未找到目标图层".to_string());
+            };
+            if core.active_doc().layer_index(&lid).is_some_and(|i| core.active_doc().layers[i].locked) {
+                return CommandExecOutcome::Failed("当前图层已锁定，无法移动".to_string());
+            }
+            if core.active_doc_mut().begin_layer_adjust_preview(&lid, crop_outside) {
+                core.active_doc_mut().update_layer_adjust_preview(dx, dy);
+                if core.active_doc_mut().commit_layer_adjust_preview(limit) {
+                    core.schedule_thumbnail_refresh();
+                }
+            }
+            CommandExecOutcome::Completed
+        }
+        "misarin.canvas_stroke_polyline" => {
+            let points_json = params
+                .get("points_json")
+                .and_then(Value::as_str)
+                .unwrap_or("[]");
+            let stroke_width = params
+                .get("stroke_width")
+                .and_then(Value::as_f64)
+                .unwrap_or(core.prefs.pen_stroke_width);
+            let color = params
+                .get("color_argb")
+                .and_then(Value::as_i64)
+                .map(|c| c as u32)
+                .unwrap_or(core.prefs.primary_color);
+            let erase = params.get("erase").and_then(Value::as_bool).unwrap_or(false);
+            let brush_id = params.get("brush_id").and_then(Value::as_str);
+            let prev_brush = core.brush_library.selected_id().to_string();
+            let switched = brush_id.is_some_and(|bid| core.brush_library.select_preset_transient(bid));
+            let preset = core.effective_brush_preset();
+            if switched {
+                core.brush_library.select_preset_transient(&prev_brush);
+            }
+            match parse_polygon_points_json(points_json) {
+                Ok(pts) => {
+                    if core.active_doc_mut().stroke_polyline_points(
+                        &pts,
+                        stroke_width,
+                        color,
+                        &preset,
+                        erase,
+                        limit,
+                    ) {
+                        core.schedule_thumbnail_refresh();
+                    }
+                    CommandExecOutcome::Completed
+                }
+                Err(e) => CommandExecOutcome::Failed(e),
+            }
+        }
+        "misarin.canvas_fill_polygon" => {
+            let points_json = params
+                .get("points_json")
+                .and_then(Value::as_str)
+                .unwrap_or("[]");
+            let stroke_width = params
+                .get("stroke_width")
+                .and_then(Value::as_f64)
+                .unwrap_or(core.prefs.pen_stroke_width);
+            let color = params
+                .get("color_argb")
+                .and_then(Value::as_i64)
+                .map(|c| c as u32)
+                .unwrap_or(core.prefs.primary_color);
+            let erase = params.get("erase").and_then(Value::as_bool).unwrap_or(false);
+            let brush_id = params.get("brush_id").and_then(Value::as_str);
+            let prev_brush = core.brush_library.selected_id().to_string();
+            let switched = brush_id.is_some_and(|bid| core.brush_library.select_preset_transient(bid));
+            let preset = core.effective_brush_preset();
+            if switched {
+                core.brush_library.select_preset_transient(&prev_brush);
+            }
+            match parse_polygon_points_json(points_json) {
+                Ok(pts) => {
+                    if core.active_doc_mut().fill_polygon_points(
+                        &pts,
+                        stroke_width,
+                        color,
+                        &preset,
+                        erase,
+                        limit,
+                    ) {
+                        core.schedule_thumbnail_refresh();
+                    }
+                    CommandExecOutcome::Completed
+                }
+                Err(e) => CommandExecOutcome::Failed(e),
+            }
+        }
         "misarin.canvas_replay_stroke" => {
             let tool = params
                 .get("tool")
@@ -5018,6 +5295,29 @@ impl CoreState {
         opacity: f64,
         erase: bool,
     ) -> Result<(), String> {
+        self.replay_brush_stroke_with_meta(
+            tool,
+            points,
+            color_argb,
+            brush_size,
+            opacity,
+            erase,
+            &StrokeRecordMeta::default(),
+        )
+    }
+
+    /// Replay a recorded pointer stroke with full brush/tool fidelity metadata.
+    #[allow(clippy::too_many_arguments)]
+    pub fn replay_brush_stroke_with_meta(
+        &mut self,
+        tool: CanvasTool,
+        points: &[RecordedStrokePoint],
+        color_argb: Option<u32>,
+        brush_size: f64,
+        opacity: f64,
+        erase: bool,
+        meta: &StrokeRecordMeta,
+    ) -> Result<(), String> {
         if points.is_empty() {
             return Ok(());
         }
@@ -5029,20 +5329,70 @@ impl CoreState {
         let prev_spray_size = self.prefs.spray_stroke_width;
         let prev_smudge_size = self.prefs.smudge_stroke_width;
         let prev_liquify_size = self.prefs.liquify_stroke_width;
+        let prev_selection_pen_size = self.selection_pen_size;
+        let prev_selection_pen_mode = self.selection_pen_mode.clone();
         let prev_global_erase = self.prefs.brush_tools_eraser_mode;
         let prev_stylus_pressure = self.prefs.stylus_pressure_enabled;
         let prev_sim_pressure = self.prefs.simulate_pen_pressure;
         let prev_stab = self.prefs.stroke_stabilizer_strength;
         let prev_stream = self.prefs.streamline_strength;
+        let prev_spray_mode = self.prefs.spray_mode;
+        let prev_smudge_strength = self.prefs.smudge_strength;
+        let prev_smudge_softness = self.prefs.smudge_softness;
+        let prev_liquify_strength = self.prefs.liquify_strength;
+        let prev_liquify_softness = self.prefs.liquify_softness;
+        let prev_liquify_mix = self.prefs.liquify_mix;
+        let prev_brush_id = self.brush_library.selected_id().to_string();
+        let prev_aa = self.prefs.pen_antialias_level;
         let prev_replaying = self.actions.is_replaying;
 
         self.actions.is_replaying = true;
         self.active_tool = tool.clone();
-        self.prefs.brush_tools_eraser_mode = erase;
-        self.prefs.stroke_stabilizer_strength = 0.0;
-        self.prefs.streamline_strength = 0.0;
+        self.prefs.brush_tools_eraser_mode = if tool == CanvasTool::SelectionPen {
+            false
+        } else {
+            erase
+        };
+        self.prefs.stroke_stabilizer_strength = meta
+            .stabilizer_strength
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        self.prefs.streamline_strength = meta
+            .streamline_strength
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
         self.prefs.stylus_pressure_enabled = true;
         self.prefs.simulate_pen_pressure = false;
+
+        let switched_brush = meta
+            .brush_id
+            .as_deref()
+            .is_some_and(|bid| self.brush_library.select_preset_transient(bid));
+        if switched_brush {
+            let preset = self.active_brush_preset();
+            self.prefs.pen_antialias_level = preset.antialias_level.clamp(0, 9) as u8;
+        }
+        if let Some(mode_str) = meta.spray_mode.as_deref() {
+            self.prefs.spray_mode = match mode_str.trim().to_ascii_lowercase().as_str() {
+                "smudge" => PrefSprayMode::Smudge,
+                _ => PrefSprayMode::Splatter,
+            };
+        }
+        if let Some(s) = meta.smudge_strength {
+            self.prefs.smudge_strength = s.clamp(0.0, 1.0);
+        }
+        if let Some(s) = meta.smudge_softness {
+            self.prefs.smudge_softness = s.clamp(0.0, 1.0);
+        }
+        if let Some(s) = meta.liquify_strength {
+            self.prefs.liquify_strength = s.clamp(0.0, 1.0);
+        }
+        if let Some(s) = meta.liquify_softness {
+            self.prefs.liquify_softness = s.clamp(0.0, 1.0);
+        }
+        if let Some(m) = meta.liquify_mix {
+            self.prefs.liquify_mix = m.clamp(0.0, 1.0);
+        }
 
         let base_color = color_argb.unwrap_or(prev_color);
         let alpha_u32 = if opacity < 0.999 {
@@ -5067,6 +5417,14 @@ impl CoreState {
                 self.prefs.liquify_stroke_width =
                     round_stroke_width_clamped(brush_size, 8.0, 500.0);
             }
+            CanvasTool::SelectionPen => {
+                self.selection_pen_size = round_stroke_width(brush_size);
+                self.selection_pen_mode = if erase {
+                    SelectionPenMode::Erase
+                } else {
+                    SelectionPenMode::Add
+                };
+            }
             _ => {
                 self.prefs.pen_stroke_width = round_stroke_width(brush_size);
             }
@@ -5078,6 +5436,8 @@ impl CoreState {
         } else {
             DEVICE_MOUSE
         };
+        let is_splatter_spray =
+            tool == CanvasTool::Spray && self.prefs.spray_mode == PrefSprayMode::Splatter;
 
         let mut ts = 0.0_f64;
         let first = points[0];
@@ -5093,7 +5453,21 @@ impl CoreState {
             ts,
         );
         for pt in points.iter().skip(1) {
-            ts += pt.dt_ms.max(4.0);
+            let step_dt = pt.dt_ms.max(4.0);
+            if is_splatter_spray {
+                // Step stationary / slow spray intervals through `handle_spray_tick` (<= 32ms chunks)
+                // so held-down splatter sprays faithfully reproduce particle buildup.
+                let mut remaining = step_dt;
+                while remaining > 32.0 {
+                    ts += 32.0;
+                    remaining -= 32.0;
+                    let _ = self.handle_spray_tick(ts);
+                }
+                ts += remaining;
+                let _ = self.handle_spray_tick(ts);
+            } else {
+                ts += step_dt;
+            }
             let _ = self.handle_pointer_event_detailed(
                 POINTER_MOVE,
                 pt.x,
@@ -5121,6 +5495,10 @@ impl CoreState {
         );
 
         // Restore user tool state.
+        if switched_brush {
+            self.brush_library.select_preset_transient(&prev_brush_id);
+        }
+        self.prefs.pen_antialias_level = prev_aa;
         self.active_tool = prev_tool;
         self.prefs.primary_color = prev_color;
         self.prefs.pen_stroke_width = prev_pen_size;
@@ -5128,11 +5506,19 @@ impl CoreState {
         self.prefs.spray_stroke_width = prev_spray_size;
         self.prefs.smudge_stroke_width = prev_smudge_size;
         self.prefs.liquify_stroke_width = prev_liquify_size;
+        self.selection_pen_size = prev_selection_pen_size;
+        self.selection_pen_mode = prev_selection_pen_mode;
         self.prefs.brush_tools_eraser_mode = prev_global_erase;
         self.prefs.stylus_pressure_enabled = prev_stylus_pressure;
         self.prefs.simulate_pen_pressure = prev_sim_pressure;
         self.prefs.stroke_stabilizer_strength = prev_stab;
         self.prefs.streamline_strength = prev_stream;
+        self.prefs.spray_mode = prev_spray_mode;
+        self.prefs.smudge_strength = prev_smudge_strength;
+        self.prefs.smudge_softness = prev_smudge_softness;
+        self.prefs.liquify_strength = prev_liquify_strength;
+        self.prefs.liquify_softness = prev_liquify_softness;
+        self.prefs.liquify_mix = prev_liquify_mix;
         self.actions.is_replaying = prev_replaying;
         Ok(())
     }
@@ -5423,29 +5809,30 @@ mod tests {
             )
             .unwrap();
 
-        // 2. Pointer stroke with allow_tool_recording = false -> should NOT record BrushStroke
-        {
-            let shared = engine.shared_core();
-            let mut g = shared.lock().unwrap();
-            g.handle_pointer_event(POINTER_DOWN, 5.0, 5.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 0.0);
-            g.handle_pointer_event(POINTER_MOVE, 20.0, 20.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 16.0);
-            g.handle_pointer_event(POINTER_UP, 25.0, 25.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 32.0);
-        }
-        let steps_before_brush = {
-            let shared = engine.shared_core();
-            let g = shared.lock().unwrap();
-            g.actions.find_action(&action_id).unwrap().steps.len()
-        };
-        assert_eq!(steps_before_brush, 7);
-
-        // 3. Enable allow_tool_recording -> stroke MUST be recorded as BrushStroke!
-        engine.set_allow_tool_recording(true).unwrap();
+        // 2. Default allow_tool_recording is true -> pointer stroke IS recorded immediately!
+        assert!(engine.state().actions.allow_tool_recording);
         {
             let shared = engine.shared_core();
             let mut g = shared.lock().unwrap();
             g.handle_pointer_event(POINTER_DOWN, 8.0, 8.0, 0.8, 0.0, 0.0, DEVICE_STYLUS, 0, 100.0);
             g.handle_pointer_event(POINTER_MOVE, 30.0, 30.0, 0.9, 0.0, 0.0, DEVICE_STYLUS, 0, 120.0);
             g.handle_pointer_event(POINTER_UP, 40.0, 40.0, 0.5, 0.0, 0.0, DEVICE_STYLUS, 0, 140.0);
+        }
+        let steps_after_default_brush = {
+            let shared = engine.shared_core();
+            let g = shared.lock().unwrap();
+            g.actions.find_action(&action_id).unwrap().steps.len()
+        };
+        assert_eq!(steps_after_default_brush, 8);
+
+        // 3. Explicitly disabling allow_tool_recording suppresses further brush strokes.
+        engine.set_allow_tool_recording(false).unwrap();
+        {
+            let shared = engine.shared_core();
+            let mut g = shared.lock().unwrap();
+            g.handle_pointer_event(POINTER_DOWN, 5.0, 5.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 200.0);
+            g.handle_pointer_event(POINTER_MOVE, 20.0, 20.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 216.0);
+            g.handle_pointer_event(POINTER_UP, 25.0, 25.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 232.0);
         }
         engine.stop_action_recording().unwrap();
         assert_eq!(engine.state().actions.status, ActionExecutionStatus::Idle);
@@ -5750,6 +6137,384 @@ mod tests {
         assert_eq!(engine.state().actions.batch.processed_files, 2);
         assert_eq!(engine.state().tabs.len(), 2);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn canvas_drawing_recording_and_replay_covers_all_tools_and_guards() {
+        use crate::core_state::{MOD_ALT, MOD_SHIFT};
+
+        let dir = temp_test_dir("canvas_draw_all_tools");
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        engine.new_canvas(96, 96).unwrap();
+
+        // Default library MUST enable canvas tool recording out of the box.
+        assert!(engine.state().actions.allow_tool_recording);
+
+        // Set painting color BEFORE starting recording so the action contains no explicit
+        // `set_primary_color_argb` step, allowing us to verify that BrushStroke replay
+        // paints with the recorded color while restoring the user's current primary color.
+        engine.set_primary_color_argb(0xFFFF_1122u32 as i64).unwrap();
+
+        let set_id = engine.state().actions.sets[0].id.clone();
+        engine
+            .create_action(
+                set_id,
+                "全工具画布作画测试".to_string(),
+                String::new(),
+                ActionLabelColor::Blue,
+                true,
+            )
+            .unwrap();
+        let action_id = engine.state().actions.selected_action_id.clone();
+
+        // Add a transparent painting layer so pixel diffs are easy to verify.
+        engine.add_layer().unwrap();
+
+        // 1. Freehand Pen stroke with non-zero stabilizer + Shift straight line
+        {
+            let shared = engine.shared_core();
+            let mut g = shared.lock().unwrap();
+            g.active_tool = CanvasTool::Pen;
+            g.prefs.pen_stroke_width = 6.0;
+            g.prefs.stroke_stabilizer_strength = 0.4;
+            g.prefs.streamline_strength = 0.2;
+            g.handle_pointer_event(POINTER_DOWN, 10.0, 10.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 10.0);
+            g.handle_pointer_event(POINTER_MOVE, 24.0, 10.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 26.0);
+            g.handle_pointer_event(POINTER_UP, 30.0, 10.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 42.0);
+
+            // Shift + click straight line from (30, 10) -> (30, 40)
+            let (changed, should_wake_ui, _) = g.handle_pointer_event_detailed(
+                POINTER_DOWN,
+                30.0,
+                40.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                MOD_SHIFT,
+                60.0,
+            );
+            assert!(changed);
+            assert!(
+                should_wake_ui,
+                "Shift-line recorded on POINTER_DOWN must wake UI immediately"
+            );
+            g.handle_pointer_event(POINTER_UP, 30.0, 40.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, MOD_SHIFT, 76.0);
+        }
+
+        // 2. CurvePen: 1st click anchor dot + 2nd drag-bend commit
+        {
+            let shared = engine.shared_core();
+            let mut g = shared.lock().unwrap();
+            g.active_tool = CanvasTool::CurvePen;
+            g.handle_pointer_event(POINTER_DOWN, 12.0, 50.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 100.0);
+            g.handle_pointer_event(POINTER_UP, 12.0, 50.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 116.0);
+            g.handle_pointer_event(POINTER_DOWN, 52.0, 50.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 132.0);
+            g.handle_pointer_event(POINTER_MOVE, 52.0, 62.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 148.0);
+            g.handle_pointer_event(POINTER_UP, 52.0, 62.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 164.0);
+        }
+
+        // 2b. PerspectivePen: 1st click anchor + 2nd click aligned horizontal line
+        {
+            let shared = engine.shared_core();
+            let mut g = shared.lock().unwrap();
+            let doc = g.active_doc_mut();
+            doc.perspective.enabled = true;
+            doc.perspective.visible = true;
+            doc.perspective.mode = misa_rin_creative::PerspectiveGuideMode::OnePoint;
+            g.active_tool = CanvasTool::PerspectivePen;
+            g.handle_pointer_event(POINTER_DOWN, 10.0, 28.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 180.0);
+            g.handle_pointer_event(POINTER_UP, 10.0, 28.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 184.0);
+            let (changed, should_wake_ui, _) = g.handle_pointer_event_detailed(
+                POINTER_DOWN,
+                46.0,
+                28.0,
+                1.0,
+                0.0,
+                0.0,
+                DEVICE_MOUSE,
+                0,
+                190.0,
+            );
+            assert!(changed);
+            assert!(
+                should_wake_ui,
+                "PerspectivePen line recorded on POINTER_DOWN must wake UI immediately"
+            );
+            g.handle_pointer_event(POINTER_UP, 46.0, 28.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 194.0);
+            let doc = g.active_doc_mut();
+            doc.perspective.enabled = false;
+            doc.perspective.visible = false;
+        }
+
+        // 3. Spray (Splatter) with stationary dwell ticks
+        {
+            let shared = engine.shared_core();
+            let mut g = shared.lock().unwrap();
+            g.active_tool = CanvasTool::Spray;
+            g.prefs.spray_mode = PrefSprayMode::Splatter;
+            g.prefs.spray_stroke_width = 16.0;
+            g.handle_pointer_event(POINTER_DOWN, 72.0, 22.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 200.0);
+            let _ = g.handle_spray_tick(232.0);
+            let _ = g.handle_spray_tick(264.0);
+            let _ = g.handle_spray_tick(296.0);
+            g.handle_pointer_event(POINTER_UP, 72.0, 22.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 312.0);
+        }
+
+        // 4. LayerAdjust drag -> misarin.canvas_translate_layer
+        {
+            let shared = engine.shared_core();
+            let mut g = shared.lock().unwrap();
+            g.active_tool = CanvasTool::LayerAdjust;
+            g.handle_pointer_event(POINTER_DOWN, 20.0, 20.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 400.0);
+            g.handle_pointer_event(POINTER_MOVE, 24.0, 22.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 416.0);
+            g.handle_pointer_event(POINTER_UP, 24.0, 22.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 432.0);
+        }
+
+        // 5. SelectionPen add + Alt-erase strokes
+        {
+            let shared = engine.shared_core();
+            let mut g = shared.lock().unwrap();
+            g.active_tool = CanvasTool::SelectionPen;
+            g.selection_pen_mode = SelectionPenMode::Add;
+            g.selection_pen_size = 14.0;
+            g.handle_pointer_event(POINTER_DOWN, 60.0, 70.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 500.0);
+            g.handle_pointer_event(POINTER_MOVE, 76.0, 70.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 516.0);
+            g.handle_pointer_event(POINTER_UP, 76.0, 70.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 532.0);
+
+            // Alt-drag erases part of the selection
+            g.handle_pointer_event(POINTER_DOWN, 76.0, 70.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, MOD_ALT, 550.0);
+            g.handle_pointer_event(POINTER_UP, 76.0, 70.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, MOD_ALT, 566.0);
+        }
+
+        // Clear selection before VectorPen drawing so VectorPen isn't clipped by selection
+        engine.deselect().unwrap();
+
+        // 6. VectorPen stroke & fill
+        {
+            let shared = engine.shared_core();
+            let mut g = shared.lock().unwrap();
+            g.active_tool = CanvasTool::VectorPen;
+            g.handle_pointer_event(POINTER_DOWN, 8.0, 72.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 600.0);
+            g.handle_pointer_event(POINTER_UP, 8.0, 72.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 608.0);
+            g.handle_pointer_event(POINTER_DOWN, 28.0, 72.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 616.0);
+            g.handle_pointer_event(POINTER_UP, 28.0, 72.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 624.0);
+            g.handle_pointer_event(POINTER_DOWN, 18.0, 88.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 632.0);
+            g.handle_pointer_event(POINTER_UP, 18.0, 88.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 640.0);
+        }
+        engine.vector_pen_stroke_path().unwrap();
+        engine.vector_pen_fill_path().unwrap();
+
+        // 7. Guard: dragging with Pen while layer is locked must NOT record a BrushStroke!
+        let step_count_before_locked = {
+            let shared = engine.shared_core();
+            let g = shared.lock().unwrap();
+            g.actions.find_action(&action_id).unwrap().steps.len()
+        };
+        let cur_lid = engine.state().selected_layer_id.clone();
+        {
+            let shared = engine.shared_core();
+            let mut g = shared.lock().unwrap();
+            // Lock layer directly without recording a command so we isolate the stroke guard.
+            let idx = g.active_doc().layer_index(&cur_lid).unwrap();
+            g.active_doc_mut().layers[idx].locked = true;
+            g.active_tool = CanvasTool::Pen;
+            g.handle_pointer_event(POINTER_DOWN, 40.0, 40.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 700.0);
+            g.handle_pointer_event(POINTER_MOVE, 50.0, 50.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 716.0);
+            g.handle_pointer_event(POINTER_UP, 50.0, 50.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 732.0);
+            g.active_doc_mut().layers[idx].locked = false;
+        }
+        let step_count_after_locked = {
+            let shared = engine.shared_core();
+            let g = shared.lock().unwrap();
+            g.actions.find_action(&action_id).unwrap().steps.len()
+        };
+        assert_eq!(
+            step_count_after_locked, step_count_before_locked,
+            "Locked-layer drag must not falsely record a BrushStroke"
+        );
+
+        engine.stop_action_recording().unwrap();
+
+        // Inspect recorded step kinds and verify metadata fidelity
+        {
+            let shared = engine.shared_core();
+            let g = shared.lock().unwrap();
+            let act = g.actions.find_action(&action_id).unwrap();
+            let brush_steps: Vec<_> = act
+                .steps
+                .iter()
+                .filter(|s| matches!(s.kind, ActionStepKind::BrushStroke { .. }))
+                .collect();
+            // Pen freehand + Shift line + CurvePen dot + CurvePen curve + PerspectivePen + Spray + SelectionPen add + SelectionPen erase = 8
+            assert_eq!(
+                brush_steps.len(),
+                8,
+                "Expected 8 recorded BrushStroke steps, got {}: {:?}",
+                brush_steps.len(),
+                act.steps.iter().map(|s| &s.name).collect::<Vec<_>>()
+            );
+            // First Pen stroke preserved stabilizer & brush_id
+            if let ActionStepKind::BrushStroke {
+                brush_id,
+                stabilizer_strength,
+                streamline_strength,
+                ..
+            } = &brush_steps[0].kind
+            {
+                assert!(brush_id.is_some());
+                assert_eq!(*stabilizer_strength, Some(0.4));
+                assert_eq!(*streamline_strength, Some(0.2));
+            }
+            // Spray dwell stroke preserved dt_ms > 40ms
+            if let ActionStepKind::BrushStroke { tool, points, .. } = &brush_steps[5].kind {
+                assert_eq!(tool, "Spray");
+                let total_dt: f64 = points.iter().map(|p| p.dt_ms).sum();
+                assert!(total_dt >= 60.0, "Spray dwell duration lost: {total_dt}");
+            }
+            // LayerAdjust + VectorPen commands present
+            assert!(act.steps.iter().any(|s| matches!(
+                &s.kind,
+                ActionStepKind::Command { target, .. } if target == "misarin.canvas_translate_layer"
+            )));
+            assert!(act.steps.iter().any(|s| matches!(
+                &s.kind,
+                ActionStepKind::Command { target, .. } if target == "misarin.canvas_stroke_polyline"
+            )));
+            assert!(act.steps.iter().any(|s| matches!(
+                &s.kind,
+                ActionStepKind::Command { target, .. } if target == "misarin.canvas_fill_polygon"
+            )));
+        }
+
+        // Replay the entire recorded action on a fresh blank canvas!
+        engine.new_canvas(96, 96).unwrap();
+        // Change current user settings first so we prove replay restores them cleanly.
+        {
+            let shared = engine.shared_core();
+            let mut g = shared.lock().unwrap();
+            g.active_tool = CanvasTool::Hand;
+            g.prefs.primary_color = 0xFF00_FF00;
+            g.prefs.stroke_stabilizer_strength = 0.0;
+        }
+        engine.play_action(action_id).unwrap();
+        assert_eq!(engine.state().actions.status, ActionExecutionStatus::Idle);
+        assert!(
+            engine.state().actions.last_error.is_empty(),
+            "Replay error: {}",
+            engine.state().actions.last_error
+        );
+
+        // Verify pixels were actually painted onto the new layer and user settings restored
+        {
+            let shared = engine.shared_core();
+            let g = shared.lock().unwrap();
+            assert_eq!(g.active_tool, CanvasTool::Hand);
+            assert_eq!(g.prefs.primary_color, 0xFF00_FF00);
+            assert_eq!(g.prefs.stroke_stabilizer_strength, 0.0);
+            let layer = g.active_doc().selected_layer().unwrap();
+            let painted_pixels = layer.pixels.iter().filter(|&&px| (px >> 24) > 0).count();
+            assert!(
+                painted_pixels > 200,
+                "Expected rich painted pixels after replay, got only {painted_pixels}"
+            );
+            let red_pixels = layer
+                .pixels
+                .iter()
+                .filter(|&&px| (px >> 24) > 128 && ((px >> 16) & 0xff) > 200 && ((px >> 8) & 0xff) < 80)
+                .count();
+            assert!(
+                red_pixels > 100,
+                "Expected recorded red color pixels to be replayed despite green user color, got {red_pixels}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recording_defers_disk_writes_until_stop_or_drop() {
+        let dir = temp_test_dir("deferred_recording_save");
+        let action_id;
+        {
+            let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+            engine.new_canvas(64, 64).unwrap();
+            let set_id = engine.state().actions.sets[0].id.clone();
+            engine
+                .create_action(
+                    set_id,
+                    "高频排线落盘测试".to_string(),
+                    String::new(),
+                    ActionLabelColor::Green,
+                    true,
+                )
+                .unwrap();
+            action_id = engine.state().actions.selected_action_id.clone();
+
+            let writes_before = {
+                let shared = engine.shared_core();
+                let g = shared.lock().unwrap();
+                g.actions.save_write_count.load(Ordering::Relaxed)
+            };
+
+            // Draw 15 strokes rapidly while recording -> MUST perform 0 disk writes mid-recording.
+            {
+                let shared = engine.shared_core();
+                let mut g = shared.lock().unwrap();
+                g.active_tool = CanvasTool::Pen;
+                for i in 0..15 {
+                    let y = 4.0 + (i as f64) * 3.0;
+                    let t = (i as f64) * 50.0;
+                    g.handle_pointer_event(POINTER_DOWN, 6.0, y, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, t);
+                    g.handle_pointer_event(POINTER_MOVE, 30.0, y, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, t + 16.0);
+                    g.handle_pointer_event(POINTER_UP, 50.0, y, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, t + 32.0);
+                }
+                assert_eq!(
+                    g.actions.save_write_count.load(Ordering::Relaxed),
+                    writes_before,
+                    "Recording rapid strokes must not trigger synchronous disk writes per stroke"
+                );
+                assert_eq!(g.actions.find_action(&action_id).unwrap().steps.len(), 15);
+            }
+
+            // Stopping recording flushes exactly once.
+            engine.stop_action_recording().unwrap();
+            let writes_after_stop = {
+                let shared = engine.shared_core();
+                let g = shared.lock().unwrap();
+                g.actions.save_write_count.load(Ordering::Relaxed)
+            };
+            assert_eq!(writes_after_stop, writes_before + 1);
+
+            // Start recording one more stroke and drop WITHOUT calling stop_recording -> Drop must flush.
+            engine.start_action_recording(action_id.clone()).unwrap();
+            {
+                let shared = engine.shared_core();
+                let mut g = shared.lock().unwrap();
+                g.handle_pointer_event(POINTER_DOWN, 10.0, 58.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 900.0);
+                g.handle_pointer_event(POINTER_UP, 40.0, 58.0, 1.0, 0.0, 0.0, DEVICE_MOUSE, 0, 920.0);
+                assert_eq!(
+                    g.actions.save_write_count.load(Ordering::Relaxed),
+                    writes_after_stop
+                );
+            }
+        }
+
+        // Reload from disk and verify all 16 strokes persisted cleanly in compact JSON.
+        let reloaded = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        let shared = reloaded.shared_core();
+        let g = shared.lock().unwrap();
+        let act = g.actions.find_action(&action_id).unwrap();
+        assert_eq!(act.steps.len(), 16);
+        let raw_file = std::fs::read_to_string(dir.join("actions").join("actions_library.json")).unwrap();
+        assert!(
+            !raw_file.contains("\"tilt_x\""),
+            "Persisted brush strokes should use compact array encoding"
+        );
+        drop(g);
+        drop(shared);
+        drop(reloaded);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

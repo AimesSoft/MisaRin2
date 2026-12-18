@@ -243,6 +243,19 @@ const SETTING_CATALOG: &[SettingCatalogEntry] = &[
         keywords: "手指 触控 觸控 触摸 觸摸 防误触 ipad 平板 finger touch drawing palm rejection",
     },
     SettingCatalogEntry {
+        id: "brush.block_ui_touch_while_drawing",
+        item: PreferenceItemId::BlockUiTouchWhileDrawing,
+        tab: PreferencesTab::BrushStylus,
+        titles: [
+            "作画时屏蔽界面触控",
+            "作畫時屏蔽介面觸控",
+            "Block UI Touch While Drawing",
+            "描画中UIタッチ無効",
+            "그리기 중 UI 터치 차단",
+        ],
+        keywords: "防误触 误触 手掌 屏蔽 按键 界面 触控 悬停 ipad surface 平板 palm rejection block ui touch hover drawing",
+    },
+    SettingCatalogEntry {
         id: "brush.simulate_pressure",
         item: PreferenceItemId::SimulatePressure,
         tab: PreferencesTab::BrushStylus,

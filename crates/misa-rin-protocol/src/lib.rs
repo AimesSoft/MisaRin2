@@ -636,6 +636,8 @@ pub mod misarin {
         EnablePressure,
         #[label(tr! { "zh-Hans" => "允许手指触控绘制", "zh-Hant" => "允許手指觸控繪製", "en" => "Finger Touch Drawing", "ja" => "指での描画を許可", "ko" => "손가락 터치 그리기" })]
         FingerTouchDrawing,
+        #[label(tr! { "zh-Hans" => "作画时屏蔽界面触控", "zh-Hant" => "作畫時屏蔽介面觸控", "en" => "Block UI Touch While Drawing", "ja" => "描画中UIタッチ無効", "ko" => "그리기 중 UI 터치 차단" })]
+        BlockUiTouchWhileDrawing,
         #[label(tr! { "zh-Hans" => "模拟压感", "zh-Hant" => "模擬筆壓", "en" => "Simulate Pressure", "ja" => "疑似筆圧", "ko" => "가상 필압" })]
         SimulatePressure,
         #[label(tr! { "zh-Hans" => "自定义笔尖", "zh-Hant" => "自訂筆尖", "en" => "Custom Brush Tip", "ja" => "カスタム筆先", "ko" => "사용자 지정 브러시 팁" })]
@@ -740,6 +742,95 @@ pub mod misarin {
         BedrockActions,
         #[label(tr! { "zh-Hans" => "二次元人偶与打光参考", "zh-Hant" => "二次元人偶與打光參考", "en" => "Anime Pose & Lighting", "ja" => "アニメポーズ＆ライティング", "ko" => "애니 포즈 및 조명" })]
         AnimePoseStudio,
+        #[label(tr! { "zh-Hans" => "作画过程", "zh-Hant" => "作畫過程", "en" => "Timelapse", "ja" => "タイムラプス", "ko" => "타임랩스" })]
+        Timelapse,
+    }
+
+    /// Timelapse recording / export resolution preset (max long edge).
+    #[value]
+    pub enum TimelapseResolution {
+        #[label(tr! { "zh-Hans" => "720p", "zh-Hant" => "720p", "en" => "720p", "ja" => "720p", "ko" => "720p" })]
+        P720,
+        #[label(tr! { "zh-Hans" => "1080p", "zh-Hant" => "1080p", "en" => "1080p", "ja" => "1080p", "ko" => "1080p" })]
+        P1080,
+        #[label(tr! { "zh-Hans" => "2K", "zh-Hant" => "2K", "en" => "2K", "ja" => "2K", "ko" => "2K" })]
+        K2,
+    }
+
+    /// Target duration preset when exporting timelapse video.
+    #[value]
+    pub enum TimelapseDurationPreset {
+        #[label(tr! { "zh-Hans" => "15 秒", "zh-Hant" => "15 秒", "en" => "15s", "ja" => "15秒", "ko" => "15초" })]
+        Sec15,
+        #[label(tr! { "zh-Hans" => "30 秒", "zh-Hant" => "30 秒", "en" => "30s", "ja" => "30秒", "ko" => "30초" })]
+        Sec30,
+        #[label(tr! { "zh-Hans" => "60 秒", "zh-Hant" => "60 秒", "en" => "60s", "ja" => "60秒", "ko" => "60초" })]
+        Sec60,
+        #[label(tr! { "zh-Hans" => "全长", "zh-Hant" => "全長", "en" => "Full", "ja" => "全長", "ko" => "전체" })]
+        Full,
+    }
+
+    /// Output video frame aspect ratio.
+    #[value]
+    pub enum TimelapseAspectRatio {
+        #[label(tr! { "zh-Hans" => "原画幅", "zh-Hant" => "原畫幅", "en" => "Original", "ja" => "原寸比", "ko" => "원본 비율" })]
+        Original,
+        #[label(tr! { "zh-Hans" => "16:9 横屏", "zh-Hant" => "16:9 橫屏", "en" => "16:9", "ja" => "16:9 横", "ko" => "16:9 가로" })]
+        Landscape16x9,
+        #[label(tr! { "zh-Hans" => "9:16 竖屏", "zh-Hant" => "9:16 豎屏", "en" => "9:16", "ja" => "9:16 縦", "ko" => "9:16 세로" })]
+        Portrait9x16,
+    }
+
+    /// Minimal layer list HUD placement inside exported timelapse video.
+    #[value]
+    pub enum TimelapseLayerHudPosition {
+        #[label(tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Off", "ja" => "オフ", "ko" => "끄기" })]
+        Off,
+        #[label(tr! { "zh-Hans" => "左侧", "zh-Hant" => "左側", "en" => "Left", "ja" => "左", "ko" => "왼쪽" })]
+        Left,
+        #[label(tr! { "zh-Hans" => "右侧", "zh-Hant" => "右側", "en" => "Right", "ja" => "右", "ko" => "오른쪽" })]
+        Right,
+        #[label(tr! { "zh-Hans" => "左上角", "zh-Hant" => "左上角", "en" => "Top Left", "ja" => "左上", "ko" => "좌상단" })]
+        TopLeft,
+        #[label(tr! { "zh-Hans" => "右上角", "zh-Hant" => "右上角", "en" => "Top Right", "ja" => "右上", "ko" => "우상단" })]
+        TopRight,
+        #[label(tr! { "zh-Hans" => "左下角", "zh-Hant" => "左下角", "en" => "Bottom Left", "ja" => "左下", "ko" => "좌하단" })]
+        BottomLeft,
+        #[label(tr! { "zh-Hans" => "右下角", "zh-Hant" => "右下角", "en" => "Bottom Right", "ja" => "右下", "ko" => "우하단" })]
+        BottomRight,
+    }
+
+    /// How side-docked layer HUD interacts with canvas framing.
+    #[value]
+    pub enum TimelapseLayerHudLayout {
+        #[label(tr! { "zh-Hans" => "悬浮叠画", "zh-Hant" => "懸浮疊畫", "en" => "Overlay", "ja" => "オーバーレイ", "ko" => "오버레이" })]
+        Overlay,
+        #[label(tr! { "zh-Hans" => "外置留白侧栏", "zh-Hant" => "外置留白側欄", "en" => "Sidecar", "ja" => "余白サイドバー", "ko" => "여백 사이드바" })]
+        AutoSidecar,
+    }
+
+    /// How many layers the HUD displays at once.
+    #[value]
+    pub enum TimelapseLayerHudScope {
+        #[label(tr! { "zh-Hans" => "智能聚焦", "zh-Hant" => "智慧聚焦", "en" => "Focused", "ja" => "アクティブ周辺", "ko" => "활성 주변" })]
+        Focused,
+        #[label(tr! { "zh-Hans" => "完整图层栈", "zh-Hant" => "完整圖層堆疊", "en" => "Full Stack", "ja" => "全レイヤー", "ko" => "전체 레이어" })]
+        Full,
+    }
+
+    /// Corner action feed HUD placement inside exported timelapse video.
+    #[value]
+    pub enum TimelapseActionHudPosition {
+        #[label(tr! { "zh-Hans" => "关闭", "zh-Hant" => "關閉", "en" => "Off", "ja" => "オフ", "ko" => "끄기" })]
+        Off,
+        #[label(tr! { "zh-Hans" => "左下角", "zh-Hant" => "左下角", "en" => "Bottom Left", "ja" => "左下", "ko" => "좌하단" })]
+        BottomLeft,
+        #[label(tr! { "zh-Hans" => "右下角", "zh-Hant" => "右下角", "en" => "Bottom Right", "ja" => "右下", "ko" => "우하단" })]
+        BottomRight,
+        #[label(tr! { "zh-Hans" => "左上角", "zh-Hant" => "左上角", "en" => "Top Left", "ja" => "左上", "ko" => "좌상단" })]
+        TopLeft,
+        #[label(tr! { "zh-Hans" => "右上角", "zh-Hant" => "右上角", "en" => "Top Right", "ja" => "右上", "ko" => "우상단" })]
+        TopRight,
     }
 
     /// Anime 3D reference model render mode.
@@ -995,6 +1086,7 @@ pub mod misarin {
         pub active_tool: CanvasTool,
         pub curve_point_count: i64,
         pub touch_drawing_enabled: bool,
+        pub block_ui_touch_while_drawing: bool,
         pub stylus_pressure_enabled: bool,
         pub perf_overlay_enabled: bool,
     }
@@ -1060,6 +1152,7 @@ pub mod misarin {
         pub stylus_pressure_enabled: bool,
         pub stylus_pressure_curve: f64,
         pub touch_drawing_enabled: bool,
+        pub block_ui_touch_while_drawing: bool,
         pub simulate_pressure: bool,
         pub pen_antialias_level: i64,
         pub spray_size: f64,
@@ -2207,6 +2300,45 @@ pub mod misarin {
         pub stylus_diagnostics_log: Vec<String>,
         pub stylus_diagnostics_rows: Vec<StylusDiagRow>,
         pub stylus_diagnostics_count: i64,
+        /// Auto-enable timelapse recording for newly created canvases.
+        pub timelapse_auto_record: bool,
+        /// Default timelapse recording resolution preset.
+        pub timelapse_default_resolution: TimelapseResolution,
+        /// Whether saving `.rin` projects embeds the timelapse bundle into the file by default.
+        pub timelapse_embed_in_rin: bool,
+    }
+
+    /// Dual-track timelapse recording, live HUD preview, and video export state for the active document.
+    #[value]
+    pub struct TimelapseState {
+        pub recording_enabled: bool,
+        pub record_resolution: TimelapseResolution,
+        pub embed_in_rin: bool,
+        pub total_frames: i64,
+        pub filtered_frames: i64,
+        pub storage_bytes: i64,
+        #[content]
+        pub storage_label: String,
+        pub duration_preset: TimelapseDurationPreset,
+        pub export_resolution: TimelapseResolution,
+        pub aspect_ratio: TimelapseAspectRatio,
+        pub filter_undo: bool,
+        pub layer_hud_position: TimelapseLayerHudPosition,
+        pub layer_hud_layout: TimelapseLayerHudLayout,
+        pub layer_hud_scope: TimelapseLayerHudScope,
+        pub layer_hud_opacity: f64,
+        pub action_hud_position: TimelapseActionHudPosition,
+        pub preview_playing: bool,
+        pub preview_frame_pos: i64,
+        pub preview_progress: f64,
+        pub preview_url: MediaSource,
+        pub preview_revision: i64,
+        pub exporting: bool,
+        pub export_progress: f64,
+        #[content]
+        pub export_status: String,
+        #[content]
+        pub last_error: String,
     }
 
     /// Summary of a single recorded or inserted step inside an action.
@@ -2866,6 +2998,8 @@ pub mod misarin {
         pub anime_pose: AnimePoseState,
         /// Live Apple Pencil & stylus telemetry, hover pose, and interaction preferences.
         pub stylus_telemetry: StylusTelemetry,
+        /// Dual-track canvas timelapse recording, preview, and configurable HUD export state.
+        pub timelapse: TimelapseState,
     }
 
     // =========================================================================
@@ -2991,6 +3125,9 @@ pub mod misarin {
         /// Enable or disable finger touch drawing.
         #[idempotent]
         fn set_touch_drawing(&mut self, enabled: bool) -> Result<(), CommandError>;
+        /// Block finger/palm touch interaction on non-canvas UI while drawing or hovering stylus over the canvas.
+        #[idempotent]
+        fn set_block_ui_touch_while_drawing(&mut self, enabled: bool) -> Result<(), CommandError>;
         /// Use pointer motion and dwell time to generate pen pressure for mouse and touch.
         #[idempotent]
         fn set_simulate_pressure(&mut self, enabled: bool) -> Result<(), CommandError>;
@@ -4926,6 +5063,79 @@ pub mod misarin {
             tone_angle_deg: f64,
             tone_dot_style: String,
         ) -> Result<(), CommandError>;
+
+        // --- Dual-Track Timelapse Recording, Live HUD Preview & Video Export ---
+        /// Toggle timelapse recording for the active document.
+        #[idempotent]
+        fn set_timelapse_recording(&mut self, enabled: bool) -> Result<(), CommandError>;
+        /// Set recording resolution preset for the active document's timelapse stream.
+        #[idempotent]
+        fn set_timelapse_record_resolution(
+            &mut self,
+            resolution: TimelapseResolution,
+        ) -> Result<(), CommandError>;
+        /// Toggle embedding the timelapse bundle into `.rin` on project save for the active document.
+        #[idempotent]
+        fn set_timelapse_embed_in_rin(&mut self, enabled: bool) -> Result<(), CommandError>;
+        /// Clear recorded timelapse frames and metadata for the active document.
+        fn clear_timelapse(&mut self) -> Result<(), CommandError>;
+        /// Open the timelapse preview & export dialog and render the current preview frame.
+        fn open_timelapse_dialog(&mut self) -> Result<(), CommandError>;
+        /// Configure target duration preset for timelapse video export.
+        #[idempotent]
+        fn set_timelapse_duration(
+            &mut self,
+            preset: TimelapseDurationPreset,
+        ) -> Result<(), CommandError>;
+        /// Configure export resolution preset for timelapse video export.
+        #[idempotent]
+        fn set_timelapse_export_resolution(
+            &mut self,
+            resolution: TimelapseResolution,
+        ) -> Result<(), CommandError>;
+        /// Configure output video aspect ratio (Original / 16:9 / 9:16).
+        #[idempotent]
+        fn set_timelapse_aspect_ratio(
+            &mut self,
+            ratio: TimelapseAspectRatio,
+        ) -> Result<(), CommandError>;
+        /// Toggle automatic filtering of undone frames during preview and export.
+        #[idempotent]
+        fn set_timelapse_filter_undo(&mut self, enabled: bool) -> Result<(), CommandError>;
+        /// Configure minimal layer list HUD placement, layout, scope, and opacity.
+        #[idempotent]
+        fn set_timelapse_layer_hud(
+            &mut self,
+            position: TimelapseLayerHudPosition,
+            layout: TimelapseLayerHudLayout,
+            scope: TimelapseLayerHudScope,
+            opacity: f64,
+        ) -> Result<(), CommandError>;
+        /// Configure corner action notification HUD placement.
+        #[idempotent]
+        fn set_timelapse_action_hud(
+            &mut self,
+            position: TimelapseActionHudPosition,
+        ) -> Result<(), CommandError>;
+        /// Seek live timelapse preview to normalized progress `0.0..=1.0`.
+        #[idempotent]
+        fn timelapse_preview_seek(&mut self, progress: f64) -> Result<(), CommandError>;
+        /// Toggle live timelapse preview playback inside the dialog.
+        fn timelapse_preview_toggle_play(&mut self) -> Result<(), CommandError>;
+        /// Export the active document's timelapse as MP4 video with configured HUD overlays.
+        fn export_timelapse_video(&mut self, path: String) -> Result<(), CommandError>;
+        /// Global preference: auto-enable timelapse recording on new canvases.
+        #[idempotent]
+        fn set_pref_timelapse_auto_record(&mut self, enabled: bool) -> Result<(), CommandError>;
+        /// Global preference: default timelapse recording resolution preset.
+        #[idempotent]
+        fn set_pref_timelapse_default_resolution(
+            &mut self,
+            resolution: TimelapseResolution,
+        ) -> Result<(), CommandError>;
+        /// Global preference: embed timelapse bundle into `.rin` on save by default.
+        #[idempotent]
+        fn set_pref_timelapse_embed_in_rin(&mut self, enabled: bool) -> Result<(), CommandError>;
     }
 
     #[queries]

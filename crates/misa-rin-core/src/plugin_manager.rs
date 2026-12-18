@@ -1689,12 +1689,14 @@ impl PluginManager {
                     listings,
                     base_url,
                     icons,
+                    trusted_files,
                     etag,
                     revision,
                     icons_pending: _,
                 } => {
                     self.store.listings = listings;
                     self.store.base_url = base_url;
+                    self.store.trusted_files = trusted_files;
                     self.store.cached_etag = etag;
                     self.store.cached_revision = revision;
                     self.store.loading = false;

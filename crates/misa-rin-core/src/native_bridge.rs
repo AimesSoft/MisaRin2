@@ -721,12 +721,21 @@ pub fn dispatch_pointer_event_pencil(
     let Some(core_arc) = active_core() else {
         return false;
     };
-    let (changed, should_wake_ui, overlay_changed, viewport_changed, pixel_changed, stroke_ended) = {
+    let (
+        changed,
+        should_wake_ui,
+        overlay_changed,
+        viewport_changed,
+        pixel_changed,
+        stroke_ended,
+        actions_changed,
+    ) = {
         let mut guard = core_arc
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let vp_before = capture_viewport_fingerprint(&guard);
         let pixel_before = guard.active_doc().pixel_revision;
+        let actions_rev_before = guard.actions.mutation_revision;
         let ending_stroke = kind == core_state::POINTER_UP && guard.active_doc().active_stroke.is_some();
         let was_hidden = !guard.hover_active;
         let latency_before = guard.last_stroke_latency_ms;
@@ -758,6 +767,7 @@ pub fn dispatch_pointer_event_pencil(
         }
         let vp_after = capture_viewport_fingerprint(&guard);
         let pixel_after = guard.active_doc().pixel_revision;
+        let actions_changed = guard.actions.mutation_revision != actions_rev_before;
         sync_text_editing_flag_value(guard.is_text_editing_active());
         sync_scene3d_camera_dragging_flag(
             guard.scene3d_camera_drag.is_some() || guard.scene3d_gizmo_drag.is_some(),
@@ -769,6 +779,7 @@ pub fn dispatch_pointer_event_pencil(
             vp_before != vp_after,
             pixel_before != pixel_after,
             ending_stroke && guard.active_doc().active_stroke.is_none(),
+            actions_changed,
         )
     };
     if viewport_changed {
@@ -783,8 +794,13 @@ pub fn dispatch_pointer_event_pencil(
         }
         if should_wake_ui {
             // The native canvas consumes pixel revisions directly. Defer only
-            // the completed stroke's UI snapshot, never a tool/overlay event.
-            if stroke_ended && !overlay_changed && !viewport_changed && frame_stats::has_clock() {
+            // the completed stroke's UI snapshot, never a tool/overlay/actions event.
+            if stroke_ended
+                && !overlay_changed
+                && !viewport_changed
+                && !actions_changed
+                && frame_stats::has_clock()
+            {
                 FRAME_REQUESTS.fetch_or(FRAME_STROKE, Ordering::Release);
             } else {
                 wake_engine();

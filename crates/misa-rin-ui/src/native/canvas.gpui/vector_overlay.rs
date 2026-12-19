@@ -1,5 +1,5 @@
 use super::overlay_model::OverlayData;
-use super::{CanvasState, RULER_SIZE};
+use super::{CanvasState, ResolvedCursor, RULER_SIZE, VectorCursorKind};
 use bern_gpui::gpui::{
     self, App, Bounds, ContentMask, Corners, FillOptions, FillRule, Hsla, LineCap, LineJoin,
     PathBuilder, PathStyle, Pixels, Point, Rgba, StrokeOptions, TextAlign, TextRun, Window, fill,
@@ -248,6 +248,7 @@ fn fill_and_stroke_square(
 
 pub(super) fn paint_vector_overlays_and_cursor(
     st: &CanvasState,
+    cursor: ResolvedCursor,
     bounds: Bounds<Pixels>,
     vw: f64,
     vh: f64,
@@ -264,7 +265,14 @@ pub(super) fn paint_vector_overlays_and_cursor(
     window.with_content_mask(Some(ContentMask { bounds: paint_bounds }), |window| {
         if let Some(ref ov) = st.overlay {
             paint_overlay_layers(st, ov, origin, vw, vh, window);
-            paint_canvas_cursor(st, ov, origin, vw, vh, window);
+        }
+        if let ResolvedCursor::Vector {
+            kind,
+            pos: Some((vx, vy)),
+            diameter,
+        } = cursor
+        {
+            paint_canvas_cursor(kind, vx, vy, diameter, origin, window);
         }
     });
 }
@@ -1315,61 +1323,46 @@ fn paint_overlay_layers(
 }
 
 fn paint_canvas_cursor(
-    st: &CanvasState,
-    ov: &OverlayData,
+    kind: VectorCursorKind,
+    vx: f64,
+    vy: f64,
+    diameter: f64,
     origin: Point<Pixels>,
-    vw: f64,
-    vh: f64,
     window: &mut Window,
 ) {
-    if st.view_panning || st.view_rotating || st.space_pressed {
-        return;
-    }
-    let cursor_view_pos = st.hover_view_pos.filter(|_| !ov.cursor_resizing).or_else(|| {
-        if ov.cursor_visible {
-            Some(st.canvas_to_view(ov.cursor_x, ov.cursor_y, vw, vh))
-        } else {
-            None
-        }
-    });
-    let Some((vx, vy)) = cursor_view_pos else {
-        return;
-    };
+    match kind {
+        VectorCursorKind::Brush => {
+            let screen_diam = if diameter.is_finite() && diameter > 0.0 {
+                diameter
+            } else {
+                1.0
+            };
+            let r = (screen_diam * 0.5).max(0.5);
+            let outer_r = r + 1.0;
+            let inner_r = (r - 1.0).max(0.0);
 
-    if ov.cursor_kind == "brush" {
-        let z = st.zoom.max(0.05);
-        let screen_diam = if ov.cursor_diameter.is_finite() && ov.cursor_diameter > 0.0 {
-            ov.cursor_diameter * z
-        } else {
-            1.0
-        };
-        let r = (screen_diam * 0.5).max(0.5);
-        let outer_r = r + 1.0;
-        let inner_r = (r - 1.0).max(0.0);
-
-        stroke_circle(window, origin, vx, vy, outer_r, 1.0, rgba(1.0, 1.0, 1.0, 0.96));
-        stroke_circle(window, origin, vx, vy, r, 1.0, rgba(0.0, 0.0, 0.0, 0.96));
-        if inner_r > 0.5 {
-            stroke_circle(window, origin, vx, vy, inner_r, 1.0, rgba(1.0, 1.0, 1.0, 0.96));
-        } else {
-            fill_rect(window, origin, vx - 0.5, vy - 0.5, 1.0, 1.0, rgba(1.0, 1.0, 1.0, 0.96));
+            stroke_circle(window, origin, vx, vy, outer_r, 1.0, rgba(1.0, 1.0, 1.0, 0.96));
+            stroke_circle(window, origin, vx, vy, r, 1.0, rgba(0.0, 0.0, 0.0, 0.96));
+            if inner_r > 0.5 {
+                stroke_circle(window, origin, vx, vy, inner_r, 1.0, rgba(1.0, 1.0, 1.0, 0.96));
+            } else {
+                fill_rect(window, origin, vx - 0.5, vy - 0.5, 1.0, 1.0, rgba(1.0, 1.0, 1.0, 0.96));
+            }
         }
-    } else if matches!(
-        ov.cursor_kind.as_str(),
-        "crosshair" | "eyedropper" | "bucket" | "wand"
-    ) {
-        let gap = 3.0;
-        let arm = 10.0;
-        for (color, w) in [
-            (rgba(0.0, 0.0, 0.0, 0.78), 2.5_f32),
-            (rgba(1.0, 1.0, 1.0, 0.96), 1.1_f32),
-        ] {
-            stroke_line(window, origin, vx - arm, vy, vx - gap, vy, w, LineCap::Butt, color);
-            stroke_line(window, origin, vx + gap, vy, vx + arm, vy, w, LineCap::Butt, color);
-            stroke_line(window, origin, vx, vy - arm, vx, vy - gap, w, LineCap::Butt, color);
-            stroke_line(window, origin, vx, vy + gap, vx, vy + arm, w, LineCap::Butt, color);
+        VectorCursorKind::Crosshair => {
+            let gap = 3.0;
+            let arm = 10.0;
+            for (color, w) in [
+                (rgba(0.0, 0.0, 0.0, 0.78), 2.5_f32),
+                (rgba(1.0, 1.0, 1.0, 0.96), 1.1_f32),
+            ] {
+                stroke_line(window, origin, vx - arm, vy, vx - gap, vy, w, LineCap::Butt, color);
+                stroke_line(window, origin, vx + gap, vy, vx + arm, vy, w, LineCap::Butt, color);
+                stroke_line(window, origin, vx, vy - arm, vx, vy - gap, w, LineCap::Butt, color);
+                stroke_line(window, origin, vx, vy + gap, vx, vy + arm, w, LineCap::Butt, color);
+            }
+            fill_circle(window, origin, vx, vy, 1.25, rgba(1.0, 1.0, 1.0, 0.96));
         }
-        fill_circle(window, origin, vx, vy, 1.25, rgba(1.0, 1.0, 1.0, 0.96));
     }
 }
 

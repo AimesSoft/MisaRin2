@@ -254,23 +254,23 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 [[package]]
 name = "bern"
 version = "0.7.1"
-source = "git+https://github.com/NoDoFes/Bern.git?rev=bfff7d5cb57ed7aa5d91b543b9d75055ae477bd7#bfff7d5cb57ed7aa5d91b543b9d75055ae477bd7"
+source = "git+https://github.com/NoDoFes/Bern.git?rev=b4ed5cbae0659362b70656801c72b966841f9999#b4ed5cbae0659362b70656801c72b966841f9999"
 dependencies = [
  "bern-command",
  "bern-macros",
  "bern-media",
- "bern-protocol",
+ "bern-protocol 0.7.1 (git+https://github.com/NoDoFes/Bern.git?rev=b4ed5cbae0659362b70656801c72b966841f9999)",
  "bern-runtime",
- "bern-script",
+ "bern-script 0.7.1 (git+https://github.com/NoDoFes/Bern.git?rev=b4ed5cbae0659362b70656801c72b966841f9999)",
  "chrono",
 ]
 
 [[package]]
 name = "bern-command"
 version = "0.7.1"
-source = "git+https://github.com/NoDoFes/Bern.git?rev=bfff7d5cb57ed7aa5d91b543b9d75055ae477bd7#bfff7d5cb57ed7aa5d91b543b9d75055ae477bd7"
+source = "git+https://github.com/NoDoFes/Bern.git?rev=b4ed5cbae0659362b70656801c72b966841f9999#b4ed5cbae0659362b70656801c72b966841f9999"
 dependencies = [
- "bern-protocol",
+ "bern-protocol 0.7.1 (git+https://github.com/NoDoFes/Bern.git?rev=b4ed5cbae0659362b70656801c72b966841f9999)",
  "block2",
  "dispatch2",
  "keyring",
@@ -294,9 +294,9 @@ dependencies = [
 [[package]]
 name = "bern-ir"
 version = "0.7.1"
-source = "git+https://github.com/NoDoFes/Bern.git?rev=bfff7d5cb57ed7aa5d91b543b9d75055ae477bd7#bfff7d5cb57ed7aa5d91b543b9d75055ae477bd7"
+source = "git+https://github.com/NoDoFes/Bern.git?rev=b4ed5cbae0659362b70656801c72b966841f9999#b4ed5cbae0659362b70656801c72b966841f9999"
 dependencies = [
- "bern-protocol",
+ "bern-protocol 0.7.1 (git+https://github.com/NoDoFes/Bern.git?rev=b4ed5cbae0659362b70656801c72b966841f9999)",
  "serde",
  "serde_json",
 ]
@@ -304,10 +304,10 @@ dependencies = [
 [[package]]
 name = "bern-macros"
 version = "0.7.1"
-source = "git+https://github.com/NoDoFes/Bern.git?rev=bfff7d5cb57ed7aa5d91b543b9d75055ae477bd7#bfff7d5cb57ed7aa5d91b543b9d75055ae477bd7"
+source = "git+https://github.com/NoDoFes/Bern.git?rev=b4ed5cbae0659362b70656801c72b966841f9999#b4ed5cbae0659362b70656801c72b966841f9999"
 dependencies = [
  "bern-ir",
- "bern-protocol",
+ "bern-protocol 0.7.1 (git+https://github.com/NoDoFes/Bern.git?rev=b4ed5cbae0659362b70656801c72b966841f9999)",
  "bern-syntax",
  "proc-macro2",
  "quote",
@@ -318,9 +318,18 @@ dependencies = [
 [[package]]
 name = "bern-media"
 version = "0.7.1"
-source = "git+https://github.com/NoDoFes/Bern.git?rev=bfff7d5cb57ed7aa5d91b543b9d75055ae477bd7#bfff7d5cb57ed7aa5d91b543b9d75055ae477bd7"
+source = "git+https://github.com/NoDoFes/Bern.git?rev=b4ed5cbae0659362b70656801c72b966841f9999#b4ed5cbae0659362b70656801c72b966841f9999"
 dependencies = [
- "bern-protocol",
+ "bern-protocol 0.7.1 (git+https://github.com/NoDoFes/Bern.git?rev=b4ed5cbae0659362b70656801c72b966841f9999)",
+]
+
+[[package]]
+name = "bern-protocol"
+version = "0.7.1"
+source = "git+https://github.com/NoDoFes/Bern.git?rev=b4ed5cbae0659362b70656801c72b966841f9999#b4ed5cbae0659362b70656801c72b966841f9999"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -335,9 +344,20 @@ dependencies = [
 [[package]]
 name = "bern-runtime"
 version = "0.7.1"
-source = "git+https://github.com/NoDoFes/Bern.git?rev=bfff7d5cb57ed7aa5d91b543b9d75055ae477bd7#bfff7d5cb57ed7aa5d91b543b9d75055ae477bd7"
+source = "git+https://github.com/NoDoFes/Bern.git?rev=b4ed5cbae0659362b70656801c72b966841f9999#b4ed5cbae0659362b70656801c72b966841f9999"
 dependencies = [
- "bern-protocol",
+ "bern-protocol 0.7.1 (git+https://github.com/NoDoFes/Bern.git?rev=b4ed5cbae0659362b70656801c72b966841f9999)",
+]
+
+[[package]]
+name = "bern-script"
+version = "0.7.1"
+source = "git+https://github.com/NoDoFes/Bern.git?rev=b4ed5cbae0659362b70656801c72b966841f9999#b4ed5cbae0659362b70656801c72b966841f9999"
+dependencies = [
+ "bern-protocol 0.7.1 (git+https://github.com/NoDoFes/Bern.git?rev=b4ed5cbae0659362b70656801c72b966841f9999)",
+ "cc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -345,7 +365,7 @@ name = "bern-script"
 version = "0.7.1"
 source = "git+https://github.com/NoDoFes/Bern.git?rev=bfff7d5cb57ed7aa5d91b543b9d75055ae477bd7#bfff7d5cb57ed7aa5d91b543b9d75055ae477bd7"
 dependencies = [
- "bern-protocol",
+ "bern-protocol 0.7.1 (git+https://github.com/NoDoFes/Bern.git?rev=bfff7d5cb57ed7aa5d91b543b9d75055ae477bd7)",
  "cc",
  "serde",
  "serde_json",
@@ -354,10 +374,10 @@ dependencies = [
 [[package]]
 name = "bern-syntax"
 version = "0.7.1"
-source = "git+https://github.com/NoDoFes/Bern.git?rev=bfff7d5cb57ed7aa5d91b543b9d75055ae477bd7#bfff7d5cb57ed7aa5d91b543b9d75055ae477bd7"
+source = "git+https://github.com/NoDoFes/Bern.git?rev=b4ed5cbae0659362b70656801c72b966841f9999#b4ed5cbae0659362b70656801c72b966841f9999"
 dependencies = [
  "bern-media",
- "bern-protocol",
+ "bern-protocol 0.7.1 (git+https://github.com/NoDoFes/Bern.git?rev=b4ed5cbae0659362b70656801c72b966841f9999)",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -1366,7 +1386,7 @@ dependencies = [
  "aimes-plugin-mirror-client",
  "base64 0.22.1",
  "bern",
- "bern-script",
+ "bern-script 0.7.1 (git+https://github.com/NoDoFes/Bern.git?rev=bfff7d5cb57ed7aa5d91b543b9d75055ae477bd7)",
  "cc",
  "ed25519-dalek",
  "image",

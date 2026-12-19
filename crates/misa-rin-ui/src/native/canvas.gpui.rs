@@ -7,12 +7,13 @@ use bern_gpui::gpui::{
     self, Bounds, ClipboardItem, Corners, CursorStyle, DispatchPhase, FocusHandle, HitboxBehavior,
     InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, Modifiers,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, PinchEvent, Pixels, ScrollDelta, ScrollEvent, Styled as _, TouchPhase,
-    Window, div, point, px, size,
+    ParentElement as _, PinchEvent, Pixels, ScrollDelta, ScrollEvent, StylusDevice, StylusPhase,
+    Styled as _, TouchPhase, Window, div, point, px, size,
 };
 use misa_rin_core::core_state::{
-    DEVICE_MOUSE, GESTURE_PINCH_PAN_ROTATE, MOD_ALT, MOD_CTRL, MOD_META, MOD_SECONDARY, MOD_SHIFT,
-    MOD_SPACE, POINTER_CANCEL, POINTER_DOWN, POINTER_HOVER, POINTER_MOVE, POINTER_UP,
+    DEVICE_MOUSE, DEVICE_STYLUS, DEVICE_STYLUS_ERASER, GESTURE_PINCH_PAN_ROTATE, MOD_ALT, MOD_CTRL,
+    MOD_META, MOD_SECONDARY, MOD_SHIFT, MOD_SPACE, POINTER_CANCEL, POINTER_DOWN, POINTER_HOVER,
+    POINTER_MOVE, POINTER_UP,
 };
 use misa_rin_core::native_bridge;
 use misa_rin_core::text_editor::{
@@ -85,6 +86,58 @@ fn local_pos(bounds: Bounds<Pixels>, pos: gpui::Point<Pixels>) -> (f64, f64) {
     )
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PointerDetails {
+    pressure: f64,
+    tilt_x: f64,
+    tilt_y: f64,
+    rotation_deg: f64,
+    device: u32,
+    is_stylus: bool,
+    phase: Option<StylusPhase>,
+}
+
+impl PointerDetails {
+    fn from_sample(sample: gpui::StylusSample) -> Self {
+        match sample.device {
+            StylusDevice::Pen | StylusDevice::Eraser => Self {
+                pressure: f64::from(sample.pressure).clamp(0.0, 1.0),
+                tilt_x: f64::from(sample.tilt_x).clamp(-1.0, 1.0),
+                tilt_y: f64::from(sample.tilt_y).clamp(-1.0, 1.0),
+                rotation_deg: f64::from(sample.rotation_deg),
+                device: if sample.device == StylusDevice::Eraser {
+                    DEVICE_STYLUS_ERASER
+                } else {
+                    DEVICE_STYLUS
+                },
+                is_stylus: true,
+                phase: Some(sample.phase),
+            },
+            StylusDevice::Mouse => Self {
+                pressure: 1.0,
+                tilt_x: 0.0,
+                tilt_y: 0.0,
+                rotation_deg: 0.0,
+                device: DEVICE_MOUSE,
+                is_stylus: false,
+                phase: None,
+            },
+        }
+    }
+
+    fn from_window(window: &Window) -> Self {
+        Self::from_sample(window.stylus_sample())
+    }
+
+    fn is_proximity_end(self) -> bool {
+        self.is_stylus
+            && matches!(
+                self.phase,
+                Some(StylusPhase::ProximityOut | StylusPhase::Cancel)
+            )
+    }
+}
+
 enum DesiredCursor {
     Hidden,
     Style(CursorStyle),
@@ -149,6 +202,9 @@ pub(self) struct CanvasState {
     last_text_session_seq: u64,
     last_text_caret_rev: u64,
     backend_reported: bool,
+    ruler_top_image: Option<std::sync::Arc<gpui::RenderImage>>,
+    ruler_left_image: Option<std::sync::Arc<gpui::RenderImage>>,
+    ruler_cache_key: Option<vector_overlay::RulerCacheKey>,
 }
 
 impl CanvasState {
@@ -208,6 +264,9 @@ impl CanvasState {
             last_text_session_seq: 0,
             last_text_caret_rev: 0,
             backend_reported: false,
+            ruler_top_image: None,
+            ruler_left_image: None,
+            ruler_cache_key: None,
         }
     }
 
@@ -921,8 +980,8 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
             let paint_h = (vh - RULER_SIZE).max(1.0);
             let scale = (window.scale_factor() as f64).max(1.0);
 
-            // 1. Frame tick, viewport sync, spray tick, dirty BGRA8 pull & composite RenderImage
-            let (render_img, desired_cursor, schedule_ants, schedule_caret, request_raf, focus_for_text) = {
+            // 1. Frame tick, viewport sync, spray tick, dirty BGRA8 pull & tiled composite RenderImage
+            let (render_tiles, desired_cursor, schedule_ants, schedule_caret, request_raf, focus_for_text) = {
                 let mut st = state_paint.borrow_mut();
                 let ts = st.now_ms();
                 native_bridge::frame_tick(ts);
@@ -959,9 +1018,9 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     ref mut compositor,
                     ..
                 } = *st;
-                let img = compositor.ensure_render_image(source, &params, window);
+                let tiles = compositor.ensure_tiles(source, &params, window);
                 let cursor = st.desired_paint_cursor();
-                (img, cursor, ants_active, needs_caret_blink, spraying, needs_text_focus)
+                (tiles, cursor, ants_active, needs_caret_blink, spraying, needs_text_focus)
             };
 
             if focus_for_text && let Some(ref fh) = focus_handle {
@@ -983,13 +1042,24 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                 DesiredCursor::Style(style) => window.set_cursor_style(style, &paint_hitbox),
             }
 
-            // 3. Paint composited viewport image (clipped to paint_bounds)
-            if let Some(img) = render_img {
+            // 3. Paint cached composited viewport tiles (clipped to paint_bounds)
+            for tile in render_tiles {
+                let tile_origin = point(
+                    paint_bounds.origin.x + px(tile.x as f32 / scale as f32),
+                    paint_bounds.origin.y + px(tile.y as f32 / scale as f32),
+                );
+                let tile_bounds = Bounds::new(
+                    tile_origin,
+                    size(
+                        px(tile.w as f32 / scale as f32),
+                        px(tile.h as f32 / scale as f32),
+                    ),
+                );
                 let _ = window.paint_image(
-                    paint_bounds,
-                    paint_bounds,
+                    tile_bounds,
+                    tile_bounds,
                     Corners::default(),
-                    img,
+                    tile.image,
                     0,
                     false,
                 );
@@ -997,9 +1067,9 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
 
             // 4. Paint crisp screen-space vector overlays, cursor, and 18px studio rulers
             {
-                let st = state_paint.borrow();
+                let mut st = state_paint.borrow_mut();
                 vector_overlay::paint_vector_overlays_and_cursor(&st, bounds, vw, vh, window);
-                vector_overlay::paint_rulers(&st, bounds, vw, vh, window, cx);
+                vector_overlay::paint_rulers(&mut st, bounds, vw, vh, window);
             }
 
             // 5. Mouse down listener
@@ -1011,6 +1081,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     if phase != DispatchPhase::Bubble || !hitbox.is_hovered(window) {
                         return;
                     }
+                    let pointer = PointerDetails::from_window(window);
                     let (lx, ly) = local_pos(bounds, event.position);
                     if lx < RULER_SIZE || ly < RULER_SIZE {
                         return;
@@ -1093,14 +1164,15 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     st.active_button = Some(event.button);
                     st.active_drawing = true;
 
-                    let changed = native_bridge::dispatch_pointer_event(
+                    let changed = native_bridge::dispatch_pointer_event_ext(
                         POINTER_DOWN,
                         cx_pos,
                         cy_pos,
-                        1.0,
-                        0.0,
-                        0.0,
-                        DEVICE_MOUSE,
+                        pointer.pressure,
+                        pointer.tilt_x,
+                        pointer.tilt_y,
+                        pointer.rotation_deg,
+                        pointer.device,
                         mods,
                         ts,
                     );
@@ -1124,9 +1196,33 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     if phase != DispatchPhase::Bubble {
                         return;
                     }
+                    let pointer = PointerDetails::from_window(window);
                     let (lx, ly) = local_pos(bounds, event.position);
                     let mut st = state.borrow_mut();
                     st.modifiers = modifiers_to_core_bits(event.modifiers);
+
+                    if pointer.is_proximity_end() && st.active_button.is_none() {
+                        if st.hover_view_pos.is_some() || st.hover_canvas_pos.is_some() {
+                            st.hover_view_pos = None;
+                            st.hover_canvas_pos = None;
+                            let ts = st.now_ms();
+                            let _ = native_bridge::dispatch_pointer_event_ext(
+                                POINTER_CANCEL,
+                                0.0,
+                                0.0,
+                                0.0,
+                                pointer.tilt_x,
+                                pointer.tilt_y,
+                                pointer.rotation_deg,
+                                pointer.device,
+                                0,
+                                ts,
+                            );
+                            st.sync_overlay_if_dirty(false);
+                            window.refresh();
+                        }
+                        return;
+                    }
 
                     // Active drag path (continues cleanly outside widget bounds)
                     if let Some(active_btn) = st.active_button {
@@ -1158,19 +1254,36 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                                     .unwrap_or_else(|| st.view_to_canvas(lx, ly, vw, vh));
                                 let ts = st.now_ms();
                                 let mods = st.current_modifiers();
-                                if native_bridge::dispatch_pointer_event(
+                                if native_bridge::dispatch_pointer_event_ext(
                                     POINTER_UP,
                                     cx_pos,
                                     cy_pos,
                                     0.0,
-                                    0.0,
-                                    0.0,
-                                    DEVICE_MOUSE,
+                                    pointer.tilt_x,
+                                    pointer.tilt_y,
+                                    pointer.rotation_deg,
+                                    pointer.device,
                                     mods,
                                     ts,
                                 ) {
                                     st.sync_from_bridge(false);
                                     let _ = st.sync_text_editing_state();
+                                }
+                                if pointer.is_proximity_end() {
+                                    st.hover_view_pos = None;
+                                    st.hover_canvas_pos = None;
+                                    let _ = native_bridge::dispatch_pointer_event_ext(
+                                        POINTER_CANCEL,
+                                        0.0,
+                                        0.0,
+                                        0.0,
+                                        pointer.tilt_x,
+                                        pointer.tilt_y,
+                                        pointer.rotation_deg,
+                                        pointer.device,
+                                        0,
+                                        ts,
+                                    );
                                 }
                             } else {
                                 st.last_contact_canvas_pos = None;
@@ -1237,14 +1350,15 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                             st.hover_canvas_pos = Some((cx_pos, cy_pos));
                             st.last_contact_canvas_pos = Some((cx_pos, cy_pos));
                             let ts = st.now_ms();
-                            let _ = native_bridge::dispatch_pointer_event(
+                            let _ = native_bridge::dispatch_pointer_event_ext(
                                 POINTER_MOVE,
                                 cx_pos,
                                 cy_pos,
-                                1.0,
-                                0.0,
-                                0.0,
-                                DEVICE_MOUSE,
+                                pointer.pressure,
+                                pointer.tilt_x,
+                                pointer.tilt_y,
+                                pointer.rotation_deg,
+                                pointer.device,
                                 mods,
                                 ts,
                             );
@@ -1261,14 +1375,15 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                         st.hover_canvas_pos = st.hover_view_pos.map(|_| (cx_pos, cy_pos));
                         let mods = st.current_modifiers();
                         let ts = st.now_ms();
-                        let _ = native_bridge::dispatch_pointer_event(
+                        let _ = native_bridge::dispatch_pointer_event_ext(
                             POINTER_HOVER,
                             cx_pos,
                             cy_pos,
                             0.0,
-                            0.0,
-                            0.0,
-                            DEVICE_MOUSE,
+                            pointer.tilt_x,
+                            pointer.tilt_y,
+                            pointer.rotation_deg,
+                            pointer.device,
                             mods,
                             ts,
                         );
@@ -1278,14 +1393,15 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                         st.hover_view_pos = None;
                         st.hover_canvas_pos = None;
                         let ts = st.now_ms();
-                        let _ = native_bridge::dispatch_pointer_event(
+                        let _ = native_bridge::dispatch_pointer_event_ext(
                             POINTER_CANCEL,
                             0.0,
                             0.0,
                             0.0,
-                            0.0,
-                            0.0,
-                            DEVICE_MOUSE,
+                            pointer.tilt_x,
+                            pointer.tilt_y,
+                            pointer.rotation_deg,
+                            pointer.device,
                             0,
                             ts,
                         );
@@ -1302,6 +1418,7 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     if phase != DispatchPhase::Bubble {
                         return;
                     }
+                    let pointer = PointerDetails::from_window(window);
                     let mut st = state.borrow_mut();
                     let Some(active_btn) = st.active_button else {
                         return;
@@ -1352,14 +1469,15 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
                     }
                     let (cx_pos, cy_pos) = st.view_to_canvas(lx, ly, vw, vh);
                     let ts = st.now_ms();
-                    if native_bridge::dispatch_pointer_event(
+                    if native_bridge::dispatch_pointer_event_ext(
                         POINTER_UP,
                         cx_pos,
                         cy_pos,
                         0.0,
-                        0.0,
-                        0.0,
-                        DEVICE_MOUSE,
+                        pointer.tilt_x,
+                        pointer.tilt_y,
+                        pointer.rotation_deg,
+                        pointer.device,
                         mods,
                         ts,
                     ) {
@@ -1541,4 +1659,68 @@ pub fn render(props: Props, _actions: Actions, theme: Theme) -> impl IntoElement
         container = container.track_focus(fh);
     }
     container.child(canvas_el)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(device: StylusDevice, phase: StylusPhase) -> gpui::StylusSample {
+        gpui::StylusSample {
+            device,
+            phase,
+            pressure: 0.6,
+            tilt_x: 0.25,
+            tilt_y: -0.5,
+            rotation_deg: 45.0,
+            distance: 0.3,
+        }
+    }
+
+    #[test]
+    fn pen_sample_carries_clamped_pressure_tilt_and_rotation() {
+        let mut s = sample(StylusDevice::Pen, StylusPhase::Move);
+        s.pressure = 1.5;
+        s.tilt_x = -2.0;
+        s.tilt_y = 0.5;
+        let details = PointerDetails::from_sample(s);
+        assert_eq!(details.pressure, 1.0);
+        assert_eq!(details.tilt_x, -1.0);
+        assert_eq!(details.tilt_y, 0.5);
+        assert_eq!(details.rotation_deg, 45.0);
+        assert_eq!(details.device, DEVICE_STYLUS);
+        assert!(details.is_stylus);
+        assert_eq!(details.phase, Some(StylusPhase::Move));
+        assert!(!details.is_proximity_end());
+    }
+
+    #[test]
+    fn eraser_and_mouse_samples_map_to_their_devices() {
+        let eraser = PointerDetails::from_sample(sample(StylusDevice::Eraser, StylusPhase::Down));
+        assert_eq!(eraser.device, DEVICE_STYLUS_ERASER);
+        assert!(eraser.is_stylus);
+
+        let mouse = PointerDetails::from_sample(sample(StylusDevice::Mouse, StylusPhase::Hover));
+        assert_eq!(mouse.device, DEVICE_MOUSE);
+        assert_eq!(mouse.pressure, 1.0);
+        assert_eq!(mouse.tilt_x, 0.0);
+        assert_eq!(mouse.tilt_y, 0.0);
+        assert_eq!(mouse.rotation_deg, 0.0);
+        assert!(!mouse.is_stylus);
+        assert_eq!(mouse.phase, None);
+    }
+
+    #[test]
+    fn only_stylus_proximity_out_and_cancel_end_proximity() {
+        for phase in [StylusPhase::ProximityOut, StylusPhase::Cancel] {
+            let pen = PointerDetails::from_sample(sample(StylusDevice::Pen, phase));
+            assert!(pen.is_proximity_end());
+        }
+        for phase in [StylusPhase::Hover, StylusPhase::Down, StylusPhase::Move, StylusPhase::Up] {
+            let pen = PointerDetails::from_sample(sample(StylusDevice::Pen, phase));
+            assert!(!pen.is_proximity_end());
+        }
+        let mouse = PointerDetails::from_sample(sample(StylusDevice::Mouse, StylusPhase::ProximityOut));
+        assert!(!mouse.is_proximity_end());
+    }
 }

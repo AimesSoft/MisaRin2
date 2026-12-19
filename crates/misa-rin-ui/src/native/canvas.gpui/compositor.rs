@@ -558,6 +558,10 @@ struct CachedTile {
     y: u32,
     w: u32,
     h: u32,
+    /// Persistent locally-composited pixels for this tile so a stroke only
+    /// repaints the dirty sub-rectangle instead of re-rasterizing all 256x256
+    /// pixels with floating-point inverse transforms.
+    buf: Vec<u8>,
     image: Arc<gpui::RenderImage>,
 }
 
@@ -625,51 +629,64 @@ impl ViewportCompositor {
         let expected_tiles = (cols as usize).saturating_mul(rows as usize);
         let base_changed = self.base_key != Some(base_key);
         let grid_changed = self.tiles.len() != expected_tiles;
-        let all_dirty = base_changed || grid_changed;
+        let rebuild_grid = base_changed || grid_changed;
 
         let mut dirty_flags = vec![false; expected_tiles];
-        if all_dirty {
+        let mut dirty_full = false;
+        let mut dirty_screen_rect = None;
+        if rebuild_grid {
             dirty_flags.fill(true);
+            dirty_full = true;
         } else if let Some((rect, full)) = dirty {
             if full {
                 dirty_flags.fill(true);
+                dirty_full = true;
             } else if let Some((rx, ry, rw, rh)) = rect {
                 if let Some((sx0, sy0, sx1, sy1)) =
                     dirty_output_rect(p, out_w, out_h, rx, ry, rw, rh)
                 {
-                    mark_dirty_tile_flags(
-                        &mut dirty_flags,
-                        cols,
-                        rows,
-                        sx0,
-                        sy0,
-                        sx1,
-                        sy1,
-                    );
+                    dirty_screen_rect = Some((sx0, sy0, sx1, sy1));
+                    mark_dirty_tile_flags(&mut dirty_flags, cols, rows, sx0, sy0, sx1, sy1);
                 }
             }
         }
 
-        if all_dirty && (base_changed || grid_changed) {
+        if rebuild_grid {
             for old in self.tiles.drain(..) {
                 let _ = window.drop_image(old.image);
             }
             self.base_key = Some(base_key);
-        }
-
-        if all_dirty && self.tiles.is_empty() && expected_tiles > 0 {
-            // Rebuild the tile grid in row-major order.
             for row in 0..rows {
                 for col in 0..cols {
                     let x = col * TILE_SIZE;
                     let y = row * TILE_SIZE;
                     let w = (out_w - x).min(TILE_SIZE);
                     let h = (out_h - y).min(TILE_SIZE);
-                    let buf = self.rasterize_tile(source, p, out_w, out_h, x, y, w, h);
-                    let Some(image) = bern_gpui::bgra_render_image(w, h, buf) else {
+                    let mut buf = vec![0u8; w as usize * h as usize * 4];
+                    Self::render_tile_region(
+                        source,
+                        p,
+                        out_w,
+                        out_h,
+                        x,
+                        y,
+                        w,
+                        h,
+                        &mut buf,
+                        (0, 0, w, h),
+                        true,
+                    );
+                    let Some(image) = bern_gpui::bgra_render_image(w, h, buf.clone()) else {
                         continue;
                     };
-                    self.tiles.push(CachedTile { x, y, w, h, image });
+                    self.tiles.push(CachedTile {
+                        x,
+                        y,
+                        w,
+                        h,
+                        buf,
+                        image,
+                    });
                 }
             }
         } else {
@@ -683,18 +700,43 @@ impl ViewportCompositor {
                 let y = row as u32 * TILE_SIZE;
                 let w = (out_w - x).min(TILE_SIZE);
                 let h = (out_h - y).min(TILE_SIZE);
-                let buf = self.rasterize_tile(source, p, out_w, out_h, x, y, w, h);
-                let Some(image) = bern_gpui::bgra_render_image(w, h, buf) else {
+                let Some(tile) = self.tiles.get_mut(idx) else {
                     continue;
                 };
-                if let Some(tile) = self.tiles.get_mut(idx) {
-                    let old = std::mem::replace(&mut tile.image, image);
-                    tile.x = x;
-                    tile.y = y;
-                    tile.w = w;
-                    tile.h = h;
-                    let _ = window.drop_image(old);
+                if tile.x != x || tile.y != y || tile.w != w || tile.h != h {
+                    continue;
                 }
+                let region = if dirty_full || dirty_screen_rect.is_none() {
+                    (0, 0, w, h)
+                } else {
+                    let (sx0, sy0, sx1, sy1) = dirty_screen_rect.unwrap();
+                    let ix0 = sx0.max(x);
+                    let iy0 = sy0.max(y);
+                    let ix1 = sx1.min(x + w);
+                    let iy1 = sy1.min(y + h);
+                    if ix0 >= ix1 || iy0 >= iy1 {
+                        continue;
+                    }
+                    (ix0 - x, iy0 - y, ix1 - ix0, iy1 - iy0)
+                };
+                Self::render_tile_region(
+                    source,
+                    p,
+                    out_w,
+                    out_h,
+                    x,
+                    y,
+                    w,
+                    h,
+                    &mut tile.buf,
+                    region,
+                    dirty_full,
+                );
+                let Some(image) = bern_gpui::bgra_render_image(w, h, tile.buf.clone()) else {
+                    continue;
+                };
+                let old = std::mem::replace(&mut tile.image, image);
+                let _ = window.drop_image(old);
             }
         }
 
@@ -710,8 +752,8 @@ impl ViewportCompositor {
             .collect()
     }
 
-    fn rasterize_tile(
-        &self,
+    #[allow(clippy::too_many_arguments)]
+    fn render_tile_region(
         source: &mut SourceCanvasCache,
         p: &CompositeParams,
         out_w: u32,
@@ -720,10 +762,12 @@ impl ViewportCompositor {
         ty: u32,
         tw: u32,
         th: u32,
-    ) -> Vec<u8> {
+        buf: &mut [u8],
+        region: (u32, u32, u32, u32),
+        fill_backdrop: bool,
+    ) {
         let tile_w_us = tw as usize;
         let tile_h_us = th as usize;
-        let mut buf = vec![0u8; tile_w_us * tile_h_us * 4];
 
         // 1. Backdrop & border colors (matching `gl_renderer.rs` / `canvas.gtk.rs`)
         let canvas_gray = (p.dark_canvas_rgb & 0xFF) as u8;
@@ -739,15 +783,18 @@ impl ViewportCompositor {
             [198, 188, 188, 255]
         };
 
-        // Fast row-based backdrop fill
+        // Fast row-based backdrop fill for new/rebuilt tiles. Partial updates
+        // retain the already composited pixels outside the dirty region.
         let row_bytes = tile_w_us * 4;
-        for px in buf[..row_bytes].chunks_exact_mut(4) {
-            px.copy_from_slice(&backdrop_bgra);
-        }
-        for row in 1..tile_h_us {
-            let dst_start = row * row_bytes;
-            let (first, rest) = buf.split_at_mut(dst_start);
-            rest[..row_bytes].copy_from_slice(&first[..row_bytes]);
+        if fill_backdrop {
+            for px in buf[..row_bytes].chunks_exact_mut(4) {
+                px.copy_from_slice(&backdrop_bgra);
+            }
+            for row in 1..tile_h_us {
+                let dst_start = row * row_bytes;
+                let (first, rest) = buf.split_at_mut(dst_start);
+                rest[..row_bytes].copy_from_slice(&first[..row_bytes]);
+            }
         }
 
         let cw = p.canvas_w.max(1) as f64;
@@ -790,12 +837,17 @@ impl ViewportCompositor {
             max_bx = max_bx.max(bx);
             max_by = max_by.max(by);
         }
-        let x0 = (min_bx.floor() as isize).clamp(tx as isize, (tx + tw) as isize) as usize;
-        let y0 = (min_by.floor() as isize).clamp(ty as isize, (ty + th) as isize) as usize;
-        let x1 = (max_bx.ceil() as isize).clamp(tx as isize, (tx + tw) as isize) as usize;
-        let y1 = (max_by.ceil() as isize).clamp(ty as isize, (ty + th) as isize) as usize;
+        let (rx, ry, rw, rh) = region;
+        let region_x0 = tx.saturating_add(rx);
+        let region_y0 = ty.saturating_add(ry);
+        let region_x1 = region_x0.saturating_add(rw).min(tx + tw);
+        let region_y1 = region_y0.saturating_add(rh).min(ty + th);
+        let x0 = (min_bx.floor() as isize).clamp(region_x0 as isize, region_x1 as isize) as usize;
+        let y0 = (min_by.floor() as isize).clamp(region_y0 as isize, region_y1 as isize) as usize;
+        let x1 = (max_bx.ceil() as isize).clamp(region_x0 as isize, region_x1 as isize) as usize;
+        let y1 = (max_by.ceil() as isize).clamp(region_y0 as isize, region_y1 as isize) as usize;
         if x0 >= x1 || y0 >= y1 {
-            return buf;
+            return;
         }
 
         // Select filter tier & optional mip level for crisp downscaling
@@ -1032,8 +1084,6 @@ impl ViewportCompositor {
             row_cx += dcx_dy;
             row_cy += dcy_dy;
         }
-
-        buf
     }
 }
 

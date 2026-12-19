@@ -171,6 +171,7 @@
 
 - **Rust `1.100+`**（仓库已包含 `rust-toolchain.toml` 锁定 `1.100.1`，`rustup` 会自动拉取匹配工具链）
 - **`bern-cli`**（需与 `Cargo.toml` 中锁定的 `Bern` 提交一致）
+- **Linux GPUI（MD3E）的 Bern 依赖约束**：`Cargo.toml` 锁定的 Bern 提交必须同时包含 Linux **合成器负责 CSD 轮廓/阴影**、**数位笔 proximity 期间保持隐藏光标**与 **X11 XInput2 数位笔/橡皮擦 Stylus 映射及 Wacom Serial IDs proximity 处理**。不要回退到缺少 CSD 修复的 `b4ed5cb`、缺少隐藏光标修复的 `bfff7d5` 等单一分支提交，也不要让 `Cargo.lock` 残留旧的重复 Bern 修订。修改 Bern 版本后请运行 `bash scripts/check_gpui_linux_fixes.sh`（CI 也会执行）。
 - **Linux 额外系统依赖**（Ubuntu / Debian）：
   - **GTK 4 目标 (`linux`)**：
     ```bash
@@ -191,7 +192,8 @@ cd MisaRin2
 BERN_REV=$(sed -n '/^bern = /s/.*rev = "\([^"]*\)".*/\1/p' Cargo.toml)
 cargo install --locked --force --git https://github.com/AimesSoft/Bern.git --rev "$BERN_REV" bern-cli
 
-# 3. 校验工作空间与目标平台
+# 3. 校验工作空间与目标平台（并确认 Bern 含 Linux GPUI 边框/数位笔光标修复）
+bash scripts/check_gpui_linux_fixes.sh
 cargo check --workspace
 bern check --target macos   # 或 windows / linux / linux-qt / linux-md3e / macos-md3e / windows-md3e / web / ios / android
 
@@ -365,6 +367,7 @@ See [`docs/FEATURE_PARITY.md`](docs/FEATURE_PARITY.md) for the detailed feature 
 
 - **Rust `1.100+`** (pinned to `1.100.1` via `rust-toolchain.toml`)
 - **`bern-cli`** matching the `Bern` commit pinned in `Cargo.toml`
+- **Linux GPUI (MD3E) Bern dependency constraint**: the pinned Bern commit must contain the Linux **compositor-owned CSD outline/shadow** fix, the **hidden cursor preserved during stylus proximity** fix, and the **X11 XInput2 tablet pen/eraser Stylus mapping with Wacom Serial IDs proximity handling**. Do not revert to one-sided commits such as `b4ed5cb` (missing the CSD fix) or `bfff7d5` (missing the hidden-cursor fix), and do not leave stale duplicate Bern revisions in `Cargo.lock`. After changing the Bern revision, run `bash scripts/check_gpui_linux_fixes.sh` (also enforced in CI).
 - **Linux system libraries** (Ubuntu / Debian):
   - **GTK 4 target (`linux`)**:
     ```bash
@@ -385,7 +388,8 @@ cd MisaRin2
 BERN_REV=$(sed -n '/^bern = /s/.*rev = "\([^"]*\)".*/\1/p' Cargo.toml)
 cargo install --locked --force --git https://github.com/AimesSoft/Bern.git --rev "$BERN_REV" bern-cli
 
-# 3. Verify workspace and targets
+# 3. Verify workspace and targets (and that Bern includes the Linux GPUI frame/stylus-cursor fixes)
+bash scripts/check_gpui_linux_fixes.sh
 cargo check --workspace
 bern check --target macos   # or windows / linux / linux-qt / linux-md3e / macos-md3e / windows-md3e / web / ios / android
 

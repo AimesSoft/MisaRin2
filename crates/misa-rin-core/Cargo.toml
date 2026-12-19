@@ -30,7 +30,7 @@ ed25519-dalek = { version = "2", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
-bern-script = { git = "https://github.com/NoDoFes/Bern.git", rev = "bfff7d5cb57ed7aa5d91b543b9d75055ae477bd7", features = ["quickjs"] }
+bern-script = { git = "https://github.com/NoDoFes/Bern.git", rev = "dc8193ac85e99738b9b90abd3d1ac7d7e89e7d59", features = ["quickjs"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 rayon = "1.10"

@@ -128,7 +128,7 @@ pub fn desktop_inner_dock_column(
 }
 
 /// PC (`expanded`) side-by-side 2-column resizable darkroom dock (`画室/参考/动作` | `图层`).
-#[component]
+#[component(cached)]
 pub fn right_desktop_dock(
     app: misarin::Client,
     windows: AppWindows,

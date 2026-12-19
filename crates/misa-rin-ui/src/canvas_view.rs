@@ -45,6 +45,7 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                 NativeValue(name: stylus_pressure_enabled, value: app.canvas_controls.stylus_pressure_enabled)
                 NativeValue(name: dark_brightness, value: app.preferences.dark_brightness)
                 NativeValue(name: canvas_filter_mode, value: app.preferences.canvas_filter_mode_code)
+                NativeValue(name: space_held, value: draft.space_held)
 
                 NativeAction(
                     id: undo,

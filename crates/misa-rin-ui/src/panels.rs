@@ -21,7 +21,7 @@ use misa_rin_protocol::misarin::{
 
 /// Shared resizable desktop inner dock column (`画室 | 参考 | 动作`),
 /// reused by both default/CSP right dual-column dock and SAI2 left studio column.
-#[component]
+#[component(cached)]
 pub fn desktop_inner_dock_column(
     app: misarin::Client,
     windows: AppWindows,
@@ -128,6 +128,8 @@ pub fn desktop_inner_dock_column(
 }
 
 /// PC (`expanded`) side-by-side 2-column resizable darkroom dock (`画室/参考/动作` | `图层`).
+/// The two heavy columns are cached individually; leaving the split wrapper uncached
+/// avoids nesting cached views and keeps CSP layout cost aligned with SAI2.
 #[component]
 pub fn right_desktop_dock(
     app: misarin::Client,
@@ -1444,7 +1446,7 @@ fn sync_layer_opacity_watch(opacity_pct: i64, #[session] draft: StudioDraft) -> 
 /// - Blend mode (all 27 modes) + clip / alpha lock / lock toggles + precision scrub opacity track
 /// - Independent scrollable full-width draggable layer stack (34×26 thumbnails)
 /// - Fixed 28px bottom bare-icon CRUD bar (`+` / `复制` / `向下合并` / `填充` / `清空` / `栅格化` ... `🗑`)
-#[component]
+#[component(cached)]
 pub fn layers_panel_docked(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Stack(variant: dock_column) {

@@ -186,6 +186,8 @@ pub fn workspace_shortcuts(app: misarin::Client, #[session] draft: StudioDraft) 
             Shortcut(key: app.keymap.tool_text, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Text)
             Shortcut(key: app.keymap.tool_hand, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Hand)
             Shortcut(key: app.keymap.tool_rotate, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.select_tool(CanvasTool::Rotate)
+            // Hold Space -> temporary Hand pan on the canvas (released restores the previous tool).
+            Shortcut(key: "space", hold: draft.space_held, hold_after: 0.001, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !draft.layer_rename_open && !app.text_tool.session_active) => draft.space_held.set(false)
             Shortcut(key: app.keymap.pixel_grid, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.toggle_pixel_grid()
             Shortcut(key: app.keymap.grayscale, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.toggle_black_white_preview()
             Shortcut(key: app.keymap.mirror, enabled: app.active_dialog == DialogKind::None && !draft.command_palette_open && !draft.palette_dialog_open && !app.text_tool.session_active) => app.toggle_mirror_preview()
@@ -931,7 +933,7 @@ pub fn phone_workspace(
 
 /// Bottom 26px micro status bar matching r3/pc.png & r3/ipad.png:
 /// `{zoom}× · {w} × {h} px · {deg}°` | `历史 {u}/{r}` | FPS · frame interval · stroke latency | status notice | right bare `轮盘` `色卡` `双栏`.
-#[component]
+#[component(cached)]
 pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Stack(variant: status_strip, height: 26) {

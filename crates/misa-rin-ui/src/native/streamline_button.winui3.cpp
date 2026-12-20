@@ -1,17 +1,35 @@
 // Included inside the generated WinUI / XAML Islands native-view namespace.
-inline media::SolidColorBrush Gray(uint8_t v) {
-    return media::SolidColorBrush(winrt::Windows::UI::Color{255, v, v, v});
-}
-
 struct StreamlineInk : std::enable_shared_from_this<StreamlineInk> {
     explicit StreamlineInk(bool isPressure) : pressure(isPressure) {}
     const bool pressure;
     double width() const { return pressure ? 130 : 106; }
     xaml::Shapes::Polygon polygon;
     bool initialized = false, checked = false;
+    bool hovered = false, pressed = false;
+    controls::Border shell;
+    media::SolidColorBrush fill{nullptr}, hoverFill{nullptr}, pressedFill{nullptr};
+    media::SolidColorBrush border{nullptr}, primary{nullptr}, secondary{nullptr};
     double t = 0, from = 0;
     std::chrono::steady_clock::time_point start;
     winrt::event_token token{};
+
+    void style(bool over, bool down) {
+        hovered = over;
+        pressed = down;
+        shell.Background(down ? pressedFill : over ? hoverFill : fill);
+        shell.BorderBrush(down ? primary : over ? secondary : border);
+    }
+
+    void applyTheme(Theme const& theme) {
+        fill = media::SolidColorBrush(theme.role("fill.subtle"));
+        hoverFill = media::SolidColorBrush(theme.role("fill.strong"));
+        pressedFill = media::SolidColorBrush(theme.role("selection.background"));
+        primary = media::SolidColorBrush(theme.text_primary());
+        secondary = media::SolidColorBrush(theme.text_secondary());
+        border = media::SolidColorBrush(theme.border());
+        polygon.Fill(primary);
+        style(hovered, pressed);
+    }
 
     void paint() {
         media::PointCollection points;
@@ -25,7 +43,7 @@ struct StreamlineInk : std::enable_shared_from_this<StreamlineInk> {
             }
         }
         polygon.Points(points);
-        polygon.Fill(Gray(static_cast<uint8_t>(std::lround(150 + 82*t))));
+        polygon.Opacity(0.68 + 0.32*t);
     }
     void stop() {
         if (token.value) { media::CompositionTarget::Rendering(token); token = {}; }
@@ -55,23 +73,18 @@ struct StreamlineInk : std::enable_shared_from_this<StreamlineInk> {
     ~StreamlineInk() { stop(); }
 };
 
-inline xaml::UIElement strokeSwitch(Props const& props, Actions const& actions, bool pressure) {
+inline xaml::UIElement strokeSwitch(Props const& props, Actions const& actions, Theme const& theme, bool pressure) {
     auto ink = std::make_shared<StreamlineInk>(pressure);
     controls::Grid root;
     root.Width(ink->width()); root.Height(28);
-    controls::Border shell;
+    auto shell = ink->shell;
     shell.CornerRadius(xaml::CornerRadius{2,2,2,2});
     shell.BorderThickness(xaml::Thickness{1,1,1,1});
-    auto style = [shell](bool hover, bool pressed) {
-        shell.Background(Gray(pressed ? 57 : hover ? 48 : 40));
-        shell.BorderBrush(Gray(pressed ? 236 : hover ? 140 : 86));
-    };
-    style(false, false);
     root.Children().Append(shell);
     controls::Canvas drawing;
     drawing.Children().Append(ink->polygon);
     xaml::Shapes::Rectangle line;
-    line.Width(1); line.Height(18); line.Fill(Gray(82));
+    line.Width(1); line.Height(18);
     controls::Canvas::SetLeft(line,ink->width()-24); controls::Canvas::SetTop(line,5);
     drawing.Children().Append(line);
     root.Children().Append(drawing);
@@ -81,7 +94,7 @@ inline xaml::UIElement strokeSwitch(Props const& props, Actions const& actions, 
         text.FontSize(12);
         root.Children().Append(text);
     }
-    caption.Margin(xaml::Thickness{6,0,0,0}); caption.Foreground(Gray(188));
+    caption.Margin(xaml::Thickness{6,0,0,0});
     status.Width(24); status.HorizontalAlignment(xaml::HorizontalAlignment::Right);
     status.TextAlignment(xaml::TextAlignment::Center);
     // Platform toggle handles keyboard, touch and automation; canvas owns the face.
@@ -93,7 +106,6 @@ inline xaml::UIElement strokeSwitch(Props const& props, Actions const& actions, 
     root.Children().Append(input);
     controls::Border focusRing;
     focusRing.BorderThickness(xaml::Thickness{2,2,2,2});
-    focusRing.BorderBrush(Gray(240));
     focusRing.IsHitTestVisible(false);
     focusRing.Visibility(xaml::Visibility::Collapsed);
     root.Children().Append(focusRing);
@@ -107,23 +119,36 @@ inline xaml::UIElement strokeSwitch(Props const& props, Actions const& actions, 
         if (pressure) actions.set_virtual_pressure(checked && checked.Value());
         else actions.set_pen_streamline(checked && checked.Value());
     });
-    root.PointerEntered([style](auto&&, auto&&) { style(true,false); });
-    root.PointerExited([style](auto&&, auto&&) { style(false,false); });
+    root.PointerEntered([ink](auto&&, auto&&) { ink->style(true, false); });
+    root.PointerExited([ink](auto&&, auto&&) { ink->style(false, false); });
     using PointerHandler = xaml::Input::PointerEventHandler;
     input.AddHandler(xaml::UIElement::PointerPressedEvent(),
-        winrt::box_value(PointerHandler([style](auto&&, auto&&) { style(true, true); })), true);
+        winrt::box_value(PointerHandler([ink](auto&&, auto&&) { ink->style(true, true); })), true);
     input.AddHandler(xaml::UIElement::PointerReleasedEvent(),
-        winrt::box_value(PointerHandler([style](auto&&, auto&&) { style(true, false); })), true);
-    root.Unloaded([ink](auto&&, auto&&) { ink->stop(); ink->t = ink->checked ? 1 : 0; ink->paint(); });
+        winrt::box_value(PointerHandler([ink](auto&&, auto&&) { ink->style(ink->hovered, false); })), true);
+    input.PointerCanceled([ink](auto&&, auto&&) { ink->style(false, false); });
+    root.Unloaded([ink](auto&&, auto&&) {
+        ink->stop();
+        ink->style(false, false);
+        ink->t = ink->checked ? 1 : 0;
+        ink->paint();
+    });
     auto tip = controls::ToolTip();
     controls::ToolTipService::SetToolTip(input,tip);
+    Reactive::Run([ink, theme, line, caption, status, focusRing]() {
+        ink->applyTheme(theme);
+        line.Fill(ink->border);
+        caption.Foreground(ink->primary);
+        status.Foreground(ink->primary);
+        focusRing.BorderBrush(media::SolidColorBrush(theme.role("focus.indicator")));
+    });
     Reactive::Run([ink, props, caption, status, input, tip]() {
         bool on = ink->pressure ? props.virtual_pressure() : props.pen_streamline();
         ink->set(on);
         input.IsChecked(winrt::box_value(on).as<winrt::Windows::Foundation::IReference<bool>>());
         caption.Text(ink->pressure ? props.pressure_caption() : props.caption());
         status.Text(on ? props.on_text() : props.off_text());
-        status.Foreground(Gray(on ? 236 : 188));
+        status.Opacity(on ? 1.0 : 0.8);
         auto title = ink->pressure ? props.virtual_pressure_label() : props.pen_streamline_label();
         auto hint = ink->pressure ? props.pressure_hint() : props.hint();
         xaml::Automation::AutomationProperties::SetName(input,title);
@@ -133,11 +158,11 @@ inline xaml::UIElement strokeSwitch(Props const& props, Actions const& actions, 
     return root;
 }
 
-inline xaml::UIElement build(Props const& props, Actions const& actions, Theme const&) {
+inline xaml::UIElement build(Props const& props, Actions const& actions, Theme const& theme) {
     controls::StackPanel row;
     row.Orientation(controls::Orientation::Horizontal);
     row.Spacing(6);
-    row.Children().Append(strokeSwitch(props, actions, false));
-    row.Children().Append(strokeSwitch(props, actions, true));
+    row.Children().Append(strokeSwitch(props, actions, theme, false));
+    row.Children().Append(strokeSwitch(props, actions, theme, true));
     return row;
 }

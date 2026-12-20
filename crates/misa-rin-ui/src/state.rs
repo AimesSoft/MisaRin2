@@ -31,6 +31,47 @@ pub enum DesktopInnerTab {
     Actions,
 }
 
+/// Desktop SAI2 studio column single-row switcher (Wheel / Palette / Reference / Actions).
+#[bern::value]
+pub enum Sai2StudioTab {
+    #[label(tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" })]
+    Wheel,
+    #[label(tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatches", "ja" => "色見本", "ko" => "팔레트" })]
+    Palette,
+    #[label(tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Ref", "ja" => "資料", "ko" => "참고" })]
+    Reference3d,
+    #[label(tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" })]
+    Actions,
+}
+
+/// Tablet (`medium`) left dock switcher for SAI2 workspace (defaults to Wheel/Studio).
+#[bern::value]
+pub enum Sai2TabletTab {
+    #[label(tr! { "zh-Hans" => "色轮", "zh-Hant" => "色輪", "en" => "Wheel", "ja" => "色環", "ko" => "색상환" })]
+    Studio,
+    #[label(tr! { "zh-Hans" => "色板", "zh-Hant" => "色板", "en" => "Swatches", "ja" => "色見本", "ko" => "팔레트" })]
+    Palette,
+    #[label(tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" })]
+    Layers,
+    #[label(tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Reference", "ja" => "資料", "ko" => "참고" })]
+    Reference3d,
+    #[label(tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" })]
+    Actions,
+}
+
+/// Tablet (`medium`) left dock switcher for CSP workspace (defaults to Sub Tool · Property).
+#[bern::value]
+pub enum CspTabletTab {
+    #[label(tr! { "zh-Hans" => "子工具·属性", "zh-Hant" => "子工具·屬性", "en" => "Sub Tool", "ja" => "サブツール", "ko" => "보조도구" })]
+    SubTool,
+    #[label(tr! { "zh-Hans" => "图层", "zh-Hant" => "圖層", "en" => "Layers", "ja" => "レイヤー", "ko" => "레이어" })]
+    Layers,
+    #[label(tr! { "zh-Hans" => "参考", "zh-Hant" => "參考", "en" => "Reference", "ja" => "資料", "ko" => "참고" })]
+    Reference3d,
+    #[label(tr! { "zh-Hans" => "动作", "zh-Hant" => "動作", "en" => "Actions", "ja" => "アクション", "ko" => "액션" })]
+    Actions,
+}
+
 /// Compact (iPhone) bottom sheet page.
 #[bern::value]
 pub enum CompactSheet {
@@ -228,6 +269,9 @@ pub struct StudioDraft {
 
     // --- Workspace shell & adaptive UI state ---
     pub inspector_tab: InspectorTab,
+    pub sai2_studio_tab: Sai2StudioTab,
+    pub sai2_tablet_tab: Sai2TabletTab,
+    pub csp_tablet_tab: CspTabletTab,
     pub desktop_inner_tab: DesktopInnerTab,
     pub color_sliders_open: bool,
     #[initial(true)]
@@ -237,16 +281,39 @@ pub struct StudioDraft {
     pub command_palette_open: bool,
     pub command_query: String,
     pub command_category: CommandCategory,
-    #[initial(0.76)]
+    #[initial(0.68)]
     pub main_split_ratio: f64,
     #[initial(0.76)]
     pub ipad_split_ratio: f64,
-    #[initial(0.48)]
+    #[initial(0.30)]
+    pub ipad_sai2_split_ratio: f64,
+    #[initial(0.30)]
+    pub ipad_csp_split_ratio: f64,
+    #[initial(0.54)]
     pub right_split_ratio: f64,
+    #[initial(0.68)]
+    pub studio_vsplit_ratio: f64,
     #[initial(0.82)]
     pub sai2_right_split_ratio: f64,
     #[initial(0.20)]
     pub sai2_left_split_ratio: f64,
+    #[initial(0.37)]
+    pub sai2_outer_split_ratio: f64,
+    #[initial(0.44)]
+    pub sai2_cols_split_ratio: f64,
+    #[initial(0.79)]
+    pub csp_right_split_ratio: f64,
+    #[initial(0.23)]
+    pub csp_left_split_ratio: f64,
+    #[initial(0.45)]
+    pub csp_left_vsplit_ratio: f64,
+    pub csp_right_top_tab: DesktopInnerTab,
+    pub onboarding_step: i64,
+    pub onboarding_stab_draft: i64,
+    pub onboarding_stab_active: bool,
+    #[initial(3.0)]
+    pub onboarding_size_draft: f64,
+    pub onboarding_size_active: bool,
     pub palette_dialog_open: bool,
     pub tablet_diag_open: bool,
     pub layer_rename_open: bool,

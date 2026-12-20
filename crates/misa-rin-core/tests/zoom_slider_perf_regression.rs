@@ -727,6 +727,7 @@ fn brush_size_updates_only_visible_cursors_and_syncs_on_return() {
     let _guard = TEST_BRIDGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = temp_dir("cursor_diameter");
     let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.complete_onboarding().unwrap();
     engine.select_tool(CanvasTool::Pen).unwrap();
     let cursor = || {
         let overlay: serde_json::Value = serde_json::from_str(&overlay_json_string()).unwrap();

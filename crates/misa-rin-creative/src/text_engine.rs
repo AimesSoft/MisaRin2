@@ -872,9 +872,155 @@ pub struct SystemOutlineFontInfo {
     pub is_cjk_preferred: bool,
 }
 
+// Keep the same root, directory and face order as fontdb 0.23. Font
+// selection breaks ties by insertion order. Fall back for linked trees.
+#[cfg(any(windows, target_os = "macos"))]
+fn load_system_fonts_parallel() -> Option<fontdb::Database> {
+    use std::collections::HashSet;
+    use std::path::{Path, PathBuf};
+    fn collect(dir: &Path, paths: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>) -> Option<()> {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Some(());
+        };
+        for entry in entries.flatten() {
+            let kind = entry.file_type().ok()?;
+            let mut path = entry.path();
+            if kind.is_symlink() {
+                path = path.canonicalize().ok()?;
+                if !path.is_file() {
+                    return None;
+                }
+                if !seen.insert(path.clone()) {
+                    continue;
+                }
+            } else if !seen.is_empty() && !seen.insert(path.clone()) {
+                continue;
+            }
+            if kind.is_dir() {
+                collect(&path, paths, seen)?;
+            } else if (kind.is_file() || kind.is_symlink())
+                && matches!(
+                    path.extension().and_then(|s| s.to_str()),
+                    Some("ttf" | "TTF" | "ttc" | "TTC" | "otf" | "OTF" | "otc" | "OTC")
+                )
+            {
+                paths.push(path);
+            }
+        }
+        Some(())
+    }
+
+    #[cfg(windows)]
+    let dirs = {
+        let system = std::env::var_os("SYSTEMROOT").unwrap_or_else(|| r"C:\Windows".into());
+        let mut dirs = vec![PathBuf::from(system).join("Fonts")];
+        if let Ok(profile) = std::env::var("USERPROFILE") {
+            for area in ["Local", "Roaming"] {
+                dirs.push(
+                    PathBuf::from(&profile)
+                        .join("AppData")
+                        .join(area)
+                        .join(r"Microsoft\Windows\Fonts"),
+                );
+            }
+        }
+        dirs
+    };
+    #[cfg(target_os = "macos")]
+    let dirs = {
+        let mut dirs = vec![
+            PathBuf::from("/Library/Fonts"),
+            PathBuf::from("/System/Library/Fonts"),
+        ];
+        if let Ok(entries) = std::fs::read_dir("/System/Library/AssetsV2") {
+            for entry in entries.flatten() {
+                if entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("com_apple_MobileAsset_Font")
+                {
+                    dirs.push(entry.path());
+                }
+            }
+        }
+        dirs.push(PathBuf::from("/Network/Library/Fonts"));
+        if let Ok(home) = std::env::var("HOME") {
+            dirs.push(PathBuf::from(home).join("Library/Fonts"));
+        }
+        dirs
+    };
+
+    let mut paths = Vec::new();
+    let mut seen = HashSet::new();
+    for dir in dirs {
+        collect(&dir, &mut paths, &mut seen)?;
+    }
+    // Use a bounded set of scoped workers. The shared OnceLock may also be
+    // requested by a Rayon worker, so it must never wait on that pool.
+    let workers = std::thread::available_parallelism().ok()?.get().min(4);
+    if workers == 1 || paths.len() < 64 {
+        return None;
+    }
+    std::thread::scope(|scope| {
+        let chunks = paths.chunks(paths.len().div_ceil(workers).max(32));
+        let parts: Vec<_> = chunks
+            .map(|chunk| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, move || {
+                        let mut db = fontdb::Database::new();
+                        for path in chunk {
+                            if let Err(e) = db.load_font_file(path) {
+                                log::warn!("Failed to load font {}: {e}", path.display());
+                            }
+                        }
+                        db
+                    })
+                    .ok()
+            })
+            .collect::<Option<_>>()?;
+        let mut db = fontdb::Database::new();
+        for part in parts {
+            for face in part.join().ok()?.faces() {
+                db.push_face_info(face.clone());
+            }
+        }
+        Some(db)
+    })
+}
+
+#[cfg(all(any(windows, target_os = "macos"), test))]
+#[test]
+fn parallel_scan_preserves_the_system_font_database() {
+    let Some(actual) = load_system_fonts_parallel() else {
+        return;
+    };
+    let mut expected = fontdb::Database::new();
+    expected.load_system_fonts();
+    assert_eq!(actual.faces().count(), expected.faces().count());
+    for (a, b) in actual.faces().zip(expected.faces()) {
+        assert_eq!(a.id, b.id);
+        assert_eq!(a.index, b.index);
+        assert_eq!(a.families, b.families);
+        assert_eq!(a.post_script_name, b.post_script_name);
+        assert_eq!(
+            (a.style, a.weight, a.stretch, a.monospaced),
+            (b.style, b.weight, b.stretch, b.monospaced)
+        );
+        let (fontdb::Source::File(first), fontdb::Source::File(second)) = (&a.source, &b.source)
+        else {
+            panic!("expected system font files");
+        };
+        assert_eq!(first, second);
+    }
+}
+
 fn shared_system_font_db() -> Arc<fontdb::Database> {
     SYSTEM_FONT_DB
         .get_or_init(|| {
+            #[cfg(any(windows, target_os = "macos"))]
+            if let Some(db) = load_system_fonts_parallel() {
+                return Arc::new(db);
+            }
             #[cfg(not(target_family = "wasm"))]
             let db = {
                 let mut db = fontdb::Database::new();
@@ -1073,6 +1219,17 @@ pub fn read_system_font_face_bytes(
     family: &str,
     preferred_face_index: Option<u32>,
 ) -> Option<(Vec<u8>, u32)> {
+    with_system_font_face(family, preferred_face_index, |bytes, index| {
+        (bytes.to_vec(), index)
+    })
+}
+
+/// 借用指定字体及其面索引，探测单个字形时无需复制整个字体集。
+pub fn with_system_font_face<T>(
+    family: &str,
+    preferred_face_index: Option<u32>,
+    read: impl FnOnce(&[u8], u32) -> T,
+) -> Option<T> {
     let trimmed = family.trim();
     if trimmed.is_empty() {
         return None;
@@ -1096,7 +1253,35 @@ pub fn read_system_font_face_bytes(
         }
     }
     let (_, id) = best?;
-    db.with_face_data(id, |bytes, index| (bytes.to_vec(), index))
+    db.with_face_data(id, read)
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+fn font_probe_matches_owned_face_data() {
+    assert_eq!(with_system_font_face("", None, |_, _| true), None);
+    let db = shared_system_font_db();
+    let mut checked = false;
+    for face in db
+        .faces()
+        .filter(|face| face.index != 0)
+        .take(1)
+        .chain(db.faces().take(1))
+    {
+        let Some((family, _)) = face.families.first() else {
+            continue;
+        };
+        let Some((owned, index)) = read_system_font_face_bytes(family, Some(face.index)) else {
+            continue;
+        };
+        assert_eq!(index, face.index);
+        let same = with_system_font_face(family, Some(face.index), |bytes, selected| {
+            selected == index && bytes == owned.as_slice()
+        });
+        assert_eq!(same, Some(true));
+        checked = true;
+    }
+    assert!(checked || db.faces().next().is_none());
 }
 
 /// 漫画横竖排文本排版与栅格化引擎。

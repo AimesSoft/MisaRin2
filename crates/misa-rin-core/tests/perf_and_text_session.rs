@@ -935,8 +935,22 @@ fn test_content_bbox_opacity_bgra_parity_and_selective_overlay_revision() {
             !doc.composite_dirty,
             "局部内容图层调不透明度不应触发整图 composite_dirty"
         );
-        let dr = doc.dirty_rect.expect("应仅标记局部 dirty_rect");
+        // Timelapse may already have composited the changed region. The native
+        // presenter must still receive exactly the local layer bounds.
+        assert!(!doc.present_full_dirty);
+        let dr = doc.present_dirty_rect.expect("应保留局部上传区域");
+        assert_eq!(Some(dr), doc.selected_layer().unwrap().content_bbox);
+        if let Some(pending) = doc.dirty_rect {
+            assert_eq!(pending, dr);
+        } else {
+            assert_eq!(doc.composite_cache_rgba, argb_to_rgba(&doc.composite_argb()));
+        }
         assert!(dr.2 - dr.0 < 100 && dr.3 - dr.1 < 100, "dirty_rect 应限制在 content_bbox 内: {dr:?}");
+
+        let mut partial = vec![0u8; 320 * 240 * 4];
+        let dirty = doc.write_dirty_bgra_premul_into(Some(&mut partial), false);
+        assert_eq!(dirty, (1, 320, 240, dr.0, dr.1, dr.2 - dr.0, dr.3 - dr.1));
+        assert!(doc.present_dirty_rect.is_none());
 
         // Verify fused composite_cache_rgba & composite_cache_bgra_premul match full composite 100%
         doc.ensure_composite_cache_rgba();
@@ -946,6 +960,11 @@ fn test_content_bbox_opacity_bgra_parity_and_selective_overlay_revision() {
         let mut pulled = vec![0u8; 320 * 240 * 4];
         let (st, w, h, x, y, rw, rh) = doc.write_dirty_bgra_premul_into(Some(&mut pulled), true);
         assert_eq!((st, w, h, x, y, rw, rh), (2, 320, 240, 0, 0, 320, 240));
+        let stride = (dr.2 - dr.0) as usize * 4;
+        for (i, row) in (dr.1..dr.3).enumerate() {
+            let offset = (row * w + dr.0) as usize * 4;
+            assert_eq!(&partial[i * stride..(i + 1) * stride], &pulled[offset..offset + stride]);
+        }
         for i in 0..(320 * 240) {
             let r = ref_rgba[i * 4];
             let gr = ref_rgba[i * 4 + 1];

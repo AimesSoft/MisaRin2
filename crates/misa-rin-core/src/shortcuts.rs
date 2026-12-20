@@ -1,6 +1,6 @@
 use crate::core_state::{CoreState, MOD_ALT, MOD_APPLE_HOST, MOD_CTRL, MOD_META, MOD_SHIFT};
 use bern::{CommandError, storage::Store};
-use misa_rin_protocol::misarin::{BrushDragBinding, ShortcutEntry, ShortcutKeys};
+use misa_rin_protocol::misarin::{BrushDragBinding, ShortcutEntry, ShortcutKeys, ShortcutPreset};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -26,12 +26,12 @@ bindings! {
     tool_layer_adjust, "v", ["图层移动", "圖層移動", "Layer Adjust", "レイヤー移動", "레이어 이동"];
     tool_pen, "b", ["画笔", "畫筆", "Pen", "ペン", "펜"];
     tool_perspective_pen, "y", ["透视笔", "透視筆", "Perspective Pen", "パースペン", "투시 펜"];
-    tool_spray, "j", ["喷枪", "噴槍", "Spray", "エアブラシ", "에어브러시"];
-    tool_smudge, "u", ["涂抹", "塗抹", "Smudge", "指先", "문지르기"];
-    tool_liquify, "l", ["液化", "液化", "Liquify", "ゆがみ", "유동화"];
+    tool_spray, "a", ["喷枪", "噴槍", "Spray", "エアブラシ", "에어브러시"];
+    tool_smudge, "j", ["涂抹", "塗抹", "Smudge", "指先", "문지르기"];
+    tool_liquify, "cmd+shift+x", ["液化", "液化", "Liquify", "ゆがみ", "유동화"];
     tool_curve_pen, "c", ["曲线笔", "曲線筆", "Curve Brush", "曲線ブラシ", "곡선 브러시"];
     tool_vector_pen, "p", ["钢笔", "鋼筆", "Pen Tool", "ペン", "펜 도구"];
-    tool_shape, "r", ["形状", "形狀", "Shape", "図形", "도형"];
+    tool_shape, "u", ["形状", "形狀", "Shape", "図形", "도형"];
     tool_eraser, "e", ["橡皮擦", "橡皮擦", "Eraser", "消しゴム", "지우개"];
     tool_bucket, "g", ["油漆桶", "油漆桶", "Bucket", "塗りつぶし", "채우기"];
     tool_magic_wand, "w", ["魔棒", "魔棒", "Magic Wand", "自動選択", "자동 선택"];
@@ -40,7 +40,7 @@ bindings! {
     tool_selection_pen, "s", ["选区笔", "選區筆", "Selection Pen", "選択ペン", "선택 펜"];
     tool_text, "t", ["文本", "文字", "Text", "テキスト", "텍스트"];
     tool_hand, "h", ["抓手", "抓手", "Hand", "手のひら", "손바닥"];
-    tool_rotate, "o", ["旋转视图", "旋轉檢視", "Rotate View", "回転", "화면 회전"];
+    tool_rotate, "r", ["旋转视图", "旋轉檢視", "Rotate View", "回転", "화면 회전"];
     brush_smaller, "[", ["缩小笔刷", "縮小筆刷", "Smaller Brush", "ブラシを小さく", "브러시 축소"];
     brush_larger, "]", ["放大笔刷", "放大筆刷", "Larger Brush", "ブラシを大きく", "브러시 확대"];
     pixel_grid, "q", ["像素网格", "像素網格", "Pixel Grid", "ピクセルグリッド", "픽셀 격자"];
@@ -53,7 +53,7 @@ bindings! {
     mb_open, "cmd+o", ["打开文件…", "開啟檔案…", "Open…", "開く…", "열기…"];
     mb_save, "cmd+s", ["保存工程 (.rin)", "儲存專案 (.rin)", "Save (.rin)", "保存 (.rin)", "저장 (.rin)"];
     mb_save_as, "cmd+shift+s", ["另存为 (.rin)…", "另存新檔 (.rin)…", "Save As (.rin)…", "別名で保存 (.rin)…", "다른 이름으로 저장 (.rin)…"];
-    mb_export, "cmd+e", ["导出作品…", "匯出作品…", "Export…", "書き出し…", "내보내기…"];
+    mb_export, "cmd+alt+shift+w", ["导出作品…", "匯出作品…", "Export…", "書き出し…", "내보내기…"];
     mb_close_tab, "cmd+w", ["关闭当前标签", "關閉目前分頁", "Close Tab", "タブを閉じる", "탭 닫기"];
     mb_cut, "cmd+x", ["剪切", "剪下", "Cut", "切り取り", "잘라내기"];
     mb_copy, "cmd+c", ["复制", "複製", "Copy", "コピー", "복사"];
@@ -61,7 +61,7 @@ bindings! {
     mb_free_transform, "cmd+t", ["自由变换", "自由變形", "Free Transform", "自由変形", "자유 변형"];
     mb_add_layer, "cmd+shift+n", ["新建图层", "新建圖層", "New Layer", "新規レイヤー", "새 레이어"];
     mb_dup_layer, "cmd+j", ["复制图层", "複製圖層", "Duplicate Layer", "レイヤー複製", "레이어 복제"];
-    mb_merge_down, "cmd+shift+e", ["向下合并", "向下合併", "Merge Down", "下のレイヤーと結合", "아래로 병합"];
+    mb_merge_down, "cmd+e", ["向下合并", "向下合併", "Merge Down", "下のレイヤーと結合", "아래로 병합"];
     mb_sel_all, "cmd+a", ["全选", "全選", "Select All", "すべて選択", "모두 선택"];
     mb_desel, "cmd+d", ["取消选区", "取消選區", "Deselect", "選択を解除", "선택 해제"];
     mb_inv_sel, "cmd+shift+i", ["反选", "反選", "Invert Selection", "選択範囲を反転", "선택 반전"];
@@ -69,6 +69,95 @@ bindings! {
     mb_ref_snap, "cmd+shift+r", ["创建参考图像", "建立參考圖像", "Create Reference Image", "参照画像を作成", "레퍼런스 이미지 만들기"];
     mb_ref_file, "cmd+alt+r", ["导入参考图像…", "匯入參考圖像…", "Import Reference Image…", "参照画像を読み込み…", "레퍼런스 이미지 가져오기…"];
     mb_cmd_pal, "cmd+k", ["命令面板…", "命令面板…", "Command Palette…", "コマンドパレット…", "명령 팔레트…"];
+}
+
+/// Native canvas, editor and modal bindings that cannot be reassigned.
+const RESERVED_SHORTCUTS: &[&str] = &[
+    "space",
+    "escape",
+    "delete",
+    "return",
+    "tab",
+    "cmd+return",
+    "cmd+z",
+    "cmd+shift+z",
+    "cmd+y",
+    "cmd+0",
+    "cmd+q",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StoredShortcutPreset {
+    #[default]
+    Photoshop,
+    ClipStudioPaint,
+    Sai2,
+    Krita,
+}
+
+impl StoredShortcutPreset {
+    pub(crate) fn default_keys(self, id: &str, photoshop_default: &'static str) -> &'static str {
+        match self {
+            Self::Photoshop => photoshop_default,
+            Self::ClipStudioPaint => match id {
+                "tool_layer_adjust" => "k",
+                "tool_pen" => "p",
+                "tool_spray" => "b",
+                "tool_liquify" => "l",
+                "tool_vector_pen" => "o",
+                "grayscale" => "cmd+alt+y",
+                _ => photoshop_default,
+            },
+            Self::Sai2 => match id {
+                "tool_pen" => "n",
+                "tool_spray" => "b",
+                "tool_smudge" => "c",
+                "tool_liquify" => "l",
+                "tool_curve_pen" => "q",
+                "tool_bucket" => "f",
+                "tool_hand" => "o",
+                "mirror" => "h",
+                "pixel_grid" => "k",
+                "grayscale" => "cmd+alt+y",
+                _ => photoshop_default,
+            },
+            Self::Krita => match id {
+                "tool_layer_adjust" => "t",
+                "tool_liquify" => "l",
+                "tool_vector_pen" => "v",
+                "tool_bucket" => "f",
+                "tool_eyedropper" => "p",
+                "tool_selection" => "cmd+r",
+                "tool_text" => "cmd+shift+t",
+                "mirror" => "m",
+                "mb_desel" => "cmd+shift+a",
+                _ => photoshop_default,
+            },
+        }
+    }
+}
+
+impl From<ShortcutPreset> for StoredShortcutPreset {
+    fn from(preset: ShortcutPreset) -> Self {
+        match preset {
+            ShortcutPreset::Photoshop => Self::Photoshop,
+            ShortcutPreset::ClipStudioPaint => Self::ClipStudioPaint,
+            ShortcutPreset::Sai2 => Self::Sai2,
+            ShortcutPreset::Krita => Self::Krita,
+        }
+    }
+}
+
+impl From<StoredShortcutPreset> for ShortcutPreset {
+    fn from(preset: StoredShortcutPreset) -> Self {
+        match preset {
+            StoredShortcutPreset::Photoshop => Self::Photoshop,
+            StoredShortcutPreset::ClipStudioPaint => Self::ClipStudioPaint,
+            StoredShortcutPreset::Sai2 => Self::Sai2,
+            StoredShortcutPreset::Krita => Self::Krita,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -82,6 +171,8 @@ enum StoredDragBinding {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ShortcutProfile {
+    #[serde(default)]
+    pub(crate) preset: StoredShortcutPreset,
     overrides: BTreeMap<String, String>,
     #[serde(with = "StoredDragBinding")]
     pub(crate) drag: BrushDragBinding,
@@ -90,6 +181,7 @@ pub(crate) struct ShortcutProfile {
 impl Default for ShortcutProfile {
     fn default() -> Self {
         Self {
+            preset: StoredShortcutPreset::Photoshop,
             overrides: BTreeMap::new(),
             drag: BrushDragBinding::PrimaryAlt,
         }
@@ -114,11 +206,15 @@ impl ShortcutProfile {
             .unwrap_or_default()
     }
 
-    fn keys_for<'a>(&'a self, id: &str, default: &'a str) -> &'a str {
+    pub(crate) fn default_keys_for(&self, id: &str, photoshop_default: &'static str) -> &'static str {
+        self.preset.default_keys(id, photoshop_default)
+    }
+
+    fn keys_for<'a>(&'a self, id: &str, photoshop_default: &'static str) -> &'a str {
         self.overrides
             .get(id)
             .map(String::as_str)
-            .unwrap_or(default)
+            .unwrap_or_else(|| self.default_keys_for(id, photoshop_default))
     }
 
     pub(crate) fn matches_resize(&self, modifiers: u32) -> bool {
@@ -138,6 +234,7 @@ impl ShortcutProfile {
         COMMANDS
             .iter()
             .filter_map(|command| {
+                let default_keys = self.default_keys_for(command.id, command.keys);
                 let keys = self.keys_for(command.id, command.keys);
                 let label = command.labels[lang];
                 (label.to_lowercase().contains(&query) || keys.contains(&query)).then(|| {
@@ -145,8 +242,8 @@ impl ShortcutProfile {
                         id: command.id.into(),
                         label: label.into(),
                         keys: keys.into(),
-                        default_keys: command.keys.into(),
-                        modified: keys != command.keys,
+                        default_keys: default_keys.into(),
+                        modified: keys != default_keys,
                     }
                 })
             })
@@ -172,9 +269,10 @@ impl ShortcutProfile {
             .iter()
             .enumerate()
             .filter_map(|(idx, command)| {
+                let default_keys = self.default_keys_for(command.id, command.keys);
                 let keys = self.keys_for(command.id, command.keys);
                 let keys_lower = keys.to_lowercase();
-                let default_keys_lower = command.keys.to_lowercase();
+                let default_keys_lower = default_keys.to_lowercase();
                 let local_label = command.labels[lang];
                 let local_lower = local_label.to_lowercase();
                 let all_labels_lower = command.labels.join(" ").to_lowercase();
@@ -212,8 +310,8 @@ impl ShortcutProfile {
                         id: command.id.into(),
                         label: local_label.into(),
                         keys: keys.into(),
-                        default_keys: command.keys.into(),
-                        modified: keys != command.keys,
+                        default_keys: default_keys.into(),
+                        modified: keys != default_keys,
                     },
                 ))
             })
@@ -276,22 +374,27 @@ impl CoreState {
             return Some(("", action.name.clone()));
         }
         // Native canvas, editor and modal bindings.
-        [
-            "space",
-            "escape",
-            "delete",
-            "return",
-            "tab",
-            "cmd+return",
-            "cmd+z",
-            "cmd+shift+z",
-            "cmd+y",
-            "cmd+0",
-            "cmd+q",
-        ]
-        .into_iter()
-        .find(|key| matches(key))
-        .map(|key| ("", key.to_string()))
+        RESERVED_SHORTCUTS
+            .iter()
+            .copied()
+            .find(|key| matches(key))
+            .map(|key| ("", key.to_string()))
+    }
+
+    pub(crate) fn set_shortcut_preset(&mut self, preset: ShortcutPreset) -> Result<(), CommandError> {
+        let mut profile = self.shortcut_profile.clone();
+        profile.preset = StoredShortcutPreset::from(preset);
+        profile.overrides.clear();
+        self.save_shortcut_profile(profile)
+    }
+
+    pub(crate) fn reset_shortcuts(&mut self) -> Result<(), CommandError> {
+        let profile = ShortcutProfile {
+            preset: self.shortcut_profile.preset,
+            overrides: BTreeMap::new(),
+            drag: BrushDragBinding::PrimaryAlt,
+        };
+        self.save_shortcut_profile(profile)
     }
 
     pub(crate) fn validate_action_shortcut(
@@ -336,7 +439,8 @@ impl CoreState {
             }
             profile.overrides.insert(owner.to_string(), String::new());
         }
-        if normalized == command.keys {
+        let default_keys = profile.default_keys_for(command.id, command.keys);
+        if normalized == default_keys {
             profile.overrides.remove(id);
         } else {
             profile.overrides.insert(id.to_string(), normalized);
@@ -373,5 +477,95 @@ impl CoreState {
             }
         }
         self.save_shortcut_profile(profile)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL_PRESETS: [StoredShortcutPreset; 4] = [
+        StoredShortcutPreset::Photoshop,
+        StoredShortcutPreset::ClipStudioPaint,
+        StoredShortcutPreset::Sai2,
+        StoredShortcutPreset::Krita,
+    ];
+
+    #[test]
+    fn all_four_shortcut_presets_are_valid_conflict_free_and_respect_reserved_keys() {
+        assert_eq!(COMMANDS.len(), 46, "expected 46 shortcut commands");
+
+        for preset in ALL_PRESETS {
+            let profile = ShortcutProfile {
+                preset,
+                overrides: BTreeMap::new(),
+                drag: BrushDragBinding::PrimaryAlt,
+            };
+
+            let resolved: Vec<(&'static str, &'static str)> = COMMANDS
+                .iter()
+                .map(|cmd| (cmd.id, profile.default_keys_for(cmd.id, cmd.keys)))
+                .collect();
+
+            // 1. Every binding parses cleanly via bern::shortcut::parse_shortcut.
+            for &(id, keys) in &resolved {
+                let parsed = bern::shortcut::parse_shortcut(keys).unwrap_or_else(|err| {
+                    panic!("preset {preset:?} command `{id}` has invalid shortcut `{keys}`: {err}")
+                });
+                assert_eq!(
+                    parsed, keys,
+                    "preset {preset:?} command `{id}` shortcut `{keys}` should be in canonical form `{parsed}`"
+                );
+            }
+
+            // 2. Zero internal conflicts and zero reserved-key conflicts on both Apple and non-Apple hosts.
+            for apple in [true, false] {
+                for (i, &(id_a, keys_a)) in resolved.iter().enumerate() {
+                    for &reserved in RESERVED_SHORTCUTS {
+                        assert!(
+                            !bern::shortcut::same_keys(keys_a, reserved, apple),
+                            "preset {preset:?} (apple={apple}) command `{id_a}` (`{keys_a}`) conflicts with reserved `{reserved}`"
+                        );
+                    }
+                    for &(id_b, keys_b) in &resolved[i + 1..] {
+                        assert!(
+                            !bern::shortcut::same_keys(keys_a, keys_b, apple),
+                            "preset {preset:?} (apple={apple}) conflict between `{id_a}` (`{keys_a}`) and `{id_b}` (`{keys_b}`)"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_shortcuts_json_without_preset_deserializes_to_photoshop() {
+        let legacy = br#"{"overrides":{"tool_pen":"k"},"drag":"shift_alt"}"#;
+        let profile: ShortcutProfile =
+            serde_json::from_slice(legacy).expect("legacy shortcuts.json should deserialize");
+        assert_eq!(profile.preset, StoredShortcutPreset::Photoshop);
+        assert_eq!(profile.drag, BrushDragBinding::ShiftAlt);
+        assert_eq!(profile.keys().tool_pen, "k");
+    }
+
+    #[test]
+    fn preset_entries_and_modified_flag_follow_active_preset_defaults() {
+        let mut profile = ShortcutProfile {
+            preset: StoredShortcutPreset::Sai2,
+            overrides: BTreeMap::new(),
+            drag: BrushDragBinding::PrimaryAlt,
+        };
+        let entries = profile.entries("en", "");
+        let mirror = entries.iter().find(|e| e.id == "mirror").unwrap();
+        assert_eq!(mirror.default_keys, "h");
+        assert_eq!(mirror.keys, "h");
+        assert!(!mirror.modified);
+
+        profile.overrides.insert("mirror".into(), "f".into());
+        let entries = profile.entries("en", "");
+        let mirror = entries.iter().find(|e| e.id == "mirror").unwrap();
+        assert_eq!(mirror.default_keys, "h");
+        assert_eq!(mirror.keys, "f");
+        assert!(mirror.modified);
     }
 }

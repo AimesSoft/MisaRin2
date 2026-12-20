@@ -107,6 +107,28 @@ pub struct AppearanceTuning {
     /// 保存 `.rin` 工程时是否可选内嵌过程录像数据（默认关闭，走独立流式缓存）。
     #[serde(default)]
     pub timelapse_embed_in_rin: bool,
+    /// 是否已完成或跳过首次启动引导（默认 false）。
+    #[serde(default)]
+    pub onboarding_completed: bool,
+    /// 可选功能：实时流线（默认开启）。
+    #[serde(default = "default_true")]
+    pub feature_streamline: bool,
+    /// 可选功能：虚拟压感（默认开启）。
+    #[serde(default = "default_true")]
+    pub feature_virtual_pressure: bool,
+    /// 可选功能：调色板区域（默认开启）。
+    #[serde(default = "default_true")]
+    pub feature_palette_area: bool,
+    /// 可选功能：常用笔刷区域（默认开启）。
+    #[serde(default = "default_true")]
+    pub feature_favorite_brushes_area: bool,
+    /// 可选功能：插件系统（默认开启）。
+    #[serde(default = "default_true")]
+    pub feature_plugins: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_dark_brightness() -> f64 {
@@ -146,6 +168,12 @@ impl Default for AppearanceTuning {
             timelapse_auto_record: default_timelapse_auto_record(),
             timelapse_default_resolution: default_timelapse_resolution(),
             timelapse_embed_in_rin: false,
+            onboarding_completed: false,
+            feature_streamline: true,
+            feature_virtual_pressure: true,
+            feature_palette_area: true,
+            feature_favorite_brushes_area: true,
+            feature_plugins: true,
         }
     }
 }
@@ -1285,6 +1313,33 @@ mod appearance_tuning_tests {
         fs::write(&json_path, "{broken json").unwrap();
         let fallback = AppearanceTuning::load_companion(&prefs_path);
         assert_eq!(fallback, AppearanceTuning::default());
+
+        // Legacy JSON missing onboarding / optional feature fields deserializes backward-compatibly.
+        fs::write(
+            &json_path,
+            r#"{"dark_tone":"DeepGraphite","dark_brightness":0.25,"canvas_filter_mode":"Nearest"}"#,
+        )
+        .unwrap();
+        let legacy = AppearanceTuning::load_companion(&prefs_path);
+        assert_eq!(legacy.dark_tone, DarkThemeTone::DeepGraphite);
+        assert!(!legacy.onboarding_completed);
+        assert!(legacy.feature_streamline);
+        assert!(legacy.feature_virtual_pressure);
+        assert!(legacy.feature_palette_area);
+        assert!(legacy.feature_favorite_brushes_area);
+        assert!(legacy.feature_plugins);
+
+        // Full round-trip of onboarding and optional feature fields.
+        let mut custom = AppearanceTuning::default();
+        custom.onboarding_completed = true;
+        custom.feature_streamline = false;
+        custom.feature_virtual_pressure = false;
+        custom.feature_palette_area = true;
+        custom.feature_favorite_brushes_area = false;
+        custom.feature_plugins = false;
+        custom.save_companion_best_effort(&prefs_path);
+        let reloaded = AppearanceTuning::load_companion(&prefs_path);
+        assert_eq!(reloaded, custom);
 
         let _ = fs::remove_dir_all(&tmp_dir);
     }

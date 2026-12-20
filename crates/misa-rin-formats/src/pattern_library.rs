@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::f64::consts::TAU;
+use std::sync::{Arc, LazyLock};
 #[cfg(not(target_family = "wasm"))]
 use std::path::{Path, PathBuf};
 
@@ -140,11 +141,29 @@ pub fn builtin_pattern_display_name(pattern_id: &str, locale_tag: &str) -> Optio
     }
 }
 
+/// Decoding is shared by the brush engine and any number of preview requests.
+/// Keep the encoded snapshot until the first read so that a subsequent edit
+/// on disk cannot change a brush midway through a stroke.
+type DecodePattern = Box<dyn FnOnce() -> Option<BrushPatternRaster> + Send + Sync>;
+
+#[derive(Debug, Clone)]
+pub struct BrushPatternAsset(Arc<LazyLock<Option<BrushPatternRaster>, DecodePattern>>);
+
+impl BrushPatternAsset {
+    fn new(decode: impl FnOnce() -> Option<BrushPatternRaster> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(LazyLock::new(Box::new(decode))))
+    }
+
+    pub fn raster(&self) -> Option<&BrushPatternRaster> {
+        LazyLock::force(&self.0).as_ref()
+    }
+}
+
 /// 笔刷纸张纹理库（包含 6 种内置无缝纹理与动态导入的用户灰度纹理）。
 #[derive(Debug, Clone)]
 pub struct BrushPatternLibrary {
     definitions: Vec<BrushPatternDefinition>,
-    rasters: HashMap<String, BrushPatternRaster>,
+    rasters: HashMap<String, BrushPatternAsset>,
     #[cfg(not(target_family = "wasm"))]
     storage_dir: Option<PathBuf>,
 }
@@ -174,7 +193,6 @@ impl BrushPatternLibrary {
         ];
 
         for (id, name, generator) in builtins {
-            let gray = generator(BUILTIN_PATTERN_SIZE, BUILTIN_PATTERN_SIZE);
             lib.definitions.push(BrushPatternDefinition {
                 id: id.to_string(),
                 name: name.to_string(),
@@ -184,12 +202,14 @@ impl BrushPatternLibrary {
             });
             lib.rasters.insert(
                 id.to_string(),
-                BrushPatternRaster {
-                    id: id.to_string(),
-                    width: BUILTIN_PATTERN_SIZE,
-                    height: BUILTIN_PATTERN_SIZE,
-                    gray,
-                },
+                BrushPatternAsset::new(move || {
+                    Some(BrushPatternRaster {
+                        id: id.to_string(),
+                        width: BUILTIN_PATTERN_SIZE,
+                        height: BUILTIN_PATTERN_SIZE,
+                        gray: generator(BUILTIN_PATTERN_SIZE, BUILTIN_PATTERN_SIZE),
+                    })
+                }),
             );
         }
 
@@ -202,29 +222,50 @@ impl BrushPatternLibrary {
         let mut lib = Self::new();
         if dir.is_dir() {
             if let Ok(entries) = std::fs::read_dir(dir) {
+                use rayon::prelude::*;
                 let mut files: Vec<PathBuf> = entries
                     .flatten()
+                    .filter(|e| {
+                        e.file_type().is_ok_and(|t| {
+                            t.is_file() || (t.is_symlink() && e.path().is_file())
+                        })
+                    })
                     .map(|e| e.path())
-                    .filter(|p| p.is_file())
+                    .filter(|path| {
+                        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+                        matches!(ext.to_ascii_lowercase().as_str(), "pat" | "png" | "jpg" | "jpeg" | "bmp" | "webp")
+                    })
                     .collect();
                 files.sort();
-                for path in files {
-                    let ext = path
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .map(|s| s.to_ascii_lowercase())
-                        .unwrap_or_default();
-                    if !matches!(ext.as_str(), "pat" | "png" | "jpg" | "jpeg" | "bmp" | "webp") {
-                        continue;
-                    }
-                    let stem = path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("pattern")
-                        .to_string();
-                    if let Ok(bytes) = std::fs::read(&path) {
-                        let _ = lib.import_pattern_bytes_inner(&stem, &bytes, false);
-                    }
+                // Only the dimensions and names are part of the catalog. Inspect
+                // headers in parallel, then assign duplicate suffixes in path order.
+                let headers = files.par_iter().map(|path| {
+                    let bytes = std::fs::read(path).ok()?;
+                    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("pattern");
+                    let (width, height, embedded) = if bytes.get(20..24) == Some(b"GPAT") {
+                        let header = pat_header(&bytes).ok()?;
+                        let embedded = stem.trim().is_empty().then(|| pat_name(&bytes, &header));
+                        (header.width, header.height, embedded)
+                    } else {
+                        let (width, height) = image::ImageReader::new(std::io::Cursor::new(&bytes))
+                            .with_guessed_format().ok()?.into_dimensions().ok()?;
+                        (width, height, None)
+                    };
+                    Some((pattern_name(stem, embedded), width, height, bytes))
+                }).collect::<Vec<_>>();
+                for (name, width, height, bytes) in headers.into_iter().flatten() {
+                    let id = lib.unique_pattern_id(&sanitize_pattern_id(&name));
+                    lib.definitions.push(BrushPatternDefinition {
+                        id: id.clone(),
+                        name,
+                        is_builtin: false,
+                        width,
+                        height,
+                    });
+                    lib.rasters.insert(id.clone(), BrushPatternAsset::new(move || {
+                        let (_, width, height, gray) = decode_pattern(&bytes).ok()?;
+                        Some(BrushPatternRaster { id, width, height, gray })
+                    }));
                 }
             }
         }
@@ -259,7 +300,11 @@ impl BrushPatternLibrary {
 
     /// 按 ID 查询缓存的灰度纹理栅格。
     pub fn get_raster(&self, id: &str) -> Option<&BrushPatternRaster> {
-        self.rasters.get(id)
+        self.rasters.get(id)?.raster()
+    }
+
+    pub fn asset(&self, id: &str) -> Option<BrushPatternAsset> {
+        self.rasters.get(id).cloned()
     }
 
     /// 从 PNG/JPEG/BMP/GIF/WebP 或 GIMP `.pat` 字节导入自定义灰度纹理。
@@ -273,68 +318,26 @@ impl BrushPatternLibrary {
         name: &str,
         bytes: &[u8],
     ) -> Result<BrushPatternDefinition, String> {
-        self.import_pattern_bytes_inner(name, bytes, true)
-    }
-
-    fn import_pattern_bytes_inner(
-        &mut self,
-        name: &str,
-        bytes: &[u8],
-        persist: bool,
-    ) -> Result<BrushPatternDefinition, String> {
         if bytes.is_empty() {
             return Err("纹理图片数据为空".to_string());
         }
 
-        let is_pat = bytes.len() >= 24 && &bytes[20..24] == b"GPAT";
-        let (pat_embedded_name, width, height, gray) = if is_pat {
-            let (pat_name, w, h, g) = decode_pat_to_gray(bytes)?;
-            (Some(pat_name), w, h, g)
-        } else {
-            let img = image::load_from_memory(bytes)
-                .map_err(|e| format!("无法解码纹理图片: {e}"))?
-                .to_rgba8();
-            let (width, height) = img.dimensions();
-            if width == 0 || height == 0 {
-                return Err("纹理图片尺寸无效".to_string());
-            }
+        #[cfg(not(target_family = "wasm"))]
+        let is_pat = bytes.get(20..24) == Some(b"GPAT");
+        let (pat_embedded_name, width, height, gray) = decode_pattern(bytes)?;
 
-            let mut gray = Vec::with_capacity((width as usize) * (height as usize));
-            for px in img.pixels() {
-                let r = px[0] as f64;
-                let g = px[1] as f64;
-                let b = px[2] as f64;
-                let a = (px[3] as f64) / 255.0;
-                let lum = 0.299 * r + 0.587 * g + 0.114 * b;
-                let blended = lum * a + 255.0 * (1.0 - a);
-                gray.push(blended.round().clamp(0.0, 255.0) as u8);
-            }
-            (None, width, height, gray)
-        };
-
-        let trimmed_name = name.trim();
-        let display_name = if !trimmed_name.is_empty() {
-            trimmed_name.to_string()
-        } else if let Some(pn) = pat_embedded_name.filter(|s| !s.trim().is_empty()) {
-            pn
-        } else {
-            "Custom Pattern".to_string()
-        };
+        let display_name = pattern_name(name, pat_embedded_name);
         let base_id = sanitize_pattern_id(&display_name);
         let id = self.unique_pattern_id(&base_id);
 
         #[cfg(not(target_family = "wasm"))]
-        if persist {
-            if let Some(ref dir) = self.storage_dir {
-                if std::fs::create_dir_all(dir).is_ok() {
-                    let ext = if is_pat { "pat" } else { "png" };
-                    let target = dir.join(format!("{id}.{ext}"));
-                    let _ = std::fs::write(&target, bytes);
-                }
+        if let Some(ref dir) = self.storage_dir {
+            if std::fs::create_dir_all(dir).is_ok() {
+                let ext = if is_pat { "pat" } else { "png" };
+                let target = dir.join(format!("{id}.{ext}"));
+                let _ = std::fs::write(&target, bytes);
             }
         }
-        #[cfg(target_family = "wasm")]
-        let _ = persist;
 
         let def = BrushPatternDefinition {
             id: id.clone(),
@@ -345,12 +348,7 @@ impl BrushPatternLibrary {
         };
         self.rasters.insert(
             id.clone(),
-            BrushPatternRaster {
-                id,
-                width,
-                height,
-                gray,
-            },
+            BrushPatternAsset::new(move || Some(BrushPatternRaster { id, width, height, gray })),
         );
         self.definitions.push(def.clone());
         Ok(def)
@@ -407,29 +405,8 @@ impl BrushPatternLibrary {
 
     /// 生成 `48×48` PNG data URL 缩略图（`data:image/png;base64,...`）。
     pub fn pattern_preview_data_url(&self, id: &str) -> Option<String> {
-        let raster = self.rasters.get(id)?;
-        if raster.width == 0 || raster.height == 0 || raster.gray.is_empty() {
-            return None;
-        }
+        let rgba = self.get_raster(id)?.preview_rgba();
         let size = PATTERN_PREVIEW_SIZE;
-        let mut rgba = Vec::with_capacity((size * size * 4) as usize);
-        let scale_x = raster.width as f32 / size as f32;
-        let scale_y = raster.height as f32 / size as f32;
-
-        for py in 0..size {
-            let sy = (py as f32 + 0.5) * scale_y - 0.5;
-            for px in 0..size {
-                let sx = (px as f32 + 0.5) * scale_x - 0.5;
-                let v = (raster.sample_tiled_bilinear(sx, sy) * 255.0)
-                    .round()
-                    .clamp(0.0, 255.0) as u8;
-                rgba.push(v);
-                rgba.push(v);
-                rgba.push(v);
-                rgba.push(255);
-            }
-        }
-
         let mut png_bytes = Vec::new();
         let encoder = image::codecs::png::PngEncoder::new(&mut png_bytes);
         encoder
@@ -454,14 +431,79 @@ impl BrushPatternLibrary {
     }
 }
 
-/// 解码 GIMP Pattern (`.pat` v1, magic `"GPAT"`) 为灰度纹理。
-///
-/// 返回 `(name, width, height, gray)`，支持 `bpp = 1/2/3/4`：
-/// - `1`：原始灰度；
-/// - `2`：灰度 + Alpha（透明处按白底 `255` 混合）；
-/// - `3`：RGB 按 Rec.601 转为感知亮度；
-/// - `4`：RGBA 转亮度并按白底 `255` 预混合透明通道。
-pub fn decode_pat_to_gray(bytes: &[u8]) -> Result<(String, u32, u32, Vec<u8>), String> {
+impl BrushPatternRaster {
+    pub fn preview_rgba(&self) -> Vec<u8> {
+        let raster = self;
+        if raster.width == 0 || raster.height == 0 || raster.gray.is_empty() {
+            return Vec::new();
+        }
+        let size = PATTERN_PREVIEW_SIZE;
+        let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+        let scale_x = raster.width as f32 / size as f32;
+        let scale_y = raster.height as f32 / size as f32;
+
+        for py in 0..size {
+            let sy = (py as f32 + 0.5) * scale_y - 0.5;
+            for px in 0..size {
+                let sx = (px as f32 + 0.5) * scale_x - 0.5;
+                let v = (raster.sample_tiled_bilinear(sx, sy) * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                rgba.push(v);
+                rgba.push(v);
+                rgba.push(v);
+                rgba.push(255);
+            }
+        }
+
+        rgba
+    }
+}
+
+fn pattern_name(name: &str, embedded: Option<String>) -> String {
+    match name.trim() {
+        "" => embedded.filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "Custom Pattern".to_owned()),
+        name => name.to_owned(),
+    }
+}
+
+fn decode_pattern(bytes: &[u8]) -> Result<(Option<String>, u32, u32, Vec<u8>), String> {
+    if bytes.get(20..24) == Some(b"GPAT") {
+        let (pat_name, w, h, g) = decode_pat_to_gray(bytes)?;
+        Ok((Some(pat_name), w, h, g))
+    } else {
+        let img = image::load_from_memory(bytes)
+            .map_err(|e| format!("无法解码纹理图片: {e}"))?
+            .to_rgba8();
+        let (width, height) = img.dimensions();
+        if width == 0 || height == 0 {
+            return Err("纹理图片尺寸无效".to_string());
+        }
+
+        let mut gray = Vec::with_capacity((width as usize) * (height as usize));
+        for px in img.pixels() {
+            let r = px[0] as f64;
+            let g = px[1] as f64;
+            let b = px[2] as f64;
+            let a = (px[3] as f64) / 255.0;
+            let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            let blended = lum * a + 255.0 * (1.0 - a);
+            gray.push(blended.round().clamp(0.0, 255.0) as u8);
+        }
+        Ok((None, width, height, gray))
+    }
+}
+
+struct PatHeader {
+    header_size: usize,
+    width: u32,
+    height: u32,
+    bpp: u32,
+    total_len: usize,
+}
+
+fn pat_header(bytes: &[u8]) -> Result<PatHeader, String> {
     if bytes.len() < 24 {
         return Err(format!(
             "无效的 .pat 文件：长度 {} 小于最小头长度 24",
@@ -512,14 +554,27 @@ pub fn decode_pat_to_gray(bytes: &[u8]) -> Result<(String, u32, u32, Vec<u8>), S
         ));
     }
 
-    let name_slice = &bytes[24..header_size];
-    let name_end = name_slice
-        .iter()
-        .position(|&b| b == 0)
-        .unwrap_or(name_slice.len());
-    let name = String::from_utf8_lossy(&name_slice[..name_end])
-        .trim()
-        .to_string();
+    Ok(PatHeader { header_size, width, height, bpp, total_len })
+}
+
+fn pat_name(bytes: &[u8], header: &PatHeader) -> String {
+    let name = &bytes[24..header.header_size];
+    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    String::from_utf8_lossy(&name[..end]).trim().to_owned()
+}
+
+/// 解码 GIMP Pattern (`.pat` v1, magic `"GPAT"`) 为灰度纹理。
+///
+/// 返回 `(name, width, height, gray)`，支持 `bpp = 1/2/3/4`：
+/// - `1`：原始灰度；
+/// - `2`：灰度 + Alpha（透明处按白底 `255` 混合）；
+/// - `3`：RGB 按 Rec.601 转为感知亮度；
+/// - `4`：RGBA 转亮度并按白底 `255` 预混合透明通道。
+pub fn decode_pat_to_gray(bytes: &[u8]) -> Result<(String, u32, u32, Vec<u8>), String> {
+    let header = pat_header(bytes)?;
+    let name = pat_name(bytes, &header);
+    let PatHeader { header_size, width, height, bpp, total_len } = header;
+    let pixel_count = width as usize * height as usize;
 
     let pixels = &bytes[header_size..total_len];
     let mut gray = Vec::with_capacity(pixel_count);
@@ -946,6 +1001,35 @@ mod tests {
         out.extend_from_slice(&name_bytes);
         out.extend_from_slice(pixels);
         out
+    }
+
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn catalog_keeps_sorted_immutable_snapshots_and_rejects_truncated_pat() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("misarin-pat-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let pat = build_gpat("texture", 2, 1, 1, &[17, 72]);
+        let png = crate::export::encode_png_rgba(&[255; 4], 1, 1).unwrap();
+        std::fs::write(dir.join("tile.png"), &png).unwrap();
+        std::fs::write(dir.join(" .png"), &png).unwrap();
+        std::fs::write(dir.join(" .pat"), &pat).unwrap();
+        std::fs::write(dir.join("tile.pat"), &pat).unwrap();
+        std::fs::write(dir.join("bad.pat"), &pat[..pat.len() - 1]).unwrap();
+        let catalog = BrushPatternLibrary::load_from_dir(&dir);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(catalog.resolve("bad").is_none());
+        assert_eq!(catalog.resolve("texture").unwrap().name, "texture");
+        assert_eq!(catalog.resolve("custom_pattern").unwrap().name, "Custom Pattern");
+        assert_eq!(catalog.resolve("tile").unwrap().width, 2);
+        let asset = catalog.asset("tile").unwrap();
+        assert!(LazyLock::get(&asset.0).is_none());
+        assert_eq!(asset.raster().unwrap().gray, [17, 72]);
+        assert!(std::ptr::eq(asset.raster().unwrap(), catalog.get_raster("tile").unwrap()));
+        assert_eq!(catalog.get_raster("tile_2").unwrap().gray, [255]);
     }
 
     #[test]

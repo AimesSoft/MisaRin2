@@ -14,7 +14,11 @@ use crate::canvas_view::*;
 use crate::dialogs::*;
 use crate::menu::*;
 use crate::panels::*;
-use crate::state::{CompactSheet, DesktopInnerTab, InspectorTab, StudioDraft};
+use crate::sai2_workspace::*;
+use crate::state::{
+    CompactSheet, CspTabletTab, DesktopInnerTab, InspectorTab, Sai2StudioTab, Sai2TabletTab,
+    StudioDraft,
+};
 use crate::tool_bar::*;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
@@ -130,7 +134,10 @@ pub fn studio_workspace(
             // Actions panel reveal & modal prefill draft synchronization
             if app.actions.panel_open_revision > 0 {
                 Watch(value: app.actions.panel_open_revision) => draft.desktop_inner_tab.set(DesktopInnerTab::Actions)
+                Watch(value: app.actions.panel_open_revision) => draft.sai2_studio_tab.set(Sai2StudioTab::Actions)
                 Watch(value: app.actions.panel_open_revision) => draft.inspector_tab.set(InspectorTab::Actions)
+                Watch(value: app.actions.panel_open_revision) => draft.sai2_tablet_tab.set(Sai2TabletTab::Actions)
+                Watch(value: app.actions.panel_open_revision) => draft.csp_tablet_tab.set(CspTabletTab::Actions)
                 Watch(value: app.actions.panel_open_revision) => draft.ipad_inspector_open.set(true)
             }
             if app.actions.modal_prefill.active {
@@ -146,7 +153,7 @@ pub fn studio_workspace(
             dialog_host(app: app)
 
             // Floating Palette Manager modal
-            if draft.palette_dialog_open {
+            if app.features.palette_area && draft.palette_dialog_open {
                 palette_manager_modal(app: app, windows: windows)
             }
 
@@ -241,11 +248,10 @@ pub fn desktop_workspace(
     }
 }
 
-/// Shared desktop workspace body:
-/// - Floating / CSP: outer `main_dock_split` (`ratio: 0.76`, `min_first: 480`, `min_second: 388`)
-///   + nested `right_dock_split` (`ratio: 0.48`, `min_first: 184`, `min_second: 196`).
-/// - SAI2: outer `sai2_right_split` (`ratio: 0.82`, `min_first: 560`, `min_second: 196`)
-///   + inner `sai2_left_split` (`ratio: 0.20`, `min_first: 184`, `min_second: 340`).
+/// Shared desktop workspace body with 3 genuinely distinct studio layouts:
+/// - `Floating` (MisaRin2 Workspace): left `52px` tool rail + center canvas + right 2-column dock.
+/// - `Sai2`: left 2-column dock (Navigator/Layers + ColorWheel/ToolGrid/Brushes) + full right canvas.
+/// - `Csp`: left tool rail + left SubTool/ColorWheel column + center canvas + right Navigator/Ref/Layers column.
 #[component]
 pub fn desktop_workspace_body(
     app: misarin::Client,
@@ -261,44 +267,31 @@ pub fn desktop_workspace_body(
                 }
                 document_tab_bar(app: app)
                 Divider
-                tool_options_bar(app: app)
-                Divider
+                if app.panels.layout != WorkspaceLayout::Sai2 {
+                    tool_options_bar(app: app)
+                    Divider
+                }
 
-                if app.panels.right_panel_open {
-                    if app.panels.layout == WorkspaceLayout::Sai2 {
-                        SplitPane(
-                            id: sai2_right_split,
-                            axis: horizontal,
-                            ratio: draft.sai2_right_split_ratio,
-                            min_first: 560,
-                            min_second: 196,
-                        ) {
-                            Row(gap: 0) {
-                                if app.panels.left_panel_open {
-                                    left_tool_rail(app: app)
-                                    Divider
-                                }
-                                SplitPane(
-                                    id: sai2_left_split,
-                                    axis: horizontal,
-                                    ratio: draft.sai2_left_split_ratio,
-                                    min_first: 184,
-                                    min_second: 340,
-                                ) {
-                                    desktop_inner_dock_column(app: app, windows: windows)
+                match app.panels.layout {
+                    WorkspaceLayout::Floating => {
+                        if app.panels.right_panel_open {
+                            SplitPane(
+                                id: main_dock_split,
+                                axis: horizontal,
+                                ratio: draft.main_split_ratio,
+                                min_first: 480,
+                                min_second: 436,
+                            ) {
+                                Row(gap: 0) {
+                                    if app.panels.left_panel_open {
+                                        left_tool_rail(app: app)
+                                        Divider
+                                    }
                                     canvas_stage(app: app)
                                 }
+                                right_desktop_dock(app: app, windows: windows)
                             }
-                            layers_panel_docked(app: app)
-                        }
-                    } else {
-                        SplitPane(
-                            id: main_dock_split,
-                            axis: horizontal,
-                            ratio: draft.main_split_ratio,
-                            min_first: 480,
-                            min_second: 388,
-                        ) {
+                        } else {
                             Row(gap: 0) {
                                 if app.panels.left_panel_open {
                                     left_tool_rail(app: app)
@@ -306,16 +299,98 @@ pub fn desktop_workspace_body(
                                 }
                                 canvas_stage(app: app)
                             }
-                            right_desktop_dock(app: app, windows: windows)
                         }
                     }
-                } else {
-                    Row(gap: 0) {
-                        if app.panels.left_panel_open {
-                            left_tool_rail(app: app)
-                            Divider
+                    WorkspaceLayout::Sai2 => {
+                        if app.panels.left_panel_open && app.panels.right_panel_open {
+                            SplitPane(
+                                id: sai2_outer_split,
+                                axis: horizontal,
+                                ratio: draft.sai2_outer_split_ratio,
+                                min_first: 472,
+                                min_second: 480,
+                            ) {
+                                SplitPane(
+                                    id: sai2_cols_split,
+                                    axis: horizontal,
+                                    ratio: draft.sai2_cols_split_ratio,
+                                    min_first: 204,
+                                    min_second: 264,
+                                ) {
+                                    sai2_nav_layers_column(app: app)
+                                    sai2_studio_column(app: app, windows: windows)
+                                }
+                                sai2_canvas_pane(app: app)
+                            }
+                        } else if app.panels.left_panel_open {
+                            SplitPane(
+                                id: sai2_single_split,
+                                axis: horizontal,
+                                ratio: draft.sai2_left_split_ratio,
+                                min_first: 264,
+                                min_second: 480,
+                            ) {
+                                sai2_studio_column(app: app, windows: windows)
+                                sai2_canvas_pane(app: app)
+                            }
+                        } else {
+                            sai2_canvas_pane(app: app)
                         }
-                        canvas_stage(app: app)
+                    }
+                    WorkspaceLayout::Csp => {
+                        if app.panels.left_panel_open && app.panels.right_panel_open {
+                            SplitPane(
+                                id: csp_right_split,
+                                axis: horizontal,
+                                ratio: draft.csp_right_split_ratio,
+                                min_first: 560,
+                                min_second: 258,
+                            ) {
+                                Row(gap: 0) {
+                                    left_tool_rail(app: app)
+                                    Divider
+                                    SplitPane(
+                                        id: csp_left_split,
+                                        axis: horizontal,
+                                        ratio: draft.csp_left_split_ratio,
+                                        min_first: 232,
+                                        min_second: 340,
+                                    ) {
+                                        csp_left_dock_column(app: app, windows: windows)
+                                        canvas_stage(app: app)
+                                    }
+                                }
+                                csp_right_dock_column(app: app, windows: windows)
+                            }
+                        } else if app.panels.left_panel_open {
+                            Row(gap: 0) {
+                                left_tool_rail(app: app)
+                                Divider
+                                SplitPane(
+                                    id: csp_left_only_split,
+                                    axis: horizontal,
+                                    ratio: draft.csp_left_split_ratio,
+                                    min_first: 232,
+                                    min_second: 480,
+                                ) {
+                                    csp_left_dock_column(app: app, windows: windows)
+                                    canvas_stage(app: app)
+                                }
+                            }
+                        } else if app.panels.right_panel_open {
+                            SplitPane(
+                                id: csp_right_only_split,
+                                axis: horizontal,
+                                ratio: draft.csp_right_split_ratio,
+                                min_first: 480,
+                                min_second: 258,
+                            ) {
+                                canvas_stage(app: app)
+                                csp_right_dock_column(app: app, windows: windows)
+                            }
+                        } else {
+                            canvas_stage(app: app)
+                        }
                     }
                 }
 
@@ -431,29 +506,75 @@ pub fn tablet_workspace(
                     }
                 }
                 Divider
-                tool_options_bar(app: app)
-                Divider
+                if app.panels.layout != WorkspaceLayout::Sai2 {
+                    tool_options_bar(app: app)
+                    Divider
+                }
 
-                if draft.ipad_inspector_open {
-                    SplitPane(
-                        id: ipad_dock_split,
-                        axis: horizontal,
-                        ratio: draft.ipad_split_ratio,
-                        min_first: 340,
-                        min_second: 244,
-                    ) {
-                        Row(gap: 0) {
-                            tablet_tool_rail(app: app)
-                            Divider
-                            canvas_stage(app: app)
+                match app.panels.layout {
+                    WorkspaceLayout::Floating => {
+                        if draft.ipad_inspector_open {
+                            SplitPane(
+                                id: ipad_dock_split,
+                                axis: horizontal,
+                                ratio: draft.ipad_split_ratio,
+                                min_first: 340,
+                                min_second: 244,
+                            ) {
+                                Row(gap: 0) {
+                                    tablet_tool_rail(app: app)
+                                    Divider
+                                    canvas_stage(app: app)
+                                }
+                                right_inspector_dock(app: app, windows: windows)
+                            }
+                        } else {
+                            Row(gap: 0) {
+                                tablet_tool_rail(app: app)
+                                Divider
+                                canvas_stage(app: app)
+                            }
                         }
-                        right_inspector_dock(app: app, windows: windows)
                     }
-                } else {
-                    Row(gap: 0) {
-                        tablet_tool_rail(app: app)
-                        Divider
-                        canvas_stage(app: app)
+                    WorkspaceLayout::Sai2 => {
+                        if draft.ipad_inspector_open {
+                            SplitPane(
+                                id: ipad_sai2_split,
+                                axis: horizontal,
+                                ratio: draft.ipad_sai2_split_ratio,
+                                min_first: 268,
+                                min_second: 340,
+                            ) {
+                                sai2_tablet_left_dock(app: app, windows: windows)
+                                sai2_canvas_pane(app: app)
+                            }
+                        } else {
+                            sai2_canvas_pane(app: app)
+                        }
+                    }
+                    WorkspaceLayout::Csp => {
+                        if draft.ipad_inspector_open {
+                            Row(gap: 0) {
+                                tablet_tool_rail(app: app)
+                                Divider
+                                SplitPane(
+                                    id: ipad_csp_split,
+                                    axis: horizontal,
+                                    ratio: draft.ipad_csp_split_ratio,
+                                    min_first: 252,
+                                    min_second: 340,
+                                ) {
+                                    csp_tablet_left_dock(app: app, windows: windows)
+                                    canvas_stage(app: app)
+                                }
+                            }
+                        } else {
+                            Row(gap: 0) {
+                                tablet_tool_rail(app: app)
+                                Divider
+                                canvas_stage(app: app)
+                            }
+                        }
                     }
                 }
 
@@ -900,8 +1021,10 @@ pub fn phone_workspace(
                                                     CompactSheet::None => {}
                                                     CompactSheet::ToolParams => {
                                                         tool_options_bar(app: app)
-                                                        Divider
-                                                        brush_quick_panel(app: app)
+                                                        if app.features.favorite_brushes_area {
+                                                            Divider
+                                                            brush_quick_panel(app: app)
+                                                        }
                                                     }
                                                     CompactSheet::Color => {
                                                         color_wheel_section(app: app, windows: windows)
@@ -1025,29 +1148,31 @@ pub fn micro_status_bar(app: misarin::Client, #[session] draft: StudioDraft) -> 
                         variant: sharp_toggle_off,
                     ) => app.set_brush_wheel_open(!app.panels.brush_wheel_open)
                 }
-                Tooltip(
-                    content: tr! {
-                        "zh-Hans" => "浮动调色卡管理",
-                        "zh-Hant" => "浮動調色卡管理",
-                        "en" => "Floating Palette Manager",
-                        "ja" => "フローティング色見本管理",
-                        "ko" => "플로팅 색상 카드 관리"
-                    },
-                    detail: tr! {
-                        "zh-Hans" => "打开调色板管理器，导入色卡、从画布提色或管理浮动调色卡。",
-                        "zh-Hant" => "開啟調色盤管理器，匯入色卡、從畫布提色或管理浮動調色卡。",
-                        "en" => "Open the palette manager to import palettes, sample canvas colors, or manage swatch cards.",
-                        "ja" => "パレット管理を開き、色見本の読み込みやキャンバスからの配色抽出を行います。",
-                        "ko" => "팔레트 관리자를 열어 팔레트 가져오기, 캔버스 색 추출 및 색상 카드를 관리합니다."
-                    },
-                ) {
-                    Button(
-                        id: status_palette,
-                        label: tr! { "zh-Hans" => "色卡", "zh-Hant" => "色卡", "en" => "Palettes", "ja" => "パレット", "ko" => "팔레트" },
-                        height: 22,
-                        prominence: plain,
-                        variant: sharp_toggle_off,
-                    ) => draft.palette_dialog_open.set(true)
+                if app.features.palette_area {
+                    Tooltip(
+                        content: tr! {
+                            "zh-Hans" => "浮动调色卡管理",
+                            "zh-Hant" => "浮動調色卡管理",
+                            "en" => "Floating Palette Manager",
+                            "ja" => "フローティング色見本管理",
+                            "ko" => "플로팅 색상 카드 관리"
+                        },
+                        detail: tr! {
+                            "zh-Hans" => "打开调色板管理器，导入色卡、从画布提色或管理浮动调色卡。",
+                            "zh-Hant" => "開啟調色盤管理器，匯入色卡、從畫布提色或管理浮動調色卡。",
+                            "en" => "Open the palette manager to import palettes, sample canvas colors, or manage swatch cards.",
+                            "ja" => "パレット管理を開き、色見本の読み込みやキャンバスからの配色抽出を行います。",
+                            "ko" => "팔레트 관리자를 열어 팔레트 가져오기, 캔버스 색 추출 및 색상 카드를 관리합니다."
+                        },
+                    ) {
+                        Button(
+                            id: status_palette,
+                            label: tr! { "zh-Hans" => "色卡", "zh-Hant" => "色卡", "en" => "Palettes", "ja" => "パレット", "ko" => "팔레트" },
+                            height: 22,
+                            prominence: plain,
+                            variant: sharp_toggle_off,
+                        ) => draft.palette_dialog_open.set(true)
+                    }
                 }
                 Tooltip(
                     content: tr! {

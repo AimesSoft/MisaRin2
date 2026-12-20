@@ -176,6 +176,22 @@ pub struct TimelapseFrameIndexEntry {
     pub payload_len: u32,
 }
 
+impl TimelapseFrameIndexEntry {
+    /// 从帧头计算索引，可用于内存扫描或顺序读取大录像。
+    pub fn from_header(bytes: &[u8], payload_offset: u64) -> Option<Self> {
+        let hdr = bytes.get(..TIMELAPSE_FRAME_HEADER_SIZE)?;
+        Some(Self {
+            frame_index: u32::from_be_bytes(hdr[..4].try_into().ok()?),
+            timestamp_ms: u64::from_be_bytes(hdr[4..12].try_into().ok()?),
+            history_rev: u64::from_be_bytes(hdr[12..20].try_into().ok()?),
+            flags: hdr[20],
+            encoding: TimelapseFrameEncoding::from_u8(hdr[21])?,
+            payload_offset,
+            payload_len: u32::from_be_bytes(hdr[22..26].try_into().ok()?),
+        })
+    }
+}
+
 /// 将一帧编码并追加到输出流。
 pub fn append_encoded_frame<W: Write>(
     writer: &mut W,
@@ -205,16 +221,42 @@ pub fn encode_full_frame_zlib(rgba: &[u8]) -> Result<Vec<u8>> {
     Ok(enc.finish()?)
 }
 
-/// 比较前后两帧并仅对发生变化的 64×64 瓦片进行增量 zlib 编码。
-///
-/// 返回 `(changed_tile_count, payload_bytes)`。若整帧有变化瓦片占比极高，调用方可改写关键帧。
-pub fn encode_delta_tiles_zlib(
+/// 已经确定发生变化的瓦片。采集时复制当前像素，压缩时不再借用画布。
+#[derive(Default)]
+pub struct TimelapseTileDelta {
+    tile_count: u32,
+    raw_tiles: Vec<u8>,
+}
+
+impl TimelapseTileDelta {
+    pub fn buffer_bytes(&self) -> usize {
+        self.raw_tiles.capacity()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tile_count == 0
+    }
+
+    pub fn encode_zlib(&self) -> Result<Vec<u8>> {
+        let mut payload = self.tile_count.to_be_bytes().to_vec();
+        if !self.is_empty() {
+            payload.reserve(self.raw_tiles.len() / 4);
+            let mut enc = ZlibEncoder::new(payload, Compression::fast());
+            enc.write_all(&self.raw_tiles)?;
+            payload = enc.finish()?;
+        }
+        Ok(payload)
+    }
+}
+
+/// 比较前后两帧，仅保留脏区内有实际变化的 64×64 瓦片。
+pub fn collect_delta_tiles(
     prev_rgba: &[u8],
     curr_rgba: &[u8],
     width: u32,
     height: u32,
     dirty_hint: Option<(u32, u32, u32, u32)>,
-) -> Result<(u32, Vec<u8>)> {
+) -> Result<TimelapseTileDelta> {
     let w = width as usize;
     let h = height as usize;
     let expected = w * h * 4;
@@ -263,15 +305,24 @@ pub fn encode_delta_tiles_zlib(
         }
     }
 
-    let mut payload = Vec::new();
-    payload.extend_from_slice(&tile_count.to_be_bytes());
-    if tile_count > 0 {
-        let mut enc = ZlibEncoder::new(Vec::with_capacity(raw_tiles.len() / 4), Compression::fast());
-        enc.write_all(&raw_tiles)?;
-        let compressed = enc.finish()?;
-        payload.extend_from_slice(&compressed);
-    }
-    Ok((tile_count, payload))
+    Ok(TimelapseTileDelta {
+        tile_count,
+        raw_tiles,
+    })
+}
+
+/// 比较前后两帧并仅对发生变化的 64×64 瓦片进行增量 zlib 编码。
+///
+/// 返回 `(changed_tile_count, payload_bytes)`。若整帧有变化瓦片占比极高，调用方可改写关键帧。
+pub fn encode_delta_tiles_zlib(
+    prev_rgba: &[u8],
+    curr_rgba: &[u8],
+    width: u32,
+    height: u32,
+    dirty_hint: Option<(u32, u32, u32, u32)>,
+) -> Result<(u32, Vec<u8>)> {
+    let delta = collect_delta_tiles(prev_rgba, curr_rgba, width, height, dirty_hint)?;
+    Ok((delta.tile_count, delta.encode_zlib()?))
 }
 
 /// 解码一帧并应用到 `dst_rgba`（关键帧覆盖全图，增量帧覆盖对应瓦片）。
@@ -282,6 +333,17 @@ pub fn decode_frame_into(
     height: u32,
     dst_rgba: &mut [u8],
 ) -> Result<()> {
+    decode_frame_region(encoding, payload, width, height, dst_rgba).map(|_| ())
+}
+
+/// 应用一帧并返回实际覆盖的半开矩形。空增量没有覆盖区域。
+pub fn decode_frame_region(
+    encoding: TimelapseFrameEncoding,
+    payload: &[u8],
+    width: u32,
+    height: u32,
+    dst_rgba: &mut [u8],
+) -> Result<Option<(u32, u32, u32, u32)>> {
     let w = width as usize;
     let h = height as usize;
     let expected = w * h * 4;
@@ -291,15 +353,11 @@ pub fn decode_frame_into(
     match encoding {
         TimelapseFrameEncoding::FullZlibRgba => {
             let mut dec = ZlibDecoder::new(payload);
-            let mut out = Vec::with_capacity(expected);
-            dec.read_to_end(&mut out)?;
-            if out.len() != expected {
-                return Err(FormatError::InvalidData(format!(
-                    "关键帧解压字节数不匹配: 期望 {expected}, 实际 {}",
-                    out.len()
-                )));
+            dec.read_exact(dst_rgba)?;
+            if dec.read(&mut [0])? != 0 {
+                return Err(FormatError::InvalidData("关键帧解压字节过多".into()));
             }
-            dst_rgba.copy_from_slice(&out);
+            Ok(Some((0, 0, width, height)))
         }
         TimelapseFrameEncoding::DeltaTilesZlib => {
             if payload.len() < 4 {
@@ -308,8 +366,9 @@ pub fn decode_frame_into(
             let tile_count =
                 u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
             if tile_count == 0 {
-                return Ok(());
+                return Ok(None);
             }
+            let mut bounds = (w, h, 0, 0);
             let mut dec = ZlibDecoder::new(&payload[4..]);
             let mut raw = Vec::new();
             dec.read_to_end(&mut raw)?;
@@ -328,6 +387,10 @@ pub fn decode_frame_into(
                 if cursor + tile_bytes > raw.len() || x0 + tw > w || y0 + th > h {
                     return Err(FormatError::InvalidData("增量瓦片数据越界".to_string()));
                 }
+                bounds = (
+                    bounds.0.min(x0), bounds.1.min(y0),
+                    bounds.2.max(x0 + tw), bounds.3.max(y0 + th),
+                );
                 for row in 0..th {
                     let dst_off = ((y0 + row) * w + x0) * 4;
                     let src_off = cursor + row * row_bytes;
@@ -336,9 +399,9 @@ pub fn decode_frame_into(
                 }
                 cursor += tile_bytes;
             }
+            Ok(Some((bounds.0 as u32, bounds.1 as u32, bounds.2 as u32, bounds.3 as u32)))
         }
     }
-    Ok(())
 }
 
 /// 扫描完整 `frames.mrtl` 字节流，返回头与所有帧索引（遇尾部截断容错忽略最后残帧）。
@@ -347,48 +410,16 @@ pub fn scan_frame_stream(bytes: &[u8]) -> Result<(TimelapseStreamHeader, Vec<Tim
     let mut entries = Vec::new();
     let mut off = TIMELAPSE_HEADER_SIZE;
     while off + TIMELAPSE_FRAME_HEADER_SIZE <= bytes.len() {
-        let frame_index = u32::from_be_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
-        let timestamp_ms = u64::from_be_bytes([
-            bytes[off + 4],
-            bytes[off + 5],
-            bytes[off + 6],
-            bytes[off + 7],
-            bytes[off + 8],
-            bytes[off + 9],
-            bytes[off + 10],
-            bytes[off + 11],
-        ]);
-        let history_rev = u64::from_be_bytes([
-            bytes[off + 12],
-            bytes[off + 13],
-            bytes[off + 14],
-            bytes[off + 15],
-            bytes[off + 16],
-            bytes[off + 17],
-            bytes[off + 18],
-            bytes[off + 19],
-        ]);
-        let flags = bytes[off + 20];
-        let Some(encoding) = TimelapseFrameEncoding::from_u8(bytes[off + 21]) else {
+        let payload_offset = off + TIMELAPSE_FRAME_HEADER_SIZE;
+        let Some(entry) = TimelapseFrameIndexEntry::from_header(&bytes[off..], payload_offset as u64) else {
             break;
         };
-        let payload_len =
-            u32::from_be_bytes([bytes[off + 22], bytes[off + 23], bytes[off + 24], bytes[off + 25]]);
-        let payload_offset = off + TIMELAPSE_FRAME_HEADER_SIZE;
-        let next_off = payload_offset.saturating_add(payload_len as usize);
+        let next_off = payload_offset.saturating_add(entry.payload_len as usize);
         if next_off > bytes.len() {
             // 容错忽略崩溃造成的尾部半写入帧
             break;
         }
-        entries.push(TimelapseFrameIndexEntry {
-            frame_index,
-            timestamp_ms,
-            history_rev,
-            flags,
-            encoding,
-            payload_offset: payload_offset as u64,
-            payload_len,
-        });
+        entries.push(entry);
         off = next_off;
     }
     Ok((header, entries))
@@ -429,6 +460,42 @@ pub fn reconstruct_frame_rgba(
     Ok(buf)
 }
 
+/// 增量维护回撤过滤栈。录制时只需要帧号和修订号，不必在每次撤回时读取整段录像。
+#[derive(Clone, Default)]
+pub struct TimelapseHistory {
+    active: Vec<(usize, u64)>,
+    total: usize,
+}
+
+impl TimelapseHistory {
+    pub fn push(&mut self, history_rev: u64, flags: u8) {
+        if flags & TL_FLAG_UNDO == 0 {
+            self.active.push((self.total, history_rev));
+        } else if let Some(pos) = self.active.iter().rposition(|&(_, rev)| rev == history_rev) {
+            self.active.truncate(pos + 1);
+        } else if self.active.len() > 1 {
+            self.active.pop();
+        }
+        self.total += 1;
+    }
+
+    pub fn from_entries(entries: &[TimelapseFrameIndexEntry]) -> Self {
+        let mut history = Self::default();
+        for entry in entries {
+            history.push(entry.history_rev, entry.flags);
+        }
+        history
+    }
+
+    pub fn frame_count(&self, filter_undo: bool) -> usize {
+        if filter_undo && self.total != 0 {
+            self.active.len().max(1)
+        } else {
+            self.total
+        }
+    }
+}
+
 /// 撤回过滤算法：
 /// - `filter_undo == false`：忠实返回全部帧下标 `0..entries.len()`；
 /// - `filter_undo == true`：沿历史栈回溯，遇到 `TL_FLAG_UNDO` 时裁掉被撤销的废帧分支，
@@ -440,29 +507,11 @@ pub fn filter_active_frame_indices(
     if !filter_undo || entries.is_empty() {
         return (0..entries.len()).collect();
     }
-    // 维护当前有效成画栈：(entry_pos, history_rev)
-    let mut stack: Vec<(usize, u64)> = Vec::with_capacity(entries.len());
-    for (idx, entry) in entries.iter().enumerate() {
-        if (entry.flags & TL_FLAG_UNDO) != 0 {
-            let target_rev = entry.history_rev;
-            // 若在有效栈中能找到回退目标修订号，裁剪掉它之后的所有被撤回帧
-            if let Some(pos) = stack.iter().rposition(|&(_, rev)| rev == target_rev) {
-                stack.truncate(pos + 1);
-            } else if !stack.is_empty() {
-                // 找不到精确匹配时退回一步，同时保留初始基准帧
-                if stack.len() > 1 {
-                    stack.pop();
-                }
-            }
-        } else {
-            // 常规推进或 Redo：若末尾存在相同未完成笔中帧且当前为抬笔完成帧，正常追加；
-            stack.push((idx, entry.history_rev));
-        }
-    }
-    if stack.is_empty() {
+    let history = TimelapseHistory::from_entries(entries);
+    if history.active.is_empty() {
         return vec![0];
     }
-    stack.into_iter().map(|(pos, _)| pos).collect()
+    history.active.into_iter().map(|(pos, _)| pos).collect()
 }
 
 // =============================================================================
@@ -688,6 +737,45 @@ impl TimelapseEmbeddedBundle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deferred_delta_owns_edge_pixels_and_preserves_the_wire_format() {
+        let (w, h) = (67, 65);
+        let before = vec![0; (w * h * 4) as usize];
+        let empty = collect_delta_tiles(&before, &before, w, h, None).unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(empty.encode_zlib().unwrap(), 0u32.to_be_bytes());
+        let mut after = before.clone();
+        let offset = after.len() - 12;
+        let pixels = [1, 2, 3, 4, 0, 0, 0, 0, 5, 6, 7, 8];
+        after[offset..].copy_from_slice(&pixels);
+        let hint = Some((64, 64, w, h));
+        let delta = collect_delta_tiles(&before, &after, w, h, hint).unwrap();
+        let sync = encode_delta_tiles_zlib(&before, &after, w, h, hint).unwrap();
+        after.fill(255);
+        let payload = delta.encode_zlib().unwrap();
+        assert_eq!(sync.0, 1);
+        assert_eq!(sync.1, payload);
+
+        // Original format: one count, then the compressed tile header and pixels.
+        let mut raw = vec![0, 64, 0, 64, 0, 3, 0, 1];
+        raw.extend_from_slice(&pixels);
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::fast());
+        enc.write_all(&raw).unwrap();
+        assert_eq!(payload[..4], 1u32.to_be_bytes());
+        assert_eq!(payload[4..], enc.finish().unwrap());
+        let mut decoded = before.clone();
+        decode_frame_into(
+            TimelapseFrameEncoding::DeltaTilesZlib,
+            &payload,
+            w,
+            h,
+            &mut decoded,
+        )
+        .unwrap();
+        assert_eq!(decoded[..offset], before[..offset]);
+        assert_eq!(decoded[offset..], pixels);
+    }
 
     #[test]
     fn frame_stream_keyframe_delta_and_seek_roundtrip() {

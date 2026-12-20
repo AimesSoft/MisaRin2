@@ -71,11 +71,14 @@ fn test_startup_loads_all_builtin_assets_and_protocol_descriptor() {
 
     let state = engine.state();
     assert_eq!(state.bedrock.animations.len(), 42, "安装插件后应热重载全部 42 组 Bedrock 姿势与动画");
-    assert_eq!(
-        state.cube3d.material_presets.len(),
-        18,
-        "安装插件后应热重载全部 18 套 Cube 3D 艺术字材质预设 (default + 17)"
-    );
+    // Compare the actual load order and names, including the gold preset.
+    let manifest = fixtures.join("cube-3d-text/assets/materials/index.json");
+    let indexed: Vec<String> = serde_json::from_slice(&fs::read(manifest).unwrap()).unwrap();
+    assert_eq!(indexed.len(), 18);
+    assert!(indexed.iter().any(|id| id == "gold"));
+    let mut expected = vec!["default".to_string()];
+    expected.extend(indexed);
+    assert_eq!(state.cube3d.material_presets, expected);
     assert!(
         !state.cube3d.available_fonts.is_empty(),
         "安装插件后应热重载 Cube 3D 字体"
@@ -865,6 +868,19 @@ fn test_topbar_protocol_fields_pos_commands_and_precision() {
     assert!((engine.state().tools.stabilizer_strength - 0.35).abs() < 1e-12);
     engine.step_stabilizer(5.0).unwrap();
     assert_eq!(engine.state().tools.stabilizer_pct, 40);
+    // The toolbar's four-point step leaves individual percentages addressable.
+    engine.set_stabilizer_pct(0.0).unwrap();
+    for level in 1..=25 {
+        engine.step_stabilizer(4.0).unwrap();
+        assert_eq!(engine.state().tools.stabilizer_pct, level * 4);
+    }
+    engine.step_stabilizer(4.0).unwrap();
+    assert_eq!(engine.state().tools.stabilizer_pct, 100);
+    engine.set_stabilizer_strength(0.534).unwrap();
+    assert_eq!(engine.state().tools.stabilizer_pct, 53);
+    engine.step_stabilizer(-4.0).unwrap();
+    assert_eq!(engine.state().tools.stabilizer_pct, 49);
+    engine.set_stabilizer_pct(40.0).unwrap();
 
     engine.set_streamline_pct(62.0).unwrap();
     assert_eq!(engine.state().tools.streamline_pct, 62);
@@ -950,6 +966,7 @@ fn brush_shortcuts_select_adjacent_sizes_and_retain_bindings() {
     let dir = temp_test_dir("brush_shortcuts");
     {
         let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        engine.complete_onboarding().unwrap();
         engine.select_tool(CanvasTool::Pen).unwrap();
         engine.set_pen_size(8.5).unwrap();
         engine.step_brush_preset(true).unwrap();
@@ -1004,6 +1021,7 @@ fn brush_shortcuts_drag_captures_until_release_and_cancels_without_painting() {
     let _guard = BRIDGE_LOCK.lock().unwrap();
     let dir = temp_test_dir("brush_resize_drag");
     let mut core = CoreState::initialize(Some(dir.clone()));
+    core.active_dialog = misarin::DialogKind::None;
     core.active_tool = CanvasTool::Pen;
     core.prefs.pen_stroke_width = 12.0;
     let color = core.prefs.primary_color;

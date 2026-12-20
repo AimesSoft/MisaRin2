@@ -5337,7 +5337,11 @@ private final class MacCanvasSurfaceView: NSView {
     private nonisolated(unsafe) var caretBlinkTimer: Timer?
     private nonisolated(unsafe) var screenChangeObserver: NSObjectProtocol?
     private nonisolated(unsafe) var occlusionObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var windowResignKeyObserver: NSObjectProtocol?
+    private nonisolated(unsafe) var appResignActiveObserver: NSObjectProtocol?
     private nonisolated(unsafe) var localKeyMonitor: Any?
+    private var isModalOccluded: Bool = false
+    private nonisolated(unsafe) var isHidingOSCursor: Bool = false
     private var frameClockPaused: Bool = false
     private var metalLayer: CanvasMetalLayer?
     private var overlayLayer: CanvasOverlayLayer?
@@ -5596,69 +5600,107 @@ private final class MacCanvasSurfaceView: NSView {
             NotificationCenter.default.removeObserver(observer)
             occlusionObserver = nil
         }
+        if let observer = windowResignKeyObserver {
+            NotificationCenter.default.removeObserver(observer)
+            windowResignKeyObserver = nil
+        }
+        if let observer = appResignActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
+            appResignActiveObserver = nil
+        }
         if let monitor = localKeyMonitor {
             NSEvent.removeMonitor(monitor)
             localKeyMonitor = nil
+        }
+        if isHidingOSCursor {
+            isHidingOSCursor = false
+            DispatchQueue.main.async {
+                NSCursor.arrow.set()
+            }
+        }
+    }
+
+    private func removeCanvasTrackingArea() {
+        if let existing = trackingArea {
+            removeTrackingArea(existing)
+            trackingArea = nil
+        }
+    }
+
+    func teardownForDetach() {
+        teardownDisplayLink()
+        stopCaretBlinkTimer()
+        detachScreenObserver()
+        detachKeyMonitor()
+        removeCanvasTrackingArea()
+        if pointerDown {
+            let nowMs = ProcessInfo.processInfo.systemUptime * 1000.0
+            if misarin_bridge_is_freehand_stroke_active() != 0,
+               let lastPt = lastContactCanvasPoint {
+                _ = misarin_bridge_pointer_event(
+                    BridgePointerKind.up,
+                    Double(lastPt.x),
+                    Double(lastPt.y),
+                    0.0,
+                    0.0,
+                    0.0,
+                    lastContactDeviceType,
+                    0,
+                    nowMs
+                )
+            } else {
+                _ = misarin_bridge_pointer_event(
+                    BridgePointerKind.cancel,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    activeStrokeIsStylus ? BridgeDeviceType.stylus : BridgeDeviceType.mouse,
+                    0,
+                    nowMs
+                )
+            }
+        }
+        spacePressed = false
+        middlePanning = false
+        toolPanning = false
+        toolRotating = false
+        pointerDown = false
+        rightPointerDown = false
+        lastContactCanvasPoint = nil
+        lastContactDeviceType = BridgeDeviceType.mouse
+        pendingPanDx = 0.0
+        pendingPanDy = 0.0
+        pendingDirectZoomFactor = 1.0
+        pendingRotateRad = 0.0
+        pendingGestureEndFlush = false
+        dampedZoomRemainingFactor = 1.0
+        dampedZoomNeedsEndFlush = false
+        renderer.suppressCursorOverlay = false
+        renderer.hoverViewPoint = nil
+        lastHoverInTextBounds = false
+        lastHoverInPaintArea = false
+        lastCursorResizing = false
+        restoreArrowCursorIfHidden()
+        if renderer.hasMetalBackend {
+            cursorController.sync(renderer: renderer, viewSize: bounds.size)
         }
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil {
-            teardownDisplayLink()
-            stopCaretBlinkTimer()
-            detachScreenObserver()
-            detachKeyMonitor()
-            if pointerDown {
-                let nowMs = ProcessInfo.processInfo.systemUptime * 1000.0
-                if misarin_bridge_is_freehand_stroke_active() != 0,
-                   let lastPt = lastContactCanvasPoint {
-                    _ = misarin_bridge_pointer_event(
-                        BridgePointerKind.up,
-                        Double(lastPt.x),
-                        Double(lastPt.y),
-                        0.0,
-                        0.0,
-                        0.0,
-                        lastContactDeviceType,
-                        0,
-                        nowMs
-                    )
-                } else {
-                    _ = misarin_bridge_pointer_event(
-                        BridgePointerKind.cancel,
-                        0,
-                        0,
-                        0,
-                        0,
-                        0,
-                        activeStrokeIsStylus ? BridgeDeviceType.stylus : BridgeDeviceType.mouse,
-                        0,
-                        nowMs
-                    )
-                }
-            }
-            spacePressed = false
-            middlePanning = false
-            toolPanning = false
-            toolRotating = false
-            pointerDown = false
-            rightPointerDown = false
-            lastContactCanvasPoint = nil
-            lastContactDeviceType = BridgeDeviceType.mouse
-            pendingPanDx = 0.0
-            pendingPanDy = 0.0
-            pendingDirectZoomFactor = 1.0
-            pendingRotateRad = 0.0
-            pendingGestureEndFlush = false
-            dampedZoomRemainingFactor = 1.0
-            dampedZoomNeedsEndFlush = false
-            renderer.suppressCursorOverlay = false
-            renderer.hoverViewPoint = nil
-            lastHoverInPaintArea = false
-            lastCursorResizing = false
-            NSCursor.arrow.set()
+            teardownForDetach()
         }
         super.viewWillMove(toWindow: newWindow)
+    }
+
+    private func paintAreaRect() -> CGRect {
+        let r = CanvasSurfaceRenderer.rulerThickness
+        let w = bounds.width - r
+        let h = bounds.height - r
+        guard w > 0.0, h > 0.0 else { return .zero }
+        return CGRect(x: r, y: r, width: w, height: h)
     }
 
     private func hoverPointInPaintArea(_ local: CGPoint) -> CGPoint? {
@@ -5672,7 +5714,135 @@ private final class MacCanvasSurfaceView: NSView {
         return nil
     }
 
+    private func restoreArrowCursorIfHidden() {
+        if isHidingOSCursor {
+            isHidingOSCursor = false
+            NSCursor.arrow.set()
+        }
+    }
+
+    private func setVisibleCursor(_ cursor: NSCursor) {
+        isHidingOSCursor = false
+        cursor.set()
+    }
+
+    private var isWindowActiveForCursor: Bool {
+        guard !isModalOccluded,
+              let win = window,
+              win.isVisible,
+              win.isKeyWindow,
+              win.attachedSheet == nil,
+              NSApp.isActive,
+              NSApp.modalWindow == nil
+        else {
+            return false
+        }
+        return true
+    }
+
+    private func isPointerUnoccludedInCanvas() -> Bool {
+        guard isWindowActiveForCursor, let win = window else {
+            return false
+        }
+        let winPt = win.mouseLocationOutsideOfEventStream
+        let local = convert(winPt, from: nil)
+        guard bounds.contains(local) else {
+            return false
+        }
+        let paintRect = paintAreaRect()
+        if !paintRect.isEmpty && !paintRect.contains(local) {
+            return false
+        }
+        guard let hit = win.contentView?.hitTest(winPt) else {
+            return false
+        }
+        return hit === self || hit.isDescendant(of: self)
+    }
+
+    private func isPointerInSelfRulerArea() -> Bool {
+        guard isWindowActiveForCursor, let win = window else {
+            return false
+        }
+        let winPt = win.mouseLocationOutsideOfEventStream
+        let local = convert(winPt, from: nil)
+        guard bounds.contains(local) else {
+            return false
+        }
+        let paintRect = paintAreaRect()
+        guard !paintRect.isEmpty && !paintRect.contains(local) else {
+            return false
+        }
+        guard let hit = win.contentView?.hitTest(winPt) else {
+            return false
+        }
+        return hit === self || hit.isDescendant(of: self)
+    }
+
+    private func clearHoverAndRestoreCursor(resetSpacePan: Bool = false) {
+        let hadHover = renderer.hoverViewPoint != nil
+        if resetSpacePan {
+            spacePressed = false
+            middlePanning = false
+        }
+        renderer.suppressCursorOverlay = false
+        renderer.hoverViewPoint = nil
+        lastHoverInTextBounds = false
+        lastHoverInPaintArea = false
+        lastCursorResizing = false
+        restoreArrowCursorIfHidden()
+        if hadHover {
+            if renderer.hasMetalBackend {
+                cursorController.sync(renderer: renderer, viewSize: bounds.size)
+            } else {
+                requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
+            }
+        }
+    }
+
+    func setModalOccluded(_ occluded: Bool) {
+        guard occluded != isModalOccluded else { return }
+        isModalOccluded = occluded
+        if occluded {
+            clearHoverAndRestoreCursor(resetSpacePan: true)
+            window?.invalidateCursorRects(for: self)
+        } else {
+            window?.invalidateCursorRects(for: self)
+            updateCursor()
+        }
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        discardCursorRects()
+        if isModalOccluded || !isPointerUnoccludedInCanvas() {
+            restoreArrowCursorIfHidden()
+        }
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        if isModalOccluded || !isPointerUnoccludedInCanvas() {
+            clearHoverAndRestoreCursor()
+            if isPointerInSelfRulerArea() {
+                setVisibleCursor(.arrow)
+            }
+            return
+        }
+        updateCursor()
+    }
+
     private func updateCursor() {
+        if isModalOccluded || !isWindowActiveForCursor || !isPointerUnoccludedInCanvas() {
+            renderer.suppressCursorOverlay = false
+            lastHoverInPaintArea = false
+            lastHoverInTextBounds = false
+            lastCursorResizing = false
+            restoreArrowCursorIfHidden()
+            if isPointerInSelfRulerArea() {
+                setVisibleCursor(.arrow)
+            }
+            return
+        }
+
         renderer.suppressCursorOverlay = spacePressed || middlePanning || toolPanning || toolRotating
         let kind = renderer.cursorKind
         let inTextBounds = renderer.isHoveringActiveTextBounds(viewSize: bounds.size)
@@ -5686,49 +5856,50 @@ private final class MacCanvasSurfaceView: NSView {
         lastCursorResizing = isResizing
 
         if middlePanning || toolPanning || toolRotating {
-            NSCursor.closedHand.set()
+            setVisibleCursor(.closedHand)
         } else if spacePressed || kind == "hand" || kind == "rotate" {
-            NSCursor.openHand.set()
+            setVisibleCursor(.openHand)
         } else if let tp = textPreview, tp.active {
             switch textHoverCursor {
             case "move":
-                (pointerDown ? NSCursor.closedHand : NSCursor.openHand).set()
+                setVisibleCursor(pointerDown ? .closedHand : .openHand)
             case "resize_ew":
-                NSCursor.resizeLeftRight.set()
+                setVisibleCursor(.resizeLeftRight)
             case "resize_ns":
-                NSCursor.resizeUpDown.set()
+                setVisibleCursor(.resizeUpDown)
             case "resize_nwse", "resize_nesw":
-                NSCursor.crosshair.set()
+                setVisibleCursor(.crosshair)
             case "rotate":
-                (pointerDown ? NSCursor.closedHand : NSCursor.openHand).set()
+                setVisibleCursor(pointerDown ? .closedHand : .openHand)
             default:
                 if tp.vertical {
-                    NSCursor.iBeamCursorForVerticalLayout.set()
+                    setVisibleCursor(.iBeamCursorForVerticalLayout)
                 } else {
-                    NSCursor.iBeam.set()
+                    setVisibleCursor(.iBeam)
                 }
             }
         } else if kind == "text" {
             if inTextBounds {
                 if pointerDown {
-                    NSCursor.closedHand.set()
+                    setVisibleCursor(.closedHand)
                 } else {
-                    NSCursor.openHand.set()
+                    setVisibleCursor(.openHand)
                 }
             } else {
-                NSCursor.iBeam.set()
+                setVisibleCursor(.iBeam)
             }
         } else if kind == "brush" || kind == "crosshair" || kind == "eyedropper" || kind == "bucket" || kind == "wand" {
             // These tools draw their own cursor overlay on the canvas. Hide the OS
             // pointer with Bern's local transparent cursor while over the paint area
             // (or while actively drawing/resizing), and restore the arrow on rulers.
             if inPaintArea || pointerDown || isResizing {
+                isHidingOSCursor = true
                 BernCursor.hidden.set()
             } else {
-                NSCursor.arrow.set()
+                setVisibleCursor(.arrow)
             }
         } else {
-            NSCursor.arrow.set()
+            setVisibleCursor(.arrow)
         }
     }
 
@@ -5740,12 +5911,10 @@ private final class MacCanvasSurfaceView: NSView {
             installDisplayLink()
             _ = syncLayerFrames()
             pendingBridgeSync = true
+            window?.invalidateCursorRects(for: self)
             requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
         } else {
-            teardownDisplayLink()
-            stopCaretBlinkTimer()
-            detachScreenObserver()
-            detachKeyMonitor()
+            teardownForDetach()
         }
     }
 
@@ -5921,7 +6090,32 @@ private final class MacCanvasSurfaceView: NSView {
                 guard let self else { return }
                 let visible = self.window?.occlusionState.contains(.visible) ?? false
                 self.frameClockPaused = !visible
+                if !visible {
+                    self.clearHoverAndRestoreCursor(resetSpacePan: true)
+                }
                 misarin_bridge_reset_frame_clock()
+            }
+        }
+        windowResignKeyObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification,
+            object: win,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.clearHoverAndRestoreCursor(resetSpacePan: true)
+                self.window?.invalidateCursorRects(for: self)
+            }
+        }
+        appResignActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: NSApp,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.clearHoverAndRestoreCursor(resetSpacePan: true)
+                self.window?.invalidateCursorRects(for: self)
             }
         }
     }
@@ -5934,6 +6128,14 @@ private final class MacCanvasSurfaceView: NSView {
         if let observer = occlusionObserver {
             NotificationCenter.default.removeObserver(observer)
             occlusionObserver = nil
+        }
+        if let observer = windowResignKeyObserver {
+            NotificationCenter.default.removeObserver(observer)
+            windowResignKeyObserver = nil
+        }
+        if let observer = appResignActiveObserver {
+            NotificationCenter.default.removeObserver(observer)
+            appResignActiveObserver = nil
         }
     }
 
@@ -5980,6 +6182,12 @@ private final class MacCanvasSurfaceView: NSView {
                 return event
             }
             guard event.keyCode == 49 else { return event } // Spacebar
+            if self.isModalOccluded || !self.isWindowActiveForCursor {
+                if self.spacePressed || self.middlePanning || self.isHidingOSCursor || self.renderer.hoverViewPoint != nil {
+                    self.clearHoverAndRestoreCursor(resetSpacePan: true)
+                }
+                return event
+            }
             if win.attachedSheet != nil || self.isTextInputFocused() {
                 return event
             }
@@ -6120,6 +6328,9 @@ private final class MacCanvasSurfaceView: NSView {
 
     @objc private func onMacDisplayLink(_ link: CADisplayLink) {
         guard let win = window, bounds.width >= 1.0, bounds.height >= 1.0 else { return }
+        if isHidingOSCursor && (isModalOccluded || !isWindowActiveForCursor) {
+            clearHoverAndRestoreCursor(resetSpacePan: isModalOccluded)
+        }
         if !win.occlusionState.contains(.visible) {
             if !frameClockPaused {
                 frameClockPaused = true
@@ -6193,7 +6404,9 @@ private final class MacCanvasSurfaceView: NSView {
                 lastHoverInTextBounds = curInText
                 lastTextHoverCursor = curTextCursor
                 lastCursorResizing = curResizing
-                if renderer.hoverViewPoint != nil || pointerDown || curResizing || wasResizing {
+                if isModalOccluded || !isWindowActiveForCursor {
+                    clearHoverAndRestoreCursor()
+                } else if renderer.hoverViewPoint != nil || pointerDown || curResizing || wasResizing {
                     updateCursor()
                 }
             }
@@ -6262,7 +6475,7 @@ private final class MacCanvasSurfaceView: NSView {
         }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect],
+            options: [.activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -6337,6 +6550,10 @@ private final class MacCanvasSurfaceView: NSView {
     }
 
     private func sendPointer(_ kind: UInt32, event: NSEvent) {
+        if kind == BridgePointerKind.hover && (isModalOccluded || !isPointerUnoccludedInCanvas()) {
+            clearHoverAndRestoreCursor()
+            return
+        }
         let local = convert(event.locationInWindow, from: nil)
         renderer.hoverViewPoint = hoverPointInPaintArea(local)
         if renderer.hasMetalBackend {
@@ -6440,6 +6657,10 @@ private final class MacCanvasSurfaceView: NSView {
         if event.pressure > 0 {
             sendPointer(BridgePointerKind.move, event: event)
         } else {
+            if isModalOccluded || !isPointerUnoccludedInCanvas() {
+                clearHoverAndRestoreCursor()
+                return
+            }
             sendPointer(BridgePointerKind.hover, event: event)
         }
     }
@@ -6714,6 +6935,13 @@ private final class MacCanvasSurfaceView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
+        if isModalOccluded || !isPointerUnoccludedInCanvas() {
+            clearHoverAndRestoreCursor()
+            if isPointerInSelfRulerArea() {
+                setVisibleCursor(.arrow)
+            }
+            return
+        }
         let local = convert(event.locationInWindow, from: nil)
         renderer.hoverViewPoint = hoverPointInPaintArea(local)
         updateCursor()
@@ -6723,30 +6951,60 @@ private final class MacCanvasSurfaceView: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
+        if isModalOccluded || !isPointerUnoccludedInCanvas() {
+            let hadHover = renderer.hoverViewPoint != nil
+            clearHoverAndRestoreCursor()
+            if isPointerInSelfRulerArea() {
+                setVisibleCursor(.arrow)
+            }
+            if hadHover {
+                _ = misarin_bridge_pointer_event(
+                    BridgePointerKind.cancel,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    BridgeDeviceType.mouse,
+                    0,
+                    event.timestamp * 1000.0
+                )
+                pendingBridgeSync = true
+                if !renderer.hasMetalBackend {
+                    requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
+                } else {
+                    resumeDisplayLink()
+                }
+            }
+            return
+        }
         sendPointer(BridgePointerKind.hover, event: event)
     }
 
     override func mouseExited(with event: NSEvent) {
-        guard !pointerDown && !rightPointerDown else { return }
+        let activeDrag = (pointerDown || rightPointerDown) && !isModalOccluded && isWindowActiveForCursor
+        guard !activeDrag else { return }
         renderer.hoverViewPoint = nil
         lastHoverInTextBounds = false
         lastHoverInPaintArea = false
-        NSCursor.arrow.set()
+        restoreArrowCursorIfHidden()
         if renderer.hasMetalBackend {
             cursorController.sync(renderer: renderer, viewSize: bounds.size)
         }
-        _ = misarin_bridge_pointer_event(
-            BridgePointerKind.cancel,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            BridgeDeviceType.mouse,
-            0,
-            event.timestamp * 1000.0
-        )
-        pendingBridgeSync = true
+        if !pointerDown && !rightPointerDown {
+            _ = misarin_bridge_pointer_event(
+                BridgePointerKind.cancel,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                BridgeDeviceType.mouse,
+                0,
+                event.timestamp * 1000.0
+            )
+            pendingBridgeSync = true
+        }
         if !renderer.hasMetalBackend {
             requestRedraw(metal: false, overlay: false, ruler: false, cursor: true)
         } else {
@@ -6958,6 +7216,11 @@ private final class MacCanvasSurfaceView: NSView {
             return
         }
         if event.keyCode == 49 { // Space -> temporary Hand pan
+            if isModalOccluded || !isWindowActiveForCursor {
+                clearHoverAndRestoreCursor(resetSpacePan: true)
+                super.keyDown(with: event)
+                return
+            }
             if !spacePressed {
                 spacePressed = true
                 updateCursor()
@@ -7222,6 +7485,7 @@ private struct MacCanvasSurfaceRepresentable: NSViewRepresentable {
         view.onUndo = actions.undo
         view.onRedo = actions.redo
         view.onResetView = actions.resetView
+        view.setModalOccluded(props.modalOpen)
         _ = view.renderer.applyProps(props, dark: dark)
         _ = view.renderer.pollAndSyncDetailed(force: true)
         view.requestRedraw(metal: true, overlay: true, ruler: true, cursor: true)
@@ -7232,6 +7496,7 @@ private struct MacCanvasSurfaceRepresentable: NSViewRepresentable {
         view.onUndo = actions.undo
         view.onRedo = actions.redo
         view.onResetView = actions.resetView
+        view.setModalOccluded(props.modalOpen)
         let change = view.renderer.applyProps(props, dark: dark)
         // NEVER perform synchronous pixel pulls or Metal/CG rendering inside SwiftUI's updateNSView
         // transaction — coalesce onto the next CADisplayLink VSync tick so sliders & RunLoop stay responsive.
@@ -7240,6 +7505,10 @@ private struct MacCanvasSurfaceRepresentable: NSViewRepresentable {
         } else if change.revisionChanged || view.renderer.hasBridgeChanges() {
             view.markPendingSync()
         }
+    }
+
+    static func dismantleNSView(_ nsView: MacCanvasSurfaceView, coordinator: ()) {
+        nsView.teardownForDetach()
     }
 }
 #endif

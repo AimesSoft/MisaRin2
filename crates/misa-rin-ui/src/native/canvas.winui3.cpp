@@ -1,4 +1,4 @@
-// Co-located WinUI 3 (`BERN_WINUI == 1`) / XAML Islands (`BERN_WINUI == 0`) native 240Hz
+// Co-located WinUI 3 native 240Hz
 // high-refresh painting canvas surface (`id: canvas_surface`) powered by:
 //   1. Dedicated above-normal-priority Direct3D 11 + Direct2D 1.1 render thread with
 //      triple-buffered `IDXGISwapChain2` (`DXGI_SWAP_EFFECT_FLIP_DISCARD`,
@@ -13,13 +13,65 @@
 //      fixed-width `ID2D1StrokeStyle1` ring for zero-allocation 240Hz marching ants.
 //   5. XAML composition cadence shared with the status bar, independent of dirty presents.
 //
-// Compiled inside `namespace bern::winui::native_*` (and `bern::islands::native_*`),
+// Compiled inside `namespace bern::winui::native_*`,
 // so `bern_pch.h` already brings in `<windows.h>`, `<d3d11.h>`, `<dxgi1_6.h>`, `<d2d1_3.h>`,
 // `<dwrite.h>`, `<thread>`, `<mutex>`, `<atomic>`, `<chrono>`, `<cmath>`, `<algorithm>`,
 // `<array>`, `<vector>`, `<string>`, `<memory>`, `<cstring>`, `xaml::*`, `controls::*`,
 // `media::*`, `dispatching::*`, `Reactive::Run`, `BERN_WINUI`, `Props`, `Actions`, `Theme`,
-// `IBernWinUISwapChainPanelNative`, and `IBernIslandsSwapChainPanelNative`.
+// and `IBernWinUISwapChainPanelNative`.
 // Do NOT add `#include <...>` inside this file because it is included inside a namespace.
+
+#if BERN_WINUI && BERN_FIRST_FRAME
+// Driver initialization can overlap WinUI startup. Only the first render
+// thread can take this free-threaded device. No UI or engine state crosses
+// the thread boundary. If the canvas gets here first, discard any late result.
+struct InitialCanvasDevice {
+    std::mutex mutex;
+    bool requested = false;
+    winrt::com_ptr<ID3D11Device> ready;
+    // The worker never takes a stop token. On MSVC jthread would import
+    // MSVCP140_ATOMIC_WAIT.dll before the runtime can select either frontend.
+    std::thread worker;
+
+    ~InitialCanvasDevice() {
+        if (worker.joinable()) worker.join();
+    }
+
+    static InitialCanvasDevice& Instance() {
+        static InitialCanvasDevice startup;
+        return startup;
+    }
+
+    static void Prepare() noexcept {
+        try {
+            auto& startup = Instance();
+            if (startup.worker.joinable()) return;
+            startup.worker = std::thread([&startup] {
+                if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) return;
+                {
+                    winrt::com_ptr<ID3D11Device> device;
+                    if (SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                            D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+                            device.put(), nullptr, nullptr))) {
+                        std::lock_guard lock(startup.mutex);
+                        if (!startup.requested) startup.ready = std::move(device);
+                    }
+                }
+                CoUninitialize();
+            });
+        } catch (std::exception const&) {
+            // Thread creation is optional. The regular render path retries.
+        }
+    }
+
+    winrt::com_ptr<ID3D11Device> Take() {
+        std::lock_guard lock(mutex);
+        requested = true;
+        return std::move(ready);
+    }
+};
+static bern::Host::WinUIStartup const prepareCanvasDevice{&InitialCanvasDevice::Prepare};
+#endif
 
 struct MisarinBridgeViewport {
     double zoom;
@@ -37,6 +89,10 @@ struct MisarinBridgeViewport {
 static_assert(sizeof(MisarinBridgeViewport) == 72, "MisarinBridgeViewport ABI layout mismatch");
 
 extern "C" {
+void* misarin_wintab_attach(HWND, void*, bool (*)(void*, uint32_t, double, double, double,
+                                                 double, double, double, uint64_t, bool)) noexcept;
+void misarin_wintab_drain(void*) noexcept;
+void misarin_wintab_detach(void*) noexcept;
 int32_t misarin_bridge_canvas_dimensions(uint32_t* out_w, uint32_t* out_h);
 int32_t misarin_bridge_pull_dirty_bgra_premul(
     uint8_t* out_buf,
@@ -452,12 +508,17 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     SRWLOCK sharedLock{};
     CONDITION_VARIABLE wakeCv{};
     HANDLE stopEvent = nullptr;
+    HANDLE inkEvent = nullptr; // Auto-reset. Only the render thread touches the D2D bitmap.
     std::thread renderThread;
     SharedInputState shared{};
     std::atomic<bool> uiDisposed{false};
+    bool retired = false; // UI thread only. A retired scope cannot reload the host.
     std::atomic<uint64_t> swapChainGeneration{0};
+    winrt::com_ptr<IDXGISwapChain1> pendingChain; // guarded by sharedLock
+    std::atomic<uint64_t> pendingChainGeneration{0};
 
     // UI-thread local state (never touched by render thread).
+    bool awaitingFirstMove = false;
     double uiCachedPanelWidth = 0.0;
     double uiCachedPanelHeight = 0.0;
     int64_t lastPropRevision = -1;
@@ -477,6 +538,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     int lastAppliedCursorShape = -1;
 #endif
     bool uiCursorHidden = false;
+    bool uiModalOpen = false;
     bool uiHoverValid = false;
     double uiHoverViewX = 0.0;
     double uiHoverViewY = 0.0;
@@ -497,6 +559,10 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     double lastLeftClickViewY = 0.0;
     uint32_t leftClickCount = 0;
     bool pointerDown = false;
+    void* wintab = nullptr;
+    bool wintabStroke = false;
+    uint64_t wintabUpTime = 0;
+    double wintabStartX = 0.0, wintabStartY = 0.0;
     bool middlePanning = false;
     bool toolPanning = false;
     bool toolRotating = false;
@@ -707,13 +773,20 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         InitializeSRWLock(&sharedLock);
         InitializeConditionVariable(&wakeCv);
         stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        inkEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     }
 
     ~CanvasSurfaceState() {
+        if (uiCursorHidden) {
+            uiCursorHidden = false;
+            ::SetCursor(::LoadCursorW(nullptr, IDC_ARROW));
+        }
+        misarin_wintab_detach(wintab);
         if (uiTouchHookRegistered && ::GetCurrentThreadId() == uiTouchHookThreadId) {
             UnregisterUiTouchHook();
         }
         StopRenderThread(false);
+        if (inkEvent) CloseHandle(inkEvent);
         if (stopEvent) {
             CloseHandle(stopEvent);
             stopEvent = nullptr;
@@ -811,6 +884,8 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         if (stopEvent) {
             ResetEvent(stopEvent);
         }
+        if (inkEvent) ResetEvent(inkEvent);
+        awaitingFirstMove = false;
         uiDisposed.store(false, std::memory_order_release);
         // Raw `this` is lifetime-safe because `StopRenderThread()` joins `renderThread`
         // before `~CanvasSurfaceState()` destroys any member, avoiding shared_ptr cycles.
@@ -834,10 +909,32 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         if (renderThread.joinable()) {
             renderThread.join();
         }
+        pendingChainGeneration.store(0, std::memory_order_release);
+        pendingChain = nullptr;
         if (detachPanelFromUiThread && panel) {
             if (auto native = panel.try_as<CanvasSwapChainPanelNative>()) {
                 native->SetSwapChain(nullptr);
             }
+        }
+    }
+
+    // The first DispatcherQueue turn can arrive *after* XAML has committed its
+    // initial layout. Loaded/Rendering can take the same handoff earlier. No UI
+    // thread waits for the GPU, and only the newest generation may attach.
+    void AttachPendingChainOnUi() {
+        if (!pendingChainGeneration.load(std::memory_order_acquire) ||
+            uiDisposed.load(std::memory_order_acquire)) return;
+        winrt::com_ptr<IDXGISwapChain1> sc;
+        uint64_t gen;
+        {
+            SrwGuard g(sharedLock);
+            gen = pendingChainGeneration.exchange(0, std::memory_order_acq_rel);
+            sc = std::move(pendingChain);
+        }
+        if (gen != swapChainGeneration.load(std::memory_order_acquire)) return;
+        if (auto native = panel.try_as<CanvasSwapChainPanelNative>()) {
+            native->SetSwapChain(sc ? sc.get() : nullptr);
+            if (sc) WakeRenderThread();
         }
     }
 
@@ -846,20 +943,14 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         {
             SrwGuard g(sharedLock);
             q = dispatcherQueue;
+            pendingChain = std::move(sc);
+            pendingChainGeneration.store(gen, std::memory_order_release);
         }
-        if (!q) return;
-        auto weak = selfWeak;
-        q.TryEnqueue([weak, sc = std::move(sc), gen]() {
-            auto s = weak.lock();
-            if (!s || s->uiDisposed.load(std::memory_order_acquire)) return;
-            if (s->swapChainGeneration.load(std::memory_order_acquire) != gen) return;
-            if (auto native = s->panel.try_as<CanvasSwapChainPanelNative>()) {
-                native->SetSwapChain(sc ? sc.get() : nullptr);
-                if (sc) {
-                    s->WakeRenderThread();
-                }
-            }
-        });
+        if (q) {
+            q.TryEnqueue([weak = selfWeak]() {
+                if (auto s = weak.lock()) s->AttachPendingChainOnUi();
+            });
+        }
     }
 
     void EnqueueCursorUpdateOnUi() {
@@ -1041,7 +1132,50 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                uiCursorCanvasY >= minY && uiCursorCanvasY <= maxY;
     }
 
+#if BERN_WINUI
+    static LPCWSTR Win32CursorForInputShape(winrt::Microsoft::UI::Input::InputSystemCursorShape shape) {
+        using Shape = winrt::Microsoft::UI::Input::InputSystemCursorShape;
+        switch (shape) {
+            case Shape::Hand: return IDC_HAND;
+            case Shape::SizeAll: return IDC_SIZEALL;
+            case Shape::SizeWestEast: return IDC_SIZEWE;
+            case Shape::SizeNorthSouth: return IDC_SIZENS;
+            case Shape::SizeNorthwestSoutheast: return IDC_SIZENWSE;
+            case Shape::SizeNortheastSouthwest: return IDC_SIZENESW;
+            case Shape::IBeam: return IDC_IBEAM;
+            default: return IDC_ARROW;
+        }
+    }
+#endif
+
     void UpdateCursor() {
+        bool occluded = uiModalOpen || HasOpenPopupOrDialog();
+        if (occluded) {
+            bool wasHidden = uiCursorHidden;
+            uiHoverValid = false;
+            uiCursorHidden = false;
+            {
+                SrwGuard g(sharedLock);
+                shared.hoverValid = false;
+            }
+#if BERN_WINUI
+            auto arrowShape = winrt::Microsoft::UI::Input::InputSystemCursorShape::Arrow;
+            int arrowVal = static_cast<int>(arrowShape);
+            if (lastAppliedCursorShape != arrowVal || wasHidden) {
+                lastAppliedCursorShape = arrowVal;
+                if (panel) {
+                    panel.as<xaml::IUIElementProtected>().ProtectedCursor(
+                        winrt::Microsoft::UI::Input::InputSystemCursor::Create(arrowShape)
+                    );
+                }
+                ::SetCursor(::LoadCursorW(nullptr, IDC_ARROW));
+            }
+#else
+            ::SetCursor(::LoadCursorW(nullptr, IDC_ARROW));
+#endif
+            return;
+        }
+
         std::wstring curKind;
         bool textActive = false;
         std::wstring textHoverCur;
@@ -1062,6 +1196,7 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         bool hideSystemCursor = !spacePressed && !middlePanning && !toolPanning &&
                                 !toolRotating && !textActive && selfDrawnTool &&
                                 (uiHoverValid || pointerDown || isResizing);
+        bool wasHiddenBefore = uiCursorHidden;
         uiCursorHidden = hideSystemCursor;
 #if BERN_WINUI
         if (hideSystemCursor) {
@@ -1099,14 +1234,14 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                 : winrt::Microsoft::UI::Input::InputSystemCursorShape::IBeam;
         }
         int shapeVal = static_cast<int>(shape);
-        if (shapeVal != lastAppliedCursorShape) {
-            bool wasHidden = (lastAppliedCursorShape == kCursorShapeHidden);
+        bool wasHidden = wasHiddenBefore || (lastAppliedCursorShape == kCursorShapeHidden);
+        if (shapeVal != lastAppliedCursorShape || wasHidden) {
             lastAppliedCursorShape = shapeVal;
             panel.as<xaml::IUIElementProtected>().ProtectedCursor(
                 winrt::Microsoft::UI::Input::InputSystemCursor::Create(shape)
             );
-            if (wasHidden && shape == winrt::Microsoft::UI::Input::InputSystemCursorShape::Arrow) {
-                ::SetCursor(::LoadCursorW(nullptr, IDC_ARROW));
+            if (wasHidden) {
+                ::SetCursor(::LoadCursorW(nullptr, Win32CursorForInputShape(shape)));
             }
         }
 #else
@@ -1841,10 +1976,18 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
 
         UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
         bool usedWarp = false;
-        HRESULT hr = D3D11CreateDevice(
-            nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
-            nullptr, 0, D3D11_SDK_VERSION, d3dDevice.put(), nullptr, nullptr
-        );
+        HRESULT hr = E_FAIL;
+#if BERN_WINUI && BERN_FIRST_FRAME
+        d3dDevice = InitialCanvasDevice::Instance().Take();
+        if (d3dDevice) hr = d3dDevice->GetDeviceRemovedReason();
+#endif
+        if (FAILED(hr)) {
+            d3dDevice = nullptr;
+            hr = D3D11CreateDevice(
+                nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
+                nullptr, 0, D3D11_SDK_VERSION, d3dDevice.put(), nullptr, nullptr
+            );
+        }
         if (FAILED(hr)) {
             d3dDevice = nullptr;
             usedWarp = true;
@@ -4493,7 +4636,19 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     void RenderThreadMain() {
         ComApartmentGuard comGuard;
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+#if defined(THREAD_POWER_THROTTLING_EXECUTION_SPEED)
+        // Request high QoS only for the thread serving ink. This keeps the
+        // existing DXGI pacing and idle sleep, without raising process priority.
+        THREAD_POWER_THROTTLING_STATE qos{};
+        qos.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
+        qos.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+        qos.StateMask = 0;
+        SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &qos, sizeof(qos));
+#endif
 
+        // D3D/D2D setup needs no panel dimensions. Do it while XAML is
+        // measuring the workspace, then sleep until SizeChanged supplies them.
+        EnsureGpuDeviceRenderThread();
         double lastActiveStepMs = 0.0;
 
         for (;;) {
@@ -4561,14 +4716,18 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                 }
             }
 
-            // 1. Wait for next 240Hz VBlank via `IDXGISwapChain2` WaitableObject WITHOUT holding `sharedLock`!
+            // 1. Pace presentation with DXGI. While a previous frame is in
+            // flight, a down or first move can already rasterize and upload
+            // the dirty brush pixels. Do not acquire a back buffer early.
             if (waitableObject) {
                 if (stopEvent) {
-                    HANDLE handles[2] = {stopEvent, waitableObject};
-                    DWORD waitRes = WaitForMultipleObjectsEx(2, handles, FALSE, 100, TRUE);
-                    if (waitRes == WAIT_OBJECT_0) {
-                        break;
-                    }
+                    HANDLE handles[] = {stopEvent, inkEvent ? inkEvent : waitableObject, waitableObject};
+                    DWORD waitRes;
+                    do {
+                        waitRes = WaitForMultipleObjectsEx(inkEvent ? 3 : 2, handles, FALSE, 100, TRUE);
+                        if (inkEvent && waitRes == WAIT_OBJECT_0 + 1) SyncCanvasPixelsIfDirty();
+                    } while (inkEvent && waitRes == WAIT_OBJECT_0 + 1);
+                    if (waitRes == WAIT_OBJECT_0) break;
                 } else {
                     WaitForSingleObjectEx(waitableObject, 100, TRUE);
                 }
@@ -4755,16 +4914,8 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
 
         auto pos = pt.Position();
         uint64_t rawTs = pt.Timestamp();
-        if (kind == kPtrMove) {
-            if (rawTs > 0 && lastStrokeTs > 0 && rawTs < lastStrokeTs) {
-                return;
-            }
-            if (hasLastStrokePt &&
-                rawTs == lastStrokeTs &&
-                std::fabs(static_cast<double>(pos.X) - lastStrokeViewX) < 1e-4 &&
-                std::fabs(static_cast<double>(pos.Y) - lastStrokeViewY) < 1e-4) {
-                return;
-            }
+        if (kind == kPtrMove && rawTs > 0 && rawTs < lastStrokeTs) {
+            return;
         }
 
         double pressure = 1.0;
@@ -4773,7 +4924,35 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                 ? (std::clamp)(static_cast<double>(pprops.Pressure()), 0.0, 1.0)
                 : 1.0;
         }
+        // A stationary pen can go from zero to full pressure within one
+        // driver tick. Only discard a repeated point at the same pressure.
+        if (kind == kPtrMove && hasLastStrokePt && rawTs == lastStrokeTs &&
+            pressure == lastStrokePressure &&
+            std::fabs(static_cast<double>(pos.X) - lastStrokeViewX) < 1e-4 &&
+            std::fabs(static_cast<double>(pos.Y) - lastStrokeViewY) < 1e-4) {
+            return;
+        }
 
+        double tiltX = (std::clamp)(static_cast<double>(pprops.XTilt()) / 90.0, -1.0, 1.0);
+        double tiltY = (std::clamp)(static_cast<double>(pprops.YTilt()) / 90.0, -1.0, 1.0);
+        double barrelRot = 0.0;
+        if (dev == kDevStylus || dev == kDevStylusEraser) {
+            double rawTwist = static_cast<double>(pprops.Twist());
+            if (std::isfinite(rawTwist)) {
+                barrelRot = rawTwist;
+            }
+        }
+        uint32_t mods = baseModifiers;
+        if (pprops.IsRightButtonPressed()) {
+            mods |= kModAlt | kModSecondary;
+        }
+        DispatchSample(kind, pos, pressure, tiltX, tiltY, barrelRot, dev, mods, rawTs);
+    }
+
+    void DispatchSample(
+        uint32_t kind, winrt::Windows::Foundation::Point pos, double pressure, double tiltX,
+        double tiltY, double barrelRot, uint32_t dev, uint32_t mods, uint64_t rawTs
+    ) {
         if (kind == kPtrDown || kind == kPtrMove) {
             if (rawTs > 0) {
                 lastStrokeTs = rawTs;
@@ -4816,19 +4995,6 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             hasLastContactCanvasPos = false;
         }
 
-        double tiltX = (std::clamp)(static_cast<double>(pprops.XTilt()) / 90.0, -1.0, 1.0);
-        double tiltY = (std::clamp)(static_cast<double>(pprops.YTilt()) / 90.0, -1.0, 1.0);
-        double barrelRot = 0.0;
-        if (dev == kDevStylus || dev == kDevStylusEraser) {
-            double rawTwist = static_cast<double>(pprops.Twist());
-            if (std::isfinite(rawTwist)) {
-                barrelRot = rawTwist;
-            }
-        }
-        uint32_t mods = baseModifiers;
-        if (pprops.IsRightButtonPressed()) {
-            mods |= kModAlt | kModSecondary;
-        }
         double nowMs = NowMs();
         double tsMs = rawTs > 0 ? (static_cast<double>(rawTs) / 1000.0) : nowMs;
         if (kind == kPtrDown || kind == kPtrMove) {
@@ -4839,6 +5005,15 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
         int32_t changed = misarin_bridge_pointer_event_ext(
             kind, cx, cy, pressure, tiltX, tiltY, barrelRot, dev, mods, tsMs
         );
+        const bool firstMove = kind == kPtrMove && awaitingFirstMove && changed != 0;
+        if (kind == kPtrDown) {
+            awaitingFirstMove = changed != 0 && misarin_bridge_is_freehand_stroke_active() != 0;
+        } else if (firstMove || kind == kPtrUp || kind == kPtrCancel) {
+            awaitingFirstMove = false;
+        }
+        if (inkEvent && (firstMove || (kind == kPtrDown && awaitingFirstMove))) {
+            SetEvent(inkEvent);
+        }
         bool wakeNeeded = (changed != 0 || (kind == kPtrHover && hoverMoved));
         {
             SrwGuard g(sharedLock);
@@ -4859,6 +5034,125 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     template <typename TPoint>
     void DispatchSinglePoint(uint32_t kind, xaml::Input::PointerRoutedEventArgs const& e, TPoint const& pt) {
         DispatchSinglePoint(kind, pt, CurrentModifiers(), ResolveBaseDeviceType(e));
+    }
+
+    // WinTab reports screen pixels. Convert relative to the XAML content
+    // window, then use its live transform (including the title bar and DPI).
+    bool TabletPosition(double x, double y, bool hitTest, winrt::Windows::Foundation::Point& pos) {
+        HWND hwnd = WindowManager::PrimaryHwnd();
+        if (!hwnd || !panel || !host || host.Visibility() != xaml::Visibility::Visible) return false;
+        auto xr = panel.XamlRoot();
+        if (!xr || xr.RasterizationScale() <= 0) return false;
+        auto root = xr.Content().try_as<xaml::UIElement>();
+        if (!root) return false;
+        if (hitTest) {
+            POINT point{std::lround(x), std::lround(y)};
+            if (::GetAncestor(::WindowFromPoint(point), GA_ROOT) != hwnd || HasOpenPopupOrDialog())
+                return false;
+        }
+        POINT origin{};
+        if (!::ClientToScreen(hwnd, &origin)) return false;
+        double scale = xr.RasterizationScale();
+        winrt::Windows::Foundation::Point dip{
+            static_cast<float>((x - origin.x) / scale), static_cast<float>((y - origin.y) / scale)};
+        pos = root.TransformToVisual(panel).TransformPoint(dip);
+        if (!hitTest) return true;
+        if (!IsPointInPaintAreaUi(pos.X, pos.Y)) return false;
+        // Avoid strokes under floating palettes and in-canvas toolbars.
+        auto hits = media::VisualTreeHelper::FindElementsInHostCoordinates(dip, root, false);
+        if (!hits) return false;
+        auto first = hits.First();
+        return first && first.HasCurrent() && IsElementInsideHost(first.Current());
+    }
+
+    void EndWintab() {
+        wintabStroke = pointerDown = false;
+        uiPenHoverActive = false;
+        RefreshUiTouchGuardCooldown();
+        {
+            SrwGuard g(sharedLock);
+            shared.pointerDown = false;
+            shared.isSpraying = false;
+        }
+    }
+
+    static bool IsPenMessage() {
+        INPUT_MESSAGE_SOURCE source{};
+        if (::GetCurrentInputMessageSource(&source) && source.deviceType == IMDT_PEN)
+            return true;
+        // MI_WP_SIGNATURE, with the touch flag clear, identifies mouse
+        // messages promoted from a pen on older Windows tablet drivers.
+        return (::GetMessageExtraInfo() & 0xffffff80u) == 0xff515700u;
+    }
+
+    void InterruptWintab() {
+        if (!wintabStroke) return;
+        bool commit = hasLastContactCanvasPos && misarin_bridge_is_freehand_stroke_active() != 0;
+        EndWintab();
+        lastStrokeTs = 0;
+        hasLastStrokePt = hasLastContactCanvasPos = uiHoverValid = false;
+        misarin_bridge_pointer_event(commit ? kPtrUp : kPtrCancel, lastContactCanvasX,
+            lastContactCanvasY, 0, 0, 0, activePointerDeviceType, 0, NowMs());
+        {
+            SrwGuard g(sharedLock);
+            shared.hoverValid = false;
+        }
+        WakeRenderThread();
+    }
+
+    static bool OnWintab(void* data, uint32_t kind, double x, double y, double pressure,
+                         double tiltX, double tiltY, double twist, uint64_t time, bool eraser) noexcept {
+        auto state = static_cast<CanvasSurfaceState*>(data)->selfWeak.lock();
+        if (!state || state->uiDisposed.load(std::memory_order_acquire)) return false;
+        try {
+            if (kind == kPtrCancel) {
+                state->InterruptWintab();
+                state->UpdateCursor();
+                return true;
+            }
+            if (kind != kPtrDown && !state->wintabStroke) return false;
+            winrt::Windows::Foundation::Point pos{};
+            if (!state->TabletPosition(x, y, kind == kPtrDown, pos)) {
+                state->InterruptWintab();
+                return false;
+            }
+            if (kind == kPtrDown) {
+                if (state->pointerDown || state->middlePanning || state->toolPanning ||
+                    state->toolRotating || state->spacePressed || misarin_bridge_text_is_editing())
+                    return false;
+                {
+                    SrwGuard g(state->sharedLock);
+                    auto const& tool = state->shared.uiActiveTool;
+                    if (tool == L"hand" || tool == L"rotate" || tool == L"text") return false;
+                    state->shared.pointerDown = true;
+                    state->shared.isSpraying = tool == L"spray";
+                }
+                state->pointerDown = state->wintabStroke = state->uiPenHoverActive = true;
+                state->wintabUpTime = 0;
+                state->activePointerId = UINT32_MAX;
+                state->activePointerDev = kDevStylus;
+                state->lastStrokeTs = 0;
+                state->hasLastStrokePt = state->hasLastContactCanvasPos = false;
+                state->wintabStartX = pos.X;
+                state->wintabStartY = pos.Y;
+                state->SyncUiViewportFromBridgeFast();
+                if (!state->IsTextInputFocused())
+                    state->host.Focus(xaml::FocusState::Programmatic);
+            }
+            if (kind == kPtrUp) {
+                state->wintabUpTime = time;
+                state->EndWintab();
+            }
+            state->DispatchSample(kind, pos, state->uiStylusPressureEnabled ? pressure : 1.0,
+                (std::clamp)(tiltX / 90.0, -1.0, 1.0), (std::clamp)(tiltY / 90.0, -1.0, 1.0),
+                twist, eraser ? kDevStylusEraser : kDevStylus, state->CurrentModifiers(), time * 1000);
+            if (kind != kPtrMove) state->UpdateCursor();
+            return true;
+        } catch (...) {
+            // XAML can be torn down during deactivation. Never unwind through a WndProc.
+            state->InterruptWintab();
+            return false;
+        }
     }
 
     void HandlePointerMoveCoalesced(xaml::Input::PointerRoutedEventArgs const& e) {
@@ -5018,7 +5312,10 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
                         if (baseDev == kDevStylus && uiStylusPressureEnabled) {
                             candPressure = (std::clamp)(static_cast<double>(candPt.Properties().Pressure()), 0.0, 1.0);
                         }
-                        if (std::fabs(candPressure - lastStrokePressure) < kMinStylusPressureDelta) {
+                        // Even a single low-pressure packet between two zeros
+                        // can be the only contact reported for a light tap.
+                        if ((candPressure > 0.0) == (lastStrokePressure > 0.0) &&
+                            std::fabs(candPressure - lastStrokePressure) < kMinStylusPressureDelta) {
                             continue;
                         }
                     }
@@ -5356,6 +5653,9 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
     }
 
     void DetachAllOnUnloaded() {
+        misarin_wintab_detach(wintab);
+        wintab = nullptr;
+        wintabStroke = false;
         bool wasPointerDown = pointerDown;
         uint32_t devType = activePointerDeviceType;
         bool shouldCommitFreehand =
@@ -5364,7 +5664,11 @@ struct CanvasSurfaceState : std::enable_shared_from_this<CanvasSurfaceState> {
             hasLastContactCanvasPos;
         double endX = lastContactCanvasX;
         double endY = lastContactCanvasY;
-        bool wasCursorHidden = uiCursorHidden;
+        bool wasCursorHidden = uiCursorHidden
+#if BERN_WINUI
+            || lastAppliedCursorShape == kCursorShapeHidden
+#endif
+            ;
         spacePressed = false;
         middlePanning = false;
         toolPanning = false;
@@ -5556,9 +5860,30 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         state->RefreshPanelMetricsOnUi(false);
     });
 
+#if BERN_WINUI && BERN_FIRST_FRAME
+    // A pane discarded between Loading and Loaded may never get Unloaded.
+    if (Reactive::current) {
+        Reactive::OnImmediateCleanup([weak = state->selfWeak] {
+            if (auto canvas = weak.lock()) {
+                canvas->retired = true;
+                if (canvas->renderThread.joinable()) canvas->StopRenderThread(false);
+            }
+        });
+    }
+#endif
+    state->host.Loading([state](auto const&, auto const&) {
+        if (!state->retired) state->StartRenderThread();
+    });
+
     state->host.Loaded([state](auto const&, auto const&) {
+        if (state->retired) return;
         state->RefreshPanelMetricsOnUi(true);
+        state->AttachPendingChainOnUi();
         state->AttachWindowKeyHooks();
+        if (!state->wintab) {
+            state->wintab = misarin_wintab_attach(
+                WindowManager::PrimaryHwnd(), state.get(), &CanvasSurfaceState::OnWintab);
+        }
         if (!state->frameToken.value) {
             misarin_bridge_reset_frame_clock();
             state->frameToken = media::CompositionTarget::Rendering(
@@ -5568,6 +5893,7 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
                             misarin_bridge_reset_frame_clock();
                             return;
                         }
+                        self->AttachPendingChainOnUi();
                         auto fps = misarin_bridge_frame_tick(CanvasSurfaceState::NowMs());
                         self->displayedFpsX10.store(fps, std::memory_order_relaxed);
                     }
@@ -5587,14 +5913,58 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     });
 
     state->host.LostFocus([state](auto const&, auto const&) {
-        if (state->spacePressed) {
-            state->spacePressed = false;
-            state->UpdateCursor();
+        bool wasPointerDown = state->pointerDown;
+        bool wasCursorHidden = state->uiCursorHidden;
+        uint32_t devType = state->activePointerDeviceType;
+        bool shouldCommitFreehand =
+            wasPointerDown &&
+            misarin_bridge_is_freehand_stroke_active() != 0 &&
+            state->hasLastContactCanvasPos;
+        double endX = state->lastContactCanvasX;
+        double endY = state->lastContactCanvasY;
+        bool hadActiveState = state->spacePressed || state->middlePanning ||
+                              state->toolPanning || state->toolRotating ||
+                              state->uiHoverValid || wasPointerDown || wasCursorHidden;
+        state->spacePressed = false;
+        state->middlePanning = false;
+        state->toolPanning = false;
+        state->toolRotating = false;
+        state->uiHoverValid = false;
+        state->pointerDown = false;
+        state->uiCursorHidden = false;
+        state->hasLastContactCanvasPos = false;
+        {
+            CanvasSurfaceState::SrwGuard g(state->sharedLock);
+            state->shared.hoverValid = false;
+            state->shared.pointerDown = false;
+            state->shared.isSpraying = false;
+        }
+        if (wasPointerDown) {
+            if (shouldCommitFreehand) {
+                misarin_bridge_pointer_event(
+                    CanvasSurfaceState::kPtrUp, endX, endY, 0.0, 0.0, 0.0, devType, 0, CanvasSurfaceState::NowMs()
+                );
+            } else {
+                misarin_bridge_pointer_event(
+                    CanvasSurfaceState::kPtrCancel, 0.0, 0.0, 0.0, 0.0, 0.0, devType, 0, CanvasSurfaceState::NowMs()
+                );
+            }
+        }
+        if (hadActiveState) {
             state->SyncNavOverlayHiddenToShared(false);
+            state->UpdateCursor();
+            if (wasCursorHidden) {
+                ::SetCursor(::LoadCursorW(nullptr, IDC_ARROW));
+            }
         }
     });
 
     state->panel.PointerEntered([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        if (state->uiModalOpen || state->HasOpenPopupOrDialog()) {
+            state->uiHoverValid = false;
+            state->UpdateCursor();
+            return;
+        }
         if (state->ResolveBaseDeviceType(e) == CanvasSurfaceState::kDevStylus) {
             state->uiPenHoverActive = true;
         }
@@ -5607,6 +5977,28 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
 
     state->panel.PointerPressed([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
         uint32_t baseDev = state->ResolveBaseDeviceType(e);
+        if (state->wintab && baseDev != CanvasSurfaceState::kDevTouch) {
+            // The driver queue can already hold pressure even when Windows
+            // delivers WM_POINTERDOWN before the corresponding WT_PACKET.
+            auto previousUp = state->wintabUpTime;
+            misarin_wintab_drain(state->wintab);
+            auto pt = e.GetCurrentPoint(state->panel);
+            auto pos = pt.Position();
+            // A complete tap may already have arrived. Don't discard a real
+            // mouse click just because it landed near the preceding pen tap.
+            bool pen = baseDev == CanvasSurfaceState::kDevStylus ||
+                CanvasSurfaceState::IsPenMessage() || state->wintabUpTime != previousUp;
+            bool duplicateTap = pen && state->wintabUpTime &&
+                ::GetTickCount64() - state->wintabUpTime < 32 &&
+                !pt.Properties().IsRightButtonPressed() && !pt.Properties().IsMiddleButtonPressed() &&
+                std::fabs(pos.X - state->wintabStartX) < 6.0 &&
+                std::fabs(pos.Y - state->wintabStartY) < 6.0;
+            if (state->wintabStroke || duplicateTap) {
+                state->wintabUpTime = 0;
+                e.Handled(true);
+                return;
+            }
+        }
         if (baseDev == CanvasSurfaceState::kDevStylus) {
             state->uiPenHoverActive = true;
         }
@@ -5754,6 +6146,10 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     });
 
     state->panel.PointerMoved([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        if (state->wintabStroke) {
+            e.Handled(true);
+            return;
+        }
         uint32_t baseDev = state->ResolveBaseDeviceType(e);
         if (baseDev == CanvasSurfaceState::kDevStylus) {
             state->uiPenHoverActive = true;
@@ -5843,6 +6239,11 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
 #endif
             e.Handled(true);
         } else {
+            if (state->uiModalOpen || state->HasOpenPopupOrDialog()) {
+                state->uiHoverValid = false;
+                state->UpdateCursor();
+                return;
+            }
             if (baseDev == CanvasSurfaceState::kDevTouch &&
                 (state->IsUiTouchGuardActiveNow() || state->pointerDown ||
                  state->middlePanning || state->toolPanning || state->toolRotating)) {
@@ -5876,6 +6277,10 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     });
 
     state->panel.PointerReleased([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        if (state->wintabStroke) {
+            e.Handled(true);
+            return;
+        }
         if ((state->middlePanning || state->toolPanning) && e.Pointer().PointerId() == state->activePointerId) {
             auto pos = e.GetCurrentPoint(state->panel).Position();
             state->uiHoverValid = state->IsPointInPaintAreaUi(pos.X, pos.Y);
@@ -5921,6 +6326,10 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     });
 
     state->panel.PointerCanceled([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        if (state->wintabStroke) {
+            e.Handled(true);
+            return;
+        }
         uint32_t baseDev = state->ResolveBaseDeviceType(e);
         if (baseDev == CanvasSurfaceState::kDevStylus && state->uiPenHoverActive) {
             state->uiPenHoverActive = false;
@@ -5978,6 +6387,10 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
     });
 
     state->panel.PointerCaptureLost([state](auto const&, xaml::Input::PointerRoutedEventArgs const& e) {
+        if (state->wintabStroke) {
+            e.Handled(true);
+            return;
+        }
         bool wasNav = state->middlePanning || state->toolPanning || state->toolRotating;
         bool wasActive = wasNav || state->pointerDown;
         if (wasActive && e.Pointer().PointerId() != state->activePointerId) {
@@ -6195,6 +6608,24 @@ inline xaml::UIElement build(Props const& props, Actions const& actions, Theme c
         state->uiTouchDrawingEnabled = props.touch_drawing_enabled();
         state->uiBlockUiTouchWhileDrawing = props.block_ui_touch_while_drawing();
         state->uiStylusPressureEnabled = props.stylus_pressure_enabled();
+        bool nextModalOpen = props.modal_open();
+        if (nextModalOpen != state->uiModalOpen) {
+            state->uiModalOpen = nextModalOpen;
+            if (nextModalOpen) {
+                state->uiHoverValid = false;
+                state->spacePressed = false;
+                state->middlePanning = false;
+                state->toolPanning = false;
+                state->toolRotating = false;
+                {
+                    CanvasSurfaceState::SrwGuard g(state->sharedLock);
+                    state->shared.hoverValid = false;
+                }
+                state->SyncNavOverlayHiddenToShared(false);
+                visualChanged = true;
+            }
+            state->UpdateCursor();
+        }
         double db = props.dark_brightness();
         if (std::fabs(db - state->lastPropDarkBrightness) > 1e-6) {
             state->lastPropDarkBrightness = db;

@@ -448,7 +448,11 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     overlayCtx = overlayCanvas.getContext("2d", { alpha: true });
   } else {
     try {
-      ctx2d = glCanvas.getContext("2d", { alpha: false, desynchronized: true });
+      // Keep compositing local to the display canvas on the 2D fallback.
+      // The source stays accelerated so downscaling can reuse its cached texture.
+      ctx2d = glCanvas.getContext("2d", {
+        alpha: false, desynchronized: true, willReadFrequently: true,
+      });
     } catch {
       ctx2d = null;
     }
@@ -665,6 +669,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     lastDragY: 0,
     rotateLastAngle: null,
     lastCursorCss: "",
+    modalOpen: false,
 
     // Multi-touch gesture tracking
     activeTouches: new Map(),
@@ -962,6 +967,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     if (
       ov &&
       pos &&
+      !state.modalOpen &&
       !state.viewPanning &&
       !state.viewRotating &&
       !state.spacePressed &&
@@ -1073,7 +1079,9 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
   function syncCursorStyle(bridge) {
     let next = "default";
-    if (state.viewPanning || state.viewRotating) {
+    if (state.modalOpen) {
+      next = "default";
+    } else if (state.viewPanning || state.viewRotating) {
       next = "grabbing";
     } else if (state.spacePressed && !isTextEditing(bridge)) {
       next = "grab";
@@ -3054,7 +3062,21 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     }
   };
 
+  // Let the browser compile the first dab and partial upload off the input
+  // path. No work is scheduled until a real canvas has been presented.
+  let canPrepareBrush = typeof window.requestIdleCallback === "function" &&
+    typeof window.cancelIdleCallback === "function";
+  let brushIdle = null;
+  function stopBrushPreparation() {
+    canPrepareBrush = false;
+    if (brushIdle !== null) {
+      window.cancelIdleCallback(brushIdle);
+      brushIdle = null;
+    }
+  }
+
   const onPointerDown = (e) => {
+    if (canPrepareBrush) stopBrushPreparation();
     const initialInfo = pointerDeviceInfo(e);
     if (
       state.blockUiTouchWhileDrawing &&
@@ -3206,8 +3228,9 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     state.lastContactCanvasPos = [cx, cy];
     state.lastContactDev = dev;
     state.activeDrawing = true;
-    const wasText = activeTool() === "text" || isTextEditing(bridge);
-    dispatchPointer(
+    const tool = activeTool();
+    const wasText = tool === "text" || isTextEditing(bridge);
+    const changed = dispatchPointer(
       bridge,
       POINTER_DOWN,
       cx,
@@ -3220,13 +3243,22 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
       mods,
       nowMs()
     );
-    // Text tool needs synchronous IME focus inside user gesture; drawing strokes batch into rAF.
+    // Submit first ink in the pointer task. Moves still coalesce on the
+    // frame clock, and text keeps IME focus inside the user gesture.
     if (wasText || isTextEditing(bridge)) {
       syncAfterInput(bridge);
     } else {
       syncCursorStyle(bridge);
       state.needsSync = true;
-      state.needsGlDraw = true;
+      if (changed && !altHeld && state.hasPixels && (isEraser || tool === "pen" || tool === "eraser")) {
+        pullViewport(bridge);
+        if (state.needsGlDraw) {
+          if (useWebGL2) renderGlFrame();
+          else renderFrame2D();
+        }
+      } else {
+        state.needsGlDraw = true;
+      }
     }
   };
 
@@ -4129,6 +4161,22 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
     const brightnessChanged = darkBrightness !== state.lastDarkBrightness;
     state.lastDarkBrightness = darkBrightness;
 
+    const nextModalOpen =
+      typeof props.modalOpen === "function" ? Boolean(props.modalOpen()) : false;
+    const modalChanged = nextModalOpen !== state.modalOpen;
+    state.modalOpen = nextModalOpen;
+    if (modalChanged) {
+      if (nextModalOpen) {
+        state.hoverViewPos = null;
+        state.hoverCanvasPos = null;
+        state.spacePressed = false;
+        state.viewPanning = false;
+        state.viewRotating = false;
+      }
+      syncCursorStyle(getBridge());
+      updateCompositorCursorAndHairlines();
+    }
+
     const rev = Number(props.revision());
     const revChanged = rev !== state.lastPropRev;
     state.lastPropRev = rev;
@@ -4268,6 +4316,17 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
         renderFrame2D();
       }
     }
+
+    if (canPrepareBrush && brushIdle === null && state.hasPixels && state.viewW > 0 && state.viewH > 0 &&
+        typeof bridge?.prepareBrushPreview === "function" && !document.hidden) {
+      brushIdle = window.requestIdleCallback((deadline) => {
+        brushIdle = null;
+        if (!canPrepareBrush || state.destroyed || state.activeDrawing || document.hidden ||
+            getBridge() !== bridge || deadline.timeRemaining() < 4) return;
+        canPrepareBrush = false;
+        bridge.prepareBrushPreview();
+      });
+    }
   }
 
   syncCanvasSize();
@@ -4279,6 +4338,7 @@ export function mount({ host, props, actions, theme, effect, onCleanup }) {
 
   onCleanup(() => {
     state.destroyed = true;
+    stopBrushPreparation();
     if (typeof document !== "undefined") {
       document.removeEventListener("visibilitychange", onVisibilityChange);
     }

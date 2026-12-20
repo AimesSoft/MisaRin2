@@ -10,6 +10,7 @@ use crate::anime_pose_ui::*;
 use crate::AppWindows;
 use crate::dialogs_3d::*;
 use crate::dialogs_project::*;
+use crate::onboarding::*;
 use crate::plugin_ui::*;
 use crate::preferences_ui::*;
 use crate::timelapse_dialog::*;
@@ -57,6 +58,7 @@ pub fn dialog_host(app: misarin::Client) -> impl View {
             DialogKind::BedrockActions => { bedrock_actions_modal(app: app) }
             DialogKind::AnimePoseStudio => { anime_pose_studio_modal(app: app) }
             DialogKind::Timelapse => { timelapse_modal(app: app) }
+            DialogKind::Onboarding => { onboarding_modal(app: app) }
         }
     }
 }
@@ -192,21 +194,21 @@ pub fn new_canvas_modal(app: misarin::Client, #[session] draft: StudioDraft) -> 
                             Flow(gap: 6) {
                                 Tooltip(
                                     content: tr! {
-                                        "zh-Hans" => "浮动工作区",
-                                        "zh-Hant" => "浮動工作區",
-                                        "en" => "Floating Workspace",
-                                        "ja" => "フローティング配置",
-                                        "ko" => "플로팅 작업 공간"
+                                        "zh-Hans" => "MisaRin2 工作区",
+                                        "zh-Hant" => "MisaRin2 工作區",
+                                        "en" => "MisaRin2 Workspace",
+                                        "ja" => "MisaRin2 ワークスペース",
+                                        "ko" => "MisaRin2 작업 영역"
                                     },
                                     detail: tr! {
-                                        "zh-Hans" => "采用自由悬浮面板布局，灵活分配画布视野与工具位置。",
-                                        "zh-Hant" => "採用自由懸浮面板版面，靈活分配畫布視野與工具位置。",
-                                        "en" => "Use free-floating tool palettes so you can arrange panels around an open canvas.",
-                                        "ja" => "自由配置のフローティングパネルでキャンバスとツールを柔軟に並べます。",
-                                        "ko" => "자유롭게 배치하는 플로팅 패널 구성으로 캔버스와 도구 위치를 유연하게 정리합니다."
+                                        "zh-Hans" => "MisaRin2 默认暗房双栏停靠布局，左侧工具条，右侧画室与常驻图层。",
+                                        "zh-Hant" => "MisaRin2 預設暗房雙欄停靠版面，左側工具列，右側畫室與常駐圖層。",
+                                        "en" => "Default MisaRin2 darkroom layout with left tool rail and right Studio + Layers dock.",
+                                        "ja" => "左ツールバー、右にアトリエとレイヤーを並べた MisaRin2 標準レイアウトです。",
+                                        "ko" => "왼쪽 도구 모음과 오른쪽 스튜디오·레이어 도크로 구성된 MisaRin2 기본 레이아웃입니다."
                                     },
                                 ) {
-                                    Button(id: nc_ws_flt, label: tr! { "zh-Hans" => "浮动工作区", "zh-Hant" => "浮動工作區", "en" => "Floating", "ja" => "フローティング", "ko" => "플로팅" }, variant: sharp_btn) => app.set_workspace_layout(WorkspaceLayout::Floating)
+                                    Button(id: nc_ws_flt, label: tr! { "zh-Hans" => "MisaRin2 工作区", "zh-Hant" => "MisaRin2 工作區", "en" => "MisaRin2", "ja" => "MisaRin2", "ko" => "MisaRin2" }, variant: sharp_btn) => app.set_workspace_layout(WorkspaceLayout::Floating)
                                 }
                                 Tooltip(
                                     content: tr! {

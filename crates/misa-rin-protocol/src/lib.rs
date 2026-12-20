@@ -67,7 +67,7 @@ pub mod misarin {
     /// Workspace dock layout preset.
     #[value]
     pub enum WorkspaceLayout {
-        #[label(tr! { "zh-Hans" => "浮动工作区", "zh-Hant" => "浮動工作區", "en" => "Floating", "ja" => "フローティング", "ko" => "플로팅" })]
+        #[label(tr! { "zh-Hans" => "MisaRin2 工作区", "zh-Hant" => "MisaRin2 工作區", "en" => "MisaRin2 Workspace", "ja" => "MisaRin2 ワークスペース", "ko" => "MisaRin2 작업 영역" })]
         Floating,
         #[label(tr! { "zh-Hans" => "SAI2 布局", "zh-Hant" => "SAI2 版面", "en" => "SAI2", "ja" => "SAI2", "ko" => "SAI2" })]
         Sai2,
@@ -744,6 +744,8 @@ pub mod misarin {
         AnimePoseStudio,
         #[label(tr! { "zh-Hans" => "作画过程", "zh-Hant" => "作畫過程", "en" => "Timelapse", "ja" => "タイムラプス", "ko" => "타임랩스" })]
         Timelapse,
+        #[label(tr! { "zh-Hans" => "欢迎使用 MisaRin2", "zh-Hant" => "歡迎使用 MisaRin2", "en" => "Welcome to MisaRin2", "ja" => "MisaRin2 へようこそ", "ko" => "MisaRin2 시작하기" })]
+        Onboarding,
     }
 
     /// Timelapse recording / export resolution preset (max long edge).
@@ -2219,6 +2221,29 @@ pub mod misarin {
         pub modified: bool,
     }
 
+    /// Built-in keyboard shortcut scheme preset.
+    #[value]
+    pub enum ShortcutPreset {
+        #[label(tr! { "zh-Hans" => "Photoshop", "zh-Hant" => "Photoshop", "en" => "Photoshop", "ja" => "Photoshop", "ko" => "Photoshop" })]
+        Photoshop,
+        #[label(tr! { "zh-Hans" => "Clip Studio Paint", "zh-Hant" => "Clip Studio Paint", "en" => "Clip Studio Paint", "ja" => "Clip Studio Paint", "ko" => "Clip Studio Paint" })]
+        ClipStudioPaint,
+        #[label(tr! { "zh-Hans" => "PaintTool SAI 2", "zh-Hant" => "PaintTool SAI 2", "en" => "PaintTool SAI 2", "ja" => "PaintTool SAI 2", "ko" => "PaintTool SAI 2" })]
+        Sai2,
+        #[label(tr! { "zh-Hans" => "Krita", "zh-Hant" => "Krita", "en" => "Krita", "ja" => "Krita", "ko" => "Krita" })]
+        Krita,
+    }
+
+    /// Optional feature module toggles controlled by preferences & first-run onboarding.
+    #[value]
+    pub struct OptionalFeaturesState {
+        pub streamline: bool,
+        pub virtual_pressure: bool,
+        pub palette_area: bool,
+        pub favorite_brushes_area: bool,
+        pub plugins: bool,
+    }
+
     #[value]
     pub enum BrushDragBinding {
         #[label(tr! { "zh-Hans" => "⌘ + ⌥ (Mac) / Ctrl + Alt", "zh-Hant" => "⌘ + ⌥ (Mac) / Ctrl + Alt", "en" => "⌘ + ⌥ (Mac) / Ctrl + Alt", "ja" => "⌘ + ⌥ (Mac) / Ctrl + Alt", "ko" => "⌘ + ⌥ (Mac) / Ctrl + Alt" })]
@@ -2988,6 +3013,12 @@ pub mod misarin {
         /// v45 preferences & stylus diagnostics.
         pub preferences: PreferencesState,
         pub keymap: ShortcutKeys,
+        /// Active keyboard shortcut preset scheme.
+        pub shortcut_preset: ShortcutPreset,
+        /// Optional feature module toggles.
+        pub features: OptionalFeaturesState,
+        /// Whether first-run onboarding has been completed or skipped.
+        pub onboarding_completed: bool,
         /// Photoshop-style Actions panel, recording, playback, scripting & batch state.
         pub actions: ActionsState,
         /// External plugins runtime, dynamic menus, floating cards & declarative plugin modal state.
@@ -3048,6 +3079,21 @@ pub mod misarin {
         /// Close the active dialog.
         #[idempotent]
         fn close_dialog(&mut self) -> Result<(), CommandError>;
+        /// Mark first-run onboarding as completed and close the onboarding dialog.
+        #[idempotent]
+        fn complete_onboarding(&mut self) -> Result<(), CommandError>;
+        /// Skip first-run onboarding, persist completion, and close the onboarding dialog.
+        #[idempotent]
+        fn skip_onboarding(&mut self) -> Result<(), CommandError>;
+        /// Open the onboarding guide dialog manually.
+        #[idempotent]
+        fn open_onboarding(&mut self) -> Result<(), CommandError>;
+        /// Enable or disable an optional feature module (`streamline`, `virtual_pressure`, `palette_area`, `favorite_brushes_area`, `plugins`).
+        #[idempotent]
+        fn set_optional_feature(&mut self, feature: String, enabled: bool) -> Result<(), CommandError>;
+        /// Apply an optional features preset (`minimal`, `standard`, `all`).
+        #[idempotent]
+        fn apply_optional_features_preset(&mut self, preset: String) -> Result<(), CommandError>;
         /// Toggle the performance & stroke latency HUD overlay.
         #[idempotent]
         fn set_perf_overlay(&mut self, enabled: bool) -> Result<(), CommandError>;
@@ -3079,6 +3125,9 @@ pub mod misarin {
         fn import_shortcuts(&mut self, path: String) -> Result<(), CommandError>;
         fn export_shortcuts(&mut self, path: String) -> Result<(), CommandError>;
         fn reset_shortcuts(&mut self) -> Result<(), CommandError>;
+        /// Switch active keyboard shortcut preset (resets custom overrides).
+        #[idempotent]
+        fn set_shortcut_preset(&mut self, preset: ShortcutPreset) -> Result<(), CommandError>;
         fn set_brush_drag(&mut self, gesture: BrushDragBinding) -> Result<(), CommandError>;
         fn step_pen_size(&mut self, delta: f64) -> Result<(), CommandError>;
         /// Cycle pen stroke slider range (Compact -> Medium -> Full -> Huge).

@@ -16,9 +16,7 @@ use misa_rin_creative::cube_text::{
     cube_text_face_has_outline_for_char, CubeTextFontAsset, CubeTextMaterialOption,
     CubeTextMaterials, CubeTextObject, CubeTextOptions, CubeTextScene,
 };
-use misa_rin_creative::text_engine::{
-    list_system_outline_fonts, read_system_font_face_bytes,
-};
+use misa_rin_creative::text_engine::{list_system_outline_fonts, with_system_font_face};
 use misa_rin_formats::export::{decode_bitmap_image, encode_png_rgba};
 use misa_rin_protocol::misarin::{
     Cube3dTextState, CubeExportFormat, CubeMaterialFace, CubeMaterialMode, CubeMaterialSlotState,
@@ -426,13 +424,14 @@ impl Cube3dHost {
                 font_order.push(id);
             }
 
-            // Probe only until the first parseable CJK outline system font is found (< 5ms).
+            // Probe a single outline in place, even for large CJK font collections.
             for (id, entry) in cjk_candidates.iter().take(12) {
-                if let Some((bytes, face_idx)) = load_system_entry_bytes(entry) {
-                    if cube_text_face_has_outline_for_char(&bytes, face_idx, '中') {
-                        preferred_cjk_font_id = Some(id.clone());
-                        break;
-                    }
+                if with_system_entry(entry, |bytes, index| {
+                    cube_text_face_has_outline_for_char(bytes, index, '中')
+                }) == Some(true)
+                {
+                    preferred_cjk_font_id = Some(id.clone());
+                    break;
                 }
             }
 
@@ -730,30 +729,27 @@ impl Cube3dHost {
             return Some(text);
         }
 
-        let entry = self.system_fonts.get(&canonical)?.clone();
-        let (bytes, face_index) = load_system_entry_bytes(&entry)?;
-
-        let (json, covered_chars) = if !entry.is_cjk_preferred
-            && face_index == 0
-            && bytes.len() <= SMALL_NON_CJK_TTF_LIMIT_BYTES
-        {
-            let converted = cube_text_convert_ttf_to_font_json(bytes).ok()?;
-            (converted.json, None)
-        } else {
-            let mut target_chars = existing_covered.unwrap_or_default();
-            for ch in '!'..='~' {
-                target_chars.insert(ch);
-            }
-            for &ch in required_chars {
-                if !ch.is_whitespace() && ch != '\0' {
-                    target_chars.insert(ch);
-                }
-            }
+        let entry = self.system_fonts.get(&canonical)?;
+        let (json, covered_chars) = with_system_entry(entry, |bytes, face_index| {
+            let full = !entry.is_cjk_preferred
+                && face_index == 0
+                && bytes.len() <= SMALL_NON_CJK_TTF_LIMIT_BYTES;
+            let subset = (!full).then(|| {
+                let mut chars = existing_covered.take().unwrap_or_default();
+                chars.extend('!'..='~');
+                chars.extend(
+                    required_chars
+                        .iter()
+                        .copied()
+                        .filter(|&ch| !ch.is_whitespace() && ch != '\0'),
+                );
+                chars
+            });
             let converted =
-                cube_text_convert_ttf_face_to_font_json(&bytes, face_index, Some(&target_chars))
-                    .ok()?;
-            (converted.json, Some(target_chars))
-        };
+                cube_text_convert_ttf_face_to_font_json(bytes, face_index, subset.as_ref()).ok()?;
+            Some((converted.json, subset))
+        })
+        .flatten()?;
 
         self.font_cache
             .write()
@@ -1660,13 +1656,14 @@ pub fn get_face_slot(obj: &CubeTextObjectState, face: &CubeMaterialFace) -> Cube
     }
 }
 
-fn load_system_entry_bytes(entry: &SystemFontEntry) -> Option<(Vec<u8>, u32)> {
-    if let Some(loaded) = read_system_font_face_bytes(&entry.family, Some(entry.face_index)) {
-        return Some(loaded);
-    }
-    let path = entry.path.as_ref()?;
-    let bytes = fs::read(path).ok()?;
-    Some((bytes, entry.face_index))
+fn with_system_entry<T>(
+    entry: &SystemFontEntry,
+    mut read: impl FnMut(&[u8], u32) -> T,
+) -> Option<T> {
+    with_system_font_face(&entry.family, Some(entry.face_index), &mut read).or_else(|| {
+        let bytes = fs::read(entry.path.as_ref()?).ok()?;
+        Some(read(&bytes, entry.face_index))
+    })
 }
 
 fn slot_to_json_value(s: &CubeMaterialSlotJson) -> Value {
@@ -2294,6 +2291,31 @@ fn trim_transparent_bounds(rgba: &[u8], width: u32, height: u32) -> Option<(u32,
 mod tests {
     use super::*;
     use crate::core_state::CoreState;
+
+    #[test]
+    fn font_probe_matches_disk_fallback_and_missing_face() {
+        let mut entry = SystemFontEntry {
+            family: String::new(),
+            path: None,
+            face_index: 7,
+            is_cjk_preferred: false,
+        };
+        assert!(with_system_entry(&entry, |_, _| ()).is_none());
+        // A known file suffices here. The callback tests the byte source and
+        // face index independently of any fonts installed on this computer.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        entry.path = Some(path.clone());
+        let mut calls = 0;
+        let value = with_system_entry(&entry, |bytes, index| {
+            calls += 1;
+            assert_eq!(bytes, include_bytes!("../Cargo.toml"));
+            index
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(value, Some(7));
+        entry.path = Some(path.join("absent.ttc"));
+        assert!(with_system_entry(&entry, |_, _| ()).is_none());
+    }
 
     #[test]
     fn cube3d_front_face_not_occluded_by_dark_outline_and_preview_has_checkerboard() {

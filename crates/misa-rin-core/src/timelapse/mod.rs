@@ -8,21 +8,25 @@
 //! 3. **实时预览与全六端 MP4 导出**：支持自动过滤撤回废帧、随机拖动进度条实时预览 HUD 效果，
 //!    并经由各平台原生硬件编码器输出标准 H.264 MP4。
 
+mod compact;
 pub mod encoder;
 pub mod hud;
 pub mod web_host;
+#[cfg(not(target_family = "wasm"))]
+mod recorder;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use misa_rin_creative::text_engine::TextEngine;
 use misa_rin_formats::timelapse::{
-    append_encoded_frame, decode_frame_into, encode_delta_tiles_zlib, encode_full_frame_zlib,
+    append_encoded_frame, collect_delta_tiles, decode_frame_into, TimelapseHistory,
+    encode_full_frame_zlib, TimelapseTileDelta,
     encode_meta_entry_line, filter_active_frame_indices, parse_meta_jsonl, reconstruct_frame_rgba,
     scan_frame_stream, TimelapseActionCategory, TimelapseActionEvent, TimelapseEmbeddedBundle,
     TimelapseFrameEncoding, TimelapseFrameIndexEntry, TimelapseLayerChangeKind,
     TimelapseLayerSummary, TimelapseLayerThumb, TimelapseMetaEntry, TimelapseResolutionPreset,
-    TimelapseStreamHeader, TIMELAPSE_FORMAT_VERSION, TL_FLAG_KEYFRAME, TL_FLAG_MID_STROKE,
+    TimelapseStreamHeader, TIMELAPSE_FORMAT_VERSION, TIMELAPSE_TILE_SIZE, TL_FLAG_KEYFRAME, TL_FLAG_MID_STROKE,
     TL_FLAG_REDO, TL_FLAG_UNDO,
 };
 use bern::media::MediaSource;
@@ -114,6 +118,9 @@ struct ActiveCaptureBuffer {
     curr_rgba: Vec<u8>,
     frames_since_keyframe: u32,
     next_frame_index: u32,
+    history: TimelapseHistory,
+    #[cfg(target_family = "wasm")]
+    pending_compaction: Option<compact::Incremental>,
     last_mid_stroke_ms: f64,
     accum_stroke_dist_px: f64,
     last_stroke_pos: Option<(f64, f64)>,
@@ -124,6 +131,8 @@ pub struct TimelapseRuntime {
     pub cache_root: PathBuf,
     pub docs: HashMap<String, DocTimelapseMeta>,
     active_buf: Option<ActiveCaptureBuffer>,
+    #[cfg(not(target_family = "wasm"))]
+    recorder: Option<recorder::Recorder>,
     /// WASM / 无磁盘回退用的双轨内存镜像（Native 端直接读写 `cache_root` 文件）。
     #[cfg(target_family = "wasm")]
     mem_streams: HashMap<String, (Vec<u8>, Vec<u8>)>,
@@ -160,6 +169,8 @@ impl TimelapseRuntime {
             cache_root: user_data_dir.join("timelapse"),
             docs: HashMap::new(),
             active_buf: None,
+            #[cfg(not(target_family = "wasm"))]
+            recorder: None,
             #[cfg(target_family = "wasm")]
             mem_streams: HashMap::new(),
             duration_preset: TimelapseDurationPreset::Sec30,
@@ -259,6 +270,7 @@ impl TimelapseRuntime {
             .as_ref()
             .is_some_and(|b| b.doc_id != active_doc_id)
         {
+            self.close_recorder();
             self.active_buf = None;
         }
         self.preview_playing = false;
@@ -267,11 +279,15 @@ impl TimelapseRuntime {
     /// 清除指定文档已录制的全部过程帧与元数据。
     pub fn clear_doc(&mut self, doc_id: &str) {
         if self.active_buf.as_ref().is_some_and(|b| b.doc_id == doc_id) {
+            self.close_recorder();
             self.active_buf = None;
         }
         #[cfg(not(target_family = "wasm"))]
         {
-            let _ = std::fs::remove_dir_all(self.doc_dir(doc_id));
+            if let Err(err) = compact::clear(&self.doc_dir(doc_id)) {
+                self.last_error = err.to_string();
+                return;
+            }
         }
         #[cfg(target_family = "wasm")]
         {
@@ -403,13 +419,31 @@ impl TimelapseRuntime {
             .unwrap_or(TimelapseResolution::P1080);
         let (target_fw, target_fh) = resolution_from_protocol(res).fit_dimensions(cw, ch);
 
+        // Only another recording sample needs the two buffers back. Never
+        // block a pointer down or a canvas presentation on the encoder.
+        #[cfg(not(target_family = "wasm"))]
+        self.finish_recording_writes(false);
+
         // 1. 准备或切换当前文档的常驻低分双缓冲（若原流画布尺寸变更或首次录制则重建）
         let need_init_buf = match self.active_buf.as_ref() {
             Some(b) => b.doc_id != doc_id || b.canvas_width != cw || b.canvas_height != ch,
             None => true,
         };
         if need_init_buf {
-            self.load_or_init_active_buffer(&doc_id, target_fw, target_fh, cw, ch);
+            self.close_recorder();
+            self.active_buf = None;
+            if let Err(err) = self.load_or_init_active_buffer(&doc_id, target_fw, target_fh, cw, ch) {
+                self.last_error = format!("无法续录，保留原始录像。{err}");
+                return;
+            }
+            // A failed asynchronous write, an imported recording or a tab
+            // switch can leave the live document ahead of the last disk frame.
+            // The first comparison must include changes outside the new hint.
+            doc.recording_dirty_rect = Some((0, 0, cw, ch));
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if self.recorder.is_none() {
+            self.recorder = recorder::Recorder::open(&self.doc_dir(&doc_id)).ok();
         }
 
         // 确保画布合成缓存为最新（只合 dirty_rect，零全图重算）
@@ -425,9 +459,22 @@ impl TimelapseRuntime {
         let fw = buf.frame_width;
         let fh = buf.frame_height;
         let is_first_frame = buf.next_frame_index == 0;
-        let is_full_update = is_first_frame || dirty_rect_hint.is_none();
-
-        let scaled_dirty = if is_full_update {
+        // A display pull clears doc.dirty_rect. Include all permanent changes
+        // since the last recording sample, even those already shown on screen.
+        let mid_stroke = flags & TL_FLAG_MID_STROKE != 0;
+        let dirty_rect_hint = match (doc.recording_dirty_rect, dirty_rect_hint) {
+            (Some((a, b, c, d)), Some((x, y, z, w))) => {
+                Some((a.min(x), b.min(y), c.max(z), d.max(w)))
+            }
+            (changed, None) if mid_stroke => changed,
+            (_, hint) => hint,
+        };
+        let unchanged = mid_stroke && !is_first_frame && dirty_rect_hint.is_none();
+        let scaled_dirty = if unchanged {
+            // A long stabilizer or virtual pressure window may still contain
+            // all the ink. Preserve action timing without rescanning a blank frame.
+            Some((0, 0, 0, 0))
+        } else if is_first_frame || dirty_rect_hint.is_none() {
             downsample_rect_bilinear_into(
                 src_rgba,
                 cw,
@@ -465,45 +512,99 @@ impl TimelapseRuntime {
         let frame_index = buf.next_frame_index;
         let force_keyframe = is_first_frame || buf.frames_since_keyframe >= KEYFRAME_INTERVAL;
 
-        let (actual_flags, encoding, payload) = if force_keyframe {
-            let Ok(p) = encode_full_frame_zlib(&buf.curr_rgba) else {
-                return;
-            };
-            (flags | TL_FLAG_KEYFRAME, TimelapseFrameEncoding::FullZlibRgba, p)
+        let actual_flags = if force_keyframe {
+            flags | TL_FLAG_KEYFRAME
         } else {
-            match encode_delta_tiles_zlib(&buf.prev_rgba, &buf.curr_rgba, fw, fh, scaled_dirty) {
-                Ok((0, _)) if (flags & (TL_FLAG_UNDO | TL_FLAG_REDO)) == 0 && action.is_none() => {
-                    // 画面像素无任何可见变化且非结构事件，跳过空帧节省空间
-                    return;
-                }
-                Ok((_cnt, p)) => (flags, TimelapseFrameEncoding::DeltaTilesZlib, p),
-                Err(_) => return,
-            }
+            flags
         };
-
-        let mut frame_chunk = Vec::with_capacity(32 + payload.len());
-        if append_encoded_frame(
-            &mut frame_chunk,
-            frame_index,
-            timestamp_ms,
-            doc.history_revision,
-            actual_flags,
-            encoding,
-            &payload,
-        )
-        .is_err()
-        {
-            return;
-        }
-
-        // 更新双缓冲（仅复制脏区或整帧）
-        if let Some((fx0, fy0, fx1, fy1)) = scaled_dirty {
-            copy_rect_rgba(&buf.curr_rgba, &mut buf.prev_rgba, fw, fx0, fy0, fx1, fy1);
+        // An action or undo/redo always emits a frame, even if no tiles
+        // changed. The writer can compare these frames off the input thread.
+        // Other samples must detect empty deltas before advancing the index.
+        let required = flags & (TL_FLAG_UNDO | TL_FLAG_REDO) != 0 || action.is_some();
+        // Small dirty regions own a handful of tiles. The live buffers
+        // stay available for a second sample even during a file handover.
+        let small_patch = scaled_dirty.is_some_and(|(x0, y0, x1, y1)| {
+            let tiles_x = x1.div_ceil(TIMELAPSE_TILE_SIZE).saturating_sub(x0 / TIMELAPSE_TILE_SIZE);
+            let tiles_y = y1.div_ceil(TIMELAPSE_TILE_SIZE).saturating_sub(y0 / TIMELAPSE_TILE_SIZE);
+            tiles_x.saturating_mul(tiles_y) <= 16
+        });
+        let defer_diff = cfg!(not(target_family = "wasm")) && required && !small_patch;
+        let delta = if force_keyframe || defer_diff {
+            None
         } else {
-            buf.prev_rgba.copy_from_slice(&buf.curr_rgba);
+            let tiles = if unchanged {
+                TimelapseTileDelta::default()
+            } else {
+                let Ok(tiles) =
+                    collect_delta_tiles(&buf.prev_rgba, &buf.curr_rgba, fw, fh, scaled_dirty)
+                else {
+                    return;
+                };
+                tiles
+            };
+            if tiles.is_empty() && !required {
+                doc.recording_dirty_rect = None;
+                return;
+            }
+            Some(tiles)
+        };
+        let mut frame_chunk = Vec::new();
+        #[cfg(target_family = "wasm")]
+        {
+            let (encoding, payload) = if let Some(tiles) = &delta {
+                let Ok(p) = tiles.encode_zlib() else { return };
+                (TimelapseFrameEncoding::DeltaTilesZlib, p)
+            } else {
+                let Ok(p) = encode_full_frame_zlib(&buf.curr_rgba) else {
+                    return;
+                };
+                (TimelapseFrameEncoding::FullZlibRgba, p)
+            };
+            frame_chunk.reserve(32 + payload.len());
+            if append_encoded_frame(
+                &mut frame_chunk,
+                frame_index,
+                timestamp_ms,
+                doc.history_revision,
+                actual_flags,
+                encoding,
+                &payload,
+            )
+            .is_err()
+            {
+                return;
+            }
         }
+
+        if cfg!(target_family = "wasm") || delta.is_some() {
+            advance_reference(&buf.curr_rgba, &mut buf.prev_rgba, fw, scaled_dirty);
+        }
+        doc.recording_dirty_rect = None;
+        #[cfg(not(target_family = "wasm"))]
+        let pending = recorder::PendingImage {
+            image: match delta {
+                Some(tiles) => recorder::Image::Tiles(tiles),
+                None => recorder::Image::Buffers {
+                    previous: std::mem::take(&mut buf.prev_rgba),
+                    current: std::mem::take(&mut buf.curr_rgba),
+                    width: fw,
+                    height: fh,
+                    dirty: scaled_dirty,
+                },
+            },
+            index: frame_index,
+            time_ms: timestamp_ms,
+            revision: doc.history_revision,
+            flags: actual_flags,
+        };
         buf.next_frame_index += 1;
-        buf.frames_since_keyframe = if force_keyframe { 1 } else { buf.frames_since_keyframe + 1 };
+        buf.history.push(doc.history_revision, actual_flags);
+        let filtered_frames = buf.history.frame_count(self.filter_undo) as u32;
+        buf.frames_since_keyframe = if force_keyframe {
+            1
+        } else {
+            buf.frames_since_keyframe + 1
+        };
 
         // 2. 构建轨道 2 元数据（图层变化 diff + 32×32 活跃层缩略图 + 操作 HUD）
         let prev_layers = self
@@ -554,37 +655,62 @@ impl TimelapseRuntime {
             .as_ref()
             .and_then(|e| encode_meta_entry_line(e).ok());
 
-        let added_bytes = self.append_raw_streams(&doc_id, header_prefix.as_ref(), &frame_chunk, meta_line.as_deref());
-
-        let exact_filtered_after_undo = if (actual_flags & TL_FLAG_UNDO) != 0 && self.filter_undo {
-            self.read_raw_streams(&doc_id)
-                .and_then(|(f_bytes, _)| scan_frame_stream(&f_bytes).ok())
-                .map(|(_hdr, entries)| {
-                    filter_active_frame_indices(&entries, self.filter_undo).len() as u32
-                })
-        } else {
-            None
-        };
+        #[cfg(target_family = "wasm")]
+        let added_bytes = self.append_raw_streams(
+            &doc_id,
+            header_prefix.as_ref(),
+            &frame_chunk,
+            meta_line.as_deref(),
+        );
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if let Some(header) = header_prefix {
+                frame_chunk.splice(..0, header);
+            }
+            let frame = recorder::Frame {
+                chunk: frame_chunk,
+                pending,
+                meta: meta_line.unwrap_or_default(),
+            };
+            if let Some(writer) = &mut self.recorder {
+                if writer.write(frame).is_err() {
+                    // The worker stopped with earlier samples still queued.
+                    // A delta based on them cannot be appended independently.
+                    self.finish_recording_writes(true);
+                    self.recorder = None;
+                    self.active_buf = None;
+                    doc.recording_dirty_rect = Some((0, 0, cw, ch));
+                    self.last_error = "录像写入线程已停止，正在恢复上次记录".into();
+                    return;
+                }
+            } else {
+                let result = recorder::Recorder::append_sync(&self.doc_dir(&doc_id), frame);
+                self.complete_frame(result);
+                if self.active_buf.is_none() {
+                    doc.recording_dirty_rect = Some((0, 0, cw, ch));
+                    return;
+                }
+            }
+        }
 
         if let Some(dmeta) = self.docs.get_mut(&doc_id) {
             dmeta.total_frames = frame_index + 1;
-            if let Some(exact) = exact_filtered_after_undo {
-                dmeta.filtered_frames = exact;
-            } else if !self.filter_undo {
-                dmeta.filtered_frames = dmeta.total_frames;
-            } else if (actual_flags & TL_FLAG_UNDO) == 0 {
-                dmeta.filtered_frames = dmeta.filtered_frames.saturating_add(1);
+            dmeta.filtered_frames = filtered_frames;
+            #[cfg(target_family = "wasm")]
+            {
+                dmeta.storage_bytes = dmeta.storage_bytes.saturating_add(added_bytes);
             }
-            dmeta.storage_bytes = dmeta.storage_bytes.saturating_add(added_bytes);
             if layers_changed || is_first_frame {
                 dmeta.last_layers = curr_layers;
             }
             dmeta.initialized = true;
         }
 
-        // 超过帧预算上限时自动做一次 2:1 抽稀压缩，控死 50 小时大作体积
+        // Native compression is scheduled by the writer on a separate worker.
+        // The single-threaded web build instead advances a few records per sample.
+        #[cfg(target_family = "wasm")]
         if frame_index as usize >= MAX_TIMELAPSE_FRAMES {
-            self.compact_stream_if_needed(&doc_id);
+            self.advance_compaction(&doc_id, frame_index as usize + 1);
         }
     }
 
@@ -595,51 +721,90 @@ impl TimelapseRuntime {
         target_fh: u32,
         cw: u32,
         ch: u32,
-    ) {
-        // 尝试从已有缓存流恢复最后一帧，实现无缝跨会话断点续录
-        if let Some((f_bytes, _)) = self.read_raw_streams(doc_id) {
-            if let Ok((hdr, entries)) = scan_frame_stream(&f_bytes) {
-                if !entries.is_empty() && hdr.canvas_width == cw && hdr.canvas_height == ch {
-                    if let Ok(last_rgba) =
-                        reconstruct_frame_rgba(&f_bytes, &hdr, &entries, entries.len() - 1)
-                    {
-                        let mut since_kf = 0u32;
-                        for e in entries.iter().rev() {
-                            since_kf += 1;
-                            if e.encoding == TimelapseFrameEncoding::FullZlibRgba {
-                                break;
-                            }
-                        }
-                        self.active_buf = Some(ActiveCaptureBuffer {
-                            doc_id: doc_id.to_string(),
-                            frame_width: hdr.frame_width,
-                            frame_height: hdr.frame_height,
-                            canvas_width: cw,
-                            canvas_height: ch,
-                            prev_rgba: last_rgba.clone(),
-                            curr_rgba: last_rgba,
-                            frames_since_keyframe: since_kf,
-                            next_frame_index: entries.last().map_or(0, |e| e.frame_index + 1),
-                            last_mid_stroke_ms: 0.0,
-                            accum_stroke_dist_px: 0.0,
-                            last_stroke_pos: None,
-                        });
-                        return;
-                    }
+    ) -> std::io::Result<()> {
+        use std::io::{Error, ErrorKind};
+        let invalid = |msg| Error::new(ErrorKind::InvalidData, msg);
+        // A permissive seek may ignore a torn tail for playback. Appending
+        // behind it would make every following frame invisible to the reader.
+        let (frames, metadata) = self.try_read_raw_streams(doc_id)?;
+        if !frames.is_empty() || !metadata.is_empty() {
+            let (hdr, entries) = scan_frame_stream(&frames).map_err(Error::other)?;
+            let last = entries.last().ok_or_else(|| invalid("无完整录像帧"))?;
+            if last.payload_offset + last.payload_len as u64 != frames.len() as u64
+                || entries[0].encoding != TimelapseFrameEncoding::FullZlibRgba
+                || entries.iter().enumerate().any(|(i, e)| e.frame_index as usize != i)
+                || hdr.frame_width.max(hdr.frame_height) > TimelapseResolutionPreset::K2.max_long_edge()
+            {
+                return Err(invalid("录像帧尺寸、序号或长度无效"));
+            }
+            if !metadata.is_empty() && !metadata.ends_with(b"\n") {
+                return Err(invalid("录像元数据尾部不完整"));
+            }
+            let mut layers = Vec::new();
+            for line in metadata.rsplit(|&c| c == b'\n') {
+                if line.iter().all(u8::is_ascii_whitespace) {
+                    continue;
                 }
+                let entry: TimelapseMetaEntry = serde_json::from_slice(line).map_err(Error::other)?;
+                if entry.frame_index > last.frame_index {
+                    return Err(invalid("录像元数据与帧号不符"));
+                }
+                if let Some(snapshot) = entry.layers {
+                    layers = snapshot;
+                    break;
+                }
+            }
+            let rgba = reconstruct_frame_rgba(&frames, &hdr, &entries, entries.len() - 1)
+                .map_err(Error::other)?;
+            if hdr.canvas_width == cw && hdr.canvas_height == ch {
+                let last_key = entries.iter().rposition(|e| {
+                    e.encoding == TimelapseFrameEncoding::FullZlibRgba
+                }).unwrap_or(0);
+                let history = TimelapseHistory::from_entries(&entries);
+                if let Some(meta) = self.docs.get_mut(doc_id) {
+                    meta.storage_bytes = (frames.len() + metadata.len()) as u64;
+                    meta.total_frames = entries.len() as u32;
+                    meta.filtered_frames = history.frame_count(self.filter_undo) as u32;
+                    meta.last_layers = layers;
+                    meta.initialized = true;
+                }
+                self.active_buf = Some(ActiveCaptureBuffer {
+                    doc_id: doc_id.to_string(),
+                    frame_width: hdr.frame_width,
+                    frame_height: hdr.frame_height,
+                    canvas_width: cw,
+                    canvas_height: ch,
+                    prev_rgba: rgba.clone(),
+                    curr_rgba: rgba,
+                    frames_since_keyframe: (entries.len() - last_key) as u32,
+                    next_frame_index: entries.len() as u32,
+                    history,
+                    #[cfg(target_family = "wasm")]
+                    pending_compaction: None,
+                    last_mid_stroke_ms: 0.0,
+                    accum_stroke_dist_px: 0.0,
+                    last_stroke_pos: None,
+                });
+                return Ok(());
             }
         }
 
         // 新建空白录制流（若此前存在不同尺寸的旧缓存则清理重建）
         #[cfg(not(target_family = "wasm"))]
         {
-            let _ = std::fs::remove_dir_all(self.doc_dir(doc_id));
+            compact::clear(&self.doc_dir(doc_id))?;
         }
         #[cfg(target_family = "wasm")]
         {
             self.mem_streams.remove(doc_id);
         }
         let byte_len = (target_fw as usize) * (target_fh as usize) * 4;
+        if let Some(meta) = self.docs.get_mut(doc_id) {
+            meta.storage_bytes = 0;
+            meta.total_frames = 0;
+            meta.filtered_frames = 0;
+            meta.last_layers.clear();
+        }
         self.active_buf = Some(ActiveCaptureBuffer {
             doc_id: doc_id.to_string(),
             frame_width: target_fw,
@@ -650,124 +815,138 @@ impl TimelapseRuntime {
             curr_rgba: vec![0u8; byte_len],
             frames_since_keyframe: 0,
             next_frame_index: 0,
+            history: TimelapseHistory::default(),
+            #[cfg(target_family = "wasm")]
+            pending_compaction: None,
             last_mid_stroke_ms: 0.0,
             accum_stroke_dist_px: 0.0,
             last_stroke_pos: None,
         });
+        Ok(())
     }
 
-    fn compact_stream_if_needed(&mut self, doc_id: &str) {
-        let Some((f_bytes, m_bytes)) = self.read_raw_streams(doc_id) else {
+    #[cfg(target_family = "wasm")]
+    fn advance_compaction(&mut self, doc_id: &str, count: usize) {
+        let Some(buf) = self.active_buf.as_mut() else { return };
+        let Some(streams) = self.mem_streams.get_mut(doc_id) else { return };
+        let step = (|| {
+            if buf.pending_compaction.is_none() {
+                buf.pending_compaction = Some(compact::Incremental::start(&streams.0, count)?);
+            }
+            buf.pending_compaction.as_mut().unwrap().advance(&streams.0, &streams.1, 4)
+        })();
+        match step {
+            Ok(false) => {}
+            Ok(true) => {
+                let (pair, summary) = buf.pending_compaction.take().unwrap().finish();
+                *streams = pair;
+                self.apply_compaction(Ok(summary));
+            }
+            Err(e) => {
+                buf.pending_compaction = None;
+                self.last_error = e.to_string();
+            }
+        }
+    }
+
+    fn apply_compaction(&mut self, result: std::io::Result<compact::Summary>) {
+        let Some(buf) = self.active_buf.as_mut() else { return };
+        let summary = match result {
+            Ok(s) => s,
+            Err(e) => {
+                self.last_error = format!("整理过程录像失败，保留原始记录。{e}");
+                return;
+            }
+        };
+        // The final image was preserved. Live pixel buffers, stroke timing
+        // and dirty state must not be reset when the new stream takes over.
+        buf.next_frame_index = summary.history.frame_count(false) as u32;
+        buf.frames_since_keyframe = summary.since_key;
+        buf.history = summary.history;
+        if let Some(meta) = self.docs.get_mut(&buf.doc_id) {
+            meta.total_frames = buf.next_frame_index;
+            meta.filtered_frames = buf.history.frame_count(self.filter_undo) as u32;
+            meta.storage_bytes = summary.bytes;
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn complete_frame(&mut self, result: recorder::Completion) {
+        let Some(buf) = self.active_buf.as_mut() else {
             return;
         };
-        let Ok((hdr, entries)) = scan_frame_stream(&f_bytes) else {
-            return;
-        };
-        if entries.len() < MAX_TIMELAPSE_FRAMES {
-            return;
+        if let Some((previous, current)) = result.pixels {
+            buf.prev_rgba = previous;
+            buf.curr_rgba = current;
         }
-        let meta_entries = parse_meta_jsonl(&m_bytes);
-        let mut meta_by_idx: HashMap<u32, TimelapseMetaEntry> = HashMap::new();
-        for m in meta_entries {
-            meta_by_idx.insert(m.frame_index, m);
-        }
-
-        let mut new_frames = Vec::with_capacity(f_bytes.len() / 2);
-        new_frames.extend_from_slice(&hdr.encode());
-        let mut new_meta = Vec::with_capacity(m_bytes.len());
-
-        let px_len = (hdr.frame_width as usize) * (hdr.frame_height as usize) * 4;
-        let mut cur_rgba = vec![0u8; px_len];
-        let mut prev_kept = vec![0u8; px_len];
-        let mut new_idx = 0u32;
-        let mut since_kf = 0u32;
-
-        for (i, e) in entries.iter().enumerate() {
-            let start = e.payload_offset as usize;
-            let end = start + e.payload_len as usize;
-            if decode_frame_into(
-                e.encoding,
-                &f_bytes[start..end],
-                hdr.frame_width,
-                hdr.frame_height,
-                &mut cur_rgba,
-            )
-            .is_err()
-            {
-                break;
-            }
-            // 2:1 抽稀：始终保留首尾帧与偶数帧，优先跳过奇数中间笔触帧
-            let is_mid = (e.flags & TL_FLAG_MID_STROKE) != 0;
-            let keep = i == 0 || i + 1 == entries.len() || (!is_mid && i % 2 == 0) || (i % 4 == 0);
-            if !keep {
-                continue;
-            }
-            let force_kf = new_idx == 0 || since_kf >= KEYFRAME_INTERVAL;
-            let (enc, payload, fl) = if force_kf {
-                let Ok(p) = encode_full_frame_zlib(&cur_rgba) else {
-                    break;
-                };
-                (TimelapseFrameEncoding::FullZlibRgba, p, e.flags | TL_FLAG_KEYFRAME)
-            } else {
-                let Ok((_, p)) = encode_delta_tiles_zlib(
-                    &prev_kept,
-                    &cur_rgba,
-                    hdr.frame_width,
-                    hdr.frame_height,
-                    None,
-                ) else {
-                    break;
-                };
-                (TimelapseFrameEncoding::DeltaTilesZlib, p, e.flags & !TL_FLAG_KEYFRAME)
-            };
-            let _ = append_encoded_frame(
-                &mut new_frames,
-                new_idx,
-                e.timestamp_ms,
-                e.history_rev,
-                fl,
-                enc,
-                &payload,
-            );
-            if let Some(mut m) = meta_by_idx.remove(&e.frame_index) {
-                m.frame_index = new_idx;
-                if let Ok(line) = encode_meta_entry_line(&m) {
-                    new_meta.extend_from_slice(&line);
+        match result.written {
+            Ok(bytes) => {
+                if let Some(meta) = self.docs.get_mut(&buf.doc_id) {
+                    meta.storage_bytes = meta.storage_bytes.saturating_add(bytes);
                 }
             }
-            prev_kept.copy_from_slice(&cur_rgba);
-            new_idx += 1;
-            since_kf = if force_kf { 1 } else { since_kf + 1 };
-        }
-
-        self.replace_raw_streams(doc_id, &new_frames, &new_meta);
-        if let Some(buf) = self.active_buf.as_mut() {
-            if buf.doc_id == doc_id {
-                buf.prev_rgba.copy_from_slice(&cur_rgba);
-                buf.curr_rgba.copy_from_slice(&cur_rgba);
-                buf.next_frame_index = new_idx;
-                buf.frames_since_keyframe = since_kf;
+            Err(err) => {
+                self.last_error = err.to_string();
+                self.recorder = None;
+                // A failed append invalidates the queued deltas. Rebuild
+                // the reference from the last complete pair on the next sample.
+                self.active_buf = None;
+                return;
             }
         }
-        if let Some(dmeta) = self.docs.get_mut(doc_id) {
-            dmeta.total_frames = new_idx;
-            dmeta.storage_bytes = (new_frames.len() + new_meta.len()) as u64;
+        if let Some(result) = result.maintenance {
+            self.apply_compaction(result);
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn finish_recording_writes(&mut self, flush: bool) {
+        while let Some(done) = self.recorder.as_mut().and_then(|r| r.finish(flush)) {
+            self.complete_frame(done);
+        }
+    }
+
+    fn close_recorder(&mut self) {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.finish_recording_writes(true);
+            if let Some(result) = self.recorder.take().and_then(|mut writer| writer.close()) {
+                self.apply_compaction(result);
+            }
         }
     }
 
     fn read_raw_streams(&self, doc_id: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+        self.try_read_raw_streams(doc_id).ok().filter(|(frames, _)| !frames.is_empty())
+    }
+
+    fn try_read_raw_streams(&self, doc_id: &str) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
         #[cfg(not(target_family = "wasm"))]
         {
-            let f_bytes = std::fs::read(self.frames_path(doc_id)).ok()?;
-            let m_bytes = std::fs::read(self.meta_path(doc_id)).unwrap_or_default();
-            Some((f_bytes, m_bytes))
+            if self
+                .active_buf
+                .as_ref()
+                .is_some_and(|buf| buf.doc_id == doc_id)
+                && let Some(writer) = &self.recorder
+            {
+                writer.wait()?;
+            }
+            compact::recover(&self.doc_dir(doc_id))?;
+            fn read(path: PathBuf) -> std::io::Result<Vec<u8>> {
+                match std::fs::read(path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+                    other => other,
+                }
+            }
+            Ok((read(self.frames_path(doc_id))?, read(self.meta_path(doc_id))?))
         }
         #[cfg(target_family = "wasm")]
         {
-            self.mem_streams.get(doc_id).cloned()
+            Ok(self.mem_streams.get(doc_id).cloned().unwrap_or_default())
         }
     }
 
+    #[cfg(target_family = "wasm")]
     fn append_raw_streams(
         &mut self,
         doc_id: &str,
@@ -776,39 +955,6 @@ impl TimelapseRuntime {
         meta_line: Option<&[u8]>,
     ) -> u64 {
         let mut added = 0u64;
-        #[cfg(not(target_family = "wasm"))]
-        {
-            use std::fs::OpenOptions;
-            use std::io::Write;
-            let dir = self.doc_dir(doc_id);
-            let _ = std::fs::create_dir_all(&dir);
-            if let Ok(mut f) = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(self.frames_path(doc_id))
-            {
-                if let Some(hdr) = header_prefix {
-                    if f.write_all(hdr).is_ok() {
-                        added += hdr.len() as u64;
-                    }
-                }
-                if f.write_all(frame_chunk).is_ok() {
-                    added += frame_chunk.len() as u64;
-                }
-            }
-            if let Some(ml) = meta_line {
-                if let Ok(mut mf) = OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(self.meta_path(doc_id))
-                {
-                    if mf.write_all(ml).is_ok() {
-                        added += ml.len() as u64;
-                    }
-                }
-            }
-        }
-        #[cfg(target_family = "wasm")]
         {
             let entry = self
                 .mem_streams
@@ -829,6 +975,7 @@ impl TimelapseRuntime {
     }
 
     fn replace_raw_streams(&mut self, doc_id: &str, frames: &[u8], meta: &[u8]) {
+        self.close_recorder();
         #[cfg(not(target_family = "wasm"))]
         {
             let dir = self.doc_dir(doc_id);
@@ -888,6 +1035,8 @@ impl TimelapseRuntime {
 
     /// 刷新实时预览帧（叠加当前配置的图层 HUD、操作提示 HUD 与画幅构图）并发布到 `mem_images`。
     pub fn refresh_preview_frame(&mut self, doc_id: &str, text_engine: &mut TextEngine) {
+        #[cfg(not(target_family = "wasm"))]
+        self.finish_recording_writes(true);
         let Some((f_bytes, m_bytes)) = self.read_raw_streams(doc_id) else {
             self.preview_url = MediaSource::new("");
             self.preview_frame_pos = 0;
@@ -1133,15 +1282,28 @@ impl TimelapseRuntime {
 
     pub fn to_protocol_state(&self, doc_id: &str) -> TimelapseState {
         let meta = self.docs.get(doc_id);
-        let bytes = meta.map_or(0, |m| m.storage_bytes);
+        let counts = (
+            meta.map_or(0, |m| m.total_frames as i64),
+            meta.map_or(0, |m| m.filtered_frames as i64),
+            meta.map_or(0, |m| m.storage_bytes),
+        );
+        #[cfg(not(target_family = "wasm"))]
+        let counts = if self.active_buf.as_ref().is_some_and(|b| b.doc_id == doc_id)
+            && let Some(writer) = &self.recorder
+        {
+            writer.counts(counts, self.filter_undo)
+        } else {
+            counts
+        };
+        let (total_frames, filtered_frames, bytes) = counts;
         TimelapseState {
             recording_enabled: meta.map_or(true, |m| m.recording_enabled),
             record_resolution: meta
                 .map(|m| m.record_resolution.clone())
                 .unwrap_or(self.export_resolution.clone()),
             embed_in_rin: meta.map_or(false, |m| m.embed_in_rin),
-            total_frames: meta.map_or(0, |m| m.total_frames as i64),
-            filtered_frames: meta.map_or(0, |m| m.filtered_frames as i64),
+            total_frames,
+            filtered_frames,
             storage_bytes: bytes as i64,
             storage_label: format_byte_size(bytes),
             duration_preset: self.duration_preset.clone(),
@@ -1371,6 +1533,52 @@ fn sample_active_layer_mini_thumb(doc: &LiveDocument) -> Option<TimelapseLayerTh
     TimelapseLayerThumb::encode_rgba(layer.id.clone(), MINI_THUMB_SIZE, MINI_THUMB_SIZE, &rgba).ok()
 }
 
+#[test]
+fn recording_at_original_size_preserves_alpha_and_dirty_bounds() {
+    let src: Vec<u8> = (0..24).collect();
+    let mut dst = vec![255; 24];
+    downsample_rect_bilinear_into(&src, 3, 2, &mut dst, 3, 2, (1, 0, 2, 2));
+    for i in 0..6 {
+        let range = 4 * i..4 * (i + 1);
+        let expected = if i % 3 == 1 { &src[range.clone()] } else { &[255; 4] };
+        assert_eq!(&dst[range], expected);
+    }
+    downsample_rect_bilinear_into(&src, 3, 2, &mut dst, 3, 2, (0, 0, 3, 2));
+    assert_eq!(src, dst);
+}
+
+#[test]
+fn integer_recording_scales_match_bilinear_centres_and_rounding() {
+    for (step, w, h) in [(2, 513, 515), (3, 11, 9), (4, 11, 9), (5, 11, 9)] {
+        let (sw, sh) = (step * w, step * h);
+        let src: Vec<u8> = (0..sw * sh * 4)
+            .map(|n: u32| (n.wrapping_mul(1664525).wrapping_add(1013904223) >> 24) as u8)
+            .collect();
+        for rect in [(0, 0, w, h), (2, 1, w - 2, h - 1), (w - 1, h - 1, w, h), (4, 1, 4, h)] {
+            let mut dst = vec![197; (w * h * 4) as usize];
+            downsample_rect_bilinear_into(&src, sw, sh, &mut dst, w, h, rect);
+            let mut expected = vec![197; dst.len()];
+            for y in rect.1..rect.3 {
+                for x in rect.0..rect.2 {
+                    let centre = |v| (v as f32 + 0.5) * step as f32 - 0.5;
+                    let (u, v) = (centre(x), centre(y));
+                    for c in 0..4 {
+                        let sample = |x: f32, y: f32| {
+                            src[((y as u32 * sw + x as u32) * 4 + c) as usize] as f32
+                        };
+                        let top = sample(u.floor(), v.floor()) + sample(u.ceil(), v.floor());
+                        let bottom = sample(u.floor(), v.ceil()) + sample(u.ceil(), v.ceil());
+                        expected[((y * w + x) * 4 + c) as usize] =
+                            ((top + bottom) * 0.25).round() as u8;
+                    }
+                }
+            }
+            assert!(dst == expected, "scale {step}, rect {rect:?}");
+        }
+    }
+}
+
+
 fn downsample_rect_bilinear_into(
     src_rgba: &[u8],
     src_w: u32,
@@ -1385,6 +1593,73 @@ fn downsample_rect_bilinear_into(
     let dw = dst_w as usize;
     let dh = dst_h as usize;
     let (rx0, ry0, rx1, ry1) = rect;
+    // The default recording and canvas are both 1920×1080. An identity
+    // transform preserves every byte, including partially transparent pixels.
+    if sw == dw && sh == dh {
+        if rect == (0, 0, dst_w, dst_h) {
+            dst_rgba.copy_from_slice(src_rgba);
+        } else {
+            copy_rect_rgba(src_rgba, dst_rgba, dst_w, rx0, ry0, rx1.min(dst_w), ry1.min(dst_h));
+        }
+        return;
+    }
+    // An integer scale maps the output centre either to an exact texel
+    // (odd) or to four equally weighted samples (even). Round each RGBA
+    // channel only once, just as in the floating-point path below.
+    if dw > 0 && dh > 0 && sw > 0 && sh > 0
+        && sw.is_multiple_of(dw) && sh.is_multiple_of(dh) && sw / dw == sh / dh
+    {
+        let step = sw / dw;
+        let (x0, x1) = (rx0 as usize, (rx1 as usize).min(dw));
+        let (y0, y1) = (ry0 as usize, (ry1 as usize).min(dh));
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let sample_row = |(offset, dst): (usize, &mut [u8])| {
+            let centre_y = (offset + y0) * step + step / 2;
+            let dst = &mut dst[x0 * 4..x1 * 4];
+            if step % 2 != 0 {
+                let start = (centre_y * sw + x0 * step) * 4;
+                let span = &src_rgba[start..start + dst.len() * step];
+                let middle = step / 2 * 4;
+                for (out, block) in dst.chunks_exact_mut(4).zip(span.chunks_exact(step * 4)) {
+                    out.copy_from_slice(&block[middle..middle + 4]);
+                }
+                return;
+            }
+            let y = centre_y - 1;
+            let src_start = (y * sw + x0 * step) * 4;
+            let src_end = (y * sw + x1 * step) * 4;
+            let top = &src_rgba[src_start..src_end];
+            let bottom = &src_rgba[src_start + sw * 4..src_end + sw * 4];
+            let pair = (step / 2 - 1) * 4;
+            for ((out, a), b) in dst
+                .chunks_exact_mut(4)
+                .zip(top.chunks_exact(step * 4))
+                .zip(bottom.chunks_exact(step * 4))
+            {
+                let a = &a[pair..pair + 8];
+                let b = &b[pair..pair + 8];
+                for c in 0..4 {
+                    let sum = a[c] as u16 + a[c + 4] as u16 + b[c] as u16 + b[c + 4] as u16;
+                    out[c] = ((sum + 2) / 4) as u8;
+                }
+            }
+        };
+        let rows = &mut dst_rgba[y0 * dw * 4..y1 * dw * 4];
+        #[cfg(not(target_family = "wasm"))]
+        if (x1 - x0) * (y1 - y0) >= 256 * 1024 {
+            use rayon::prelude::*;
+            rows.par_chunks_exact_mut(dw * 4)
+                .enumerate()
+                .with_min_len(((y1 - y0) / 4).max(1))
+                .for_each(sample_row);
+            return;
+        }
+        rows.chunks_exact_mut(dw * 4).enumerate().for_each(sample_row);
+        return;
+    }
+
     let x_ratio = sw as f32 / dw as f32;
     let y_ratio = sh as f32 / dh as f32;
 
@@ -1411,6 +1686,19 @@ fn downsample_rect_bilinear_into(
                 dst_rgba[doff + c] = (top * wy0 + bot * wy).round().clamp(0.0, 255.0) as u8;
             }
         }
+    }
+}
+
+fn advance_reference(
+    current: &[u8],
+    previous: &mut [u8],
+    width: u32,
+    dirty: Option<(u32, u32, u32, u32)>,
+) {
+    if let Some((x0, y0, x1, y1)) = dirty {
+        copy_rect_rgba(current, previous, width, x0, y0, x1, y1);
+    } else {
+        previous.copy_from_slice(current);
     }
 }
 

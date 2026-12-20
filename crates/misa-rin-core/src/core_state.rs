@@ -27,6 +27,7 @@ use misa_rin_creative::{GpuPathTraceScenePacket, ProgressiveBakeSession};
 use misa_rin_engine::{
     brush_math::{
         apply_hsv_jitter, directional_spacing, normalize_barrel_rotation_deg, pixel_rand01,
+        MIN_DISTANCE_SPACING,
         StrokeSampleInfo, StrokeSpeedSmoother,
     },
     cpu_brush::{
@@ -67,7 +68,7 @@ use misa_rin_protocol::misarin::{
     BrushShapeKind, CanvasFilterMode, CanvasTool, ColorPickerMode, ColorState, Cube3dTextState,
     CubeExportFormat, CubeMaterialFace, DarkThemeTone, DialogKind, ExportDialogState,
     ExportModeKind, FilterKind, FilterSessionState, FloatingCardActionState, FloatingCardState,
-    NamedOption, PaletteCardInfo, PaletteSwatchInfo, PencilAction, PerfMetrics,
+    NamedOption, OptionalFeaturesState, PaletteCardInfo, PaletteSwatchInfo, PencilAction, PerfMetrics,
     PluginModalFieldKind, PluginModalFieldState, PluginModalState, PreferenceItemId,
     PreferencesState, PreferencesTab, ProjectRecordInfo, ReferenceCardInfo, RenderDiag, ResampleMode,
     SelectionPenMode, SelectionShape, ShapeVariant, SprayMode, State, StrokeSliderRange,
@@ -2760,16 +2761,14 @@ impl ActiveStrokeSmootherState {
         &mut self,
         pos: Point2,
         radius: f32,
-        timestamp_ms: f64,
         cubic_enabled: bool,
         is_mouse: bool,
     ) {
         self.last_valid_dt_ms = 0.0;
-        self.effective_ts_ms = if timestamp_ms.is_finite() {
-            timestamp_ms
-        } else {
-            0.0
-        };
+        // Sub-tick interpolation produces fractional milliseconds. Keep the
+        // fitting clock relative to pen-down: adding these to a system uptime
+        // or wall clock would round identical packet sequences differently.
+        self.effective_ts_ms = 0.0;
         self.last_accepted_raw_pos = Some(pos);
         self.pending_mouse_pos = None;
         self.smooth_older = None;
@@ -3214,6 +3213,9 @@ pub struct CoreState {
     canvas_viewport_explicit: bool,
     /// Most recent canvas-space pointer position observed via `POINTER_HOVER`.
     pub last_hover_canvas_pos: Option<Point2>,
+    // Only one spare across all documents. Dropped on edits or tab changes.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) hover_copy: Option<Arc<crate::document::BrushCopy>>,
     /// Active cursor-adjacent text-layer rasterize guard HUD runtime state.
     pub text_layer_guard: Option<TextLayerGuardRuntime>,
     /// Monotonic generation counter for text-layer guard sessions.
@@ -3403,45 +3405,6 @@ impl CoreState {
                 ProjectStore::new(fallback).expect("temp project store")
             });
 
-        #[allow(unused_mut)]
-        let mut brush_library = BrushLibrary::load(
-            &assets_dir.join("brushes"),
-            &assets_dir.join("brush_shapes"),
-            Some(&user_data_dir),
-        )
-        .unwrap_or_else(|_| {
-            BrushLibrary::load(&assets_dir.join("brushes"), &assets_dir.join("brush_shapes"), None)
-                .expect("builtin brush library")
-        });
-        #[cfg(target_family = "wasm")]
-        {
-            if let Ok(Some(bytes)) = bern::storage::Store::host().read(WASM_BRUSH_LIBRARY_STORAGE_KEY) {
-                let _ = brush_library.apply_state_json(&bytes);
-            }
-        }
-
-        let mut text_engine = TextEngine::new_with_system_fonts();
-        let (available_text_fonts, system_font_paths) = discover_system_fonts(&mut text_engine);
-        let default_text_font = pick_default_text_font(&available_text_fonts);
-
-        let plugins = PluginManager::initialize(&user_data_dir);
-        let bedrock_vfs = plugins.plugin_assets_vfs("minecraft-bedrock-3d");
-        let bedrock_host = BedrockHost::load_with_plugin_assets(
-            &assets_dir,
-            plugins.plugin_assets_dir("minecraft-bedrock-3d").as_deref(),
-            bedrock_vfs.as_deref(),
-        );
-        let cube3d_host = Cube3dHost::load_with_plugin_assets(
-            &assets_dir,
-            plugins.plugin_assets_dir("cube-3d-text").as_deref(),
-            plugins.plugin_assets_vfs("cube-3d-text"),
-            true,
-        );
-        let anime_pose_vfs = plugins.plugin_assets_vfs(ANIME_POSE_PLUGIN_ID);
-        let anime_pose_host = AnimePoseHost::load_with_plugin_assets(
-            plugins.plugin_assets_dir(ANIME_POSE_PLUGIN_ID).as_deref(),
-            anime_pose_vfs.as_deref(),
-        );
         let init_locale: &'static str = match prefs.locale_override {
             Some(LocaleOverride::ZhCn) => "zh-Hans",
             Some(LocaleOverride::ZhTw) => "zh-Hant",
@@ -3450,21 +3413,123 @@ impl CoreState {
             Some(LocaleOverride::Ko) => "ko",
             None => crate::i18n::Locale::from_tag(&bern::platform::ui_language()).tag(),
         };
-        let mut anime_pose_state =
-            crate::anime_pose_host::default_anime_pose_state_localized(init_locale);
-        anime_pose_state.model_loaded = anime_pose_host.is_loaded();
-        anime_pose_host.sync_body_morphs_to_state(&mut anime_pose_state, init_locale);
-        anime_pose_state.studio_viewport_url = mem_images::blank_placeholder();
-
         let default_w = u32::from(prefs.new_canvas_width).clamp(1, 16000);
         let default_h = u32::from(prefs.new_canvas_height).clamp(1, 16000);
-        let doc = LiveDocument::new_localized(
-            crate::i18n::untitled_canvas_title(init_locale, 1),
-            default_w,
-            default_h,
-            prefs.new_canvas_background_color,
-            init_locale,
-        );
+
+        // Resolve file-backed brush resources alongside font discovery and
+        // document allocation. Bern platform services stay on the calling thread.
+        let load_brushes = || {
+            #[allow(unused_mut)]
+            let mut brush_library = BrushLibrary::load(
+                &assets_dir.join("brushes"),
+                &assets_dir.join("brush_shapes"),
+                Some(&user_data_dir),
+            )
+            .unwrap_or_else(|_| {
+                BrushLibrary::load(&assets_dir.join("brushes"), &assets_dir.join("brush_shapes"), None)
+                    .expect("builtin brush library")
+            });
+            #[cfg(target_family = "wasm")]
+            {
+                if let Ok(Some(bytes)) = bern::storage::Store::host().read(WASM_BRUSH_LIBRARY_STORAGE_KEY) {
+                    let _ = brush_library.apply_state_json(&bytes);
+                }
+            }
+            brush_library
+        };
+        let load_patterns = || {
+            let library = BrushPatternLibrary::load_from_dir(&user_data_dir.join("patterns"));
+            let mut previews = HashMap::new();
+            Self::register_pattern_previews(&library, &mut previews);
+            (library, previews)
+        };
+        let new_document = || {
+            let mut doc = LiveDocument::new_localized(
+                crate::i18n::untitled_canvas_title(init_locale, 1),
+                default_w,
+                default_h,
+                prefs.new_canvas_background_color,
+                init_locale,
+            );
+            // Capture the initial recording in the same job as the canvas.
+            // Its pixels and metadata are ready before the first input event.
+            let res = crate::timelapse::resolution_from_u8(
+                appearance_tuning.timelapse_default_resolution,
+            );
+            let mut timelapse = crate::timelapse::TimelapseRuntime::new(&user_data_dir, res);
+            Self::ensure_doc_timelapse(&mut timelapse, &mut doc, &appearance_tuning);
+            (doc, timelapse)
+        };
+        let load_fonts = || {
+            // While the model worker opens the shared font database, request
+            // the platform families on the engine's original thread.
+            let host_fonts = bern::platform::system_fonts().unwrap_or_default();
+            let mut text_engine = TextEngine::new_with_system_fonts();
+            let (available_text_fonts, system_font_paths) =
+                merge_system_fonts(&mut text_engine, host_fonts);
+            let default_text_font = pick_default_text_font(&available_text_fonts);
+            (
+                text_engine,
+                available_text_fonts,
+                system_font_paths,
+                default_text_font,
+            )
+        };
+
+        // Plugin initialization captures the current Bern waker. Only the
+        // independent asset snapshots should cross the thread boundary.
+        let prepare_models = |plugins: &PluginManager| {
+            let bedrock_vfs = plugins.plugin_assets_vfs("minecraft-bedrock-3d");
+            let bedrock_dir = plugins.plugin_assets_dir("minecraft-bedrock-3d");
+            let cube_vfs = plugins.plugin_assets_vfs("cube-3d-text");
+            let cube_dir = plugins.plugin_assets_dir("cube-3d-text");
+            let assets_dir = &assets_dir;
+            move || {
+                let bedrock_host = BedrockHost::load_with_plugin_assets(
+                    assets_dir,
+                    bedrock_dir.as_deref(),
+                    bedrock_vfs.as_deref(),
+                );
+                let cube3d_host = Cube3dHost::load_with_plugin_assets(
+                    assets_dir,
+                    cube_dir.as_deref(),
+                    cube_vfs,
+                    true,
+                );
+                (bedrock_host, cube3d_host)
+            }
+        };
+
+        #[cfg(not(target_family = "wasm"))]
+        let (assets, (doc, timelapse), plugins, models, fonts) = std::thread::scope(|scope| {
+            let assets = scope.spawn(|| rayon::join(load_brushes, load_patterns));
+            let document = scope.spawn(new_document);
+            let plugins = PluginManager::initialize(&user_data_dir);
+            let models = scope.spawn(prepare_models(&plugins));
+            let fonts = load_fonts();
+            (
+                assets.join().unwrap(),
+                document.join().unwrap(),
+                plugins,
+                models.join().unwrap(),
+                fonts,
+            )
+        });
+        #[cfg(target_family = "wasm")]
+        let (assets, (doc, timelapse), plugins, models, fonts) = {
+            let plugins = PluginManager::initialize(&user_data_dir);
+            let models = prepare_models(&plugins)();
+            ((load_brushes(), load_patterns()), new_document(), plugins, models, load_fonts())
+        };
+        let (brush_library, (pattern_library, brush_pattern_preview_urls)) = assets;
+        let (bedrock_host, cube3d_host) = models;
+        let (text_engine, available_text_fonts, system_font_paths, default_text_font) = fonts;
+        // Opening an anime card/studio owns loading the model and its morphs.
+        // The painting workspace only needs the localized pose descriptors.
+        let anime_pose_host = AnimePoseHost::default();
+        let mut anime_pose_state =
+            crate::anime_pose_host::default_anime_pose_state_localized(init_locale);
+        anime_pose_state.studio_viewport_url = mem_images::blank_placeholder();
 
         let sel_id = brush_library.selected_id().to_string();
         let brush_editor_draft = brush_library
@@ -3633,7 +3698,6 @@ impl CoreState {
         let (palette_cards, active_palette_id) = load_palette_library_cards(&palette_library_path);
         let filter_generation = Arc::new(AtomicU64::new(0));
         let filter_worker = FilterAsyncWorker::new(Arc::clone(&filter_generation));
-        let pattern_library = BrushPatternLibrary::load_from_dir(&user_data_dir.join("patterns"));
         let symmetry = SymmetryState {
             mode: SymmetryMode::Off,
             enabled: false,
@@ -3642,9 +3706,6 @@ impl CoreState {
             axis_y: default_h as f64 * 0.5,
             radial_count: 6,
         };
-        let timelapse_default_res =
-            crate::timelapse::resolution_from_u8(appearance_tuning.timelapse_default_resolution);
-        let timelapse = crate::timelapse::TimelapseRuntime::new(&user_data_dir, timelapse_default_res);
         let mut core = Self {
             assets_dir,
             shortcut_profile: crate::shortcuts::ShortcutProfile::load(&user_data_dir),
@@ -3690,7 +3751,11 @@ impl CoreState {
             reference_cards: Vec::new(),
             active_reference_id: String::new(),
             panels,
-            active_dialog: DialogKind::None,
+            active_dialog: if appearance_tuning.onboarding_completed {
+                DialogKind::None
+            } else {
+                DialogKind::Onboarding
+            },
             status_notice: String::new(),
             external_ai_available: bern::external_ai::available(),
             external_ai_copy_notice: String::new(),
@@ -3703,7 +3768,7 @@ impl CoreState {
             brush_preview_urls: HashMap::new(),
             brush_active_preview_urls: HashMap::new(),
             brush_tip_preview_urls: HashMap::new(),
-            brush_pattern_preview_urls: HashMap::new(),
+            brush_pattern_preview_urls,
             symmetry,
             text_tool,
             text_editor: TextEditorState::default(),
@@ -3760,6 +3825,8 @@ impl CoreState {
             canvas_ruler_px: 18.0,
             canvas_viewport_explicit: false,
             last_hover_canvas_pos: None,
+            #[cfg(not(target_family = "wasm"))]
+            hover_copy: None,
             text_layer_guard: None,
             text_layer_guard_gen: 0,
             presented_cursor_diameter: None,
@@ -3836,35 +3903,42 @@ impl CoreState {
         let startup_locale = core.effective_locale_tag();
         core.plugins.set_locale(startup_locale);
         core.sync_brush_pack_plugins();
-        core.refresh_brush_previews();
         let active_id = core.brush_library.selected_id().to_string();
         core.sync_brush_editor_draft_from_id(&active_id);
         core.refresh_project_lists();
-        core.ensure_active_doc_timelapse();
-        let _ = core.refresh_bedrock_preview();
-        let _ = core.refresh_cube3d_preview();
+        // The 3D dialogs request their first preview from their normal render
+        // workers when mounted, with the actual viewport and document.
         core
     }
 
     /// Ensure the active document is registered with the dual-track timelapse runtime
     /// and has an initial baseline frame captured when recording is enabled.
     pub fn ensure_active_doc_timelapse(&mut self) {
-        let doc_id = self.documents[self.active_doc_index].id.clone();
-        let auto_rec = self.appearance_tuning.timelapse_auto_record;
-        let default_res =
-            crate::timelapse::resolution_from_u8(self.appearance_tuning.timelapse_default_resolution);
-        let embed_default = self.appearance_tuning.timelapse_embed_in_rin;
-        self.timelapse
-            .ensure_doc_registered(&doc_id, auto_rec, default_res, embed_default);
-        let needs_baseline = self
-            .timelapse
+        Self::ensure_doc_timelapse(
+            &mut self.timelapse,
+            &mut self.documents[self.active_doc_index],
+            &self.appearance_tuning,
+        );
+    }
+
+    fn ensure_doc_timelapse(
+        timelapse: &mut crate::timelapse::TimelapseRuntime,
+        doc: &mut LiveDocument,
+        tuning: &AppearanceTuning,
+    ) {
+        timelapse.ensure_doc_registered(
+            &doc.id,
+            tuning.timelapse_auto_record,
+            crate::timelapse::resolution_from_u8(tuning.timelapse_default_resolution),
+            tuning.timelapse_embed_in_rin,
+        );
+        let needs_baseline = timelapse
             .docs
-            .get(&doc_id)
+            .get(&doc.id)
             .is_some_and(|m| m.recording_enabled && !m.initialized);
         if needs_baseline {
-            let doc = &mut self.documents[self.active_doc_index];
             let ts = (misa_rin_formats::rin::now_micros() / 1000).max(0) as u64;
-            self.timelapse.capture_commit_frame(
+            timelapse.capture_commit_frame(
                 doc,
                 0,
                 None,
@@ -4083,52 +4157,31 @@ impl CoreState {
         let mut next_urls = HashMap::with_capacity(presets.len());
         let mut next_active_urls = HashMap::with_capacity(presets.len());
         for preset in &presets {
-            let h = crate::brush_preview::brush_preview_hash(preset, LIST_W, LIST_H, color);
-            let url = if let Some(cached) = self
-                .brush_preview_cache
-                .get(&h)
-                .filter(|m| mem_images::has_url(&m.url))
-            {
-                cached.clone()
-            } else {
-                let rgba = crate::brush_preview::render_brush_stroke_preview_rgba(
-                    preset,
-                    self.brush_library.shape_library_mut(),
-                    &self.pattern_library,
-                    LIST_W,
-                    LIST_H,
-                    color,
-                );
-                let slot = format!("brush_preview/{}", preset.id);
-                let media = mem_images::put_rgba(&slot, &rgba, LIST_W, LIST_H);
-                self.brush_preview_cache.insert(h, media.clone());
-                media
-            };
-            next_urls.insert(preset.id.clone(), url);
-
-            let active_h =
-                crate::brush_preview::brush_preview_hash(preset, LIST_W, LIST_H, active_color);
-            let active_url = if let Some(cached) = self
-                .brush_preview_cache
-                .get(&active_h)
-                .filter(|m| mem_images::has_url(&m.url))
-            {
-                cached.clone()
-            } else {
-                let rgba = crate::brush_preview::render_brush_stroke_preview_rgba(
-                    preset,
-                    self.brush_library.shape_library_mut(),
-                    &self.pattern_library,
-                    LIST_W,
-                    LIST_H,
-                    active_color,
-                );
-                let slot = format!("brush_preview_active/{}", preset.id);
-                let media = mem_images::put_rgba(&slot, &rgba, LIST_W, LIST_H);
-                self.brush_preview_cache.insert(active_h, media.clone());
-                media
-            };
-            next_active_urls.insert(preset.id.clone(), active_url);
+            let mut stroke = None;
+            for (tint, slot, urls) in [
+                (color, "brush_preview", &mut next_urls),
+                (active_color, "brush_preview_active", &mut next_active_urls),
+            ] {
+                let h = crate::brush_preview::brush_preview_hash(preset, LIST_W, LIST_H, tint);
+                let url = if let Some(cached) = self.brush_preview_cache.get(&h)
+                    .filter(|m| mem_images::has_url(&m.url))
+                {
+                    cached.clone()
+                } else {
+                    let preview = Arc::clone(stroke.get_or_insert_with(|| {
+                        Arc::new(crate::brush_preview::prepare_stroke(
+                            preset, self.brush_library.shape_library_mut(), &self.pattern_library,
+                        ))
+                    }));
+                    let media = mem_images::put_preview(
+                        &format!("{slot}/{}", preset.id), LIST_W, LIST_H,
+                        move || crate::brush_preview::render_stroke(&preview, LIST_W, LIST_H, tint),
+                    );
+                    self.brush_preview_cache.insert(h, media.clone());
+                    media
+                };
+                urls.insert(preset.id.clone(), url);
+            }
         }
         self.brush_preview_urls = next_urls;
         self.brush_active_preview_urls = next_active_urls;
@@ -4158,14 +4211,13 @@ impl CoreState {
             {
                 cached.clone()
             } else {
-                let rgba = crate::brush_preview::render_brush_tip_preview_rgba(
-                    self.brush_library.shape_library_mut(),
-                    sid,
-                    TIP_SIZE,
-                    color,
-                );
+                let asset = self.brush_library.shape_library_mut()
+                    .tip_asset(sid, Some(128)).ok().cloned();
                 let slot = format!("brush_tip/{sid}");
-                let media = mem_images::put_rgba(&slot, &rgba, TIP_SIZE, TIP_SIZE);
+                let id = sid.clone();
+                let media = mem_images::put_preview(&slot, TIP_SIZE, TIP_SIZE, move || {
+                    crate::brush_preview::render_tip(asset.as_deref(), &id, TIP_SIZE, color)
+                });
                 self.brush_preview_cache.insert(key_hash, media.clone());
                 media
             };
@@ -4183,30 +4235,48 @@ impl CoreState {
         {
             cached.clone()
         } else {
-            let rgba = crate::brush_preview::render_brush_stroke_preview_rgba(
-                &draft_preset,
-                self.brush_library.shape_library_mut(),
-                &self.pattern_library,
-                DRAFT_W,
-                DRAFT_H,
-                color,
+            let preview = crate::brush_preview::prepare_stroke(
+                &draft_preset, self.brush_library.shape_library_mut(), &self.pattern_library,
             );
-            let media = mem_images::put_rgba("brush_draft_preview", &rgba, DRAFT_W, DRAFT_H);
+            let media = mem_images::put_preview("brush_draft_preview", DRAFT_W, DRAFT_H, move || {
+                crate::brush_preview::render_stroke(&preview, DRAFT_W, DRAFT_H, color)
+            });
             self.brush_preview_cache.insert(dh, media.clone());
             media
         };
         self.brush_editor_draft.preview_url = draft_url;
+        if let Some(active) = self.brush_active_preview_urls.get(&self.brush_editor_draft.id) {
+            self.brush_editor_draft.active_preview_url = active.clone();
+        }
         self.brush_editor_draft.is_modified =
             self.compute_draft_is_modified(&self.brush_editor_draft);
         self.refresh_brush_pattern_previews();
     }
 
     pub fn refresh_brush_pattern_previews(&mut self) {
-        for def in self.pattern_library.definitions() {
-            if !self.brush_pattern_preview_urls.contains_key(&def.id) {
-                if let Some(data_url) = self.pattern_library.pattern_preview_data_url(&def.id) {
-                    self.brush_pattern_preview_urls
-                        .insert(def.id.clone(), bern::media::MediaSource::new(data_url));
+        Self::register_pattern_previews(&self.pattern_library, &mut self.brush_pattern_preview_urls);
+    }
+
+    fn register_pattern_previews(
+        library: &BrushPatternLibrary,
+        urls: &mut HashMap<String, bern::media::MediaSource>,
+    ) {
+        for def in library.definitions() {
+            if !urls.contains_key(&def.id) {
+                #[cfg(not(target_family = "wasm"))]
+                if !def.is_builtin {
+                    use misa_rin_formats::pattern_library::PATTERN_PREVIEW_SIZE as SIZE;
+                    if let Some(asset) = library.asset(&def.id) {
+                        let media = mem_images::put_preview(
+                            &format!("pattern/{}", def.id), SIZE, SIZE,
+                            move || asset.raster().map(|r| r.preview_rgba()).unwrap_or_default(),
+                        );
+                        urls.insert(def.id.clone(), media);
+                    }
+                    continue;
+                }
+                if let Some(data_url) = library.pattern_preview_data_url(&def.id) {
+                    urls.insert(def.id.clone(), bern::media::MediaSource::new(data_url));
                 }
             }
         }
@@ -4466,7 +4536,11 @@ impl CoreState {
                     meta.streamline_strength = Some(0.0);
                 } else {
                     meta.stabilizer_strength = Some(self.prefs.stroke_stabilizer_strength);
-                    meta.streamline_strength = Some(self.prefs.streamline_strength);
+                    meta.streamline_strength = Some(if self.appearance_tuning.feature_streamline {
+                        self.prefs.streamline_strength
+                    } else {
+                        0.0
+                    });
                 }
             }
             CanvasTool::Spray => {
@@ -6729,22 +6803,7 @@ impl CoreState {
             self.plugins.plugin_assets_vfs("cube-3d-text"),
             true,
         );
-        let anime_vfs = self.plugins.plugin_assets_vfs(ANIME_POSE_PLUGIN_ID);
-        self.anime_pose_host = AnimePoseHost::load_with_plugin_assets(
-            self.plugins
-                .plugin_assets_dir(ANIME_POSE_PLUGIN_ID)
-                .as_deref(),
-            anime_vfs.as_deref(),
-        );
-        self.anime_pose_state.model_loaded = self.anime_pose_host.is_loaded();
-        let locale = self.effective_locale_tag();
-        self.anime_pose_host
-            .sync_body_morphs_to_state(&mut self.anime_pose_state, locale);
-        if let Some(err) = self.anime_pose_host.last_error() {
-            self.anime_pose_state.bake_status = err.to_string();
-        } else if self.anime_pose_host.is_loaded() {
-            self.anime_pose_state.bake_status.clear();
-        }
+        self.reload_anime_pose_model();
         self.sync_cube3d_fonts();
         self.cube3d_state.material_presets = self.cube3d_host.material_preset_names();
         if !had_presets {
@@ -8763,6 +8822,18 @@ impl CoreState {
         if kind == POINTER_HOVER {
             let pos = Point2::new(x, y);
             self.last_hover_canvas_pos = Some(pos);
+            #[cfg(not(target_family = "wasm"))]
+            {
+                self.hover_copy = if matches!(self.active_tool, CanvasTool::Pen | CanvasTool::Eraser)
+                    && matches!(device_type, DEVICE_MOUSE | DEVICE_STYLUS | DEVICE_STYLUS_ERASER)
+                    && x >= 0.0 && y >= 0.0
+                    && x < self.active_doc().width as f64 && y < self.active_doc().height as f64
+                {
+                    self.active_doc_mut().hover_brush_copy()
+                } else {
+                    None
+                };
+            }
             let mut guard_unhovered = false;
             if let Some(g) = self.text_layer_guard.as_ref() {
                 if g.hovered {
@@ -8942,6 +9013,7 @@ impl CoreState {
             let position = Point2::new(x, y);
             if kind == POINTER_DOWN
                 && matches!(device_type, DEVICE_MOUSE | DEVICE_TOUCH)
+                && self.appearance_tuning.feature_virtual_pressure
                 && self.prefs.simulate_pen_pressure
             {
                 source = PressureSource::Virtual(VirtualPressure::new(
@@ -9045,7 +9117,17 @@ impl CoreState {
         } else {
             None
         };
-        // Only finalized samples enter the recording and permanent ink.
+        // The virtual pen can release several finalized samples in one
+        // packet. Replay each sample for pressure and recording, then paint
+        // the combined hollow stroke before the next input transition.
+        let hollow = if contacts.len() > 1 && brush_params.is_hollow_active(is_erase_tool) {
+            self.active_doc_mut()
+                .active_stroke
+                .as_mut()
+                .and_then(|s| s.begin_hollow_batch(brush_params))
+        } else {
+            None
+        };
         let mut contact_changed = false;
         for sample in contacts {
             self.actions.push_stroke_capture_point(
@@ -9059,6 +9141,10 @@ impl CoreState {
             contact_changed |= self.apply_virtual_contact(
                 effective_tool.clone(), sample, brush_params,
             );
+        }
+        if hollow.is_some() && let Some(mut session) = self.active_doc_mut().active_stroke.take() {
+            self.finish_hollow_batch(&mut session, brush_params, hollow);
+            self.active_doc_mut().active_stroke = Some(session);
         }
         let stroke_recordable_tool = matches!(
             effective_tool,
@@ -9231,7 +9317,7 @@ impl CoreState {
                 )
                 && self.active_doc().active_stroke.is_some();
             if is_mid_stroke_paint {
-                let dirty_hint = self.active_doc().dirty_rect;
+                let dirty_hint = self.active_doc().recording_dirty_rect;
                 let evt = self.build_active_tool_timelapse_event(&effective_tool, primary_color);
                 self.ensure_active_doc_timelapse();
                 let doc = &mut self.documents[self.active_doc_index];
@@ -9246,7 +9332,8 @@ impl CoreState {
             } else if matches!(kind, POINTER_DOWN | POINTER_UP)
                 && self.active_doc().history_revision != prev_history_rev
             {
-                let dirty_hint = self.active_doc().dirty_rect;
+                // The display may have already consumed the final move.
+                let dirty_hint = self.active_doc().recording_dirty_rect;
                 let evt = self.build_active_tool_timelapse_event(&effective_tool, primary_color);
                 self.capture_active_timelapse_commit(0, dirty_hint, Some(evt), true);
             }
@@ -9448,6 +9535,7 @@ impl CoreState {
             pre_stroke_pixels,
             scratch_stamp_points: Vec::new(),
             hollow_stamp_points: Vec::new(),
+            defer_hollow: false,
             brush_dynamics,
             speed_smoother: StrokeSpeedSmoother::new(),
             scratch_dabs: Vec::new(),
@@ -9483,6 +9571,40 @@ impl CoreState {
             tile_undo_active: false,
             seed: 1,
         }
+    }
+
+    fn draw_sampled_dabs(
+        &mut self,
+        session: &mut ActiveStrokeSession,
+        params: BrushDrawParams,
+    ) -> bool {
+        if session.scratch_dabs.is_empty() {
+            return false;
+        }
+        if session.pressure_source.enabled() && self.active_doc().in_brush_preview() {
+            // Apply after pressure dynamics so curvature, spacing, seeds and
+            // the eventual recorded stroke still use the original diameter.
+            let min_diameter = 2.0 * streamline::preview_tip_radius(params);
+            for dab in &mut session.scratch_dabs {
+                dab.diameter = dab.diameter.max(min_diameter);
+            }
+        }
+        let dab_colors =
+            (!session.scratch_colors.is_empty()).then_some(session.scratch_colors.as_slice());
+        let mut smudge_state = std::mem::take(&mut session.smudge_state);
+        let ok = self.draw_brush_dabs_sym(
+            &session.layer_id,
+            &session.scratch_dabs,
+            dab_colors,
+            session.stroke_color_argb,
+            params,
+            session.is_erase,
+            session.custom_mask.as_ref(),
+            session.brush_assets(),
+            Some(&mut smudge_state),
+        );
+        session.smudge_state = smudge_state;
+        ok
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -11380,9 +11502,6 @@ impl CoreState {
                     base_radius.max(0.5) as f32
                 };
 
-                let streamline_enabled = matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
-                    && self.prefs.streamline_strength > 0.0;
-
                 // 3D 图层落笔时无缝启用屏幕空间代理绘制，保证全笔刷 100% 兼容并抬笔精确回投到 UV 自绘子层
                 if is_3d_layer {
                     let mode =
@@ -11391,6 +11510,16 @@ impl CoreState {
                 }
                 // Start incremental 64×64 tile-delta undo instead of cloning the full 8–33MB layer!
                 let tile_undo_started = self.active_doc_mut().begin_tile_undo(&layer_id, history_limit);
+                if tile_undo_started
+                    && !is_3d_layer
+                    && matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
+                {
+                    self.active_doc_mut().prepare_shared_brush(&layer_id);
+                }
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    self.hover_copy = None;
+                }
                 self.active_doc_mut().perspective.reset_lock();
 
                 let cached_brush_tip = if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser) {
@@ -11446,8 +11575,18 @@ impl CoreState {
                 session.masked_custom_mask = cached_masked_custom_mask;
                 session.pattern_raster = cached_pattern_raster;
                 session.tile_undo_active = tile_undo_started;
-                if streamline_enabled {
-                    session.streamline = Some(LiveStreamline::new(self.active_doc().view_zoom));
+                let streamline =
+                    self.appearance_tuning.feature_streamline && self.prefs.streamline_strength > 0.0;
+                let stabilizer = self.prefs.stroke_stabilizer_strength;
+                if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
+                    && (streamline || stabilizer > 0.0001)
+                {
+                    session.streamline = Some(LiveStreamline::for_brush(
+                        self.active_doc().view_zoom,
+                        stabilizer,
+                        streamline,
+                        params.snap_to_pixel,
+                    ));
                 }
                 session.last_tilt_x = tilt_x;
                 session.last_tilt_y = tilt_y;
@@ -11457,7 +11596,7 @@ impl CoreState {
                 session.last_drawing_speed = session.speed_smoother.next_speed(
                     pos.x * init_zoom,
                     pos.y * init_zoom,
-                    timestamp_ms,
+                    0.0,
                 );
 
                 match tool {
@@ -11465,7 +11604,6 @@ impl CoreState {
                         self.stroke_smoother.begin(
                             pos,
                             start_r,
-                            timestamp_ms,
                             !params.snap_to_pixel,
                             device_type == DEVICE_MOUSE && !uses_pressure,
                         );
@@ -11478,10 +11616,10 @@ impl CoreState {
                         }
                         session.start_raw_pressure = raw_pressure;
                         if uses_pressure {
-                            // Defer the initial stylus dab until the first real move (or tap-up)
-                            // so bogus 0.0 / W3C 0.5 pointerdown pressure never bakes a giant
-                            // round blob onto the canvas before real pressure arrives.
+                            // Display the first dab in the reversible preview immediately.
+                            // Commit only when a move or lift confirms the initial pressure.
                             session.pending_start_stamp = true;
+                            crate::native_bridge::bump_pixel_revision();
                             session.smoothed_stylus_pressure = Some(pressure.clamp(0.0, 1.0));
                             session
                                 .stabilizer
@@ -11927,23 +12065,14 @@ impl CoreState {
                     self.stroke_smoother.pending_mouse_pos = None;
                 }
 
-                let (stabilized, stab_pressure) = session
-                    .stabilizer
-                    .filter_with_pressure_and_raw_strength(
-                        pos,
-                        pressure,
-                        self.prefs.stroke_stabilizer_strength,
-                    );
-                // Global perspective ruler snapping when perspective guide is active.
-                let target = self
-                    .active_doc_mut()
-                    .perspective
-                    .snap_stroke_point(stabilized, Some(session.anchor_point));
-
-                // Real timestamp delta (clamped 1..140ms); when raw_dt <= 0.05ms (same-timestamp
-                // batch), reuse smoothed last_valid_dt_ms instead of jumping back to 16.0ms.
                 let raw_dt = timestamp_ms - session.last_timestamp_ms;
-                let dt = if raw_dt.is_finite() && raw_dt > 0.05 {
+                let advanced = raw_dt.is_finite() && raw_dt > 0.05;
+                if advanced {
+                    session.last_timestamp_ms = timestamp_ms;
+                }
+                let dt = if let Some(line) = session.streamline.as_mut() {
+                    line.packet_interval(raw_dt)
+                } else if advanced {
                     let clamped = raw_dt.clamp(1.0, 140.0);
                     let prev_valid = self.stroke_smoother.last_valid_dt_ms;
                     self.stroke_smoother.last_valid_dt_ms = if prev_valid > 0.0 {
@@ -11951,7 +12080,6 @@ impl CoreState {
                     } else {
                         clamped
                     };
-                    session.last_timestamp_ms = timestamp_ms;
                     clamped
                 } else if self.stroke_smoother.last_valid_dt_ms > 0.0 {
                     self.stroke_smoother.last_valid_dt_ms.max(1.0)
@@ -11962,6 +12090,12 @@ impl CoreState {
                 let sample_ts = self.stroke_smoother.effective_ts_ms;
 
                 let view_zoom = self.active_doc().view_zoom;
+                // Fit the snapped trajectory once, after pressure and timing have been resolved.
+                let target = self
+                    .active_doc_mut()
+                    .perspective
+                    .snap_stroke_point(pos, Some(session.anchor_point));
+
                 let canvas_rot = self.active_doc().view_rotation_deg;
                 let cur_speed = session.speed_smoother.next_speed(
                     target.x * view_zoom,
@@ -11977,11 +12111,7 @@ impl CoreState {
                 };
 
                 let (target_r, sample_pressure) = if session.pressure_source.enabled() {
-                    let effective_p = if self.prefs.stroke_stabilizer_strength > 0.0001 {
-                        // Stabilizer already smoothed position & pressure in lockstep.
-                        session.smoothed_stylus_pressure = Some(stab_pressure);
-                        stab_pressure
-                    } else {
+                    let effective_p = {
                         // Distance- & gradient-adaptive hardware pressure filter (distance-domain
                         // smoothing): stays ultra-responsive for normal continuous pressure curves while
                         // unfolding abrupt single-frame pressure cliffs (e.g. rapid flick / nib-switch
@@ -12062,10 +12192,13 @@ impl CoreState {
                         && (raw_pressure - 0.5).abs() < 0.015
                         && dist_from_start < 4.0;
                     if dist_from_start < 0.05 || still_placeholder_half {
-                        if raw_pressure > 0.001
-                            && (raw_pressure > session.start_raw_pressure || is_w3c_placeholder_half)
-                        {
+                        let contact_changed = raw_pressure > 0.001
+                            && (raw_pressure > session.start_raw_pressure || is_w3c_placeholder_half);
+                        if contact_changed {
                             session.start_raw_pressure = raw_pressure;
+                            if !self.active_doc().in_brush_preview() {
+                                crate::native_bridge::bump_pixel_revision();
+                            }
                             session.smoothed_stylus_pressure = Some(pressure.clamp(0.0, 1.0));
                             session.last_radius = target_r;
                             session.prev_control_radius = target_r;
@@ -12077,7 +12210,7 @@ impl CoreState {
                             }
                         }
                         self.active_doc_mut().active_stroke = Some(session);
-                        return false;
+                        return contact_changed;
                     }
 
                     let resolved_start_r = if session.start_raw_pressure <= 0.001 {
@@ -12816,7 +12949,9 @@ impl CoreState {
         if cancelled {
             // A short, very light stroke can have a visible wet tail before
             // its first undo tile exists. Invalidate that frame on cancel too.
-            if session.streamline.is_some()
+            if session.pending_start_stamp
+                || self.stroke_smoother.smooth_have_tangent
+                || session.streamline.is_some()
                 || matches!(session.pressure_source, PressureSource::Virtual(_))
             {
                 crate::native_bridge::bump_pixel_revision();
@@ -12911,6 +13046,7 @@ impl CoreState {
                     session.prev_control_radius.max(0.5)
                 };
 
+                let hollow = session.begin_hollow_batch(params);
                 let mut stationary_tap_done = false;
                 if session.pending_start_stamp {
                     if end_pt.distance(session.anchor_point) < 0.05 {
@@ -12976,8 +13112,8 @@ impl CoreState {
                     }
                 } else {
                     let up_dt = timestamp_ms - session.last_timestamp_ms;
-                    let dt_fallback = if session.streamline.is_some() && up_dt.is_finite() && up_dt > 0.05 {
-                        up_dt.clamp(1.0, 140.0)
+                    let dt_fallback = if let Some(line) = session.streamline.as_mut() {
+                        line.packet_interval(up_dt)
                     } else if self.stroke_smoother.last_valid_dt_ms > 0.0 {
                         self.stroke_smoother.last_valid_dt_ms.max(1.0)
                     } else {
@@ -13057,6 +13193,7 @@ impl CoreState {
                     }
                     self.flush_stroke_end_stamp(&mut session, params, pressed);
                 }
+                self.finish_hollow_batch(&mut session, params, hollow);
                 self.stroke_smoother.reset();
                 self.finish_stroke_undo_or_3d_proxy(
                     &session.layer_id,
@@ -13093,7 +13230,8 @@ impl CoreState {
                 let sampled =
                     CurvePenPath::sample_quadratic_segment(start, ctrl, end, spacing, Some(bounds));
                 let base_r = (width * 0.5).max(0.5);
-                let sim_p = self.prefs.simulate_pen_pressure;
+                let sim_p = self.appearance_tuning.feature_virtual_pressure
+                    && self.prefs.simulate_pen_pressure;
                 let custom_mask = session.custom_mask;
                 let brush_tip = self.resolve_active_brush_tip();
                 let masked_custom_mask = self.resolve_active_masked_brush_mask();
@@ -13600,6 +13738,37 @@ impl CoreState {
         }
     }
 
+    fn render_session_hollow(
+        &mut self,
+        session: &ActiveStrokeSession,
+        params: BrushDrawParams,
+        restore: bool,
+    ) -> bool {
+        session.defer_hollow
+            || self.render_hollow_stroke_points_sym(
+                &session.layer_id,
+                &session.hollow_stamp_points,
+                session.stroke_color_argb,
+                params,
+                session.custom_mask.as_ref(),
+                restore,
+                session.brush_assets(),
+            )
+    }
+
+    fn finish_hollow_batch(
+        &mut self,
+        session: &mut ActiveStrokeSession,
+        params: BrushDrawParams,
+        start: Option<usize>,
+    ) {
+        let Some(start) = start else { return };
+        session.defer_hollow = false;
+        if session.hollow_stamp_points.len() > start {
+            self.render_session_hollow(session, params, start != 0);
+        }
+    }
+
     fn commit_start_stamp_for_session(
         &mut self,
         session: &mut ActiveStrokeSession,
@@ -13620,15 +13789,7 @@ impl CoreState {
                 rot_sin: 0.0,
                 rot_cos: 1.0,
             });
-            self.render_hollow_stroke_points_sym(
-                &session.layer_id,
-                &session.hollow_stamp_points,
-                session.stroke_color_argb,
-                params,
-                session.custom_mask.as_ref(),
-                false,
-                session.brush_assets(),
-            );
+            self.render_session_hollow(session, params, false);
         } else if !params.snap_to_pixel {
             let canvas_rot = self.active_doc().view_rotation_deg;
             let (dab, dab_col) = make_brush_dab_for_session(
@@ -13734,25 +13895,7 @@ impl CoreState {
                 cur_r = next_r;
             }
             session.stroke_residual = residual as f64;
-            if session.scratch_dabs.is_empty() {
-                return false;
-            }
-            let dab_colors = (!session.scratch_colors.is_empty())
-                .then_some(session.scratch_colors.as_slice());
-            let mut smudge_state = std::mem::take(&mut session.smudge_state);
-            let ok = self.draw_brush_dabs_sym(
-                &session.layer_id,
-                &session.scratch_dabs,
-                dab_colors,
-                session.stroke_color_argb,
-                params,
-                session.is_erase,
-                session.custom_mask.as_ref(),
-                session.brush_assets(),
-                Some(&mut smudge_state),
-            );
-            session.smudge_state = smudge_state;
-            return ok;
+            return self.draw_sampled_dabs(session, params);
         }
         session.scratch_stamp_points.clear();
         let cm_dims = session.custom_mask.as_ref().map(|(w, h, _)| (*w, *h));
@@ -13803,15 +13946,7 @@ impl CoreState {
             session
                 .hollow_stamp_points
                 .extend_from_slice(&session.scratch_stamp_points);
-            self.render_hollow_stroke_points_sym(
-                &session.layer_id,
-                &session.hollow_stamp_points,
-                session.stroke_color_argb,
-                params,
-                session.custom_mask.as_ref(),
-                true,
-                session.brush_assets(),
-            )
+            self.render_session_hollow(session, params, true)
         } else {
             self.draw_brush_points_sym(
                 &session.layer_id,
@@ -13941,25 +14076,7 @@ impl CoreState {
                 prev_t = t;
             }
             session.stroke_residual = residual as f64;
-            if session.scratch_dabs.is_empty() {
-                return false;
-            }
-            let dab_colors = (!session.scratch_colors.is_empty())
-                .then_some(session.scratch_colors.as_slice());
-            let mut smudge_state = std::mem::take(&mut session.smudge_state);
-            let ok = self.draw_brush_dabs_sym(
-                &session.layer_id,
-                &session.scratch_dabs,
-                dab_colors,
-                session.stroke_color_argb,
-                params,
-                session.is_erase,
-                session.custom_mask.as_ref(),
-                session.brush_assets(),
-                Some(&mut smudge_state),
-            );
-            session.smudge_state = smudge_state;
-            return ok;
+            return self.draw_sampled_dabs(session, params);
         }
 
         session.scratch_stamp_points.clear();
@@ -14027,11 +14144,11 @@ impl CoreState {
                 last.radius = current.radius;
                 if let Some(line) = session.streamline.as_mut() {
                     line.update_contact(*last);
-                    if !self.active_doc().in_brush_preview() {
-                        crate::native_bridge::bump_pixel_revision();
-                    }
-                    return true;
                 }
+                if !self.active_doc().in_brush_preview() {
+                    crate::native_bridge::bump_pixel_revision();
+                }
+                return true;
             }
             return false;
         }
@@ -14055,6 +14172,9 @@ impl CoreState {
                 0.0
             };
             self.stroke_smoother.smooth_have_tangent = true;
+            if !self.active_doc().in_brush_preview() {
+                crate::native_bridge::bump_pixel_revision();
+            }
             self.stroke_smoother.smooth_older = Some(prev);
             self.stroke_smoother.smooth_previous = Some(current);
             session.has_curve_control = true;
@@ -14097,7 +14217,12 @@ impl CoreState {
         self.stroke_smoother.smooth_prev_r_slope = new_r_slope;
         self.stroke_smoother.smooth_older = Some(prev);
         self.stroke_smoother.smooth_previous = Some(current);
-        ok
+        // The committed span can be shorter than the remaining dab spacing.
+        // The pending cubic still has a new endpoint for this frame.
+        if !ok && !self.active_doc().in_brush_preview() {
+            crate::native_bridge::bump_pixel_revision();
+        }
+        true
     }
 
     fn finish_cubic_smoothing(
@@ -14183,15 +14308,7 @@ impl CoreState {
                     rot_sin: 0.0,
                     rot_cos: 1.0,
                 });
-                self.render_hollow_stroke_points_sym(
-                    &session.layer_id,
-                    &session.hollow_stamp_points,
-                    session.stroke_color_argb,
-                    params,
-                    session.custom_mask.as_ref(),
-                    true,
-                    session.brush_assets(),
-                );
+                self.render_session_hollow(session, params, true);
             } else if !params.snap_to_pixel {
                 let canvas_rot = self.active_doc().view_rotation_deg;
                 let (dab, dab_col) = make_brush_dab_for_session(
@@ -16272,7 +16389,11 @@ impl CoreState {
         let eraser_size = round_stroke_width(self.prefs.eraser_stroke_width);
         let spray_size = round_stroke_width(self.prefs.spray_stroke_width);
         let stabilizer_strength = round_ratio(self.prefs.stroke_stabilizer_strength);
-        let streamline_strength = round_ratio(self.prefs.streamline_strength);
+        let streamline_strength = if self.appearance_tuning.feature_streamline {
+            round_ratio(self.prefs.streamline_strength)
+        } else {
+            0.0
+        };
         let smudge_size =
             round_stroke_width_clamped(self.prefs.smudge_stroke_width, 8.0, 500.0);
         let smudge_strength = round_ratio(self.prefs.smudge_strength);
@@ -16300,14 +16421,16 @@ impl CoreState {
             global_eraser_mode: self.prefs.brush_tools_eraser_mode,
             stabilizer_strength,
             stabilizer_pct: ratio_to_pct(stabilizer_strength),
-            streamline_enabled: self.prefs.streamline_strength > 0.0,
+            streamline_enabled: self.appearance_tuning.feature_streamline
+                && self.prefs.streamline_strength > 0.0,
             streamline_strength,
             streamline_pct: ratio_to_pct(streamline_strength),
             stylus_pressure_enabled: self.prefs.stylus_pressure_enabled,
             stylus_pressure_curve: self.prefs.stylus_pressure_curve,
             touch_drawing_enabled: self.prefs.touch_drawing_enabled,
             block_ui_touch_while_drawing: self.prefs.block_ui_touch_while_drawing,
-            simulate_pressure: self.prefs.simulate_pen_pressure,
+            simulate_pressure: self.appearance_tuning.feature_virtual_pressure
+                && self.prefs.simulate_pen_pressure,
             pen_antialias_level: self.prefs.pen_antialias_level as i64,
             spray_size,
             spray_size_label: format_stroke_size_label(spray_size),
@@ -17109,6 +17232,15 @@ impl CoreState {
             recent_projects: self.recent_projects.clone(),
             autosave_projects: self.autosave_projects.clone(),
             keymap: self.shortcut_profile.keys(),
+            shortcut_preset: self.shortcut_profile.preset.into(),
+            features: OptionalFeaturesState {
+                streamline: self.appearance_tuning.feature_streamline,
+                virtual_pressure: self.appearance_tuning.feature_virtual_pressure,
+                palette_area: self.appearance_tuning.feature_palette_area,
+                favorite_brushes_area: self.appearance_tuning.feature_favorite_brushes_area,
+                plugins: self.appearance_tuning.feature_plugins,
+            },
+            onboarding_completed: self.appearance_tuning.onboarding_completed,
             preferences: {
                 let is_prefs_open = self.active_dialog == DialogKind::Preferences;
                 let search_active =
@@ -17212,9 +17344,28 @@ impl CoreState {
                 }
             },
             actions: reused_actions.unwrap_or_else(|| self.actions.build_protocol_state()),
-            plugins: self
-                .plugins
-                .build_protocol_state(&self.floating_cards, &self.plugin_modal),
+            plugins: {
+                let mut plugins_state = self
+                    .plugins
+                    .build_protocol_state(&self.floating_cards, &self.plugin_modal);
+                if !self.appearance_tuning.feature_plugins {
+                    plugins_state.enabled_menus.clear();
+                    plugins_state.has_menu_file = false;
+                    plugins_state.has_menu_edit = false;
+                    plugins_state.has_menu_image = false;
+                    plugins_state.has_menu_layer = false;
+                    plugins_state.has_menu_select = false;
+                    plugins_state.has_menu_filter = false;
+                    plugins_state.has_menu_tools = false;
+                    plugins_state.has_menu_text = false;
+                    plugins_state.has_menu_palette = false;
+                    plugins_state.has_menu_reference = false;
+                    plugins_state.has_menu_view = false;
+                    plugins_state.has_menu_workspace = false;
+                    plugins_state.has_menu_window = false;
+                }
+                plugins_state
+            },
             bedrock_actions: self.bedrock_actions_state.clone(),
             anime_pose: self.anime_pose_state.clone(),
             stylus_telemetry: StylusTelemetry {
@@ -17252,25 +17403,41 @@ impl CoreState {
     // Anime Pose & Lighting 3D Reference Plugin Host Methods
     // =========================================================================
 
-    pub fn open_anime_pose_floating_card(&mut self) -> Result<String, String> {
+    fn ensure_anime_pose_model(&mut self) {
+        if !self.anime_pose_host.is_loaded() && self.anime_pose_host.last_error().is_none() {
+            self.reload_anime_pose_model();
+        }
+    }
+
+    // An explicit reopen may follow a repaired or newly available model.
+    // Retry here while keeping repeated render requests from retrying every frame.
+    fn prepare_anime_pose_for_open(&mut self) {
         if !self.anime_pose_host.is_loaded() {
-            let anime_vfs = self.plugins.plugin_assets_vfs(ANIME_POSE_PLUGIN_ID);
-            self.anime_pose_host = AnimePoseHost::load_with_plugin_assets(
-                self.plugins
-                    .plugin_assets_dir(ANIME_POSE_PLUGIN_ID)
-                    .as_deref(),
-                anime_vfs.as_deref(),
-            );
-            self.anime_pose_state.model_loaded = self.anime_pose_host.is_loaded();
-            let locale = self.effective_locale_tag().to_string();
-            self.anime_pose_host
-                .sync_body_morphs_to_state(&mut self.anime_pose_state, &locale);
+            self.reload_anime_pose_model();
+        }
+    }
+
+    fn reload_anime_pose_model(&mut self) {
+        let anime_vfs = self.plugins.plugin_assets_vfs(ANIME_POSE_PLUGIN_ID);
+        self.anime_pose_host = AnimePoseHost::load_with_plugin_assets(
+            self.plugins
+                .plugin_assets_dir(ANIME_POSE_PLUGIN_ID)
+                .as_deref(),
+            anime_vfs.as_deref(),
+        );
+        self.anime_pose_state.model_loaded = self.anime_pose_host.is_loaded();
+        let locale = self.effective_locale_tag();
+        self.anime_pose_host
+            .sync_body_morphs_to_state(&mut self.anime_pose_state, locale);
         if let Some(err) = self.anime_pose_host.last_error() {
             self.anime_pose_state.bake_status = err.to_string();
         } else if self.anime_pose_host.is_loaded() {
             self.anime_pose_state.bake_status.clear();
         }
-        }
+    }
+
+    pub fn open_anime_pose_floating_card(&mut self) -> Result<String, String> {
+        self.prepare_anime_pose_for_open();
         if !self.anime_pose_host.is_loaded() {
             return Err(self
                 .anime_pose_host
@@ -17366,24 +17533,7 @@ impl CoreState {
     }
 
     pub fn open_anime_pose_studio_modal(&mut self, card_id: Option<&str>) -> Result<(), String> {
-        if !self.anime_pose_host.is_loaded() {
-            let anime_vfs = self.plugins.plugin_assets_vfs(ANIME_POSE_PLUGIN_ID);
-            self.anime_pose_host = AnimePoseHost::load_with_plugin_assets(
-                self.plugins
-                    .plugin_assets_dir(ANIME_POSE_PLUGIN_ID)
-                    .as_deref(),
-                anime_vfs.as_deref(),
-            );
-            self.anime_pose_state.model_loaded = self.anime_pose_host.is_loaded();
-            let locale = self.effective_locale_tag().to_string();
-            self.anime_pose_host
-                .sync_body_morphs_to_state(&mut self.anime_pose_state, &locale);
-        if let Some(err) = self.anime_pose_host.last_error() {
-            self.anime_pose_state.bake_status = err.to_string();
-        } else if self.anime_pose_host.is_loaded() {
-            self.anime_pose_state.bake_status.clear();
-        }
-        }
+        self.prepare_anime_pose_for_open();
         if let Some(cid) = card_id {
             if let Some(scene) = self.anime_pose_scenes.get(cid).cloned() {
                 self.anime_pose_state.active_card_id = cid.to_string();
@@ -17500,6 +17650,7 @@ impl CoreState {
     }
 
     pub fn anime_pose_set_body_morph(&mut self, morph_id: &str, value: f64) {
+        self.ensure_anime_pose_model();
         let key = morph_id.trim();
         if key.is_empty() {
             return;
@@ -17530,6 +17681,7 @@ impl CoreState {
     }
 
     pub fn anime_pose_reset_body_shape(&mut self) {
+        self.ensure_anime_pose_model();
         let bp = misa_rin_creative::find_builtin_bust_preset("standard");
         self.anime_pose_state.bust_preset = bp.id.to_string();
         self.anime_pose_state.bust_size =
@@ -17663,6 +17815,7 @@ impl CoreState {
     }
 
     pub fn render_anime_pose_studio_now(&mut self) {
+        self.ensure_anime_pose_model();
         let Some(asset) = self.anime_pose_host.asset() else {
             return;
         };
@@ -17704,6 +17857,7 @@ impl CoreState {
     }
 
     pub fn render_anime_pose_card_now(&mut self, card_id: &str) {
+        self.ensure_anime_pose_model();
         let Some(asset) = self.anime_pose_host.asset() else {
             return;
         };
@@ -17774,6 +17928,7 @@ impl CoreState {
     }
 
     pub fn anime_pose_bake_insert_to_canvas(&mut self) -> Result<(), String> {
+        self.ensure_anime_pose_model();
         if !self.anime_pose_host.is_loaded() {
             return Err("未加载二次元人偶模型，无法烘焙".to_string());
         }
@@ -17811,6 +17966,7 @@ impl CoreState {
     }
 
     pub fn anime_pose_export_png(&mut self, path: &str) -> Result<(), String> {
+        self.ensure_anime_pose_model();
         if !self.anime_pose_host.is_loaded() {
             return Err("未加载二次元人偶模型，无法导出".to_string());
         }
@@ -17898,7 +18054,19 @@ pub fn pick_default_text_font(available: &[String]) -> String {
     available.first().cloned().unwrap_or_default()
 }
 
-pub fn discover_system_fonts(text_engine: &mut TextEngine) -> (Vec<String>, HashMap<String, PathBuf>) {
+pub fn discover_system_fonts(
+    text_engine: &mut TextEngine,
+) -> (Vec<String>, HashMap<String, PathBuf>) {
+    merge_system_fonts(
+        text_engine,
+        bern::platform::system_fonts().unwrap_or_default(),
+    )
+}
+
+fn merge_system_fonts(
+    text_engine: &mut TextEngine,
+    platform_fonts: Vec<bern::platform::SystemFont>,
+) -> (Vec<String>, HashMap<String, PathBuf>) {
     let mut by_key: BTreeMap<String, String> = BTreeMap::new();
     let mut font_paths: HashMap<String, PathBuf> = HashMap::new();
     let mut fontdb_lower = std::collections::HashSet::new();
@@ -17913,28 +18081,28 @@ pub fn discover_system_fonts(text_engine: &mut TextEngine) -> (Vec<String>, Hash
         by_key.entry(key).or_insert_with(|| trimmed.to_string());
     }
 
-    if let Ok(platform_fonts) = bern::platform::system_fonts() {
-        let mut loaded_extra = 0usize;
-        for sf in platform_fonts {
-            let trimmed = sf.family.trim();
-            if is_hidden_system_font_family(trimmed) {
-                continue;
+    let mut loaded_extra = 0usize;
+    for sf in platform_fonts {
+        let trimmed = sf.family.trim();
+        if is_hidden_system_font_family(trimmed) {
+            continue;
+        }
+        let key = trimmed.to_lowercase();
+        by_key
+            .entry(key.clone())
+            .or_insert_with(|| trimmed.to_string());
+        if let Some(raw_path) = sf.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            let pb = PathBuf::from(raw_path);
+            let should_store = !font_paths.contains_key(&key) || pb.is_file();
+            if should_store {
+                font_paths.insert(trimmed.to_string(), pb.clone());
+                font_paths.insert(key.clone(), pb.clone());
             }
-            let key = trimmed.to_lowercase();
-            by_key.entry(key.clone()).or_insert_with(|| trimmed.to_string());
-            if let Some(raw_path) = sf.path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
-                let pb = PathBuf::from(raw_path);
-                let should_store = !font_paths.contains_key(&key) || pb.is_file();
-                if should_store {
-                    font_paths.insert(trimmed.to_string(), pb.clone());
-                    font_paths.insert(key.clone(), pb.clone());
-                }
-                if !fontdb_lower.contains(&key) && loaded_extra < 64 && pb.is_file() {
-                    if let Ok(bytes) = std::fs::read(&pb) {
-                        text_engine.add_font_bytes(bytes);
-                        fontdb_lower.insert(key);
-                        loaded_extra += 1;
-                    }
+            if !fontdb_lower.contains(&key) && loaded_extra < 64 && pb.is_file() {
+                if let Ok(bytes) = std::fs::read(&pb) {
+                    text_engine.add_font_bytes(bytes);
+                    fontdb_lower.insert(key);
+                    loaded_extra += 1;
                 }
             }
         }
@@ -18847,11 +19015,23 @@ fn sample_brush_dabs_along_chord(
     if !dist.is_finite() || dist <= 1.0e-5 {
         return;
     }
-    let angle = (dy as f64).atan2(dx as f64);
     let mut carry = if residual.is_finite() && *residual >= 0.0 {
         *residual
     } else {
         0.0
+    };
+    // Every directional spacing is at least MIN_DISTANCE_SPACING.
+    // Dense input often splits a single dab interval into several chords.
+    // Preserve the exact subtraction and strict comparison of the full walk.
+    if MIN_DISTANCE_SPACING - carry > dist {
+        *residual = carry + dist;
+        return;
+    }
+    let angle = (dy as f64).atan2(dx as f64);
+    let (sin, cos) = if params.isotropic_spacing || params.ratio == 1.0 {
+        (0.0, 1.0)
+    } else {
+        ((angle as f32).sin(), (angle as f32).cos())
     };
     let mut traveled = 0.0f32;
     let mut guard = 0u32;
@@ -18909,8 +19089,8 @@ fn sample_brush_dabs_along_chord(
             eff_extra_scale,
             dx,
             dy,
-            (angle as f32).sin(),
-            (angle as f32).cos(),
+            sin,
+            cos,
         );
         let need = (step - carry).max(0.0);
         if traveled + need > dist {
@@ -18966,6 +19146,10 @@ fn sample_brush_dabs_along_chord(
         session.scratch_dabs.push(dab);
         if let Some(col) = dab_col {
             session.scratch_colors.push(col);
+        }
+        if traveled + MIN_DISTANCE_SPACING > dist && guard < 4096 {
+            carry = dist - traveled;
+            break;
         }
     }
     *residual = carry;

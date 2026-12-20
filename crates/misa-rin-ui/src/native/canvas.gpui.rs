@@ -121,6 +121,7 @@ pub(self) struct CanvasState {
     pub(self) monochrome_preview: bool,
     pub(self) mirror_preview: bool,
     pub(self) canvas_filter_mode: i64,
+    pub(self) modal_open: bool,
     pub(self) touch_drawing_enabled: bool,
     pub(self) stylus_pressure_enabled: bool,
     pub(self) block_ui_touch_while_drawing: bool,
@@ -183,6 +184,7 @@ impl CanvasState {
             monochrome_preview: false,
             mirror_preview: false,
             canvas_filter_mode: 0,
+            modal_open: false,
             touch_drawing_enabled: true,
             stylus_pressure_enabled: true,
             block_ui_touch_while_drawing: true,
@@ -333,6 +335,9 @@ impl CanvasState {
     }
 
     fn desired_paint_cursor(&self) -> DesiredCursor {
+        if self.modal_open {
+            return DesiredCursor::Style(CursorStyle::Arrow);
+        }
         if self.view_panning || self.view_rotating {
             return DesiredCursor::Style(CursorStyle::ClosedHand);
         }
@@ -429,6 +434,16 @@ impl CanvasState {
         self.stylus_pressure_enabled = props.stylus_pressure_enabled;
         self.block_ui_touch_while_drawing = props.block_ui_touch_while_drawing;
         self.canvas_filter_mode = props.canvas_filter_mode;
+        if props.modal_open != self.modal_open {
+            self.modal_open = props.modal_open;
+            if self.modal_open {
+                self.hover_view_pos = None;
+                self.hover_canvas_pos = None;
+                self.space_pressed = false;
+                self.view_panning = false;
+                self.view_rotating = false;
+            }
+        }
         let _ = props.dark_brightness;
 
         let rev_changed = props.revision != self.last_prop_rev;

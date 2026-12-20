@@ -2221,12 +2221,18 @@ impl ActionsRuntime {
             return;
         }
         let raw_count = points.len();
-        let simplified = simplify_stroke_points(points, 256);
+        // Freehand smoothing uses timed samples. Geometry-only thinning can
+        // collapse a straight pressure ramp to just its two endpoints.
+        let points = if matches!(tool, CanvasTool::Pen | CanvasTool::Eraser) {
+            points
+        } else {
+            simplify_stroke_points(points, 256)
+        };
         let tool_name = canvas_tool_name(tool).to_string();
         let action_id = self.recording_action_id.clone();
         let mut detail_lines = vec![
             format!("工具: {tool_name}"),
-            format!("采样点: {}（原始 {raw_count}）", simplified.len()),
+            format!("采样点: {}（原始 {raw_count}）", points.len()),
             format!("笔刷直径: {brush_size:.1} px"),
             format!("擦除模式: {}", if erase { "是" } else { "否" }),
         ];
@@ -2236,7 +2242,7 @@ impl ActionsRuntime {
         let step = ActionStep {
             id: next_action_uid("stp"),
             name: format!("绘制笔触 ({tool_name})"),
-            summary: format!("{} 个点 · {:.1} px", simplified.len(), brush_size),
+            summary: format!("{} 个点 · {:.1} px", points.len(), brush_size),
             detail_lines,
             enabled: true,
             modal_control: false,
@@ -2244,7 +2250,7 @@ impl ActionsRuntime {
             expanded: false,
             kind: ActionStepKind::BrushStroke {
                 tool: tool_name,
-                points: simplified,
+                points,
                 color_argb,
                 brush_size,
                 opacity: opacity.clamp(0.0, 1.0),
@@ -2312,8 +2318,15 @@ impl ActionsRuntime {
         if let Some(last) = cap.points.last() {
             let dx = x - last.x;
             let dy = y - last.y;
-            // A stationary contact can still load the nib before moving or lifting.
-            if dx * dx + dy * dy < 0.25 && (pressure - last.pressure).abs() < 0.001 {
+            // Preserve subpixel movement and pressure-only changes for the
+            // freehand fit. An unchanged lift need not add a duplicate move.
+            let redundant = if matches!(cap.tool, CanvasTool::Pen | CanvasTool::Eraser) {
+                dx == 0.0 && dy == 0.0 && pressure == last.pressure
+                    && tilt_x == last.tilt_x && tilt_y == last.tilt_y
+            } else {
+                dx * dx + dy * dy < 0.25 && (pressure - last.pressure).abs() < 0.001
+            };
+            if redundant {
                 return;
             }
         }
@@ -5686,8 +5699,13 @@ impl CoreState {
             0,
             ts,
         );
+        // Match live stabilization at high report rates, including coalesced
+        // timestamps. Untimed legacy strokes and other tools retain the 4 ms floor.
+        let timed_brush = matches!(tool, CanvasTool::Pen | CanvasTool::Eraser)
+            && points[1..].iter().any(|p| p.dt_ms.is_finite() && p.dt_ms > 0.0);
+        let min_dt = if timed_brush { 0.0 } else { 4.0 };
         for pt in points.iter().skip(1) {
-            let step_dt = pt.dt_ms.max(4.0);
+            let step_dt = pt.dt_ms.max(min_dt);
             if is_splatter_spray {
                 // Step stationary / slow spray intervals through `handle_spray_tick` (<= 32ms chunks)
                 // so held-down splatter sprays faithfully reproduce particle buildup.
@@ -6372,6 +6390,104 @@ mod tests {
         assert_eq!(engine.state().tabs.len(), 2);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fast_recorded_strokes_keep_the_live_stabilizer_timing() {
+        let dir = temp_test_dir("fast_strokes");
+        let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+        let shared = engine.shared_core();
+        for (tool, strength, flow, untimed, moves) in [
+            (CanvasTool::Pen, 0.20, 0.0, false, 80),
+            (CanvasTool::Pen, 0.53, 1.0, false, 80),
+            (CanvasTool::Eraser, 0.04, 0.0, false, 80),
+            (CanvasTool::Pen, 0.20, 0.0, true, 80),
+            (CanvasTool::Pen, 0.52, 0.0, false, 640),
+            (CanvasTool::Eraser, 0.20, 1.0, false, 640),
+        ] {
+            let blank = |engine: &mut MisaRinEngine| {
+                engine.new_canvas(192, 80).unwrap();
+                if tool == CanvasTool::Eraser {
+                    engine.fill_layer(engine.state().selected_layer_id.clone()).unwrap();
+                }
+                let mut core = shared.lock().unwrap();
+                core.active_doc_mut().view_zoom = 1.0;
+                core.brush_library.select_preset("pen");
+                core.active_tool = tool.clone();
+                core.prefs.pen_stroke_width = 6.0;
+                core.prefs.eraser_stroke_width = 6.0;
+                core.prefs.stylus_pressure_enabled = true;
+                core.prefs.simulate_pen_pressure = false;
+            };
+            let pixels = || {
+                let core = shared.lock().unwrap();
+                core.active_doc().selected_layer().unwrap().pixels.to_vec()
+            };
+            blank(&mut engine);
+            let before = pixels();
+            let set = engine.state().actions.sets[0].id.clone();
+            engine
+                .create_action(set, "fast ink".into(), String::new(), ActionLabelColor::None, true)
+                .unwrap();
+            let id = engine.state().actions.selected_action_id.clone();
+            {
+                let mut core = shared.lock().unwrap();
+                core.prefs.stroke_stabilizer_strength = strength;
+                core.prefs.streamline_strength = flow;
+                let mut t = 100.0;
+                for i in 0_u32..=moves + 1 {
+                    let k = f64::from(i.min(moves));
+                    let (x, y, pressure) = if moves == 640 {
+                        // A dense, straight stroke still carries a pressure curve.
+                        (16.0 + 0.25 * k, 40.0, 0.7 + 0.2 * (k * 0.03).sin())
+                    } else {
+                        let y = 40.0 + (3.0 * (k * std::f64::consts::TAU / 20.0).sin()).round();
+                        (16.0 + 2.0 * k, y, 0.75)
+                    };
+                    let phase = match i {
+                        0 => POINTER_DOWN,
+                        _ if i > moves => POINTER_UP,
+                        _ => POINTER_MOVE,
+                    };
+                    t += if untimed {
+                        4.0
+                    } else {
+                        [1.0, 2.0, 0.0, 1.0][(i % 4) as usize]
+                    };
+                    core.handle_pointer_event(
+                        phase, x, y, pressure, 0.0, 0.0, DEVICE_STYLUS, 0, t,
+                    );
+                }
+            }
+            engine.stop_action_recording().unwrap();
+            {
+                let mut core = shared.lock().unwrap();
+                core.actions = ActionsRuntime::load(&dir);
+                let action = core.actions.find_action_mut(&id).unwrap();
+                let ActionStepKind::BrushStroke { points, .. } = &mut action.steps[0].kind else {
+                    panic!("missing recorded stroke");
+                };
+                assert_eq!(points.len(), moves as usize + 1);
+                if untimed {
+                    // A legacy action can omit every dt_ms. Its historical cadence is 4 ms.
+                    for point in points {
+                        point.dt_ms = 0.0;
+                    }
+                }
+            }
+            let direct = pixels();
+            assert!(direct != before);
+            blank(&mut engine);
+            engine.set_stabilizer_pct(17.0).unwrap();
+            engine.play_action(id).unwrap();
+            assert!(engine.state().actions.last_error.is_empty());
+            assert_eq!(engine.state().tools.stabilizer_pct, 17);
+            let replay = pixels();
+            assert!(direct == replay, "{tool:?} at {strength} / {flow} changed during replay");
+        }
+        drop(shared);
+        drop(engine);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

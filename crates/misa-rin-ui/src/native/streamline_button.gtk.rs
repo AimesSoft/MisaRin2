@@ -4,9 +4,13 @@ use std::cell::{Cell, RefCell};
 use std::f64::consts::PI;
 use std::rc::Rc;
 
-fn gray(cr: &cairo::Context, value: u8) {
-    let v = f64::from(value) / 255.0;
-    cr.set_source_rgb(v, v, v);
+fn source(cr: &cairo::Context, color: gdk::RGBA, opacity: f64) {
+    cr.set_source_rgba(
+        f64::from(color.red()),
+        f64::from(color.green()),
+        f64::from(color.blue()),
+        f64::from(color.alpha()) * opacity,
+    );
 }
 
 fn stroke(cr: &cairo::Context, t: f64, pressure: bool, width: f64) {
@@ -35,36 +39,35 @@ fn stroke(cr: &cairo::Context, t: f64, pressure: bool, width: f64) {
         cr.line_to(x, y);
     }
     cr.close_path();
-    gray(cr, (150.0 + 82.0 * t).round() as u8);
     let _ = cr.fill();
 }
 
 thread_local! { static STYLED: Cell<bool> = const { Cell::new(false) }; }
 
-pub fn build(props: Props, actions: Actions, _: Theme) -> impl IsA<gtk::Widget> {
+pub fn build(props: Props, actions: Actions, theme: Theme) -> impl IsA<gtk::Widget> {
     STYLED.with(|installed| {
         if installed.get() { return; }
         if let Some(display) = gdk::Display::default() {
             let css = gtk::CssProvider::new();
             css.load_from_string(
-                "button.misa-streamline, button.misa-streamline:checked { min-width:0; min-height:0; padding:0; margin:0; border:1px solid #565656; border-radius:2px; background:#282828; box-shadow:none; transition:none; }
-                 button.misa-streamline:hover { border-color:#8c8c8c; background:#303030; }
-                 button.misa-streamline:active { border-color:#ececec; background:#393939; }
-                 button.misa-streamline:focus-visible { outline:2px solid #f0f0f0; }
-                 button.misa-streamline label { font-size:12px; font-weight:400; color:#bcbcbc; }
-                 button.misa-streamline:checked label.state { color:#ececec; }",
+                "button.misa-streamline, button.misa-streamline:checked { min-width:0; min-height:0; padding:0; margin:0; border:1px solid @bern_palette_control_border; border-radius:2px; background:@bern_palette_fill_subtle; box-shadow:none; transition:none; }
+                 button.misa-streamline:hover { border-color:@bern_palette_text_secondary; background:@bern_palette_fill_strong; }
+                 button.misa-streamline:active { border-color:@bern_palette_text_primary; background:@bern_palette_selection_background; }
+                 button.misa-streamline:focus-visible { outline:2px solid @bern_palette_focus_indicator; }
+                 button.misa-streamline label { font-size:12px; font-weight:400; color:@bern_palette_text_primary; }
+                 button.misa-streamline:not(:checked) label.state { opacity:0.8; }",
             );
             gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 10);
             installed.set(true);
         }
     });
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    row.append(&stroke_switch(props.clone(), actions.clone(), false));
-    row.append(&stroke_switch(props, actions, true));
+    row.append(&stroke_switch(props.clone(), actions.clone(), theme.clone(), false));
+    row.append(&stroke_switch(props, actions, theme, true));
     row
 }
 
-fn stroke_switch(props: Props, actions: Actions, pressure: bool) -> gtk::ToggleButton {
+fn stroke_switch(props: Props, actions: Actions, theme: Theme, pressure: bool) -> gtk::ToggleButton {
     let (width, checked, label, text, hint, set) = if pressure {
         (130, props.virtual_pressure, props.virtual_pressure_label,
          props.pressure_caption, props.pressure_hint, actions.set_virtual_pressure)
@@ -129,11 +132,13 @@ fn stroke_switch(props: Props, actions: Actions, pressure: bool) -> gtk::ToggleB
     {
         let progress = progress.clone();
         let width = f64::from(width);
-        area.set_draw_func(move |_, cr, w, height| {
+        let theme = theme.clone();
+        area.set_draw_func(move |view, cr, w, height| {
             // The button owns the one-pixel border.
             cr.translate((w as f64 - width) / 2.0, (height as f64 - 28.0) / 2.0);
+            source(cr, theme.text_primary(view.upcast_ref()), 0.68 + 0.32 * progress.get());
             stroke(cr, progress.get(), pressure, width);
-            gray(cr, 0x52);
+            source(cr, theme.border(view.upcast_ref()), 1.0);
             cr.rectangle(width - 24.0, 5.0, 1.0, 18.0);
             let _ = cr.fill();
         });
@@ -156,6 +161,8 @@ fn stroke_switch(props: Props, actions: Actions, pressure: bool) -> gtk::ToggleB
         let Some(button) = weak_button.upgrade() else {
             return;
         };
+        // The named GTK colors update with the palette. Redraw the Cairo ink as well.
+        let _ = theme.is_dark();
         let on = checked();
         let title = label();
         let hint = hint();

@@ -12,12 +12,14 @@ pub mod dialogs;
 pub mod dialogs_3d;
 pub mod dialogs_project;
 pub mod menu;
+pub mod onboarding;
 pub mod palette_window;
 pub mod panels;
 pub mod plugin_detail_window;
 pub mod plugin_ui;
 pub mod preferences_ui;
 pub mod reference_window;
+pub mod sai2_workspace;
 pub mod scene3d_ui;
 pub mod state;
 pub mod timelapse_dialog;
@@ -383,6 +385,46 @@ style! {
         hover: background(fill.strong) + foreground(icon.primary),
         pressed: background(selection.background) + foreground(selection.foreground),
         disabled: foreground(disabled.foreground),
+    }
+    Button.sai2_tool_cell_idle {
+        background: surface.panel,
+        foreground: text.primary,
+        border: control.border,
+        corner: 2,
+        padding: 2,
+        hover: background(fill.strong) + foreground(selection.foreground) + border(control.border),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: background(disabled.surface) + foreground(disabled.foreground) + border(control.border),
+    }
+    Button.sai2_tool_cell_active {
+        background: fill.strong,
+        foreground: text.primary,
+        border: accent,
+        corner: 2,
+        padding: 2,
+        hover: background(fill.strong) + foreground(selection.foreground) + border(accent),
+        pressed: background(selection.background) + foreground(selection.foreground) + border(accent),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
+    }
+    IconButton.sai2_aux_tool {
+        background: surface.panel,
+        foreground: icon.secondary,
+        border: control.border,
+        corner: 2,
+        padding: 3,
+        hover: background(fill.strong) + foreground(icon.primary) + border(control.border),
+        pressed: background(selection.background) + foreground(selection.foreground),
+        disabled: foreground(disabled.foreground),
+    }
+    IconButton.sai2_aux_tool_active {
+        background: accent,
+        foreground: on_accent,
+        border: accent,
+        corner: 2,
+        padding: 3,
+        hover: background(selection.foreground) + foreground(on_accent) + border(accent),
+        pressed: background(text.primary) + foreground(on_accent),
+        disabled: background(disabled.surface) + foreground(disabled.foreground),
     }
 
     // --- Actions panel rows, recording, modal toggle, and PS 8-color tags / Button Mode ---
@@ -781,6 +823,11 @@ style! {
         background: color(light: "#3F3F3F", dark: "#3F3F3F"),
         border: control.border,
         corner: 1,
+    }
+    Stack.onb_key_diff {
+        background: selection.background,
+        border: accent,
+        corner: 2,
     }
     Stack.pref_diag_terminal {
         background: surface.canvas,
@@ -1351,39 +1398,41 @@ pub fn app(
                             }
                         }
                     }
-                    CommandMenu(label: tr! { "zh-Hans" => "调色盘", "zh-Hant" => "調色盤", "en" => "Palette", "ja" => "パレット", "ko" => "팔레트" }) {
-                        CommandItem(
-                            id: mb_pal_win,
-                            label: tr! { "zh-Hans" => "浮动调色盘", "zh-Hant" => "浮動調色盤", "en" => "Floating Palette", "ja" => "フローティングパレット", "ko" => "플로팅 팔레트" },
-                        ) => windows.palette_window.open()
-                        Divider
-                        CommandItem(
-                            id: mb_pal_extract,
-                            label: tr! { "zh-Hans" => "取色当前画布生成调色盘…", "zh-Hant" => "取色目前畫布產生調色盤…", "en" => "Extract Palette from Canvas…", "ja" => "キャンバスからパレットを抽出…", "ko" => "현재 캔버스에서 팔레트 추출…" },
-                        ) => app.extract_palette_from_canvas(8)
-                        CommandItem(
-                            id: mb_pal_gradient,
-                            label: tr! { "zh-Hans" => "使用当前颜色生成渐变调色盘", "zh-Hant" => "使用目前顏色產生漸層調色盤", "en" => "Generate Gradient Palette", "ja" => "描画色からグラデーションパレットを生成", "ko" => "현재 색상으로 그라데이션 팔레트 생성" },
-                        ) => app.generate_gradient_palette()
-                        CommandItem(
-                            id: mb_pal_import,
-                            label: tr! { "zh-Hans" => "导入调色盘…", "zh-Hant" => "匯入調色盤…", "en" => "Import Palette…", "ja" => "パレットを読み込み…", "ko" => "팔레트 가져오기…" },
-                            pick: draft.palette_import_file,
-                            files: ".gpl .ase .aseprite .json",
-                        ) => draft.palette_pick_trigger.add(1)
-                        Divider
-                        CommandItem(
-                            id: mb_palette_mgr,
-                            label: tr! { "zh-Hans" => "调色盘管理…", "zh-Hant" => "調色盤管理…", "en" => "Palette Manager…", "ja" => "パレット管理…", "ko" => "팔레트 관리…" },
-                        ) => draft.palette_dialog_open.set(true)
-                        if app.plugins.has_menu_palette {
+                    if app.features.palette_area {
+                        CommandMenu(label: tr! { "zh-Hans" => "调色盘", "zh-Hant" => "調色盤", "en" => "Palette", "ja" => "パレット", "ko" => "팔레트" }) {
+                            CommandItem(
+                                id: mb_pal_win,
+                                label: tr! { "zh-Hans" => "浮动调色盘", "zh-Hant" => "浮動調色盤", "en" => "Floating Palette", "ja" => "フローティングパレット", "ko" => "플로팅 팔레트" },
+                            ) => windows.palette_window.open()
                             Divider
-                            ForEach(items: app.plugins.enabled_menus, key: id) |item| {
-                                if item.target_menu == "palette" {
-                                    CommandItem(
-                                        id: mb_plg_palette_item,
-                                        label: item.label,
-                                    ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                            CommandItem(
+                                id: mb_pal_extract,
+                                label: tr! { "zh-Hans" => "取色当前画布生成调色盘…", "zh-Hant" => "取色目前畫布產生調色盤…", "en" => "Extract Palette from Canvas…", "ja" => "キャンバスからパレットを抽出…", "ko" => "현재 캔버스에서 팔레트 추출…" },
+                            ) => app.extract_palette_from_canvas(8)
+                            CommandItem(
+                                id: mb_pal_gradient,
+                                label: tr! { "zh-Hans" => "使用当前颜色生成渐变调色盘", "zh-Hant" => "使用目前顏色產生漸層調色盤", "en" => "Generate Gradient Palette", "ja" => "描画色からグラデーションパレットを生成", "ko" => "현재 색상으로 그라데이션 팔레트 생성" },
+                            ) => app.generate_gradient_palette()
+                            CommandItem(
+                                id: mb_pal_import,
+                                label: tr! { "zh-Hans" => "导入调色盘…", "zh-Hant" => "匯入調色盤…", "en" => "Import Palette…", "ja" => "パレットを読み込み…", "ko" => "팔레트 가져오기…" },
+                                pick: draft.palette_import_file,
+                                files: ".gpl .ase .aseprite .json",
+                            ) => draft.palette_pick_trigger.add(1)
+                            Divider
+                            CommandItem(
+                                id: mb_palette_mgr,
+                                label: tr! { "zh-Hans" => "调色盘管理…", "zh-Hant" => "調色盤管理…", "en" => "Palette Manager…", "ja" => "パレット管理…", "ko" => "팔레트 관리…" },
+                            ) => draft.palette_dialog_open.set(true)
+                            if app.plugins.has_menu_palette {
+                                Divider
+                                ForEach(items: app.plugins.enabled_menus, key: id) |item| {
+                                    if item.target_menu == "palette" {
+                                        CommandItem(
+                                            id: mb_plg_palette_item,
+                                            label: item.label,
+                                        ) => app.invoke_plugin_menu(item.plugin_id, item.action_id, "{}")
+                                    }
                                 }
                             }
                         }
@@ -1445,6 +1494,7 @@ pub fn app(
                     CommandItem(
                         id: mb_plugin_manager,
                         label: tr! { "zh-Hans" => "插件管理…", "zh-Hant" => "外掛管理…", "en" => "Plugin Manager…", "ja" => "プラグイン管理…", "ko" => "플러그인 관리…" },
+                        enabled: app.features.plugins,
                     ) => app.open_dialog(DialogKind::PluginManager)
                 }
 
@@ -1523,7 +1573,7 @@ pub fn app(
                 CommandMenu(label: tr! { "zh-Hans" => "工作区", "zh-Hant" => "工作區", "en" => "Workspace", "ja" => "ワークスペース", "ko" => "작업 공간" }) {
                     CommandItem(
                         id: mb_ws_flt,
-                        label: tr! { "zh-Hans" => "浮动工作区", "zh-Hant" => "浮動工作區", "en" => "Floating Layout", "ja" => "フローティング", "ko" => "플로팅 레이아웃" },
+                        label: tr! { "zh-Hans" => "MisaRin2 工作区", "zh-Hant" => "MisaRin2 工作區", "en" => "MisaRin2 Workspace", "ja" => "MisaRin2 ワークスペース", "ko" => "MisaRin2 작업 영역" },
                         checked: app.panels.layout == WorkspaceLayout::Floating,
                     ) => app.set_workspace_layout(WorkspaceLayout::Floating)
                     CommandItem(
@@ -1558,6 +1608,11 @@ pub fn app(
                         shortcut: app.keymap.mb_cmd_pal,
                         enabled: !app.text_tool.session_active,
                     ) => draft.command_palette_open.toggle()
+                    Divider
+                    CommandItem(
+                        id: mb_open_onboarding,
+                        label: tr! { "zh-Hans" => "首次引导…", "zh-Hant" => "首次引導…", "en" => "Setup Guide…", "ja" => "初期セットアップ…", "ko" => "초기 설정 안내…" },
+                    ) => app.open_onboarding()
                     if app.plugins.has_menu_workspace {
                         Divider
                         ForEach(items: app.plugins.enabled_menus, key: id) |item| {

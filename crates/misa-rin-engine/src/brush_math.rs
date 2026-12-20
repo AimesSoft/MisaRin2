@@ -7,6 +7,7 @@
 //! - Outlier-trimmed rolling-window pointer velocity smoother (`StrokeSpeedSmoother`)
 //! - Dual-tip mask blending, paper pattern modulation, and RGB↔HSV color jitter
 
+use std::collections::VecDeque;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 /// Minimum dab step distance floor in canvas pixels.
@@ -609,7 +610,8 @@ pub fn directional_spacing(
 ///   decays via a C¹ cubic Hermite falloff to `0.0` at the outer boundary, never producing
 ///   `NaN` or collapsing to zero at any diameter.
 /// - Small tips (`< 10 px` or `< 1 px`) automatically enable 3×3 or 6×6 subpixel supersampling
-///   when `antialias_edges` is set.
+///   when `antialias_edges` is set. For hard, axis-aligned tips narrower than one pixel,
+///   integrate the ellipse area to avoid visible steps as the center crosses a grid line.
 #[derive(Clone, Copy, Debug)]
 pub struct EllipticalTipMask {
     pub effective_w: f32,
@@ -742,7 +744,15 @@ impl EllipticalTipMask {
         let r = r2.sqrt();
 
         // Compute normalized inner plateau radius along the ray through (nx, ny).
-        let mut r_inner = if self.inner_ratio_x <= 1e-5 && self.inner_ratio_y <= 1e-5 {
+        // With a hard tip the edge ramp clamps the plateau below any
+        // rounding error in the directional radius. Keep the same ramp
+        // calculation, including its exact floating-point endpoints.
+        let mut r_inner = if self.inner_ratio_x == 1.0
+            && self.inner_ratio_y == 1.0
+            && self.aa_edge_width > 16.0 * f32::EPSILON
+        {
+            1.0
+        } else if self.inner_ratio_x <= 1e-5 && self.inner_ratio_y <= 1e-5 {
             0.0
         } else {
             let cx = self.inner_ratio_x.max(1e-4);
@@ -778,7 +788,93 @@ impl EllipticalTipMask {
         (1.0 - smooth).clamp(0.0, 1.0)
     }
 
-    /// Evaluate rotated pixel coverage with automatic 3×3 or 6×6 subpixel supersampling.
+    // Hard, unrotated ellipses have binary subpixel coverage. Reuse the
+    // squared x projection across rows, retaining the original sample grid
+    // and the general calculation within rounding distance of the edge.
+    #[inline]
+    fn hard_grid<const N: usize>(&self, dx: f32, dy: f32) -> f32 {
+        if dx.abs() > self.effective_w * 0.5 + 0.5 || dy.abs() > self.effective_h * 0.5 + 0.5 {
+            return 0.0;
+        }
+        let inv = 1.0 / N as f32;
+        let x0 = dx - 0.5 + 0.5 * inv;
+        let y0 = dy - 0.5 + 0.5 * inv;
+        let xs: [f32; N] = std::array::from_fn(|i| {
+            let nx = (x0 + i as f32 * inv) * self.inv_rx;
+            nx * nx
+        });
+        const INTERIOR: f32 = 1.0 - 16.0 * f32::EPSILON;
+        if N == 3 {
+            // A convex ellipse covers the grid if it covers all four corners.
+            let xx = xs[0].max(xs[N - 1]);
+            let ny = y0.abs().max((y0 + (N - 1) as f32 * inv).abs()) * self.inv_ry;
+            if xx + ny * ny < INTERIOR {
+                return 1.0;
+            }
+        }
+        let mut count = 0;
+        let mut boundary = false;
+        for j in 0..N {
+            let ny = (y0 + j as f32 * inv) * self.inv_ry;
+            let yy = ny * ny;
+            for xx in xs {
+                let r2 = xx + yy;
+                count += (r2 < 1.0) as u32;
+                boundary |= r2 > INTERIOR && r2 < 1.0;
+            }
+        }
+        // Keep the hot loop vectorizable. Only re-evaluate the original
+        // point samples if rounding could have changed the coverage.
+        if boundary {
+            let mut result = 0.0;
+            for j in 0..N {
+                for i in 0..N {
+                    result += self.coverage_at_point(x0 + i as f32 * inv, y0 + j as f32 * inv);
+                }
+            }
+            return result / (N * N) as f32;
+        }
+        count as f32 / (N * N) as f32
+    }
+
+    // The footprint is narrower than one pixel on both axes. After
+    // reflecting the center into the first quadrant only the two nearer
+    // pixel edges can clip its normalized disk. Each edge removes a
+    // circular segment. Account for their intersection once.
+    #[inline]
+    fn subpixel_area(&self, dx: f32, dy: f32) -> f32 {
+        use std::f32::consts::{FRAC_PI_2, PI};
+
+        let x = (dx.abs() - 0.5) * self.inv_rx;
+        let y = (dy.abs() - 0.5) * self.inv_ry;
+        if x >= 1.0 || y >= 1.0 {
+            return 0.0;
+        }
+        #[inline]
+        fn segment(d: f32) -> f32 {
+            if d >= 1.0 {
+                0.0
+            } else {
+                d.acos() - d * (1.0 - d * d).sqrt()
+            }
+        }
+        let a = segment(x.abs());
+        let b = segment(y.abs());
+        let corner = if x * x + y * y < 1.0 {
+            0.5 * (a + b - FRAC_PI_2) + (x * y).abs()
+        } else {
+            0.0
+        };
+        let unit_area = match (x < 0.0, y < 0.0) {
+            (true, true) => PI - a - b + corner,
+            (true, false) => b - corner,
+            (false, true) => a - corner,
+            (false, false) => corner,
+        };
+        unit_area.clamp(0.0, PI) * (self.effective_w * self.effective_h * 0.25)
+    }
+
+    /// Evaluate pixel coverage using the exact subpixel area or the configured sample grid.
     #[inline(always)]
     pub fn pixel_coverage(&self, dx: f32, dy: f32, rot_sin: f32, rot_cos: f32) -> f32 {
         if self.empty {
@@ -790,6 +886,24 @@ impl EllipticalTipMask {
             return self.coverage_at_point(mx, my);
         }
         let ss = self.supersample;
+        if rot_sin == 0.0
+            && rot_cos == 1.0
+            && self.spikes == 2
+            && self.inner_ratio_x == 1.0
+            && self.inner_ratio_y == 1.0
+            && self.inv_rx > 0.0
+            && self.inv_ry > 0.0
+        {
+            if ss == 3 {
+                return self.hard_grid::<3>(dx, dy);
+            }
+            if ss == 6 {
+                if self.effective_w < 1.0 {
+                    return self.subpixel_area(dx, dy);
+                }
+                return self.hard_grid::<6>(dx, dy);
+            }
+        }
         let inv_ss = 1.0 / (ss as f32);
         let base_x = dx - 0.5 + 0.5 * inv_ss;
         let base_y = dy - 0.5 + 0.5 * inv_ss;
@@ -1258,8 +1372,9 @@ impl DynamicsCurveOption {
 /// Outlier-trimmed rolling-window pointer velocity estimator producing `[0.0, 1.0]`.
 #[derive(Clone, Debug)]
 pub struct StrokeSpeedSmoother {
-    history: Vec<(f64, f64)>, // (distance_px, timestamp_ms)
-    time_diffs: Vec<f64>,     // rolling window of up to 200 dt samples
+    history: VecDeque<f64>, // distance in pixels
+    time_diffs: VecDeque<f64>,
+    sorted_diffs: Vec<f64>,
     last_x: f64,
     last_y: f64,
     last_ts_ms: f64,
@@ -1276,8 +1391,9 @@ impl Default for StrokeSpeedSmoother {
 impl StrokeSpeedSmoother {
     pub fn new() -> Self {
         Self {
-            history: Vec::with_capacity(512),
-            time_diffs: Vec::with_capacity(200),
+            history: VecDeque::with_capacity(512),
+            time_diffs: VecDeque::with_capacity(200),
+            sorted_diffs: Vec::with_capacity(200),
             last_x: 0.0,
             last_y: 0.0,
             last_ts_ms: 0.0,
@@ -1289,6 +1405,7 @@ impl StrokeSpeedSmoother {
     pub fn reset(&mut self) {
         self.history.clear();
         self.time_diffs.clear();
+        self.sorted_diffs.clear();
         self.last_speed = 0.0;
         self.initialized = false;
     }
@@ -1313,23 +1430,34 @@ impl StrokeSpeedSmoother {
         self.last_ts_ms = timestamp_ms;
 
         if self.history.len() >= 512 {
-            self.history.remove(0);
+            self.history.pop_front();
         }
-        self.history.push((dist, timestamp_ms));
+        self.history.push_back(dist);
 
         if dt > 0.0 && dt < 2000.0 {
-            if self.time_diffs.len() >= 200 {
-                self.time_diffs.remove(0);
+            let expired = if self.time_diffs.len() == 200 {
+                self.time_diffs.pop_front()
+            } else {
+                None
+            };
+            self.time_diffs.push_back(dt);
+            // Replaying a virtual-pressure tail can visit 192 contacts per
+            // frame. Maintain the exact sorted order once per change.
+            if expired != Some(dt) {
+                if let Some(old) = expired {
+                    let index = self.sorted_diffs.partition_point(|&v| v < old);
+                    self.sorted_diffs.remove(index);
+                }
+                let index = self.sorted_diffs.partition_point(|&v| v < dt);
+                self.sorted_diffs.insert(index, dt);
             }
-            self.time_diffs.push(dt);
         }
 
         // 10% two-sided trimmed mean of inter-sample delta times to suppress OS timer jitter.
         let avg_dt = if self.time_diffs.is_empty() {
             8.0
         } else {
-            let mut sorted = self.time_diffs.clone();
-            sorted.sort_by(|a, b| a.total_cmp(b));
+            let sorted = &self.sorted_diffs;
             let n = sorted.len();
             let cut = ((n as f64) * 0.1).floor() as usize;
             let middle = if n > 2 * cut {
@@ -1344,7 +1472,7 @@ impl StrokeSpeedSmoother {
         let mut total_dist = 0.0;
         let mut total_time = 0.0;
         let mut count = 0usize;
-        for &(d, _) in self.history.iter().rev() {
+        for &d in self.history.iter().rev() {
             total_dist += d;
             total_time += avg_dt;
             count += 1;
@@ -1641,6 +1769,129 @@ mod tests {
         assert!((compute_tilt_elevation(0.0, 0.0, 60.0, 60.0) - 1.0).abs() < 1e-6);
         assert!((compute_tilt_elevation(60.0, 0.0, 60.0, 60.0) - 0.0).abs() < 1e-6);
         assert!((compute_tilt_direction(0.0, 0.0, 0.0) - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn subpixel_hard_tips_keep_their_area_across_pixel_edges() {
+        for (width, ratio) in [(0.04, 1.0), (0.535, 1.0), (0.75, 0.4), (0.999, 1.0)] {
+            let m = EllipticalTipMask::new(width, ratio, 1.0, 1.0, 1.0, 2, true);
+            let area = std::f32::consts::PI * width * (width * ratio) * 0.25;
+            let cov = |x, y| m.pixel_coverage(x, y, 0.0, 1.0);
+            assert!((cov(0.0, 0.0) - area).abs() < 1e-6);
+            assert!((cov(0.5, 0.0) - 0.5 * area).abs() < 1e-6);
+            assert!((cov(0.5, 0.5) - 0.25 * area).abs() < 1e-6);
+            for i in 0..=64 {
+                for j in 0..=64 {
+                    let x = i as f32 / 64.0;
+                    let y = j as f32 / 64.0;
+                    let total =
+                        cov(x, y) + cov(x - 1.0, y) + cov(x, y - 1.0) + cov(x - 1.0, y - 1.0);
+                    assert!((total - area).abs() < 1e-6);
+                    assert_eq!(cov(x, y), cov(-x, -y));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn subpixel_hard_tip_matches_independent_strip_integration() {
+        // Integrate vertical slices at a much finer resolution than the old
+        // point grid, including the four different ways a pixel clips a tip.
+        let mask = EllipticalTipMask::new(0.9, 0.6, 1.0, 1.0, 1.0, 2, true);
+        let rx = 0.5 * f64::from(mask.effective_w);
+        let ry = 0.5 * f64::from(mask.effective_h);
+        const N: usize = 4096;
+        for dx in [0.1, 0.42, 0.55, 0.73, 0.93] {
+            for dy in [0.13, 0.35, 0.52, 0.65, 0.75] {
+                let mut sum = 0.0;
+                for i in 0..N {
+                    let x = f64::from(dx) - 0.5 + (i as f64 + 0.5) / N as f64;
+                    let h = ry * (1.0 - (x / rx).powi(2)).max(0.0).sqrt();
+                    let top = h.min(f64::from(dy) + 0.5);
+                    let bottom = (-h).max(f64::from(dy) - 0.5);
+                    sum += (top - bottom).max(0.0);
+                }
+                let actual = mask.pixel_coverage(dx, dy, 0.0, 1.0);
+                assert!((f64::from(actual) - sum / N as f64).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn hard_ellipse_grid_matches_individual_subpixel_coverage() {
+        for (width, ratio) in [
+            (1.0, 1.0),
+            (1.0, 0.4),
+            (1.2, 0.7),
+            (1.6, 0.5),
+            (3.4, 1.0),
+            (9.999, 0.92),
+            (13.0, 0.7),
+            (24.0, 0.02),
+        ] {
+            let m = EllipticalTipMask::new(width, ratio, 1.0, 1.0, 1.0, 2, true);
+            let n = m.supersample;
+            assert!(n == 3 || n == 6);
+            let inv = 1.0 / n as f32;
+            let reference = |dx: f32, dy: f32| {
+                let mut acc = 0.0;
+                for sy in 0..n {
+                    let y = dy - 0.5 + 0.5 * inv + sy as f32 * inv;
+                    for sx in 0..n {
+                        let x = dx - 0.5 + 0.5 * inv + sx as f32 * inv;
+                        acc += m.coverage_at_point(x, y);
+                    }
+                }
+                acc / (n * n) as f32
+            };
+            for i in 0..5000 {
+                let a = i as f32 * 0.073;
+                let t = match i % 4 {
+                    0 => 1.0,
+                    1 => 1.0 - f32::EPSILON,
+                    2 => 1.0 + f32::EPSILON,
+                    _ => (i % 173) as f32 * 0.012,
+                };
+                let sub = (i % n) as f32 * inv + 0.5 * inv - 0.5;
+                let dx = a.cos() * t * m.effective_w * 0.5 - sub;
+                let dy = a.sin() * t * m.effective_h * 0.5 + sub;
+                assert_eq!(m.pixel_coverage(dx, dy, 0.0, 1.0), reference(dx, dy));
+            }
+        }
+    }
+
+    #[test]
+    fn rolling_speed_retains_the_exact_sorted_window() {
+        let mut sm = StrokeSpeedSmoother::new();
+        for _ in 0..2 {
+            let mut t = 0.0;
+            let mut history = VecDeque::new();
+            sm.next_speed(0.0, 0.0, t);
+            for i in 1..=1100 {
+                let dt = match i % 43 {
+                    0 => -1.0,
+                    1 => 0.0,
+                    2 => 2300.0,
+                    _ if i < 400 => 4.0,
+                    _ => (i % 31) as f64 / 3.0,
+                };
+                let last = t;
+                t += dt;
+                if t > last && t - last < 2000.0 {
+                    history.push_back(t - last);
+                    if history.len() > 200 {
+                        history.pop_front();
+                    }
+                }
+                sm.next_speed(i as f64, 0.0, t);
+                let mut sorted = history.iter().copied().collect::<Vec<_>>();
+                sorted.sort_by(f64::total_cmp);
+                assert_eq!(sm.sorted_diffs, sorted);
+                assert_eq!(sm.history.len(), i.min(512));
+            }
+            sm.reset();
+            assert!(sm.sorted_diffs.is_empty());
+        }
     }
 
     #[test]

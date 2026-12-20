@@ -33,9 +33,15 @@ pub struct RawImage {
 }
 
 #[cfg(not(target_family = "wasm"))]
+type RenderPreview = Box<dyn FnOnce() -> Option<(RawImage, Vec<u8>)> + Send + Sync>;
+#[cfg(not(target_family = "wasm"))]
+type DeferredPreview = Arc<std::sync::LazyLock<Option<(RawImage, Vec<u8>)>, RenderPreview>>;
+
+#[cfg(not(target_family = "wasm"))]
 struct MemImageRegistry {
     by_url: HashMap<String, Vec<u8>>,
     by_url_rgba: HashMap<String, RawImage>,
+    previews: HashMap<String, DeferredPreview>,
     slot_recent_urls: HashMap<String, VecDeque<String>>,
     group_urls: HashMap<String, Vec<String>>,
 }
@@ -53,6 +59,7 @@ fn registry() -> &'static RwLock<MemImageRegistry> {
         RwLock::new(MemImageRegistry {
             by_url: HashMap::new(),
             by_url_rgba: HashMap::new(),
+            previews: HashMap::new(),
             slot_recent_urls: HashMap::new(),
             group_urls: HashMap::new(),
         })
@@ -72,7 +79,12 @@ pub fn read_raw_rgba(url: &str) -> Option<(u32, u32, Arc<Vec<u8>>)> {
         let guard = registry()
             .read()
             .unwrap_or_else(|poison| poison.into_inner());
-        let raw = guard.by_url_rgba.get(url)?;
+        if let Some(raw) = guard.by_url_rgba.get(url) {
+            return Some((raw.width, raw.height, Arc::clone(&raw.rgba)));
+        }
+        let preview = guard.previews.get(url)?.clone();
+        drop(guard);
+        let (raw, _) = preview.as_ref().as_ref()?;
         Some((raw.width, raw.height, Arc::clone(&raw.rgba)))
     }
 }
@@ -88,7 +100,7 @@ pub fn has_url(url: &str) -> bool {
         let guard = registry()
             .read()
             .unwrap_or_else(|poison| poison.into_inner());
-        guard.by_url.contains_key(url)
+        guard.by_url.contains_key(url) || guard.previews.contains_key(url)
     }
 }
 
@@ -135,12 +147,21 @@ pub fn ensure_registered() {
             let guard = registry()
                 .read()
                 .unwrap_or_else(|poison| poison.into_inner());
-            let Some(bytes) = guard.by_url.get(url) else {
+            if let Some(bytes) = guard.by_url.get(url) {
+                return Ok(Box::new(Cursor::new(bytes.clone())) as Box<dyn Read + Send>);
+            }
+            let Some(preview) = guard.previews.get(url).cloned() else {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
                     format!("in-memory image not found: {url}"),
                 ));
             };
+            // Decoding and rendering must never hold the registry lock. The
+            // cloned handle also keeps in-flight reads valid across eviction.
+            drop(guard);
+            let (_, bytes) = preview.as_ref().as_ref().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "could not render brush preview")
+            })?;
             Ok(Box::new(Cursor::new(bytes.clone())) as Box<dyn Read + Send>)
         });
     });
@@ -148,6 +169,44 @@ pub fn ensure_registered() {
 
 #[cfg(not(target_family = "wasm"))]
 fn put_png_with_raw(slot: &str, png_bytes: Vec<u8>, raw: Option<RawImage>) -> MediaSource {
+    store_image(slot, |reg, url| {
+        reg.by_url.insert(url.to_owned(), png_bytes);
+        if let Some(raw_img) = raw {
+            reg.by_url_rgba.insert(url.to_owned(), raw_img);
+        }
+    })
+}
+
+/// Register a versioned brush thumbnail. Only controls that actually read its
+/// URL pay for rasterization, shared by PNG and native raw-pixel readers.
+pub(crate) fn put_preview(
+    slot: &str,
+    width: u32,
+    height: u32,
+    render: impl FnOnce() -> Vec<u8> + Send + Sync + 'static,
+) -> MediaSource {
+    #[cfg(target_family = "wasm")]
+    {
+        put_rgba(slot, &render(), width, height)
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let create: RenderPreview = Box::new(move || {
+            let rgba = render();
+            if rgba.len() != width as usize * height as usize * 4 {
+                return None;
+            }
+            let png = encode_png_rgba(&rgba, width, height).ok()?;
+            Some((RawImage { width, height, rgba: Arc::new(rgba) }, png))
+        });
+        store_image(slot, |reg, url| {
+            reg.previews.insert(url.to_owned(), Arc::new(std::sync::LazyLock::new(create)));
+        })
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn store_image(slot: &str, insert: impl FnOnce(&mut MemImageRegistry, &str)) -> MediaSource {
     ensure_registered();
     let seq = NEXT_SEQ.fetch_add(1, Ordering::Relaxed);
     let clean_slot = slot.trim_matches('/');
@@ -157,10 +216,7 @@ fn put_png_with_raw(slot: &str, png_bytes: Vec<u8>, raw: Option<RawImage>) -> Me
         .write()
         .unwrap_or_else(|poison| poison.into_inner());
     let reg = &mut *guard;
-    reg.by_url.insert(url.clone(), png_bytes);
-    if let Some(raw_img) = raw {
-        reg.by_url_rgba.insert(url.clone(), raw_img);
-    }
+    insert(reg, &url);
     let queue = reg
         .slot_recent_urls
         .entry(clean_slot.to_string())
@@ -170,6 +226,7 @@ fn put_png_with_raw(slot: &str, png_bytes: Vec<u8>, raw: Option<RawImage>) -> Me
         if let Some(old_url) = queue.pop_front() {
             reg.by_url.remove(&old_url);
             reg.by_url_rgba.remove(&old_url);
+            reg.previews.remove(&old_url);
         }
     }
     MediaSource::new(url)
@@ -349,6 +406,7 @@ pub fn remove_slot(slot: &str) {
             for old_url in urls {
                 reg.by_url.remove(&old_url);
                 reg.by_url_rgba.remove(&old_url);
+                reg.previews.remove(&old_url);
             }
         }
     }
@@ -485,6 +543,45 @@ pub fn is_blank_placeholder(source: &MediaSource) -> bool {
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deferred_preview_is_shared_by_raw_and_png_readers_and_evicted() {
+        let slot = "test/lazy-tip";
+        let calls = Arc::new(AtomicU64::new(0));
+        let counter = calls.clone();
+        let image = put_preview(slot, 1, 1, move || {
+            // Re-entrant registration would deadlock under the registry lock.
+            let _ = put_or_get_swatch_png(0xff00_1926);
+            counter.fetch_add(1, Ordering::SeqCst);
+            vec![10, 20, 30, 40]
+        });
+        assert!(has_url(&image.url));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    let (w, h, pixels) = read_raw_rgba(&image.url).unwrap();
+                    assert_eq!((w, h), (1, 1));
+                    assert_eq!(pixels.as_slice(), &[10, 20, 30, 40]);
+                });
+                s.spawn(|| {
+                    let bytes = bern::files::read_served(&image.url).unwrap();
+                    let png = image::load_from_memory(&bytes).unwrap().to_rgba8();
+                    assert_eq!(png.as_raw(), &[10, 20, 30, 40]);
+                });
+            }
+        });
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let mut latest = String::new();
+        for _ in 0..MAX_RECENT_URLS_PER_SLOT {
+            latest = put_preview(slot, 1, 1, || panic!("unused")).url;
+        }
+        assert!(!has_url(&image.url));
+        assert!(read_raw_rgba(&image.url).is_none());
+        assert!(bern::files::read_served(&image.url).is_none());
+        remove_slot(slot);
+        assert!(!has_url(&latest));
+    }
 
     #[test]
     fn slot_retains_three_recent_urls_and_evicts_oldest_and_clears_on_remove() {

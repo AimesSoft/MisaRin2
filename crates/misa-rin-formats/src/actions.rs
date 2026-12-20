@@ -372,6 +372,8 @@ pub struct ActionSet {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ActionLibrary {
+    // A missing version on disk predates v1. New libraries still default to v2.
+    #[serde(default)]
     pub version: u32,
     pub sets: Vec<ActionSet>,
     pub playback_options: ActionPlaybackOptions,
@@ -653,15 +655,18 @@ pub fn parse_action_library_json(bytes: &[u8]) -> Result<ActionLibrary> {
     if clean.iter().all(|b| b.is_ascii_whitespace()) {
         return Err(FormatError::InvalidData("动作库 JSON 内容为空".to_string()));
     }
-    let raw: Value = serde_json::from_slice(clean)?;
-    let raw_version = raw.get("version").and_then(Value::as_u64).unwrap_or(0) as u32;
-    let mut lib: ActionLibrary = serde_json::from_value(raw)?;
-    if raw_version < 2 {
+    // Load straight into the library during startup. A second JSON tree for
+    // every high-rate sample is expensive even when the actions panel is shut.
+    let mut lib: ActionLibrary = match serde_json::from_slice(clean) {
+        Ok(lib) => lib,
+        // The original reader accepted duplicate keys (last value wins).
+        Err(err) if err.is_data() => serde_json::from_value(serde_json::from_slice(clean)?)?,
+        Err(err) => return Err(err.into()),
+    };
+    if lib.version < 2 {
         // v1 persisted `allow_tool_recording: false` by default, preventing canvas drawing
         // from being captured out-of-the-box; migrate existing v1 libraries once to v2 default.
         lib.allow_tool_recording = true;
-        lib.version = ACTION_LIBRARY_VERSION;
-    } else if lib.version == 0 {
         lib.version = ACTION_LIBRARY_VERSION;
     }
     Ok(lib)
@@ -1016,6 +1021,17 @@ mod tests {
 
     #[test]
     fn v1_library_migrates_tool_recording_while_v2_respects_user_toggle() {
+        let unversioned = br#"{"allow_tool_recording":false,"sets":[]}"#;
+        let migrated = parse_action_library_json(unversioned).unwrap();
+        assert_eq!(migrated.version, ACTION_LIBRARY_VERSION);
+        assert!(migrated.allow_tool_recording);
+        assert_eq!(ActionLibrary::default().version, ACTION_LIBRARY_VERSION);
+
+        let duplicate = br#"{"version":1,"version":2,"sets":[],"allow_tool_recording":false}"#;
+        let kept = parse_action_library_json(duplicate).unwrap();
+        assert_eq!(kept.version, 2);
+        assert!(!kept.allow_tool_recording);
+
         let v1_json = br#"{
             "version": 1,
             "sets": [],

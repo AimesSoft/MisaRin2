@@ -3,7 +3,7 @@ export function mount(context) {
   const row = document.createElement("div");
   row.style.cssText = "display:flex;gap:6px;height:28px";
   const style = document.createElement("style");
-  const focusAndTouchStyle = ".misa-streamline:focus-visible{outline:2px solid #f0f0f0;outline-offset:3px}" +
+  const focusAndTouchStyle = ".misa-streamline:focus-visible{outline:2px solid var(--misa-switch-focus);outline-offset:3px}" +
     "@media(pointer:coarse){.misa-streamline::before{content:'';position:absolute;inset:-8px 0}}";
   style.textContent = focusAndTouchStyle;
   context.host.append(style, row);
@@ -11,7 +11,7 @@ export function mount(context) {
   mountSwitch(row, context, true);
 }
 
-function mountSwitch(row, {props, actions, effect, onCleanup}, pressure) {
+function mountSwitch(row, {props, actions, theme, effect, onCleanup}, pressure) {
   const width = pressure ? 130 : 106;
   const button = document.createElement("button");
   button.type = "button";
@@ -28,10 +28,10 @@ function mountSwitch(row, {props, actions, effect, onCleanup}, pressure) {
   tip.id = "streamline-tip-" + (++tipSequence);
   tip.setAttribute("role", "tooltip");
   tip.setAttribute("popover", "manual");
-  tip.style.cssText = "position:fixed;inset:auto;margin:0;z-index:10000;width:max-content;max-width:min(242px,calc(100vw - 24px));box-sizing:border-box;padding:9px 12px 10px;background:#292929;color:#eee;border:1px solid #646464;border-radius:4px;box-shadow:0 5px 16px #0005";
+  tip.style.cssText = "position:fixed;inset:auto;margin:0;z-index:10000;width:max-content;max-width:min(242px,calc(100vw - 24px));box-sizing:border-box;padding:9px 12px 10px;border:1px solid;border-radius:4px;box-shadow:0 5px 16px #0005";
   const title = document.createElement("strong"), hint = document.createElement("span");
   title.style.cssText = "display:block;font-size:13px;line-height:1.4;font-weight:600;margin-bottom:3px";
-  hint.style.cssText = "display:block;font-size:12px;color:#d0d0d0;line-height:1.55";
+  hint.style.cssText = "display:block;font-size:12px;line-height:1.55";
   tip.append(title, hint);
   tip.hidden = true;
   document.body.append(tip);
@@ -39,7 +39,7 @@ function mountSwitch(row, {props, actions, effect, onCleanup}, pressure) {
 
   const ctx = canvas.getContext("2d");
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
-  let checked, t = 0, frame = 0, caption, status;
+  let checked, t = 0, frame = 0, caption, status, colors;
   function paint() {
     const dpr = window.devicePixelRatio || 1;
     const w = Math.round(width * dpr), h = Math.round(28 * dpr);
@@ -47,8 +47,8 @@ function mountSwitch(row, {props, actions, effect, onCleanup}, pressure) {
     ctx.setTransform(w/width, 0, 0, h/28, 0, 0);
     ctx.clearRect(0, 0, width, 28);
     const pressed = button.matches(":active"), hovered = button.matches(":hover");
-    ctx.fillStyle = pressed ? "#393939" : hovered ? "#303030" : "#282828";
-    ctx.strokeStyle = pressed ? "#ececec" : hovered ? "#8c8c8c" : "#565656";
+    ctx.fillStyle = pressed ? colors.pressed : hovered ? colors.hover : colors.fill;
+    ctx.strokeStyle = pressed ? colors.primary : hovered ? colors.secondary : colors.border;
     ctx.beginPath(); ctx.roundRect(.5, .5, width-1, 27, 1.5); ctx.fill(); ctx.stroke();
 
     ctx.beginPath();
@@ -63,17 +63,29 @@ function mountSwitch(row, {props, actions, effect, onCleanup}, pressure) {
       }
     }
     ctx.closePath();
-    const v = Math.round(150+82*t);
-    ctx.fillStyle = `rgb(${v},${v},${v})`; ctx.fill();
-    ctx.fillStyle = "#525252"; ctx.fillRect(width-24, 5, 1, 18);
+    ctx.globalAlpha = 0.68 + 0.32*t;
+    ctx.fillStyle = colors.primary; ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = colors.border; ctx.fillRect(width-24, 5, 1, 18);
     ctx.font = '12px -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif';
-    ctx.textBaseline = "middle"; ctx.fillStyle = "#bcbcbc"; ctx.textAlign = "left";
+    ctx.textBaseline = "middle"; ctx.fillStyle = colors.primary; ctx.textAlign = "left";
     ctx.fillText(caption, 6, 14);
-    ctx.textAlign = "center"; ctx.fillStyle = checked ? "#ececec" : "#bcbcbc";
+    ctx.textAlign = "center"; ctx.globalAlpha = checked ? 1 : 0.8;
     ctx.fillText(status, width-12, 14);
+    ctx.globalAlpha = 1;
   }
   effect(() => {
     const on = pressure ? props.virtualPressure() : props.penStreamline();
+    colors = {
+      fill: theme.role("fill.subtle"), hover: theme.role("fill.strong"),
+      pressed: theme.role("selection.background"), border: theme.border(),
+      primary: theme.textPrimary(), secondary: theme.textSecondary(),
+    };
+    button.style.setProperty("--misa-switch-focus", theme.role("focus.indicator"));
+    tip.style.backgroundColor = theme.role("surface.raised");
+    tip.style.borderColor = colors.border;
+    tip.style.color = colors.primary;
+    hint.style.color = colors.secondary;
     const previous = checked;
     checked = on;
     caption = pressure ? props.pressureCaption() : props.caption();

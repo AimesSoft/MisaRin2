@@ -7,7 +7,7 @@ use crate::state::StudioDraft;
 use bern::prelude::*;
 use misa_rin_protocol::misarin::{
     self, AppThemeMode, BrushDragBinding, CanvasFilterMode, DarkThemeTone, DialogKind,
-    PreferenceItemId, PreferencesTab, TimelapseResolution,
+    PreferenceItemId, PreferencesTab, ShortcutPreset, TimelapseResolution, WorkspaceLayout,
 };
 
 /// Pure-Bern darkroom tick ruler (`256×6`) placed beneath precision scrub tracks.
@@ -681,7 +681,11 @@ pub fn preferences_search_results(app: misarin::Client, #[session] draft: Studio
                             PreferenceItemId::DarkThemeTone => { pref_row_dark_tone(app: app) }
                             PreferenceItemId::DarkBrightness => { pref_row_dark_brightness(app: app) }
                             PreferenceItemId::PerfOverlay => { pref_row_perf_hud(app: app) }
-                            PreferenceItemId::PluginManager => { pref_row_plugins(app: app) }
+                            PreferenceItemId::PluginManager => {
+                                if app.features.plugins {
+                                    pref_row_plugins(app: app)
+                                }
+                            }
                             PreferenceItemId::CanvasPresets => { pref_row_canvas_presets(app: app) }
                             PreferenceItemId::DefaultCanvasWidth => { pref_row_canvas_width(app: app) }
                             PreferenceItemId::DefaultCanvasHeight => { pref_row_canvas_height(app: app) }
@@ -1196,7 +1200,239 @@ pub fn pref_row_plugins(app: misarin::Client) -> impl View {
     }
 }
 
-/// Tab 1: General (Language, Theme Mode, Dark Luminance Preset, Dark Brightness Scrub, Perf HUD, Plugins).
+#[component]
+pub fn pref_row_onboarding(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Text(
+                    content: tr! {
+                        "zh-Hans" => "首次引导",
+                        "zh-Hant" => "首次引導",
+                        "en" => "Onboarding",
+                        "ja" => "初回ガイド",
+                        "ko" => "초기 안내"
+                    },
+                    lines: 1,
+                )
+            }
+            Button(
+                id: pref_reopen_onboarding,
+                label: tr! {
+                    "zh-Hans" => "重新打开引导",
+                    "zh-Hant" => "重新開啟引導",
+                    "en" => "Reopen Onboarding",
+                    "ja" => "ガイドを再度開く",
+                    "ko" => "안내 다시 열기"
+                },
+                variant: sharp_btn,
+            ) => app.open_onboarding()
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn pref_section_optional_features(app: misarin::Client) -> impl View {
+    ui! {
+        Column(gap: 0) {
+            Row(gap: 10, padding_y: 6, align: center) {
+                Text(
+                    content: tr! {
+                        "zh-Hans" => "可选功能",
+                        "zh-Hant" => "可選功能",
+                        "en" => "Optional Features",
+                        "ja" => "オプション機能",
+                        "ko" => "선택 기능"
+                    },
+                    style: caption,
+                    bold: true,
+                    lines: 1,
+                )
+                Spacer
+            }
+            Divider
+
+            // 3-tier quick presets (`极简纯净` / `常规插画` / `全部启用`)
+            Row(gap: 16, padding_y: 8, align: center) {
+                Stack(width: 156, align: leading) {
+                    Text(
+                        content: tr! {
+                            "zh-Hans" => "快选方案",
+                            "zh-Hant" => "快選方案",
+                            "en" => "Quick Presets",
+                            "ja" => "プリセット",
+                            "ko" => "빠른 프리셋"
+                        },
+                        lines: 1,
+                    )
+                }
+                Stack(variant: pref_seg_frame, height: 28) {
+                    Row(gap: 0, height: 26, align: center) {
+                        if !app.features.streamline
+                            && !app.features.virtual_pressure
+                            && !app.features.palette_area
+                            && !app.features.favorite_brushes_area
+                            && !app.features.plugins
+                        {
+                            Button(
+                                id: pref_feat_minimal_on,
+                                label: tr! { "zh-Hans" => "极简纯净", "zh-Hant" => "極簡純淨", "en" => "Minimal", "ja" => "ミニマル", "ko" => "미니멀" },
+                                height: 26,
+                                variant: pref_seg_active,
+                            ) => app.apply_optional_features_preset("minimal")
+                        } else {
+                            Button(
+                                id: pref_feat_minimal_off,
+                                label: tr! { "zh-Hans" => "极简纯净", "zh-Hant" => "極簡純淨", "en" => "Minimal", "ja" => "ミニマル", "ko" => "미니멀" },
+                                height: 26,
+                                prominence: plain,
+                                variant: pref_seg_idle,
+                            ) => app.apply_optional_features_preset("minimal")
+                        }
+                        Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                        if app.features.streamline
+                            && !app.features.virtual_pressure
+                            && app.features.palette_area
+                            && app.features.favorite_brushes_area
+                            && !app.features.plugins
+                        {
+                            Button(
+                                id: pref_feat_standard_on,
+                                label: tr! { "zh-Hans" => "常规插画", "zh-Hant" => "常規插畫", "en" => "Standard", "ja" => "標準イラスト", "ko" => "표준 일러스트" },
+                                height: 26,
+                                variant: pref_seg_active,
+                            ) => app.apply_optional_features_preset("standard")
+                        } else {
+                            Button(
+                                id: pref_feat_standard_off,
+                                label: tr! { "zh-Hans" => "常规插画", "zh-Hant" => "常規插畫", "en" => "Standard", "ja" => "標準イラスト", "ko" => "표준 일러스트" },
+                                height: 26,
+                                prominence: plain,
+                                variant: pref_seg_idle,
+                            ) => app.apply_optional_features_preset("standard")
+                        }
+                        Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                        if app.features.streamline
+                            && app.features.virtual_pressure
+                            && app.features.palette_area
+                            && app.features.favorite_brushes_area
+                            && app.features.plugins
+                        {
+                            Button(
+                                id: pref_feat_all_on,
+                                label: tr! { "zh-Hans" => "全部启用", "zh-Hant" => "全部啟用", "en" => "All Enabled", "ja" => "すべて有効", "ko" => "모두 켜기" },
+                                height: 26,
+                                variant: pref_seg_active,
+                            ) => app.apply_optional_features_preset("all")
+                        } else {
+                            Button(
+                                id: pref_feat_all_off,
+                                label: tr! { "zh-Hans" => "全部启用", "zh-Hant" => "全部啟用", "en" => "All Enabled", "ja" => "すべて有効", "ko" => "모두 켜기" },
+                                height: 26,
+                                prominence: plain,
+                                variant: pref_seg_idle,
+                            ) => app.apply_optional_features_preset("all")
+                        }
+                    }
+                }
+                Spacer
+            }
+            Divider
+
+            // 1. Streamline
+            Row(gap: 16, padding_y: 8, align: center) {
+                Stack(width: 156, align: leading) {
+                    Text(
+                        content: tr! { "zh-Hans" => "流线", "zh-Hant" => "流線", "en" => "Streamline", "ja" => "流線補正", "ko" => "스트림라인" },
+                        lines: 1,
+                    )
+                }
+                Switch(
+                    id: pref_feat_streamline,
+                    label: tr! { "zh-Hans" => "流线", "zh-Hant" => "流線", "en" => "Streamline", "ja" => "流線補正", "ko" => "스트림라인" },
+                    label_hidden: true,
+                    checked: app.features.streamline,
+                ) => app.set_optional_feature("streamline", app.features.streamline)
+                Spacer
+            }
+            Divider
+
+            // 2. Virtual Pressure
+            Row(gap: 16, padding_y: 8, align: center) {
+                Stack(width: 156, align: leading) {
+                    Text(
+                        content: tr! { "zh-Hans" => "虚拟压感", "zh-Hant" => "虛擬筆壓", "en" => "Virtual Pressure", "ja" => "仮想筆圧", "ko" => "가상 필압" },
+                        lines: 1,
+                    )
+                }
+                Switch(
+                    id: pref_feat_virtual_pressure,
+                    label: tr! { "zh-Hans" => "虚拟压感", "zh-Hant" => "虛擬筆壓", "en" => "Virtual Pressure", "ja" => "仮想筆圧", "ko" => "가상 필압" },
+                    label_hidden: true,
+                    checked: app.features.virtual_pressure,
+                ) => app.set_optional_feature("virtual_pressure", app.features.virtual_pressure)
+                Spacer
+            }
+            Divider
+
+            // 3. Palette Area
+            Row(gap: 16, padding_y: 8, align: center) {
+                Stack(width: 156, align: leading) {
+                    Text(
+                        content: tr! { "zh-Hans" => "调色板区域", "zh-Hant" => "調色盤區域", "en" => "Palette Area", "ja" => "パレット領域", "ko" => "팔레트 영역" },
+                        lines: 1,
+                    )
+                }
+                Switch(
+                    id: pref_feat_palette_area,
+                    label: tr! { "zh-Hans" => "调色板区域", "zh-Hant" => "調色盤區域", "en" => "Palette Area", "ja" => "パレット領域", "ko" => "팔레트 영역" },
+                    label_hidden: true,
+                    checked: app.features.palette_area,
+                ) => app.set_optional_feature("palette_area", app.features.palette_area)
+                Spacer
+            }
+            Divider
+
+            // 4. Favorite Brushes Area
+            Row(gap: 16, padding_y: 8, align: center) {
+                Stack(width: 156, align: leading) {
+                    Text(
+                        content: tr! { "zh-Hans" => "常用笔刷区域", "zh-Hant" => "常用筆刷區域", "en" => "Favorite Brushes", "ja" => "常用ブラシ領域", "ko" => "자주 쓰는 브러시 영역" },
+                        lines: 1,
+                    )
+                }
+                Switch(
+                    id: pref_feat_favorite_brushes,
+                    label: tr! { "zh-Hans" => "常用笔刷区域", "zh-Hant" => "常用筆刷區域", "en" => "Favorite Brushes", "ja" => "常用ブラシ領域", "ko" => "자주 쓰는 브러시 영역" },
+                    label_hidden: true,
+                    checked: app.features.favorite_brushes_area,
+                ) => app.set_optional_feature("favorite_brushes_area", app.features.favorite_brushes_area)
+                Spacer
+            }
+            Divider
+
+            // 5. Plugins
+            Row(gap: 16, padding_y: 8, align: center) {
+                Stack(width: 156, align: leading) {
+                    Text(
+                        content: tr! { "zh-Hans" => "插件功能", "zh-Hant" => "外掛功能", "en" => "Plugins", "ja" => "プラグイン機能", "ko" => "플러그인 기능" },
+                        lines: 1,
+                    )
+                }
+                Switch(
+                    id: pref_feat_plugins,
+                    label: tr! { "zh-Hans" => "插件功能", "zh-Hant" => "外掛功能", "en" => "Plugins", "ja" => "プラグイン機能", "ko" => "플러그인 기능" },
+                    label_hidden: true,
+                    checked: app.features.plugins,
+                ) => app.set_optional_feature("plugins", app.features.plugins)
+                Spacer
+            }
+        }
+    }
+}
+
+/// Tab 1: General (Language, Theme Mode, Dark Luminance Preset, Dark Brightness Scrub, Optional Features, Onboarding, Perf HUD, Plugins).
 #[component]
 pub fn preferences_general_tab(app: misarin::Client) -> impl View {
     ui! {
@@ -1226,12 +1462,15 @@ pub fn preferences_general_tab(app: misarin::Client) -> impl View {
             pref_row_dark_brightness(app: app)
 
             Stack(height: 10) {}
+            pref_section_optional_features(app: app)
+
+            Stack(height: 10) {}
             Row(gap: 10, padding_y: 6, align: center) {
                 Text(
                     content: tr! {
                         "zh-Hans" => "性能与扩展",
                         "zh-Hant" => "效能與擴充",
-                        "en" => "Performance & Plugins",
+                        "en" => "Performance & Extensions",
                         "ja" => "パフォーマンスと拡張",
                         "ko" => "성능 및 확장"
                     },
@@ -1244,7 +1483,11 @@ pub fn preferences_general_tab(app: misarin::Client) -> impl View {
             Divider
             pref_row_perf_hud(app: app)
             Divider
-            pref_row_plugins(app: app)
+            pref_row_onboarding(app: app)
+            if app.features.plugins {
+                Divider
+                pref_row_plugins(app: app)
+            }
         }
     }
 }
@@ -2072,26 +2315,65 @@ pub fn pref_row_simulate_pressure(app: misarin::Client) -> impl View {
                             color: accent,
                             lines: 1,
                         )
+                    } else if app.features.virtual_pressure {
+                        Text(
+                            content: tr! { "zh-Hans" => "模拟压感", "zh-Hant" => "模擬筆壓", "en" => "Simulate Pressure", "ja" => "疑似筆圧", "ko" => "가상 필압" },
+                            lines: 1,
+                        )
                     } else {
                         Text(
                             content: tr! { "zh-Hans" => "模拟压感", "zh-Hant" => "模擬筆壓", "en" => "Simulate Pressure", "ja" => "疑似筆圧", "ko" => "가상 필압" },
+                            emphasis: secondary,
                             lines: 1,
                         )
                     }
                 }
             }
-            Switch(
-                id: pref_sim_pressure,
-                label: tr! {
-                    "zh-Hans" => "模拟压感",
-                    "zh-Hant" => "模擬筆壓",
-                    "en" => "Simulate Pressure",
-                    "ja" => "疑似筆圧",
-                    "ko" => "가상 필압"
-                },
-                label_hidden: true,
-                checked: app.tools.simulate_pressure,
-            ) => app.set_simulate_pressure(app.tools.simulate_pressure)
+            if app.features.virtual_pressure {
+                Switch(
+                    id: pref_sim_pressure,
+                    label: tr! {
+                        "zh-Hans" => "模拟压感",
+                        "zh-Hant" => "模擬筆壓",
+                        "en" => "Simulate Pressure",
+                        "ja" => "疑似筆圧",
+                        "ko" => "가상 필압"
+                    },
+                    label_hidden: true,
+                    checked: app.tools.simulate_pressure,
+                ) => app.set_simulate_pressure(app.tools.simulate_pressure)
+            } else {
+                Row(gap: 8, align: center) {
+                    Stack(variant: sharp_tag) {
+                        Row(padding_x: 6, padding_y: 2, align: center) {
+                            Text(
+                                content: tr! {
+                                    "zh-Hans" => "模块已关闭",
+                                    "zh-Hant" => "模組已關閉",
+                                    "en" => "Module Off",
+                                    "ja" => "機能オフ",
+                                    "ko" => "모듈 꺼짐"
+                                },
+                                style: caption,
+                                emphasis: secondary,
+                                lines: 1,
+                            )
+                        }
+                    }
+                    Button(
+                        id: pref_enable_vpress_mod,
+                        label: tr! {
+                            "zh-Hans" => "启用虚拟压感",
+                            "zh-Hant" => "啟用虛擬筆壓",
+                            "en" => "Enable Module",
+                            "ja" => "仮想筆圧を有効化",
+                            "ko" => "가상 필압 켜기"
+                        },
+                        height: 26,
+                        variant: sharp_micro,
+                    ) => app.set_optional_feature("virtual_pressure", true)
+                }
+            }
             Spacer
         }
     }
@@ -2337,12 +2619,183 @@ pub fn pref_shortcut_conflict_banner(app: misarin::Client) -> impl View {
     }
 }
 
-/// Tab 4: Shortcuts (Brush Drag modifier segmented control, search + profile actions, conflict banner, compact table).
+#[component]
+pub fn pref_row_workspace_layout(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Text(
+                    content: tr! {
+                        "zh-Hans" => "工作区布局",
+                        "zh-Hant" => "工作區版面",
+                        "en" => "Workspace Layout",
+                        "ja" => "ワークスペース",
+                        "ko" => "작업 영역 레이아웃"
+                    },
+                    lines: 1,
+                )
+            }
+            Stack(variant: pref_seg_frame, height: 28) {
+                Row(gap: 0, height: 26, align: center) {
+                    if app.panels.layout == WorkspaceLayout::Floating {
+                        Button(
+                            id: pref_ws_flt_on,
+                            label: tr! { "zh-Hans" => "MisaRin2", "zh-Hant" => "MisaRin2", "en" => "MisaRin2", "ja" => "MisaRin2", "ko" => "MisaRin2" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_workspace_layout(WorkspaceLayout::Floating)
+                    } else {
+                        Button(
+                            id: pref_ws_flt_off,
+                            label: tr! { "zh-Hans" => "MisaRin2", "zh-Hant" => "MisaRin2", "en" => "MisaRin2", "ja" => "MisaRin2", "ko" => "MisaRin2" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_workspace_layout(WorkspaceLayout::Floating)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                    if app.panels.layout == WorkspaceLayout::Sai2 {
+                        Button(
+                            id: pref_ws_sai2_on,
+                            label: tr! { "zh-Hans" => "SAI2", "zh-Hant" => "SAI2", "en" => "SAI2", "ja" => "SAI2", "ko" => "SAI2" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_workspace_layout(WorkspaceLayout::Sai2)
+                    } else {
+                        Button(
+                            id: pref_ws_sai2_off,
+                            label: tr! { "zh-Hans" => "SAI2", "zh-Hant" => "SAI2", "en" => "SAI2", "ja" => "SAI2", "ko" => "SAI2" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_workspace_layout(WorkspaceLayout::Sai2)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                    if app.panels.layout == WorkspaceLayout::Csp {
+                        Button(
+                            id: pref_ws_csp_on,
+                            label: tr! { "zh-Hans" => "CSP", "zh-Hant" => "CSP", "en" => "CSP", "ja" => "CSP", "ko" => "CSP" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_workspace_layout(WorkspaceLayout::Csp)
+                    } else {
+                        Button(
+                            id: pref_ws_csp_off,
+                            label: tr! { "zh-Hans" => "CSP", "zh-Hant" => "CSP", "en" => "CSP", "ja" => "CSP", "ko" => "CSP" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_workspace_layout(WorkspaceLayout::Csp)
+                    }
+                }
+            }
+            Spacer
+        }
+    }
+}
+
+#[component]
+pub fn pref_row_shortcut_preset(app: misarin::Client) -> impl View {
+    ui! {
+        Row(gap: 16, padding_y: 8, align: center) {
+            Stack(width: 156, align: leading) {
+                Text(
+                    content: tr! {
+                        "zh-Hans" => "快捷键方案",
+                        "zh-Hant" => "快捷鍵方案",
+                        "en" => "Shortcut Scheme",
+                        "ja" => "ショートカット方式",
+                        "ko" => "단축키 프리셋"
+                    },
+                    lines: 1,
+                )
+            }
+            Stack(variant: pref_seg_frame, height: 28) {
+                Row(gap: 0, height: 26, align: center) {
+                    if app.shortcut_preset == ShortcutPreset::Photoshop {
+                        Button(
+                            id: pref_ksp_ps_on,
+                            label: tr! { "zh-Hans" => "Photoshop", "zh-Hant" => "Photoshop", "en" => "Photoshop", "ja" => "Photoshop", "ko" => "Photoshop" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_shortcut_preset(ShortcutPreset::Photoshop)
+                    } else {
+                        Button(
+                            id: pref_ksp_ps_off,
+                            label: tr! { "zh-Hans" => "Photoshop", "zh-Hant" => "Photoshop", "en" => "Photoshop", "ja" => "Photoshop", "ko" => "Photoshop" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_shortcut_preset(ShortcutPreset::Photoshop)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                    if app.shortcut_preset == ShortcutPreset::ClipStudioPaint {
+                        Button(
+                            id: pref_ksp_csp_on,
+                            label: tr! { "zh-Hans" => "Clip Studio Paint", "zh-Hant" => "Clip Studio Paint", "en" => "Clip Studio Paint", "ja" => "Clip Studio Paint", "ko" => "Clip Studio Paint" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_shortcut_preset(ShortcutPreset::ClipStudioPaint)
+                    } else {
+                        Button(
+                            id: pref_ksp_csp_off,
+                            label: tr! { "zh-Hans" => "Clip Studio Paint", "zh-Hant" => "Clip Studio Paint", "en" => "Clip Studio Paint", "ja" => "Clip Studio Paint", "ko" => "Clip Studio Paint" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_shortcut_preset(ShortcutPreset::ClipStudioPaint)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                    if app.shortcut_preset == ShortcutPreset::Sai2 {
+                        Button(
+                            id: pref_ksp_sai2_on,
+                            label: tr! { "zh-Hans" => "PaintTool SAI 2", "zh-Hant" => "PaintTool SAI 2", "en" => "PaintTool SAI 2", "ja" => "PaintTool SAI 2", "ko" => "PaintTool SAI 2" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_shortcut_preset(ShortcutPreset::Sai2)
+                    } else {
+                        Button(
+                            id: pref_ksp_sai2_off,
+                            label: tr! { "zh-Hans" => "PaintTool SAI 2", "zh-Hant" => "PaintTool SAI 2", "en" => "PaintTool SAI 2", "ja" => "PaintTool SAI 2", "ko" => "PaintTool SAI 2" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_shortcut_preset(ShortcutPreset::Sai2)
+                    }
+                    Stack(variant: pref_rule_line, width: 1, height: 26) {}
+                    if app.shortcut_preset == ShortcutPreset::Krita {
+                        Button(
+                            id: pref_ksp_krita_on,
+                            label: tr! { "zh-Hans" => "Krita", "zh-Hant" => "Krita", "en" => "Krita", "ja" => "Krita", "ko" => "Krita" },
+                            height: 26,
+                            variant: pref_seg_active,
+                        ) => app.set_shortcut_preset(ShortcutPreset::Krita)
+                    } else {
+                        Button(
+                            id: pref_ksp_krita_off,
+                            label: tr! { "zh-Hans" => "Krita", "zh-Hant" => "Krita", "en" => "Krita", "ja" => "Krita", "ko" => "Krita" },
+                            height: 26,
+                            prominence: plain,
+                            variant: pref_seg_idle,
+                        ) => app.set_shortcut_preset(ShortcutPreset::Krita)
+                    }
+                }
+            }
+            Spacer
+        }
+    }
+}
+
+/// Tab 4: Shortcuts (Brush Drag modifier, Shortcut Scheme 4-preset bar, search + profile actions, conflict banner, compact table).
 #[component]
 pub fn preferences_shortcuts_tab(app: misarin::Client, #[session] draft: StudioDraft) -> impl View {
     ui! {
         Column(gap: 0) {
             pref_row_brush_drag(app: app)
+            Divider
+            pref_row_workspace_layout(app: app)
+            Divider
+            pref_row_shortcut_preset(app: app)
             Divider
 
             // Toolbar: Command search + Import / Export / Reset Keymap

@@ -55,10 +55,10 @@ use misa_rin_engine::{
     blend::blend_brush_pixel,
     brush_math::{StrokePaintMode, StrokeSpeedSmoother},
     cpu_brush::{
-        cpu_brush_draw_dabs_buildup_ex, cpu_brush_draw_dabs_wash_ex, cpu_brush_draw_smudge,
+        cpu_brush_draw_dabs_buildup_ex, cpu_brush_draw_dabs_wash_ex, cpu_brush_draw_smudge_ex,
         cpu_brush_draw_points_ex, cpu_brush_draw_points_wash_ex, cpu_brush_draw_spray_ex,
         cpu_brush_fill_polygon, cpu_brush_sample_segment_points_with_residual,
-        cpu_brush_single_stamp_point, BrushDab, BrushRenderExtras, BrushWashTileStore,
+        cpu_brush_single_stamp_point, BrushDab, BrushRenderExtras, BrushTarget, BrushWashTileStore,
         FlatBrushWashStore, MaskedBrushTip, PatternTexture, SmudgeBrushParams, SmudgeStrokeState,
         StampPoint, WashTileStore,
     },
@@ -610,6 +610,189 @@ pub enum HistoryEntry {
     Scene3dPaintTiles(Scene3dPaintTileDelta),
 }
 
+// A snapshot may still hold the selected layer. Keep the first dabs in
+// independent rows while a worker copies the backing store. Only this stroke
+// owns the rows. The worker never locks the document or sees provisional ink.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct BrushCopy {
+    // A spare must not keep the original layer shared after a snapshot ends.
+    source: std::sync::Weak<Vec<u32>>,
+    scheduled: std::sync::atomic::AtomicBool,
+    ready: std::sync::OnceLock<Mutex<Vec<u32>>>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl BrushCopy {
+    fn start(self: &Arc<Self>) {
+        if !self.scheduled.swap(true, Ordering::Relaxed) {
+            let worker = Arc::downgrade(self);
+            rayon::spawn(move || {
+                if let Some(worker) = worker.upgrade() {
+                    worker.prepare();
+                }
+            });
+        }
+    }
+
+    fn prepare(&self) {
+        let Some(source) = self.source.upgrade() else {
+            return; // The original layer was discarded before the task ran.
+        };
+        self.ready.get_or_init(|| {
+            #[cfg(target_os = "windows")]
+            let pixels = windows_brush_copy::copy(&source);
+            #[cfg(not(target_os = "windows"))]
+            let pixels = source.to_vec();
+            Mutex::new(pixels)
+        });
+    }
+}
+
+// A fast tap can end while a shared layer is still being copied. Do not
+// change process priority or leave a Rayon worker with a different policy.
+#[cfg(target_os = "windows")]
+mod windows_brush_copy {
+    use rayon::prelude::*;
+
+    // processthreadsapi.h: ThreadPowerThrottling in THREAD_INFORMATION_CLASS
+    // and the v1 layout of THREAD_POWER_THROTTLING_STATE.
+    const POWER_THROTTLING: i32 = 3;
+    const EXECUTION_SPEED: u32 = 1;
+    #[repr(C)]
+    struct Power {
+        version: u32,
+        control: u32,
+        state: u32,
+    }
+    const SIZE: u32 = std::mem::size_of::<Power>() as u32;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThread() -> isize;
+        fn GetThreadInformation(thread: isize, class: i32, data: *mut Power, size: u32) -> i32;
+        fn SetThreadInformation(thread: isize, class: i32, data: *const Power, size: u32) -> i32;
+    }
+
+    struct Restore(Power);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            // SAFETY: the guard is local to the chunk, including during unwind.
+            unsafe {
+                SetThreadInformation(GetCurrentThread(), POWER_THROTTLING, &self.0, SIZE);
+            }
+        }
+    }
+
+    fn request_speed() -> Option<Restore> {
+        let mut policy = Power {
+            version: 1,
+            control: 0,
+            state: 0,
+        };
+        // SAFETY: the pseudo-handle is for the current worker and both
+        // buffers have the declared size. Older systems may reject the call.
+        unsafe {
+            let thread = GetCurrentThread();
+            if GetThreadInformation(thread, POWER_THROTTLING, &mut policy, SIZE) == 0
+                || policy.control & EXECUTION_SPEED != 0
+            {
+                return None; // Respect an explicit policy in either direction.
+            }
+            let high = Power {
+                control: policy.control | EXECUTION_SPEED,
+                state: policy.state & !EXECUTION_SPEED,
+                ..policy
+            };
+            (SetThreadInformation(thread, POWER_THROTTLING, &high, SIZE) != 0)
+                .then(|| Restore(policy))
+        }
+    }
+
+    pub(super) fn copy(src: &[u32]) -> Vec<u32> {
+        // Large allocations fault on first write. Use at most four chunks,
+        // with at least 512 KiB per full chunk. Let small copies use normal QoS.
+        let chunk = src.len().div_ceil(4).max(131_072);
+        let mut result = Vec::with_capacity(src.len());
+        result.spare_capacity_mut()[..src.len()]
+            .par_chunks_mut(chunk)
+            .zip_eq(src.par_chunks(chunk))
+            .for_each(|(dst, data)| {
+                let _restore = if src.len() >= 16_777_216 {
+                    request_speed()
+                } else {
+                    None
+                };
+                dst.write_copy_of_slice(data);
+            });
+        // SAFETY: zip_eq covers exactly src.len() slots, each initialized
+        // by write_copy_of_slice. A panicking task cannot reach set_len.
+        unsafe { result.set_len(src.len()) };
+        result
+    }
+}
+
+struct SharedBrush {
+    layer_id: String,
+    source: Arc<Vec<u32>>,
+    rows: Vec<Vec<u32>>,
+    #[cfg(not(target_family = "wasm"))]
+    copy: Arc<BrushCopy>,
+    painted: bool,
+}
+
+impl SharedBrush {
+    fn target<'a>(
+        shared: &'a mut Option<Self>,
+        layer: &'a mut LiveLayer,
+        preview: bool,
+    ) -> BrushTarget<'a> {
+        if let Some(s) = shared.as_mut().filter(|s| s.layer_id == layer.id) {
+            s.painted |= !preview;
+            layer.pixel_gen = alloc_pixel_gen();
+            BrushTarget::Rows {
+                source: &s.source,
+                rows: &mut s.rows,
+            }
+        } else {
+            BrushTarget::Direct(layer.pixels_mut_raw())
+        }
+    }
+
+    fn can_merge(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.copy.ready.get().is_some()
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            // No worker on the web. Do not detach on a preview. Bound the
+            // extra rows by merging on the next permanent batch of dabs.
+            self.painted
+        }
+    }
+
+    fn write_rows(rows: &[Vec<u32>], pixels: &mut [u32], width: usize) {
+        for (y, row) in rows.iter().enumerate() {
+            if !row.is_empty() {
+                pixels[y * width..(y + 1) * width].copy_from_slice(row);
+            }
+        }
+    }
+}
+
+fn restore_brush_tile(target: &mut BrushTarget<'_>, width: usize, tile: &SavedTile) {
+    let x = (tile.tx * UNDO_TILE_SIZE) as usize;
+    let y = (tile.ty * UNDO_TILE_SIZE) as usize;
+    for (row, src) in tile.pixels.chunks_exact(tile.w as usize).enumerate() {
+        if let BrushTarget::Rows { rows, .. } = target
+            && rows[y + row].is_empty()
+        {
+            // This row still reads directly from the pre-stroke snapshot.
+            continue;
+        }
+        target.row(y + row, width)[x..x + src.len()].copy_from_slice(src);
+    }
+}
+
 // A presentation-only fork of the active stroke recorder. Only tiles touched by
 // the revisable tail copy pixels and Wash state. The main recorder stays intact.
 struct BrushPreview {
@@ -1047,6 +1230,7 @@ pub struct ActiveStrokeSession {
     pub pre_stroke_pixels: Option<Arc<Vec<u32>>>,
     pub scratch_stamp_points: Vec<StampPoint>,
     pub hollow_stamp_points: Vec<StampPoint>,
+    pub(crate) defer_hollow: bool,
     pub brush_dynamics: BrushDynamics,
     pub speed_smoother: StrokeSpeedSmoother,
     pub scratch_dabs: Vec<BrushDab>,
@@ -1084,6 +1268,17 @@ pub struct ActiveStrokeSession {
 }
 
 impl ActiveStrokeSession {
+    /// Hollow rendering restores and repaints the whole stroke. Between two
+    /// observable frames, only the last pair of outer/inner passes survives.
+    /// A nested span leaves the flush to the preview or release that owns it.
+    pub(crate) fn begin_hollow_batch(&mut self, params: BrushDrawParams) -> Option<usize> {
+        if self.defer_hollow || !self.tile_undo_active || !params.is_hollow_active(self.is_erase) {
+            return None;
+        }
+        self.defer_hollow = true;
+        Some(self.hollow_stamp_points.len())
+    }
+
     #[inline]
     pub fn brush_assets(&self) -> BrushRenderAssets<'_> {
         BrushRenderAssets {
@@ -1135,6 +1330,9 @@ pub struct LiveDocument {
     pub redo_stack: Vec<HistoryEntry>,
     pub tile_undo_recorder: Option<StrokeTileRecorder>,
     brush_preview: Option<BrushPreview>,
+    shared_brush: Option<SharedBrush>,
+    #[cfg(not(target_family = "wasm"))]
+    pending_copy: std::sync::Weak<BrushCopy>,
     /// Unique revision id of the document's current history node.
     pub history_revision: u64,
     /// History revision corresponding to the last saved/opened clean state.
@@ -1167,6 +1365,9 @@ pub struct LiveDocument {
     pub composite_dirty: bool,
     /// Half-open dirty rectangle `(x0, y0, x1, y1)` for incremental partial compositing.
     pub dirty_rect: Option<(u32, u32, u32, u32)>,
+    /// Permanent changes since the last recording sample. A presenter may
+    /// consume the composite dirty rectangle many times between two samples.
+    pub(crate) recording_dirty_rect: Option<(u32, u32, u32, u32)>,
     /// Accumulated half-open dirty rectangle `(x0, y0, x1, y1)` pending GPU present upload.
     pub present_dirty_rect: Option<(u32, u32, u32, u32)>,
     /// True when the GPU presenter needs a full-canvas upload (first frame, resize, proof toggle, tab switch).
@@ -1192,6 +1393,34 @@ impl LiveDocument {
         background_color: u32,
         locale_tag: &str,
     ) -> Self {
+        let mut doc = Self::blank_document(title, width, height, background_color, locale_tag);
+        doc.refresh_thumbnails();
+        doc
+    }
+
+    // A preview must not publish thumbnails, join a project or signal input.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn prepare_brush_preview() {
+        let mut doc = Self::blank_document("", 32, 32, 0xffff_ffff, "en");
+        let layer = doc.selected_layer_id.clone();
+        let mut rgba = [0; 32 * 32 * 4];
+        doc.write_dirty_rgba_into(Some(&mut rgba), false);
+        if doc.begin_tile_undo(&layer, 1) && doc.begin_brush_preview(&layer, false) {
+            let params = BrushDrawParams::from_preset(&BrushPreset::default());
+            let dab = BrushDab::simple_circle(16.0, 16.0, 6.0);
+            doc.draw_brush_dabs(&layer, &[dab], 0xff00_0000, params, false, None);
+            doc.write_dirty_rgba_into(Some(&mut rgba), false);
+            doc.end_brush_preview();
+        }
+    }
+
+    fn blank_document(
+        title: impl Into<String>,
+        width: u32,
+        height: u32,
+        background_color: u32,
+        locale_tag: &str,
+    ) -> Self {
         let width = width.clamp(1, 16000);
         let height = height.clamp(1, 16000);
         // Promote 24-bit non-zero RGB colors (missing alpha byte) to opaque ARGB while
@@ -1211,7 +1440,7 @@ impl LiveDocument {
         let top = LiveLayer::blank(crate::i18n::default_layer_name(locale_tag, 2), width, height);
         let selected_layer_id = top.id.clone();
 
-        let mut doc = Self {
+        Self {
             id: generate_project_id(),
             title: title.into(),
             path: None,
@@ -1239,6 +1468,9 @@ impl LiveDocument {
             redo_stack: Vec::new(),
             tile_undo_recorder: None,
             brush_preview: None,
+            shared_brush: None,
+            #[cfg(not(target_family = "wasm"))]
+            pending_copy: std::sync::Weak::new(),
             history_revision: 0,
             saved_history_revision: Some(0),
             next_history_revision: 1,
@@ -1265,14 +1497,13 @@ impl LiveDocument {
             tier_cache: ThreeTierCompositeCache::default(),
             composite_dirty: true,
             dirty_rect: Some((0, 0, width, height)),
+            recording_dirty_rect: Some((0, 0, width, height)),
             present_dirty_rect: Some((0, 0, width, height)),
             present_full_dirty: true,
             pixel_revision: 1,
             overlay_revision: 1,
             revision: 1,
-        };
-        doc.refresh_thumbnails();
-        doc
+        }
     }
 
     pub fn from_project_document(project: ProjectDocument) -> Self {
@@ -1400,6 +1631,9 @@ impl LiveDocument {
             redo_stack: Vec::new(),
             tile_undo_recorder: None,
             brush_preview: None,
+            shared_brush: None,
+            #[cfg(not(target_family = "wasm"))]
+            pending_copy: std::sync::Weak::new(),
             history_revision: 0,
             saved_history_revision: Some(0),
             next_history_revision: 1,
@@ -1426,6 +1660,7 @@ impl LiveDocument {
             tier_cache: ThreeTierCompositeCache::default(),
             composite_dirty: true,
             dirty_rect: Some((0, 0, width, height)),
+            recording_dirty_rect: Some((0, 0, width, height)),
             present_dirty_rect: Some((0, 0, width, height)),
             present_full_dirty: true,
             pixel_revision: 1,
@@ -1437,6 +1672,9 @@ impl LiveDocument {
     }
 
     pub fn to_project_document(&mut self) -> ProjectDocument {
+        if self.shared_brush.as_ref().is_some_and(|s| s.painted) {
+            self.finish_shared_brush();
+        }
         let comp_rgba = self.ensure_composite_rgba(false).to_vec();
         let (preview_w, preview_h) =
             thumbnail_dimensions_nearest(self.width, self.height, PROJECT_PREVIEW_MAX_SIDE);
@@ -1521,6 +1759,7 @@ impl LiveDocument {
     pub fn mark_full_dirty(&mut self) {
         self.composite_dirty = true;
         self.dirty_rect = Some((0, 0, self.width, self.height));
+        self.recording_dirty_rect = self.dirty_rect;
         self.present_dirty_rect = Some((0, 0, self.width, self.height));
         self.present_full_dirty = true;
         self.pixel_revision = self.pixel_revision.saturating_add(1);
@@ -1597,6 +1836,7 @@ impl LiveDocument {
             });
             return;
         }
+        self.recording_dirty_rect = union(self.recording_dirty_rect);
         self.pixel_revision = self.pixel_revision.saturating_add(1);
         crate::native_bridge::bump_pixel_revision();
     }
@@ -1804,7 +2044,14 @@ impl LiveDocument {
                     alpha_lock: l.alpha_lock,
                     clipping_mask: l.clipping_mask,
                     blend_mode: l.blend_mode.clone(),
-                    pixels: l.pixels.clone(),
+                    pixels: match &self.shared_brush {
+                        Some(s) if s.painted && s.layer_id == l.id => {
+                            let mut pixels = s.source.to_vec();
+                            SharedBrush::write_rows(&s.rows, &mut pixels, self.width as usize);
+                            Arc::new(pixels)
+                        }
+                        _ => l.pixels.clone(),
+                    },
                     overflow: l.overflow.clone(),
                     text: l.text.clone(),
                     text_box_size: l.text_box_size,
@@ -1877,6 +2124,138 @@ impl LiveDocument {
         self.push_history_entry(HistoryEntry::Perspective(delta), history_limit);
     }
 
+    fn shared_brush_source(&self) -> Option<Arc<Vec<u32>>> {
+        let layer = self.selected_layer()?;
+        if Arc::strong_count(&layer.pixels) <= 1
+            || layer.pixels.len() < 1024 * 1024
+            || layer.pixels.len() != self.width as usize * self.height as usize
+            || !layer.visible
+            || layer.locked
+            || layer.scene_3d.is_some()
+            || layer.text.is_some()
+            || self.layer_adjust_preview.is_some()
+            || self.active_text_preview.is_some()
+        {
+            return None;
+        }
+        Some(layer.pixels.clone())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn brush_copy(&mut self, pixels: &Arc<Vec<u32>>) -> Arc<BrushCopy> {
+        // Cancellations, hovers and a new stroke can share an in-flight copy.
+        // Keep a weak reference on the document so it cannot retain a spare.
+        let source = Arc::downgrade(pixels);
+        let copy = self
+            .pending_copy
+            .upgrade()
+            .filter(|c| c.source.ptr_eq(&source))
+            .unwrap_or_else(|| {
+                Arc::new(BrushCopy {
+                    source,
+                    scheduled: std::sync::atomic::AtomicBool::new(false),
+                    ready: std::sync::OnceLock::new(),
+                })
+            });
+        self.pending_copy = Arc::downgrade(&copy);
+        copy
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn hover_brush_copy(&mut self) -> Option<Arc<BrushCopy>> {
+        // A very large shared layer can take longer to detach than a quick
+        // tap lasts. Never speculate on small, unique or mobile canvases.
+        let size = self.width as u64 * self.height as u64;
+        if !cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux"))
+            || !(16_777_216..=33_554_432).contains(&size)
+            || self.active_stroke.is_some()
+        {
+            return None;
+        }
+        let pixels = self.shared_brush_source()?;
+        let copy = self.brush_copy(&pixels);
+        copy.start();
+        Some(copy)
+    }
+
+    pub(crate) fn prepare_shared_brush(&mut self, layer_id: &str) {
+        if self.selected_layer_id != layer_id {
+            return;
+        }
+        let Some(source) = self.shared_brush_source() else {
+            return;
+        };
+        self.shared_brush = Some(SharedBrush {
+            layer_id: layer_id.to_owned(),
+            rows: vec![Vec::new(); self.height as usize],
+            #[cfg(not(target_family = "wasm"))]
+            copy: self.brush_copy(&source),
+            source,
+            painted: false,
+        });
+    }
+
+    // Finish the first frame before workers compete with the brush for
+    // memory bandwidth. No timer or additional input packet is required.
+    pub(crate) fn start_shared_copy(&self) {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(shared) = &self.shared_brush {
+            shared.copy.start();
+        }
+    }
+
+    fn update_brush_target(&mut self, layer_id: &str) {
+        if let Some(shared) = &self.shared_brush
+            && (shared.layer_id != layer_id
+                || (self.brush_preview.is_none() && shared.can_merge()))
+        {
+            self.finish_shared_brush();
+        }
+    }
+
+    // A normal move never waits. Commit and non-brush operations must see a
+    // complete, immutable layer, including all dabs already painted.
+    fn finish_shared_brush(&mut self) {
+        let Some(shared) = self.shared_brush.take() else {
+            return;
+        };
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.pending_copy = std::sync::Weak::new();
+        }
+        let Some(layer) = self.layers.iter_mut().find(|l| l.id == shared.layer_id) else {
+            return;
+        };
+        if !Arc::ptr_eq(&layer.pixels, &shared.source) {
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            // Never occupy the last pool thread waiting on a queued copy.
+            if !shared.copy.scheduled.load(Ordering::Relaxed) {
+                // Offline action replay can complete before a display pull.
+                shared.copy.prepare();
+            }
+            let mut pixels = if rayon::current_thread_index().is_some()
+                && shared.copy.ready.get().is_none()
+            {
+                shared.source.to_vec()
+            } else {
+                std::mem::take(&mut *shared.copy.ready.wait().lock().unwrap())
+            };
+            SharedBrush::write_rows(&shared.rows, &mut pixels, self.width as usize);
+            layer.pixels = Arc::new(pixels);
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            // The snapshot might already be gone. Reuse the backing store
+            // whenever this document is now its only owner.
+            drop(shared.source);
+            let pixels = Arc::make_mut(&mut layer.pixels);
+            SharedBrush::write_rows(&shared.rows, pixels, self.width as usize);
+        }
+    }
+
     /// Begin incremental 64×64 tile-delta undo recording for a localized pixel stroke on `layer_id`.
     /// Does NOT clone `layer.pixels`, keeping `Arc::strong_count == 1` across consecutive strokes.
     pub fn begin_tile_undo(&mut self, layer_id: &str, history_limit: usize) -> bool {
@@ -1922,6 +2301,7 @@ impl LiveDocument {
             return;
         };
         let layer_pixels = self.layers[idx].pixels.as_slice();
+        let shared = self.shared_brush.as_ref().filter(|s| s.layer_id == layer_id);
         let canvas_w = self.width as usize;
         let canvas_h = self.height as usize;
         if layer_pixels.len() < canvas_w.saturating_mul(canvas_h) {
@@ -1945,10 +2325,14 @@ impl LiveDocument {
                 let th_u = th as usize;
                 let mut tile_px = vec![0u32; tw_u * th_u];
                 for row in 0..th_u {
-                    let src_start = (py0 as usize + row) * canvas_w + (px0 as usize);
+                    let y = py0 as usize + row;
+                    let src = match shared {
+                        Some(s) if !s.rows[y].is_empty() => s.rows[y].as_slice(),
+                        _ => &layer_pixels[y * canvas_w..(y + 1) * canvas_w],
+                    };
                     let dst_start = row * tw_u;
                     tile_px[dst_start..dst_start + tw_u]
-                        .copy_from_slice(&layer_pixels[src_start..src_start + tw_u]);
+                        .copy_from_slice(&src[px0 as usize..px0 as usize + tw_u]);
                 }
                 let slot = rec.tiles.len() as u32;
                 rec.set_tile_slot(tx, ty, slot);
@@ -2051,14 +2435,9 @@ impl LiveDocument {
         let preview = self.brush_preview.take().unwrap();
         let layer = &mut self.layers[preview.layer_index];
         if !preview.restore.is_empty() {
-            let pixels = layer.pixels_mut_raw();
-            for tile in preview.restore {
-                let x = (tile.tx * UNDO_TILE_SIZE) as usize;
-                let y = (tile.ty * UNDO_TILE_SIZE) as usize;
-                for (row, src) in tile.pixels.chunks_exact(tile.w as usize).enumerate() {
-                    let offset = (y + row) * self.width as usize + x;
-                    pixels[offset..offset + src.len()].copy_from_slice(src);
-                }
+            let mut target = SharedBrush::target(&mut self.shared_brush, layer, true);
+            for tile in &preview.restore {
+                restore_brush_tile(&mut target, self.width as usize, tile);
             }
         }
         layer.content_bbox = preview.content_bbox;
@@ -2093,8 +2472,10 @@ impl LiveDocument {
         let mut ux1 = 0u32;
         let mut uy1 = 0u32;
         {
-            let dst = self.layers[idx].pixels_mut_raw();
-            if dst.len() < canvas_w.saturating_mul(canvas_h) {
+            let mut target = SharedBrush::target(
+                &mut self.shared_brush, &mut self.layers[idx], self.brush_preview.is_some(),
+            );
+            if !target.fits(canvas_w.saturating_mul(canvas_h), self.height) {
                 return None;
             }
             for tile in &rec.tiles {
@@ -2104,16 +2485,7 @@ impl LiveDocument {
                 uy0 = uy0.min(py0);
                 ux1 = ux1.max(px0 + tile.w);
                 uy1 = uy1.max(py0 + tile.h);
-                let px0_u = px0 as usize;
-                let py0_u = py0 as usize;
-                let tw = tile.w as usize;
-                let th = tile.h as usize;
-                for row in 0..th {
-                    let dst_start = (py0_u + row) * canvas_w + px0_u;
-                    let src_start = row * tw;
-                    dst[dst_start..dst_start + tw]
-                        .copy_from_slice(&tile.pixels[src_start..src_start + tw]);
-                }
+                restore_brush_tile(&mut target, canvas_w, tile);
             }
         }
         self.layers[idx].content_bbox = rec.before_content_bbox;
@@ -2132,6 +2504,7 @@ impl LiveDocument {
 
     /// Commit the active `StrokeTileRecorder` onto `undo_stack` as `HistoryEntry::PixelTiles`.
     pub fn commit_tile_undo(&mut self, history_limit: usize) -> bool {
+        self.finish_shared_brush();
         let Some(rec) = self.tile_undo_recorder.take() else {
             return false;
         };
@@ -2158,6 +2531,9 @@ impl LiveDocument {
         let Some(rec) = self.tile_undo_recorder.take() else {
             return false;
         };
+        // Unmerged rows were never written to the layer. Drop them, but
+        // invalidate the same footprint and restore the layer metadata.
+        let pending = self.shared_brush.take().is_some();
         if rec.tiles.is_empty() || rec.width != self.width || rec.height != self.height {
             self.sync_dirty_from_revision();
             return false;
@@ -2173,8 +2549,9 @@ impl LiveDocument {
         let mut ux1 = 0u32;
         let mut uy1 = 0u32;
         {
-            let dst = self.layers[idx].pixels_mut_raw();
-            if dst.len() < canvas_w.saturating_mul(canvas_h) {
+            let layer = &mut self.layers[idx];
+            let mut dst = if pending { None } else { Some(layer.pixels_mut_raw()) };
+            if dst.as_ref().is_some_and(|p| p.len() < canvas_w.saturating_mul(canvas_h)) {
                 self.sync_dirty_from_revision();
                 return false;
             }
@@ -2185,6 +2562,9 @@ impl LiveDocument {
                 uy0 = uy0.min(py0);
                 ux1 = ux1.max(px0 + tile.w);
                 uy1 = uy1.max(py0 + tile.h);
+                let Some(dst) = dst.as_deref_mut() else {
+                    continue;
+                };
                 let tw = tile.w as usize;
                 let th = tile.h as usize;
                 for row in 0..th {
@@ -2246,6 +2626,7 @@ impl LiveDocument {
         if self.brush_preview.is_some() {
             self.end_brush_preview();
         }
+        self.finish_shared_brush();
         self.tile_undo_recorder = None;
     }
 
@@ -3282,6 +3663,7 @@ impl LiveDocument {
     }
 
     pub fn restore_snapshot(&mut self, snap: HistorySnapshot) {
+        self.shared_brush = None;
         self.tile_undo_recorder = None;
         let dim_changed = self.width != snap.width || self.height != snap.height;
         self.width = snap.width;
@@ -3533,8 +3915,14 @@ impl LiveDocument {
         width: u32,
         height: u32,
         l: &'a LiveLayer,
+        shared: Option<&'a SharedBrush>,
     ) -> PreparedLayer<'a> {
-        let source = if let Some(proxy) = l
+        let source = if let Some(s) = shared.filter(|s| s.layer_id == l.id) {
+            LayerPixelSource::Rows {
+                pixels: &s.source,
+                rows: &s.rows,
+            }
+        } else if let Some(proxy) = l
             .scene_3d
             .as_ref()
             .and_then(|s| s.active_proxy.as_deref())
@@ -3597,6 +3985,7 @@ impl LiveDocument {
         layer_adjust_preview: &'a Option<LayerAdjustPreview>,
         width: u32,
         height: u32,
+        shared: Option<&'a SharedBrush>,
     ) -> Vec<PreparedLayer<'a>> {
         let mut out = Vec::with_capacity(layers.len() + 1);
         let new_text_preview = active_text_preview
@@ -3611,6 +4000,7 @@ impl LiveDocument {
                     width,
                     height,
                     l,
+                    shared,
                 ));
             }
             if !inserted_new_text && l.id == selected_layer_id {
@@ -3654,6 +4044,7 @@ impl LiveDocument {
             &self.layer_adjust_preview,
             self.width,
             self.height,
+            self.shared_brush.as_ref(),
         )
     }
 
@@ -3862,16 +4253,16 @@ impl LiveDocument {
     }
 
     pub fn composite_argb(&self) -> Vec<u32> {
-        let w = self.width as usize;
-        let h = self.height as usize;
-        let pixel_count = w * h;
-        let mut composite = vec![0u32; pixel_count];
+        self.composite_argb_region(0, 0, self.width as usize, self.height as usize)
+    }
+
+    fn composite_argb_region(&self, x0: usize, y0: usize, x1: usize, y1: usize) -> Vec<u32> {
+        let mut composite = Vec::with_capacity((x1 - x0) * (y1 - y0));
         let prepared = self.prepared_visible_layers();
-        for y in 0..h {
-            let row = y * w;
-            for x in 0..w {
-                let idx = row + x;
-                composite[idx] = composite_pixel_argb(&prepared, x as i32, y as i32, idx);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let idx = y * self.width as usize + x;
+                composite.push(composite_pixel_argb(&prepared, x as i32, y as i32, idx));
             }
         }
         composite
@@ -3953,7 +4344,11 @@ impl LiveDocument {
                             .is_some_and(|s| s.active_proxy.is_some())
                 });
 
-            let tier_active_idx = if preview_on_other_layer {
+            let shared_on_other_layer = self
+                .shared_brush
+                .as_ref()
+                .is_some_and(|s| s.layer_id != self.selected_layer_id);
+            let tier_active_idx = if preview_on_other_layer || shared_on_other_layer {
                 None
             } else {
                 self.ensure_tier_cache()
@@ -3970,6 +4365,7 @@ impl LiveDocument {
                         doc_w,
                         doc_h,
                         &self.layers[active_idx],
+                        self.shared_brush.as_ref(),
                     ))
                 } else {
                     None
@@ -3995,11 +4391,45 @@ impl LiveDocument {
                 let above_exact = self.tier_cache.above_needs_exact_walk;
 
                 if !above_exact {
+                    // Select the ordinary top paint layer once per update. It has
+                    // no overlays or clipping consumers, so the cached background
+                    // and the direct pixels suffice for both display formats.
+                    let normal = match &active_layer_prep {
+                        Some(PreparedLayer {
+                            opacity_u8: 255,
+                            clipping_mask: false,
+                            blend_mode: CanvasLayerBlendMode::Normal,
+                            source: LayerPixelSource::Direct(pixels),
+                        }) if above_argb.is_none()
+                            && new_text_prep.is_none()
+                            && pixels.len() >= w * h =>
+                        {
+                            Some(*pixels)
+                        }
+                        _ => None,
+                    };
                     let rgba_slice = &mut self.composite_cache_rgba[y0 * row_stride..y1 * row_stride];
                     let bgra_slice =
                         &mut self.composite_cache_bgra_premul[y0 * row_stride..y1 * row_stride];
                     let run_row = |y: usize, rgba_row: &mut [u8], bgra_row: &mut [u8]| {
                         let row_start = y * w;
+                        if let Some(top) = normal {
+                            let range = (row_start + x0)..(row_start + x1);
+                            let bytes = x0 * 4..x1 * 4;
+                            for (((&src, &dst), rgba), bgra) in top[range.clone()]
+                                .iter()
+                                .zip(&below_argb[range])
+                                .zip(rgba_row[bytes.clone()].chunks_exact_mut(4))
+                                .zip(bgra_row[bytes].chunks_exact_mut(4))
+                            {
+                                write_rgba_and_bgra_premul(
+                                    rgba,
+                                    bgra,
+                                    blend_normal_fast_argb(dst, src),
+                                );
+                            }
+                            return;
+                        }
                         let yi = y as i32;
                         for x in x0..x1 {
                             let idx = row_start + x;
@@ -4089,6 +4519,7 @@ impl LiveDocument {
                                 doc_w,
                                 doc_h,
                                 l,
+                                None,
                             ));
                         }
                     }
@@ -4161,6 +4592,7 @@ impl LiveDocument {
                     &self.layer_adjust_preview,
                     self.width,
                     self.height,
+                    self.shared_brush.as_ref(),
                 );
                 let rgba_slice = &mut self.composite_cache_rgba[y0 * row_stride..y1 * row_stride];
                 let bgra_slice =
@@ -4931,6 +5363,7 @@ impl LiveDocument {
             return false;
         }
         let effective_erase = erase || params.is_eraser;
+        self.update_brush_target(layer_id);
         let alpha_lock = self.layers[idx].alpha_lock;
         let extra_mask_slices: Vec<(u32, u32, &[u8])> = assets
             .extra_masks
@@ -4960,7 +5393,13 @@ impl LiveDocument {
                 continue;
             }
             let r = (d.diameter * 0.5).max(0.5);
-            let edge = 3.5f32.max(r * softness);
+            // Smudge samples can extend beyond the preset's nominal hardness.
+            let fade = if params.smudge_enabled && !effective_erase {
+                softness.max((1.0 - d.hfade.min(d.vfade)).clamp(0.0, 1.0))
+            } else {
+                softness
+            };
+            let edge = 3.5f32.max(r * fade);
             let pad = r + edge + 2.0;
             min_x = min_x.min(d.x - pad);
             min_y = min_y.min(d.y - pad);
@@ -4977,7 +5416,14 @@ impl LiveDocument {
         self.record_tile_undo_rect(layer_id, rx0, ry0, rx1, ry1);
 
         let overlay_backdrop = if params.smudge_enabled && !effective_erase && params.smudge_overlay {
-            Some(self.composite_argb())
+            // Freeze the same visible layers for this entire batch. Include a
+            // one-texel halo for the bilinear neighbours at the brush edge.
+            let x0 = rx0.saturating_sub(1).clamp(0, w as i32) as usize;
+            let y0 = ry0.saturating_sub(1).clamp(0, h as i32) as usize;
+            let x1 = rx1.saturating_add(1).clamp(0, w as i32) as usize;
+            let y1 = ry1.saturating_add(1).clamp(0, h as i32) as usize;
+            let patch = self.composite_argb_region(x0, y0, x1, y1);
+            Some(move |x: usize, y: usize| patch[(y - y0) * (x1 - x0) + (x - x0)])
         } else {
             None
         };
@@ -4995,8 +5441,10 @@ impl LiveDocument {
                 dulling: params.smudge_dulling,
                 overlay: params.smudge_overlay,
             };
-            let pixels = self.layers[idx].pixels_mut_raw();
-            cpu_brush_draw_smudge(
+            let pixels = SharedBrush::target(
+                &mut self.shared_brush, &mut self.layers[idx], self.brush_preview.is_some(),
+            );
+            cpu_brush_draw_smudge_ex(
                 pixels,
                 w,
                 h,
@@ -5009,7 +5457,7 @@ impl LiveDocument {
                 sel,
                 &extras,
                 smudge_params,
-                overlay_backdrop.as_deref(),
+                overlay_backdrop,
                 state_ref,
             )
         } else if use_wash {
@@ -5020,7 +5468,9 @@ impl LiveDocument {
             {
                 let rec = self.tile_undo_recorder.as_mut().unwrap();
                 rec.ensure_wash_alpha16_tiles();
-                let pixels = self.layers[idx].pixels_mut_raw();
+                let pixels = SharedBrush::target(
+                    &mut self.shared_brush, &mut self.layers[idx], self.brush_preview.is_some(),
+                );
                 cpu_brush_draw_dabs_wash_ex(
                     pixels,
                     w,
@@ -5072,7 +5522,9 @@ impl LiveDocument {
                 )
             }
         } else {
-            let pixels = self.layers[idx].pixels_mut_raw();
+            let pixels = SharedBrush::target(
+                &mut self.shared_brush, &mut self.layers[idx], self.brush_preview.is_some(),
+            );
             cpu_brush_draw_dabs_buildup_ex(
                 pixels,
                 w,
@@ -5153,6 +5605,7 @@ impl LiveDocument {
             return false;
         }
         let effective_erase = erase || params.is_eraser;
+        self.update_brush_target(layer_id);
         let alpha_lock = self.layers[idx].alpha_lock;
         let extra_mask_slices: Vec<(u32, u32, &[u8])> = assets
             .extra_masks
@@ -5211,7 +5664,9 @@ impl LiveDocument {
         {
             let rec = self.tile_undo_recorder.as_mut().unwrap();
             rec.ensure_wash_tiles();
-            let pixels = self.layers[idx].pixels_mut_raw();
+            let pixels = SharedBrush::target(
+                &mut self.shared_brush, &mut self.layers[idx], self.brush_preview.is_some(),
+            );
             cpu_brush_draw_points_wash_ex(
                 pixels,
                 w,
@@ -5234,7 +5689,9 @@ impl LiveDocument {
                 rec,
             )
         } else {
-            let pixels = self.layers[idx].pixels_mut_raw();
+            let pixels = SharedBrush::target(
+                &mut self.shared_brush, &mut self.layers[idx], self.brush_preview.is_some(),
+            );
             cpu_brush_draw_points_ex(
                 pixels,
                 w,
@@ -5313,6 +5770,7 @@ impl LiveDocument {
         if self.layers[idx].locked {
             return false;
         }
+        self.update_brush_target(layer_id);
         let alpha_lock = self.layers[idx].alpha_lock;
         let extra_mask_slices: Vec<(u32, u32, &[u8])> = assets
             .extra_masks
@@ -5386,7 +5844,9 @@ impl LiveDocument {
                 alpha_lock,
                 ..BrushRenderExtras::default()
             };
-            let pixels = self.layers[idx].pixels_mut_raw();
+            let pixels = SharedBrush::target(
+                &mut self.shared_brush, &mut self.layers[idx], self.brush_preview.is_some(),
+            );
             let pass1 = cpu_brush_draw_points_ex(
                 pixels,
                 w,
@@ -5407,6 +5867,9 @@ impl LiveDocument {
                 params.screentone_softness,
                 params.screentone_shape,
                 &extras,
+            );
+            let pixels = SharedBrush::target(
+                &mut self.shared_brush, &mut self.layers[idx], self.brush_preview.is_some(),
             );
             let pass2 = cpu_brush_draw_points_ex(
                 pixels,
@@ -5523,20 +5986,23 @@ impl LiveDocument {
                 &default_extras,
             );
             if pass1 {
-                let pixels = self.layers[idx].pixels_mut_raw();
+                let mut pixels = SharedBrush::target(
+                    &mut self.shared_brush, &mut self.layers[idx], self.brush_preview.is_some(),
+                );
                 let cw = w as usize;
                 let bw_u = bw as usize;
                 for ly in 0..(bh as usize) {
                     let gy = ry0 as usize + ly;
                     let row_dst = gy * cw + (rx0 as usize);
                     let row_src = ly * bw_u;
+                    let row = pixels.row(gy, cw);
                     for lx in 0..bw_u {
                         let s = scratch[row_src + lx];
                         let sa = (s >> 24) & 0xff;
                         if sa != 0 {
                             let dst_idx = row_dst + lx;
-                            pixels[dst_idx] = blend_brush_pixel(
-                                pixels[dst_idx],
+                            row[rx0 as usize + lx] = blend_brush_pixel(
+                                row[rx0 as usize + lx],
                                 s,
                                 (sa as f32) / 255.0,
                                 extras.blend_mode,
@@ -8588,6 +9054,10 @@ impl LiveDocument {
 
 enum LayerPixelSource<'a> {
     Direct(&'a [u32]),
+    Rows {
+        pixels: &'a [u32],
+        rows: &'a [Vec<u32>],
+    },
     AdjustOffset {
         pixels: &'a [u32],
         overflow: Option<&'a LayerOverflowBuffer>,
@@ -8609,6 +9079,12 @@ impl<'a> LayerPixelSource<'a> {
     fn sample(&self, x: i32, y: i32, index: usize) -> u32 {
         match *self {
             LayerPixelSource::Direct(pixels) => pixels.get(index).copied().unwrap_or(0),
+            LayerPixelSource::Rows { pixels, rows } => rows
+                .get(y as usize)
+                .and_then(|row| row.get(x as usize))
+                .or_else(|| pixels.get(index))
+                .copied()
+                .unwrap_or(0),
             LayerPixelSource::AdjustOffset {
                 pixels,
                 overflow,
@@ -10657,6 +11133,107 @@ pub fn symmetry_guide_lines(
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn hover_copy_tracks_the_selected_shared_pixels_without_pinning_them() {
+        // Queue the worker until all pointer and snapshot transitions are done.
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let discarded = pool.install(|| {
+            let mut doc = LiveDocument::new("hover", 4096, 4096, 0);
+            assert!(doc.hover_brush_copy().is_none());
+            let original = doc.layers[1].pixels.clone();
+            let revision = doc.pixel_revision;
+            let spare = doc.hover_brush_copy().unwrap();
+            assert!(Arc::ptr_eq(&spare, &doc.hover_brush_copy().unwrap()));
+            assert!(spare.ready.get().is_none());
+            assert_eq!(Arc::strong_count(&original), 2);
+            assert_eq!(doc.pixel_revision, revision);
+            assert!(doc.shared_brush.is_none());
+
+            doc.selected_layer_id = doc.layers[0].id.clone();
+            let background = doc.layers[0].pixels.clone();
+            let other = doc.hover_brush_copy().unwrap();
+            assert!(!Arc::ptr_eq(&spare, &other));
+            assert!(Arc::ptr_eq(&background, &other.source.upgrade().unwrap()));
+            drop(background);
+            drop(other);
+            doc.selected_layer_id = doc.layers[1].id.clone();
+            drop(original);
+            assert!(doc.hover_brush_copy().is_none());
+            let data = doc.layers[1].pixels.as_ptr();
+            doc.layers[1].pixels_mut_raw()[0] = 0xff66_7788;
+            assert_eq!(data, doc.layers[1].pixels.as_ptr());
+            assert!(spare.source.upgrade().is_none());
+            spare
+        });
+        // Explicitly try the abandoned job too, even if it has not run yet.
+        discarded.prepare();
+        assert!(discarded.ready.get().is_none());
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_prepared_brush_copy_is_reusable_only_for_the_same_snapshot() {
+        let mut doc = LiveDocument::new("copy", 1024, 1024, 0);
+        let id = doc.selected_layer_id.clone();
+        let snapshot = doc.layers[1].pixels.clone();
+        let copy = doc.brush_copy(&snapshot);
+        copy.prepare();
+        doc.prepare_shared_brush(&id);
+        let shared = doc.shared_brush.as_mut().unwrap();
+        assert!(Arc::ptr_eq(&copy, &shared.copy));
+        shared.rows[100] = vec![0xff00_1234; 1024];
+        doc.finish_shared_brush();
+        assert_eq!(doc.layers[1].pixels[102400], 0xff00_1234);
+        assert_eq!(snapshot[102400], 0);
+        let next = doc.layers[1].pixels.clone();
+        let fresh = doc.brush_copy(&next);
+        assert!(!Arc::ptr_eq(&copy, &fresh));
+        assert!(Arc::ptr_eq(&next, &fresh.source.upgrade().unwrap()));
+        assert!(fresh.ready.get().is_none());
+    }
+
+    #[test]
+    fn top_normal_layer_matches_generic_cached_composition_in_both_formats() {
+        let (w, h) = (257, 73);
+        let mut doc = LiveDocument::new("normal", w, h, 0);
+        for (i, pixel) in doc.layers[0].pixels_mut().iter_mut().enumerate() {
+            *pixel = (i as u32).wrapping_mul(0x91f1_742d);
+        }
+        doc.invalidate_tier_cache();
+        doc.mark_full_dirty();
+        doc.ensure_composite_cache_rgba();
+        assert!(doc.tier_cache.valid);
+        for (x0, y0, x1, y1) in [(0, 0, w, h), (13, 9, 170, 37), (w - 1, h - 1, w, h)] {
+            let pixels = doc.layers[1].pixels_mut_raw();
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = (y * w + x) as usize;
+                    pixels[i] ^= ((i + 1) as u32).wrapping_mul(0xd94b_5ac1);
+                }
+            }
+            doc.mark_dirty_rect(x0 as i32, y0 as i32, x1 as i32, y1 as i32);
+            doc.ensure_composite_cache_rgba();
+            let layer = LiveDocument::build_prepared_layer(&None, &None, w, h, &doc.layers[1], None);
+            // The cached path preserves RGB hidden under a transparent base.
+            for (i, &background) in doc.tier_cache.below_argb.iter().enumerate() {
+                let (argb, _) = composite_single_layer(
+                    &layer,
+                    (i as u32 % w) as i32,
+                    (i as u32 / w) as i32,
+                    i,
+                    background,
+                    doc.tier_cache.below_clip_alpha[i],
+                );
+                let (mut rgba, mut bgra) = ([0; 4], [0; 4]);
+                write_rgba_and_bgra_premul(&mut rgba, &mut bgra, argb);
+                let at = i * 4..i * 4 + 4;
+                assert_eq!(doc.composite_cache_rgba[at.clone()], rgba, "RGBA at {i}");
+                assert_eq!(doc.composite_cache_bgra_premul[at], bgra, "BGRA at {i}");
+            }
+        }
+    }
 
     #[test]
     fn brush_sized_dirty_regions_stay_local_and_match_full_presentation() {

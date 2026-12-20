@@ -64,7 +64,7 @@
 #### 跨平台原生架构与输入设备
 - **桌面端正式发行**：
   - **macOS** (`arm64` / `x64`)：SwiftUI 原生界面 + Metal (`CAMetalLayer`) + `CADisplayLink` 高刷自适应画布，直连 `NSEvent` 数位板压感、悬停、擦除端与笔杆旋转。
-  - **Windows** (`x64` / `arm64`)：WinUI 3 原生界面 + Direct3D 11 / Direct2D 1.1 SwapChain 独立高刷渲染线程与 `WM_POINTER` 高精度数位笔输入，提供用户级 `.msi` 安装程序与 `.zip` 便携包。
+  - **Windows** (`x64` / `arm64`)：WinUI 3 原生界面 + Direct3D 11 / Direct2D 1.1 SwapChain 独立高刷渲染线程与 Wintab 直读数位笔输入，驱动或设备不可用时自动使用原有的 `WM_POINTER` 路径，提供用户级 `.msi` 安装程序与 `.zip` 便携包。
   - **Linux 三套 UI 版本** (`x64` / `arm64`，均提供 `.deb` 与 `.tar.gz`)：
     - **GTK 4 / libadwaita (`-gtk(gnome)`)**：零额外依赖 OpenGL/GLES GPU 画布（GLArea 视口裁剪 + 增量 GPU Mipmap）、Cairo Mipmap 缓存回退、Wayland GL 渲染优先与 XInput2 压感；
     - **Qt 6 Quick / QML (`-qt(kde)`)**：原生 Qt 6 后端与全套 10 个原生视图，GPU 优先 Qt 6 RHI Scene Graph 高刷画布（`QPainter` 自动无感回退）、KDE Breeze 自动主题，零 GTK 运行时依赖；
@@ -76,7 +76,8 @@
 #### Clean-room 笔刷引擎与笔触操控
 - **洁净室笔触数学内核**：支持 Wash / BuildUp 涂覆模式、亚像素超采样解析笔尖遮罩、Fritsch-Carlson PCHIP C¹ 半径插值、**11 通道传感器动力学**（压感/速度/倾角/笔杆旋转等）与全端原生图形化**三次样条曲线编辑器**。
 - **丰富的笔刷表现力**：支持**双笔尖动态遮罩（Masked Brush）**、**无缝纸张纹理（`.pat` / 位图）**、HSV 色彩抖动、网点（Screentone）、**27 种笔刷级混合模式**、**厚涂混色（Color Smudge）**以及多帧 `.gih` / RGBA 彩色印章笔尖。
-- **实时流线、防抖与虚拟压感**：画笔工具栏默认提供**实时笔触流线**与**虚拟压感**双开关联动控件（鼠标/手指可依停留时间与速度估算笔压，数位笔保持硬件压感），并支持画布拖拽实时调笔刷大小。
+- **实时防抖**支持 0–100% 连续调节。拖动可微调到 1%，滚轮每格调整 4 个百分点。从零开始滚动 5 格为 20%，13 格为 52%。落笔即显示当前笔尖，新采样只修正尚未定形的线段。防抖和流线可以单独开启，也能共用一次轨迹拟合。
+- **虚拟压感**根据鼠标或手指的停留时间与速度估算笔压，数位笔保留硬件压感。可在画布上拖动调节笔刷大小。
 - **广泛笔刷格式兼容**：内置 11 支 `.mrb` 笔刷；原生读写 `.mrb`，并支持直接导入 **Photoshop `.abr`**、**Krita `.kpp` / `.bundle`**（含 `.gbr` / `.gih` / `.pat`）与 **MyPaint `.myb`**，商店另提供 275 支免费 CC-0 官方笔刷包。
 
 #### 专业绘图工具箱、可绘制 3D 图层与工作流
@@ -180,6 +181,29 @@
   - **Qt 6 目标 (`linux-qt`)**：需安装 Qt 6 Quick / QML 与 CMake/Ninja 开发依赖；**MD3E 目标 (`linux-md3e`)** 需安装 Vulkan/Wayland/X11 开发库。
 - **Web 目标额外依赖**：`rustup target add wasm32-unknown-unknown` 及与 `Cargo.lock` 同版本的 `wasm-bindgen-cli`
 
+#### 构建 Windows 原生版
+
+在仓库根目录用 PowerShell 运行下列命令。脚本以 `Cargo.toml` 固定的 Bern 版本为基础，在 `target/bern-windows` 中单独构建带启动优化和手势卸载修复的生成器。脚本不替换全局 CLI，也不修改 Cargo 检出的 Bern 源码。
+
+```powershell
+.\tools\windows\build.ps1                 # Release
+.\tools\windows\build.ps1 -Action package # MSI 和 ZIP
+```
+
+Windows 的 MSI 和 ZIP 同时包含两套原生前端。程序优先使用 WinUI 3，只有已安装的和系统内置的 Windows App Runtime 2 均不可用时才自动回退到系统 XAML Islands。脚本启用 `BERN_WINDOWS_STARTUP=parallel`，让引擎与 WinUI 3 并行初始化。主窗口和原生控件始终由界面线程创建。文件激活和系统 XAML 回退保留同步启动顺序。开发测试可在单个进程中设置 `BERN_APP_RUNTIME=none` 来验证回退。
+
+画布通过系统目录中的 `Wintab32.dll` 批量读取坐标、压感、时间戳及驱动支持的倾斜和旋转。没有兼容设备时仍可使用 Windows 笔输入、鼠标和触摸。驱动断开或窗口失焦会结束当前笔画。可在 Visual Studio 开发者命令提示符运行 [Wintab 测试](crates/misa-rin-core/tests/wintab_win32.cpp)，编译命令见文件头。
+
+#### 复测首墨与连续绘制
+
+在仓库根目录设置 `MISARIN_INK_CSV` 和 `MISARIN_DRAG_CSV` 为两个可写的 CSV 文件路径，然后运行以下测试。省略环境变量时只运行较短的正确性测试。
+
+```sh
+cargo test --locked --release -p misa-rin-core --test stabilizer_ink -- --test-threads=1
+```
+
+首墨测试逐档检查画笔、零压落笔、鼠标与虚拟压感，并分别打开和关闭流线。计时从原生输入接口开始，到返回包含笔迹的 BGRA 像素为止。连续绘制测试按 120–1000 Hz 输入重放，并检查逐帧预览、撤销和最终图层的一致性。两项测试均不包含显示器刷新时间。
+
 #### 安装 `bern-cli` 并构建运行
 
 ```bash
@@ -202,7 +226,7 @@ bern run                    # 或 bern run --target macos-md3e / linux-qt / linu
 bern build --release
 
 # 6. 生成目标平台的发行安装包（输出至 target/bern/dist/）
-bern package --target macos # 或 windows / linux / linux-qt / linux-md3e / ios / web
+bern package --target macos # 或 linux / linux-qt / linux-md3e / ios / web
 ```
 
 #### 对照数位笔与虚拟压感
@@ -258,7 +282,7 @@ MisaRin2 also embraces a **lean core + sandboxed plugin ecosystem** architecture
 #### Native Cross-Platform Architecture & Stylus Support
 - **Desktop Releases**:
   - **macOS** (`arm64` / `x64`): Native SwiftUI chrome + Metal (`CAMetalLayer`) + `CADisplayLink` adaptive-refresh canvas with direct `NSEvent` stylus pressure, hover, eraser, and barrel rotation input.
-  - **Windows** (`x64` / `arm64`): Native WinUI 3 chrome + dedicated Direct3D 11 / Direct2D 1.1 SwapChain render thread with high-precision `WM_POINTER` pen input, distributed as per-user `.msi` installers and portable `.zip` archives.
+  - **Windows** (`x64` / `arm64`): Native WinUI 3 with a dedicated Direct3D 11 / Direct2D 1.1 SwapChain render thread with direct Wintab pen input and automatic fallback to the existing `WM_POINTER` path, distributed as per-user `.msi` installers and portable `.zip` archives.
   - **Linux — Three Official UI Editions** (`x64` / `arm64`, `.deb` & `.tar.gz`):
     - **GTK 4 / libadwaita (`-gtk(gnome)`)**: Zero-dependency OpenGL/GLES GPU canvas (cropped GLArea + incremental GPU mipmaps), Cairo fallback mipmap cache, Wayland GL preference, and XInput2 tablet pressure;
     - **Qt 6 Quick / QML (`-qt(kde)`)**: Native Qt 6 backend with all 10 native views, GPU-first Qt 6 RHI Scene Graph high-refresh canvas (automatic `QPainter` CPU fallback), KDE Breeze theming, and zero GTK runtime dependency;
@@ -270,7 +294,8 @@ MisaRin2 also embraces a **lean core + sandboxed plugin ecosystem** architecture
 #### Clean-Room Brush Engine & Stroke Control
 - **Clean-Room Brush Math Core**: Wash and BuildUp modes, subpixel-supersampled analytic masks, Fritsch-Carlson PCHIP C¹ radius interpolation, **11-channel sensor dynamics** (pressure, speed, tilt, barrel rotation, etc.), and a native **cubic spline curve editor** across all backends.
 - **Expressive Brush Features**: Dual-tip **Masked Brush**, seamless **paper textures (`.pat` / bitmaps)**, HSV color jitter, screentone, **27 per-brush blend modes**, **Color Smudge impasto blending**, and multi-frame `.gih` / RGBA color tips.
-- **Live Streamline, Stabilizer & Virtual Pressure**: The brush toolbar includes a paired **Flow (Live Streamline)** + **Pressure (Virtual Pressure)** toggle (estimating mouse/finger pressure from dwell time and speed while preserving native stylus pressure), plus canvas-drag brush resizing.
+- **Live stabilization** supports every integer percentage from 0 to 100. Drag for fine adjustment or scroll by four percentage points per step. From zero, five steps reach 20% and thirteen reach 52%. The first contact draws immediately. Later samples can revise the trailing section. Streamline works independently or shares one fit with the stabilizer.
+- **Virtual pressure** estimates mouse and finger pressure from dwell time and speed while retaining hardware stylus pressure. Drag on the canvas to resize the brush.
 - **Broad Brush Ecosystem**: Ships with 11 built-in `.mrb` presets, native `.mrb` read/write, and direct import for **Photoshop `.abr`**, **Krita `.kpp` / `.bundle`** (including `.gbr` / `.gih` / `.pat`), and **MyPaint `.myb`**, plus 275 free CC-0 brushes in the official plugin store.
 
 #### Complete Illustration Toolset, Paintable 3D Layers & Workflow
@@ -374,6 +399,29 @@ See [`docs/FEATURE_PARITY.md`](docs/FEATURE_PARITY.md) for the detailed feature 
   - **Qt 6 target (`linux-qt`)**: Qt 6 Quick / QML and CMake/Ninja dev packages; **MD3E target (`linux-md3e`)**: Vulkan / Wayland / X11 dev libraries.
 - **Web target extras**: `rustup target add wasm32-unknown-unknown` and `wasm-bindgen-cli` matching the version in `Cargo.lock`
 
+#### Build the native Windows app
+
+From the repository root, run these commands in PowerShell. The script builds a private generator in `target/bern-windows` from the Bern revision pinned in `Cargo.toml`, with the startup optimization and gesture unload fix. It leaves the installed CLI and Cargo checkout untouched.
+
+```powershell
+.\tools\windows\build.ps1                 # Release
+.\tools\windows\build.ps1 -Action package # MSI and ZIP
+```
+
+The Windows MSI and ZIP include both native frontends. The app prefers WinUI 3 and falls back to system XAML Islands when neither an installed nor an inbox Windows App Runtime 2 is available. The script enables `BERN_WINDOWS_STARTUP=parallel` to initialize the engine alongside WinUI 3. The UI thread creates the window and all native controls. File activation and the system XAML fallback keep their synchronous startup order. To test fallback, set `BERN_APP_RUNTIME=none` for a single process.
+
+The canvas reads positions, pressure, timestamps and supported tilt and rotation in batches from the system `Wintab32.dll`. Windows pen, mouse and touch input remain available without a compatible tablet. Disconnecting or losing focus ends an active stroke. The [Wintab tests](crates/misa-rin-core/tests/wintab_win32.cpp) include build instructions for the Visual Studio Developer Command Prompt.
+
+#### Measure first ink and continuous drawing
+
+Set `MISARIN_INK_CSV` and `MISARIN_DRAG_CSV` to two writable CSV paths and run this test from the repository root. Without those variables the test runs shorter correctness checks.
+
+```sh
+cargo test --locked --release -p misa-rin-core --test stabilizer_ink -- --test-threads=1
+```
+
+The first-ink test exercises every percentage with pen, zero-pressure contact, mouse and virtual pressure, with Streamline both on and off. It measures the time from the native input call to the return of BGRA pixels containing ink. The drag test replays 120–1000 Hz input and checks preview reversibility, undo and final layer consistency. Neither test includes display refresh time.
+
 #### Install `bern-cli`, Build, and Package
 
 ```bash
@@ -396,7 +444,7 @@ bern run                    # or bern run --target macos-md3e / linux-qt / linux
 bern build --release
 
 # 6. Create distributable packages (output in target/bern/dist/)
-bern package --target macos # or windows / linux / linux-qt / linux-md3e / ios / web
+bern package --target macos # or linux / linux-qt / linux-md3e / ios / web
 ```
 
 #### Compare Stylus and Virtual Pressure

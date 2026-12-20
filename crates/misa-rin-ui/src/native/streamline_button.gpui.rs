@@ -68,13 +68,13 @@ thread_local! {
     static ANIM_STATE: RefCell<DualAnimState> = RefCell::new(DualAnimState::default());
 }
 
-fn gray(v: u8) -> gpui::Rgba {
-    let f = f32::from(v) / 255.0;
+// GPUI exposes a small set of resolved theme colors, without a role lookup.
+fn mix(a: gpui::Rgba, b: gpui::Rgba, t: f32) -> gpui::Rgba {
     gpui::Rgba {
-        r: f,
-        g: f,
-        b: f,
-        a: 1.0,
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
     }
 }
 
@@ -86,11 +86,7 @@ struct SwitchTooltipView {
 
 impl gpui::Render for SwitchTooltipView {
     fn render(&mut self, _window: &mut gpui::Window, _cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-        let bg = if self.theme.dark {
-            gpui::rgba(0x2b2b_2fff)
-        } else {
-            gpui::rgba(0xf8f8_faff)
-        };
+        let bg = self.theme.surface;
         gpui::div()
             .occlude()
             .flex()
@@ -132,7 +128,7 @@ fn paint_stroke_preview(
     t: f64,
     pressure: bool,
     width: f64,
-    dark: bool,
+    theme: Theme,
 ) {
     let bw = f32::from(bounds.size.width) as f64;
     let bh = f32::from(bounds.size.height) as f64;
@@ -167,12 +163,9 @@ fn paint_stroke_preview(
     }
     builder.close();
     if let Ok(path) = builder.build() {
-        let tone = if dark {
-            (150.0 + 82.0 * t).round().clamp(0.0, 255.0) as u8
-        } else {
-            (120.0 - 82.0 * t).round().clamp(0.0, 255.0) as u8
-        };
-        window.paint_path(path, gray(tone));
+        let mut ink = theme.text_primary;
+        ink.a *= 0.68 + 0.32 * t as f32;
+        window.paint_path(path, ink);
     }
 
     // Vertical divider before the On/Off status column
@@ -183,7 +176,7 @@ fn paint_stroke_preview(
         ),
         size: gpui::size(gpui::px(1.0), gpui::px(18.0)),
     };
-    window.paint_quad(gpui::fill(div_bounds, if dark { gray(0x52) } else { gray(0xc4) }));
+    window.paint_quad(gpui::fill(div_bounds, theme.border));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -210,7 +203,6 @@ fn stroke_switch(
     });
 
     let width_f64 = f64::from(width);
-    let dark = theme.dark;
     let preview_canvas = gpui::canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
@@ -222,7 +214,7 @@ fn stroke_switch(
                     st.streamline.sample()
                 }
             });
-            paint_stroke_preview(window, bounds, t, pressure, width_f64, dark);
+            paint_stroke_preview(window, bounds, t, pressure, width_f64, theme);
             if running {
                 window.request_animation_frame();
             }
@@ -233,30 +225,13 @@ fn stroke_switch(
     .size_full();
 
     let status_text = if on { on_text } else { off_text };
-    let (bg, border, hover_bg, hover_border, active_bg, active_border, caption_color, status_color) =
-        if dark {
-            (
-                gray(0x28),
-                gray(0x56),
-                gray(0x30),
-                gray(0x8c),
-                gray(0x39),
-                gray(0xec),
-                gray(0xbc),
-                if on { gray(0xec) } else { gray(0xbc) },
-            )
-        } else {
-            (
-                gray(0xf0),
-                gray(0xc2),
-                gray(0xe5),
-                gray(0x96),
-                gray(0xd9),
-                gray(0x4a),
-                gray(0x48),
-                if on { gray(0x18) } else { gray(0x5c) },
-            )
-        };
+    let bg = mix(theme.surface, theme.border, 0.24);
+    let hover_bg = mix(theme.surface, theme.border, 0.46);
+    let active_bg = mix(theme.surface, theme.border, 0.60);
+    let mut status_color = theme.text_primary;
+    if !on {
+        status_color.a *= 0.8;
+    }
 
     gpui::div()
         .id(id)
@@ -270,10 +245,10 @@ fn stroke_switch(
         .rounded(gpui::px(2.0))
         .bg(bg)
         .border_1()
-        .border_color(border)
+        .border_color(theme.border)
         .cursor_pointer()
-        .hover(move |s| s.bg(hover_bg).border_color(hover_border))
-        .active(move |s| s.bg(active_bg).border_color(active_border))
+        .hover(move |s| s.bg(hover_bg).border_color(theme.text_secondary))
+        .active(move |s| s.bg(active_bg).border_color(theme.text_primary))
         .on_click(move |_, _, _| {
             (set)(!on);
         })
@@ -287,7 +262,7 @@ fn stroke_switch(
             gpui::div()
                 .pl(gpui::px(5.0))
                 .text_size(gpui::px(12.0))
-                .text_color(caption_color)
+                .text_color(theme.text_primary)
                 .whitespace_nowrap()
                 .child(caption),
         )

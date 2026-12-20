@@ -770,6 +770,12 @@ public:
     }
 
     ~CanvasSurfaceItem() override {
+        m_hoverValid = false;
+        setKeepMouseGrab(false);
+        if (m_lastCursorShape != Qt::ArrowCursor) {
+            m_lastCursorShape = Qt::ArrowCursor;
+            setCursor(QCursor(Qt::ArrowCursor));
+        }
         if (m_timer) {
             m_timer->stop();
         }
@@ -795,7 +801,8 @@ public:
         bool stylusPressure,
         bool blockUiTouchWhileDrawing,
         double darkBrightness,
-        int64_t filterMode
+        int64_t filterMode,
+        bool modalOpen
     ) {
         bool dirty = (m_lastPropRevision == -1);
         if (dark != m_isDark) {
@@ -805,6 +812,19 @@ public:
         m_touchDrawingEnabled = touchDraw;
         m_stylusPressureEnabled = stylusPressure;
         m_blockUiTouchWhileDrawing = blockUiTouchWhileDrawing;
+        if (modalOpen != m_modalOpen) {
+            m_modalOpen = modalOpen;
+            if (m_modalOpen) {
+                m_hoverValid = false;
+                m_spacePressed = false;
+                m_middlePanning = false;
+                if (!m_pointerDown && !m_tabletActive) {
+                    setKeepMouseGrab(false);
+                }
+                dirty = true;
+            }
+            UpdateCursor();
+        }
 
         if (std::fabs(darkBrightness - m_lastPropDarkBrightness) > 1e-6) {
             m_lastPropDarkBrightness = darkBrightness;
@@ -2141,6 +2161,11 @@ protected:
         if (change == ItemSceneChange) {
             AttachWindowFilter(value.window);
             if (!value.window) {
+                m_hoverValid = false;
+                m_spacePressed = false;
+                m_middlePanning = false;
+                setKeepMouseGrab(false);
+                UpdateCursor();
                 misarin_bridge_reset_frame_clock();
             } else {
                 SyncChildLayerGeometries();
@@ -2154,17 +2179,18 @@ protected:
                 m_outerTouchGestureBlocked = false;
                 m_suppressSynthMouseUntilMs = 0;
                 m_tabletProximity = false;
+                m_hoverValid = false;
                 if (m_tabletCancelled) {
                     CommitInterruptedFreehandStroke(kDevStylus);
                 }
-                if (m_spacePressed) {
+                if (m_spacePressed || m_middlePanning) {
                     m_spacePressed = false;
                     m_middlePanning = false;
-                    if (!m_pointerDown && !m_tabletActive) {
-                        setKeepMouseGrab(false);
-                    }
-                    UpdateCursor();
                 }
+                if (!m_pointerDown && !m_tabletActive) {
+                    setKeepMouseGrab(false);
+                }
+                UpdateCursor();
             } else {
                 SyncChildLayerGeometries();
                 misarin_bridge_reset_frame_clock();
@@ -2187,16 +2213,19 @@ protected:
 
     void focusOutEvent(QFocusEvent* event) override {
         QQuickItem::focusOutEvent(event);
+        bool hadHover = m_hoverValid;
+        bool hadSpace = m_spacePressed || m_middlePanning;
+        m_hoverValid = false;
+        m_spacePressed = false;
+        m_middlePanning = false;
         if (m_tabletCancelled) {
             CommitInterruptedFreehandStroke(kDevStylus);
         }
-        if (m_spacePressed) {
-            m_spacePressed = false;
-            m_middlePanning = false;
-            if (!m_pointerDown && !m_tabletActive) {
-                setKeepMouseGrab(false);
-            }
-            UpdateCursor();
+        if (!m_pointerDown && !m_tabletActive) {
+            setKeepMouseGrab(false);
+        }
+        UpdateCursor();
+        if (hadHover || hadSpace) {
             m_renderDirty = true;
             RequestFrame();
         }
@@ -2268,11 +2297,25 @@ protected:
 
     void hoverEnterEvent(QHoverEvent* event) override {
         if (!event) return;
+        if (m_modalOpen) {
+            m_hoverValid = false;
+            UpdateCursor();
+            return;
+        }
         HandleHoverMove(event->position(), event->modifiers(), event->timestamp());
     }
 
     void hoverMoveEvent(QHoverEvent* event) override {
         if (!event) return;
+        if (m_modalOpen) {
+            if (m_hoverValid) {
+                m_hoverValid = false;
+                m_renderDirty = true;
+                RequestFrame();
+            }
+            UpdateCursor();
+            return;
+        }
         if (m_tabletActive || m_touchActive) return;
         HandleHoverMove(event->position(), event->modifiers(), event->timestamp());
     }
@@ -2285,6 +2328,7 @@ protected:
             ArmUiTouchGuardCooldown();
         }
         if (!m_pointerDown && !m_middlePanning && !m_toolPanning && !m_toolRotating && !m_tabletActive) {
+            setKeepMouseGrab(false);
             int32_t changed = misarin_bridge_pointer_event(
                 kPtrCancel, 0.0, 0.0, 0.0, 0.0, 0.0, kDevMouse, 0, NowMs()
             );
@@ -2296,6 +2340,7 @@ protected:
             m_renderDirty = true;
             RequestFrame();
         }
+        UpdateCursor();
     }
 
     void mousePressEvent(QMouseEvent* event) override {
@@ -4998,7 +5043,9 @@ private:
         m_lastTextHoverCursor = m_textPreview.hoverCursor;
 
         Qt::CursorShape shape = Qt::ArrowCursor;
-        if (m_middlePanning || m_toolPanning) {
+        if (m_modalOpen) {
+            shape = Qt::ArrowCursor;
+        } else if (m_middlePanning || m_toolPanning) {
             shape = Qt::ClosedHandCursor;
         } else if (m_spacePressed || m_cursorKind == QStringLiteral("hand")) {
             shape = Qt::OpenHandCursor;
@@ -5020,7 +5067,7 @@ private:
                    m_cursorKind == QStringLiteral("wand")) {
             shape = Qt::CrossCursor;
         } else if (m_cursorKind == QStringLiteral("brush")) {
-            shape = Qt::BlankCursor;
+            shape = (m_hoverValid && !m_modalOpen) ? Qt::BlankCursor : Qt::ArrowCursor;
         }
 
         if (shape != m_lastCursorShape) {
@@ -5394,6 +5441,7 @@ private:
 
     // Cursor & IME state
     Qt::CursorShape m_lastCursorShape = Qt::ArrowCursor;
+    bool m_modalOpen = false;
     bool m_lastHoverInTextBounds = false;
     QString m_lastTextHoverCursor = QStringLiteral("ibeam");
     bool m_lastTextEditingActive = false;
@@ -5514,7 +5562,8 @@ inline QQuickItem* build(Props const& props, Actions const& actions, Theme const
             props.stylus_pressure_enabled(),
             props.block_ui_touch_while_drawing(),
             props.dark_brightness(),
-            props.canvas_filter_mode()
+            props.canvas_filter_mode(),
+            props.modal_open()
         );
     });
 

@@ -13,8 +13,9 @@ use misa_rin_engine::cpu_brush::{
     cpu_brush_sample_segment_points_with_residual, BrushDab, BrushRenderExtras, FlatBrushWashStore,
     MaskedBrushTip, PatternTexture, SmudgeBrushParams, SmudgeStrokeState, StampPoint,
 };
-use misa_rin_formats::brush_library::{BrushPreset, BrushShape, BrushShapeLibrary};
-use misa_rin_formats::pattern_library::BrushPatternLibrary;
+use misa_rin_formats::brush_library::{BrushPreset, BrushShape, BrushShapeLibrary, BrushTipAsset};
+use misa_rin_formats::pattern_library::{BrushPatternAsset, BrushPatternLibrary};
+use std::sync::Arc;
 
 fn pack_alpha_soft_pair(alpha: &[u8], soft: &[u8]) -> Vec<u8> {
     let n = alpha.len().min(soft.len());
@@ -193,10 +194,51 @@ pub fn render_brush_stroke_preview_rgba(
     height: u32,
     stroke_color_argb: u32,
 ) -> Vec<u8> {
+    let stroke = prepare_stroke(preset, shape_library, pattern_library);
+    render_stroke(&stroke, width, height, stroke_color_argb)
+}
+
+/// Own just the selected resources. The media worker never needs the active core,
+/// even if the user edits or deletes the brush while its preview is rendering.
+pub(crate) struct StrokePreview {
+    preset: BrushPreset,
+    tip: Option<Arc<BrushTipAsset>>,
+    masked_tip: Option<Arc<BrushTipAsset>>,
+    pattern: Option<BrushPatternAsset>,
+    paper: Option<BrushPatternAsset>,
+}
+
+pub(crate) fn prepare_stroke(
+    preset: &BrushPreset,
+    shapes: &mut BrushShapeLibrary,
+    patterns: &BrushPatternLibrary,
+) -> StrokePreview {
+    let preset = preset.sanitized();
+    let mut tip = |id: &str| match id {
+        "" | "circle" | "triangle" | "square" | "star" => None,
+        _ => shapes.tip_asset(id, Some(128)).ok().cloned(),
+    };
+    StrokePreview {
+        tip: tip(&preset.resolved_shape_id()),
+        masked_tip: preset.masked_brush_shape_id.as_deref()
+            .filter(|_| preset.masked_brush_enabled).and_then(tip),
+        pattern: preset.pattern_id.as_deref()
+            .filter(|_| preset.pattern_enabled).and_then(|id| patterns.asset(id)),
+        paper: if preset.pattern_enabled { patterns.asset("paper_fine") } else { None },
+        preset,
+    }
+}
+
+pub(crate) fn render_stroke(
+    stroke: &StrokePreview,
+    width: u32,
+    height: u32,
+    stroke_color_argb: u32,
+) -> Vec<u8> {
     if width == 0 || height == 0 {
         return Vec::new();
     }
-    let sanitized = preset.sanitized();
+    let sanitized = &stroke.preset;
     let w = width as f32;
     let h = height as f32;
     let scale = (h / 24.0).clamp(1.0, 3.0);
@@ -217,41 +259,25 @@ pub fn render_brush_stroke_preview_rgba(
     let mut custom_rgba_tip: Option<(u32, u32, Vec<u32>)> = None;
     let mut custom_extra_masks: Vec<(u32, u32, Vec<u8>)> = Vec::new();
     let mut frame_selection_mode: u32 = 0;
-    {
-        let sid = sanitized.resolved_shape_id();
-        if !matches!(sid.as_str(), "circle" | "triangle" | "square" | "star") {
-            if let Ok(r) = shape_library.load_raster(&sid, Some(128)) {
-                let packed0 = r.packed_mask();
-                if !r.extra_frames.is_empty() {
-                    custom_extra_masks.push((r.width, r.height, packed0.clone()));
-                    for (fw, fh, fa, fs) in &r.extra_frames {
-                        custom_extra_masks.push((*fw, *fh, pack_alpha_soft_pair(fa, fs)));
-                    }
-                    frame_selection_mode = r.frame_selection_mode;
-                }
-                if !sanitized.is_eraser {
-                    if let Some(ref rgba) = r.rgba {
-                        custom_rgba_tip = Some((r.width, r.height, rgba.clone()));
-                    }
-                }
-                custom_mask = Some((r.width, r.height, packed0));
+    if let Some(r) = stroke.tip.as_ref().and_then(|asset| asset.raster().ok()) {
+        let packed0 = r.packed_mask();
+        if !r.extra_frames.is_empty() {
+            custom_extra_masks.push((r.width, r.height, packed0.clone()));
+            for (fw, fh, fa, fs) in &r.extra_frames {
+                custom_extra_masks.push((*fw, *fh, pack_alpha_soft_pair(fa, fs)));
+            }
+            frame_selection_mode = r.frame_selection_mode;
+        }
+        if !sanitized.is_eraser {
+            if let Some(ref rgba) = r.rgba {
+                custom_rgba_tip = Some((r.width, r.height, rgba.clone()));
             }
         }
+        custom_mask = Some((r.width, r.height, packed0));
     }
-    let masked_custom_mask: Option<(u32, u32, Vec<u8>)> = if sanitized.masked_brush_enabled {
-        sanitized
-            .masked_brush_shape_id
-            .as_deref()
-            .filter(|sid| !matches!(*sid, "" | "circle" | "triangle" | "square" | "star"))
-            .and_then(|sid| {
-                shape_library
-                    .load_raster(sid, Some(128))
-                    .ok()
-                    .map(|r| (r.width, r.height, r.packed_mask()))
-            })
-    } else {
-        None
-    };
+    let masked_custom_mask = stroke.masked_tip.as_ref()
+        .and_then(|asset| asset.raster().ok())
+        .map(|r| (r.width, r.height, r.packed_mask()));
     let cm_dims = custom_mask.as_ref().map(|(cw, ch, _)| (*cw, *ch));
 
     const SEGMENTS: usize = 36;
@@ -348,10 +374,8 @@ pub fn render_brush_stroke_preview_rgba(
             None
         },
         pattern: if sanitized.pattern_enabled {
-            let pid = sanitized.pattern_id.as_deref().unwrap_or("paper_fine");
-            pattern_library
-                .get_raster(pid)
-                .or_else(|| pattern_library.get_raster("paper_fine"))
+            stroke.pattern.as_ref().and_then(BrushPatternAsset::raster)
+                .or_else(|| stroke.paper.as_ref().and_then(BrushPatternAsset::raster))
                 .map(|r| PatternTexture {
                     width: r.width,
                     height: r.height,
@@ -669,6 +693,16 @@ pub fn render_brush_tip_preview_rgba(
     size: u32,
     color_argb: u32,
 ) -> Vec<u8> {
+    let asset = shape_library.tip_asset(shape_id, Some(128)).ok().map(AsRef::as_ref);
+    render_tip(asset, shape_id, size, color_argb)
+}
+
+pub(crate) fn render_tip(
+    asset: Option<&BrushTipAsset>,
+    shape_id: &str,
+    size: u32,
+    color_argb: u32,
+) -> Vec<u8> {
     if size == 0 {
         return Vec::new();
     }
@@ -676,7 +710,7 @@ pub fn render_brush_tip_preview_rgba(
     let mut custom_mask: Option<(u32, u32, Vec<u8>)> = None;
     let mut custom_rgba_tip: Option<(u32, u32, Vec<u32>)> = None;
     if builtin_shape.is_none() {
-        if let Ok(r) = shape_library.load_raster(shape_id, Some(128)) {
+        if let Some(r) = asset.and_then(|asset| asset.raster().ok()) {
             custom_mask = Some((r.width, r.height, r.packed_mask()));
             if let Some(ref rgba) = r.rgba {
                 custom_rgba_tip = Some((r.width, r.height, rgba.clone()));

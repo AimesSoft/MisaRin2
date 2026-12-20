@@ -36,22 +36,19 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import kotlin.math.PI
-import kotlin.math.roundToInt
 import kotlin.math.sin
-
-private fun gray(byte: Int) = androidx.compose.ui.graphics.Color(byte, byte, byte)
 
 @Composable
 fun NativeContent(props: Props, actions: Actions, theme: Theme) {
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        StrokeSwitch(props, actions, pressure = false)
-        StrokeSwitch(props, actions, pressure = true)
+        StrokeSwitch(props, actions, theme, pressure = false)
+        StrokeSwitch(props, actions, theme, pressure = true)
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun StrokeSwitch(props: Props, actions: Actions, pressure: Boolean) {
+private fun StrokeSwitch(props: Props, actions: Actions, theme: Theme, pressure: Boolean) {
     val width = if (pressure) 130 else 106
     val on = if (pressure) props.virtualPressure else props.penStreamline
     val title = if (pressure) props.virtualPressureLabel else props.penStreamlineLabel
@@ -86,8 +83,8 @@ private fun StrokeSwitch(props: Props, actions: Actions, pressure: Boolean) {
             val k = 1.dp.toPx()
             val radius = CornerRadius(1.5f * k)
             val bounds = Size((width-1)*k, 27*k)
-            drawRoundRect(gray(if (pressed) 57 else if (hovered) 48 else 40), Offset(k/2,k/2), bounds, radius)
-            drawRoundRect(gray(if (pressed) 236 else if (hovered) 140 else 86), Offset(k/2,k/2), bounds, radius, style = Stroke(k))
+            drawRoundRect(theme.role(if (pressed) "selection.background" else if (hovered) "fill.strong" else "fill.subtle"), Offset(k/2,k/2), bounds, radius)
+            drawRoundRect(if (pressed) theme.textPrimary else if (hovered) theme.textSecondary else theme.border, Offset(k/2,k/2), bounds, radius, style = Stroke(k))
             val progress = t.value.toDouble()
             val path = Path()
             for (edge in 0..1) for (i in 0..56) {
@@ -100,21 +97,21 @@ private fun StrokeSwitch(props: Props, actions: Actions, pressure: Boolean) {
                 if (edge == 0 && i == 0) path.moveTo(x,yy) else path.lineTo(x,yy)
             }
             path.close()
-            drawPath(path, gray((150 + 82*progress).roundToInt()))
-            drawRect(gray(82), Offset((width-24)*k,5*k), Size(k,18*k))
+            drawPath(path, theme.textPrimary, alpha = 0.68f + 0.32f * t.value)
+            drawRect(theme.border, Offset((width-24)*k,5*k), Size(k,18*k))
         }
         BasicText(caption, Modifier.align(Alignment.CenterStart).offset(x=6.dp),
-            style=TextStyle(color=gray(188), fontSize=12.sp))
+            style=TextStyle(color=theme.textPrimary, fontSize=12.sp))
         Box(Modifier.align(Alignment.CenterEnd).size(24.dp,28.dp), contentAlignment=Alignment.Center) {
-            BasicText(status, style=TextStyle(color=gray(if (on) 236 else 188), fontSize=12.sp))
+            BasicText(status, style=TextStyle(color=theme.textPrimary.copy(alpha = if (on) 1f else 0.8f), fontSize=12.sp))
         }
         if (hintOpen) {
             val dy = with(androidx.compose.ui.platform.LocalDensity.current) { 35.dp.roundToPx() }
             Popup(Alignment.TopStart, offset=IntOffset(0,dy), onDismissRequest={ hintOpen=false },
                 properties=PopupProperties(focusable=true)) {
-                Column(Modifier.sizeIn(maxWidth=242.dp).background(gray(41), RoundedCornerShape(4.dp)).padding(10.dp)) {
-                    BasicText(title, style=TextStyle(color=gray(238),fontSize=13.sp))
-                    BasicText(hint, style=TextStyle(color=gray(208),fontSize=12.sp))
+                Column(Modifier.sizeIn(maxWidth=242.dp).background(theme.role("surface.raised"), RoundedCornerShape(4.dp)).padding(10.dp)) {
+                    BasicText(title, style=TextStyle(color=theme.textPrimary,fontSize=13.sp))
+                    BasicText(hint, style=TextStyle(color=theme.textSecondary,fontSize=12.sp))
                 }
             }
         }

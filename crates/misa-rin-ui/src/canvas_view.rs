@@ -7,7 +7,7 @@ use crate::plugin_ui::{plugin_floating_cards_overlay, plugin_floating_cards_over
 use crate::scene3d_ui::{scene3d_overlay_bar, scene3d_overlay_bar_props};
 use crate::state::StudioDraft;
 use bern::prelude::*;
-use misa_rin_protocol::misarin::{self, CanvasTool, FilterKind};
+use misa_rin_protocol::misarin::{self, CanvasTool, DialogKind, FilterKind};
 
 /// Central drawing canvas stage combining the co-located platform-native GPU
 /// `canvas_surface` view with contextual HUD strips that appear only when active.
@@ -45,6 +45,15 @@ pub fn canvas_stage(app: misarin::Client, #[session] draft: StudioDraft) -> impl
                 NativeValue(name: stylus_pressure_enabled, value: app.canvas_controls.stylus_pressure_enabled)
                 NativeValue(name: dark_brightness, value: app.preferences.dark_brightness)
                 NativeValue(name: canvas_filter_mode, value: app.preferences.canvas_filter_mode_code)
+                NativeValue(
+                    name: modal_open,
+                    value: app.active_dialog != DialogKind::None
+                        || draft.command_palette_open
+                        || app.panels.brush_wheel_open
+                        || draft.palette_dialog_open
+                        || draft.tablet_diag_open
+                        || draft.layer_rename_open,
+                )
 
                 NativeAction(
                     id: undo,

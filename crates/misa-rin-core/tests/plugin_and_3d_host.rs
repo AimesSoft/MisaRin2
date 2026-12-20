@@ -915,8 +915,20 @@ fn anime_pose_3d_plugin_preview_lighting_poses_and_bake_to_canvas() {
         native_bridge::read_viewport3d_frame("anime_pose:studio").unwrap()
     };
 
+    // Restart with the installed plugin. Its menus must work before the first
+    // studio request, and reopening must not eagerly decode the model.
+    drop(_cli_reg);
+    drop(engine);
+    let mut engine = MisaRinEngine::with_user_data_dir(Some(dir.clone()));
+    engine.bind_native_bridge();
+    let _cli_reg = engine.install_in_process_cli_host();
+    assert!(engine.state().plugins.has_menu_reference);
+    assert!(!engine.state().anime_pose.model_loaded);
+    assert_eq!(engine.state().anime_pose.studio_viewport_revision, 0);
+
     // 2. Open AnimePoseStudio modal -> renders 3D viewport frame via zero-copy viewport_3d bridge
     engine.host3d_open_anime_pose_studio().unwrap();
+    assert!(engine.state().anime_pose.model_loaded);
     assert_eq!(engine.state().active_dialog, DialogKind::AnimePoseStudio);
     assert!(
         wait_until(&mut engine, Duration::from_secs(10), |e| {

@@ -40,7 +40,7 @@ use misa_rin_protocol::misarin::{
     CubeTextObjectState, DarkThemeTone, DialogKind, ExportDialogState, ExportModeKind, FilterKind,
     FilterSessionState, FloatingCardState, NamedOption, PaletteExportFormat, PencilAction,
     PerspectiveMode, PluginModalState, PreferenceItemId, PreferencesTab, ResampleMode,
-    SelectionPenMode, SelectionShape, ShapeVariant, SprayMode, State, StrokeSliderRange,
+    SelectionPenMode, SelectionShape, ShapeVariant, ShortcutPreset, SprayMode, State, StrokeSliderRange,
     SwallowColorLineMode, SymmetryMode, TextAlign, TextOrientation, TextToolState, VectorPenMode,
     WorkspaceLayout,
 };
@@ -51,7 +51,7 @@ use crate::{
     core_state::{
         argb_to_hex, brush_preset_from_info, brush_shape_to_proto, build_bedrock_card_actions,
         build_palette_swatch, canvas_filter_mode_to_pref, create_palette_card, create_reference_card, dark_tone_to_pref,
-        layout_to_pref, linear_pos_to_int, locale_to_pref, log_pos_to_zoom,
+        layout_from_pref, layout_to_pref, linear_pos_to_int, locale_to_pref, log_pos_to_zoom,
         make_layer_from_rgba, normalize_opaque_color_argb, parse_floating_card_actions_json,
         parse_hex_argb, parse_plugin_modal_fields_json, pct_to_ratio,
         rebuild_palette_card_swatches, slider_range_to_pref, spray_mode_to_pref,
@@ -101,6 +101,10 @@ impl Drop for MisaRinEngine {
             .inner
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
+        // The native presenter retains the active core until another engine
+        // registers. Flush recorded strokes while this engine still owns the
+        // session, before a subsequent launch can read a stale action library.
+        guard.actions.flush_pending_recording_save();
         guard.flush_preferences_sync();
     }
 }
@@ -447,6 +451,14 @@ impl MisaRinEngine {
             let res = f(&mut guard);
             if res.is_ok() {
                 let doc_switched = guard.active_doc().id != prev_doc_id;
+                #[cfg(not(target_family = "wasm"))]
+                if doc_switched
+                    || guard.active_doc().selected_layer_id != prev_selected_layer_id
+                    || guard.active_doc().pixel_revision != prev_pixel_rev
+                    || !matches!(guard.active_tool, CanvasTool::Pen | CanvasTool::Eraser)
+                {
+                    guard.hover_copy = None;
+                }
                 if doc_switched {
                     let new_doc_id = guard.active_doc().id.clone();
                     guard.timelapse.on_active_doc_switched(&new_doc_id);
@@ -853,25 +865,27 @@ impl misarin::Engine for MisaRinEngine {
                 }
             }
 
-            let plugin_poll = guard.plugins.poll_background_work();
-            if plugin_poll.installed_plugins_changed {
-                guard.sync_pack_brush_localizations();
-                guard.reload_3d_plugin_hosts();
-            }
-            if !plugin_poll.pending_brush_imports.is_empty() {
-                guard.import_pending_plugin_brushes(plugin_poll.pending_brush_imports);
-                guard.sync_brush_pack_plugins();
-                changed = true;
-            } else if plugin_poll.installed_plugins_changed {
-                if guard.sync_brush_pack_plugins() > 0 {
+            if guard.appearance_tuning.feature_plugins {
+                let plugin_poll = guard.plugins.poll_background_work();
+                if plugin_poll.installed_plugins_changed {
+                    guard.sync_pack_brush_localizations();
+                    guard.reload_3d_plugin_hosts();
+                }
+                if !plugin_poll.pending_brush_imports.is_empty() {
+                    guard.import_pending_plugin_brushes(plugin_poll.pending_brush_imports);
+                    guard.sync_brush_pack_plugins();
+                    changed = true;
+                } else if plugin_poll.installed_plugins_changed {
+                    if guard.sync_brush_pack_plugins() > 0 {
+                        changed = true;
+                    }
+                }
+                if plugin_poll.state_changed {
+                    if !guard.plugins.last_notice.is_empty() {
+                        guard.status_notice = guard.plugins.last_notice.clone();
+                    }
                     changed = true;
                 }
-            }
-            if plugin_poll.state_changed {
-                if !guard.plugins.last_notice.is_empty() {
-                    guard.status_notice = guard.plugins.last_notice.clone();
-                }
-                changed = true;
             }
 
             let prev_doc_id = guard.active_doc().id.clone();
@@ -880,6 +894,10 @@ impl misarin::Engine for MisaRinEngine {
             let viewport_before = ViewportFingerprint::capture(&guard);
             if actions::advance_actions(&mut guard) {
                 changed = true;
+                #[cfg(not(target_family = "wasm"))]
+                {
+                    guard.hover_copy = None;
+                }
                 let doc_switched = guard.active_doc().id != prev_doc_id;
                 if doc_switched {
                     guard.dismiss_text_layer_guard();
@@ -1176,6 +1194,8 @@ impl misarin::Commands for MisaRinEngine {
     fn set_workspace_layout(&mut self, layout: WorkspaceLayout) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.panels.layout = layout.clone();
+            core.panels.left_panel_open = true;
+            core.panels.right_panel_open = true;
             core.prefs.workspace_layout = layout_to_pref(layout);
             core.save_preferences_best_effort();
             Ok(())
@@ -1251,6 +1271,9 @@ impl misarin::Commands for MisaRinEngine {
         }
 
         let task = self.with_core(false, |core| {
+            if dialog == DialogKind::PluginManager && !core.appearance_tuning.feature_plugins {
+                return Ok(AsyncDialogTask::None);
+            }
             if dialog == DialogKind::Export {
                 let scale = core.export_options.scale.clamp(0.1, 8.0);
                 let (dw, dh) = (core.active_doc().width as f64, core.active_doc().height as f64);
@@ -1627,6 +1650,106 @@ impl misarin::Commands for MisaRinEngine {
         })
     }
 
+    fn complete_onboarding(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.appearance_tuning.onboarding_completed = true;
+            if core.active_dialog == DialogKind::Onboarding {
+                core.active_dialog = DialogKind::None;
+                core.sync_cpu_sampling_enabled();
+            }
+            core.save_preferences_best_effort();
+            core.flush_preferences_sync();
+            Ok(())
+        })
+    }
+
+    fn skip_onboarding(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.appearance_tuning.onboarding_completed = true;
+            if core.active_dialog == DialogKind::Onboarding {
+                core.active_dialog = DialogKind::None;
+                core.sync_cpu_sampling_enabled();
+            }
+            core.save_preferences_best_effort();
+            core.flush_preferences_sync();
+            Ok(())
+        })
+    }
+
+    fn open_onboarding(&mut self) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            core.active_dialog = DialogKind::Onboarding;
+            core.sync_cpu_sampling_enabled();
+            Ok(())
+        })
+    }
+
+    fn set_optional_feature(&mut self, feature: String, enabled: bool) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            match feature.as_str() {
+                "streamline" => core.appearance_tuning.feature_streamline = enabled,
+                "virtual_pressure" => core.appearance_tuning.feature_virtual_pressure = enabled,
+                "palette_area" => core.appearance_tuning.feature_palette_area = enabled,
+                "favorite_brushes_area" => {
+                    core.appearance_tuning.feature_favorite_brushes_area = enabled;
+                }
+                "plugins" => {
+                    core.appearance_tuning.feature_plugins = enabled;
+                    if !enabled && core.active_dialog == DialogKind::PluginManager {
+                        core.active_dialog = DialogKind::None;
+                        core.sync_cpu_sampling_enabled();
+                    }
+                }
+                _ => {
+                    return Err(CommandError::new("unknown_optional_feature", feature));
+                }
+            }
+            core.save_preferences_best_effort();
+            core.flush_preferences_sync();
+            Ok(())
+        })
+    }
+
+    fn apply_optional_features_preset(&mut self, preset: String) -> Result<(), CommandError> {
+        self.with_core(false, |core| {
+            match preset.as_str() {
+                "minimal" => {
+                    core.appearance_tuning.feature_streamline = false;
+                    core.appearance_tuning.feature_virtual_pressure = false;
+                    core.appearance_tuning.feature_palette_area = false;
+                    core.appearance_tuning.feature_favorite_brushes_area = false;
+                    core.appearance_tuning.feature_plugins = false;
+                }
+                "standard" => {
+                    core.appearance_tuning.feature_streamline = true;
+                    core.appearance_tuning.feature_virtual_pressure = false;
+                    core.appearance_tuning.feature_palette_area = true;
+                    core.appearance_tuning.feature_favorite_brushes_area = true;
+                    core.appearance_tuning.feature_plugins = false;
+                }
+                "all" => {
+                    core.appearance_tuning.feature_streamline = true;
+                    core.appearance_tuning.feature_virtual_pressure = true;
+                    core.appearance_tuning.feature_palette_area = true;
+                    core.appearance_tuning.feature_favorite_brushes_area = true;
+                    core.appearance_tuning.feature_plugins = true;
+                }
+                _ => {
+                    return Err(CommandError::new("unknown_optional_features_preset", preset));
+                }
+            }
+            if !core.appearance_tuning.feature_plugins
+                && core.active_dialog == DialogKind::PluginManager
+            {
+                core.active_dialog = DialogKind::None;
+                core.sync_cpu_sampling_enabled();
+            }
+            core.save_preferences_best_effort();
+            core.flush_preferences_sync();
+            Ok(())
+        })
+    }
+
     fn set_perf_overlay(&mut self, enabled: bool) -> Result<(), CommandError> {
         self.with_core(false, |core| {
             core.prefs.show_fps_overlay = enabled;
@@ -1784,7 +1907,11 @@ impl misarin::Commands for MisaRinEngine {
     }
 
     fn reset_shortcuts(&mut self) -> Result<(), CommandError> {
-        self.with_core(false, |core| core.save_shortcut_profile(Default::default()))
+        self.with_core(false, |core| core.reset_shortcuts())
+    }
+
+    fn set_shortcut_preset(&mut self, preset: ShortcutPreset) -> Result<(), CommandError> {
+        self.with_core(false, |core| core.set_shortcut_preset(preset))
     }
 
     fn set_brush_drag(&mut self, gesture: misa_rin_protocol::misarin::BrushDragBinding) -> Result<(), CommandError> {
@@ -1911,7 +2038,11 @@ impl misarin::Commands for MisaRinEngine {
 
     fn set_streamline_strength(&mut self, strength: f64) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            core.prefs.streamline_strength = round_ratio(strength);
+            let normalized = round_ratio(strength);
+            if !core.appearance_tuning.feature_streamline && normalized > 0.0 {
+                return Ok(());
+            }
+            core.prefs.streamline_strength = normalized;
             core.save_preferences_best_effort();
             Ok(())
         })
@@ -1919,7 +2050,11 @@ impl misarin::Commands for MisaRinEngine {
 
     fn set_streamline_pct(&mut self, pct: f64) -> Result<(), CommandError> {
         self.with_core(false, |core| {
-            core.prefs.streamline_strength = pct_to_ratio(pct);
+            let normalized = pct_to_ratio(pct);
+            if !core.appearance_tuning.feature_streamline && normalized > 0.0 {
+                return Ok(());
+            }
+            core.prefs.streamline_strength = normalized;
             core.save_preferences_best_effort();
             Ok(())
         })
@@ -1927,6 +2062,9 @@ impl misarin::Commands for MisaRinEngine {
 
     fn step_streamline(&mut self, delta: f64) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            if !core.appearance_tuning.feature_streamline {
+                return Ok(());
+            }
             core.prefs.streamline_strength =
                 step_ratio_by_delta(core.prefs.streamline_strength, delta);
             core.save_preferences_best_effort();
@@ -1961,6 +2099,9 @@ impl misarin::Commands for MisaRinEngine {
 
     fn set_simulate_pressure(&mut self, enabled: bool) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            if !core.appearance_tuning.feature_virtual_pressure && enabled {
+                return Ok(());
+            }
             core.prefs.simulate_pen_pressure = enabled;
             core.save_preferences_best_effort();
             Ok(())
@@ -7688,10 +7829,15 @@ impl misarin::Commands for MisaRinEngine {
 
     fn reset_preferences_to_default(&mut self) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            let onboarding_completed = core.appearance_tuning.onboarding_completed;
             core.save_shortcut_profile(Default::default())?;
             core.prefs = AppPreferences::default();
+            core.panels.layout = layout_from_pref(core.prefs.workspace_layout);
             core.sync_cpu_sampling_enabled();
-            core.appearance_tuning = AppearanceTuning::default();
+            core.appearance_tuning = AppearanceTuning {
+                onboarding_completed,
+                ..AppearanceTuning::default()
+            };
             core.refresh_runtime_palette_cache();
             core.save_preferences_best_effort();
             core.flush_preferences_sync();
@@ -7712,6 +7858,7 @@ impl misarin::Commands for MisaRinEngine {
                 core.save_shortcut_profile(snapshot.shortcut_profile)?;
                 core.preferences_snapshot = None;
                 core.prefs = snapshot.prefs;
+                core.panels.layout = layout_from_pref(core.prefs.workspace_layout);
                 core.prefs.show_fps_overlay = snapshot.perf_overlay_enabled;
                 core.appearance_tuning = snapshot.appearance_tuning;
                 core.refresh_runtime_palette_cache();
@@ -8657,6 +8804,9 @@ impl misarin::Commands for MisaRinEngine {
 
     fn refresh_plugin_store(&mut self) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            if !core.appearance_tuning.feature_plugins {
+                return Ok(());
+            }
             core.plugins.refresh_store();
             core.status_notice = core.plugins.last_notice.clone();
             Ok(())
@@ -8827,6 +8977,9 @@ impl misarin::Commands for MisaRinEngine {
         payload_json: String,
     ) -> Result<(), CommandError> {
         self.with_core(false, |core| {
+            if !core.appearance_tuning.feature_plugins {
+                return Ok(());
+            }
             let payload = if payload_json.trim().is_empty() {
                 json!({})
             } else {

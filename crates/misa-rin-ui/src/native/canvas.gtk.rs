@@ -316,6 +316,7 @@ struct CanvasState {
     monochrome_preview: bool,
     mirror_preview: bool,
     canvas_filter_mode: i64,
+    modal_open: bool,
     touch_drawing_enabled: bool,
     stylus_pressure_enabled: bool,
     block_ui_touch_while_drawing: bool,
@@ -412,6 +413,7 @@ impl CanvasState {
             monochrome_preview: false,
             mirror_preview: false,
             canvas_filter_mode: 0,
+            modal_open: false,
             touch_drawing_enabled: true,
             stylus_pressure_enabled: true,
             block_ui_touch_while_drawing: true,
@@ -747,6 +749,9 @@ impl CanvasState {
     }
 
     fn desired_cursor_name(&self) -> Option<&'static str> {
+        if self.modal_open {
+            return Some("default");
+        }
         if self.view_panning || self.view_rotating {
             return Some("grabbing");
         }
@@ -5554,6 +5559,18 @@ pub fn build(props: Props, _actions: Actions, theme: Theme) -> impl IsA<gtk::Wid
             if next_filter != st.canvas_filter_mode {
                 st.canvas_filter_mode = next_filter;
                 st.pending_dirty.canvas = true;
+            }
+            let next_modal_open = (props.modal_open)();
+            if next_modal_open != st.modal_open {
+                st.modal_open = next_modal_open;
+                if next_modal_open {
+                    st.hover_view_pos = None;
+                    st.hover_canvas_pos = None;
+                    st.space_pressed = false;
+                    st.view_panning = false;
+                    st.view_rotating = false;
+                    st.pending_dirty.cursor = true;
+                }
             }
             let prev_tool = st.overlay.as_ref().map(|o| o.active_tool.clone());
             let rev = (props.revision)();

@@ -70,8 +70,14 @@ public:
     void ApplyProps(
         bool flowOn, QString const& flowCaption, QString const& flowLabel, QString const& flowHint,
         bool pressureOn, QString const& pressureCaption, QString const& pressureLabel, QString const& pressureHint,
-        QString const& onText, QString const& offText
+        QString const& onText, QString const& offText, Theme const& theme
     ) {
+        m_fill = theme.role("fill.subtle");
+        m_hover = theme.role("fill.strong");
+        m_pressed = theme.role("selection.background");
+        m_primary = theme.text_primary();
+        m_secondary = theme.text_secondary();
+        m_border = theme.border();
         m_onText = onText;
         m_offText = offText;
 
@@ -184,10 +190,7 @@ protected:
     }
 
 private:
-    static QColor Gray(int v) {
-        int c = std::clamp(v, 0, 255);
-        return QColor(c, c, c);
-    }
+    QColor m_fill, m_hover, m_pressed, m_primary, m_secondary, m_border;
 
     int HitSlot(QPointF const& pos) const {
         double const offX = (width() - kTotalW) * 0.5;
@@ -275,8 +278,8 @@ private:
         bool pressed = (m_pressedIdx == idx && hover);
 
         QRectF rect(slot.x + 0.5, 0.5, slot.w - 1.0, kHeight - 1.0);
-        painter->setPen(QPen(Gray(pressed ? 236 : hover ? 140 : 86), 1.0));
-        painter->setBrush(Gray(pressed ? 57 : hover ? 48 : 40));
+        painter->setPen(QPen(pressed ? m_primary : hover ? m_secondary : m_border, 1.0));
+        painter->setBrush(pressed ? m_pressed : hover ? m_hover : m_fill);
         painter->drawRoundedRect(rect, 2.0, 2.0);
 
         // Variable-width animated vector stroke polygon
@@ -298,11 +301,13 @@ private:
             }
         }
         painter->setPen(Qt::NoPen);
-        painter->setBrush(Gray(static_cast<int>(std::lround(150.0 + 82.0 * slot.t))));
+        auto ink = m_primary;
+        ink.setAlphaF(0.68 + 0.32 * slot.t);
+        painter->setBrush(ink);
         painter->drawPolygon(poly);
 
         // Vertical separator before status column
-        painter->fillRect(QRectF(slot.x + slot.w - 24.0, 5.0, 1.0, 18.0), Gray(82));
+        painter->fillRect(QRectF(slot.x + slot.w - 24.0, 5.0, 1.0, 18.0), m_border);
 
         QFont font = painter->font();
         font.setPixelSize(12);
@@ -310,7 +315,7 @@ private:
         painter->setFont(font);
 
         // Leading caption
-        painter->setPen(Gray(188));
+        painter->setPen(m_primary);
         painter->drawText(
             QRectF(slot.x + 6.0, 0.0, slot.w - 30.0, kHeight),
             Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine,
@@ -318,7 +323,9 @@ private:
         );
 
         // Trailing On/Off state
-        painter->setPen(Gray(slot.checked ? 236 : 188));
+        auto status = m_primary;
+        status.setAlphaF(slot.checked ? 1.0 : 0.8);
+        painter->setPen(status);
         painter->drawText(
             QRectF(slot.x + slot.w - 24.0, 0.0, 24.0, kHeight),
             Qt::AlignCenter | Qt::TextSingleLine,
@@ -337,11 +344,10 @@ private:
 };
 
 inline QQuickItem* build(Props const& props, Actions const& actions, Theme const& theme) {
-    (void)theme;
     auto* item = new StreamlineButtonItem(actions);
     QPointer<StreamlineButtonItem> weak(item);
 
-    bern::Reactive::Run([weak, props]() {
+    bern::Reactive::Run([weak, props, theme]() {
         // Read all reactive props unconditionally so Bern Effect never drops subscriptions.
         bool flowOn = props.pen_streamline();
         QString flowLabel = props.pen_streamline_label();
@@ -360,7 +366,7 @@ inline QQuickItem* build(Props const& props, Actions const& actions, Theme const
         weak->ApplyProps(
             flowOn, flowCaption, flowLabel, flowHint,
             pressureOn, pressureCaption, pressureLabel, pressureHint,
-            onText, offText
+            onText, offText, theme
         );
     });
 

@@ -3,10 +3,12 @@
 //! 对照原 Dart `lib/brushes/{brush_preset.dart, brush_package.dart, brush_library.dart,
 //! brush_shape_library.dart, brush_shape_raster.dart, abr_brush_converter.dart}` 1:1 实现。
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use base64::Engine as _;
 use image::ImageEncoder;
@@ -2603,18 +2605,15 @@ impl<'a> TextCursor<'a> {
         Some(line)
     }
 
-    fn read_bytes(&mut self, len: usize) -> Option<Vec<u8>> {
+    fn read_bytes(&mut self, len: usize) -> Option<&'a [u8]> {
         let end = self.offset.checked_add(len)?;
-        if end > self.bytes.len() {
-            return None;
-        }
-        let out = self.bytes[self.offset..end].to_vec();
+        let out = self.bytes.get(self.offset..end)?;
         self.offset = end;
         Some(out)
     }
 
     fn read_bytes_normalized(&mut self, len: usize) -> Option<Vec<u8>> {
-        if self.is_done() && len > 0 {
+        if len > self.bytes.len().saturating_sub(self.offset) {
             return None;
         }
         let mut out = Vec::with_capacity(len);
@@ -2668,12 +2667,18 @@ fn decode_text_shape_section(
         .or_else(|| BrushShapeFileType::from_path(clean_name))
         .unwrap_or(BrushShapeFileType::Svg);
     let data = if had_b64_suffix || shape_type.is_binary() {
-        let cleaned: String = String::from_utf8_lossy(section_bytes)
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
-        base64::engine::general_purpose::STANDARD
-            .decode(&cleaned)
+        // Packages written by the editor use a single base64 run, often
+        // several MiB long. Only older, wrapped exports need normalization.
+        let codec = base64::engine::general_purpose::STANDARD;
+        codec.decode(section_bytes)
+            .or_else(|error| {
+                let text = String::from_utf8_lossy(section_bytes);
+                if !text.contains(char::is_whitespace) {
+                    return Err(error);
+                }
+                let cleaned: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+                codec.decode(cleaned)
+            })
             .map_err(|e| FormatError::InvalidData(format!("笔尖 base64 解码失败: {e}")))?
     } else {
         section_bytes.to_vec()
@@ -2682,7 +2687,7 @@ fn decode_text_shape_section(
 }
 
 fn find_text_section<'a>(
-    sections: &'a [(String, Vec<u8>)],
+    sections: &'a [(String, Cow<'_, [u8]>)],
     target_name: &str,
 ) -> Option<(&'a str, &'a [u8])> {
     let target_b64 = format!("{target_name}.base64");
@@ -2691,7 +2696,7 @@ fn find_text_section<'a>(
             || name.eq_ignore_ascii_case(target_name)
             || name.eq_ignore_ascii_case(&target_b64)
         {
-            return Some((name.as_str(), data.as_slice()));
+            return Some((name.as_str(), data.as_ref()));
         }
     }
     None
@@ -2706,10 +2711,10 @@ fn decode_text_package(bytes: &[u8], normalize_crlf: bool) -> Result<BrushPackag
         return Err(FormatError::InvalidData("MRB-TEXT 魔数不匹配".into()));
     }
 
-    let mut config_bytes: Option<Vec<u8>> = None;
-    let mut localization_bytes: Option<Vec<u8>> = None;
+    let mut config_bytes = None;
+    let mut localization_bytes = None;
     let mut localization_file_name: Option<String> = None;
-    let mut shape_sections: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut shape_sections = Vec::new();
 
     while !cursor.is_done() {
         let Some(header_line) = cursor.read_line() else {
@@ -2734,9 +2739,9 @@ fn decode_text_package(bytes: &[u8], normalize_crlf: bool) -> Result<BrushPackag
         let len = parse_section_length(&length_line)
             .ok_or_else(|| FormatError::InvalidData(format!("无效的 length 行: {length_line}")))?;
         let section_bytes = if normalize_crlf {
-            cursor.read_bytes_normalized(len)
+            cursor.read_bytes_normalized(len).map(Cow::Owned)
         } else {
-            cursor.read_bytes(len)
+            cursor.read_bytes(len).map(Cow::Borrowed)
         }
         .ok_or_else(|| FormatError::InvalidData("MRB-TEXT 区块长度超出文件末尾".into()))?;
         cursor.consume_line_break();
@@ -3464,12 +3469,48 @@ fn blur_alpha_3x3(src: &[u8], width: usize, height: usize) -> Vec<u8> {
     out
 }
 
+/// One size of one tip, shared between the active brush and the asynchronous
+/// image reader. A preview must not borrow or lock the running engine.
+#[derive(Debug)]
+pub struct BrushTipAsset {
+    shape: BrushShapeDefinition,
+    size: Option<u32>,
+    bytes: Option<Arc<Vec<u8>>>,
+    raster: OnceLock<BrushShapeRaster>,
+    decoding: Mutex<()>,
+}
+
+impl BrushTipAsset {
+    pub fn raster(&self) -> Result<&BrushShapeRaster> {
+        if let Some(raster) = self.raster.get() {
+            return Ok(raster);
+        }
+        // A thumbnail and the first stroke can race for the same tip. Lock
+        // only the cold path and keep I/O failures retryable.
+        let _guard = self.decoding.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(raster) = self.raster.get() {
+            return Ok(raster);
+        }
+        let file;
+        let bytes = if let Some(bytes) = &self.bytes {
+            bytes.as_slice()
+        } else if let Some(path) = &self.shape.file_path {
+            file = fs::read(path)?;
+            &file
+        } else {
+            return Err(FormatError::NotFound(format!("笔尖缺少数据来源: {}", self.shape.id)));
+        };
+        let raster = rasterize_brush_shape(&self.shape.id, bytes, self.shape.file_type, self.size)?;
+        Ok(self.raster.get_or_init(|| raster))
+    }
+}
+
 /// 笔尖资源库（加载 `assets/brush_shapes/*.svg` 与用户自定义 `.svg`/`.png`）。
 #[derive(Debug, Default)]
 pub struct BrushShapeLibrary {
     shapes: Vec<BrushShapeDefinition>,
-    embedded_bytes: HashMap<String, Vec<u8>>,
-    raster_cache: HashMap<String, BrushShapeRaster>,
+    embedded_bytes: HashMap<String, Arc<Vec<u8>>>,
+    raster_cache: HashMap<String, Arc<BrushTipAsset>>,
     shape_directory: Option<PathBuf>,
 }
 
@@ -3521,7 +3562,7 @@ impl BrushShapeLibrary {
                     file_path: None,
                     built_in_shape: BrushShape::from_id(id),
                 });
-                lib.embedded_bytes.insert(id.to_string(), bytes.to_vec());
+                lib.embedded_bytes.insert(id.to_string(), Arc::new(bytes.to_vec()));
             }
         }
         lib.shapes.sort_by(|a, b| a.name.cmp(&b.name));
@@ -3606,7 +3647,7 @@ impl BrushShapeLibrary {
             }
             final_id = format!("{sanitized}_{suffix}");
         }
-        self.embedded_bytes.insert(final_id.clone(), bytes);
+        self.embedded_bytes.insert(final_id.clone(), Arc::new(bytes));
         self.shapes.push(BrushShapeDefinition {
             id: final_id.clone(),
             name: title_case_id(&final_id),
@@ -3669,7 +3710,7 @@ impl BrushShapeLibrary {
 
     pub fn load_shape_bytes(&self, id: &str) -> Result<Vec<u8>> {
         if let Some(embedded) = self.embedded_bytes.get(id) {
-            return Ok(embedded.clone());
+            return Ok(embedded.as_ref().clone());
         }
         let shape = self
             .resolve(id)
@@ -3680,20 +3721,29 @@ impl BrushShapeLibrary {
         Err(FormatError::NotFound(format!("笔尖缺少数据来源: {id}")))
     }
 
-    /// 栅格化并缓存指定笔尖遮罩。
-    pub fn load_raster(&mut self, id: &str, size: Option<u32>) -> Result<&BrushShapeRaster> {
-        if !self.raster_cache.contains_key(id) {
+    /// 取得可按需解码的笔尖，不读取文件或分配像素。
+    pub fn tip_asset(&mut self, id: &str, size: Option<u32>) -> Result<&Arc<BrushTipAsset>> {
+        if self.raster_cache.get(id).is_none_or(|entry| entry.size != size) {
             let shape = self
                 .resolve(id)
                 .ok_or_else(|| FormatError::NotFound(format!("未找到笔尖: {id}")))?;
-            let file_type = shape.file_type;
-            let bytes = self.load_shape_bytes(id)?;
-            let raster = rasterize_brush_shape(id, &bytes, file_type, size)?;
-            self.raster_cache.insert(id.to_string(), raster);
+            let asset = BrushTipAsset {
+                shape: shape.clone(),
+                size,
+                bytes: self.embedded_bytes.get(id).cloned(),
+                raster: OnceLock::new(),
+                decoding: Mutex::new(()),
+            };
+            self.raster_cache.insert(id.to_string(), Arc::new(asset));
         }
         self.raster_cache
             .get(id)
             .ok_or_else(|| FormatError::NotFound(format!("笔尖栅格缓存缺失: {id}")))
+    }
+
+    /// 栅格化并缓存指定笔尖遮罩。
+    pub fn load_raster(&mut self, id: &str, size: Option<u32>) -> Result<&BrushShapeRaster> {
+        self.tip_asset(id, size)?.raster()
     }
 }
 
@@ -3830,27 +3880,30 @@ impl BrushLibrary {
                 })
                 .collect();
             user_files.sort();
-            for path in user_files {
-                let bytes = match fs::read(&path) {
-                    Ok(b) => b,
-                    Err(_) => continue,
-                };
-                let Ok(pkg) = BrushPackageCodec::decode(&bytes) else {
-                    continue;
-                };
-                let mut preset = pkg.preset.sanitized();
-                let used_ids: HashSet<String> = base_presets.keys().cloned().collect();
-                let used_names: HashSet<String> =
-                    presets.iter().map(|p| p.name.clone()).collect();
-                preset.id = unique_id(&preset.id, &used_ids);
-                preset.name = unique_name(&preset.name, &used_names);
-                ensure_shape_for_package(&mut shape_library, &mut preset, &pkg)?;
-                if let Some(table) = pkg.localizations {
-                    localizations.insert(preset.id.clone(), table);
+            // Decode independent packages in bounded batches. Registration must
+            // stay in sorted order to keep duplicate IDs and shape aliases stable.
+            use rayon::prelude::*;
+            let mut used_ids: HashSet<_> = base_presets.keys().cloned().collect();
+            let mut used_names: HashSet<_> = presets.iter().map(|p| p.name.clone()).collect();
+            for batch in user_files.chunks(8) {
+                let decoded: Vec<_> = batch.par_iter().map(|path| {
+                    BrushPackageCodec::decode(&fs::read(path).ok()?).ok()
+                }).collect();
+                for (path, package) in batch.iter().zip(decoded) {
+                    let Some(pkg) = package else { continue };
+                    let mut preset = pkg.preset.sanitized();
+                    preset.id = unique_id(&preset.id, &used_ids);
+                    preset.name = unique_name(&preset.name, &used_names);
+                    used_ids.insert(preset.id.clone());
+                    used_names.insert(preset.name.clone());
+                    ensure_shape_for_package(&mut shape_library, &mut preset, &pkg)?;
+                    if let Some(table) = pkg.localizations {
+                        localizations.insert(preset.id.clone(), table);
+                    }
+                    base_presets.insert(preset.id.clone(), preset.clone());
+                    sources.insert(preset.id.clone(), BrushSource::UserFile(path.clone()));
+                    presets.push(preset);
                 }
-                base_presets.insert(preset.id.clone(), preset.clone());
-                sources.insert(preset.id.clone(), BrushSource::UserFile(path));
-                presets.push(preset);
             }
         }
 
@@ -4581,13 +4634,8 @@ fn encode_alpha_mask_png(mask: &[u8], width: u32, height: u32) -> Result<Vec<u8>
 }
 
 fn shape_bytes_equal(a: &[u8], b: &[u8], file_type: BrushShapeFileType) -> bool {
-    if file_type == BrushShapeFileType::Svg {
-        let na = normalize_line_endings(a);
-        let nb = normalize_line_endings(b);
-        na.trim_ascii() == nb.trim_ascii()
-    } else {
-        a == b
-    }
+    a == b || (file_type == BrushShapeFileType::Svg
+        && normalize_line_endings(a).trim_ascii() == normalize_line_endings(b).trim_ascii())
 }
 
 fn normalize_line_endings(bytes: &[u8]) -> Vec<u8> {
@@ -4665,6 +4713,37 @@ pub(crate) fn unique_name(base: &str, used: &HashSet<String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binary_tip_sections_read_unwrapped_and_legacy_text() {
+        for data in ["AQIDBA==", "AQID\r\nBA==", " AQID\u{3000}BA==\t"] {
+            let (_, ty, bytes) =
+                decode_text_shape_section("tip.png.base64", data.as_bytes(), None).unwrap();
+            assert_eq!(ty, BrushShapeFileType::Png);
+            assert_eq!(bytes, [1, 2, 3, 4]);
+        }
+        assert!(decode_text_shape_section("tip.png.base64", b"bad***", None).is_err());
+        let mut cursor = TextCursor::new(b"abc", 1);
+        assert!(cursor.read_bytes_normalized(usize::MAX).is_none());
+        assert_eq!(cursor.read_bytes(2), Some(&b"bc"[..]));
+    }
+
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn tip_preview_and_stroke_share_pixels_and_keep_the_requested_size() {
+        let bytes = crate::export::encode_png_rgba(&[0, 0, 0, 255], 1, 1).unwrap();
+        let mut lib = BrushShapeLibrary::default();
+        let id = lib.register_embedded_shape("shared_tip", bytes, BrushShapeFileType::Png);
+        let preview = lib.tip_asset(&id, Some(48)).unwrap().clone();
+        assert!(preview.raster.get().is_none());
+        std::thread::scope(|scope| {
+            let image = scope.spawn(|| preview.raster().unwrap());
+            let stroke = lib.load_raster(&id, Some(48)).unwrap();
+            assert!(std::ptr::eq(stroke, image.join().unwrap()));
+        });
+        assert_eq!(lib.load_raster(&id, None).unwrap().width, 1);
+        assert_eq!(preview.raster().unwrap().width, 48);
+    }
 
     #[test]
     fn brush_preset_new_fields_json_and_mrb_roundtrip() {

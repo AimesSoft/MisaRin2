@@ -135,6 +135,7 @@ jobs:
 
       # Keep bern-cli on the exact framework revision pinned by Cargo.toml.
       - name: Bern
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           rev=$(sed -n '/^bern = /s/.*rev = "\([^"]*\)".*/\1/p' Cargo.toml)
@@ -151,9 +152,14 @@ jobs:
       - name: Package
         if: runner.os == 'Windows'
         shell: cmd
+        # A single cl invocation per source keeps both XAML frontends within
+        # the memory budget. Dev profile settings apply to the generator.
+        env:
+          CARGO_BUILD_JOBS: "1"
+          CARGO_PROFILE_DEV_DEBUG: "0"
         run: |
           if exist target\bern-winrt rmdir /s /q target\bern-winrt
-          bern package --target windows
+          powershell -NoProfile -NonInteractive -File tools\windows\build.ps1 -Action package
 
       - name: Rename platform packages
         if: matrix.linux_ui != '' || matrix.target == 'ios'

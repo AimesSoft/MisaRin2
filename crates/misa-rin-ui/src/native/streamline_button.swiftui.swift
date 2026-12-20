@@ -1,11 +1,8 @@
 import SwiftUI
 
-private func streamlineGray(_ byte: Double) -> Color {
-    Color(.sRGB, white: byte / 255, opacity: 1)
-}
-
 private struct StreamlineInk: View, Animatable {
     let pressure: Bool
+    let color: Color
     nonisolated var t: Double
     nonisolated var animatableData: Double {
         get { t }
@@ -28,18 +25,19 @@ private struct StreamlineInk: View, Animatable {
                 }
             }
             ink.closeSubpath()
-            ctx.fill(ink, with: .color(streamlineGray((150 + 82 * t).rounded())))
+            ctx.fill(ink, with: .color(color.opacity(0.68 + 0.32 * t)))
         }
     }
 }
 
 private struct StreamlineFace: ButtonStyle {
     let hover: Bool
+    let theme: BernNativeTheme
     func makeBody(configuration: Configuration) -> some View {
         let pressed = configuration.isPressed
         configuration.label
-            .background(RoundedRectangle(cornerRadius: 2).fill(streamlineGray(pressed ? 57 : hover ? 48 : 40)))
-            .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(streamlineGray(pressed ? 236 : hover ? 140 : 86), lineWidth: 1))
+            .background(RoundedRectangle(cornerRadius: 2).fill(theme.role(pressed ? "selection.background" : hover ? "fill.strong" : "fill.subtle")))
+            .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(pressed ? theme.textPrimary : hover ? theme.textSecondary : theme.border, lineWidth: 1))
     }
 }
 
@@ -50,10 +48,10 @@ struct StreamlineButtonNativeView: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            StrokeSwitch(pressure: false, isOn: props.penStreamline, title: props.penStreamlineLabel,
+            StrokeSwitch(theme: theme, pressure: false, isOn: props.penStreamline, title: props.penStreamlineLabel,
                          caption: props.caption, hint: props.hint, onText: props.onText,
                          offText: props.offText, set: actions.setPenStreamline)
-            StrokeSwitch(pressure: true, isOn: props.virtualPressure, title: props.virtualPressureLabel,
+            StrokeSwitch(theme: theme, pressure: true, isOn: props.virtualPressure, title: props.virtualPressureLabel,
                          caption: props.pressureCaption, hint: props.pressureHint, onText: props.onText,
                          offText: props.offText, set: actions.setVirtualPressure)
         }
@@ -61,6 +59,7 @@ struct StreamlineButtonNativeView: View {
 }
 
 private struct StrokeSwitch: View {
+    let theme: BernNativeTheme
     let pressure: Bool
     let isOn: Bool
     let title, caption, hint, onText, offText: String
@@ -77,21 +76,21 @@ private struct StrokeSwitch: View {
             held = false
         } label: {
             ZStack(alignment: .topLeading) {
-                StreamlineInk(pressure: pressure, t: isOn ? 1 : 0)
+                StreamlineInk(pressure: pressure, color: theme.textPrimary, t: isOn ? 1 : 0)
                     .animation(reduceMotion ? nil : .timingCurve(1/3, 1, 2/3, 1, duration: 0.115), value: isOn)
                 Text(verbatim: caption)
-                    .foregroundColor(streamlineGray(188))
+                    .foregroundColor(theme.textPrimary)
                     .frame(height: 28).offset(x: 6)
-                Rectangle().fill(streamlineGray(82)).frame(width: 1, height: 18).offset(x: width - 24, y: 5)
+                Rectangle().fill(theme.border).frame(width: 1, height: 18).offset(x: width - 24, y: 5)
                 Text(verbatim: isOn ? onText : offText)
-                    .foregroundColor(streamlineGray(isOn ? 236 : 188))
+                    .foregroundColor(theme.textPrimary.opacity(isOn ? 1 : 0.8))
                     .position(x: width - 12, y: 14)
             }
             .font(.system(size: 12))
             .frame(width: width, height: 28)
             .contentShape(Rectangle())
         }
-        .buttonStyle(StreamlineFace(hover: hovered))
+        .buttonStyle(StreamlineFace(hover: hovered, theme: theme))
         .onHover { hovered = $0 }
         .accessibilityLabel(Text(verbatim: title))
         .accessibilityValue(Text(verbatim: isOn ? onText : offText))

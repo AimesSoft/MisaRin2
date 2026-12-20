@@ -381,15 +381,17 @@ pub fn document_global_actions(app: misarin::Client, bar_height: f64) -> impl Vi
                     variant: topbar_doc_action,
                 ) => app.redo()
             }
-            Divider
-            Button(
-                id: doc_plugins,
-                label: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Plugins", "ja" => "プラグイン", "ko" => "플러그인" },
-                icon: "assets/icons/plugin.svg",
-                height: 24,
-                prominence: plain,
-                variant: topbar_doc_action,
-            ) => app.open_dialog(DialogKind::PluginManager)
+            if app.features.plugins {
+                Divider
+                Button(
+                    id: doc_plugins,
+                    label: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Plugins", "ja" => "プラグイン", "ko" => "플러그인" },
+                    icon: "assets/icons/plugin.svg",
+                    height: 24,
+                    prominence: plain,
+                    variant: topbar_doc_action,
+                ) => app.open_dialog(DialogKind::PluginManager)
+            }
             Divider
             Tooltip(
                 content: tr! {
@@ -1762,7 +1764,7 @@ pub fn pen_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -
                     }
                 }
 
-                // 2. Stabilizer precision scrub track (0..100%, wheel ±5%)
+                // 2. Drag in integer percentages. 25 wheel steps span 0–100%.
                 Stack(width: 106, height: 28) {
                     if draft.scrub_stabilizer_active {
                         Stack(variant: scrub_box_active, width: 106, height: 28) {}
@@ -1778,11 +1780,11 @@ pub fn pen_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -
                             "ko" => "손떨림 보정",
                         },
                         detail: tr! {
-                            "zh-Hans" => "实时平滑指针轨迹抵消手抖，左右拖拽或滚动滚轮精细调节。",
-                            "zh-Hant" => "即時平滑指標軌跡抵消手抖，左右拖曳或滾動滾輪精細調節。",
-                            "en" => "Smooth pointer motion in real time to steady lines. Drag horizontally or scroll to adjust.",
-                            "ja" => "ポインタ軌跡をリアルタイムに平滑化します。左右ドラッグまたはホイールで調整できます。",
-                            "ko" => "포인터 궤적을 실시간으로 부드럽게 보정합니다. 좌우 드래그 또는 휠로 조절하세요.",
+                            "zh-Hans" => "平滑笔迹，减轻手抖。左右拖动微调，滚轮每格调整 4 个百分点。",
+                            "zh-Hant" => "平滑筆跡，減輕手震。左右拖曳微調，滾輪每格調整 4 個百分點。",
+                            "en" => "Steady your lines. Drag to fine-tune or scroll by 4 percentage points per step.",
+                            "ja" => "手ブレを補正します。左右にドラッグして微調整するか、ホイールで 4% ずつ調整できます。",
+                            "ko" => "손떨림을 줄입니다. 좌우로 끌어 미세 조절하거나 휠을 한 칸씩 돌려 4%p씩 조절하세요.",
                         },
                     ) {
                         Swipe(
@@ -1797,8 +1799,8 @@ pub fn pen_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -
                             active: draft.scrub_stabilizer_active,
                         ) {
                             Stack(width: 106, height: 28) {
-                                WheelUp => app.step_stabilizer(5.0)
-                                WheelDown => app.step_stabilizer(-5.0)
+                                WheelUp => app.step_stabilizer(4.0)
+                                WheelDown => app.step_stabilizer(-4.0)
                                 Column(gap: 0, width: 106, height: 26, align: center) {
                                     Row(gap: 4, padding_x: 6, padding_y: 0, width: 106, height: 20, align: center) {
                                         Text(
@@ -1821,7 +1823,69 @@ pub fn pen_options_inline(app: misarin::Client, #[session] draft: StudioDraft) -
                     }
                 }
 
-                streamline_switch(app: app)
+                if app.features.streamline && app.features.virtual_pressure {
+                    streamline_switch(app: app)
+                } else if app.features.streamline {
+                    Tooltip(
+                        content: tr! { "zh-Hans" => "笔触流线", "zh-Hant" => "筆觸流線", "en" => "Stroke Streamline", "ja" => "ストロークの流線補正", "ko" => "획 스트림라인" },
+                        detail: tr! {
+                            "zh-Hans" => "实时平滑笔迹。运笔时预测笔尖位置，停笔时预测收回。",
+                            "zh-Hant" => "即時平滑筆跡。運筆時預測筆尖位置，停筆時收回預測。",
+                            "en" => "Smooths strokes in real time. Predicts the pen tip as you draw and retracts the prediction when you stop.",
+                            "ja" => "筆跡をリアルタイムで滑らかにします。描画中はペン先を予測し、止めると予測を引き戻します。",
+                            "ko" => "획을 실시간으로 부드럽게 합니다. 그리는 동안 펜 끝 위치를 예측하고 멈추면 예측을 거둡니다.",
+                        },
+                    ) {
+                        Stack(variant: view_group_frame, height: 28) {
+                            if app.brush_options.streamline_enabled {
+                                Button(
+                                    id: pen_streamline_only_on,
+                                    label: tr! { "zh-Hans" => "流线 开", "zh-Hant" => "流線 開", "en" => "Flow On", "ja" => "流線 入", "ko" => "유선 켬" },
+                                    height: 26,
+                                    variant: view_toggle_active,
+                                ) => app.set_streamline_enabled(false)
+                            } else {
+                                Button(
+                                    id: pen_streamline_only_off,
+                                    label: tr! { "zh-Hans" => "流线 关", "zh-Hant" => "流線 關", "en" => "Flow Off", "ja" => "流線 切", "ko" => "유선 끔" },
+                                    height: 26,
+                                    prominence: plain,
+                                    variant: view_toggle_idle,
+                                ) => app.set_streamline_enabled(true)
+                            }
+                        }
+                    }
+                } else if app.features.virtual_pressure {
+                    Tooltip(
+                        content: tr! { "zh-Hans" => "虚拟压感", "zh-Hant" => "虛擬筆壓", "en" => "Virtual Pressure", "ja" => "仮想筆圧", "ko" => "가상 필압" },
+                        detail: tr! {
+                            "zh-Hans" => "用鼠标或手指绘画时，根据移动速度和停留时间估算笔压。停留越久笔压越重。数位笔仍使用自身压感。",
+                            "zh-Hant" => "用滑鼠或手指繪畫時，依移動速度和停留時間估算筆壓。停留越久筆壓越重。數位筆仍使用自身筆壓。",
+                            "en" => "Estimate pressure from mouse or finger speed and contact time. Pause to press harder. A stylus keeps its own pressure.",
+                            "ja" => "マウスや指の移動速度と停止時間から筆圧を推定します。長く止めるほど筆圧が強くなります。ペンでは実際の筆圧を使います。",
+                            "ko" => "마우스나 손가락의 이동 속도와 머무는 시간으로 필압을 추정합니다. 오래 멈출수록 필압이 강해집니다. 펜은 자체 필압을 사용합니다.",
+                        },
+                    ) {
+                        Stack(variant: view_group_frame, height: 28) {
+                            if app.brush_options.simulate_pressure {
+                                Button(
+                                    id: pen_vpress_only_on,
+                                    label: tr! { "zh-Hans" => "虚拟压感 开", "zh-Hant" => "虛擬筆壓 開", "en" => "Pressure On", "ja" => "仮想筆圧 入", "ko" => "가상 필압 켬" },
+                                    height: 26,
+                                    variant: view_toggle_active,
+                                ) => app.set_simulate_pressure(false)
+                            } else {
+                                Button(
+                                    id: pen_vpress_only_off,
+                                    label: tr! { "zh-Hans" => "虚拟压感 关", "zh-Hant" => "虛擬筆壓 關", "en" => "Pressure Off", "ja" => "仮想筆圧 切", "ko" => "가상 필압 끔" },
+                                    height: 26,
+                                    prominence: plain,
+                                    variant: view_toggle_idle,
+                                ) => app.set_simulate_pressure(true)
+                            }
+                        }
+                    }
+                }
 
                 // Curve Brush anchor disconnect action (segments commit immediately on pointer-up)
                 if app.canvas_controls.active_tool == CanvasTool::CurvePen {
@@ -3982,7 +4046,7 @@ pub fn text_options_inline(app: misarin::Client, #[session] draft: StudioDraft) 
                     }
                 }
 
-                if app.plugins.has_menu_text {
+                if app.features.plugins && app.plugins.has_menu_text {
                     ForEach(items: app.plugins.enabled_menus, key: id) |item| {
                         if item.target_menu == "text" {
                             Button(

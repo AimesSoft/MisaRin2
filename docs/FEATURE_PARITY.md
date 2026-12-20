@@ -32,7 +32,7 @@
 - `[x]` **M4 · `misa-rin-protocol` & `misa-rin-core` 全状态机**：完整覆盖 **18 项工具**、**11 通道笔刷动力学与图形化曲线编辑器**、**14 项滤镜**、**27 种图层/笔刷混合模式**、**64×64 分块增量零拷贝 Undo/Redo**、对称绘画、透视尺、自由变换、钢笔路径、动作批处理、可绘制 3D 图层、插件沙箱与加速商店客户端、5 语严格本地化、46 项自定义快捷键与偏好全文实时搜索。
 - `[x]` **M5 · 10 类跨端 `NativeView` 与 7 套平台后端**：
   - `[x]` **macOS（SwiftUI + Metal）**：`CAMetalLayer` + `CADisplayLink` 高刷画布 + `NSEvent` 数位板压感/悬停/擦除端/笔杆旋转（已正式发版 `.dmg`）
-  - `[x]` **Windows（WinUI 3 + D3D11/D2D 1.1）**：独立高刷 SwapChainPanel 渲染线程 + `WM_POINTER` 压感 + GPU 字形 FPS 角标（已正式发版 `.msi` / `.zip`）
+  - `[x]` **Windows（WinUI 3 + D3D11/D2D 1.1）**：独立高刷 SwapChainPanel 渲染线程、Wintab 批量直读、`WM_POINTER` 压感回退与 GPU 字形 FPS 角标。使用 [Windows 构建脚本](../tools/windows/build.ps1) 生成双前端版本。
   - `[x]` **Linux · GTK 4 / libadwaita（GNOME）**：零依赖 OpenGL/GLES GPU 画布（GLArea 裁剪 + 增量 GPU Mipmap）+ Cairo Mipmap 缓存回退 + Wayland GL 优先 + XInput2 压感（已正式发版 `-gtk(gnome)`）
   - `[x]` **Linux · Qt 6 Quick / QML（KDE）**：全套 10 个 `*.qt.cpp` 原生视图 + GPU 优先 Qt 6 RHI Scene Graph 高刷画布（`QPainter` 自动回退）+ KDE Breeze 自动主题（已正式发版 `-qt(kde)`）
   - `[x]` **Material 3 Expressive（GPUI）**：全套 10 个 `*.gpui.rs` 原生视图，Linux 端已正式发版 `-md3e`（源码亦含 `macos-md3e` / `windows-md3e` 目标）

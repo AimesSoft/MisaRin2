@@ -4443,6 +4443,12 @@ pub mod wasm_bridge {
 
     #[wasm_bindgen]
     impl MisarinWasmBridge {
+        #[wasm_bindgen(js_name = "prepareBrushPreview")]
+        pub fn prepare_brush_preview(&self) {
+            static READY: std::sync::Once = std::sync::Once::new();
+            READY.call_once(crate::document::LiveDocument::prepare_brush_preview);
+        }
+
         #[wasm_bindgen(js_name = "canvasDimensions")]
         pub fn canvas_dimensions(&self) -> Vec<u32> {
             match super::canvas_dimensions() {

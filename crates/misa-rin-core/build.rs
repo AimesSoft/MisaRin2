@@ -19,14 +19,18 @@ fn main() {
         }
         "windows" => {
             println!("cargo:rerun-if-changed=native/timelapse_win32.cpp");
+            println!("cargo:rerun-if-changed=native/wintab_win32.cpp");
             let mut build = cc::Build::new();
-            build.cpp(true).file("native/timelapse_win32.cpp");
+            build.cpp(true)
+                .file("native/timelapse_win32.cpp")
+                .file("native/wintab_win32.cpp");
             if target_env == "msvc" {
                 build.flag("/std:c++17");
             } else {
                 build.flag("-std=c++17");
             }
-            build.compile("misarin_timelapse_win32");
+            build.compile("misarin_win32");
+            println!("cargo:rustc-link-lib=comctl32");
             println!("cargo:rustc-link-lib=mfplat");
             println!("cargo:rustc-link-lib=mfreadwrite");
             println!("cargo:rustc-link-lib=mfuuid");

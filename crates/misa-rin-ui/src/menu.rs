@@ -8,6 +8,333 @@ use misa_rin_protocol::misarin::{
     self, DialogKind, FilterKind, PerspectiveMode, WorkspaceLayout,
 };
 
+#[component]
+fn iamb_tools_menu(
+    app: misarin::Client,
+    windows: AppWindows,
+    #[session] draft: StudioDraft,
+) -> impl View {
+    ui! {
+        Menu(
+            id: iamb_tools,
+            label: tr! {
+                "zh-Hans" => "工具",
+                "zh-Hant" => "工具",
+                "en" => "Tools",
+                "ja" => "ツール",
+                "ko" => "도구"
+            },
+            style: icon,
+            height: 24,
+        ) {
+            MenuItem(
+                id: iamb_brush_lib,
+                label: tr! { "zh-Hans" => "笔刷库…", "zh-Hant" => "筆刷庫…", "en" => "Brush Library…", "ja" => "ブラシライブラリ…", "ko" => "브러시 라이브러리…" },
+                icon: "assets/icons/tool_pen.svg",
+            ) => app.open_dialog(DialogKind::BrushLibrary)
+            MenuItem(
+                id: iamb_brush_ed,
+                label: tr! { "zh-Hans" => "笔刷编辑器…", "zh-Hant" => "筆刷編輯器…", "en" => "Brush Editor…", "ja" => "ブラシエディター…", "ko" => "브러시 편집기…" },
+            ) => app.begin_edit_brush(app.selected_brush_id)
+            MenuItem(
+                id: iamb_font_pick,
+                label: tr! { "zh-Hans" => "系统字体选择…", "zh-Hant" => "系統字體選擇…", "en" => "Font Picker…", "ja" => "フォント選択…", "ko" => "글꼴 선택…" },
+            ) => app.open_dialog(DialogKind::FontPicker)
+            Divider
+            MenuItem(
+                id: iamb_actions_panel,
+                label: tr! { "zh-Hans" => "动作面板", "zh-Hant" => "動作面板", "en" => "Actions Panel", "ja" => "アクションパネル", "ko" => "액션 패널" },
+                icon: "assets/icons/sliders.svg",
+            ) => app.open_actions_panel()
+            MenuItem(
+                id: iamb_plugin_mgr,
+                label: tr! { "zh-Hans" => "插件管理…", "zh-Hant" => "外掛管理…", "en" => "Plugin Manager…", "ja" => "プラグイン管理…", "ko" => "플러그인 관리…" },
+                icon: "assets/icons/plugin.svg",
+                enabled: app.features.plugins,
+            ) => app.open_dialog(DialogKind::PluginManager)
+            Divider
+            MenuItem(
+                id: iamb_ref_open,
+                label: tr! { "zh-Hans" => "参考图像浮窗", "zh-Hant" => "參考圖像浮動視窗", "en" => "Reference Window", "ja" => "参照画像ウィンドウ", "ko" => "레퍼런스 창" },
+            ) => windows.reference_window.open()
+            MenuItem(
+                id: iamb_ref_snap,
+                label: tr! { "zh-Hans" => "创建参考图像", "zh-Hant" => "建立參考圖像", "en" => "Create Reference Image", "ja" => "参照画像を作成", "ko" => "레퍼런스 이미지 만들기" },
+                icon: "assets/icons/camera.svg",
+            ) => app.add_reference_from_canvas()
+            MenuItem(
+                id: iamb_ref_import,
+                label: tr! { "zh-Hans" => "导入参考图像…", "zh-Hant" => "匯入參考圖像…", "en" => "Import Reference Image…", "ja" => "参照画像を読み込み…", "ko" => "레퍼런스 이미지 가져오기…" },
+                icon: "assets/icons/folder.svg",
+                pick: draft.ref_image_file,
+                files: "picture",
+            ) => draft.ref_pick_trigger.add(1)
+            Divider
+            MenuItem(
+                id: iamb_pal_win,
+                label: tr! { "zh-Hans" => "浮动调色盘", "zh-Hant" => "浮動調色盤", "en" => "Floating Palette", "ja" => "フローティングパレット", "ko" => "플로팅 팔레트" },
+                icon: "assets/icons/palette.svg",
+                enabled: app.features.palette_area,
+            ) => windows.palette_window.open()
+            MenuItem(
+                id: iamb_pal_extract,
+                label: tr! { "zh-Hans" => "取色当前画布生成调色盘…", "zh-Hant" => "取色目前畫布產生調色盤…", "en" => "Extract Palette from Canvas…", "ja" => "キャンバスからパレットを抽出…", "ko" => "현재 캔버스에서 팔레트 추출…" },
+                icon: "assets/icons/tool_eyedropper.svg",
+                enabled: app.features.palette_area,
+            ) => app.extract_palette_from_canvas(8)
+            MenuItem(
+                id: iamb_pal_gradient,
+                label: tr! { "zh-Hans" => "主色渐变调色盘", "zh-Hant" => "主色漸層調色盤", "en" => "Gradient Palette", "ja" => "グラデーションパレット", "ko" => "그라데이션 팔레트" },
+                icon: "assets/icons/sparkles.svg",
+                enabled: app.features.palette_area,
+            ) => app.generate_gradient_palette()
+            MenuItem(
+                id: iamb_pal_import,
+                label: tr! { "zh-Hans" => "导入调色盘…", "zh-Hant" => "匯入調色盤…", "en" => "Import Palette…", "ja" => "パレットを読み込み…", "ko" => "팔레트 가져오기…" },
+                icon: "assets/icons/folder.svg",
+                pick: draft.palette_import_file,
+                files: ".gpl .ase .aseprite .json",
+                enabled: app.features.palette_area,
+            ) => draft.palette_pick_trigger.add(1)
+            MenuItem(
+                id: iamb_pal_mgr,
+                label: tr! { "zh-Hans" => "调色盘管理…", "zh-Hant" => "調色盤管理…", "en" => "Palette Manager…", "ja" => "パレット管理…", "ko" => "팔레트 관리…" },
+                enabled: app.features.palette_area,
+            ) => draft.palette_dialog_open.set(true)
+            Divider
+            MenuItem(
+                id: iamb_cmd_pal,
+                label: tr! { "zh-Hans" => "命令搜索…", "zh-Hant" => "命令搜尋…", "en" => "Command Search…", "ja" => "コマンド検索…", "ko" => "명령 검색…" },
+                icon: "assets/icons/search.svg",
+            ) => draft.command_palette_open.set(true)
+        }
+    }
+}
+
+/// Top-left cascading main menu shown on phone (`compact`).
+/// Mirrors the desktop `MenuBar` structure cleanly with native `Menu` controls.
+#[component]
+pub fn compact_main_menu_body(
+    app: misarin::Client,
+    windows: AppWindows,
+    #[session] draft: StudioDraft,
+) -> impl View {
+    ui! {
+        Menu(
+            id: touch_main_menu,
+            label: tr! {
+                "zh-Hans" => "菜单",
+                "zh-Hant" => "選單",
+                "en" => "Menu",
+                "ja" => "メニュー",
+                "ko" => "메뉴"
+            },
+            icon: "assets/icons/menu.svg",
+            style: icon,
+        ) {
+            MenuItem(
+                id: tm_new,
+                label: tr! { "zh-Hans" => "新建画布…", "zh-Hant" => "新建畫布…", "en" => "New Canvas…", "ja" => "新規キャンバス…", "ko" => "새 캔버스…" },
+                icon: "assets/icons/layer_new.svg",
+            ) => app.open_dialog(DialogKind::NewCanvas)
+            MenuItem(
+                id: tm_open,
+                label: tr! { "zh-Hans" => "打开文件…", "zh-Hant" => "開啟檔案…", "en" => "Open File…", "ja" => "ファイルを開く…", "ko" => "파일 열기…" },
+                icon: "assets/icons/folder.svg",
+                pick: draft.open_file,
+                files: ".rin .psd .sai2 picture .svg .gpl .ase .aseprite",
+            ) => draft.open_pick_trigger.add(1)
+            MenuItem(
+                id: tm_recent,
+                label: tr! { "zh-Hans" => "最近项目…", "zh-Hant" => "最近專案…", "en" => "Recent Projects…", "ja" => "最近使った項目…", "ko" => "최근 프로젝트…" },
+                icon: "assets/icons/clock_history.svg",
+            ) => app.open_dialog(DialogKind::RecentProjects)
+            MenuItem(
+                id: tm_autosave,
+                label: tr! { "zh-Hans" => "自动保存管理…", "zh-Hant" => "自動儲存管理…", "en" => "Autosave Manager…", "ja" => "自動保存管理…", "ko" => "자동 저장 관리…" },
+                icon: "assets/icons/archive.svg",
+            ) => app.open_dialog(DialogKind::AutosaveManager)
+            MenuItem(
+                id: tm_save,
+                label: tr! { "zh-Hans" => "保存工程 (.rin)", "zh-Hant" => "儲存專案 (.rin)", "en" => "Save Project (.rin)", "ja" => "プロジェクトを保存 (.rin)", "ko" => "프로젝트 저장 (.rin)" },
+                icon: "assets/icons/save_disk.svg",
+            ) => app.save_project()
+            MenuItem(
+                id: tm_export,
+                label: tr! { "zh-Hans" => "导出作品…", "zh-Hant" => "匯出作品…", "en" => "Export Artwork…", "ja" => "書き出し…", "ko" => "내보내기…" },
+                icon: "assets/icons/export.svg",
+            ) => app.open_dialog(DialogKind::Export)
+            MenuItem(
+                id: tm_timelapse,
+                label: tr! { "zh-Hans" => "作画过程…", "zh-Hant" => "作畫過程…", "en" => "Timelapse…", "ja" => "タイムラプス…", "ko" => "타임랩스…" },
+                icon: "assets/icons/camera.svg",
+            ) => app.open_timelapse_dialog()
+            MenuItem(
+                id: tm_batch,
+                label: tr! { "zh-Hans" => "批处理…", "zh-Hant" => "批次處理…", "en" => "Batch…", "ja" => "バッチ…", "ko" => "일괄 처리…" },
+                icon: "assets/icons/play.svg",
+            ) => app.open_dialog(DialogKind::BatchProcess)
+            MenuItem(
+                id: tm_actions_panel,
+                label: tr! { "zh-Hans" => "动作面板", "zh-Hant" => "動作面板", "en" => "Actions Panel", "ja" => "アクションパネル", "ko" => "액션 패널" },
+                icon: "assets/icons/sliders.svg",
+            ) => app.open_actions_panel()
+            Divider
+            MenuItem(
+                id: tm_cut,
+                label: tr! { "zh-Hans" => "剪切", "zh-Hant" => "剪下", "en" => "Cut", "ja" => "切り取り", "ko" => "잘라내기" },
+                icon: "assets/icons/scissors.svg",
+            ) => app.cut_selection()
+            MenuItem(
+                id: tm_copy,
+                label: tr! { "zh-Hans" => "复制", "zh-Hant" => "複製", "en" => "Copy", "ja" => "コピー", "ko" => "복사" },
+                icon: "assets/icons/layer_duplicate.svg",
+            ) => app.copy_selection()
+            MenuItem(
+                id: tm_paste,
+                label: tr! { "zh-Hans" => "粘贴为新图层", "zh-Hant" => "貼上為新圖層", "en" => "Paste as New Layer", "ja" => "新規レイヤーに貼り付け", "ko" => "새 레이어로 붙여넣기" },
+            ) => app.paste_as_new_layer()
+            MenuItem(
+                id: tm_transform,
+                label: tr! { "zh-Hans" => "自由变换", "zh-Hant" => "自由變形", "en" => "Free Transform", "ja" => "自由変形", "ko" => "자유 변형" },
+            ) => app.begin_free_transform()
+            MenuItem(
+                id: tm_select_all,
+                label: tr! { "zh-Hans" => "全选", "zh-Hant" => "全選", "en" => "Select All", "ja" => "すべて選択", "ko" => "모두 선택" },
+            ) => app.select_all()
+            MenuItem(
+                id: tm_deselect,
+                label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "選択解除", "ko" => "선택 해제" },
+                enabled: app.selection.has_selection,
+            ) => app.deselect()
+            MenuItem(
+                id: tm_invert_sel,
+                label: tr! { "zh-Hans" => "反选", "zh-Hant" => "反選", "en" => "Invert Selection", "ja" => "選択範囲を反転", "ko" => "선택 반전" },
+                enabled: app.selection.has_selection,
+            ) => app.invert_selection()
+            Divider
+            MenuItem(
+                id: tm_import_3d_glb,
+                label: tr! { "zh-Hans" => "导入 3D 模型 (.glb)…", "zh-Hant" => "匯入 3D 模型 (.glb)…", "en" => "Import 3D Model (.glb)…", "ja" => "3Dモデルを読み込み (.glb)…", "ko" => "3D 모델 가져오기 (.glb)…" },
+                icon: "assets/icons/folder.svg",
+                pick: draft.scene3d_glb_file,
+                files: ".glb",
+            ) => draft.scene3d_glb_pick_trigger.add(1)
+            MenuItem(
+                id: tm_scene3d_persp,
+                label: tr! { "zh-Hans" => "从 3D 图层生成透视尺", "zh-Hant" => "從 3D 圖層產生透視尺", "en" => "Perspective Ruler from 3D Layer", "ja" => "3Dレイヤーからパース定規を作成", "ko" => "3D 레이어에서 투시 자 생성" },
+                icon: "assets/icons/perspective.svg",
+                enabled: app.active_layer_is_3d && !app.active_scene3d.missing_asset,
+            ) => app.scene3d_sync_perspective_guide()
+            MenuItem(
+                id: tm_scene3d_rast,
+                label: tr! { "zh-Hans" => "栅格化 3D 图层", "zh-Hant" => "柵格化 3D 圖層", "en" => "Rasterize 3D Layer", "ja" => "3Dレイヤーをラスタライズ", "ko" => "3D 레이어 래스터화" },
+                icon: "assets/icons/layer_rasterize.svg",
+                enabled: app.active_layer_is_3d,
+            ) => app.scene3d_rasterize_layer(app.selected_layer_id)
+            Divider
+            MenuItem(
+                id: tm_image_size,
+                label: tr! { "zh-Hans" => "图像大小…", "zh-Hant" => "圖像大小…", "en" => "Image Size…", "ja" => "画像解像度…", "ko" => "이미지 크기…" },
+            ) => app.open_dialog(DialogKind::ImageSize)
+            MenuItem(
+                id: tm_canvas_size,
+                label: tr! { "zh-Hans" => "画布大小…", "zh-Hant" => "畫布大小…", "en" => "Canvas Size…", "ja" => "キャンバスサイズ…", "ko" => "캔버스 크기…" },
+            ) => app.open_dialog(DialogKind::CanvasSize)
+            MenuItem(
+                id: tm_flip_h,
+                label: tr! { "zh-Hans" => "水平翻转画布", "zh-Hant" => "水平翻轉畫布", "en" => "Flip Horizontal", "ja" => "左右反転", "ko" => "가로 뒤집기" },
+            ) => app.flip_canvas_horizontal()
+            MenuItem(
+                id: tm_rot_90,
+                label: tr! { "zh-Hans" => "顺时针旋转 90°", "zh-Hant" => "順時針旋轉 90°", "en" => "Rotate 90° CW", "ja" => "時計回りに 90° 回転", "ko" => "시계 방향 90° 회전" },
+            ) => app.rotate_canvas_90_cw()
+            Divider
+            MenuItem(
+                id: tm_filters,
+                label: tr! { "zh-Hans" => "滤镜与调色…", "zh-Hant" => "濾鏡與調色…", "en" => "Filters & Adjustments…", "ja" => "フィルター・色調補正…", "ko" => "필터 및 보정…" },
+                icon: "assets/icons/sparkles.svg",
+            ) => app.begin_filter(FilterKind::HueSaturation)
+            MenuItem(
+                id: tm_plugin_manager,
+                label: tr! { "zh-Hans" => "插件管理…", "zh-Hant" => "外掛管理…", "en" => "Plugin Manager…", "ja" => "プラグイン管理…", "ko" => "플러그인 관리…" },
+                icon: "assets/icons/plugin.svg",
+                enabled: app.features.plugins,
+            ) => app.open_dialog(DialogKind::PluginManager)
+            MenuItem(
+                id: tm_brush_lib,
+                label: tr! { "zh-Hans" => "笔刷库管理…", "zh-Hant" => "筆刷庫管理…", "en" => "Brush Library…", "ja" => "ブラシライブラリ…", "ko" => "브러시 라이브러리…" },
+                icon: "assets/icons/tool_pen.svg",
+            ) => app.open_dialog(DialogKind::BrushLibrary)
+            Divider
+            MenuItem(
+                id: tm_pal_win,
+                label: tr! { "zh-Hans" => "浮动调色盘", "zh-Hant" => "浮動調色盤", "en" => "Floating Palette", "ja" => "フローティングパレット", "ko" => "플로팅 팔레트" },
+                icon: "assets/icons/palette.svg",
+                enabled: app.features.palette_area,
+            ) => windows.palette_window.open()
+            MenuItem(
+                id: tm_pal_extract,
+                label: tr! { "zh-Hans" => "取色当前画布生成调色盘", "zh-Hant" => "取色目前畫布產生調色盤", "en" => "Extract Palette from Canvas", "ja" => "キャンバスからパレットを抽出", "ko" => "현재 캔버스에서 팔레트 추출" },
+                icon: "assets/icons/tool_eyedropper.svg",
+                enabled: app.features.palette_area,
+            ) => app.extract_palette_from_canvas(8)
+            MenuItem(
+                id: tm_pal_gradient,
+                label: tr! { "zh-Hans" => "主色渐变调色盘", "zh-Hant" => "主色漸層調色盤", "en" => "Gradient Palette", "ja" => "グラデーションパレット", "ko" => "그라데이션 팔레트" },
+                icon: "assets/icons/sparkles.svg",
+                enabled: app.features.palette_area,
+            ) => app.generate_gradient_palette()
+            MenuItem(
+                id: tm_pal_import,
+                label: tr! { "zh-Hans" => "导入调色盘…", "zh-Hant" => "匯入調色盤…", "en" => "Import Palette…", "ja" => "パレットを読み込み…", "ko" => "팔레트 가져오기…" },
+                icon: "assets/icons/folder.svg",
+                pick: draft.palette_import_file,
+                files: ".gpl .ase .aseprite .json",
+                enabled: app.features.palette_area,
+            ) => draft.palette_pick_trigger.add(1)
+            MenuItem(
+                id: tm_pal_mgr,
+                label: tr! { "zh-Hans" => "调色盘管理…", "zh-Hant" => "調色盤管理…", "en" => "Palette Manager…", "ja" => "パレット管理…", "ko" => "팔레트 관리…" },
+                enabled: app.features.palette_area,
+            ) => draft.palette_dialog_open.set(true)
+            Divider
+            MenuItem(
+                id: tm_ref_snap,
+                label: tr! { "zh-Hans" => "创建参考图像", "zh-Hant" => "建立參考圖像", "en" => "Create Reference Image", "ja" => "参照画像を作成", "ko" => "레퍼런스 이미지 만들기" },
+                icon: "assets/icons/camera.svg",
+            ) => app.add_reference_from_canvas()
+            MenuItem(
+                id: tm_ref_import,
+                label: tr! { "zh-Hans" => "导入参考图像…", "zh-Hant" => "匯入參考圖像…", "en" => "Import Reference Image…", "ja" => "参照画像を読み込み…", "ko" => "레퍼런스 이미지 가져오기…" },
+                icon: "assets/icons/folder.svg",
+                pick: draft.ref_image_file,
+                files: "picture",
+            ) => draft.ref_pick_trigger.add(1)
+            MenuItem(
+                id: tm_ref_open,
+                label: tr! { "zh-Hans" => "打开参考图像浮窗", "zh-Hant" => "開啟參考圖像浮動視窗", "en" => "Open Reference Window", "ja" => "参照画像ウィンドウを開く", "ko" => "레퍼런스 창 열기" },
+            ) => windows.reference_window.open()
+            Divider
+            MenuItem(
+                id: tm_cmd_palette,
+                label: tr! { "zh-Hans" => "命令搜索…", "zh-Hant" => "命令搜尋…", "en" => "Command Search…", "ja" => "コマンド検索…", "ko" => "명령 검색…" },
+                icon: "assets/icons/search.svg",
+            ) => draft.command_palette_open.set(true)
+            MenuItem(
+                id: tm_prefs,
+                label: tr! { "zh-Hans" => "偏好设置…", "zh-Hant" => "偏好設定…", "en" => "Preferences…", "ja" => "環境設定…", "ko" => "환경설정…" },
+                icon: "assets/icons/settings.svg",
+            ) => app.open_dialog(DialogKind::Preferences)
+            MenuItem(
+                id: tm_about,
+                label: tr! { "zh-Hans" => "关于 MisaRin2", "zh-Hant" => "關於 MisaRin2", "en" => "About MisaRin2", "ja" => "MisaRin2 について", "ko" => "MisaRin2 정보" },
+                icon: "assets/icons/info.svg",
+            ) => app.open_dialog(DialogKind::About)
+        }
+    }
+}
+
 /// Full horizontal in-app menu bar rendered on iPad when no system menu bar is active (`!window.menu_bar`).
 /// Automatically hides when entering iPadOS multi-window mode (`window.menu_bar == true`).
 /// Uses native `Menu` controls (`style: icon` without an icon -> flat borderless text trigger)
@@ -375,93 +702,7 @@ pub fn in_app_menu_bar(
 
                     // 7. Tools
                     Row(padding_x: 6, height: 24, align: center) {
-                        Menu(
-                            id: iamb_tools,
-                            label: tr! {
-                                "zh-Hans" => "工具",
-                                "zh-Hant" => "工具",
-                                "en" => "Tools",
-                                "ja" => "ツール",
-                                "ko" => "도구"
-                            },
-                            style: icon,
-                            height: 24,
-                        ) {
-                            MenuItem(
-                                id: iamb_brush_lib,
-                                label: tr! { "zh-Hans" => "笔刷库…", "zh-Hant" => "筆刷庫…", "en" => "Brush Library…", "ja" => "ブラシライブラリ…", "ko" => "브러시 라이브러리…" },
-                                icon: "assets/icons/tool_pen.svg",
-                            ) => app.open_dialog(DialogKind::BrushLibrary)
-                            MenuItem(
-                                id: iamb_brush_ed,
-                                label: tr! { "zh-Hans" => "笔刷编辑器…", "zh-Hant" => "筆刷編輯器…", "en" => "Brush Editor…", "ja" => "ブラシエディター…", "ko" => "브러시 편집기…" },
-                            ) => app.begin_edit_brush(app.selected_brush_id)
-                            MenuItem(
-                                id: iamb_font_pick,
-                                label: tr! { "zh-Hans" => "系统字体选择…", "zh-Hant" => "系統字體選擇…", "en" => "Font Picker…", "ja" => "フォント選択…", "ko" => "글꼴 선택…" },
-                            ) => app.open_dialog(DialogKind::FontPicker)
-                            Divider
-                            MenuItem(
-                                id: iamb_actions_panel,
-                                label: tr! { "zh-Hans" => "动作面板", "zh-Hant" => "動作面板", "en" => "Actions Panel", "ja" => "アクションパネル", "ko" => "액션 패널" },
-                                icon: "assets/icons/sliders.svg",
-                            ) => app.open_actions_panel()
-                            MenuItem(
-                                id: iamb_plugin_mgr,
-                                label: tr! { "zh-Hans" => "插件管理…", "zh-Hant" => "外掛管理…", "en" => "Plugin Manager…", "ja" => "プラグイン管理…", "ko" => "플러그인 관리…" },
-                                icon: "assets/icons/plugin.svg",
-                            ) => app.open_dialog(DialogKind::PluginManager)
-                            Divider
-                            MenuItem(
-                                id: iamb_ref_open,
-                                label: tr! { "zh-Hans" => "参考图像浮窗", "zh-Hant" => "參考圖像浮動視窗", "en" => "Reference Window", "ja" => "参照画像ウィンドウ", "ko" => "레퍼런스 창" },
-                            ) => windows.reference_window.open()
-                            MenuItem(
-                                id: iamb_ref_snap,
-                                label: tr! { "zh-Hans" => "创建参考图像", "zh-Hant" => "建立參考圖像", "en" => "Create Reference Image", "ja" => "参照画像を作成", "ko" => "레퍼런스 이미지 만들기" },
-                                icon: "assets/icons/camera.svg",
-                            ) => app.add_reference_from_canvas()
-                            MenuItem(
-                                id: iamb_ref_import,
-                                label: tr! { "zh-Hans" => "导入参考图像…", "zh-Hant" => "匯入參考圖像…", "en" => "Import Reference Image…", "ja" => "参照画像を読み込み…", "ko" => "레퍼런스 이미지 가져오기…" },
-                                icon: "assets/icons/folder.svg",
-                                pick: draft.ref_image_file,
-                                files: "picture",
-                            ) => draft.ref_pick_trigger.add(1)
-                            Divider
-                            MenuItem(
-                                id: iamb_pal_win,
-                                label: tr! { "zh-Hans" => "浮动调色盘", "zh-Hant" => "浮動調色盤", "en" => "Floating Palette", "ja" => "フローティングパレット", "ko" => "플로팅 팔레트" },
-                                icon: "assets/icons/palette.svg",
-                            ) => windows.palette_window.open()
-                            MenuItem(
-                                id: iamb_pal_extract,
-                                label: tr! { "zh-Hans" => "取色当前画布生成调色盘…", "zh-Hant" => "取色目前畫布產生調色盤…", "en" => "Extract Palette from Canvas…", "ja" => "キャンバスからパレットを抽出…", "ko" => "현재 캔버스에서 팔레트 추출…" },
-                                icon: "assets/icons/tool_eyedropper.svg",
-                            ) => app.extract_palette_from_canvas(8)
-                            MenuItem(
-                                id: iamb_pal_gradient,
-                                label: tr! { "zh-Hans" => "主色渐变调色盘", "zh-Hant" => "主色漸層調色盤", "en" => "Gradient Palette", "ja" => "グラデーションパレット", "ko" => "그라데이션 팔레트" },
-                                icon: "assets/icons/sparkles.svg",
-                            ) => app.generate_gradient_palette()
-                            MenuItem(
-                                id: iamb_pal_import,
-                                label: tr! { "zh-Hans" => "导入调色盘…", "zh-Hant" => "匯入調色盤…", "en" => "Import Palette…", "ja" => "パレットを読み込み…", "ko" => "팔레트 가져오기…" },
-                                icon: "assets/icons/folder.svg",
-                                pick: draft.palette_import_file,
-                                files: ".gpl .ase .aseprite .json",
-                            ) => draft.palette_pick_trigger.add(1)
-                            MenuItem(
-                                id: iamb_pal_mgr,
-                                label: tr! { "zh-Hans" => "调色盘管理…", "zh-Hant" => "調色盤管理…", "en" => "Palette Manager…", "ja" => "パレット管理…", "ko" => "팔레트 관리…" },
-                            ) => draft.palette_dialog_open.set(true)
-                            Divider
-                            MenuItem(
-                                id: iamb_cmd_pal,
-                                label: tr! { "zh-Hans" => "命令搜索…", "zh-Hant" => "命令搜尋…", "en" => "Command Search…", "ja" => "コマンド検索…", "ko" => "명령 검색…" },
-                                icon: "assets/icons/search.svg",
-                            ) => draft.command_palette_open.set(true)
-                        }
+                        iamb_tools_menu(app: app, windows: windows)
                     }
 
                     // 8. View
@@ -589,7 +830,7 @@ pub fn in_app_menu_bar(
                         ) {
                             MenuItem(
                                 id: iamb_ws_flt,
-                                label: tr! { "zh-Hans" => "浮动工作区", "zh-Hant" => "浮動工作區", "en" => "Floating Layout", "ja" => "フローティング", "ko" => "플로팅 레이아웃" },
+                                label: tr! { "zh-Hans" => "MisaRin2 工作区", "zh-Hant" => "MisaRin2 工作區", "en" => "MisaRin2 Workspace", "ja" => "MisaRin2 ワークスペース", "ko" => "MisaRin2 작업 영역" },
                                 checked: app.panels.layout == WorkspaceLayout::Floating,
                             ) => app.set_workspace_layout(WorkspaceLayout::Floating)
                             MenuItem(
@@ -660,223 +901,9 @@ pub fn in_app_menu_bar(
 pub fn compact_main_menu(
     app: misarin::Client,
     windows: AppWindows,
-    #[session] draft: StudioDraft,
 ) -> impl View {
     ui! {
-        Menu(
-            id: touch_main_menu,
-            label: tr! {
-                "zh-Hans" => "菜单",
-                "zh-Hant" => "選單",
-                "en" => "Menu",
-                "ja" => "メニュー",
-                "ko" => "메뉴"
-            },
-            icon: "assets/icons/menu.svg",
-            style: icon,
-        ) {
-            // File
-            MenuItem(
-                id: tm_new,
-                label: tr! { "zh-Hans" => "新建画布…", "zh-Hant" => "新建畫布…", "en" => "New Canvas…", "ja" => "新規キャンバス…", "ko" => "새 캔버스…" },
-                icon: "assets/icons/layer_new.svg",
-            ) => app.open_dialog(DialogKind::NewCanvas)
-            MenuItem(
-                id: tm_open,
-                label: tr! { "zh-Hans" => "打开文件…", "zh-Hant" => "開啟檔案…", "en" => "Open File…", "ja" => "ファイルを開く…", "ko" => "파일 열기…" },
-                icon: "assets/icons/folder.svg",
-                pick: draft.open_file,
-                files: ".rin .psd .sai2 picture .svg .gpl .ase .aseprite",
-            ) => draft.open_pick_trigger.add(1)
-            MenuItem(
-                id: tm_recent,
-                label: tr! { "zh-Hans" => "最近项目…", "zh-Hant" => "最近專案…", "en" => "Recent Projects…", "ja" => "最近使った項目…", "ko" => "최근 프로젝트…" },
-                icon: "assets/icons/clock_history.svg",
-            ) => app.open_dialog(DialogKind::RecentProjects)
-            MenuItem(
-                id: tm_autosave,
-                label: tr! { "zh-Hans" => "自动保存管理…", "zh-Hant" => "自動儲存管理…", "en" => "Autosave Manager…", "ja" => "自動保存管理…", "ko" => "자동 저장 관리…" },
-                icon: "assets/icons/archive.svg",
-            ) => app.open_dialog(DialogKind::AutosaveManager)
-            MenuItem(
-                id: tm_save,
-                label: tr! { "zh-Hans" => "保存工程 (.rin)", "zh-Hant" => "儲存專案 (.rin)", "en" => "Save Project (.rin)", "ja" => "プロジェクトを保存 (.rin)", "ko" => "프로젝트 저장 (.rin)" },
-                icon: "assets/icons/save_disk.svg",
-            ) => app.save_project()
-            MenuItem(
-                id: tm_export,
-                label: tr! { "zh-Hans" => "导出作品…", "zh-Hant" => "匯出作品…", "en" => "Export Artwork…", "ja" => "書き出し…", "ko" => "내보내기…" },
-                icon: "assets/icons/export.svg",
-            ) => app.open_dialog(DialogKind::Export)
-            MenuItem(
-                id: tm_timelapse,
-                label: tr! { "zh-Hans" => "作画过程…", "zh-Hant" => "作畫過程…", "en" => "Timelapse…", "ja" => "タイムラプス…", "ko" => "타임랩스…" },
-                icon: "assets/icons/camera.svg",
-            ) => app.open_timelapse_dialog()
-            MenuItem(
-                id: tm_batch,
-                label: tr! { "zh-Hans" => "批处理…", "zh-Hant" => "批次處理…", "en" => "Batch…", "ja" => "バッチ…", "ko" => "일괄 처리…" },
-                icon: "assets/icons/play.svg",
-            ) => app.open_dialog(DialogKind::BatchProcess)
-            MenuItem(
-                id: tm_actions_panel,
-                label: tr! { "zh-Hans" => "动作面板", "zh-Hant" => "動作面板", "en" => "Actions Panel", "ja" => "アクションパネル", "ko" => "액션 패널" },
-                icon: "assets/icons/sliders.svg",
-            ) => app.open_actions_panel()
-            Divider
-            // Edit & Selection
-            MenuItem(
-                id: tm_cut,
-                label: tr! { "zh-Hans" => "剪切", "zh-Hant" => "剪下", "en" => "Cut", "ja" => "切り取り", "ko" => "잘라내기" },
-                icon: "assets/icons/scissors.svg",
-            ) => app.cut_selection()
-            MenuItem(
-                id: tm_copy,
-                label: tr! { "zh-Hans" => "复制", "zh-Hant" => "複製", "en" => "Copy", "ja" => "コピー", "ko" => "복사" },
-                icon: "assets/icons/layer_duplicate.svg",
-            ) => app.copy_selection()
-            MenuItem(
-                id: tm_paste,
-                label: tr! { "zh-Hans" => "粘贴为新图层", "zh-Hant" => "貼上為新圖層", "en" => "Paste as New Layer", "ja" => "新規レイヤーに貼り付け", "ko" => "새 레이어로 붙여넣기" },
-            ) => app.paste_as_new_layer()
-            MenuItem(
-                id: tm_transform,
-                label: tr! { "zh-Hans" => "自由变换", "zh-Hant" => "自由變形", "en" => "Free Transform", "ja" => "自由変形", "ko" => "자유 변형" },
-            ) => app.begin_free_transform()
-            MenuItem(
-                id: tm_select_all,
-                label: tr! { "zh-Hans" => "全选", "zh-Hant" => "全選", "en" => "Select All", "ja" => "すべて選択", "ko" => "모두 선택" },
-            ) => app.select_all()
-            MenuItem(
-                id: tm_deselect,
-                label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "選択解除", "ko" => "선택 해제" },
-                enabled: app.selection.has_selection,
-            ) => app.deselect()
-            MenuItem(
-                id: tm_invert_sel,
-                label: tr! { "zh-Hans" => "反选", "zh-Hant" => "反選", "en" => "Invert Selection", "ja" => "選択範囲を反転", "ko" => "선택 반전" },
-                enabled: app.selection.has_selection,
-            ) => app.invert_selection()
-            Divider
-            // 3D Layer
-            MenuItem(
-                id: tm_import_3d_glb,
-                label: tr! { "zh-Hans" => "导入 3D 模型 (.glb)…", "zh-Hant" => "匯入 3D 模型 (.glb)…", "en" => "Import 3D Model (.glb)…", "ja" => "3Dモデルを読み込み (.glb)…", "ko" => "3D 모델 가져오기 (.glb)…" },
-                icon: "assets/icons/folder.svg",
-                pick: draft.scene3d_glb_file,
-                files: ".glb",
-            ) => draft.scene3d_glb_pick_trigger.add(1)
-            MenuItem(
-                id: tm_scene3d_persp,
-                label: tr! { "zh-Hans" => "从 3D 图层生成透视尺", "zh-Hant" => "從 3D 圖層產生透視尺", "en" => "Perspective Ruler from 3D Layer", "ja" => "3Dレイヤーからパース定規を作成", "ko" => "3D 레이어에서 투시 자 생성" },
-                icon: "assets/icons/perspective.svg",
-                enabled: app.active_layer_is_3d && !app.active_scene3d.missing_asset,
-            ) => app.scene3d_sync_perspective_guide()
-            MenuItem(
-                id: tm_scene3d_rast,
-                label: tr! { "zh-Hans" => "栅格化 3D 图层", "zh-Hant" => "柵格化 3D 圖層", "en" => "Rasterize 3D Layer", "ja" => "3Dレイヤーをラスタライズ", "ko" => "3D 레이어 래스터화" },
-                icon: "assets/icons/layer_rasterize.svg",
-                enabled: app.active_layer_is_3d,
-            ) => app.scene3d_rasterize_layer(app.selected_layer_id)
-            Divider
-            // Image & Canvas Geometry
-            MenuItem(
-                id: tm_image_size,
-                label: tr! { "zh-Hans" => "图像大小…", "zh-Hant" => "圖像大小…", "en" => "Image Size…", "ja" => "画像解像度…", "ko" => "이미지 크기…" },
-            ) => app.open_dialog(DialogKind::ImageSize)
-            MenuItem(
-                id: tm_canvas_size,
-                label: tr! { "zh-Hans" => "画布大小…", "zh-Hant" => "畫布大小…", "en" => "Canvas Size…", "ja" => "キャンバスサイズ…", "ko" => "캔버스 크기…" },
-            ) => app.open_dialog(DialogKind::CanvasSize)
-            MenuItem(
-                id: tm_flip_h,
-                label: tr! { "zh-Hans" => "水平翻转画布", "zh-Hant" => "水平翻轉畫布", "en" => "Flip Horizontal", "ja" => "左右反転", "ko" => "가로 뒤집기" },
-            ) => app.flip_canvas_horizontal()
-            MenuItem(
-                id: tm_rot_90,
-                label: tr! { "zh-Hans" => "顺时针旋转 90°", "zh-Hant" => "順時針旋轉 90°", "en" => "Rotate 90° CW", "ja" => "時計回りに 90° 回転", "ko" => "시계 방향 90° 회전" },
-            ) => app.rotate_canvas_90_cw()
-            Divider
-            // Filters & Plugins
-            MenuItem(
-                id: tm_filters,
-                label: tr! { "zh-Hans" => "滤镜与调色…", "zh-Hant" => "濾鏡與調色…", "en" => "Filters & Adjustments…", "ja" => "フィルター・色調補正…", "ko" => "필터 및 보정…" },
-                icon: "assets/icons/sparkles.svg",
-            ) => app.begin_filter(FilterKind::HueSaturation)
-            MenuItem(
-                id: tm_plugin_manager,
-                label: tr! { "zh-Hans" => "插件管理…", "zh-Hant" => "外掛管理…", "en" => "Plugin Manager…", "ja" => "プラグイン管理…", "ko" => "플러그인 관리…" },
-                icon: "assets/icons/plugin.svg",
-            ) => app.open_dialog(DialogKind::PluginManager)
-            MenuItem(
-                id: tm_brush_lib,
-                label: tr! { "zh-Hans" => "笔刷库管理…", "zh-Hant" => "筆刷庫管理…", "en" => "Brush Library…", "ja" => "ブラシライブラリ…", "ko" => "브러시 라이브러리…" },
-                icon: "assets/icons/tool_pen.svg",
-            ) => app.open_dialog(DialogKind::BrushLibrary)
-            Divider
-            // Palette
-            MenuItem(
-                id: tm_pal_win,
-                label: tr! { "zh-Hans" => "浮动调色盘", "zh-Hant" => "浮動調色盤", "en" => "Floating Palette", "ja" => "フローティングパレット", "ko" => "플로팅 팔레트" },
-                icon: "assets/icons/palette.svg",
-            ) => windows.palette_window.open()
-            MenuItem(
-                id: tm_pal_extract,
-                label: tr! { "zh-Hans" => "取色当前画布生成调色盘", "zh-Hant" => "取色目前畫布產生調色盤", "en" => "Extract Palette from Canvas", "ja" => "キャンバスからパレットを抽出", "ko" => "현재 캔버스에서 팔레트 추출" },
-                icon: "assets/icons/tool_eyedropper.svg",
-            ) => app.extract_palette_from_canvas(8)
-            MenuItem(
-                id: tm_pal_gradient,
-                label: tr! { "zh-Hans" => "主色渐变调色盘", "zh-Hant" => "主色漸層調色盤", "en" => "Gradient Palette", "ja" => "グラデーションパレット", "ko" => "그라데이션 팔레트" },
-                icon: "assets/icons/sparkles.svg",
-            ) => app.generate_gradient_palette()
-            MenuItem(
-                id: tm_pal_import,
-                label: tr! { "zh-Hans" => "导入调色盘…", "zh-Hant" => "匯入調色盤…", "en" => "Import Palette…", "ja" => "パレットを読み込み…", "ko" => "팔레트 가져오기…" },
-                icon: "assets/icons/folder.svg",
-                pick: draft.palette_import_file,
-                files: ".gpl .ase .aseprite .json",
-            ) => draft.palette_pick_trigger.add(1)
-            MenuItem(
-                id: tm_pal_mgr,
-                label: tr! { "zh-Hans" => "调色盘管理…", "zh-Hant" => "調色盤管理…", "en" => "Palette Manager…", "ja" => "パレット管理…", "ko" => "팔레트 관리…" },
-            ) => draft.palette_dialog_open.set(true)
-            Divider
-            // Reference Images
-            MenuItem(
-                id: tm_ref_snap,
-                label: tr! { "zh-Hans" => "创建参考图像", "zh-Hant" => "建立參考圖像", "en" => "Create Reference Image", "ja" => "参照画像を作成", "ko" => "레퍼런스 이미지 만들기" },
-                icon: "assets/icons/camera.svg",
-            ) => app.add_reference_from_canvas()
-            MenuItem(
-                id: tm_ref_import,
-                label: tr! { "zh-Hans" => "导入参考图像…", "zh-Hant" => "匯入參考圖像…", "en" => "Import Reference Image…", "ja" => "参照画像を読み込み…", "ko" => "레퍼런스 이미지 가져오기…" },
-                icon: "assets/icons/folder.svg",
-                pick: draft.ref_image_file,
-                files: "picture",
-            ) => draft.ref_pick_trigger.add(1)
-            MenuItem(
-                id: tm_ref_open,
-                label: tr! { "zh-Hans" => "打开参考图像浮窗", "zh-Hant" => "開啟參考圖像浮動視窗", "en" => "Open Reference Window", "ja" => "参照画像ウィンドウを開く", "ko" => "레퍼런스 창 열기" },
-            ) => windows.reference_window.open()
-            Divider
-            // View & Settings
-            MenuItem(
-                id: tm_cmd_palette,
-                label: tr! { "zh-Hans" => "命令搜索…", "zh-Hant" => "命令搜尋…", "en" => "Command Search…", "ja" => "コマンド検索…", "ko" => "명령 검색…" },
-                icon: "assets/icons/search.svg",
-            ) => draft.command_palette_open.set(true)
-            MenuItem(
-                id: tm_prefs,
-                label: tr! { "zh-Hans" => "偏好设置…", "zh-Hant" => "偏好設定…", "en" => "Preferences…", "ja" => "環境設定…", "ko" => "환경설정…" },
-                icon: "assets/icons/settings.svg",
-            ) => app.open_dialog(DialogKind::Preferences)
-            MenuItem(
-                id: tm_about,
-                label: tr! { "zh-Hans" => "关于 MisaRin2", "zh-Hant" => "關於 MisaRin2", "en" => "About MisaRin2", "ja" => "MisaRin2 について", "ko" => "MisaRin2 정보" },
-                icon: "assets/icons/info.svg",
-            ) => app.open_dialog(DialogKind::About)
-        }
+        compact_main_menu_body(app: app, windows: windows)
     }
 }
 
@@ -938,7 +965,7 @@ pub fn command_palette_modal(
                                     Button(id: cp_rot_180, label: tr! { "zh-Hans" => "旋转 180°", "zh-Hant" => "旋轉 180°", "en" => "Rotate 180°", "ja" => "180° 回転", "ko" => "180° 회전" }, variant: sharp_btn) => app.rotate_canvas_180()
                                     Button(id: cp_flip_h, label: tr! { "zh-Hans" => "水平翻转", "zh-Hant" => "水平翻轉", "en" => "Flip H", "ja" => "左右反転", "ko" => "가로 뒤집기" }, variant: sharp_btn) => app.flip_canvas_horizontal()
                                     Button(id: cp_flip_v, label: tr! { "zh-Hans" => "垂直翻转", "zh-Hant" => "垂直翻轉", "en" => "Flip V", "ja" => "上下反転", "ko" => "세로 뒤집기" }, variant: sharp_btn) => app.flip_canvas_vertical()
-                                    if app.plugins.has_menu_file || app.plugins.has_menu_image {
+                                    if app.features.plugins && (app.plugins.has_menu_file || app.plugins.has_menu_image) {
                                         ForEach(items: app.plugins.enabled_menus, key: id) |item| {
                                             if item.target_menu == "file" || item.target_menu == "image" {
                                                 Button(
@@ -969,7 +996,7 @@ pub fn command_palette_modal(
                                     Button(id: cp_desel, label: tr! { "zh-Hans" => "取消选区", "zh-Hant" => "取消選區", "en" => "Deselect", "ja" => "選択解除", "ko" => "선택 해제" }, variant: sharp_btn) => app.deselect()
                                     Button(id: cp_inv_sel, label: tr! { "zh-Hans" => "反选", "zh-Hant" => "反選", "en" => "Invert Selection", "ja" => "選択反転", "ko" => "선택 반전" }, variant: sharp_btn) => app.invert_selection()
                                     Button(id: cp_del_sel, label: tr! { "zh-Hans" => "删除选区像素", "zh-Hant" => "刪除選區像素", "en" => "Delete Selection", "ja" => "選択範囲を削除", "ko" => "선택 삭제" }, variant: sharp_btn) => app.delete_selection_pixels()
-                                    if app.plugins.has_menu_edit || app.plugins.has_menu_layer || app.plugins.has_menu_select || app.plugins.has_menu_text {
+                                    if app.features.plugins && (app.plugins.has_menu_edit || app.plugins.has_menu_layer || app.plugins.has_menu_select || app.plugins.has_menu_text) {
                                         ForEach(items: app.plugins.enabled_menus, key: id) |item| {
                                             if item.target_menu == "edit" || item.target_menu == "layer" || item.target_menu == "select" || item.target_menu == "text" {
                                                 Button(
@@ -999,7 +1026,7 @@ pub fn command_palette_modal(
                                     Button(id: cp_f_bin, label: tr! { "zh-Hans" => "二值化", "zh-Hant" => "二值化", "en" => "Binarize", "ja" => "二値化", "ko" => "이진화" }, variant: sharp_btn) => app.begin_filter(FilterKind::Binarize)
                                     Button(id: cp_f_scan, label: tr! { "zh-Hans" => "提取线稿（扫描纸绘）", "zh-Hant" => "擷取線稿（掃描紙繪）", "en" => "Extract Line Art (Scan Paper)", "ja" => "線画抽出（紙スキャン）", "ko" => "선화 추출 (스캔 종이)" }, variant: sharp_btn) => app.begin_filter(FilterKind::ScanPaperDrawing)
                                     Button(id: cp_f_inv, label: tr! { "zh-Hans" => "颜色反相", "zh-Hant" => "顏色反相", "en" => "Invert Colors", "ja" => "階調の反転", "ko" => "색상 반전" }, variant: sharp_btn) => app.apply_invert_immediately()
-                                    if app.plugins.has_menu_filter {
+                                    if app.features.plugins && app.plugins.has_menu_filter {
                                         ForEach(items: app.plugins.enabled_menus, key: id) |item| {
                                             if item.target_menu == "filter" {
                                                 Button(
@@ -1025,18 +1052,20 @@ pub fn command_palette_modal(
                                     Button(id: cp_persp_1, label: tr! { "zh-Hans" => "一点透视", "zh-Hant" => "一點透視", "en" => "1-Point Perspective", "ja" => "1点透視", "ko" => "1점 투시" }, variant: sharp_btn) => app.set_perspective_mode(PerspectiveMode::OnePoint)
                                     Button(id: cp_persp_2, label: tr! { "zh-Hans" => "两点透视", "zh-Hant" => "兩點透視", "en" => "2-Point Perspective", "ja" => "2点透視", "ko" => "2점 투시" }, variant: sharp_btn) => app.set_perspective_mode(PerspectiveMode::TwoPoint)
                                     Button(id: cp_persp_3, label: tr! { "zh-Hans" => "三点透视", "zh-Hant" => "三點透視", "en" => "3-Point Perspective", "ja" => "3点透視", "ko" => "3점 투시" }, variant: sharp_btn) => app.set_perspective_mode(PerspectiveMode::ThreePoint)
-                                    Button(id: cp_pal_win, label: tr! { "zh-Hans" => "浮动调色盘", "zh-Hant" => "浮動調色盤", "en" => "Floating Palette", "ja" => "フローティングパレット", "ko" => "플로팅 팔레트" }, variant: sharp_btn) => windows.palette_window.open()
-                                    Button(id: cp_pal_ext, label: tr! { "zh-Hans" => "画布提色生成调色盘", "zh-Hant" => "畫布提色產生調色盤", "en" => "Extract Palette", "ja" => "キャンバスから抽出", "ko" => "캔버스 팔레트 추출" }, variant: sharp_btn) => app.extract_palette_from_canvas(8)
-                                    Button(id: cp_pal_grad, label: tr! { "zh-Hans" => "主色渐变调色盘", "zh-Hant" => "主色漸層調色盤", "en" => "Gradient Palette", "ja" => "グラデーションパレット", "ko" => "그라데이션 팔레트" }, variant: sharp_btn) => app.generate_gradient_palette()
-                                    Button(id: cp_pal_imp, label: tr! { "zh-Hans" => "导入调色盘…", "zh-Hant" => "匯入調色盤…", "en" => "Import Palette…", "ja" => "パレット読込…", "ko" => "팔레트 가져오기…" }, pick: draft.palette_import_file, files: ".gpl .ase .aseprite .json", variant: sharp_btn) => draft.palette_pick_trigger.add(1)
-                                    Button(id: cp_pal_mgr, label: tr! { "zh-Hans" => "调色盘管理…", "zh-Hant" => "調色盤管理…", "en" => "Palette Manager…", "ja" => "パレット管理…", "ko" => "팔레트 관리…" }, variant: sharp_btn) => draft.palette_dialog_open.set(true)
+                                    if app.features.palette_area {
+                                        Button(id: cp_pal_win, label: tr! { "zh-Hans" => "浮动调色盘", "zh-Hant" => "浮動調色盤", "en" => "Floating Palette", "ja" => "フローティングパレット", "ko" => "플로팅 팔레트" }, variant: sharp_btn) => windows.palette_window.open()
+                                        Button(id: cp_pal_ext, label: tr! { "zh-Hans" => "画布提色生成调色盘", "zh-Hant" => "畫布提色產生調色盤", "en" => "Extract Palette", "ja" => "キャンバスから抽出", "ko" => "캔버스 팔레트 추출" }, variant: sharp_btn) => app.extract_palette_from_canvas(8)
+                                        Button(id: cp_pal_grad, label: tr! { "zh-Hans" => "主色渐变调色盘", "zh-Hant" => "主色漸層調色盤", "en" => "Gradient Palette", "ja" => "グラデーションパレット", "ko" => "그라데이션 팔레트" }, variant: sharp_btn) => app.generate_gradient_palette()
+                                        Button(id: cp_pal_imp, label: tr! { "zh-Hans" => "导入调色盘…", "zh-Hant" => "匯入調色盤…", "en" => "Import Palette…", "ja" => "パレット読込…", "ko" => "팔레트 가져오기…" }, pick: draft.palette_import_file, files: ".gpl .ase .aseprite .json", variant: sharp_btn) => draft.palette_pick_trigger.add(1)
+                                        Button(id: cp_pal_mgr, label: tr! { "zh-Hans" => "调色盘管理…", "zh-Hant" => "調色盤管理…", "en" => "Palette Manager…", "ja" => "パレット管理…", "ko" => "팔레트 관리…" }, variant: sharp_btn) => draft.palette_dialog_open.set(true)
+                                    }
                                     Button(id: cp_ref_snap, label: tr! { "zh-Hans" => "创建参考图像", "zh-Hant" => "建立參考圖像", "en" => "Create Reference Image", "ja" => "参照画像を作成", "ko" => "레퍼런스 이미지 만들기" }, variant: sharp_btn) => app.add_reference_from_canvas()
                                     Button(id: cp_ref_import, label: tr! { "zh-Hans" => "导入参考图像…", "zh-Hant" => "匯入參考圖像…", "en" => "Import Reference Image…", "ja" => "参照画像を読み込み…", "ko" => "레퍼런스 이미지 가져오기…" }, pick: draft.ref_image_file, files: "picture", variant: sharp_btn) => draft.ref_pick_trigger.add(1)
                                     Button(id: cp_ref_win, label: tr! { "zh-Hans" => "打开参考图像浮窗", "zh-Hant" => "開啟參考圖像浮動視窗", "en" => "Open Reference Window", "ja" => "参照画像ウィンドウ", "ko" => "레퍼런스 창 열기" }, variant: sharp_btn) => windows.reference_window.open()
                                     Button(id: cp_layout_sai, label: tr! { "zh-Hans" => "SAI2 布局", "zh-Hant" => "SAI2 版面", "en" => "SAI2 Layout", "ja" => "SAI2 レイアウト", "ko" => "SAI2 레이아웃" }, variant: sharp_btn) => app.set_workspace_layout(WorkspaceLayout::Sai2)
                                     Button(id: cp_layout_csp, label: tr! { "zh-Hans" => "CSP 布局", "zh-Hant" => "CSP 版面", "en" => "CSP Layout", "ja" => "CSP レイアウト", "ko" => "CSP 레이아웃" }, variant: sharp_btn) => app.set_workspace_layout(WorkspaceLayout::Csp)
-                                    Button(id: cp_layout_flt, label: tr! { "zh-Hans" => "浮动布局", "zh-Hant" => "浮動版面", "en" => "Floating Layout", "ja" => "フローティング", "ko" => "플로팅 레이아웃" }, variant: sharp_btn) => app.set_workspace_layout(WorkspaceLayout::Floating)
-                                    if app.plugins.has_menu_reference || app.plugins.has_menu_palette || app.plugins.has_menu_tools || app.plugins.has_menu_view || app.plugins.has_menu_workspace || app.plugins.has_menu_window {
+                                    Button(id: cp_layout_flt, label: tr! { "zh-Hans" => "MisaRin2 工作区", "zh-Hant" => "MisaRin2 工作區", "en" => "MisaRin2 Workspace", "ja" => "MisaRin2 ワークスペース", "ko" => "MisaRin2 작업 영역" }, variant: sharp_btn) => app.set_workspace_layout(WorkspaceLayout::Floating)
+                                    if app.features.plugins && (app.plugins.has_menu_reference || app.plugins.has_menu_palette || app.plugins.has_menu_tools || app.plugins.has_menu_view || app.plugins.has_menu_workspace || app.plugins.has_menu_window) {
                                         ForEach(items: app.plugins.enabled_menus, key: id) |item| {
                                             if item.target_menu == "reference" || item.target_menu == "palette" || item.target_menu == "tools" || item.target_menu == "view" || item.target_menu == "workspace" || item.target_menu == "window" {
                                                 if item.plugin_id == "minecraft-bedrock-3d" && item.action_id == "import_model" {
@@ -1059,9 +1088,11 @@ pub fn command_palette_modal(
                                     }
                                 }
                             }
-                            Section(title: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Plugins", "ja" => "プラグイン", "ko" => "플러그인" }) {
-                                Flow(gap: 6) {
-                                    Button(id: cp_plugin_mgr, label: tr! { "zh-Hans" => "插件管理…", "zh-Hant" => "外掛管理…", "en" => "Plugin Manager…", "ja" => "プラグイン管理…", "ko" => "플러그인 관리…" }, variant: sharp_btn) => app.open_dialog(DialogKind::PluginManager)
+                            if app.features.plugins {
+                                Section(title: tr! { "zh-Hans" => "插件", "zh-Hant" => "外掛", "en" => "Plugins", "ja" => "プラグイン", "ko" => "플러그인" }) {
+                                    Flow(gap: 6) {
+                                        Button(id: cp_plugin_mgr, label: tr! { "zh-Hans" => "插件管理…", "zh-Hant" => "外掛管理…", "en" => "Plugin Manager…", "ja" => "プラグイン管理…", "ko" => "플러그인 관리…" }, variant: sharp_btn) => app.open_dialog(DialogKind::PluginManager)
+                                    }
                                 }
                             }
                         }

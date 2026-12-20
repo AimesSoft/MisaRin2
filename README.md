@@ -213,7 +213,8 @@ cd MisaRin2
 
 # 2. 按 Cargo.toml 锁定的提交安装匹配的 bern-cli
 BERN_REV=$(sed -n '/^bern = /s/.*rev = "\([^"]*\)".*/\1/p' Cargo.toml)
-cargo install --locked --force --git https://github.com/AimesSoft/Bern.git --rev "$BERN_REV" bern-cli
+BERN_URL=$(sed -n '/^bern = /s/.*git = "\([^"]*\)".*/\1/p' Cargo.toml)
+cargo install --locked --force --git "$BERN_URL" --rev "$BERN_REV" bern-cli
 
 # 3. 校验工作空间与目标平台
 cargo check --workspace
@@ -431,7 +432,8 @@ cd MisaRin2
 
 # 2. Install bern-cli from the exact Bern revision pinned in Cargo.toml
 BERN_REV=$(sed -n '/^bern = /s/.*rev = "\([^"]*\)".*/\1/p' Cargo.toml)
-cargo install --locked --force --git https://github.com/AimesSoft/Bern.git --rev "$BERN_REV" bern-cli
+BERN_URL=$(sed -n '/^bern = /s/.*git = "\([^"]*\)".*/\1/p' Cargo.toml)
+cargo install --locked --force --git "$BERN_URL" --rev "$BERN_REV" bern-cli
 
 # 3. Verify workspace and targets
 cargo check --workspace

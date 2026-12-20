@@ -139,8 +139,9 @@ jobs:
         shell: bash
         run: |
           rev=$(sed -n '/^bern = /s/.*rev = "\([^"]*\)".*/\1/p' Cargo.toml)
-          test -n "$rev"
-          cargo install --locked --force --git https://github.com/AimesSoft/Bern.git --rev "$rev" bern-cli
+          url=$(sed -n '/^bern = /s/.*git = "\([^"]*\)".*/\1/p' Cargo.toml)
+          test -n "$rev" && test -n "$url"
+          cargo install --locked --force --git "$url" --rev "$rev" bern-cli
 
       - name: Package
         if: runner.os != 'Windows'
